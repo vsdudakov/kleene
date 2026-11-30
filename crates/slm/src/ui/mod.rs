@@ -410,7 +410,8 @@ impl App {
             self.handle.send(Command::Answer { id, answer: Answer::Text { text } });
             return Ok(());
         }
-        if self.busy.is_some() {
+        let starts_a_run = matches!(slash::parse(&text), None | Some(Parsed::Core(Command::Start { .. })));
+        if self.busy.is_some() && starts_a_run {
             self.queued.push_back(text);
             self.flash("Queued: it goes when this turn ends");
             return Ok(());

@@ -9,6 +9,9 @@ use std::sync::LazyLock;
 const MOST_SYMBOLS: usize = 8;
 const HITS_PER_SYMBOL: usize = 3;
 const WHOLE_FILE_CHARS: usize = 6_000;
+/// Definitions shown with their source, and how many lines of it.
+const SNIPPETS: usize = 3;
+const SNIPPET_LINES: usize = 30;
 
 static PATHLIKE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\w./-]+\.[A-Za-z0-9]{1,5}\b").expect("valid regex"));
 static IDENT: LazyLock<Regex> = LazyLock::new(|| {
@@ -57,20 +60,42 @@ pub fn attach(root: &Path, text: &str, index: &dyn CodeIndex, whole_lines: usize
             parts.push(format!("### {path} ({} lines; outline)\n{outline}", content.lines().count()));
         }
     }
-    let symbols: Vec<String> = m
-        .names
-        .iter()
-        .take(MOST_SYMBOLS)
-        .flat_map(|n| index.symbol(n).into_iter().take(HITS_PER_SYMBOL))
-        .map(|h| h.describe())
-        .collect();
-    if !symbols.is_empty() {
-        parts.push(format!("Definitions of what the message names:\n{}", symbols.join("\n")));
+    let hits: Vec<_> =
+        m.names.iter().take(MOST_SYMBOLS).flat_map(|n| index.symbol(n).into_iter().take(HITS_PER_SYMBOL)).collect();
+    if !hits.is_empty() {
+        let listed: Vec<String> = hits.iter().map(crate::code_index::Hit::describe).collect();
+        parts.push(format!("Definitions of what the message names:\n{}", listed.join("\n")));
+    }
+    for hit in hits.iter().filter(|h| !whole.contains(&h.path)).take(SNIPPETS) {
+        if let Some(snippet) = snippet(root, &hit.path, hit.line) {
+            parts.push(snippet);
+        }
     }
     if parts.is_empty() {
         return (String::new(), whole);
     }
     (format!("<context>\n{}\n</context>", parts.join("\n\n")), whole)
+}
+
+/// The source at a definition: from its line, at most `SNIPPET_LINES`,
+/// ending where the next top-level item starts.
+pub fn snippet(root: &Path, path: &str, line: u64) -> Option<String> {
+    let text = std::fs::read_to_string(root.join(path)).ok()?;
+    let lines: Vec<&str> = text.lines().collect();
+    let first = usize::try_from(line).ok()?.checked_sub(1)?;
+    if first >= lines.len() {
+        return None;
+    }
+    let mut end = (first + SNIPPET_LINES).min(lines.len());
+    if let Some(next) = (first + 1..end).find(|&i| starts_item(lines[i])) {
+        end = next;
+    }
+    Some(format!("### {path}:{line}\n```\n{}\n```", lines[first..end].join("\n").trim_end()))
+}
+
+/// A line at the left margin that starts something new (not a closing brace).
+fn starts_item(line: &str) -> bool {
+    line.chars().next().is_some_and(|c| !c.is_whitespace() && c != '}' && c != ')' && c != ']')
 }
 
 #[cfg(test)]
@@ -85,5 +110,13 @@ mod tests {
         let m = mentions(tmp.path(), "Почини `total` в src/cart.rs и CartLine, parse_duration() и missing.rs");
         assert_eq!(m.paths, ["src/cart.rs"]);
         assert_eq!(m.names, ["total", "CartLine", "parse_duration"]);
+    }
+
+    #[test]
+    fn a_snippet_ends_where_the_next_item_starts() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("a.rs"), "/// doc\npub fn a() {\n    1\n}\n\npub fn b() {}\n").unwrap();
+        assert_eq!(snippet(tmp.path(), "a.rs", 2).unwrap(), "### a.rs:2\n```\npub fn a() {\n    1\n}\n```");
+        assert_eq!(snippet(tmp.path(), "a.rs", 99), None);
     }
 }
