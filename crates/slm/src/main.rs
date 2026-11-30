@@ -33,6 +33,9 @@ struct Cli {
     /// Edits and commands go ahead without asking.
     #[arg(long, global = true)]
     auto: bool,
+    /// How many agents run at once.
+    #[arg(long, global = true, default_value_t = 4)]
+    agents: usize,
     /// Keep the input right after the output instead of on the bottom rows.
     #[arg(long)]
     inline: bool,
@@ -113,6 +116,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         check,
         protect,
         mode,
+        max_agents: cli.agents,
     };
     let asked = if cli.auto { Mode::Auto } else { Mode::Ask };
     match cli.command {

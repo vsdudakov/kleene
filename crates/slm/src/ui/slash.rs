@@ -13,6 +13,8 @@ pub const COMMANDS: &[Slash] = &[
     Slash { name: "/fix", args: "[task]", about: "run the check and fix what fails" },
     Slash { name: "/review", args: "[base]", about: "review the changes (uncommitted, else the branch)" },
     Slash { name: "/run", args: "<flow> <task>", about: "run another flow" },
+    Slash { name: "/bg", args: "<task>", about: "start an agent in the background (or end /fix, /review with &)" },
+    Slash { name: "/agents", args: "", about: "list the agents" },
     Slash { name: "/clear", args: "", about: "start a new conversation" },
     Slash { name: "/effort", args: "<none|low|medium|high>", about: "how hard the model thinks" },
     Slash { name: "/model", args: "[name]", about: "show the models, or switch" },
@@ -30,6 +32,9 @@ pub enum Parsed {
     Exit,
     /// What to tell the person instead.
     Usage(String),
+    /// A run for a new agent in the background.
+    Background(Command),
+    Agents,
 }
 
 /// The commands whose name starts with what is typed so far.
@@ -47,6 +52,11 @@ pub fn parse(text: &str) -> Option<Parsed> {
     if !text.starts_with('/') {
         return None;
     }
+    if let Some(front) = text.strip_suffix('&').map(str::trim_end)
+        && let Some(Parsed::Core(start @ Command::Start { .. })) = parse(front)
+    {
+        return Some(Parsed::Background(start));
+    }
     let (name, rest) = text.split_once(char::is_whitespace).map_or((text, ""), |(n, r)| (n, r.trim()));
     let start = |flow: &str, task: &str| Parsed::Core(Command::Start { flow: flow.into(), task: task.into() });
     Some(match name {
@@ -56,6 +66,9 @@ pub fn parse(text: &str) -> Option<Parsed> {
             Some((flow, task)) => start(flow, task.trim()),
             None => Parsed::Usage("Usage: /run <flow> <task>".into()),
         },
+        "/bg" if rest.is_empty() => Parsed::Usage("Usage: /bg <task>".into()),
+        "/bg" => Parsed::Background(Command::Start { flow: "chat".into(), task: rest.into() }),
+        "/agents" => Parsed::Agents,
         "/clear" => Parsed::Core(Command::Clear),
         "/effort" => match rest.parse::<Effort>() {
             Ok(effort) => Parsed::Core(Command::SetEffort { effort }),
@@ -93,6 +106,18 @@ mod tests {
             }))
         );
         assert_eq!(parse("/quit"), Some(Parsed::Exit));
+        assert_eq!(
+            parse("/review main &"),
+            Some(Parsed::Background(Command::Start {
+                flow: "review".into(),
+                task: "Review the changes against main.".into()
+            }))
+        );
+        assert_eq!(
+            parse("/bg look at the parser"),
+            Some(Parsed::Background(Command::Start { flow: "chat".into(), task: "look at the parser".into() }))
+        );
+        assert_eq!(parse("/agents"), Some(Parsed::Agents));
         assert!(matches!(parse("/nope"), Some(Parsed::Usage(_))));
     }
 

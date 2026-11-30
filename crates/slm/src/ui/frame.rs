@@ -91,6 +91,10 @@ pub struct View<'a> {
     pub help: bool,
     pub popup: usize,
     pub flash: Option<&'a str>,
+    /// The agents tray's rows, already laid out.
+    pub tray: Vec<Line>,
+    /// How many agents there are besides the main conversation.
+    pub agents: usize,
 }
 
 /// The rows of the live area and the cursor's place among them.
@@ -109,6 +113,7 @@ pub fn frame(v: &View<'_>) -> super::live::Frame {
         rows.extend(input);
         cursor = ((top + r) as u16, c as u16);
     }
+    rows.extend(v.tray.iter().cloned());
     rows.extend(footer(v, width));
     let rows = rows.into_iter().map(|r| r.truncated(width)).collect();
     if v.permission.is_some() {
@@ -218,21 +223,33 @@ fn footer(v: &View<'_>, width: usize) -> Vec<Line> {
     if v.help {
         return SHORTCUTS.iter().map(|s| Line::styled(format!("  {s}"), style::dim())).collect();
     }
-    let left = match (v.flash, v.mode) {
-        (Some(f), _) => Line::styled(format!("  {f}"), style::fg(style::warning())),
-        (None, Mode::Ask) => Line::styled("  ? for shortcuts", style::dim()),
-        (None, Mode::AcceptEdits) => mode_line("⏵⏵ auto-accept edits on", style::fg(style::accent_soft())),
-        (None, Mode::Plan) => mode_line("⏸ plan mode on", style::fg(style::success())),
-        (None, Mode::Auto) => {
-            mode_line("⏵⏵ auto mode on — runs everything without asking", style::fg(style::warning()))
-        }
+    let agents = match v.agents {
+        0 => String::new(),
+        1 => "1 agent · ↓ to manage · ".into(),
+        n => format!("{n} agents · ↓ to manage · "),
     };
-    let right = format!("effort {} ", v.effort);
-    let gap = width.saturating_sub(left.width() + right.chars().count());
+    let right = format!("{agents}effort {} ", v.effort);
+    let room = width.saturating_sub(crate::text::width(&right) + 1);
+    let full = left_of(v, false);
+    let left = if full.width() <= room { full } else { left_of(v, true).truncated(room.saturating_sub(1)) };
+    let gap = width.saturating_sub(left.width() + crate::text::width(&right));
     let mut line = left;
     line.push(" ".repeat(gap), style::plain());
     line.push(right, style::dim());
     vec![line]
+}
+
+/// The footer's left part; `short` leaves out the explanations.
+fn left_of(v: &View<'_>, short: bool) -> Line {
+    let line = |text: &str, tone| if short { Line::styled(format!("  {text}"), tone) } else { mode_line(text, tone) };
+    match (v.flash, v.mode) {
+        (Some(f), _) => Line::styled(format!("  {f}"), style::fg(style::warning())),
+        (None, Mode::Ask) => Line::styled("  ? for shortcuts", style::dim()),
+        (None, Mode::AcceptEdits) => line("⏵⏵ auto-accept edits on", style::fg(style::accent_soft())),
+        (None, Mode::Plan) => line("⏸ plan mode on", style::fg(style::success())),
+        (None, Mode::Auto) if short => line("⏵⏵ auto mode on", style::fg(style::warning())),
+        (None, Mode::Auto) => line("⏵⏵ auto mode on — runs everything without asking", style::fg(style::warning())),
+    }
 }
 
 fn mode_line(text: &str, tone: crossterm::style::ContentStyle) -> Line {
@@ -262,6 +279,8 @@ mod tests {
             help: false,
             popup: 0,
             flash: None,
+            tray: Vec::new(),
+            agents: 0,
         }
     }
 
@@ -274,7 +293,7 @@ mod tests {
         assert!(texts[0].starts_with("╭─") && texts[0].ends_with('╮'));
         assert!(texts[1].starts_with("│ > Привет"));
         assert_eq!(f.cursor, (1, 10));
-        assert!(texts[3].starts_with("  ⏵⏵ auto-accept edits on (shift+tab"), "{}", texts[3]);
+        assert!(texts[3].starts_with("  ⏵⏵ auto-accept edits"), "{}", texts[3]);
         assert!(f.rows.iter().all(|r| r.width() <= 39));
     }
 

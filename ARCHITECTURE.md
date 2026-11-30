@@ -14,7 +14,9 @@ Two crates in one workspace. Dependencies point down only.
 ```
 slm (binary)          CLI args, terminal UI, headless printers
   └─ slm-core         no terminal, no environment
-       session        Session, spawn/Handle: one project, one model, the chat conversation
+       agents         Agents: several sessions at once, a cap, a queue, statuses, transcripts
+       leases         write leases: the whole repository or a set of files
+       session        Session, Shared, spawn/Handle: one project, one model, the chat conversation
        engine         runs a flow: harness steps, model steps, person, handoff
        flow           flow format, compiler/validator, `when` expressions, facts
        tools          ToolProvider, ToolRegistry (offers, gate, routing), builtin provider
@@ -141,6 +143,35 @@ findings ranked bug / risk / nit with `path:line`, a failure scenario and a
 fix, or "No findings", and ends with `Outcome: done`; the result's `answer`
 carries the review. Harness steps build their message in the run's draft,
 which the next model call sends as one user message.
+
+## Agents
+
+`agents::Agents` runs several sessions at once, each on its own thread
+(`session::spawn`), all sharing one `session::Shared`: the model client, the
+code index, memory (behind one lock) and the repo map, so every agent sends
+the same stable prefix and the engine caches it once. At most
+`Config.max_agents` (default 4, `--agents`) hold a place; more wait in a
+queue and start as places free up. `poll()` returns every agent's events
+tagged with its id, keeps each agent's transcript (to replay its view) and
+its status: idle, queued, running, waiting for you, waiting for the write
+lease, done, stuck, failed, cancelled.
+
+A run that can change files (a flow with a model state offering a
+changing tool, outside plan mode) first takes the repository's write lease
+(`leases::Leases`, whole repository or a set of files); a second writing run
+emits `Waiting` and gives its place up until the lease is free. Read-only runs
+(review, plan mode) never wait. Agents are started by the person or the
+harness — never by the model.
+
+In the UI the main conversation is one agent; `/bg <task>`, `/fix … &` and
+`/review … &` start others in the background, Ctrl+B sends the running turn
+to the background and opens a new main conversation. The tray under the
+input box lists them (status glyph, name, time, calls, tokens; four rows,
+then `+N more`); ↓ from an empty input focuses it, Enter opens an agent's view
+(its transcript replayed under a `── agent: … ──` rule, then live), Esc goes
+back to the main conversation, `x` cancels, 1–9 jump. A background agent's
+question marks it ⏸ and says so in the footer; it is answered in its view.
+`/agents` lists them.
 
 ## Flows
 

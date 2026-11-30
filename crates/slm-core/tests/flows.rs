@@ -84,6 +84,7 @@ fn config(root: &Path, check: &str) -> Config {
         check: Some(check.into()),
         protect: Vec::new(),
         mode: Mode::Ask,
+        max_agents: 4,
     }
 }
 

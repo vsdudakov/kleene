@@ -59,6 +59,10 @@ pub enum Event {
         tone: Tone,
         text: String,
     },
+    /// The run waits for something other than the person (another run's write lease).
+    Waiting {
+        reason: String,
+    },
     RunFinished {
         result: RunResult,
     },

@@ -6,6 +6,7 @@
 //! [`RunResult`] whose [`report`](RunResult::report) ends with `Outcome: <word>`.
 //! The core reads no environment and knows no terminal.
 
+pub mod agents;
 pub mod bench;
 pub mod budget;
 pub mod code_index;
@@ -15,6 +16,7 @@ pub mod engine;
 pub mod events;
 pub mod flow;
 pub mod interrupt;
+pub mod leases;
 pub mod memory;
 pub mod model;
 pub mod process;
@@ -25,4 +27,4 @@ pub use config::{Config, Endpoint, Limits, Mode};
 pub use engine::Io;
 pub use events::{Answer, Command, Event, RunResult, Stats, Status};
 pub use interrupt::Interrupt;
-pub use session::{Handle, Session, spawn};
+pub use session::{Handle, Session, Shared, spawn};

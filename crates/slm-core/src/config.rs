@@ -28,6 +28,8 @@ pub struct Config {
     /// Globs of files no edit may touch, besides the usual test files.
     pub protect: Vec<String>,
     pub mode: Mode,
+    /// How many agents run at once; more wait in a queue.
+    pub max_agents: usize,
 }
 
 /// The OpenAI-compatible endpoint.

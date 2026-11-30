@@ -17,6 +17,7 @@ pub struct Choices {
     pub check: Option<String>,
     pub protect: Vec<String>,
     pub mode: Mode,
+    pub max_agents: usize,
 }
 
 pub fn config(choices: Choices) -> Config {
@@ -36,6 +37,7 @@ pub fn config(choices: Choices) -> Config {
         check: choices.check,
         protect: choices.protect,
         mode: choices.mode,
+        max_agents: choices.max_agents,
         root,
     }
 }

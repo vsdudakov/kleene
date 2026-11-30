@@ -14,37 +14,75 @@ use crate::conversation::Conversation;
 use crate::engine::{Engine, Io, Permissions};
 use crate::events::{Command, Event, RunResult, Stats, Status, Tone};
 use crate::flow::Library;
+use crate::flow::{Flow, Step};
 use crate::interrupt::Interrupt;
+use crate::leases::{Lease, Leases, Scope};
 use crate::memory::MemoryStore;
 use crate::model::Model;
 use crate::model::http::HttpModel;
+use crate::tools::Effect;
 use crate::tools::builtin::Builtin;
 use crate::tools::{ToolProvider, ToolRegistry};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 /// The flow a plain message runs; its conversation lasts the session.
 pub const CHAT: &str = "chat";
 
-pub struct Session {
-    config: Config,
-    model: Box<dyn Model>,
-    tools: ToolRegistry,
+/// What the sessions of one project share: the model client, the code index
+/// (one updater, readers at once), memory (writes one at a time), the repo
+/// map (read once) and the write leases.
+#[derive(Clone)]
+pub struct Shared {
+    model: Arc<RwLock<Arc<dyn Model>>>,
     index: Arc<dyn CodeIndex>,
     memory: Arc<Mutex<MemoryStore>>,
+    repo_map: Arc<OnceLock<String>>,
+    leases: Arc<Leases>,
+    next_holder: Arc<AtomicU64>,
+}
+
+impl Shared {
+    /// The configured endpoint, with `ast-index` brought up to date in the background.
+    pub fn new(config: &Config) -> Shared {
+        let model: Arc<dyn Model> = Arc::new(HttpModel::new(&config.endpoint.base_url, &config.endpoint.model));
+        Shared::from_parts(config, model, Arc::new(AstIndex::prepare(&config.root)))
+    }
+
+    /// A model and an index of the caller's.
+    pub fn from_parts(config: &Config, model: Arc<dyn Model>, index: Arc<dyn CodeIndex>) -> Shared {
+        Shared {
+            model: Arc::new(RwLock::new(model)),
+            index,
+            memory: Arc::new(Mutex::new(MemoryStore::open(&config.memory))),
+            repo_map: Arc::new(OnceLock::new()),
+            leases: Arc::new(Leases::default()),
+            next_holder: Arc::new(AtomicU64::new(1)),
+        }
+    }
+
+    fn model(&self) -> Arc<dyn Model> {
+        self.model.read().map_or_else(|e| Arc::clone(&e.into_inner()), |m| Arc::clone(&m))
+    }
+}
+
+pub struct Session {
+    config: Config,
+    shared: Shared,
+    /// This session's name in the write leases.
+    holder: u64,
+    tools: ToolRegistry,
     library: Library,
     permissions: Permissions,
     chat: Option<Conversation>,
-    /// The repository map, read once per session.
-    repo_map: Option<String>,
 }
 
 impl Session {
     /// A session on the configured endpoint, with `ast-index` brought up to
     /// date in the background and the built-in tools plus `extra` providers.
     pub fn new(config: Config, extra: Vec<Box<dyn ToolProvider>>) -> Session {
-        let model = Box::new(HttpModel::new(&config.endpoint.base_url, &config.endpoint.model));
-        let index: Arc<dyn CodeIndex> = Arc::new(AstIndex::prepare(&config.root));
-        Session::with_parts(config, model, index, extra)
+        let shared = Shared::new(&config);
+        Session::with_shared(config, &shared, extra)
     }
 
     /// A session on a model and an index of the caller's.
@@ -54,28 +92,31 @@ impl Session {
         index: Arc<dyn CodeIndex>,
         extra: Vec<Box<dyn ToolProvider>>,
     ) -> Session {
-        let memory = Arc::new(Mutex::new(MemoryStore::open(&config.memory)));
+        let shared = Shared::from_parts(&config, Arc::from(model), index);
+        Session::with_shared(config, &shared, extra)
+    }
+
+    /// A session that shares its model, index, memory and leases with others.
+    pub fn with_shared(config: Config, shared: &Shared, extra: Vec<Box<dyn ToolProvider>>) -> Session {
         let builtin = Builtin::new(
             config.root.clone(),
             config.protect.clone(),
             config.limits,
             config.budget,
-            Arc::clone(&index),
-            Arc::clone(&memory),
+            Arc::clone(&shared.index),
+            Arc::clone(&shared.memory),
         );
         let mut providers: Vec<Box<dyn ToolProvider>> = vec![Box::new(builtin)];
         providers.extend(extra);
         let library = Library::new(config.flow_dirs.clone());
         Session {
             config,
-            model,
+            shared: shared.clone(),
+            holder: shared.next_holder.fetch_add(1, Ordering::Relaxed),
             tools: ToolRegistry::new(providers),
-            index,
-            memory,
             library,
             permissions: Permissions::default(),
             chat: None,
-            repo_map: None,
         }
     }
 
@@ -88,7 +129,7 @@ impl Session {
     }
 
     pub fn settings(&self, mode: Mode) -> Event {
-        Event::Settings { mode, effort: self.config.effort, model: self.model.name().to_string() }
+        Event::Settings { mode, effort: self.config.effort, model: self.shared.model().name().to_string() }
     }
 
     /// Carries out one command; a run's events and questions go through `io`.
@@ -104,7 +145,9 @@ impl Session {
             }
             Command::SetModel { model } => {
                 self.config.endpoint.model.clone_from(&model);
-                self.model = Box::new(HttpModel::new(&self.config.endpoint.base_url, &model));
+                if let Ok(mut shared) = self.shared.model.write() {
+                    *shared = Arc::new(HttpModel::new(&self.config.endpoint.base_url, &model));
+                }
                 let mode = io.mode();
                 io.emit(self.settings(mode));
             }
@@ -131,12 +174,21 @@ impl Session {
         } else {
             task.to_string()
         };
-        let memory = match self.memory.lock() {
+        let memory = match self.shared.memory.lock() {
             Ok(memory) => memory.clone(),
             Err(_) => return failed(flow_name, "memory is unavailable", io),
         };
         let root = &self.config.root;
-        let repo_map = self.repo_map.get_or_insert_with(|| prompt::repo_map(root));
+        let repo_map = self.shared.repo_map.get_or_init(|| prompt::repo_map(root));
+        let _lease = if io.mode() != Mode::Plan && flow_writes(&flow, &self.tools) {
+            match self.write_lease(io, interrupt) {
+                Some(lease) => Some(lease),
+                None => return ended(flow_name, Status::Cancelled, "cancelled while waiting for the write lease", io),
+            }
+        } else {
+            None
+        };
+        let model = self.shared.model();
         let system = prompt::system_prompt(&flow, &self.library, &memory, repo_map);
         let mut own = None;
         let conversation = if flow.name == CHAT {
@@ -145,9 +197,9 @@ impl Session {
             own.insert(Conversation::new(&system))
         };
         let mut engine = Engine {
-            model: self.model.as_ref(),
+            model: model.as_ref(),
             tools: &mut self.tools,
-            index: self.index.as_ref(),
+            index: self.shared.index.as_ref(),
             memory: &memory,
             library: &self.library,
             config: &self.config,
@@ -159,7 +211,7 @@ impl Session {
     }
 
     fn memory_text(&self) -> String {
-        let Ok(memory) = self.memory.lock() else { return "Memory is unavailable.".into() };
+        let Ok(memory) = self.shared.memory.lock() else { return "Memory is unavailable.".into() };
         memory
             .blocks()
             .iter()
@@ -183,18 +235,44 @@ impl Session {
         match endpoint.list() {
             Ok(models) => Event::Note {
                 tone: Tone::Info,
-                text: format!("Model: {}\nServed: {}", self.model.name(), models.join(", ")),
+                text: format!("Model: {}\nServed: {}", self.shared.model().name(), models.join(", ")),
             },
             Err(e) => Event::Note { tone: Tone::Error, text: e.to_string() },
         }
     }
 }
 
+impl Session {
+    /// The whole repository's write lease, waiting (and saying so) while another run holds it.
+    fn write_lease(&self, io: &mut dyn Io, interrupt: &Interrupt) -> Option<Lease> {
+        if let Some(lease) = self.shared.leases.try_take(self.holder, Scope::Whole) {
+            return Some(lease);
+        }
+        io.emit(Event::Waiting { reason: "another run is changing files: waiting for the write lease".into() });
+        self.shared.leases.take(self.holder, Scope::Whole, interrupt)
+    }
+}
+
+/// Whether a flow can change files: one of its model states offers a tool that changes them.
+fn flow_writes(flow: &Flow, tools: &ToolRegistry) -> bool {
+    flow.states.values().any(|step| match step {
+        Step::Model(m) => {
+            !m.read_only && m.tools.iter().any(|t| tools.find(t).is_some_and(|s| s.effect == Effect::Change))
+        }
+        _ => false,
+    })
+}
+
 fn failed(flow: &str, why: &str, io: &mut dyn Io) -> RunResult {
+    ended(flow, Status::Failed, why, io)
+}
+
+/// A run that ended before its flow started.
+fn ended(flow: &str, status: Status, why: &str, io: &mut dyn Io) -> RunResult {
     let result = RunResult {
         run: String::new(),
         flow: flow.to_string(),
-        status: Status::Failed,
+        status,
         reason: Some(why.to_string()),
         summary: String::new(),
         answer: String::new(),
