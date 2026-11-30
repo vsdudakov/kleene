@@ -53,6 +53,15 @@ enum Action {
         #[arg(long)]
         protect: Vec<String>,
     },
+    /// Review the uncommitted changes, else the branch against its base.
+    Review {
+        /// The branch to compare with (default: the repository's default branch).
+        #[arg(long)]
+        base: Option<String>,
+        /// Run this check first and add its failures to what is reviewed.
+        #[arg(long)]
+        check: Option<String>,
+    },
     /// Run any flow headless.
     Run {
         #[arg(long, default_value = "chat")]
@@ -117,6 +126,16 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let result = session.run("fix", &task, &mut Printer::new(mode, false), &Interrupt::default());
             Ok(exit(result.status))
         }
+        Some(Action::Review { base, check }) => {
+            let mut session = Session::new(settings::config(choices(check, Vec::new(), asked)), Vec::new());
+            let result = session.run(
+                "review",
+                &review_task(base.as_deref()),
+                &mut Printer::new(asked, false),
+                &Interrupt::default(),
+            );
+            Ok(exit(result.status))
+        }
         Some(Action::Run { flow, json, check, task }) => {
             let mut session = Session::new(settings::config(choices(check, Vec::new(), asked)), Vec::new());
             let result = if json {
@@ -136,6 +155,14 @@ fn run(cli: Cli) -> Result<ExitCode> {
             }
             run_bench(&tasks, runs, &flow, verbose, &base)
         }
+    }
+}
+
+/// The review task; the flow reads its base from "against <base>".
+pub fn review_task(base: Option<&str>) -> String {
+    match base {
+        Some(b) => format!("Review the changes against {b}."),
+        None => "Review the changes.".into(),
     }
 }
 

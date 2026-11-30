@@ -62,6 +62,9 @@ impl Engine<'_> {
         {
             run.conversation.tell(&text);
         }
+        if let Some(draft) = run.draft.take() {
+            run.conversation.push_user(&draft);
+        }
         if let Some(note) = run.note.take() {
             run.conversation.tell(&note);
         }
@@ -174,6 +177,7 @@ impl Engine<'_> {
             permissions: &mut *self.permissions,
             next_id: &mut run.next_id,
             waited: &mut run.waited,
+            read_only: step.read_only,
             log: &mut write,
         };
         self.tools.call(call, &step.tools, &mut asker, &mut run.context)

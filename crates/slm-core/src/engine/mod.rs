@@ -69,6 +69,10 @@ pub(crate) struct Run<'c> {
     pub next_id: u64,
     /// Time spent waiting for the person's answers.
     pub waited: Duration,
+    /// A message harness steps build up for the next model call.
+    pub draft: Option<String>,
+    /// The changes under review, as shown to the model.
+    pub diff: Vec<harness::diff::FileDiff>,
 }
 
 impl Engine<'_> {
@@ -97,6 +101,8 @@ impl Engine<'_> {
             context,
             next_id: 0,
             waited: Duration::ZERO,
+            draft: None,
+            diff: Vec::new(),
         };
         let started_event = Event::RunStarted { run: run.id.clone(), flow: flow.name.clone() };
         self.emit(&mut run, started_event);
@@ -109,6 +115,11 @@ impl Engine<'_> {
             status,
             reason,
             summary: run.summary.clone().unwrap_or_default(),
+            answer: if run.stats.model_calls > 0 {
+                run.conversation.last_answer().unwrap_or_default().trim().to_string()
+            } else {
+                String::new()
+            },
             files_changed: run.changes.changed(&self.config.root).into_iter().map(|(p, _, _)| p).collect(),
             stats: run.stats,
         };

@@ -27,15 +27,21 @@ pub enum Harness {
     Rollback,
     /// Says what changed, from the files themselves.
     Summarize,
+    /// Puts the changes to review (uncommitted, else the branch) in front of the model.
+    GatherDiff,
+    /// Adds the definitions and callers of what the changes touch.
+    GatherContext,
 }
 
 impl Harness {
-    const ALL: [(&'static str, Harness); 5] = [
+    const ALL: [(&'static str, Harness); 7] = [
         ("check", Harness::Check),
         ("gather", Harness::Gather),
         ("context", Harness::Context),
         ("rollback", Harness::Rollback),
         ("summarize", Harness::Summarize),
+        ("gather_diff", Harness::GatherDiff),
+        ("gather_context", Harness::GatherContext),
     ];
 
     fn named(name: &str) -> Option<Harness> {
@@ -54,6 +60,8 @@ pub struct ModelStep {
     pub samples: u32,
     /// The context budget of this state's requests, in tokens.
     pub budget: Option<usize>,
+    /// Only reading: the gate refuses edits and any command that is not read-only.
+    pub read_only: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -158,6 +166,8 @@ struct RawState {
     budget: Option<usize>,
     ask: Option<String>,
     to: Option<String>,
+    #[serde(default)]
+    read_only: bool,
 }
 
 #[derive(Deserialize)]
@@ -254,6 +264,7 @@ fn model_step(s: &RawState, known: &Known<'_>) -> Result<ModelStep, String> {
         max_tokens: s.max_tokens,
         samples,
         budget: s.budget,
+        read_only: s.read_only,
     })
 }
 

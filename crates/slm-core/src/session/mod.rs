@@ -197,6 +197,7 @@ fn failed(flow: &str, why: &str, io: &mut dyn Io) -> RunResult {
         status: Status::Failed,
         reason: Some(why.to_string()),
         summary: String::new(),
+        answer: String::new(),
         files_changed: Vec::new(),
         stats: Stats::default(),
     };

@@ -1,0 +1,52 @@
+# A review: the harness gathers the changes (uncommitted, else the branch
+# against its base) and what they touch; the model only reads and reports.
+name = "review"
+system = "review.md"
+context = ["repo_map", "memory"]
+start = "diff"
+
+[states.diff]
+step = "harness:gather_diff"
+
+[states.context]
+step = "harness:gather_context"
+
+[states.review]
+step = "model"
+tools = ["read", "symbol", "usages", "implementations", "outline", "search", "shell"]
+read_only = true
+effort = "high"
+max_tokens = 8192
+
+[[rules]]
+from = "diff"
+when = "diff.empty"
+to = "done"
+
+[[rules]]
+from = "diff"
+to = "context"
+
+[[rules]]
+from = "context"
+to = "review"
+
+[[rules]]
+from = "review"
+when = "turns >= 12 | loops >= 3"
+to = "stuck"
+
+[[rules]]
+from = "review"
+when = "loop.detected"
+to = "review"
+note = "You already made that exact call; its result is above. Finish the review."
+
+[[rules]]
+from = "review"
+when = "model.called_tools"
+to = "review"
+
+[[rules]]
+from = "review"
+to = "done"

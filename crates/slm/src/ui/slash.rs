@@ -11,6 +11,7 @@ pub struct Slash {
 
 pub const COMMANDS: &[Slash] = &[
     Slash { name: "/fix", args: "[task]", about: "run the check and fix what fails" },
+    Slash { name: "/review", args: "[base]", about: "review the changes (uncommitted, else the branch)" },
     Slash { name: "/run", args: "<flow> <task>", about: "run another flow" },
     Slash { name: "/clear", args: "", about: "start a new conversation" },
     Slash { name: "/effort", args: "<none|low|medium|high>", about: "how hard the model thinks" },
@@ -50,6 +51,7 @@ pub fn parse(text: &str) -> Option<Parsed> {
     let start = |flow: &str, task: &str| Parsed::Core(Command::Start { flow: flow.into(), task: task.into() });
     Some(match name {
         "/fix" => start("fix", if rest.is_empty() { DEFAULT_FIX } else { rest }),
+        "/review" => start("review", &crate::review_task((!rest.is_empty()).then_some(rest))),
         "/run" => match rest.split_once(char::is_whitespace) {
             Some((flow, task)) => start(flow, task.trim()),
             None => Parsed::Usage("Usage: /run <flow> <task>".into()),
@@ -83,6 +85,13 @@ mod tests {
         assert_eq!(parse("/effort high"), Some(Parsed::Core(Command::SetEffort { effort: Effort::High })));
         assert!(matches!(parse("/effort max"), Some(Parsed::Usage(_))));
         assert_eq!(parse("/model"), Some(Parsed::Core(Command::ListModels)));
+        assert_eq!(
+            parse("/review main"),
+            Some(Parsed::Core(Command::Start {
+                flow: "review".into(),
+                task: "Review the changes against main.".into()
+            }))
+        );
         assert_eq!(parse("/quit"), Some(Parsed::Exit));
         assert!(matches!(parse("/nope"), Some(Parsed::Usage(_))));
     }

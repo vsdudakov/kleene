@@ -2,8 +2,10 @@
 
 pub mod check;
 pub mod context;
+pub mod diff;
 pub mod gather;
 pub mod imports;
+mod review;
 
 use super::{Engine, Run, Stop};
 use crate::events::{Event, Tone};
@@ -40,6 +42,11 @@ impl Engine<'_> {
                 self.summarize(run);
                 Ok(())
             }
+            Harness::GatherDiff => self.gather_diff(run),
+            Harness::GatherContext => {
+                self.gather_context(run);
+                Ok(())
+            }
         }
     }
 
@@ -53,7 +60,7 @@ impl Engine<'_> {
         Ok(found)
     }
 
-    fn check(&mut self, run: &mut Run<'_>) -> Result<(), Stop> {
+    pub(super) fn check(&mut self, run: &mut Run<'_>) -> Result<(), Stop> {
         let command = self.check_command(run)?;
         let title = format!("Check({command})");
         self.emit(run, Event::ToolStarted { title: title.clone() });
@@ -101,7 +108,7 @@ impl Engine<'_> {
     }
 
     /// How much source the fix context may hold: about half the prompt budget.
-    fn source_chars(&self) -> usize {
+    pub(super) fn source_chars(&self) -> usize {
         (self.config.budget.prompt_tokens() * 2).min(40_000)
     }
 

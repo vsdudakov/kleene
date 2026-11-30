@@ -5,13 +5,17 @@ use super::{Flow, FlowError, Known, compile};
 use std::fs;
 use std::path::PathBuf;
 
-const BUILT_IN_FLOWS: &[(&str, &str)] =
-    &[("fix", include_str!("../../flows/fix.toml")), ("chat", include_str!("../../flows/chat.toml"))];
+const BUILT_IN_FLOWS: &[(&str, &str)] = &[
+    ("fix", include_str!("../../flows/fix.toml")),
+    ("chat", include_str!("../../flows/chat.toml")),
+    ("review", include_str!("../../flows/review.toml")),
+];
 
 const BUILT_IN_FRAGMENTS: &[(&str, &str)] = &[
     ("fix.md", include_str!("../../prompts/fix.md")),
     ("chat.md", include_str!("../../prompts/chat.md")),
     ("plan.md", include_str!("../../prompts/plan.md")),
+    ("review.md", include_str!("../../prompts/review.md")),
 ];
 
 pub struct Library {

@@ -60,7 +60,11 @@ default the visible screen is cleared at start (not the scrollback), the
 header goes to the top and the live area is anchored to the bottom rows;
 output fills the screen above it and scrolls up into the scrollback, and a
 resize re-anchors it. `slm --inline` keeps the live area right after the
-output instead.
+output instead. Printed text is word-wrapped (display-width aware, styles
+kept) with a right margin of two, continuations hanging under their marker
+(`⏺ `, `⎿  `, `• `, `1. `); only a word longer than a whole line is broken.
+The accent is ultramarine (#4166F5 in truecolor, else 256-colour 63), one
+function in `text::style`.
 
 ## One chat turn
 
@@ -123,6 +127,21 @@ gather ─▶ edit ──edit.applied──▶ recheck ──passes──▶ sum
 - `harness:summarize` reports what changed (from the files, `+a -r`), and the
   model's `Summary:` line becomes the result's summary.
 
+## `/review` (and `slm review [--base B] [--check CMD]`)
+
+The `review` flow: `harness:gather_diff` takes the uncommitted changes
+(`git diff -U5 HEAD`), else the branch against its base (`… against <base>`
+in the task, else `origin/HEAD`, else `main`), keeps the largest hunks that
+fit the budget and lists what it left out; with a configured check it runs
+the check first and adds its failures. `harness:gather_context` maps hunks to
+the symbols they change (the file's outline) and adds each one's source and
+where it is used. The `review` state is `read_only`: the gate refuses edits
+and any command that is not read-only, whatever the mode. The model reports
+findings ranked bug / risk / nit with `path:line`, a failure scenario and a
+fix, or "No findings", and ends with `Outcome: done`; the result's `answer`
+carries the review. Harness steps build their message in the run's draft,
+which the next model call sends as one user message.
+
 ## Flows
 
 Flows are looked up by name in `Config.flow_dirs` (the binary passes
@@ -138,7 +157,7 @@ context = ["memory"]         # also: "repo_map"
 start = "check"
 
 [states.check]
-step = "harness:check"       # harness:check|gather|context|rollback|summarize
+step = "harness:check"       # harness:check|gather|context|rollback|summarize|gather_diff|gather_context
 
 [states.edit]
 step = "model"
@@ -148,6 +167,7 @@ effort = "medium"            # none|low|medium|high; else Config.effort
 max_tokens = 4096
 budget = 24000               # context tokens for this state's requests
 samples = 1                  # v2 seam: read and validated, v1 runs one
+read_only = false            # true: the gate refuses edits and commands that may change something
 
 [states.ask]
 step = "person"              # asks and waits; sets person.answered|declined
@@ -191,6 +211,7 @@ compared with `< <= > >= == !=`; a bare counter is true above zero.
 | `model.outcome:<word>` | a reply line `Outcome: <word>` | the step |
 | `loop.detected` | a model step repeated an identical call | the step |
 | `person.answered`, `person.declined` | a person step | the step |
+| `diff.empty` | `harness:gather_diff`: nothing to review | the step |
 | `tries` | visits of the current state | counter |
 | `turns` | model calls in the run | counter |
 | `edits`, `checks`, `loops` | applied edits, checks run, repeated calls | counters |

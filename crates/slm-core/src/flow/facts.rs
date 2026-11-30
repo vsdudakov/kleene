@@ -16,6 +16,7 @@ pub const FLAGS: &[&str] = &[
     "loop.detected",
     "person.answered",
     "person.declined",
+    "diff.empty",
 ];
 
 /// Counters the engine keeps for a run.

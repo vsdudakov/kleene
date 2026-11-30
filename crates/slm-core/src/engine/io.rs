@@ -31,6 +31,8 @@ pub(super) struct Asker<'a> {
     pub next_id: &'a mut u64,
     /// Time spent waiting for the person, left out of the run's time.
     pub waited: &'a mut Duration,
+    /// The step only reads: no edit, no command that may change something.
+    pub read_only: bool,
     pub log: &'a mut dyn FnMut(&Event),
 }
 
@@ -44,6 +46,15 @@ impl Asker<'_> {
 impl Gate for Asker<'_> {
     fn admit(&mut self, spec: &ToolSpec, title: &str, args: &Value) -> Admission {
         let command = args.get("command").and_then(Value::as_str).unwrap_or_default().trim().to_string();
+        if self.read_only {
+            let reads =
+                spec.effect == Effect::Observe || (spec.effect == Effect::Execute && read_only::is_read_only(&command));
+            return if reads {
+                Admission::Allow
+            } else {
+                Admission::Refuse("This step only reads: no edits, and only read-only commands.".into())
+            };
+        }
         let allowed = match (self.io.mode(), spec.effect) {
             (_, Effect::Observe) | (Mode::Auto, _) | (Mode::AcceptEdits, Effect::Change) => true,
             (Mode::Plan, Effect::Change) => {

@@ -169,6 +169,9 @@ pub struct RunResult {
     /// Why it stopped, when it did not finish.
     pub reason: Option<String>,
     pub summary: String,
+    /// The model's last words in this run (a review, an answer).
+    #[serde(default)]
+    pub answer: String,
     pub files_changed: Vec<String>,
     pub stats: Stats,
 }
@@ -177,8 +180,10 @@ impl RunResult {
     /// The final report, ending with the `Outcome: <word>` line.
     pub fn report(&self) -> String {
         let mut out = String::new();
-        if !self.summary.is_empty() {
-            out.push_str(&format!("{}\n", self.summary));
+        let text = if self.summary.is_empty() { &self.answer } else { &self.summary };
+        if !text.is_empty() {
+            let text = text.lines().filter(|l| !l.trim_start().starts_with("Outcome:")).collect::<Vec<_>>().join("\n");
+            out.push_str(&format!("{}\n", text.trim_end()));
         }
         if let Some(reason) = &self.reason {
             out.push_str(&format!("Stopped: {reason}\n"));
@@ -220,6 +225,7 @@ mod tests {
             status: Status::Done,
             reason: None,
             summary: "Fixed the discount.".into(),
+            answer: String::new(),
             files_changed: vec!["src/a.rs".into()],
             stats: Stats { elapsed_ms: 5800, model_calls: 2, ..Stats::default() },
         };
