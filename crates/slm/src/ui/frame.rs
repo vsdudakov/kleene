@@ -158,7 +158,10 @@ fn permission_box(p: &Permission, width: usize) -> Vec<Line> {
     let mut content = vec![Line::styled(kind, style::bold()), Line::default()];
     match &p.preview {
         Some(view) => content.extend(render::view_lines(view, true).into_iter().skip(1).take(12)),
-        None => content.push(Line::plain(format!("  {}", p.title))),
+        None => {
+            let subject = p.title.split_once('(').map_or(p.title.as_str(), |(_, s)| s.strip_suffix(')').unwrap_or(s));
+            content.push(Line::plain(format!("  {subject}")));
+        }
     }
     content.push(Line::default());
     content.push(Line::plain(p.question.clone()));

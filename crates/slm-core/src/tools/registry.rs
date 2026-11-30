@@ -54,10 +54,10 @@ impl ToolRegistry {
     pub fn call(&mut self, call: &ToolCall, offered: &[String], gate: &mut dyn Gate, context: &mut CallContext) -> Outcome {
         let args = call.args();
         let Some(spec) = self.find(&call.name).filter(|s| offered.contains(&s.name)).cloned() else {
-            return Outcome::failed(format!("No tool `{}` here. Tools: {}.", call.name, offered.join(", ")));
+            return Outcome::refused(format!("No tool `{}` here. Tools: {}.", call.name, offered.join(", ")));
         };
         if let Admission::Refuse(why) = gate.admit(&spec, &spec.title(&args), &args) {
-            return Outcome::failed(why);
+            return Outcome::refused(why);
         }
         self.providers
             .iter_mut()

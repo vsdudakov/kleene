@@ -176,6 +176,9 @@ impl Engine<'_> {
     }
 
     fn read_outcome(&mut self, spec: Option<(Effect, &str)>, args: &Value, outcome: &Outcome, run: &mut Run<'_>) {
+        if outcome.refused {
+            return;
+        }
         match spec {
             Some((Effect::Change, _)) if outcome.ok => {
                 // The files changed: reading them again is no loop.

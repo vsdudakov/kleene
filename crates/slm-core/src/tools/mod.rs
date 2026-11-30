@@ -59,9 +59,12 @@ impl ToolSpec {
 }
 
 /// What one call came to.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Outcome {
     pub ok: bool,
+    /// Refused before it ran: by the gate, or for naming no tool.
+    #[serde(default)]
+    pub refused: bool,
     /// What the model is told.
     pub for_model: String,
     /// What a person is shown.
@@ -70,12 +73,16 @@ pub struct Outcome {
 
 impl Outcome {
     pub fn done(for_model: impl Into<String>, view: ToolView) -> Outcome {
-        Outcome { ok: true, for_model: for_model.into(), view }
+        Outcome { ok: true, refused: false, for_model: for_model.into(), view }
     }
 
     pub fn failed(message: impl Into<String>) -> Outcome {
         let message = message.into();
-        Outcome { ok: false, view: ToolView::Summary(message.clone()), for_model: message }
+        Outcome { ok: false, refused: false, view: ToolView::Summary(message.clone()), for_model: message }
+    }
+
+    pub fn refused(message: impl Into<String>) -> Outcome {
+        Outcome { refused: true, ..Outcome::failed(message) }
     }
 }
 

@@ -5,7 +5,7 @@ use crate::term;
 use crate::text::Line;
 use crossterm::QueueableCommand;
 use crossterm::cursor::{MoveToColumn, MoveUp};
-use crossterm::terminal::{Clear, ClearType};
+use crossterm::terminal::{BeginSynchronizedUpdate, Clear, ClearType, EndSynchronizedUpdate};
 use std::io::{self, Write};
 
 #[derive(Default)]
@@ -34,12 +34,14 @@ impl Live {
 
     /// Prints `lines` into the scrollback above the live area, then the frame.
     pub fn print_above(&mut self, out: &mut impl Write, lines: &[Line], frame: &Frame) -> io::Result<()> {
+        out.queue(BeginSynchronizedUpdate)?;
         self.clear(out)?;
         term::write_lines(out, lines, true)?;
         self.draw_rows(out, frame)
     }
 
     pub fn draw(&mut self, out: &mut impl Write, frame: &Frame) -> io::Result<()> {
+        out.queue(BeginSynchronizedUpdate)?;
         self.clear(out)?;
         self.draw_rows(out, frame)
     }
@@ -59,6 +61,7 @@ impl Live {
         }
         out.queue(MoveToColumn(col))?;
         self.cursor_row = row;
+        out.queue(EndSynchronizedUpdate)?;
         out.flush()
     }
 }

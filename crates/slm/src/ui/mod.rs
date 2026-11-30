@@ -158,10 +158,13 @@ impl App {
     fn main_loop(&mut self) -> Result<()> {
         self.draw()?;
         while !self.quit {
+            let mut changed = false;
             while let Ok(e) = self.handle.events.try_recv() {
                 self.on_core(e)?;
+                changed = true;
             }
             if event::poll(TICK)? {
+                changed = true;
                 match event::read()? {
                     TermEvent::Key(key) if key.kind != KeyEventKind::Release => self.on_key(key)?,
                     TermEvent::Paste(text) => self.editor.insert(&text),
@@ -171,8 +174,11 @@ impl App {
             self.tick += 1;
             if self.flash.as_ref().is_some_and(|(_, at)| at.elapsed() > FLASH_FOR) {
                 self.flash = None;
+                changed = true;
             }
-            self.draw()?;
+            if changed || self.busy.is_some() {
+                self.draw()?;
+            }
         }
         if self.busy.is_some() {
             self.handle.cancel();

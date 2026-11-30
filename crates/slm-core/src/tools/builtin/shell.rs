@@ -26,6 +26,6 @@ impl Builtin {
         let body = self.budget.clip(out.text.trim_end(), "a narrower command (a filter, `| tail`, one test)");
         let for_model = format!("{}\n({})", if body.is_empty() { "(no output)" } else { &body }, out.status());
         let lines = out.text.lines().map(String::from).collect();
-        Outcome { ok: out.success(), for_model, view: ToolView::Lines(lines) }
+        Outcome { ok: out.success(), refused: false, for_model, view: ToolView::Lines(lines) }
     }
 }
