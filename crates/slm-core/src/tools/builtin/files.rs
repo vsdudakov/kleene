@@ -1,0 +1,244 @@
+//! `read`, `edit` and `write`: the file tools, with their pure parts
+//! (path checks, protection globs, edit apply and path inference) apart.
+
+use super::Builtin;
+use crate::tools::{CallContext, Diff, Outcome, ToolView};
+use serde_json::Value;
+use std::fs;
+use std::path::{Component, Path, PathBuf};
+
+/// Test files no edit may touch: the fix is in the code.
+pub const PROTECTED_TESTS: &[&str] =
+    &["tests/*", "*/tests/*", "test_*.py", "*_test.py", "*.test.ts", "*.test.tsx", "*.spec.ts"];
+
+/// A path the model named, relative to the root, or why it is refused.
+pub fn relative(path: &str) -> Result<String, String> {
+    let trimmed = path.trim().trim_start_matches("./");
+    let p = Path::new(trimmed);
+    if trimmed.is_empty() || p.is_absolute() || p.components().any(|c| matches!(c, Component::ParentDir)) {
+        return Err(format!("`{path}` is not a path inside the project."));
+    }
+    Ok(trimmed.to_string())
+}
+
+/// `fnmatch`-style matching: `*` is any run of characters (slashes too), `?` one.
+pub fn glob_match(pattern: &str, text: &str) -> bool {
+    let (p, t): (Vec<char>, Vec<char>) = (pattern.chars().collect(), text.chars().collect());
+    let (mut pi, mut ti, mut star, mut mark) = (0, 0, None, 0);
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star = Some(pi);
+            mark = ti;
+            pi += 1;
+        } else if let Some(s) = star {
+            pi = s + 1;
+            mark += 1;
+            ti = mark;
+        } else {
+            return false;
+        }
+    }
+    p[pi..].iter().all(|&c| c == '*')
+}
+
+pub fn is_protected(path: &str, globs: &[String]) -> bool {
+    PROTECTED_TESTS.iter().any(|g| glob_match(g, path)) || globs.iter().any(|g| glob_match(g, path))
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Applied {
+    pub text: String,
+    /// The 1-based line where `old` started.
+    pub line: usize,
+}
+
+/// `text` with `old` replaced by `new`, when `old` occurs exactly once.
+pub fn apply_edit(text: &str, old: &str, new: &str) -> Result<Applied, usize> {
+    let count = if old.is_empty() { 0 } else { text.matches(old).count() };
+    if count != 1 {
+        return Err(count);
+    }
+    let at = text.find(old).unwrap_or(0);
+    Ok(Applied { text: text.replacen(old, new, 1), line: text[..at].matches('\n').count() + 1 })
+}
+
+/// The one shown file that holds `old` exactly once: the file a model meant
+/// when it left the path out.
+pub fn infer_path(root: &Path, shown: &[String], old: &str) -> Option<String> {
+    if old.is_empty() {
+        return None;
+    }
+    let mut holders = shown
+        .iter()
+        .filter(|f| fs::read_to_string(root.join(f)).is_ok_and(|t| t.matches(old).count() == 1));
+    let first = holders.next()?;
+    holders.next().is_none().then(|| first.clone())
+}
+
+fn arg<'a>(args: &'a Value, key: &str) -> &'a str {
+    args.get(key).and_then(Value::as_str).unwrap_or_default()
+}
+
+fn line_arg(args: &Value, key: &str) -> Option<usize> {
+    let v = args.get(key)?;
+    v.as_u64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok())).map(|n| n as usize)
+}
+
+impl Builtin {
+    fn existing(&self, path: &str) -> Result<(String, PathBuf), String> {
+        let path = relative(path)?;
+        let full = self.root.join(&path);
+        let meta = fs::metadata(&full).map_err(|_| format!("No file {path}."))?;
+        if !meta.is_file() {
+            return Err(format!("{path} is not a file."));
+        }
+        if meta.len() > self.limits.max_file_bytes {
+            return Err(format!("{path} is {} bytes; too big to read. Use `outline` or `search`.", meta.len()));
+        }
+        Ok((path, full))
+    }
+
+    pub(super) fn read(&self, args: &Value, context: &mut CallContext) -> Outcome {
+        let (path, full) = match self.existing(arg(args, "path")) {
+            Ok(found) => found,
+            Err(why) => return Outcome::failed(why),
+        };
+        let Ok(text) = fs::read_to_string(&full) else { return Outcome::failed(format!("{path} is not text.")) };
+        let lines: Vec<&str> = text.lines().collect();
+        let (start, end) = (line_arg(args, "start"), line_arg(args, "end"));
+        if start.is_none() && end.is_none() {
+            if lines.len() <= self.limits.whole_file_lines {
+                context.saw(&path);
+                return Outcome::done(text.clone(), ToolView::Summary(format!("Read {} lines", lines.len())));
+            }
+            return self.outline_instead(&path, lines.len());
+        }
+        let first = start.unwrap_or(1).max(1);
+        let last = end.unwrap_or(first + self.limits.read_lines - 1).min(lines.len()).min(first + self.limits.read_lines - 1);
+        if first > lines.len() {
+            return Outcome::failed(format!("{path} has {} lines.", lines.len()));
+        }
+        let body = lines[first - 1..last].join("\n");
+        let more = if last < lines.len() { format!("\n… lines {first}–{last} of {}", lines.len()) } else { String::new() };
+        Outcome::done(format!("{body}{more}"), ToolView::Summary(format!("Read lines {first}–{last} of {}", lines.len())))
+    }
+
+    fn outline_instead(&self, path: &str, total: usize) -> Outcome {
+        let outline = self.index.outline(path);
+        let symbols = if outline.is_empty() { "(no symbols indexed)".to_string() } else { outline.join("\n") };
+        let text = format!(
+            "{path} has {total} lines, too many to read whole. Its symbols (:line name [kind]):\n{symbols}\n\
+             Read the part you need with `start` and `end`."
+        );
+        Outcome::done(text, ToolView::Summary(format!("{total} lines: showed the outline")))
+    }
+
+    pub(super) fn edit(&self, args: &Value, context: &CallContext) -> Outcome {
+        let (old, new) = (arg(args, "old"), arg(args, "new"));
+        let named = arg(args, "path");
+        let path = if named.is_empty() {
+            match infer_path(&self.root, &context.shown, old) {
+                Some(p) => p,
+                None => return Outcome::failed("Name the file in `path`."),
+            }
+        } else {
+            named.to_string()
+        };
+        let (path, full) = match self.existing(&path) {
+            Ok(found) => found,
+            Err(why) => return Outcome::failed(why),
+        };
+        if is_protected(&path, &self.protect) {
+            return Outcome::failed(format!("Refused: {path} is a test file; fix the code instead."));
+        }
+        let Ok(text) = fs::read_to_string(&full) else { return Outcome::failed(format!("{path} is not text.")) };
+        let applied = match apply_edit(&text, old, new) {
+            Ok(applied) => applied,
+            Err(count) => {
+                return Outcome::failed(format!(
+                    "`old` occurs {count} times in {path}; copy it exactly from the file, with enough lines to be unique."
+                ));
+            }
+        };
+        if let Err(e) = fs::write(&full, &applied.text) {
+            return Outcome::failed(format!("Could not write {path}: {e}"));
+        }
+        let diff = Diff { path: path.clone(), first_line: applied.line, removed: lines_of(old), added: lines_of(new) };
+        Outcome::done(format!("Edited {path}."), ToolView::Diff(diff))
+    }
+
+    pub(super) fn write(&self, args: &Value, context: &mut CallContext) -> Outcome {
+        let path = match relative(arg(args, "path")) {
+            Ok(p) => p,
+            Err(why) => return Outcome::failed(why),
+        };
+        let full = self.root.join(&path);
+        if full.exists() {
+            return Outcome::failed(format!("{path} exists; change it with `edit`."));
+        }
+        if is_protected(&path, &self.protect) {
+            return Outcome::failed(format!("Refused: {path} is protected."));
+        }
+        let content = arg(args, "content");
+        let written = full.parent().map_or(Ok(()), fs::create_dir_all).and_then(|()| fs::write(&full, content));
+        if let Err(e) = written {
+            return Outcome::failed(format!("Could not write {path}: {e}"));
+        }
+        context.saw(&path);
+        let diff = Diff { path: path.clone(), first_line: 1, removed: Vec::new(), added: lines_of(content) };
+        Outcome::done(format!("Wrote {path}."), ToolView::Diff(diff))
+    }
+}
+
+fn lines_of(text: &str) -> Vec<String> {
+    text.lines().map(String::from).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paths_stay_inside_the_project() {
+        assert_eq!(relative("./src/a.rs"), Ok("src/a.rs".into()));
+        assert!(relative("../x").is_err());
+        assert!(relative("/etc/passwd").is_err());
+        assert!(relative("").is_err());
+    }
+
+    #[test]
+    fn globs_match_like_fnmatch() {
+        assert!(glob_match("tests/*", "tests/a/b.py"));
+        assert!(glob_match("*.test.ts", "src/x.test.ts"));
+        assert!(glob_match("src/check.ts", "src/check.ts"));
+        assert!(glob_match("te?t_*.py", "test_x.py"));
+        assert!(!glob_match("tests/*", "src/tests.rs"));
+        assert!(is_protected("pkg/tests/t.rs", &[]));
+        assert!(is_protected("src/check.ts", &["src/check.ts".into()]));
+        assert!(!is_protected("src/money.ts", &["src/check.ts".into()]));
+    }
+
+    #[test]
+    fn an_edit_needs_one_occurrence_and_knows_its_line() {
+        assert_eq!(apply_edit("a\nb\nc", "b", "B"), Ok(Applied { text: "a\nB\nc".into(), line: 2 }));
+        assert_eq!(apply_edit("x x", "x", "y"), Err(2));
+        assert_eq!(apply_edit("x", "", "y"), Err(0));
+        assert_eq!(apply_edit("Цена: 1", "1", "2").unwrap().text, "Цена: 2");
+    }
+
+    #[test]
+    fn the_path_is_inferred_from_the_one_shown_file_holding_old() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::write(tmp.path().join("a.rs"), "fn a() {}").unwrap();
+        fs::write(tmp.path().join("b.rs"), "fn b() {} fn b2() {}").unwrap();
+        let shown = vec!["a.rs".to_string(), "b.rs".to_string()];
+        assert_eq!(infer_path(tmp.path(), &shown, "fn a()"), Some("a.rs".into()));
+        fs::write(tmp.path().join("c.rs"), "fn a() {}").unwrap();
+        let both = vec!["a.rs".to_string(), "c.rs".to_string()];
+        assert_eq!(infer_path(tmp.path(), &both, "fn a()"), None, "two files hold it");
+        assert_eq!(infer_path(tmp.path(), &shown, "nowhere"), None);
+    }
+}

@@ -1,0 +1,423 @@
+//! Flows: what a run does, as states and rules. A state has one step — the
+//! harness's code, a model call, a question to the person, or a hand-off —
+//! and the first rule from it whose `when` holds picks the next state.
+//! Flows are TOML, compiled and checked like a program before anything runs.
+
+pub mod expr;
+pub mod facts;
+mod library;
+
+pub use library::Library;
+
+use crate::model::Effort;
+use expr::Expr;
+use serde::Deserialize;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// The harness steps: code, no model.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Harness {
+    /// Runs the check; sets `check.*`.
+    Check,
+    /// Puts the failing output and the source it points at in front of the model.
+    Gather,
+    /// Puts the person's message and what it names in front of the model.
+    Context,
+    /// Restores the files as they were before the last model edit.
+    Rollback,
+    /// Says what changed, from the files themselves.
+    Summarize,
+}
+
+impl Harness {
+    const ALL: [(&'static str, Harness); 5] = [
+        ("check", Harness::Check),
+        ("gather", Harness::Gather),
+        ("context", Harness::Context),
+        ("rollback", Harness::Rollback),
+        ("summarize", Harness::Summarize),
+    ];
+
+    fn named(name: &str) -> Option<Harness> {
+        Self::ALL.iter().find(|(n, _)| *n == name).map(|(_, h)| *h)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModelStep {
+    pub tools: Vec<String>,
+    /// A prompt fragment told once, the first time the state is entered.
+    pub prompt: Option<String>,
+    pub effort: Option<Effort>,
+    pub max_tokens: Option<u32>,
+    /// Variants to sample. Read and checked; v1 runs one (see ARCHITECTURE.md).
+    pub samples: u32,
+    /// The context budget of this state's requests, in tokens.
+    pub budget: Option<usize>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Step {
+    Harness(Harness),
+    Model(ModelStep),
+    /// Asks the person and waits for the answer.
+    Person { ask: String },
+    /// Passes the task to a stronger model. v1 stops and tells the person.
+    Handoff { to: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Target {
+    State(String),
+    Done,
+    Stuck,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Rule {
+    pub from: String,
+    pub when: Expr,
+    pub to: Target,
+    /// The effort of the next model call, over the state's own.
+    pub effort: Option<Effort>,
+    /// Told to the model before the next model call.
+    pub note: Option<String>,
+}
+
+/// What the session puts in a flow's system prompt besides its fragment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ContextPart {
+    Memory,
+    RepoMap,
+}
+
+#[derive(Clone, Debug)]
+pub struct Flow {
+    pub name: String,
+    /// The fragment that opens the system prompt.
+    pub system: String,
+    pub context: Vec<ContextPart>,
+    pub start: String,
+    pub states: BTreeMap<String, Step>,
+    pub rules: Vec<Rule>,
+}
+
+impl Flow {
+    /// The first rule from `state` whose `when` holds.
+    pub fn next(&self, state: &str, facts: &facts::Facts) -> Option<&Rule> {
+        self.rules.iter().find(|r| r.from == state && r.when.holds(facts))
+    }
+
+    /// Every fragment it names.
+    pub fn fragments(&self) -> Vec<&str> {
+        let prompts = self.states.values().filter_map(|s| match s {
+            Step::Model(m) => m.prompt.as_deref(),
+            _ => None,
+        });
+        std::iter::once(self.system.as_str()).chain(prompts).collect()
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum FlowError {
+    #[error("no flow `{0}`")]
+    Missing(String),
+    #[error("flow `{name}` is not valid TOML: {error}")]
+    Syntax { name: String, error: String },
+    #[error("flow `{name}`:\n  {}", problems.join("\n  "))]
+    Invalid { name: String, problems: Vec<String> },
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawFlow {
+    name: String,
+    system: String,
+    #[serde(default)]
+    context: Vec<String>,
+    start: String,
+    states: BTreeMap<String, RawState>,
+    #[serde(default)]
+    rules: Vec<RawRule>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawState {
+    step: String,
+    #[serde(default)]
+    tools: Vec<String>,
+    prompt: Option<String>,
+    effort: Option<String>,
+    max_tokens: Option<u32>,
+    samples: Option<u32>,
+    budget: Option<usize>,
+    ask: Option<String>,
+    to: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawRule {
+    from: String,
+    #[serde(default = "always")]
+    when: String,
+    to: String,
+    effort: Option<String>,
+    note: Option<String>,
+}
+
+fn always() -> String {
+    "true".into()
+}
+
+/// What a flow may name: the registry's tools and the fragments that exist.
+pub struct Known<'a> {
+    pub tools: &'a [String],
+    pub fragment: &'a dyn Fn(&str) -> bool,
+}
+
+/// Reads and checks a flow: every name resolves, every state is reachable
+/// from the start, every state can reach an end.
+pub fn compile(name: &str, text: &str, known: &Known<'_>) -> Result<Flow, FlowError> {
+    let raw: RawFlow = toml::from_str(text).map_err(|e| FlowError::Syntax { name: name.into(), error: e.to_string() })?;
+    let mut problems = Vec::new();
+    let states = states_of(&raw, known, &mut problems);
+    let rules = rules_of(&raw, &mut problems);
+    let context = context_of(&raw.context, &mut problems);
+    if !(known.fragment)(&raw.system) {
+        problems.push(format!("system: no prompt fragment `{}`", raw.system));
+    }
+    if !states.contains_key(&raw.start) {
+        problems.push(format!("start: no state `{}`", raw.start));
+    } else if problems.is_empty() {
+        problems.extend(shape_problems(&raw.start, &states, &rules));
+    }
+    if !problems.is_empty() {
+        return Err(FlowError::Invalid { name: raw.name, problems });
+    }
+    Ok(Flow { name: raw.name, system: raw.system, context, start: raw.start, states, rules })
+}
+
+fn states_of(raw: &RawFlow, known: &Known<'_>, problems: &mut Vec<String>) -> BTreeMap<String, Step> {
+    let mut states = BTreeMap::new();
+    for (name, s) in &raw.states {
+        if name == "done" || name == "stuck" {
+            problems.push(format!("state `{name}`: `done` and `stuck` are the ends, not states"));
+            continue;
+        }
+        match step_of(s, known) {
+            Ok(step) => {
+                states.insert(name.clone(), step);
+            }
+            Err(why) => problems.push(format!("state `{name}`: {why}")),
+        }
+    }
+    states
+}
+
+fn step_of(s: &RawState, known: &Known<'_>) -> Result<Step, String> {
+    if let Some(h) = s.step.strip_prefix("harness:") {
+        return Harness::named(h).map(Step::Harness).ok_or_else(|| {
+            let names: Vec<_> = Harness::ALL.iter().map(|(n, _)| *n).collect();
+            format!("no harness step `{h}` (there are {})", names.join(", "))
+        });
+    }
+    match s.step.as_str() {
+        "model" => model_step(s, known).map(Step::Model),
+        "person" => s.ask.clone().map(|ask| Step::Person { ask }).ok_or_else(|| "a person step needs `ask`".into()),
+        "handoff" => Ok(Step::Handoff { to: s.to.clone().unwrap_or_else(|| "a stronger model".into()) }),
+        other => Err(format!("unknown step `{other}`: harness:<name>, model, person or handoff")),
+    }
+}
+
+fn model_step(s: &RawState, known: &Known<'_>) -> Result<ModelStep, String> {
+    if let Some(t) = s.tools.iter().find(|t| !known.tools.contains(t)) {
+        return Err(format!("no tool `{t}`"));
+    }
+    if let Some(p) = s.prompt.as_deref().filter(|p| !(known.fragment)(p)) {
+        return Err(format!("no prompt fragment `{p}`"));
+    }
+    let samples = s.samples.unwrap_or(1);
+    if samples == 0 {
+        return Err("`samples` is at least 1".into());
+    }
+    Ok(ModelStep {
+        tools: s.tools.clone(),
+        prompt: s.prompt.clone(),
+        effort: s.effort.as_deref().map(str::parse).transpose()?,
+        max_tokens: s.max_tokens,
+        samples,
+        budget: s.budget,
+    })
+}
+
+fn rules_of(raw: &RawFlow, problems: &mut Vec<String>) -> Vec<Rule> {
+    let mut rules = Vec::new();
+    for (i, r) in raw.rules.iter().enumerate() {
+        let at = format!("rule {} ({} → {})", i + 1, r.from, r.to);
+        if !raw.states.contains_key(&r.from) {
+            problems.push(format!("{at}: no state `{}`", r.from));
+        }
+        let to = match r.to.as_str() {
+            "done" => Target::Done,
+            "stuck" => Target::Stuck,
+            s if raw.states.contains_key(s) => Target::State(s.into()),
+            s => {
+                problems.push(format!("{at}: leads to no state `{s}`"));
+                continue;
+            }
+        };
+        let effort = match r.effort.as_deref().map(str::parse).transpose() {
+            Ok(e) => e,
+            Err(why) => {
+                problems.push(format!("{at}: {why}"));
+                None
+            }
+        };
+        match expr::parse(&r.when) {
+            Ok(when) => rules.push(Rule { from: r.from.clone(), when, to, effort, note: r.note.clone() }),
+            Err(why) => problems.push(format!("{at}: {why}")),
+        }
+    }
+    rules
+}
+
+fn context_of(names: &[String], problems: &mut Vec<String>) -> Vec<ContextPart> {
+    names
+        .iter()
+        .filter_map(|n| match n.as_str() {
+            "memory" => Some(ContextPart::Memory),
+            "repo_map" => Some(ContextPart::RepoMap),
+            other => {
+                problems.push(format!("context: unknown part `{other}` (memory, repo_map)"));
+                None
+            }
+        })
+        .collect()
+}
+
+/// States the start cannot reach, and states from which no end can be reached.
+fn shape_problems(start: &str, states: &BTreeMap<String, Step>, rules: &[Rule]) -> Vec<String> {
+    let mut problems = Vec::new();
+    let reached = reachable(start, rules);
+    for name in states.keys().filter(|n| !reached.contains(n.as_str())) {
+        problems.push(format!("state `{name}` cannot be reached from `{start}`"));
+    }
+    for name in states.keys().filter(|n| reached.contains(n.as_str())) {
+        if !rules.iter().any(|r| &r.from == name) {
+            problems.push(format!("state `{name}` has no rule out of it"));
+        } else if !reaches_an_end(name, rules) {
+            problems.push(format!("state `{name}` has no path to `done` or `stuck`"));
+        }
+    }
+    problems
+}
+
+fn reachable<'a>(start: &'a str, rules: &'a [Rule]) -> BTreeSet<&'a str> {
+    let mut seen = BTreeSet::from([start]);
+    let mut queue = vec![start];
+    while let Some(s) = queue.pop() {
+        for r in rules.iter().filter(|r| r.from == s) {
+            if let Target::State(t) = &r.to {
+                if seen.insert(t.as_str()) {
+                    queue.push(t);
+                }
+            }
+        }
+    }
+    seen
+}
+
+fn reaches_an_end(from: &str, rules: &[Rule]) -> bool {
+    let reached = reachable(from, rules);
+    rules.iter().any(|r| reached.contains(r.from.as_str()) && matches!(r.to, Target::Done | Target::Stuck))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn known_tools() -> Vec<String> {
+        vec!["edit".into(), "read".into()]
+    }
+
+    fn check(text: &str) -> Result<Flow, FlowError> {
+        let tools = known_tools();
+        compile("t", text, &Known { tools: &tools, fragment: &|f| f == "fix.md" })
+    }
+
+    const GOOD: &str = r#"
+        name = "t"
+        system = "fix.md"
+        start = "check"
+        [states.check]
+        step = "harness:check"
+        [states.edit]
+        step = "model"
+        tools = ["edit"]
+        effort = "medium"
+        [[rules]]
+        from = "check"
+        when = "check.passes"
+        to = "done"
+        [[rules]]
+        from = "check"
+        to = "edit"
+        [[rules]]
+        from = "edit"
+        when = "turns >= 8"
+        to = "stuck"
+        [[rules]]
+        from = "edit"
+        to = "check"
+        effort = "high"
+    "#;
+
+    #[test]
+    fn a_good_flow_compiles_and_picks_the_first_matching_rule() {
+        let flow = check(GOOD).unwrap();
+        assert_eq!(flow.start, "check");
+        let mut f = facts::Facts::default();
+        assert_eq!(flow.next("check", &f).unwrap().to, Target::State("edit".into()));
+        f.set("check.passes");
+        assert_eq!(flow.next("check", &f).unwrap().to, Target::Done);
+        assert_eq!(flow.next("edit", &f).unwrap().effort, Some(Effort::High));
+    }
+
+    fn problems(text: &str) -> String {
+        match check(text) {
+            Err(FlowError::Invalid { problems, .. }) => problems.join("\n"),
+            other => panic!("expected problems, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn names_that_do_not_resolve_are_reported() {
+        let bad = GOOD
+            .replace(r#"tools = ["edit"]"#, r#"tools = ["shell"]"#)
+            .replace(r#"to = "check"
+        effort"#, r#"to = "nowhere"
+        effort"#)
+            .replace("harness:check", "harness:test");
+        let found = problems(&bad);
+        assert!(found.contains("no tool `shell`"), "{found}");
+        assert!(found.contains("leads to no state `nowhere`"), "{found}");
+        assert!(found.contains("no harness step `test`"), "{found}");
+        assert!(problems(&GOOD.replace(r#"start = "check""#, r#"start = "begin""#)).contains("start: no state"));
+        assert!(problems(&GOOD.replace("turns >= 8", "turnz >= 8")).contains("unknown fact `turnz`"));
+    }
+
+    #[test]
+    fn shape_errors_are_reported() {
+        let unreachable = format!("{GOOD}\n[states.lonely]\nstep = \"harness:gather\"\n[[rules]]\nfrom = \"lonely\"\nto = \"done\"\n");
+        assert!(problems(&unreachable).contains("`lonely` cannot be reached"));
+        let endless = GOOD.replace(r#"when = "check.passes"
+        to = "done""#, r#"when = "check.passes"
+        to = "edit""#).replace(r#"when = "turns >= 8"
+        to = "stuck""#, r#"when = "turns >= 8"
+        to = "check""#);
+        assert!(problems(&endless).contains("no path to `done` or `stuck`"));
+        assert!(matches!(check("name = 1"), Err(FlowError::Syntax { .. })));
+    }
+}

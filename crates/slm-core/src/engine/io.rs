@@ -1,0 +1,86 @@
+//! The engine's link to its caller: events out, answers and the mode in,
+//! and the gate that decides each tool call by the mode and the answers.
+
+use crate::config::Mode;
+use crate::events::{Answer, Event};
+use crate::tools::{Admission, Diff, Effect, Gate, ToolSpec, ToolView};
+use serde_json::Value;
+use std::collections::BTreeSet;
+
+/// What the engine needs from whoever runs it.
+pub trait Io {
+    fn emit(&mut self, event: Event);
+    /// Waits for the answer to the question emitted with `id`.
+    fn answer(&mut self, id: u64) -> Answer;
+    /// The mode now; the person may change it while a run works.
+    fn mode(&mut self) -> Mode;
+}
+
+/// Yeses that last the session.
+#[derive(Clone, Debug, Default)]
+pub struct Permissions {
+    pub commands: BTreeSet<String>,
+    pub edits: bool,
+}
+
+/// One call's gate: the mode, the lasting yeses, else the person.
+pub(super) struct Asker<'a> {
+    pub io: &'a mut dyn Io,
+    pub permissions: &'a mut Permissions,
+    pub next_id: &'a mut u64,
+    pub log: &'a mut dyn FnMut(&Event),
+}
+
+impl Asker<'_> {
+    fn emit(&mut self, event: Event) {
+        (self.log)(&event);
+        self.io.emit(event);
+    }
+}
+
+impl Gate for Asker<'_> {
+    fn admit(&mut self, spec: &ToolSpec, title: &str, args: &Value) -> Admission {
+        let command = args.get("command").and_then(Value::as_str).unwrap_or_default().trim().to_string();
+        let allowed = match (self.io.mode(), spec.effect) {
+            (_, Effect::Observe) | (Mode::Auto, _) | (Mode::AcceptEdits, Effect::Change) => true,
+            (Mode::Plan, Effect::Change) => {
+                return Admission::Refuse("Plan mode: nothing may be changed. Answer with the plan.".into());
+            }
+            (_, Effect::Change) => self.permissions.edits,
+            (_, Effect::Execute) => self.permissions.commands.contains(&command),
+        };
+        if allowed {
+            return Admission::Allow;
+        }
+        *self.next_id += 1;
+        let id = *self.next_id;
+        let question = match spec.effect {
+            Effect::Execute => format!("Do you want to run {command}?"),
+            _ => format!("Do you want to make this change: {title}?"),
+        };
+        self.emit(Event::PermissionAsked { id, title: title.into(), question, effect: spec.effect, preview: preview(args) });
+        match self.io.answer(id) {
+            Answer::Yes | Answer::Text { .. } => Admission::Allow,
+            Answer::Always => {
+                if spec.effect == Effect::Execute {
+                    self.permissions.commands.insert(command);
+                } else {
+                    self.permissions.edits = true;
+                }
+                Admission::Allow
+            }
+            Answer::No { say } => Admission::Refuse(match say.filter(|s| !s.trim().is_empty()) {
+                Some(say) => format!("The person said no, and: {say}"),
+                None => "The person said no. Stop and wait for what they say next.".into(),
+            }),
+        }
+    }
+}
+
+/// The change an `edit` or `write` would make, for the question.
+fn preview(args: &Value) -> Option<ToolView> {
+    let text = |k: &str| args.get(k).and_then(Value::as_str).map(|t| t.lines().map(String::from).collect::<Vec<_>>());
+    let path = args.get("path").and_then(Value::as_str).unwrap_or_default().to_string();
+    let added = text("new").or_else(|| text("content"))?;
+    Some(ToolView::Diff(Diff { path, first_line: 0, removed: text("old").unwrap_or_default(), added }))
+}

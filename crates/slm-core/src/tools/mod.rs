@@ -1,0 +1,127 @@
+//! Tools the model calls. Tools come from providers ([`ToolProvider`]); the
+//! [`ToolRegistry`] merges them, offers a set per conversation, applies
+//! permissions and routes calls. [`builtin::Builtin`] is the only provider now;
+//! an MCP client would be another (see ARCHITECTURE.md, "Extending: MCP").
+
+pub mod builtin;
+mod registry;
+
+pub use registry::{Admission, Gate, ToolRegistry};
+
+use crate::interrupt::Interrupt;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// What a call does to the world, which decides whether it asks first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Effect {
+    /// Reads or remembers; never asks.
+    Observe,
+    /// Changes files.
+    Change,
+    /// Runs a command.
+    Execute,
+}
+
+/// A tool as a provider describes it.
+#[derive(Clone, Debug)]
+pub struct ToolSpec {
+    pub name: String,
+    /// How a person reads it: `Read`, `Update`, `Shell`.
+    pub label: String,
+    pub description: String,
+    /// The JSON schema of its arguments.
+    pub parameters: Value,
+    pub effect: Effect,
+    /// The argument shown after the label: `Read(src/main.rs)`.
+    pub subject: Option<String>,
+}
+
+impl ToolSpec {
+    /// `Label(subject)` for one call.
+    pub fn title(&self, args: &Value) -> String {
+        let subject = self.subject.as_deref().and_then(|key| args.get(key)).map(|v| match v {
+            Value::String(s) => s.lines().next().unwrap_or_default().to_string(),
+            other => other.to_string(),
+        });
+        match subject {
+            Some(s) if !s.is_empty() => format!("{}({s})", self.label),
+            _ => self.label.clone(),
+        }
+    }
+
+    /// The function entry of a request's `tools`.
+    pub fn schema(&self) -> Value {
+        serde_json::json!({"type": "function", "function": {
+            "name": self.name, "description": self.description, "parameters": self.parameters}})
+    }
+}
+
+/// What one call came to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Outcome {
+    pub ok: bool,
+    /// What the model is told.
+    pub for_model: String,
+    /// What a person is shown.
+    pub view: ToolView,
+}
+
+impl Outcome {
+    pub fn done(for_model: impl Into<String>, view: ToolView) -> Outcome {
+        Outcome { ok: true, for_model: for_model.into(), view }
+    }
+
+    pub fn failed(message: impl Into<String>) -> Outcome {
+        let message = message.into();
+        Outcome { ok: false, view: ToolView::Summary(message.clone()), for_model: message }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
+pub enum ToolView {
+    /// One line: `Read 42 lines`.
+    Summary(String),
+    /// Output a person may glance at; the UI shows its start.
+    Lines(Vec<String>),
+    Diff(Diff),
+}
+
+/// One replacement in a file, for showing.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Diff {
+    pub path: String,
+    /// The 1-based line where `removed` started.
+    pub first_line: usize,
+    pub removed: Vec<String>,
+    pub added: Vec<String>,
+}
+
+/// What a call carries besides its arguments.
+pub struct CallContext {
+    pub interrupt: Interrupt,
+    /// Files the model has been shown in full, for an edit that names no path.
+    pub shown: Vec<String>,
+}
+
+impl CallContext {
+    pub fn new(interrupt: Interrupt) -> CallContext {
+        CallContext { interrupt, shown: Vec::new() }
+    }
+
+    pub fn saw(&mut self, path: &str) {
+        if !self.shown.iter().any(|p| p == path) {
+            self.shown.push(path.to_string());
+        }
+    }
+}
+
+/// A source of tools: the built-in ones now, an MCP server later.
+pub trait ToolProvider: Send {
+    fn specs(&self) -> Vec<ToolSpec>;
+
+    /// Runs `name`; `None` when the provider has no such tool.
+    fn call(&mut self, name: &str, args: &Value, context: &mut CallContext) -> Option<Outcome>;
+}

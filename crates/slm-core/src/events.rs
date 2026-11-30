@@ -1,0 +1,174 @@
+//! What a run tells its caller ([`Event`]), what the caller sends back
+//! ([`Command`], [`Answer`]), and how a run ends ([`RunResult`]). All of it
+//! serializes to JSON, so an embedder can log or forward it as it is.
+
+use crate::config::Mode;
+use crate::model::Effort;
+use crate::tools::{Effect, ToolView};
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Event {
+    RunStarted { run: String, flow: String },
+    StateEntered { state: String },
+    ModelStarted { effort: Effort },
+    /// While a reply streams: what it is doing and how many tokens came.
+    ModelProgress { phase: Phase, tokens: u64 },
+    /// The reasoning of one reply, once it is complete.
+    Thought { text: String, seconds: f64 },
+    /// The words of one reply, once it is complete (markdown).
+    Answer { text: String },
+    ToolStarted { title: String },
+    ToolFinished { title: String, ok: bool, view: ToolView },
+    /// A call waits for [`Command::Answer`] with this id.
+    PermissionAsked { id: u64, title: String, question: String, effect: Effect, preview: Option<ToolView> },
+    /// A person step waits for [`Command::Answer`] with this id and [`Answer::Text`].
+    PersonAsked { id: u64, question: String },
+    Note { tone: Tone, text: String },
+    RunFinished { result: RunResult },
+    /// The session's settings, after a command changed them or on request.
+    Settings { mode: Mode, effort: Effort, model: String },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Phase {
+    Thinking,
+    Writing,
+    Calling,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Tone {
+    Info,
+    Warning,
+    Error,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Command {
+    /// Runs a flow on a task. The chat flow continues the session's conversation.
+    Start { flow: String, task: String },
+    Answer { id: u64, answer: Answer },
+    /// Stops the run in progress (an embedder also raises the interrupt).
+    Cancel,
+    SetMode { mode: Mode },
+    SetEffort { effort: Effort },
+    SetModel { model: String },
+    /// Starts a new conversation.
+    Clear,
+    /// Reports the memory blocks as a note.
+    ShowMemory,
+    /// Reports the endpoint's models as a note.
+    ListModels,
+    Shutdown,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Answer {
+    Yes,
+    /// Yes, and the same command or edits never ask again this session.
+    Always,
+    No { say: Option<String> },
+    Text { text: String },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Status {
+    Done,
+    Stuck,
+    Cancelled,
+    Failed,
+}
+
+impl Status {
+    pub fn word(self) -> &'static str {
+        match self {
+            Status::Done => "done",
+            Status::Stuck => "stuck",
+            Status::Cancelled => "cancelled",
+            Status::Failed => "failed",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Stats {
+    pub elapsed_ms: u64,
+    pub model_calls: u32,
+    pub tool_calls: u32,
+    pub tokens_sent: u64,
+    pub tokens_received: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunResult {
+    pub run: String,
+    pub flow: String,
+    pub status: Status,
+    /// Why it stopped, when it did not finish.
+    pub reason: Option<String>,
+    pub summary: String,
+    pub files_changed: Vec<String>,
+    pub stats: Stats,
+}
+
+impl RunResult {
+    /// The final report, ending with the `Outcome: <word>` line.
+    pub fn report(&self) -> String {
+        let mut out = String::new();
+        if !self.summary.is_empty() {
+            out.push_str(&format!("{}\n", self.summary));
+        }
+        if let Some(reason) = &self.reason {
+            out.push_str(&format!("Stopped: {reason}\n"));
+        }
+        if !self.files_changed.is_empty() {
+            out.push_str(&format!("Changed: {}\n", self.files_changed.join(", ")));
+        }
+        let s = &self.stats;
+        out.push_str(&format!(
+            "Took {:.1}s, {} model calls, {} tokens sent.\nOutcome: {}",
+            s.elapsed_ms as f64 / 1000.0,
+            s.model_calls,
+            s.tokens_sent,
+            self.status.word()
+        ));
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn events_and_commands_are_json() {
+        let e = Event::ToolFinished { title: "Read(a)".into(), ok: true, view: ToolView::Summary("Read 3 lines".into()) };
+        let text = serde_json::to_string(&e).unwrap();
+        assert!(text.starts_with(r#"{"type":"tool_finished""#), "{text}");
+        let c: Command = serde_json::from_str(r#"{"type":"answer","id":3,"answer":{"type":"always"}}"#).unwrap();
+        assert_eq!(c, Command::Answer { id: 3, answer: Answer::Always });
+    }
+
+    #[test]
+    fn the_report_ends_with_the_outcome() {
+        let r = RunResult {
+            run: "r".into(),
+            flow: "fix".into(),
+            status: Status::Done,
+            reason: None,
+            summary: "Fixed the discount.".into(),
+            files_changed: vec!["src/a.rs".into()],
+            stats: Stats { elapsed_ms: 5800, model_calls: 2, ..Stats::default() },
+        };
+        let report = r.report();
+        assert!(report.starts_with("Fixed the discount.\nChanged: src/a.rs\nTook 5.8s, 2 model calls"));
+        assert!(report.ends_with("\nOutcome: done"));
+    }
+}

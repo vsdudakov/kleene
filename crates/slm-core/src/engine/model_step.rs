@@ -1,0 +1,202 @@
+//! A model state: one model call with the state's tools, then its tool calls
+//! through the registry. Sets `model.*`, `edit.*`, `loop.detected` and, for a
+//! check run through `shell`, `check.*`.
+
+use super::io::Asker;
+use super::{Engine, Run, Stop};
+use crate::budget::Budget;
+use crate::events::{Event, Phase};
+use crate::flow::ModelStep;
+use crate::flow::facts::OUTCOME_PREFIX;
+use crate::model::{Delta, Reply, Request, ToolCall};
+use crate::tools::{Effect, Outcome};
+use regex::Regex;
+use serde_json::Value;
+use std::sync::LazyLock;
+use std::time::Instant;
+
+/// Progress is reported at most every this many tokens.
+const PROGRESS_EVERY: u64 = 8;
+
+static OUTCOME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)^\s*Outcome:\s*(\w+)").expect("valid regex"));
+static SUMMARY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"Summary:\s*(.+)").expect("valid regex"));
+
+impl Engine<'_> {
+    pub(super) fn model_step(&mut self, step: &ModelStep, run: &mut Run<'_>) -> Result<(), Stop> {
+        self.prepare(step, run);
+        let reply = self.ask(step, run)?;
+        self.read_reply(&reply, run);
+        run.conversation.push_reply(&reply);
+        if reply.interrupted {
+            return Err(Stop::Cancelled);
+        }
+        if reply.tool_calls.is_empty() {
+            run.facts.set("model.answered");
+            return Ok(());
+        }
+        run.facts.set("model.called_tools");
+        run.changes.new_checkpoint();
+        let mut checkpointed = false;
+        for (i, call) in reply.tool_calls.iter().enumerate() {
+            if self.interrupt.is_raised() {
+                for skipped in &reply.tool_calls[i..] {
+                    run.conversation.push_tool(&skipped.id, "(interrupted)");
+                }
+                return Err(Stop::Cancelled);
+            }
+            if !checkpointed && self.tools.find(&call.name).is_some_and(|s| s.effect == Effect::Change) {
+                run.check_before_edit.clone_from(&run.last_check);
+                checkpointed = true;
+            }
+            let result = self.call_tool(call, step, run);
+            run.conversation.push_tool(&call.id, &result);
+        }
+        Ok(())
+    }
+
+    /// The fragment, a rule's note, and room in the context before the call.
+    fn prepare(&mut self, step: &ModelStep, run: &mut Run<'_>) {
+        if let Some(name) = &step.prompt {
+            if run.told.insert(name.clone()) {
+                if let Some(text) = self.library.fragment(name) {
+                    run.conversation.tell(&text);
+                }
+            }
+        }
+        if let Some(note) = run.note.take() {
+            run.conversation.tell(&note);
+        }
+        run.conversation.compact(&self.budget(step));
+    }
+
+    fn budget(&self, step: &ModelStep) -> Budget {
+        let mut budget = self.config.budget;
+        if let Some(tokens) = step.budget {
+            budget.context_tokens = tokens;
+        }
+        if let Some(answer) = step.max_tokens {
+            budget.answer_tokens = answer as usize;
+        }
+        budget
+    }
+
+    fn ask(&mut self, step: &ModelStep, run: &mut Run<'_>) -> Result<Reply, Stop> {
+        let effort = run.effort.take().or(step.effort).unwrap_or(self.config.effort);
+        let tools = self.tools.schemas(&step.tools);
+        let request = Request {
+            messages: run.conversation.messages(),
+            tools: &tools,
+            effort,
+            max_tokens: step.max_tokens.unwrap_or(self.config.budget.answer_tokens as u32),
+        };
+        run.log.write(&Event::ModelStarted { effort });
+        self.io.emit(Event::ModelStarted { effort });
+        let started = Instant::now();
+        let mut thinking_ended: Option<Instant> = None;
+        let mut tokens = 0u64;
+        let mut phase = Phase::Thinking;
+        let io = &mut *self.io;
+        let answer = self.model.complete(&request, self.interrupt, &mut |delta| {
+            tokens += 1;
+            let now = match delta {
+                Delta::Reasoning(_) => Phase::Thinking,
+                Delta::Text(_) => Phase::Writing,
+                Delta::Tool(_) => Phase::Calling,
+            };
+            if now != Phase::Thinking && thinking_ended.is_none() {
+                thinking_ended = Some(Instant::now());
+            }
+            if now != phase || tokens % PROGRESS_EVERY == 0 {
+                phase = now;
+                io.emit(Event::ModelProgress { phase, tokens });
+            }
+        });
+        let reply = answer.map_err(|e| Stop::Failed(e.to_string()))?;
+        run.stats.model_calls += 1;
+        run.facts.count("turns", 1);
+        let usage = reply.usage.unwrap_or_default();
+        run.stats.tokens_sent += usage.prompt;
+        run.stats.tokens_received += if usage.completion > 0 { usage.completion } else { tokens };
+        if !reply.reasoning.trim().is_empty() {
+            let seconds = thinking_ended.unwrap_or_else(Instant::now).duration_since(started).as_secs_f64();
+            self.emit(run, Event::Thought { text: reply.reasoning.trim().to_string(), seconds });
+        }
+        Ok(reply)
+    }
+
+    /// The words of a reply: shown, its `Summary:` kept, its `Outcome:` a fact.
+    fn read_reply(&mut self, reply: &Reply, run: &mut Run<'_>) {
+        let text = reply.content.trim();
+        if text.is_empty() {
+            return;
+        }
+        if let Some(c) = SUMMARY.captures(text) {
+            run.summary = Some(c[1].trim().to_string());
+        }
+        if let Some(c) = OUTCOME.captures(text) {
+            run.facts.set(&format!("{OUTCOME_PREFIX}{}", c[1].to_lowercase()));
+        }
+        self.emit(run, Event::Answer { text: text.to_string() });
+    }
+
+    /// One tool call, start to end; returns what the model is told.
+    fn call_tool(&mut self, call: &ToolCall, step: &ModelStep, run: &mut Run<'_>) -> String {
+        let title = self.tools.title(call);
+        run.stats.tool_calls += 1;
+        let args = call.args();
+        if !run.seen_calls.insert(signature(call, &args)) {
+            run.facts.set("loop.detected");
+            run.facts.count("loops", 1);
+            return "You made this exact call before; its result is above.".into();
+        }
+        let spec = self.tools.find(&call.name).cloned();
+        if let Some(path) = args.get("path").and_then(Value::as_str) {
+            if spec.as_ref().is_some_and(|s| s.effect == Effect::Change) {
+                run.changes.keep(&self.config.root, path.trim_start_matches("./"));
+            }
+        } else if spec.as_ref().is_some_and(|s| s.effect == Effect::Change) {
+            for path in run.context.shown.clone() {
+                run.changes.keep(&self.config.root, &path);
+            }
+        }
+        self.emit(run, Event::ToolStarted { title: title.clone() });
+        let outcome = self.gated_call(call, step, run);
+        self.read_outcome(spec.as_ref().map(|s| (s.effect, s.name.as_str())), &args, &outcome, run);
+        let for_model = self.config.budget.clip(&outcome.for_model, "a narrower call");
+        self.emit(run, Event::ToolFinished { title, ok: outcome.ok, view: outcome.view });
+        for_model
+    }
+
+    fn gated_call(&mut self, call: &ToolCall, step: &ModelStep, run: &mut Run<'_>) -> Outcome {
+        let log = &mut run.log;
+        let mut write = |e: &Event| log.write(e);
+        let mut asker =
+            Asker { io: &mut *self.io, permissions: &mut *self.permissions, next_id: &mut run.next_id, log: &mut write };
+        self.tools.call(call, &step.tools, &mut asker, &mut run.context)
+    }
+
+    fn read_outcome(&mut self, spec: Option<(Effect, &str)>, args: &Value, outcome: &Outcome, run: &mut Run<'_>) {
+        match spec {
+            Some((Effect::Change, _)) if outcome.ok => {
+                // The files changed: reading them again is no loop.
+                run.seen_calls.clear();
+                run.facts.set("edit.applied");
+                run.facts.count("edits", 1);
+            }
+            Some((Effect::Change, _)) => run.facts.set("edit.refused"),
+            Some((Effect::Execute, "shell")) => {
+                let command = args.get("command").and_then(Value::as_str).unwrap_or_default();
+                if super::harness::check::is_check_command(command) {
+                    run.facts.checked(outcome.ok);
+                    run.facts.count("checks", 1);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// A call's name and arguments, the same however the JSON was spaced.
+fn signature(call: &ToolCall, args: &Value) -> String {
+    format!("{}:{args}", call.name)
+}

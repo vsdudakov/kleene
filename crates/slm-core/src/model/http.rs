@@ -1,0 +1,130 @@
+//! The OpenAI-compatible endpoint: `POST /chat/completions` streamed, `GET /models`.
+
+use super::stream::{Accumulator, Sse, SseItem};
+use super::{Delta, Model, ModelError, Reply, Request};
+use crate::interrupt::Interrupt;
+use serde_json::{Value, json};
+use std::io::{BufRead, BufReader};
+use std::time::Duration;
+
+pub struct HttpModel {
+    base_url: String,
+    model: String,
+    agent: ureq::Agent,
+}
+
+impl HttpModel {
+    pub fn new(base_url: &str, model: &str) -> HttpModel {
+        let agent = ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(10))
+            .timeout_read(Duration::from_secs(600))
+            .build();
+        HttpModel { base_url: base_url.trim_end_matches('/').to_string(), model: model.to_string(), agent }
+    }
+
+    /// The models the endpoint serves.
+    pub fn list(&self) -> Result<Vec<String>, ModelError> {
+        let answer: Value = self
+            .agent
+            .get(&format!("{}/models", self.base_url))
+            .call()
+            .map_err(refusal)?
+            .into_json()
+            .map_err(|e| ModelError::Stream(e.to_string()))?;
+        let ids = answer["data"].as_array().into_iter().flatten();
+        Ok(ids.filter_map(|m| m["id"].as_str().map(String::from)).collect())
+    }
+
+    fn body(&self, request: &Request<'_>) -> Value {
+        json!({
+            "model": self.model,
+            "messages": request.messages,
+            "tools": request.tools,
+            "max_tokens": request.max_tokens,
+            "temperature": 1.0,
+            "top_p": 1.0,
+            "reasoning_effort": request.effort.as_str(),
+            "stream": true,
+            "stream_options": {"include_usage": true},
+        })
+    }
+}
+
+impl Model for HttpModel {
+    fn name(&self) -> &str {
+        &self.model
+    }
+
+    fn complete(
+        &self,
+        request: &Request<'_>,
+        interrupt: &Interrupt,
+        on: &mut dyn FnMut(&Delta),
+    ) -> Result<Reply, ModelError> {
+        let response = self
+            .agent
+            .post(&format!("{}/chat/completions", self.base_url))
+            .send_json(self.body(request))
+            .map_err(refusal)?;
+        read_stream(BufReader::new(response.into_reader()), interrupt, on)
+    }
+}
+
+fn read_stream(
+    mut reader: impl BufRead,
+    interrupt: &Interrupt,
+    on: &mut dyn FnMut(&Delta),
+) -> Result<Reply, ModelError> {
+    let mut sse = Sse::default();
+    let mut acc = Accumulator::default();
+    let mut line = String::new();
+    loop {
+        if interrupt.is_raised() {
+            acc.reply.interrupted = true;
+            break;
+        }
+        line.clear();
+        let read = reader.read_line(&mut line).map_err(|e| ModelError::Stream(e.to_string()))?;
+        let item = if read == 0 { sse.finish() } else { sse.line(&line) };
+        match item {
+            Some(SseItem::Data(data)) => {
+                let Ok(chunk) = serde_json::from_str::<Value>(&data) else { continue };
+                if let Some(error) = chunk.get("error") {
+                    return Err(ModelError::Stream(error.to_string()));
+                }
+                acc.chunk(&chunk).iter().for_each(&mut *on);
+            }
+            Some(SseItem::Done) => break,
+            None if read == 0 => break,
+            None => {}
+        }
+    }
+    Ok(acc.finish())
+}
+
+fn refusal(error: ureq::Error) -> ModelError {
+    match error {
+        ureq::Error::Status(status, response) => {
+            let body = response.into_string().unwrap_or_default().chars().take(300).collect();
+            ModelError::Refused { status, body }
+        }
+        other => ModelError::Unreachable(other.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stream_reads_to_a_reply_and_stops_on_interrupt() {
+        let text = "data: {\"choices\":[{\"delta\":{\"content\":\"a\"}}]}\n\ndata: [DONE]\n\n";
+        let mut seen = Vec::new();
+        let reply = read_stream(text.as_bytes(), &Interrupt::default(), &mut |d| seen.push(d.clone())).unwrap();
+        assert_eq!(reply.content, "a");
+        assert_eq!(seen, vec![Delta::Text("a".into())]);
+        let stopped = Interrupt::default();
+        stopped.raise();
+        assert!(read_stream(text.as_bytes(), &stopped, &mut |_| {}).unwrap().interrupted);
+    }
+}

@@ -1,0 +1,91 @@
+//! Everything the core needs from outside, passed in. The core reads no
+//! environment variable and no home directory of its own.
+
+use crate::budget::Budget;
+use crate::memory::MemoryDirs;
+use crate::model::Effort;
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+use std::time::Duration;
+
+#[derive(Clone, Debug)]
+pub struct Config {
+    /// The project the session works in.
+    pub root: PathBuf,
+    pub endpoint: Endpoint,
+    /// The effort a model state uses when its flow names none.
+    pub effort: Effort,
+    pub budget: Budget,
+    pub limits: Limits,
+    pub memory: MemoryDirs,
+    /// Where flows and prompt fragments are looked up, first match wins;
+    /// the built-in ones come after these.
+    pub flow_dirs: Vec<PathBuf>,
+    /// Where each run writes its log (`<id>.jsonl`); `None` writes none.
+    pub runs_dir: Option<PathBuf>,
+    /// The fix check; `None` detects one from the project's files.
+    pub check: Option<String>,
+    /// Globs of files no edit may touch, besides the usual test files.
+    pub protect: Vec<String>,
+    pub mode: Mode,
+}
+
+/// The OpenAI-compatible endpoint.
+#[derive(Clone, Debug)]
+pub struct Endpoint {
+    pub base_url: String,
+    pub model: String,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    pub shell_timeout: Duration,
+    pub check_timeout: Duration,
+    /// Files up to this many lines are read whole; longer ones by outline and range.
+    pub whole_file_lines: usize,
+    /// The most lines one `read` returns.
+    pub read_lines: usize,
+    /// Files bigger than this are never read.
+    pub max_file_bytes: u64,
+    /// A run stops after this many state changes, whatever its rules say.
+    pub max_transitions: usize,
+}
+
+impl Default for Limits {
+    fn default() -> Limits {
+        Limits {
+            shell_timeout: Duration::from_secs(120),
+            check_timeout: Duration::from_secs(900),
+            whole_file_lines: 250,
+            read_lines: 200,
+            max_file_bytes: 1 << 20,
+            max_transitions: 80,
+        }
+    }
+}
+
+/// What may happen without asking.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Mode {
+    /// Ask before every edit and command.
+    #[default]
+    Ask,
+    /// Edits go ahead; commands ask.
+    AcceptEdits,
+    /// Nothing is changed; the model plans.
+    Plan,
+    /// Edits and commands go ahead.
+    Auto,
+}
+
+impl Mode {
+    /// The next mode on Shift+Tab. `Auto` is reached only by asking for it at start.
+    pub fn cycled(self) -> Mode {
+        match self {
+            Mode::Ask => Mode::AcceptEdits,
+            Mode::AcceptEdits => Mode::Plan,
+            Mode::Plan | Mode::Auto => Mode::Ask,
+        }
+    }
+}

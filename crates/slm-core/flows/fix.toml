@@ -1,0 +1,96 @@
+# The fix loop: the harness runs the check, gathers the source the failure
+# points at, and re-runs the check after every edit. The model only edits.
+name = "fix"
+system = "fix.md"
+context = ["memory"]
+start = "check"
+
+[states.check]
+step = "harness:check"
+
+[states.gather]
+step = "harness:gather"
+
+[states.edit]
+step = "model"
+tools = ["edit", "read", "symbol", "search", "outline"]
+effort = "medium"
+max_tokens = 4096
+
+[states.recheck]
+step = "harness:check"
+
+[states.rollback]
+step = "harness:rollback"
+
+[states.summary]
+step = "harness:summarize"
+
+[[rules]]
+from = "check"
+when = "check.passes"
+to = "done"
+
+[[rules]]
+from = "check"
+to = "gather"
+
+[[rules]]
+from = "gather"
+to = "edit"
+
+[[rules]]
+from = "edit"
+when = "edit.applied"
+to = "recheck"
+
+[[rules]]
+from = "edit"
+when = "turns >= 8 | loops >= 3"
+to = "stuck"
+
+[[rules]]
+from = "edit"
+when = "loop.detected"
+to = "edit"
+note = "You already made that exact call. Use what it returned and make the edit now."
+
+[[rules]]
+from = "edit"
+when = "model.called_tools"
+to = "edit"
+
+[[rules]]
+from = "edit"
+to = "edit"
+note = "The check still fails. Make the edits that fix it."
+
+[[rules]]
+from = "recheck"
+when = "check.passes"
+to = "summary"
+
+[[rules]]
+from = "recheck"
+when = "turns >= 8 | stalls >= 3"
+to = "stuck"
+
+# An edit that broke the build, or made more tests fail, is undone.
+[[rules]]
+from = "recheck"
+when = "check.worse"
+to = "rollback"
+
+[[rules]]
+from = "recheck"
+to = "edit"
+effort = "high"
+
+[[rules]]
+from = "rollback"
+to = "edit"
+effort = "high"
+
+[[rules]]
+from = "summary"
+to = "done"

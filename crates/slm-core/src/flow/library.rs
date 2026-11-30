@@ -1,0 +1,94 @@
+//! Where flows and prompt fragments come from: the directories the caller
+//! names, first match wins, then the built-in ones compiled into the binary.
+
+use super::{Flow, FlowError, Known, compile};
+use std::fs;
+use std::path::PathBuf;
+
+const BUILT_IN_FLOWS: &[(&str, &str)] =
+    &[("fix", include_str!("../../flows/fix.toml")), ("chat", include_str!("../../flows/chat.toml"))];
+
+const BUILT_IN_FRAGMENTS: &[(&str, &str)] = &[
+    ("fix.md", include_str!("../../prompts/fix.md")),
+    ("chat.md", include_str!("../../prompts/chat.md")),
+    ("plan.md", include_str!("../../prompts/plan.md")),
+];
+
+pub struct Library {
+    dirs: Vec<PathBuf>,
+}
+
+impl Library {
+    pub fn new(dirs: Vec<PathBuf>) -> Library {
+        Library { dirs }
+    }
+
+    /// A flow by name, compiled against the tools the registry has.
+    pub fn flow(&self, name: &str, tools: &[String]) -> Result<Flow, FlowError> {
+        let text = self.find(&format!("{name}.toml"), BUILT_IN_FLOWS, name)
+            .ok_or_else(|| FlowError::Missing(name.into()))?;
+        compile(name, &text, &Known { tools, fragment: &|f| self.fragment(f).is_some() })
+    }
+
+    pub fn fragment(&self, name: &str) -> Option<String> {
+        self.find(name, BUILT_IN_FRAGMENTS, name)
+    }
+
+    /// The flows there are, by name.
+    pub fn flow_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = BUILT_IN_FLOWS.iter().map(|(n, _)| (*n).to_string()).collect();
+        for dir in &self.dirs {
+            let Ok(entries) = fs::read_dir(dir) else { continue };
+            for e in entries.flatten() {
+                let file = e.file_name().to_string_lossy().into_owned();
+                if let Some(n) = file.strip_suffix(".toml").filter(|n| !names.iter().any(|x| x == n)) {
+                    names.push(n.to_string());
+                }
+            }
+        }
+        names
+    }
+
+    fn find(&self, file: &str, built_in: &[(&str, &str)], key: &str) -> Option<String> {
+        if file.contains('/') || file.contains("..") {
+            return None;
+        }
+        self.dirs
+            .iter()
+            .find_map(|d| fs::read_to_string(d.join(file)).ok())
+            .or_else(|| built_in.iter().find(|(n, _)| *n == key).map(|(_, t)| (*t).to_string()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tools() -> Vec<String> {
+        ["read", "edit", "write", "shell", "symbol", "usages", "implementations", "outline", "search", "memory_get",
+            "memory_set", "memory_replace"]
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect()
+    }
+
+    #[test]
+    fn the_built_in_flows_compile() {
+        let library = Library::new(Vec::new());
+        for name in library.flow_names() {
+            library.flow(&name, &tools()).unwrap_or_else(|e| panic!("{e}"));
+        }
+    }
+
+    #[test]
+    fn a_project_flow_overrides_a_built_in_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let text = "name = \"fix\"\nsystem = \"mine.md\"\nstart = \"s\"\n[states.s]\nstep = \"harness:check\"\n[[rules]]\nfrom = \"s\"\nto = \"done\"\n";
+        fs::write(tmp.path().join("fix.toml"), text).unwrap();
+        fs::write(tmp.path().join("mine.md"), "Mine.").unwrap();
+        let library = Library::new(vec![tmp.path().to_path_buf()]);
+        assert_eq!(library.flow("fix", &tools()).unwrap().system, "mine.md");
+        assert!(matches!(library.flow("nope", &tools()), Err(FlowError::Missing(_))));
+        assert_eq!(library.fragment("../x"), None);
+    }
+}

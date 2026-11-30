@@ -1,0 +1,83 @@
+//! The system prompt of a conversation: the flow's fragment, a map of the
+//! repository and the memory blocks. Built once when the conversation starts,
+//! so every request of it shares one cached prefix.
+
+use crate::flow::{ContextPart, Flow, Library};
+use crate::memory::MemoryStore;
+use std::fs;
+use std::path::Path;
+
+const SKIPPED_DIRS: &[&str] = &["target", "node_modules", "dist", "build", "__pycache__", "venv", "vendor"];
+const MOST_ENTRIES: usize = 40;
+const COUNT_LIMIT: usize = 5_000;
+
+pub fn system_prompt(flow: &Flow, library: &Library, memory: &MemoryStore, root: &Path) -> String {
+    let mut parts = vec![library.fragment(&flow.system).unwrap_or_default().trim().to_string()];
+    for part in &flow.context {
+        match part {
+            ContextPart::RepoMap => parts.push(repo_map(root)),
+            ContextPart::Memory => parts.push(memory.prompt_section()),
+        }
+    }
+    parts.join("\n\n")
+}
+
+/// The top of the repository: directories with how many files they hold, then files.
+pub fn repo_map(root: &Path) -> String {
+    let Ok(entries) = fs::read_dir(root) else { return String::new() };
+    let mut dirs = Vec::new();
+    let mut files = Vec::new();
+    for e in entries.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') {
+            continue;
+        }
+        if e.path().is_dir() {
+            if !SKIPPED_DIRS.contains(&name.as_str()) {
+                dirs.push(format!("{name}/ ({} files)", count_files(&e.path(), 0)));
+            }
+        } else {
+            files.push(name);
+        }
+    }
+    dirs.sort();
+    files.sort();
+    let mut lines: Vec<String> = dirs.into_iter().chain(files).take(MOST_ENTRIES).collect();
+    if lines.is_empty() {
+        lines.push("(empty)".into());
+    }
+    format!("# Repository\n{}", lines.join("\n"))
+}
+
+fn count_files(dir: &Path, depth: usize) -> usize {
+    let Ok(entries) = fs::read_dir(dir) else { return 0 };
+    let mut n = 0;
+    for e in entries.flatten() {
+        let name = e.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with('.') || SKIPPED_DIRS.contains(&name.as_ref()) {
+            continue;
+        }
+        n += if e.path().is_dir() && depth < 8 { count_files(&e.path(), depth + 1) } else { 1 };
+        if n > COUNT_LIMIT {
+            break;
+        }
+    }
+    n
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_map_lists_directories_with_counts_and_skips_build_output() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::create_dir_all(tmp.path().join("src/ui")).unwrap();
+        fs::create_dir_all(tmp.path().join("target")).unwrap();
+        fs::write(tmp.path().join("src/a.rs"), "").unwrap();
+        fs::write(tmp.path().join("src/ui/b.rs"), "").unwrap();
+        fs::write(tmp.path().join("Cargo.toml"), "").unwrap();
+        assert_eq!(repo_map(tmp.path()), "# Repository\nsrc/ (2 files)\nCargo.toml");
+    }
+}

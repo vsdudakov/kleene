@@ -1,0 +1,192 @@
+//! The engine: runs a flow. Each state's step runs, its facts are read by
+//! the rules, the first rule that holds picks the next state, until `done`
+//! or `stuck`. The engine knows nothing of a terminal: it emits events.
+
+mod changes;
+pub mod harness;
+mod io;
+mod log;
+mod model_step;
+
+pub use io::{Io, Permissions};
+
+use crate::code_index::CodeIndex;
+use crate::config::Config;
+use crate::conversation::Conversation;
+use crate::events::{Event, RunResult, Stats, Status, Tone};
+use crate::flow::facts::Facts;
+use crate::flow::{Flow, Library, Step, Target};
+use crate::interrupt::Interrupt;
+use crate::model::{Effort, Model};
+use crate::tools::{CallContext, ToolRegistry};
+use changes::Changes;
+use harness::CheckRun;
+use log::RunLog;
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+/// Everything a run uses, borrowed from its session.
+pub struct Engine<'a> {
+    pub model: &'a dyn Model,
+    pub tools: &'a mut ToolRegistry,
+    pub index: &'a dyn CodeIndex,
+    pub library: &'a Library,
+    pub config: &'a Config,
+    pub io: &'a mut dyn Io,
+    pub permissions: &'a mut Permissions,
+    pub interrupt: &'a Interrupt,
+}
+
+/// Why a step ends the run early.
+#[derive(Debug)]
+pub(crate) enum Stop {
+    Cancelled,
+    Failed(String),
+    Stuck(String),
+}
+
+/// One run's state.
+pub(crate) struct Run<'c> {
+    pub id: String,
+    pub task: String,
+    pub check: Option<String>,
+    pub conversation: &'c mut Conversation,
+    pub facts: Facts,
+    pub last_check: Option<CheckRun>,
+    pub check_before_edit: Option<CheckRun>,
+    pub changes: Changes,
+    pub seen_calls: BTreeSet<String>,
+    pub told: BTreeSet<String>,
+    pub note: Option<String>,
+    pub effort: Option<Effort>,
+    pub stats: Stats,
+    pub summary: Option<String>,
+    pub context: CallContext,
+    pub log: RunLog,
+    pub next_id: u64,
+}
+
+impl Engine<'_> {
+    /// Runs `flow` on `task`, appending to `conversation`.
+    pub fn run(&mut self, flow: &Flow, conversation: &mut Conversation, task: &str) -> RunResult {
+        let started = Instant::now();
+        let id = run_id(&flow.name);
+        let mut context = CallContext::new(self.interrupt.clone());
+        context.shown = std::mem::take(&mut conversation.shown);
+        let mut run = Run {
+            log: RunLog::open(self.config.runs_dir.as_deref(), &id),
+            id,
+            task: task.to_string(),
+            check: self.config.check.clone(),
+            conversation,
+            facts: Facts::default(),
+            last_check: None,
+            check_before_edit: None,
+            changes: Changes::default(),
+            seen_calls: BTreeSet::new(),
+            told: BTreeSet::new(),
+            note: None,
+            effort: None,
+            stats: Stats::default(),
+            summary: None,
+            context,
+            next_id: 0,
+        };
+        let started_event = Event::RunStarted { run: run.id.clone(), flow: flow.name.clone() };
+        self.emit(&mut run, started_event);
+        let (status, reason) = self.walk(flow, &mut run);
+        run.stats.elapsed_ms = started.elapsed().as_millis() as u64;
+        run.conversation.shown = std::mem::take(&mut run.context.shown);
+        let result = RunResult {
+            run: run.id.clone(),
+            flow: flow.name.clone(),
+            status,
+            reason,
+            summary: run.summary.clone().unwrap_or_default(),
+            files_changed: run.changes.changed(&self.config.root).into_iter().map(|(p, _, _)| p).collect(),
+            stats: run.stats,
+        };
+        self.emit(&mut run, Event::RunFinished { result: result.clone() });
+        result
+    }
+
+    fn walk(&mut self, flow: &Flow, run: &mut Run<'_>) -> (Status, Option<String>) {
+        let mut state = flow.start.clone();
+        let mut visits: BTreeMap<String, i64> = BTreeMap::new();
+        for _ in 0..self.config.limits.max_transitions {
+            if self.interrupt.is_raised() {
+                return (Status::Cancelled, None);
+            }
+            let tries = visits.entry(state.clone()).or_default();
+            *tries += 1;
+            run.facts.put("tries", *tries);
+            self.emit(run, Event::StateEntered { state: state.clone() });
+            let Some(step) = flow.states.get(&state) else {
+                return (Status::Failed, Some(format!("no state `{state}`")));
+            };
+            if let Err(stop) = self.step(step, run) {
+                return match stop {
+                    Stop::Cancelled => (Status::Cancelled, None),
+                    Stop::Failed(why) => (Status::Failed, Some(why)),
+                    Stop::Stuck(why) => (Status::Stuck, Some(why)),
+                };
+            }
+            let Some(rule) = flow.next(&state, &run.facts) else {
+                return (Status::Stuck, Some(format!("no rule from `{state}` holds")));
+            };
+            run.note.clone_from(&rule.note);
+            run.effort = rule.effort;
+            run.facts.next_step();
+            match &rule.to {
+                Target::Done => return (Status::Done, None),
+                Target::Stuck => {
+                    return (Status::Stuck, Some(format!("`{state}` gave up after {} model calls", run.stats.model_calls)));
+                }
+                Target::State(next) => state.clone_from(next),
+            }
+        }
+        (Status::Stuck, Some(format!("more than {} steps", self.config.limits.max_transitions)))
+    }
+
+    fn step(&mut self, step: &Step, run: &mut Run<'_>) -> Result<(), Stop> {
+        match step {
+            Step::Harness(h) => self.harness(*h, run),
+            Step::Model(m) => self.model_step(m, run),
+            Step::Person { ask } => {
+                self.person(ask, run);
+                Ok(())
+            }
+            Step::Handoff { to } => {
+                let text = format!("This task needs {to}; handing it over is not built yet.");
+                self.emit(run, Event::Note { tone: Tone::Warning, text: text.clone() });
+                Err(Stop::Stuck(text))
+            }
+        }
+    }
+
+    fn person(&mut self, ask: &str, run: &mut Run<'_>) {
+        run.next_id += 1;
+        let id = run.next_id;
+        self.emit(run, Event::PersonAsked { id, question: ask.to_string() });
+        let text = match self.io.answer(id) {
+            crate::events::Answer::Text { text } => text,
+            _ => String::new(),
+        };
+        if text.trim().is_empty() {
+            run.facts.set("person.declined");
+        } else {
+            run.conversation.tell(&text);
+            run.facts.set("person.answered");
+        }
+    }
+
+    pub(crate) fn emit(&mut self, run: &mut Run<'_>, event: Event) {
+        run.log.write(&event);
+        self.io.emit(event);
+    }
+}
+
+fn run_id(flow: &str) -> String {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    format!("{}-{:03}-{flow}", now.as_secs(), now.subsec_millis())
+}

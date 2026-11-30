@@ -1,0 +1,176 @@
+//! The harness steps: the work a flow gives to code instead of the model.
+
+pub mod check;
+pub mod context;
+pub mod gather;
+pub mod imports;
+
+use super::{Engine, Run, Stop};
+use crate::events::{Event, Tone};
+use crate::flow::Harness;
+use crate::process;
+use crate::tools::ToolView;
+use check::Severity;
+
+/// One run of the check.
+#[derive(Clone, Debug)]
+pub(crate) struct CheckRun {
+    pub output: String,
+    pub passes: bool,
+    pub severity: Severity,
+}
+
+impl Engine<'_> {
+    pub(super) fn harness(&mut self, step: Harness, run: &mut Run<'_>) -> Result<(), Stop> {
+        match step {
+            Harness::Check => self.check(run),
+            Harness::Gather => {
+                self.gather(run);
+                Ok(())
+            }
+            Harness::Context => {
+                self.context(run);
+                Ok(())
+            }
+            Harness::Rollback => {
+                self.rollback(run);
+                Ok(())
+            }
+            Harness::Summarize => {
+                self.summarize(run);
+                Ok(())
+            }
+        }
+    }
+
+    fn check_command(&self, run: &mut Run<'_>) -> Result<String, Stop> {
+        if let Some(c) = &run.check {
+            return Ok(c.clone());
+        }
+        let found = check::detect(&self.config.root).ok_or_else(|| Stop::Failed("No check found: name one with --check.".into()))?;
+        run.check = Some(found.clone());
+        Ok(found)
+    }
+
+    fn check(&mut self, run: &mut Run<'_>) -> Result<(), Stop> {
+        let command = self.check_command(run)?;
+        let title = format!("Check({command})");
+        self.emit(run, Event::ToolStarted { title: title.clone() });
+        let cmd = process::shell(&command, &self.config.root);
+        let out = process::run(cmd, self.config.limits.check_timeout, self.interrupt)
+            .map_err(|e| Stop::Failed(format!("could not run the check: {e}")))?;
+        if out.ended == process::Ended::Interrupted {
+            return Err(Stop::Cancelled);
+        }
+        let passes = out.success();
+        let now = CheckRun { severity: check::severity(&out.text, passes), output: out.text, passes };
+        let line = check::summary(&now.output);
+        self.emit(run, Event::ToolFinished { title, ok: passes, view: ToolView::Summary(line) });
+        self.read_check(&now, run);
+        if run.stats.model_calls > 0 {
+            let verdict = self.verdict(&command, &now, run);
+            run.conversation.tell(&verdict);
+        }
+        run.last_check = Some(now);
+        Ok(())
+    }
+
+    fn read_check(&self, now: &CheckRun, run: &mut Run<'_>) {
+        let before = run.check_before_edit.as_ref().or(run.last_check.as_ref());
+        run.facts.checked(now.passes);
+        run.facts.count("checks", 1);
+        if let Some(before) = before.filter(|_| !now.passes) {
+            run.facts.set_if("check.worse", now.severity > before.severity);
+        }
+        let unchanged = run.last_check.as_ref().is_some_and(|l| !now.passes && l.output == now.output);
+        run.facts.set_if("check.unchanged", unchanged);
+        if unchanged {
+            run.facts.count("stalls", 1);
+        } else {
+            run.facts.put("stalls", 0);
+        }
+    }
+
+    /// What the model is told after its edit: the result, and the source of
+    /// files the new output names that it has not seen.
+    fn verdict(&self, command: &str, now: &CheckRun, run: &mut Run<'_>) -> String {
+        if now.passes {
+            return format!("The check `{command}` passes.");
+        }
+        let mut text = format!("The check still fails:\n```\n{}\n```", check::digest(&now.output));
+        let unseen: Vec<String> = gather::named_files(&self.config.root, &now.output)
+            .into_iter()
+            .filter(|f| !run.context.shown.contains(f))
+            .collect();
+        if !unseen.is_empty() {
+            let more = gather::shown(&self.config.root, unseen, self.config.limits.whole_file_lines, self.source_chars() / 2);
+            for f in &more.files {
+                run.context.saw(f);
+            }
+            if !more.source.is_empty() {
+                text.push_str(&format!("\n\nSource it names:\n\n{}", more.source));
+            }
+        }
+        text
+    }
+
+    /// How much source the fix context may hold: about half the prompt budget.
+    fn source_chars(&self) -> usize {
+        (self.config.budget.prompt_tokens() * 2).min(40_000)
+    }
+
+    fn gather(&mut self, run: &mut Run<'_>) {
+        let output = run.last_check.as_ref().map(|c| c.output.clone()).unwrap_or_default();
+        let command = run.check.clone().unwrap_or_default();
+        self.emit(run, Event::ToolStarted { title: "Context".into() });
+        let limits = &self.config.limits;
+        let g = gather::gather(&self.config.root, &output, &command, self.index, limits.whole_file_lines, self.source_chars());
+        for f in &g.files {
+            run.context.saw(f);
+        }
+        let state = if run.last_check.as_ref().is_some_and(|c| c.passes) { "passes" } else { "fails" };
+        let message = format!(
+            "Task: {}\n\nThe check `{command}` {state}:\n```\n{}\n```\n\nSource:\n\n{}",
+            run.task,
+            check::digest(&output),
+            g.source
+        );
+        run.conversation.push_user(&message);
+        let found = if g.files.is_empty() { "none found".to_string() } else { g.files.join(", ") };
+        self.emit(run, Event::ToolFinished { title: "Context".into(), ok: true, view: ToolView::Summary(found) });
+    }
+
+    fn context(&mut self, run: &mut Run<'_>) {
+        let limits = &self.config.limits;
+        let (block, whole) = context::attach(&self.config.root, &run.task, self.index, limits.whole_file_lines);
+        for f in &whole {
+            run.context.saw(f);
+        }
+        let message = if block.is_empty() { run.task.clone() } else { format!("{}\n\n{block}", run.task) };
+        run.conversation.push_user(&message);
+    }
+
+    fn rollback(&mut self, run: &mut Run<'_>) {
+        let restored = run.changes.roll_back(&self.config.root);
+        run.last_check = run.check_before_edit.take();
+        let text = if restored.is_empty() {
+            "Your last edit made the check worse.".to_string()
+        } else {
+            format!("Your last edit made the check worse, so it was undone: {} are as they were before it.", restored.join(", "))
+        };
+        run.conversation.tell(&format!("{text} Try a different fix."));
+        let view = ToolView::Summary(format!("restored {}", if restored.is_empty() { "nothing".into() } else { restored.join(", ") }));
+        self.emit(run, Event::ToolFinished { title: "Rollback".into(), ok: true, view });
+    }
+
+    fn summarize(&mut self, run: &mut Run<'_>) {
+        let changed = run.changes.changed(&self.config.root);
+        let lines: Vec<String> = changed.iter().map(|(p, a, r)| format!("{p} (+{a} -{r})")).collect();
+        if run.summary.is_none() {
+            run.summary = Some(if lines.is_empty() { "Nothing changed.".into() } else { format!("Changed {}.", lines.join(", ")) });
+        }
+        if !lines.is_empty() {
+            self.emit(run, Event::Note { tone: Tone::Info, text: format!("Changed {}", lines.join(", ")) });
+        }
+    }
+}
