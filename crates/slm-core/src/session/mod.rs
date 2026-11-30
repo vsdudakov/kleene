@@ -19,11 +19,13 @@ use crate::leases::{Lease, Leases, Scope};
 use crate::memory::MemoryStore;
 use crate::model::Model;
 use crate::model::http::HttpModel;
+use crate::sessions::{self, SessionInfo};
 use crate::split::Unit;
 use crate::tools::builtin::Builtin;
 use crate::tools::{ToolProvider, ToolRegistry};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// The flow a plain message runs; its conversation lasts the session.
 pub const CHAT: &str = "chat";
@@ -78,6 +80,8 @@ pub struct Session {
     chat: Option<Conversation>,
     /// What the person ran (`!cmd`) since the last chat message, for the next one.
     told: Vec<String>,
+    /// The kept chat conversation's description, once it has a first message.
+    kept: Option<SessionInfo>,
 }
 
 impl Session {
@@ -121,6 +125,7 @@ impl Session {
             permissions: Permissions::default(),
             chat: None,
             told: Vec::new(),
+            kept: None,
         }
     }
 
@@ -159,8 +164,11 @@ impl Session {
                 io.emit(self.settings(mode));
             }
             Command::Shell { command } => self.shell(&command, io, interrupt),
+            Command::Resume { id } => self.resume(id.as_deref(), io),
+            Command::ListSessions => io.emit(self.sessions_note()),
             Command::Clear => {
                 self.chat = None;
+                self.kept = None;
                 io.emit(Event::Note { tone: Tone::Info, text: "Started a new conversation.".into() });
             }
             Command::ShowMemory => io.emit(Event::Note { tone: Tone::Info, text: self.memory_text() }),
@@ -241,7 +249,80 @@ impl Session {
             unit: unit.map(|u| u.files.as_slice()),
             access: &mut access,
         };
-        engine.run(&flow, conversation, &task)
+        let result = engine.run(&flow, conversation, &task);
+        if flow.name == CHAT {
+            self.keep(&task, &result);
+        }
+        result
+    }
+
+    /// Writes the chat conversation down after a turn.
+    fn keep(&mut self, task: &str, result: &RunResult) {
+        let (Some(dir), Some(chat)) = (&self.config.sessions_dir, &self.chat) else { return };
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+        let info = self.kept.get_or_insert_with(|| SessionInfo {
+            id: format!("{now}-{}", self.holder),
+            started: now,
+            updated: now,
+            title: sessions::title_of(task),
+            model_calls: 0,
+            messages: 0,
+        });
+        info.updated = now;
+        info.model_calls += result.stats.model_calls;
+        info.messages = chat.messages().len() - 1;
+        let _ = sessions::save(dir, info, &chat.messages()[1..]);
+    }
+
+    /// The chat system prompt, built as for a new conversation.
+    fn chat_system(&self) -> Option<String> {
+        let flow = self.library.flow(CHAT, &self.tools.names()).ok()?;
+        let memory = self.shared.memory.lock().ok()?.clone();
+        let root = &self.config.root;
+        let repo_map = self.shared.repo_map.get_or_init(|| prompt::repo_map(root));
+        let (files, chars) = (&self.config.instructions, self.config.budget.instructions_chars);
+        let instructions = self.shared.instructions.get_or_init(|| crate::instructions::section(files, root, chars));
+        Some(prompt::system_prompt(&flow, &self.library, &memory, &prompt::Stable { repo_map, instructions }))
+    }
+
+    fn resume(&mut self, id: Option<&str>, io: &mut dyn Io) {
+        let Some(dir) = self.config.sessions_dir.clone() else { return };
+        let id = id.map(String::from).or_else(|| sessions::list(&dir).first().map(|s| s.id.clone()));
+        let loaded = id.and_then(|id| sessions::load(&dir, &id));
+        let (Some((info, messages)), Some(system)) = (loaded, self.chat_system()) else {
+            io.emit(Event::Note { tone: Tone::Warning, text: "No kept conversation to resume.".into() });
+            return;
+        };
+        let text =
+            format!("Resumed \"{}\" ({} messages, {} model calls).", info.title, info.messages, info.model_calls);
+        let last = messages
+            .iter()
+            .rev()
+            .find(|m| m["role"] == "assistant")
+            .and_then(|m| m["content"].as_str())
+            .map(String::from);
+        self.chat = Some(Conversation::resumed(&system, messages));
+        self.kept = Some(info);
+        io.emit(Event::Note { tone: Tone::Info, text });
+        if let Some(last) = last.filter(|t| !t.trim().is_empty()) {
+            io.emit(Event::Answer { text: last });
+        }
+    }
+
+    fn sessions_note(&self) -> Event {
+        let list = self.config.sessions_dir.as_deref().map(sessions::list).unwrap_or_default();
+        if list.is_empty() {
+            return Event::Note { tone: Tone::Info, text: "No kept conversations.".into() };
+        }
+        let lines: Vec<String> = list
+            .iter()
+            .take(15)
+            .enumerate()
+            .map(|(i, s)| {
+                format!("{}. {} — {} ({} calls) · /resume {}", i + 1, s.title, ago(s.updated), s.model_calls, s.id)
+            })
+            .collect();
+        Event::Note { tone: Tone::Info, text: lines.join("\n") }
     }
 
     fn memory_text(&self) -> String {
@@ -286,6 +367,18 @@ struct LeaseKeeper {
 }
 
 const TOLD_LINES: usize = 60;
+
+/// `5 min ago`, `3 h ago`, `2 d ago`.
+fn ago(secs: u64) -> String {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+    let d = now.saturating_sub(secs);
+    match d {
+        0..60 => "just now".into(),
+        60..3600 => format!("{} min ago", d / 60),
+        3600..86_400 => format!("{} h ago", d / 3600),
+        _ => format!("{} d ago", d / 86_400),
+    }
+}
 
 impl Session {
     /// `!cmd`: runs it in the project, shows it like a tool call, and keeps

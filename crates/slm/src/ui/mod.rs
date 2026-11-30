@@ -24,7 +24,8 @@ use std::io::{self, Write};
 
 /// `inline` keeps the live area right after the output instead of on the
 /// terminal's bottom rows.
-pub fn run(config: Config, inline: bool) -> Result<()> {
+/// `resume`: continue a kept conversation at start (`Some(None)`: the most recent).
+pub fn run(config: Config, inline: bool, resume: Option<slm_core::Command>) -> Result<()> {
     let header = header(&config, inline);
     let (mode, effort, root) = (config.mode, config.effort, config.root.clone());
     let shared = Shared::new(&config);
@@ -33,6 +34,9 @@ pub fn run(config: Config, inline: bool) -> Result<()> {
     let live = if inline { Live::inline() } else { Live::anchored(&mut io::stdout())? };
     let mut app = App::new(agents, live, mode, effort, root);
     app.print(&header)?;
+    if let Some(command) = resume {
+        app.send_main(command);
+    }
     app.main_loop()
 }
 

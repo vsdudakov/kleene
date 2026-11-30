@@ -24,6 +24,8 @@ pub struct Config {
     pub flow_dirs: Vec<PathBuf>,
     /// Where each run writes its log (`<id>.jsonl`); `None` writes none.
     pub runs_dir: Option<PathBuf>,
+    /// Where chat conversations are kept for resuming; `None` keeps none.
+    pub sessions_dir: Option<PathBuf>,
     /// The fix check; `None` detects one from the project's files.
     pub check: Option<String>,
     /// Globs of files no edit may touch, besides the usual test files.

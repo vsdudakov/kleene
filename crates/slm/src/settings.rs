@@ -37,6 +37,7 @@ pub fn config(choices: Choices) -> Config {
         memory: MemoryDirs::for_project(&home, &root),
         flow_dirs: flow_dirs(&home, &root),
         runs_dir: Some(root.join(".slm/runs")),
+        sessions_dir: Some(root.join(".slm/sessions")),
         check: choices.check,
         protect: choices.protect,
         mode: choices.mode,

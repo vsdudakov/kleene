@@ -128,6 +128,12 @@ pub enum Command {
     Shell {
         command: String,
     },
+    /// Continues a kept conversation (`None`: the most recent).
+    Resume {
+        id: Option<String>,
+    },
+    /// Reports the kept conversations as a note.
+    ListSessions,
     /// Starts a new conversation.
     Clear,
     /// Reports the memory blocks as a note.

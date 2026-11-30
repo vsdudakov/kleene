@@ -90,6 +90,7 @@ fn agents(root: &Path, cap: usize) -> (Agents, Arc<Gated>) {
         mode: Mode::Auto,
         split: slm_core::config::SplitConfig::default(),
         instructions: Vec::new(),
+        sessions_dir: None,
         max_agents: cap,
     };
     let model = Arc::new(Gated::default());

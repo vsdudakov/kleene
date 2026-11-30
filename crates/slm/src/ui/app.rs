@@ -126,6 +126,11 @@ impl App {
         Ok(())
     }
 
+    /// A command for the main conversation (resuming a kept one, say).
+    pub fn send_main(&mut self, command: Command) {
+        self.agents.send(self.main, command);
+    }
+
     fn here(&mut self) -> &mut AgentUi {
         self.ui.entry(self.view).or_default()
     }

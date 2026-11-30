@@ -20,6 +20,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 #[derive(Parser)]
+#[allow(clippy::struct_excessive_bools)]
 #[command(name = "slm", version, about = "A coding agent for small local models")]
 struct Cli {
     /// The project to work in.
@@ -40,6 +41,12 @@ struct Cli {
     /// How many agents run at once.
     #[arg(long, global = true, default_value_t = 4)]
     agents: usize,
+    /// Continue the most recent conversation.
+    #[arg(short = 'c', long = "continue")]
+    continue_last: bool,
+    /// Pick a kept conversation to continue.
+    #[arg(short = 'r', long)]
+    resume: bool,
     /// Keep the input right after the output instead of on the bottom rows.
     #[arg(long)]
     inline: bool,
@@ -126,7 +133,13 @@ fn run(cli: Cli) -> Result<ExitCode> {
     let asked = if cli.auto { Mode::Auto } else { Mode::Ask };
     match cli.command {
         None => {
-            ui::run(settings::config(choices(None, Vec::new(), asked)), cli.inline)?;
+            let config = settings::config(choices(None, Vec::new(), asked));
+            let resume = if cli.resume {
+                pick_session(&config)?.map(|id| slm_core::Command::Resume { id: Some(id) })
+            } else {
+                cli.continue_last.then_some(slm_core::Command::Resume { id: None })
+            };
+            ui::run(config, cli.inline, resume)?;
             Ok(ExitCode::SUCCESS)
         }
         Some(Action::Fix { task, check, protect }) => {
@@ -173,6 +186,23 @@ pub fn review_task(base: Option<&str>) -> String {
         Some(b) => format!("Review the changes against {b}."),
         None => "Review the changes.".into(),
     }
+}
+
+/// Lists the kept conversations and reads the number of one to continue.
+fn pick_session(config: &slm_core::Config) -> Result<Option<String>> {
+    let list = config.sessions_dir.as_deref().map(slm_core::sessions::list).unwrap_or_default();
+    if list.is_empty() {
+        println!("No kept conversations.");
+        return Ok(None);
+    }
+    for (i, s) in list.iter().take(20).enumerate() {
+        println!("{:>2}. {}  ({} messages, {} model calls)", i + 1, s.title, s.messages, s.model_calls);
+    }
+    print!("Continue which? ");
+    std::io::Write::flush(&mut std::io::stdout())?;
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line)?;
+    Ok(line.trim().parse::<usize>().ok().and_then(|n| list.get(n.wrapping_sub(1))).map(|s| s.id.clone()))
 }
 
 fn exit(status: Status) -> ExitCode {

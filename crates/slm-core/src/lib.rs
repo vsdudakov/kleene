@@ -22,6 +22,7 @@ pub mod memory;
 pub mod model;
 pub mod process;
 pub mod session;
+pub mod sessions;
 pub mod split;
 pub mod tools;
 

@@ -86,6 +86,7 @@ fn config(root: &Path, check: &str) -> Config {
         mode: Mode::Ask,
         split: slm_core::config::SplitConfig::default(),
         instructions: Vec::new(),
+        sessions_dir: None,
         max_agents: 4,
     }
 }

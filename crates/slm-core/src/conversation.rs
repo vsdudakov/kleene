@@ -38,6 +38,13 @@ impl Conversation {
         self.messages.iter().rev().find(|m| m["role"] == "assistant").and_then(|m| m["content"].as_str())
     }
 
+    /// A kept conversation under a freshly built system prompt.
+    pub fn resumed(system: &str, messages: Vec<Value>) -> Conversation {
+        let mut c = Conversation::new(system);
+        c.messages.extend(messages.into_iter().filter(|m| m["role"] != "system"));
+        c
+    }
+
     pub fn messages(&self) -> &[Value] {
         &self.messages
     }

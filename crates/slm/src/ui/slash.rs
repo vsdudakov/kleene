@@ -16,6 +16,7 @@ pub const COMMANDS: &[Slash] = &[
     Slash { name: "/bg", args: "<task>", about: "start an agent in the background (or end /fix, /review with &)" },
     Slash { name: "/agents", args: "", about: "list the agents" },
     Slash { name: "/clear", args: "", about: "start a new conversation" },
+    Slash { name: "/resume", args: "[id]", about: "list kept conversations, or continue one" },
     Slash { name: "/effort", args: "<none|low|medium|high>", about: "how hard the model thinks" },
     Slash { name: "/model", args: "[name]", about: "show the models, or switch" },
     Slash { name: "/memory", args: "", about: "show the memory blocks" },
@@ -74,6 +75,8 @@ pub fn parse(text: &str) -> Option<Parsed> {
         "/bg" if rest.is_empty() => Parsed::Usage("Usage: /bg <task>".into()),
         "/bg" => Parsed::Background(Command::Start { flow: "chat".into(), task: rest.into() }),
         "/agents" => Parsed::Agents,
+        "/resume" if rest.is_empty() => Parsed::Core(Command::ListSessions),
+        "/resume" => Parsed::Core(Command::Resume { id: Some(rest.into()) }),
         "/clear" => Parsed::Core(Command::Clear),
         "/effort" => match rest.parse::<Effort>() {
             Ok(effort) => Parsed::Core(Command::SetEffort { effort }),
