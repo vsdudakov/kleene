@@ -44,6 +44,11 @@ fn flow_dirs(home: &Path, root: &Path) -> Vec<PathBuf> {
     vec![root.join(".slm/flows"), home.join(".config/slm/flows")]
 }
 
+/// Whether the terminal shows 24-bit colour, as `COLORTERM` says.
+pub fn truecolor() -> bool {
+    std::env::var("COLORTERM").is_ok_and(|v| matches!(v.as_str(), "truecolor" | "24bit"))
+}
+
 /// Where the bench copies its tasks.
 pub fn scratch() -> PathBuf {
     std::env::temp_dir().join(format!("slm-bench-{}", std::process::id()))

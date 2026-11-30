@@ -81,6 +81,7 @@ enum Action {
 }
 
 fn main() -> ExitCode {
+    text::style::use_truecolor(settings::truecolor());
     match run(Cli::parse()) {
         Ok(code) => code,
         Err(e) => {

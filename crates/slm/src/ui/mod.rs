@@ -84,9 +84,9 @@ fn header(config: &Config) -> Vec<Line> {
     let start = format!("slm · {} · ", config.endpoint.model);
     let room = columns.saturating_sub(crate::text::width(&start) + 10).max(10);
     let title = format!("{start}{}", short_path(&config.root, room));
-    let mut title_line = Line::styled("✻ ", style::fg(style::ACCENT));
+    let mut title_line = Line::styled("✻ ", style::fg(style::accent()));
     title_line.push(title, style::bold());
-    let mut lines = boxes::boxed(vec![title_line], None, style::fg(style::ACCENT));
+    let mut lines = boxes::boxed(vec![title_line], None, style::fg(style::accent()));
     lines.extend([
         Line::default(),
         Line::styled("  /help for commands · ? for shortcuts · shift+tab to change mode", style::dim()),
@@ -239,6 +239,8 @@ impl App {
         if lines.is_empty() {
             return Ok(());
         }
+        let columns = terminal::size().map_or(80, |(w, _)| usize::from(w));
+        let lines = &render::wrap(lines, columns);
         let f = frame::frame(&self.view());
         self.live.print_above(&mut self.out, lines, &f)?;
         Ok(())

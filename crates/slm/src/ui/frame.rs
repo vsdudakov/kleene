@@ -125,8 +125,8 @@ fn busy_rows(b: &Busy, tick: usize, width: usize) -> Vec<Line> {
         rows.push(render::tool_header(tool, color));
     }
     if waiting {
-        let mut line = Line::styled("⏸ ", style::fg(style::ACCENT));
-        line.push("Waiting for your answer…", style::fg(style::ACCENT));
+        let mut line = Line::styled("⏸ ", style::fg(style::accent()));
+        line.push("Waiting for your answer…", style::fg(style::accent()));
         line.push(format!(" ({}s working)", b.working().as_secs()), style::dim());
         rows.push(line.truncated(width));
         rows.push(Line::default());
@@ -140,8 +140,8 @@ fn busy_rows(b: &Busy, tick: usize, width: usize) -> Vec<Line> {
     };
     let secs = b.working().as_secs();
     let tokens = render::thousands(b.earlier_tokens + b.tokens).to_lowercase();
-    let mut line = Line::styled(format!("{} ", SPINNER[tick % SPINNER.len()]), style::fg(style::ACCENT));
-    line.push(verb, style::fg(style::ACCENT));
+    let mut line = Line::styled(format!("{} ", SPINNER[tick % SPINNER.len()]), style::fg(style::accent()));
+    line.push(verb, style::fg(style::accent()));
     line.push(format!(" ({secs}s · ↓ {tokens} tokens · esc to interrupt)"), style::dim());
     rows.push(line.truncated(width));
     rows.push(Line::default());
@@ -197,7 +197,7 @@ fn permission_box(p: &Permission, width: usize) -> Vec<Line> {
         let tone = if chosen { style::fg(style::RUNNING) } else { style::plain() };
         content.push(Line::new(vec![span(mark, tone), span(format!("{}. {choice}", i + 1), tone)]));
     }
-    boxes::boxed(content, Some(width), style::fg(style::ACCENT))
+    boxes::boxed(content, Some(width), style::fg(style::accent()))
 }
 
 fn footer(v: &View<'_>, width: usize) -> Vec<Line> {

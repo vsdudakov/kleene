@@ -25,7 +25,12 @@ impl Io for Printer {
         if self.quiet {
             return;
         }
-        let lines = render::event(&event, Options::default());
+        let mut lines = render::event(&event, Options::default());
+        if self.color
+            && let Ok((columns, _)) = crossterm::terminal::size()
+        {
+            lines = render::wrap(&lines, usize::from(columns));
+        }
         let mut out = io::stdout().lock();
         let _ = term::write_lines(&mut out, &lines, self.color);
         let _ = out.flush();

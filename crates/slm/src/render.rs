@@ -34,6 +34,12 @@ pub fn event(event: &Event, options: Options) -> Vec<Line> {
     }
 }
 
+/// Lines word-wrapped for a terminal `columns` wide, with a right margin of two.
+pub fn wrap(lines: &[Line], columns: usize) -> Vec<Line> {
+    let room = columns.saturating_sub(2);
+    lines.iter().flat_map(|l| l.word_wrapped(room)).collect()
+}
+
 pub fn user(text: &str) -> Vec<Line> {
     let bg = style::on(style::plain(), style::USER_BG);
     let mut lines: Vec<Line> = text
