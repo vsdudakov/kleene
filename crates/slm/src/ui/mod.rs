@@ -2,6 +2,7 @@
 //! printed above, the live area at the bottom is redrawn. It sends commands
 //! to the session's thread and draws the events that come back.
 
+mod boxes;
 mod frame;
 mod input;
 mod live;
@@ -83,30 +84,40 @@ fn header(config: &Config) -> Vec<Line> {
     let start = format!("slm · {} · ", config.endpoint.model);
     let room = columns.saturating_sub(crate::text::width(&start) + 10).max(10);
     let title = format!("{start}{}", short_path(&config.root, room));
-    let border = style::fg(style::ACCENT);
-    let rule = "─".repeat(crate::text::width(&title) + 6);
-    let mut middle = Line::styled("│ ", border);
-    middle.push("✻ ", style::fg(style::ACCENT));
-    middle.push(title, style::bold());
-    middle.push("  │", border);
-    let mut lines = vec![
-        Line::styled(format!("╭{rule}╮"), border),
-        middle,
-        Line::styled(format!("╰{rule}╯"), border),
+    let mut title_line = Line::styled("✻ ", style::fg(style::ACCENT));
+    title_line.push(title, style::bold());
+    let mut lines = boxes::boxed(vec![title_line], None, style::fg(style::ACCENT));
+    lines.extend([
         Line::default(),
         Line::styled("  /help for commands · ? for shortcuts · shift+tab to change mode", style::dim()),
         Line::default(),
-    ];
-    if !ignores_slm(&config.root) {
+    ]);
+    if tip_due(&config.root) {
         lines.insert(5, Line::styled("  Tip: add .slm/ to .gitignore (memory and run logs live there)", style::dim()));
     }
     lines
 }
 
-/// Whether the project's `.gitignore` already leaves out `.slm/`.
-fn ignores_slm(root: &std::path::Path) -> bool {
-    std::fs::read_to_string(root.join(".gitignore"))
-        .is_ok_and(|text| text.lines().any(|l| matches!(l.trim(), ".slm" | ".slm/" | "/.slm" | "/.slm/")))
+const TIP_SHOWN: &str = ".slm/gitignore-tip-shown";
+
+/// The `.gitignore` tip is shown once per project, and only where git does
+/// not already ignore `.slm/`. Showing it is remembered in `.slm/`.
+fn tip_due(root: &std::path::Path) -> bool {
+    if root.join(TIP_SHOWN).exists() {
+        return false;
+    }
+    let ignored = std::process::Command::new("git")
+        .args(["check-ignore", "-q", ".slm"])
+        .current_dir(root)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success());
+    if ignored {
+        return false;
+    }
+    let remembered = std::fs::create_dir_all(root.join(".slm")).and_then(|()| std::fs::write(root.join(TIP_SHOWN), ""));
+    remembered.is_ok()
 }
 
 /// The path with the home directory as `~`, cut from the left to `room` columns.

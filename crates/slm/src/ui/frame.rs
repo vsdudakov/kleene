@@ -1,6 +1,7 @@
 //! Drawing the live area from the UI's state: the running tool, the spinner,
 //! the input box or the permission box, and the footer or the command list.
 
+use super::boxes;
 use super::input::Editor;
 use super::slash;
 use crate::render;
@@ -147,23 +148,6 @@ fn busy_rows(b: &Busy, tick: usize, width: usize) -> Vec<Line> {
     rows
 }
 
-fn bordered(content: Vec<Line>, width: usize, color: crossterm::style::Color) -> Vec<Line> {
-    let border = style::fg(color);
-    let inner = width.saturating_sub(4);
-    let mut rows = vec![Line::styled(format!("╭{}╮", "─".repeat(width - 2)), border)];
-    for line in content {
-        let line = line.truncated(inner);
-        let pad = inner - line.width();
-        let mut row = Line::styled("│ ", border);
-        row.spans.extend(line.spans);
-        row.push(" ".repeat(pad), style::plain());
-        row.push(" │", border);
-        rows.push(row);
-    }
-    rows.push(Line::styled(format!("╰{}╯", "─".repeat(width - 2)), border));
-    rows
-}
-
 /// The input box and the cursor's row and column within it.
 fn input_box(v: &View<'_>, width: usize) -> (Vec<Line>, (usize, usize)) {
     let inner = width.saturating_sub(8).max(1);
@@ -190,7 +174,7 @@ fn input_box(v: &View<'_>, width: usize) -> (Vec<Line>, (usize, usize)) {
             content.push(line);
         }
     }
-    (bordered(content, width, style::GRAY), cursor)
+    (boxes::boxed(content, Some(width), style::fg(style::GRAY)), cursor)
 }
 
 fn permission_box(p: &Permission, width: usize) -> Vec<Line> {
@@ -213,7 +197,7 @@ fn permission_box(p: &Permission, width: usize) -> Vec<Line> {
         let tone = if chosen { style::fg(style::RUNNING) } else { style::plain() };
         content.push(Line::new(vec![span(mark, tone), span(format!("{}. {choice}", i + 1), tone)]));
     }
-    bordered(content, width, style::ACCENT)
+    boxes::boxed(content, Some(width), style::fg(style::ACCENT))
 }
 
 fn footer(v: &View<'_>, width: usize) -> Vec<Line> {
