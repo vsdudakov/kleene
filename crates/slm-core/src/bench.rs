@@ -1,9 +1,13 @@
 //! The bench: a flow run on task folders, each copied fresh for every trial,
 //! with the pass rate, time and model calls per task.
 //!
-//! A bench directory holds one folder per task and an optional `bench.toml`:
-//! `[tasks.<folder>]` with `task`, `check` and `protect`; a folder without an
-//! entry gets the default task and a detected check.
+//! A bench directory holds project folders and an optional spec (`bench.toml`).
+//! Without a spec, every folder is a fix task with a detected check. A spec's
+//! `[tasks.<name>]` entries are the tasks: `dir` (default: the name), `task`,
+//! `check`, `protect`, `flow` (default: the bench's), `seed` (a shell command
+//! run in the fresh copy first, e.g. to plant a bug for a review) and
+//! `expect` (`path:line`: the run passes only if its answer names that file
+//! within two lines).
 
 use crate::config::Config;
 use crate::engine::Io;
@@ -26,6 +30,9 @@ pub struct BenchTask {
     pub task: String,
     pub check: Option<String>,
     pub protect: Vec<String>,
+    pub flow: Option<String>,
+    pub seed: Option<String>,
+    pub expect: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -37,10 +44,14 @@ struct Spec {
 #[derive(Deserialize, Default, Clone)]
 #[serde(deny_unknown_fields)]
 struct TaskSpec {
+    dir: Option<String>,
     task: Option<String>,
     check: Option<String>,
     #[serde(default)]
     protect: Vec<String>,
+    flow: Option<String>,
+    seed: Option<String>,
+    expect: Option<String>,
 }
 
 /// The tasks of a bench directory, by folder name, described by `spec`
@@ -52,19 +63,32 @@ pub fn tasks(dir: &Path, spec: Option<&Path>) -> Result<Vec<BenchTask>, String> 
         Err(_) if spec.is_none() => Spec::default(),
         Err(e) => return Err(format!("{}: {e}", spec_path.display())),
     };
+    let names: Vec<String> = if spec.tasks.is_empty() {
+        let entries = fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        entries
+            .flatten()
+            .filter(|e| e.path().is_dir())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| !n.starts_with('.'))
+            .collect()
+    } else {
+        spec.tasks.keys().cloned().collect()
+    };
     let mut out = Vec::new();
-    let entries = fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    for e in entries.flatten().filter(|e| e.path().is_dir()) {
-        let name = e.file_name().to_string_lossy().into_owned();
-        if name.starts_with('.') {
-            continue;
-        }
+    for name in names {
         let s = spec.tasks.get(&name).cloned().unwrap_or_default();
+        let folder = dir.join(s.dir.as_deref().unwrap_or(&name));
+        if !folder.is_dir() {
+            return Err(format!("task {name}: no folder {}", folder.display()));
+        }
         out.push(BenchTask {
-            dir: e.path(),
+            dir: folder,
             task: s.task.unwrap_or_else(|| DEFAULT_TASK.into()),
             check: s.check,
             protect: s.protect,
+            flow: s.flow,
+            seed: s.seed,
+            expect: s.expect,
             name,
         });
     }
@@ -80,6 +104,8 @@ pub struct Trial {
     pub seconds: f64,
     pub model_calls: u32,
     pub tokens_sent: u64,
+    /// Done, and naming the expected place when the task expects one.
+    pub passed: bool,
 }
 
 /// One trial: a fresh copy of the task folder under `scratch`, the flow run on it.
@@ -99,13 +125,22 @@ pub fn trial(
     if !out.success() {
         return Err(format!("could not copy {}: {}", task.name, out.text.trim()));
     }
+    if let Some(seed) = &task.seed {
+        let out = process::run(process::shell(seed, &copy), Duration::from_secs(60), &Interrupt::default())
+            .map_err(|e| e.to_string())?;
+        if !out.success() {
+            return Err(format!("the seed of {} failed: {}", task.name, out.text.trim()));
+        }
+    }
     let mut config = base.clone();
     config.root.clone_from(&copy);
     config.check.clone_from(&task.check);
     config.protect.extend(task.protect.iter().cloned());
     let mut session = Session::new(config, Vec::new());
-    let result = session.run(flow, &task.task, io, &Interrupt::default());
+    let result = session.run(task.flow.as_deref().unwrap_or(flow), &task.task, io, &Interrupt::default());
+    let found = task.expect.as_deref().is_none_or(|e| names_place(&result.answer, e));
     Ok(Trial {
+        passed: result.status == Status::Done && found,
         task: task.name.clone(),
         attempt,
         status: result.status,
@@ -124,11 +159,19 @@ pub fn tally(trials: &[Trial]) -> Vec<(String, usize, usize, f64, Vec<u32>)> {
     by_task
         .into_iter()
         .map(|(name, ts)| {
-            let passed = ts.iter().filter(|t| t.status == Status::Done).count();
+            let passed = ts.iter().filter(|t| t.passed).count();
             let mean = ts.iter().map(|t| t.seconds).sum::<f64>() / ts.len() as f64;
             (name.to_string(), passed, ts.len(), mean, ts.iter().map(|t| t.model_calls).collect())
         })
         .collect()
+}
+
+/// Whether `answer` names `expect` (`path:line`) within two lines.
+pub fn names_place(answer: &str, expect: &str) -> bool {
+    let Some((path, line)) = expect.rsplit_once(':') else { return answer.contains(expect) };
+    let Ok(line) = line.parse::<i64>() else { return false };
+    let Ok(pattern) = regex::Regex::new(&format!(r"{}:(\d+)", regex::escape(path))) else { return false };
+    pattern.captures_iter(answer).any(|c| c[1].parse::<i64>().is_ok_and(|n| (n - line).abs() <= 2))
 }
 
 #[cfg(test)]
@@ -140,8 +183,9 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         fs::create_dir(tmp.path().join("rust")).unwrap();
         fs::create_dir(tmp.path().join("ts")).unwrap();
-        fs::write(tmp.path().join("bench.toml"), "[tasks.ts]\ncheck = \"npx tsc\"\nprotect = [\"src/check.ts\"]\n")
-            .unwrap();
+        assert_eq!(tasks(tmp.path(), None).unwrap().len(), 2, "without a spec every folder is a task");
+        let spec = "[tasks.rust]\n[tasks.ts]\ncheck = \"npx tsc\"\nprotect = [\"src/check.ts\"]\n";
+        fs::write(tmp.path().join("bench.toml"), spec).unwrap();
         let found = tasks(tmp.path(), None).unwrap();
         assert!(tasks(tmp.path(), Some(&tmp.path().join("missing.toml"))).is_err());
         assert_eq!(found.len(), 2);
@@ -153,6 +197,33 @@ mod tests {
     }
 
     #[test]
+    fn a_review_passes_when_it_names_the_place() {
+        assert!(names_place("**bug** `src/cart.rs:7` — drops a line", "src/cart.rs:7"));
+        assert!(names_place("see src/cart.rs:8", "src/cart.rs:7"));
+        assert!(!names_place("see src/cart.rs:12", "src/cart.rs:7"));
+        assert!(!names_place("see src/pricing.rs:7", "src/cart.rs:7"));
+    }
+
+    #[test]
+    fn a_spec_names_its_tasks_and_their_folders() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::create_dir(tmp.path().join("rust")).unwrap();
+        let spec = tmp.path().join("review.toml");
+        fs::write(
+            &spec,
+            "[tasks.skip]\ndir = \"rust\"\nflow = \"review\"\nseed = \"true\"\nexpect = \"src/cart.rs:7\"\n",
+        )
+        .unwrap();
+        let found = tasks(tmp.path(), Some(&spec)).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].name, "skip");
+        assert!(found[0].dir.ends_with("rust"));
+        assert_eq!(found[0].flow.as_deref(), Some("review"));
+        fs::write(&spec, "[tasks.nope]\n").unwrap();
+        assert!(tasks(tmp.path(), Some(&spec)).is_err());
+    }
+
+    #[test]
     fn the_tally_counts_passes_per_task() {
         let t = |task: &str, status, seconds| Trial {
             task: task.into(),
@@ -161,6 +232,7 @@ mod tests {
             seconds,
             model_calls: 1,
             tokens_sent: 0,
+            passed: status == Status::Done,
         };
         let rows = tally(&[t("a", Status::Done, 2.0), t("a", Status::Stuck, 4.0), t("b", Status::Done, 1.0)]);
         assert_eq!(rows[0], ("a".into(), 1, 2, 3.0, vec![1, 1]));

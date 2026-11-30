@@ -105,6 +105,16 @@ pub fn counts(files: &[FileDiff]) -> (usize, usize) {
     })
 }
 
+/// Names the added lines call, most likely first.
+pub fn called_in_added(files: &[FileDiff]) -> Vec<String> {
+    let added: String = files
+        .iter()
+        .flat_map(|f| f.hunks.iter())
+        .flat_map(|h| h.text.lines().filter(|l| l.starts_with('+')).map(|l| format!("{}\n", &l[1..])))
+        .collect();
+    super::gather::called_names(&added)
+}
+
 /// A symbol of an outline (`:12 total [function]`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Symbol {
@@ -160,6 +170,7 @@ mod tests {
         assert_eq!((files[1].hunks[0].start, files[1].hunks[0].len), (1, 1));
         assert_eq!(render(&files), DIFF);
         assert_eq!(counts(&files), (3, 2));
+        assert_eq!(called_in_added(&files), ["iter", "skip", "sum"]);
     }
 
     #[test]

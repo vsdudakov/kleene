@@ -1,5 +1,7 @@
 # A review: the harness gathers the changes (uncommitted, else the branch
-# against its base) and what they touch; the model only reads and reports.
+# against its base) and everything they touch; the model reads it and answers
+# in one call. When a finding depends on code not shown, the model writes
+# `Need:` lines and the harness fetches them (at most two rounds).
 name = "review"
 system = "review.md"
 context = ["repo_map", "memory"]
@@ -13,10 +15,14 @@ step = "harness:gather_context"
 
 [states.review]
 step = "model"
-tools = ["read", "symbol", "usages", "implementations", "outline", "search", "shell"]
+tools = []
 read_only = true
-effort = "high"
+# medium found every seeded bug in one call; high found them too, twice as slowly
+effort = "medium"
 max_tokens = 8192
+
+[states.fetch]
+step = "harness:fetch_needs"
 
 [[rules]]
 from = "diff"
@@ -33,20 +39,13 @@ to = "review"
 
 [[rules]]
 from = "review"
-when = "turns >= 12 | loops >= 3"
-to = "stuck"
-
-[[rules]]
-from = "review"
-when = "loop.detected"
-to = "review"
-note = "You already made that exact call; its result is above. Finish the review."
-
-[[rules]]
-from = "review"
-when = "model.called_tools"
-to = "review"
+when = "model.needs & tries < 3"
+to = "fetch"
 
 [[rules]]
 from = "review"
 to = "done"
+
+[[rules]]
+from = "fetch"
+to = "review"

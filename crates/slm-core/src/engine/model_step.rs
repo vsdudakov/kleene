@@ -135,6 +135,9 @@ impl Engine<'_> {
         if let Some(c) = SUMMARY.captures(text) {
             run.summary = Some(c[1].trim().to_string());
         }
+        if !super::harness::review::needs_of(text).is_empty() {
+            run.facts.set("model.needs");
+        }
         if let Some(c) = OUTCOME.captures(text) {
             run.facts.set(&format!("{OUTCOME_PREFIX}{}", c[1].to_lowercase()));
         }

@@ -13,6 +13,8 @@ use std::time::Duration;
 const GIT_TIMEOUT: Duration = Duration::from_secs(60);
 const MOST_SYMBOLS: usize = 8;
 const MOST_CALLERS: usize = 5;
+const MOST_CALLEES: usize = 6;
+const MOST_NEEDS: usize = 4;
 
 static AGAINST: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bagainst\s+([\w./@^~-]+)").expect("valid regex"));
 
@@ -85,43 +87,136 @@ impl Engine<'_> {
 
     pub(super) fn gather_context(&mut self, run: &mut Run<'_>) {
         self.emit(run, Event::ToolStarted { title: "Context".into() });
-        let budget = self.source_chars() / 2;
-        let mut parts = Vec::new();
-        let mut size = 0;
-        let mut names = Vec::new();
+        let mut pack = Pack { parts: Vec::new(), room: self.source_chars() / 2 };
+        let mut touched = Vec::new();
         for file in &run.diff {
             let symbols = diff::outline_symbols(&self.index.outline(&file.path));
-            for s in diff::changed(&symbols, &file.hunks) {
-                if names.len() == MOST_SYMBOLS {
-                    break;
-                }
-                let mut part = context::snippet(&self.config.root, &file.path, s.line).unwrap_or_default();
-                let callers: Vec<String> = self
-                    .index
-                    .usages(&s.name)
-                    .into_iter()
-                    .filter(|h| !(h.path == file.path && h.line == s.line))
-                    .take(MOST_CALLERS)
-                    .map(|h| h.describe())
-                    .collect();
-                if !callers.is_empty() {
-                    part.push_str(&format!("\nUsed at:\n{}", callers.join("\n")));
-                }
-                if size + part.len() > budget {
-                    break;
-                }
-                size += part.len();
-                parts.push(part);
-                names.push(s.name);
+            let changed = diff::changed(&symbols, &file.hunks);
+            self.add_file(&mut pack, &file.path, &changed);
+            touched.extend(changed.into_iter().take(MOST_SYMBOLS).map(|s| (file.path.clone(), s)));
+        }
+        for (path, s) in &touched {
+            let callers: Vec<String> = self
+                .index
+                .usages(&s.name)
+                .into_iter()
+                .filter(|h| !(h.path == *path && h.line == s.line))
+                .take(MOST_CALLERS)
+                .map(|h| h.describe())
+                .collect();
+            if !callers.is_empty() {
+                pack.add(format!("Where `{}` is used:\n{}", s.name, callers.join("\n")));
             }
         }
-        if !parts.is_empty() {
-            let block = format!("\n\nWhat the changes touch, as it is now:\n\n{}", parts.join("\n\n"));
+        let shown: Vec<String> = run.diff.iter().map(|f| f.path.clone()).collect();
+        for name in diff::called_in_added(&run.diff).into_iter().take(MOST_CALLEES) {
+            for hit in self.index.symbol(&name).into_iter().filter(|h| !shown.contains(&h.path)).take(1) {
+                if let Some(part) = numbered_definition(&self.config.root, &hit.path, hit.line) {
+                    pack.add(part);
+                }
+            }
+        }
+        let names: Vec<&str> = touched.iter().map(|(_, s)| s.name.as_str()).collect();
+        if !pack.parts.is_empty() {
+            let block = format!(
+                "\n\nThe code the changes touch, as it is now (lines numbered). This is everything the review needs; \
+                 look things up only if a finding depends on code not shown.\n\n{}",
+                pack.parts.join("\n\n")
+            );
             run.draft.get_or_insert_with(String::new).push_str(&block);
         }
         let found = if names.is_empty() { "nothing indexed".to_string() } else { names.join(", ") };
         self.emit(run, Event::ToolFinished { title: "Context".into(), ok: true, view: ToolView::Summary(found) });
     }
+
+    /// A changed file: whole when small, else its outline and the changed definitions.
+    fn add_file(&self, pack: &mut Pack, path: &str, changed: &[diff::Symbol]) {
+        let Ok(text) = std::fs::read_to_string(self.config.root.join(path)) else { return };
+        let lines: Vec<&str> = text.lines().collect();
+        if lines.len() <= self.config.limits.whole_file_lines {
+            pack.add(format!("### {path} (whole file)\n```\n{}\n```", numbered(&lines, 0, lines.len())));
+            return;
+        }
+        pack.add(format!("### {path} outline\n{}", self.index.outline(path).join("\n")));
+        for s in changed {
+            if let Some(part) = numbered_definition(&self.config.root, path, s.line) {
+                pack.add(part);
+            }
+        }
+    }
+
+    /// Answers the model's `Need:` lines: a path (with an optional line
+    /// range) is read, a name is looked up and its definition shown.
+    pub(super) fn fetch_needs(&mut self, run: &mut Run<'_>) {
+        let needs = needs_of(run.conversation.last_answer().unwrap_or_default());
+        self.emit(run, Event::ToolStarted { title: format!("Fetch({})", needs.join(", ")) });
+        let mut pack = Pack { parts: Vec::new(), room: self.source_chars() / 2 };
+        for need in &needs {
+            let part = self.fetch(need).unwrap_or_else(|| format!("{need}: not found."));
+            pack.add(part);
+        }
+        run.draft =
+            Some(format!("Here is what you asked for:\n\n{}\n\nNow write the review.", pack.parts.join("\n\n")));
+        let view = ToolView::Summary(format!("{} fetched", needs.len()));
+        self.emit(run, Event::ToolFinished { title: "Fetch".into(), ok: true, view });
+    }
+
+    fn fetch(&self, need: &str) -> Option<String> {
+        let (path, range) = need.split_once(':').map_or((need, None), |(p, r)| (p, Some(r)));
+        let full = self.config.root.join(path.trim());
+        if full.is_file() {
+            let text = std::fs::read_to_string(&full).ok()?;
+            let lines: Vec<&str> = text.lines().collect();
+            let (from, to) = range
+                .and_then(|r| {
+                    let (a, b) = r.split_once('-').unwrap_or((r, r));
+                    Some((a.trim().parse::<usize>().ok()?.saturating_sub(1), b.trim().parse::<usize>().ok()?))
+                })
+                .unwrap_or((0, lines.len()));
+            let to = to.min(lines.len()).min(from + self.config.limits.read_lines);
+            return Some(format!("### {path}\n```\n{}\n```", numbered(&lines, from, to)));
+        }
+        let name = need.trim().trim_matches('`').rsplit("::").next().unwrap_or(need);
+        let hits = self.index.symbol(name);
+        let parts: Vec<String> =
+            hits.iter().take(2).filter_map(|h| numbered_definition(&self.config.root, &h.path, h.line)).collect();
+        (!parts.is_empty()).then(|| parts.join("\n\n"))
+    }
+}
+
+/// Parts of a message, as many as fit its room.
+struct Pack {
+    parts: Vec<String>,
+    room: usize,
+}
+
+impl Pack {
+    fn add(&mut self, part: String) {
+        if part.len() <= self.room && !self.parts.contains(&part) {
+            self.room -= part.len();
+            self.parts.push(part);
+        }
+    }
+}
+
+/// Lines `from..to` (0-based) with their 1-based numbers.
+fn numbered(lines: &[&str], from: usize, to: usize) -> String {
+    let width = to.to_string().len();
+    (from..to.min(lines.len())).map(|i| format!("{:>width$} | {}", i + 1, lines[i])).collect::<Vec<_>>().join("\n")
+}
+
+fn numbered_definition(root: &std::path::Path, path: &str, line: u64) -> Option<String> {
+    let text = std::fs::read_to_string(root.join(path)).ok()?;
+    let lines: Vec<&str> = text.lines().collect();
+    let (first, end) = context::definition_span(&lines, line)?;
+    Some(format!("### {path}:{line}\n```\n{}\n```", numbered(&lines, first, end)))
+}
+
+static NEED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)^\s*Need:\s*(.+?)\s*$").expect("valid regex"));
+
+/// What a reply asks the harness to fetch: its `Need:` lines.
+pub fn needs_of(answer: &str) -> Vec<String> {
+    NEED.captures_iter(answer).map(|c| c[1].trim_matches('`').to_string()).take(MOST_NEEDS).collect()
 }
 
 #[cfg(test)]
@@ -132,5 +227,12 @@ mod tests {
     fn a_task_may_name_its_base() {
         assert_eq!(named_base("Review the changes against origin/main."), Some("origin/main".into()));
         assert_eq!(named_base("Review my work"), None);
+    }
+
+    #[test]
+    fn need_lines_are_read_and_numbers_line_up() {
+        assert_eq!(needs_of("Looks risky.\nNeed: `discounted`\nNeed: src/a.rs:3-9\n"), ["discounted", "src/a.rs:3-9"]);
+        assert!(needs_of("No findings.\nOutcome: done").is_empty());
+        assert_eq!(numbered(&["a", "b", "c"], 1, 3), "2 | b\n3 | c");
     }
 }

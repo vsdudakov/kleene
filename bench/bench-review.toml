@@ -1,0 +1,23 @@
+# Review tasks on the bench archive (folders rust, py, ts): a bug is planted
+# in the fresh copy, uncommitted, and the review must name its place.
+#   slm bench <extracted dir> --spec bench/bench-review.toml --runs 3
+[tasks.rust-skip]
+dir = "rust"
+flow = "review"
+task = "Review the changes."
+seed = "perl -pi -e 's/lines\\.iter\\(\\)\\.map\\(/lines.iter().skip(1).map(/' src/cart.rs"
+expect = "src/cart.rs:7"
+
+[tasks.py-overwrite]
+dir = "py"
+flow = "review"
+task = "Review the changes."
+seed = "perl -pi -e 's/total \\+= int/total = int/' timeparse/duration.py"
+expect = "timeparse/duration.py:10"
+
+[tasks.ts-symbol]
+dir = "ts"
+flow = "review"
+task = "Review the changes."
+seed = "perl -pi -e 's/currency === \"USD\"/currency === \"EUR\"/' src/money.ts"
+expect = "src/money.ts:5"

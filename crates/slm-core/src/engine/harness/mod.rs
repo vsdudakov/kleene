@@ -5,7 +5,7 @@ pub mod context;
 pub mod diff;
 pub mod gather;
 pub mod imports;
-mod review;
+pub mod review;
 
 use super::{Engine, Run, Stop};
 use crate::events::{Event, Tone};
@@ -45,6 +45,10 @@ impl Engine<'_> {
             Harness::GatherDiff => self.gather_diff(run),
             Harness::GatherContext => {
                 self.gather_context(run);
+                Ok(())
+            }
+            Harness::FetchNeeds => {
+                self.fetch_needs(run);
                 Ok(())
             }
         }

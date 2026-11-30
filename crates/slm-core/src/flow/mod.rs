@@ -31,10 +31,12 @@ pub enum Harness {
     GatherDiff,
     /// Adds the definitions and callers of what the changes touch.
     GatherContext,
+    /// Fetches what the model's `Need:` lines ask for.
+    FetchNeeds,
 }
 
 impl Harness {
-    const ALL: [(&'static str, Harness); 7] = [
+    const ALL: [(&'static str, Harness); 8] = [
         ("check", Harness::Check),
         ("gather", Harness::Gather),
         ("context", Harness::Context),
@@ -42,6 +44,7 @@ impl Harness {
         ("summarize", Harness::Summarize),
         ("gather_diff", Harness::GatherDiff),
         ("gather_context", Harness::GatherContext),
+        ("fetch_needs", Harness::FetchNeeds),
     ];
 
     fn named(name: &str) -> Option<Harness> {

@@ -82,6 +82,14 @@ pub fn attach(root: &Path, text: &str, index: &dyn CodeIndex, whole_lines: usize
 pub fn snippet(root: &Path, path: &str, line: u64) -> Option<String> {
     let text = std::fs::read_to_string(root.join(path)).ok()?;
     let lines: Vec<&str> = text.lines().collect();
+    let (first, end) = definition_span(&lines, line)?;
+    Some(format!("### {path}:{line}\n```\n{}\n```", lines[first..end].join("\n").trim_end()))
+}
+
+/// The lines of the definition at the 1-based `line`: its doc comments and
+/// attributes, then up to `SNIPPET_LINES`, ending where the next item starts.
+/// Returned as a 0-based half-open range.
+pub fn definition_span(lines: &[&str], line: u64) -> Option<(usize, usize)> {
     let at = usize::try_from(line).ok()?.checked_sub(1)?;
     if at >= lines.len() {
         return None;
@@ -91,7 +99,7 @@ pub fn snippet(root: &Path, path: &str, line: u64) -> Option<String> {
     if let Some(next) = (at + 1..end).find(|&i| starts_item(lines[i])) {
         end = next;
     }
-    Some(format!("### {path}:{line}\n```\n{}\n```", lines[first..end].join("\n").trim_end()))
+    Some((first, end))
 }
 
 /// The language a message is written in, when it is not English: told to the
