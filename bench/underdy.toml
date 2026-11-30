@@ -1,0 +1,141 @@
+# Fix tasks from Underdy's history: each undoes the code part of a real fix
+# commit (keeping its tests) in a clone, and asks slm to make the tests pass.
+# Pass: the check passes and slm changed only files the real fix changed.
+#
+#   git clone <underdy> <dir>/underdy-bench          (a clone of your own; never the working tree)
+#   CARGO_TARGET_DIR=<shared target> slm bench <dir> --spec bench/underdy.toml --runs 1
+
+[tasks.u-52a0b441]
+dir = "underdy-bench"
+flow = "fix"
+task = "Make the tests pass. The change they test: A model on any OpenAI-compatible endpoint is connected through Codex; the API model and Ollama are gone (#50)"
+check = "cargo test -q -p underdy-shared"
+seed = "git checkout -q -f main && git clean -qfd && python3 -I {spec_dir}/underdy/revert_fix.py 52a0b441 shared/src"
+files = ["shared/src/lib.rs"]
+protect = ["*tests.rs", "*/tests/*"]
+
+[tasks.u-7e65c300]
+dir = "underdy-bench"
+flow = "fix"
+task = "Make the tests pass. The change they test: A rule and a skill that spell an outcome with a capital now mean the same word"
+check = "cargo test -q -p underdy-core"
+seed = "git checkout -q -f main && git clean -qfd && python3 -I {spec_dir}/underdy/revert_fix.py 7e65c300 core/src"
+files = ["core/src/flow.rs"]
+protect = ["*tests.rs", "*/tests/*"]
+
+[tasks.u-f1b72607]
+dir = "underdy-bench"
+flow = "fix"
+task = "Make the tests pass. The change they test: A flow that names, for its turn or in keep, a word not known yet is refused when it is saved instead of waiting for good"
+check = "cargo test -q -p underdy-core"
+seed = "git checkout -q -f main && git clean -qfd && python3 -I {spec_dir}/underdy/revert_fix.py f1b72607 core/src"
+files = ["core/src/flow.rs"]
+protect = ["*tests.rs", "*/tests/*"]
+
+[tasks.u-e993f5c3]
+dir = "underdy-bench"
+flow = "fix"
+task = "Make the tests pass. The change they test: A release merges its tickets one by one, fixes a failing check itself, and deploys and checks them together once none is left to merge"
+check = "cargo test -q -p underdy-core"
+seed = "git checkout -q -f main && git clean -qfd && python3 -I {spec_dir}/underdy/revert_fix.py e993f5c3 core/src"
+files = ["core/src/facts.rs"]
+protect = ["*tests.rs", "*/tests/*"]
+
+[tasks.u-c8bbf7d4]
+dir = "underdy-bench"
+flow = "fix"
+task = "Make the tests pass. The change they test: Refuse a flow whose person's step leads back to itself, where an answer would wait for good"
+check = "cargo test -q -p underdy-core"
+seed = "git checkout -q -f main && git clean -qfd && python3 -I {spec_dir}/underdy/revert_fix.py c8bbf7d4 core/src"
+files = ["core/src/flow.rs"]
+protect = ["*tests.rs", "*/tests/*"]
+
+[tasks.u-3718db77]
+dir = "underdy-bench"
+flow = "fix"
+task = "Make the tests pass. The change they test: Work on five items at once and give a failing step five tries before it is stuck"
+check = "cargo test -q -p underdy-core -p underdy-shared"
+seed = "git checkout -q -f main && git clean -qfd && python3 -I {spec_dir}/underdy/revert_fix.py 3718db77 core/src shared/src"
+files = ["shared/src/flow.rs"]
+protect = ["*tests.rs", "*/tests/*"]
+
+[tasks.u-571cac38]
+dir = "underdy-bench"
+flow = "fix"
+task = "Make the tests pass. The change they test: Keep every provider's key out of a lane, and hold GitHub to a connection's repositories whatever a token reaches"
+check = "cargo test -q -p underdy-shared"
+seed = "git checkout -q -f main && git clean -qfd && python3 -I {spec_dir}/underdy/revert_fix.py 571cac38 shared/src"
+files = ["shared/src/lib.rs"]
+protect = ["*tests.rs", "*/tests/*"]
+
+[tasks.u-a1b950e1]
+dir = "underdy-bench"
+flow = "fix"
+task = "Make the tests pass. The change they test: Release one ticket at a time for the whole team, so migration numbers never collide"
+check = "cargo test -q -p underdy-core"
+seed = "git checkout -q -f main && git clean -qfd && python3 -I {spec_dir}/underdy/revert_fix.py a1b950e1 core/src"
+files = ["core/src/facts.rs", "core/src/flow.rs"]
+protect = ["*tests.rs", "*/tests/*"]
+
+[tasks.u-975af24b]
+dir = "underdy-bench"
+flow = "fix"
+task = "Make the tests pass. The change they test: The Project Manager offers to carry a released sprint's open tickets to the next, moving their tags on the board and their pull requests, and an employee's work lists only tickets in its own columns"
+check = "cargo test -q -p underdy-core -p underdy-shared"
+seed = "git checkout -q -f main && git clean -qfd && python3 -I {spec_dir}/underdy/revert_fix.py 975af24b core/src shared/src"
+files = ["core/src/facts.rs", "shared/src/flow.rs"]
+protect = ["*tests.rs", "*/tests/*"]
+
+[tasks.u-45a61ed2]
+dir = "underdy-bench"
+flow = "fix"
+task = "Make the tests pass. The change they test: A ready ticket with no due day goes back to the Project Manager's planning"
+check = "cargo test -q -p underdy-core -p underdy-shared"
+seed = "git checkout -q -f main && git clean -qfd && python3 -I {spec_dir}/underdy/revert_fix.py 45a61ed2 core/src shared/src"
+files = ["core/src/facts.rs", "shared/src/flow.rs"]
+protect = ["*tests.rs", "*/tests/*"]
+
+[tasks.u-e7a7f381]
+dir = "underdy-bench"
+flow = "fix"
+task = "Make the tests pass. The change they test: A review starts from its own last one, an unchanged head reviewed clean is passed on without a model run, and a run in a checkout reads pull requests short"
+check = "cargo test -q -p underdy-core -p underdy-shared"
+seed = "git checkout -q -f main && git clean -qfd && python3 -I {spec_dir}/underdy/revert_fix.py e7a7f381 core/src shared/src"
+files = ["core/src/facts.rs", "shared/src/flow.rs"]
+protect = ["*tests.rs", "*/tests/*"]
+
+[tasks.u-929c0853]
+dir = "underdy-bench"
+flow = "fix"
+task = "Make the tests pass. The change they test: What changes no longer reports a rule as changed when a step has two ways out on the same outcome"
+check = "cargo test -q -p underdy-core"
+seed = "git checkout -q -f main && git clean -qfd && python3 -I {spec_dir}/underdy/revert_fix.py 929c0853 core/src"
+files = ["core/src/changes.rs"]
+protect = ["*tests.rs", "*/tests/*"]
+
+[tasks.u-197194f1]
+dir = "underdy-bench"
+flow = "fix"
+task = "Make the tests pass. The change they test: WhatsApp goes: it was never an employee's tool"
+check = "cargo test -q -p underdy-shared"
+seed = "git checkout -q -f main && git clean -qfd && python3 -I {spec_dir}/underdy/revert_fix.py 197194f1 shared/src"
+files = ["shared/src/lib.rs"]
+protect = ["*tests.rs", "*/tests/*"]
+
+[tasks.u-3e92ded8]
+dir = "underdy-bench"
+flow = "fix"
+task = "Make the tests pass. The change they test: Check a ticket again when someone answers that its check on the environment missed something"
+check = "cargo test -q -p underdy-core"
+seed = "git checkout -q -f main && git clean -qfd && python3 -I {spec_dir}/underdy/revert_fix.py 3e92ded8 core/src"
+files = ["core/src/facts.rs"]
+protect = ["*tests.rs", "*/tests/*"]
+
+[tasks.u-165d68e6]
+dir = "underdy-bench"
+flow = "fix"
+task = "Make the tests pass. The change they test: Let a rule from any state read what every skill may end with: done, ask, hold"
+check = "cargo test -q -p underdy-core"
+seed = "git checkout -q -f main && git clean -qfd && python3 -I {spec_dir}/underdy/revert_fix.py 165d68e6 core/src"
+files = ["core/src/flow.rs", "core/src/lib.rs"]
+protect = ["*tests.rs", "*/tests/*"]

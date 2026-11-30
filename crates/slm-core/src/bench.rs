@@ -33,6 +33,9 @@ pub struct BenchTask {
     pub flow: Option<String>,
     pub seed: Option<String>,
     pub expect: Option<String>,
+    /// The files a right fix changes: a run passes only if it changed
+    /// some of them and nothing else.
+    pub files: Vec<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -52,6 +55,8 @@ struct TaskSpec {
     flow: Option<String>,
     seed: Option<String>,
     expect: Option<String>,
+    #[serde(default)]
+    files: Vec<String>,
 }
 
 /// The tasks of a bench directory, by folder name, described by `spec`
@@ -74,6 +79,8 @@ pub fn tasks(dir: &Path, spec: Option<&Path>) -> Result<Vec<BenchTask>, String> 
     } else {
         spec.tasks.keys().cloned().collect()
     };
+    let spec_dir = spec_path.parent().map(|d| d.canonicalize().unwrap_or_else(|_| d.to_path_buf())).unwrap_or_default();
+    let spec_dir = spec_dir.display().to_string();
     let mut out = Vec::new();
     for name in names {
         let s = spec.tasks.get(&name).cloned().unwrap_or_default();
@@ -87,8 +94,9 @@ pub fn tasks(dir: &Path, spec: Option<&Path>) -> Result<Vec<BenchTask>, String> 
             check: s.check,
             protect: s.protect,
             flow: s.flow,
-            seed: s.seed,
+            seed: s.seed.map(|seed| seed.replace("{spec_dir}", &spec_dir)),
             expect: s.expect,
+            files: s.files,
             name,
         });
     }
@@ -145,8 +153,10 @@ pub fn trial(
         .ok_or_else(|| format!("{} ended without a result", task.name))?;
     let said = format!("{}\n{}", result.answer, result.summary);
     let found = task.expect.as_deref().is_none_or(|e| names_place(&said, e));
+    let right_files = task.files.is_empty()
+        || (!result.files_changed.is_empty() && result.files_changed.iter().all(|f| task.files.contains(f)));
     Ok(Trial {
-        passed: result.status == Status::Done && found,
+        passed: result.status == Status::Done && found && right_files,
         task: task.name.clone(),
         attempt,
         status: result.status,
