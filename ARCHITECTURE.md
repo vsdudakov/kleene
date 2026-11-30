@@ -66,7 +66,9 @@ redrawn, inside a synchronized update.
 3. `harness:context` resolves what the message names: existing paths (small
    files whole, big ones as an outline) and identifiers (backticked, CamelCase,
    snake_case, `foo()`) through `ast-index symbol`, attached in a `<context>`
-   block, so the model does not spend turns finding them.
+   block, so the model does not spend turns finding them: each definition
+   with its source (doc comments included, up to the next item). Memory lines
+   that share words with the question are put next to it as `From memory:`.
 4. `work` (a model state) makes one call with the state's tools. Its reply is
    streamed (`ModelProgress` drives the spinner); reasoning is emitted as one
    `Thought` and never replayed into the history; text is emitted as `Answer`.
@@ -208,6 +210,8 @@ outline and a hint to read a range; never more than `read_lines`), `edit`
 (exact unique replace; with no `path`, the one shown file holding `old`
 once), `write` (new files only), `shell` (timeout, interrupt, process group),
 `symbol`, `usages`, `implementations`, `outline`, `search` (ast-index),
+(`shell` refuses a plain `cat`/`head`/`grep`/`rg`/`find`/`ls` and names the
+tool to use instead — those need no permission and cost less context),
 `memory_get`, `memory_set`, `memory_replace`.
 
 The tool list is part of the request prefix: model states that share one
@@ -227,7 +231,9 @@ Blocks are markdown files: `human.md` and `persona.md` in
 `~/.config/slm/memory/`, `project.md` in `<repo>/.slm/memory/` (add `.slm/` to
 the repository's `.gitignore`). Each has a character budget (2000, 2000,
 4000). They are read once into the system prompt when a conversation starts —
-so the prefix stays cached — and the chat prompt tells the model to record
+last, right before the conversation, and still a stable prefix — and the chat
+prompt opens with "answer from Memory when it holds the answer" and tells the
+model to record
 durable facts (commands, conventions, where things are). A change is on disk
 at once and in the prompt from the next conversation. `/memory` shows them.
 Nothing is written outside these two directories.
@@ -272,7 +278,8 @@ for event in handle.events.iter() {
     if let Event::PermissionAsked { id, .. } = &event { handle.send(Command::Answer { id: *id, answer: Answer::Yes }); }
     if let Event::RunFinished { result } = &event { println!("{}", result.report()); break; }
 }
-// handle.cancel() stops a run; dropping the handle shuts the thread down.
+// handle.cancel() stops a run; handle.join() shuts the thread down and waits;
+// dropping the handle cancels and lets the thread end without waiting.
 ```
 
 Or synchronously: `session.run(flow, task, &mut my_io, &interrupt)` with an
