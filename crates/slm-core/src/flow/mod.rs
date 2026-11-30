@@ -71,6 +71,8 @@ pub struct ModelStep {
     pub budget: Option<usize>,
     /// Only reading: the gate refuses edits and any command that is not read-only.
     pub read_only: bool,
+    /// After each edit, the edited file's fastest check; its errors join the result.
+    pub diagnostics: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -178,6 +180,8 @@ struct RawState {
     to: Option<String>,
     #[serde(default)]
     read_only: bool,
+    #[serde(default)]
+    diagnostics: bool,
 }
 
 #[derive(Deserialize)]
@@ -275,6 +279,7 @@ fn model_step(s: &RawState, known: &Known<'_>) -> Result<ModelStep, String> {
         samples,
         budget: s.budget,
         read_only: s.read_only,
+        diagnostics: s.diagnostics,
     })
 }
 

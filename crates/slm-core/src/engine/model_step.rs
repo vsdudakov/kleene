@@ -167,7 +167,14 @@ impl Engine<'_> {
         self.emit(run, Event::ToolStarted { title: title.clone() });
         let outcome = self.gated_call(call, step, run);
         read_outcome(spec.as_ref().map(|s| (s.effect, s.name.as_str())), &args, &outcome, run);
-        let for_model = self.config.budget.clip(&outcome.for_model, "a narrower call");
+        let mut for_model = self.config.budget.clip(&outcome.for_model, "a narrower call");
+        if step.diagnostics && outcome.ok && spec.as_ref().is_some_and(|s| s.effect == Effect::Change) {
+            let path =
+                args.get("path").and_then(Value::as_str).unwrap_or_default().trim_start_matches("./").to_string();
+            if let Some(found) = self.diagnose(&path) {
+                for_model.push_str(&format!("\n\n{found}"));
+            }
+        }
         self.emit(run, Event::ToolFinished { title, ok: outcome.ok, view: outcome.view });
         for_model
     }
@@ -210,6 +217,35 @@ fn read_outcome(spec: Option<(Effect, &str)>, args: &Value, outcome: &Outcome, r
             }
         }
         _ => {}
+    }
+}
+
+const DIAGNOSTICS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(90);
+const DIAGNOSTIC_LINES: usize = 20;
+
+impl Engine<'_> {
+    /// The edited file's errors from its language's fastest check, if any.
+    fn diagnose(&mut self, path: &str) -> Option<String> {
+        let root = self.config.root.clone();
+        let has = |tool: &str| {
+            crate::process::run(
+                crate::process::shell(&format!("command -v {tool}"), &root),
+                std::time::Duration::from_secs(5),
+                &crate::interrupt::Interrupt::default(),
+            )
+            .is_ok_and(|o| o.success())
+        };
+        let command = super::harness::diagnostics::command_for(&root, path, &has)?;
+        let out =
+            crate::process::run(crate::process::shell(&command, &root), DIAGNOSTICS_TIMEOUT, self.interrupt).ok()?;
+        if out.ended == crate::process::Ended::TimedOut {
+            return Some(format!("(`{command}` took too long; no diagnostics)"));
+        }
+        let errors = super::harness::diagnostics::about(&out.text, path, DIAGNOSTIC_LINES);
+        if out.success() || errors.is_empty() {
+            return Some(format!("`{command}`: no errors in {path}."));
+        }
+        Some(format!("`{command}` reports in {path}:\n{}", errors.join("\n")))
     }
 }
 

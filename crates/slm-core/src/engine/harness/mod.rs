@@ -2,6 +2,7 @@
 
 pub mod check;
 pub mod context;
+pub mod diagnostics;
 pub mod diff;
 pub mod gather;
 pub mod imports;
