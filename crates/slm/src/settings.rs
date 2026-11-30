@@ -1,0 +1,50 @@
+//! The core's configuration, built from the environment and the flags.
+//! This is the only place that reads the environment.
+
+use slm_core::budget::Budget;
+use slm_core::memory::MemoryDirs;
+use slm_core::model::Effort;
+use slm_core::{Config, Endpoint, Limits, Mode};
+use std::path::{Path, PathBuf};
+
+pub const DEFAULT_BASE_URL: &str = "http://127.0.0.1:18000/v1";
+pub const DEFAULT_MODEL: &str = "inkling-2-mini";
+
+pub struct Choices {
+    pub root: PathBuf,
+    pub effort: Effort,
+    pub context_tokens: usize,
+    pub check: Option<String>,
+    pub protect: Vec<String>,
+    pub mode: Mode,
+}
+
+pub fn config(choices: Choices) -> Config {
+    let home = std::env::var_os("HOME").map_or_else(|| PathBuf::from("."), PathBuf::from);
+    let root = choices.root;
+    Config {
+        endpoint: Endpoint {
+            base_url: std::env::var("SLM_BASE_URL").unwrap_or_else(|_| DEFAULT_BASE_URL.into()),
+            model: std::env::var("SLM_MODEL").unwrap_or_else(|_| DEFAULT_MODEL.into()),
+        },
+        effort: choices.effort,
+        budget: Budget { context_tokens: choices.context_tokens, ..Budget::default() },
+        limits: Limits::default(),
+        memory: MemoryDirs::for_project(&home, &root),
+        flow_dirs: flow_dirs(&home, &root),
+        runs_dir: Some(root.join(".slm/runs")),
+        check: choices.check,
+        protect: choices.protect,
+        mode: choices.mode,
+        root,
+    }
+}
+
+fn flow_dirs(home: &Path, root: &Path) -> Vec<PathBuf> {
+    vec![root.join(".slm/flows"), home.join(".config/slm/flows")]
+}
+
+/// Where the bench copies its tasks.
+pub fn scratch() -> PathBuf {
+    std::env::temp_dir().join(format!("slm-bench-{}", std::process::id()))
+}

@@ -1,0 +1,222 @@
+//! How events look once they are finished and printed into the scrollback:
+//! `⏺ Tool(args)` with its result under `  ⎿  `, diffs in red and green,
+//! answers as markdown, reasoning collapsed to one line.
+
+use crate::markdown;
+use crate::text::{Line, span, style};
+use crossterm::style::Color;
+use slm_core::events::{Event, RunResult, Status, Tone};
+use slm_core::tools::{Diff, ToolView};
+
+const RESULT_LINES: usize = 4;
+const DIFF_LINES: usize = 16;
+const RESULT_MARK: &str = "  ⎿  ";
+const UNDER: &str = "     ";
+
+#[derive(Clone, Copy, Default)]
+pub struct Options {
+    /// Reasoning in full instead of one line.
+    pub reasoning: bool,
+}
+
+/// The lines an event leaves in the scrollback; most events leave none.
+pub fn event(event: &Event, options: Options) -> Vec<Line> {
+    match event {
+        Event::Thought { text, seconds } => thought(text, *seconds, options),
+        Event::Answer { text } => answer(text),
+        Event::ToolFinished { title, ok, view } => tool(title, *ok, view),
+        Event::Note { tone, text } => note(*tone, text),
+        Event::PersonAsked { question, .. } => answer(question),
+        Event::RunFinished { result } => finished(result),
+        _ => Vec::new(),
+    }
+}
+
+pub fn user(text: &str) -> Vec<Line> {
+    let bg = style::on(style::plain(), style::USER_BG);
+    let mut lines: Vec<Line> = text
+        .lines()
+        .enumerate()
+        .map(|(i, l)| Line::styled(format!("{}{l} ", if i == 0 { "> " } else { "  " }), bg))
+        .collect();
+    if lines.is_empty() {
+        lines.push(Line::styled("> ", bg));
+    }
+    lines.push(Line::default());
+    lines
+}
+
+fn thought(text: &str, seconds: f64, options: Options) -> Vec<Line> {
+    if !options.reasoning {
+        return vec![Line::styled(format!("∴ Thought for {seconds:.0}s (ctrl+r to expand)"), style::dim()), Line::default()];
+    }
+    let mut lines = vec![Line::styled("∴ Thinking…", style::dim())];
+    lines.extend(text.lines().map(|l| Line::styled(format!("  {l}"), style::with(style::dim(), crossterm::style::Attribute::Italic))));
+    lines.push(Line::default());
+    lines
+}
+
+fn answer(text: &str) -> Vec<Line> {
+    let mut lines = Vec::new();
+    for (i, line) in markdown::render(text).into_iter().enumerate() {
+        let mut out = Line::plain(if i == 0 { "⏺ " } else { "  " });
+        out.spans.extend(line.spans);
+        lines.push(out);
+    }
+    lines.push(Line::default());
+    lines
+}
+
+pub fn tool_header(title: &str, color: Color) -> Line {
+    let (name, args) = title.split_once('(').map_or((title, ""), |(n, a)| (n, a));
+    let mut line = Line::styled("⏺ ", style::fg(color));
+    line.push(name, style::bold());
+    if !args.is_empty() {
+        line.push(format!("({args}"), style::plain());
+    }
+    line
+}
+
+fn tool(title: &str, ok: bool, view: &ToolView) -> Vec<Line> {
+    let mut lines = vec![tool_header(title, if ok { style::OK } else { style::FAIL })];
+    lines.extend(view_lines(view, ok));
+    lines.push(Line::default());
+    lines
+}
+
+pub fn view_lines(view: &ToolView, ok: bool) -> Vec<Line> {
+    let tone = if ok { style::dim() } else { style::fg(style::FAIL) };
+    match view {
+        ToolView::Summary(s) => vec![result_line(RESULT_MARK, s, tone)],
+        ToolView::Lines(all) => {
+            let shown: Vec<&String> = all.iter().filter(|l| !l.trim().is_empty()).collect();
+            let mut lines: Vec<Line> = shown
+                .iter()
+                .take(RESULT_LINES)
+                .enumerate()
+                .map(|(i, l)| result_line(if i == 0 { RESULT_MARK } else { UNDER }, l, tone))
+                .collect();
+            if lines.is_empty() {
+                lines.push(result_line(RESULT_MARK, "(no output)", style::dim()));
+            }
+            if shown.len() > RESULT_LINES {
+                lines.push(result_line(UNDER, &format!("… +{} lines", shown.len() - RESULT_LINES), style::dim()));
+            }
+            lines
+        }
+        ToolView::Diff(diff) => diff_lines(diff),
+    }
+}
+
+fn result_line(prefix: &str, text: &str, tone: crossterm::style::ContentStyle) -> Line {
+    Line::new(vec![span(prefix, style::dim()), span(text.trim_end(), tone)])
+}
+
+pub fn diff_lines(diff: &Diff) -> Vec<Line> {
+    let (a, r) = (diff.added.len(), diff.removed.len());
+    let plural = |n: usize, word: &str| format!("{n} {word}{}", if n == 1 { "" } else { "s" });
+    let head = format!("Updated {} with {} and {}", diff.path, plural(a, "addition"), plural(r, "removal"));
+    let mut lines = vec![result_line(RESULT_MARK, &head, style::dim())];
+    let number = |offset: usize| if diff.first_line == 0 { "    ".to_string() } else { format!("{:>4}", diff.first_line + offset) };
+    let rows = diff
+        .removed
+        .iter()
+        .enumerate()
+        .map(|(i, l)| (number(i), '-', l, style::REMOVED_BG))
+        .chain(diff.added.iter().enumerate().map(|(i, l)| (number(i), '+', l, style::ADDED_BG)));
+    let total = a + r;
+    for (n, sign, text, bg) in rows.take(DIFF_LINES) {
+        lines.push(Line::new(vec![
+            span(UNDER, style::plain()),
+            span(format!("{n} "), style::dim()),
+            span(format!("{sign} {text}"), style::on(style::plain(), bg)),
+        ]));
+    }
+    if total > DIFF_LINES {
+        lines.push(result_line(UNDER, &format!("… +{} lines", total - DIFF_LINES), style::dim()));
+    }
+    lines
+}
+
+fn note(tone: Tone, text: &str) -> Vec<Line> {
+    let color = match tone {
+        Tone::Info => style::dim(),
+        Tone::Warning => style::fg(Color::Yellow),
+        Tone::Error => style::fg(style::FAIL),
+    };
+    let mut lines: Vec<Line> = text
+        .lines()
+        .enumerate()
+        .map(|(i, l)| Line::new(vec![span(if i == 0 { RESULT_MARK } else { UNDER }, style::dim()), span(l, color)]))
+        .collect();
+    lines.push(Line::default());
+    lines
+}
+
+fn finished(result: &RunResult) -> Vec<Line> {
+    let mut lines = Vec::new();
+    match result.status {
+        Status::Done if !result.summary.is_empty() => {
+            let mut l = Line::styled("Done: ", style::bold());
+            l.push(result.summary.clone(), style::plain());
+            lines.push(l);
+        }
+        Status::Done => {}
+        Status::Cancelled => lines.push(Line::styled("Interrupted by you.", style::fg(Color::Yellow))),
+        Status::Stuck | Status::Failed => {
+            let mut l = Line::styled(if result.status == Status::Stuck { "Not done: " } else { "Failed: " }, style::fg(style::FAIL));
+            l.push(result.reason.clone().unwrap_or_default(), style::plain());
+            lines.push(l);
+        }
+    }
+    lines.push(stats_line(result));
+    lines.push(Line::default());
+    lines
+}
+
+pub fn stats_line(result: &RunResult) -> Line {
+    let s = &result.stats;
+    let calls = if s.model_calls == 1 { "1 model call".to_string() } else { format!("{} model calls", s.model_calls) };
+    Line::styled(
+        format!("✻ {:.1}s · {calls} · {} tokens sent", s.elapsed_ms as f64 / 1000.0, thousands(s.tokens_sent)),
+        style::dim(),
+    )
+}
+
+/// `4100` → `4.1K`.
+pub fn thousands(n: u64) -> String {
+    if n < 1000 { n.to_string() } else { format!("{:.1}K", n as f64 / 1000.0) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn texts(lines: &[Line]) -> Vec<String> {
+        lines.iter().map(Line::text).collect()
+    }
+
+    #[test]
+    fn a_tool_shows_its_first_lines_and_how_many_more() {
+        let view = ToolView::Lines((1..=7).map(|i| format!("line {i}")).collect());
+        let lines = tool("Shell(cargo test -q)", true, &view);
+        assert_eq!(texts(&lines), ["⏺ Shell(cargo test -q)", "  ⎿  line 1", "     line 2", "     line 3", "     line 4", "     … +3 lines", ""]);
+    }
+
+    #[test]
+    fn a_diff_numbers_its_lines() {
+        let diff = Diff { path: "src/a.rs".into(), first_line: 12, removed: vec!["old".into()], added: vec!["new".into(), "more".into()] };
+        assert_eq!(
+            texts(&diff_lines(&diff)),
+            ["  ⎿  Updated src/a.rs with 2 additions and 1 removal", "       12 - old", "       12 + new", "       13 + more"]
+        );
+    }
+
+    #[test]
+    fn reasoning_collapses_and_counts_read_well() {
+        assert_eq!(texts(&thought("a\nb", 3.2, Options::default()))[0], "∴ Thought for 3s (ctrl+r to expand)");
+        assert_eq!(texts(&thought("a\nb", 3.2, Options { reasoning: true })).len(), 4);
+        assert_eq!(thousands(4100), "4.1K");
+        assert_eq!(texts(&answer("**Готово**"))[0], "⏺ Готово");
+    }
+}

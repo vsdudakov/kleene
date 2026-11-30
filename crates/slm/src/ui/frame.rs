@@ -1,0 +1,255 @@
+//! Drawing the live area from the UI's state: the running tool, the spinner,
+//! the input box or the permission box, and the footer or the command list.
+
+use super::input::Editor;
+use super::slash;
+use crate::render;
+use crate::text::{Line, span, style};
+use slm_core::Mode;
+use slm_core::events::Phase;
+use slm_core::model::Effort;
+use slm_core::tools::{Effect, ToolView};
+use std::time::Instant;
+
+const SPINNER: &[&str] = &["·", "✢", "✳", "✶", "✻", "✽", "✻", "✶", "✳", "✢"];
+
+pub struct Busy {
+    pub started: Instant,
+    /// Tokens of the calls before this one in the run.
+    pub earlier_tokens: u64,
+    pub tokens: u64,
+    pub phase: Phase,
+    pub tool: Option<String>,
+}
+
+pub struct Permission {
+    pub id: u64,
+    pub title: String,
+    pub question: String,
+    pub effect: Effect,
+    pub preview: Option<ToolView>,
+    pub selected: usize,
+}
+
+impl Permission {
+    pub fn choices(&self) -> [String; 3] {
+        let always = match self.effect {
+            Effect::Execute => {
+                let command = self.title.split_once('(').map_or("", |(_, c)| c.trim_end_matches(')'));
+                format!("Yes, and don't ask again for {command}")
+            }
+            _ => "Yes, allow all edits during this session".to_string(),
+        };
+        ["Yes".to_string(), always, "No, and tell slm what to do differently (esc)".to_string()]
+    }
+}
+
+pub struct View<'a> {
+    pub width: u16,
+    pub tick: usize,
+    pub editor: &'a Editor,
+    pub busy: Option<&'a Busy>,
+    pub permission: Option<&'a Permission>,
+    pub person: Option<&'a str>,
+    pub mode: Mode,
+    pub effort: Effort,
+    pub help: bool,
+    pub popup: usize,
+    pub flash: Option<&'a str>,
+}
+
+/// The rows of the live area and the cursor's place among them.
+pub fn frame(v: &View<'_>) -> super::live::Frame {
+    let width = usize::from(v.width.max(20)) - 1;
+    let mut rows = Vec::new();
+    if let Some(b) = v.busy {
+        rows.extend(busy_rows(b, v.tick, width));
+    }
+    let mut cursor = (0, 0);
+    if let Some(p) = v.permission {
+        rows.extend(permission_box(p, width));
+    } else {
+        let top = rows.len();
+        let (input, (r, c)) = input_box(v, width);
+        rows.extend(input);
+        cursor = ((top + r) as u16, c as u16);
+    }
+    rows.extend(footer(v, width));
+    let rows = rows.into_iter().map(|r| r.truncated(width)).collect();
+    if v.permission.is_some() {
+        cursor = (0, 0);
+    }
+    super::live::Frame { rows, cursor }
+}
+
+fn busy_rows(b: &Busy, tick: usize, width: usize) -> Vec<Line> {
+    let mut rows = Vec::new();
+    if let Some(tool) = &b.tool {
+        let color = if tick % 10 < 5 { style::RUNNING } else { style::GRAY };
+        rows.push(render::tool_header(tool, color));
+    }
+    let verb = match (&b.tool, b.phase) {
+        (Some(_), _) => "Running…",
+        (None, Phase::Thinking) => "Thinking…",
+        (None, Phase::Writing) => "Writing…",
+        (None, Phase::Calling) => "Calling tools…",
+    };
+    let secs = b.started.elapsed().as_secs();
+    let tokens = render::thousands(b.earlier_tokens + b.tokens).to_lowercase();
+    let mut line = Line::styled(format!("{} ", SPINNER[tick % SPINNER.len()]), style::fg(style::ACCENT));
+    line.push(verb, style::fg(style::ACCENT));
+    line.push(format!(" ({secs}s · ↓ {tokens} tokens · esc to interrupt)"), style::dim());
+    rows.push(line.truncated(width));
+    rows.push(Line::default());
+    rows
+}
+
+fn bordered(content: Vec<Line>, width: usize, color: crossterm::style::Color) -> Vec<Line> {
+    let border = style::fg(color);
+    let inner = width.saturating_sub(4);
+    let mut rows = vec![Line::styled(format!("╭{}╮", "─".repeat(width - 2)), border)];
+    for line in content {
+        let line = line.truncated(inner);
+        let pad = inner - line.width();
+        let mut row = Line::styled("│ ", border);
+        row.spans.extend(line.spans);
+        row.push(" ".repeat(pad), style::plain());
+        row.push(" │", border);
+        rows.push(row);
+    }
+    rows.push(Line::styled(format!("╰{}╯", "─".repeat(width - 2)), border));
+    rows
+}
+
+/// The input box and the cursor's row and column within it.
+fn input_box(v: &View<'_>, width: usize) -> (Vec<Line>, (usize, usize)) {
+    let inner = width.saturating_sub(8).max(1);
+    let (cursor_line, cursor_col) = v.editor.position();
+    let mut content = Vec::new();
+    let mut cursor = (1, 4);
+    if v.editor.is_empty() {
+        let hint = v.person.map_or("", |_| "type your answer").to_string();
+        content.push(Line::new(vec![span("> ", style::plain()), span(hint, style::dim())]));
+    }
+    for (i, text) in v.editor.lines().iter().enumerate() {
+        if v.editor.is_empty() {
+            break;
+        }
+        let wrapped = Line::plain(*text).wrapped(inner);
+        if i == cursor_line {
+            let (r, c) = (cursor_col / inner, cursor_col % inner);
+            cursor = (1 + content.len() + r.min(wrapped.len().saturating_sub(1)), 4 + c);
+        }
+        for (j, row) in wrapped.into_iter().enumerate() {
+            let prompt = if i == 0 && j == 0 { "> " } else { "  " };
+            let mut line = Line::plain(prompt);
+            line.spans.extend(row.spans);
+            content.push(line);
+        }
+    }
+    (bordered(content, width, style::GRAY), cursor)
+}
+
+fn permission_box(p: &Permission, width: usize) -> Vec<Line> {
+    let kind = match p.effect {
+        Effect::Execute => "Shell command",
+        _ => "Edit file",
+    };
+    let mut content = vec![Line::styled(kind, style::bold()), Line::default()];
+    match &p.preview {
+        Some(view) => content.extend(render::view_lines(view, true).into_iter().skip(1).take(12)),
+        None => content.push(Line::plain(format!("  {}", p.title))),
+    }
+    content.push(Line::default());
+    content.push(Line::plain(p.question.clone()));
+    for (i, choice) in p.choices().iter().enumerate() {
+        let chosen = i == p.selected;
+        let mark = if chosen { "❯ " } else { "  " };
+        let tone = if chosen { style::fg(style::RUNNING) } else { style::plain() };
+        content.push(Line::new(vec![span(mark, tone), span(format!("{}. {choice}", i + 1), tone)]));
+    }
+    bordered(content, width, style::ACCENT)
+}
+
+fn footer(v: &View<'_>, width: usize) -> Vec<Line> {
+    let matches = slash::matching(v.editor.text());
+    if !matches.is_empty() && v.permission.is_none() {
+        return matches
+            .iter()
+            .enumerate()
+            .map(|(i, c)| {
+                let tone = if i == v.popup % matches.len() { style::fg(style::RUNNING) } else { style::dim() };
+                Line::new(vec![span(format!("  {:<9}", c.name), tone), span(format!("{:<26}{}", c.args, c.about), style::dim())])
+            })
+            .collect();
+    }
+    if v.help {
+        return SHORTCUTS.iter().map(|s| Line::styled(format!("  {s}"), style::dim())).collect();
+    }
+    let left = match (v.flash, v.mode) {
+        (Some(f), _) => Line::styled(format!("  {f}"), style::fg(crossterm::style::Color::Yellow)),
+        (None, Mode::Ask) => Line::styled("  ? for shortcuts", style::dim()),
+        (None, Mode::AcceptEdits) => mode_line("⏵⏵ auto-accept edits on", style::fg(style::RUNNING)),
+        (None, Mode::Plan) => mode_line("⏸ plan mode on", style::fg(style::OK)),
+        (None, Mode::Auto) => mode_line("⏵⏵ auto mode on", style::fg(style::FAIL)),
+    };
+    let right = format!("effort {} ", v.effort);
+    let gap = width.saturating_sub(left.width() + right.chars().count());
+    let mut line = left;
+    line.push(" ".repeat(gap), style::plain());
+    line.push(right, style::dim());
+    vec![line]
+}
+
+fn mode_line(text: &str, tone: crossterm::style::ContentStyle) -> Line {
+    Line::new(vec![span(format!("  {text}"), tone), span(" (shift+tab to cycle)", style::dim())])
+}
+
+pub const SHORTCUTS: &[&str] = &[
+    "/ for commands          shift+tab to cycle modes      ctrl+r to show reasoning",
+    "\\⏎ or shift+⏎ for a new line   ↑ for history          esc to interrupt",
+    "ctrl+c to clear or exit  ctrl+d to exit",
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn view(editor: &Editor) -> View<'_> {
+        View {
+            width: 40,
+            tick: 0,
+            editor,
+            busy: None,
+            permission: None,
+            person: None,
+            mode: Mode::AcceptEdits,
+            effort: Effort::Medium,
+            help: false,
+            popup: 0,
+            flash: None,
+        }
+    }
+
+    #[test]
+    fn the_input_box_wraps_and_places_the_cursor() {
+        let mut editor = Editor::default();
+        editor.insert("Привет");
+        let f = frame(&view(&editor));
+        let texts: Vec<String> = f.rows.iter().map(Line::text).collect();
+        assert!(texts[0].starts_with("╭─") && texts[0].ends_with('╮'));
+        assert!(texts[1].starts_with("│ > Привет"));
+        assert_eq!(f.cursor, (1, 10));
+        assert!(texts[3].starts_with("  ⏵⏵ auto-accept edits on (shift+tab"), "{}", texts[3]);
+        assert!(f.rows.iter().all(|r| r.width() <= 39));
+    }
+
+    #[test]
+    fn typing_a_slash_lists_the_commands() {
+        let mut editor = Editor::default();
+        editor.insert("/e");
+        let texts: Vec<String> = frame(&view(&editor)).rows.iter().map(Line::text).collect();
+        assert!(texts[3].trim_start().starts_with("/effort"));
+        assert!(texts[4].trim_start().starts_with("/exit"));
+    }
+}

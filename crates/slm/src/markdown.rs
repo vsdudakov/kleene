@@ -1,0 +1,227 @@
+//! Markdown to styled lines: bold, italics, inline code, headings, lists,
+//! quotes and fenced code blocks (indented and dimmed).
+
+use crate::text::{Line, style};
+use crossterm::style::{Attribute, ContentStyle};
+use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
+
+pub fn render(markdown: &str) -> Vec<Line> {
+    let mut r = Renderer::default();
+    for event in Parser::new_ext(markdown, Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES) {
+        r.event(event);
+    }
+    r.flush();
+    while r.lines.last().is_some_and(|l| l.text().trim().is_empty()) {
+        r.lines.pop();
+    }
+    r.lines
+}
+
+#[derive(Default)]
+struct Renderer {
+    lines: Vec<Line>,
+    current: Line,
+    styles: Vec<ContentStyle>,
+    /// One entry per open list: the next number, or `None` for bullets.
+    lists: Vec<Option<u64>>,
+    quote: usize,
+    in_code: bool,
+    /// The prefix the current line still owes (a bullet, a number).
+    pending_marker: Option<String>,
+}
+
+impl Renderer {
+    fn style(&self) -> ContentStyle {
+        self.styles.last().copied().unwrap_or_default()
+    }
+
+    fn push_style(&mut self, f: impl FnOnce(ContentStyle) -> ContentStyle) {
+        let next = f(self.style());
+        self.styles.push(next);
+    }
+
+    fn indent(&self) -> String {
+        let list = self.lists.len().saturating_sub(1) * 2;
+        format!("{}{}", "  ".repeat(self.quote), " ".repeat(list))
+    }
+
+    fn start_line(&mut self) {
+        if !self.current.spans.is_empty() {
+            return;
+        }
+        let indent = self.indent();
+        if self.quote > 0 {
+            self.current.push(format!("{}│ ", " ".repeat(indent.len().saturating_sub(2))), style::dim());
+        } else if !indent.is_empty() {
+            self.current.push(indent, style::plain());
+        }
+        if let Some(marker) = self.pending_marker.take() {
+            self.current.push(marker, style::plain());
+        } else if !self.lists.is_empty() {
+            self.current.push("  ", style::plain());
+        }
+    }
+
+    fn text(&mut self, text: &str) {
+        self.start_line();
+        let s = self.style();
+        self.current.push(text, s);
+    }
+
+    fn flush(&mut self) {
+        if !self.current.spans.is_empty() {
+            self.lines.push(std::mem::take(&mut self.current));
+        }
+    }
+
+    fn blank(&mut self) {
+        self.flush();
+        if self.lists.is_empty() && self.lines.last().is_some_and(|l| !l.spans.is_empty()) {
+            self.lines.push(Line::default());
+        }
+    }
+
+    fn event(&mut self, event: Event<'_>) {
+        match event {
+            Event::Start(tag) => self.start(tag),
+            Event::End(tag) => self.end(tag),
+            Event::Text(t) if self.in_code => self.code_text(&t),
+            Event::Text(t) => self.text(&t),
+            Event::Code(t) => {
+                self.start_line();
+                self.current.push(t.to_string(), style::fg(style::CODE));
+            }
+            Event::SoftBreak => self.text(" "),
+            Event::HardBreak => self.flush(),
+            Event::Rule => {
+                self.blank();
+                self.lines.push(Line::styled("─".repeat(40), style::dim()));
+            }
+            Event::TaskListMarker(done) => self.text(if done { "☒ " } else { "☐ " }),
+            _ => {}
+        }
+    }
+
+    fn code_text(&mut self, text: &str) {
+        for line in text.trim_end_matches('\n').split('\n') {
+            let indent = format!("{}    ", self.indent());
+            self.lines.push(Line::new(vec![
+                crate::text::span(indent, style::plain()),
+                crate::text::span(line, style::fg(style::GRAY)),
+            ]));
+        }
+    }
+
+    fn start(&mut self, tag: Tag<'_>) {
+        match tag {
+            Tag::Paragraph => {}
+            Tag::Heading { level, .. } => {
+                self.blank();
+                self.push_style(|s| {
+                    let s = style::with(s, Attribute::Bold);
+                    if level == HeadingLevel::H1 { style::with(s, Attribute::Underlined) } else { s }
+                });
+            }
+            Tag::BlockQuote(_) => {
+                self.flush();
+                self.quote += 1;
+            }
+            Tag::CodeBlock(kind) => {
+                self.flush();
+                self.in_code = true;
+                if let CodeBlockKind::Fenced(lang) = kind {
+                    if !lang.is_empty() {
+                        self.lines.push(Line::styled(format!("{}  {lang}", self.indent()), style::dim()));
+                    }
+                }
+            }
+            Tag::List(start) => {
+                self.flush();
+                self.lists.push(start);
+            }
+            Tag::Item => {
+                self.flush();
+                let marker = match self.lists.last_mut() {
+                    Some(Some(n)) => {
+                        let m = format!("{n}. ");
+                        *n += 1;
+                        m
+                    }
+                    _ => "• ".to_string(),
+                };
+                self.pending_marker = Some(marker);
+            }
+            Tag::Emphasis => self.push_style(|s| style::with(s, Attribute::Italic)),
+            Tag::Strong => self.push_style(|s| style::with(s, Attribute::Bold)),
+            Tag::Strikethrough => self.push_style(|s| style::with(s, Attribute::CrossedOut)),
+            Tag::Link { .. } => self.push_style(|s| style::with(s, Attribute::Underlined)),
+            Tag::TableCell => self.text("│ "),
+            _ => {}
+        }
+    }
+
+    fn end(&mut self, tag: TagEnd) {
+        match tag {
+            TagEnd::Paragraph => self.blank(),
+            TagEnd::Heading(_) => {
+                self.styles.pop();
+                self.blank();
+            }
+            TagEnd::BlockQuote(_) => {
+                self.flush();
+                self.quote = self.quote.saturating_sub(1);
+                self.blank();
+            }
+            TagEnd::CodeBlock => {
+                self.in_code = false;
+                self.blank();
+            }
+            TagEnd::List(_) => {
+                self.flush();
+                self.lists.pop();
+                if self.lists.is_empty() {
+                    self.blank();
+                }
+            }
+            TagEnd::Item | TagEnd::TableRow | TagEnd::TableHead => self.flush(),
+            TagEnd::Emphasis | TagEnd::Strong | TagEnd::Strikethrough | TagEnd::Link => {
+                self.styles.pop();
+            }
+            TagEnd::TableCell => self.text(" "),
+            _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn texts(md: &str) -> Vec<String> {
+        render(md).iter().map(Line::text).collect()
+    }
+
+    #[test]
+    fn paragraphs_lists_and_code() {
+        let md = "Fix **this** in `cart.rs`:\n\n1. one\n2. two\n   - nested\n\n```rust\nfn a() {}\n```\n\nПривет, *мир*.";
+        assert_eq!(
+            texts(md),
+            ["Fix this in cart.rs:", "", "1. one", "2. two", "  • nested", "", "  rust", "    fn a() {}", "", "Привет, мир."]
+        );
+    }
+
+    #[test]
+    fn styles_follow_the_markup() {
+        let lines = render("a **b** `c`");
+        let spans = &lines[0].spans;
+        assert!(spans[1].style.attributes.has(Attribute::Bold));
+        assert_eq!(spans[3].style.foreground_color, Some(style::CODE));
+        let heading = render("# Title");
+        assert!(heading[0].spans[0].style.attributes.has(Attribute::Underlined));
+    }
+
+    #[test]
+    fn quotes_and_rules() {
+        assert_eq!(texts("> said\n\n---\n\nend"), ["│ said", "", "────────────────────────────────────────", "end"]);
+    }
+}

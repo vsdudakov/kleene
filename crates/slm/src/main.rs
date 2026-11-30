@@ -1,1 +1,165 @@
-fn main() {}
+//! `slm`: a terminal coding agent for small local models.
+
+mod headless;
+mod markdown;
+mod render;
+mod settings;
+mod term;
+mod text;
+mod ui;
+
+use anyhow::{Context, Result, bail};
+use clap::{Parser, Subcommand};
+use headless::{JsonLines, Printer};
+use slm_core::events::Status;
+use slm_core::model::Effort;
+use slm_core::{Interrupt, Mode, Session, bench};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+#[derive(Parser)]
+#[command(name = "slm", version, about = "A coding agent for small local models")]
+struct Cli {
+    /// The project to work in.
+    #[arg(long, global = true)]
+    root: Option<PathBuf>,
+    /// Reasoning effort where a flow names none: none, low, medium, high.
+    #[arg(long, global = true, default_value = "medium")]
+    effort: Effort,
+    /// The model's context per request, in tokens.
+    #[arg(long, global = true, default_value_t = 24_000)]
+    context_tokens: usize,
+    /// Edits and commands go ahead without asking.
+    #[arg(long, global = true)]
+    auto: bool,
+    #[command(subcommand)]
+    command: Option<Action>,
+}
+
+#[derive(Subcommand)]
+enum Action {
+    /// Make a failing check pass: the harness runs the check, the model edits.
+    Fix {
+        /// What to do; the check's failure says the rest.
+        #[arg(default_value = "Make the check pass.")]
+        task: String,
+        /// The check command (detected from the project when left out).
+        #[arg(long)]
+        check: Option<String>,
+        /// Files no edit may touch (globs), besides test files.
+        #[arg(long)]
+        protect: Vec<String>,
+    },
+    /// Run any flow headless.
+    Run {
+        #[arg(long, default_value = "chat")]
+        flow: String,
+        /// Print every event as a JSON line; answer questions with JSON commands on stdin.
+        #[arg(long)]
+        json: bool,
+        #[arg(long)]
+        check: Option<String>,
+        task: String,
+    },
+    /// Run a flow on every task folder of a bench directory, several times.
+    Bench {
+        dir: PathBuf,
+        #[arg(long, default_value_t = 3)]
+        runs: usize,
+        #[arg(long, default_value = "fix")]
+        flow: String,
+        /// Print each run's steps too.
+        #[arg(long)]
+        verbose: bool,
+    },
+}
+
+fn main() -> ExitCode {
+    match run(Cli::parse()) {
+        Ok(code) => code,
+        Err(e) => {
+            eprintln!("slm: {e:#}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run(cli: Cli) -> Result<ExitCode> {
+    let root = match &cli.root {
+        Some(r) => r.canonicalize().with_context(|| format!("no directory {}", r.display()))?,
+        None => std::env::current_dir()?,
+    };
+    let choices = |check: Option<String>, protect: Vec<String>, mode| settings::Choices {
+        root: root.clone(),
+        effort: cli.effort,
+        context_tokens: cli.context_tokens,
+        check,
+        protect,
+        mode,
+    };
+    let asked = if cli.auto { Mode::Auto } else { Mode::Ask };
+    match cli.command {
+        None => {
+            ui::run(settings::config(choices(None, Vec::new(), asked)))?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Some(Action::Fix { task, check, protect }) => {
+            // The fix flow's model only edits; its edits need no question.
+            let mode = if cli.auto { Mode::Auto } else { Mode::AcceptEdits };
+            let mut session = Session::new(settings::config(choices(check, protect, mode)), Vec::new());
+            let result = session.run("fix", &task, &mut Printer::new(mode, false), &Interrupt::default());
+            Ok(exit(result.status))
+        }
+        Some(Action::Run { flow, json, check, task }) => {
+            let mut session = Session::new(settings::config(choices(check, Vec::new(), asked)), Vec::new());
+            let result = if json {
+                session.run(&flow, &task, &mut JsonLines { mode: asked }, &Interrupt::default())
+            } else {
+                let result = session.run(&flow, &task, &mut Printer::new(asked, false), &Interrupt::default());
+                println!("{}", result.report());
+                result
+            };
+            Ok(exit(result.status))
+        }
+        Some(Action::Bench { dir, runs, flow, verbose }) => {
+            let base = settings::config(choices(None, Vec::new(), Mode::AcceptEdits));
+            run_bench(&dir, runs, &flow, verbose, &base)
+        }
+    }
+}
+
+fn exit(status: Status) -> ExitCode {
+    if status == Status::Done { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+}
+
+fn run_bench(dir: &Path, runs: usize, flow: &str, verbose: bool, base: &slm_core::Config) -> Result<ExitCode> {
+    let tasks = bench::tasks(dir).map_err(anyhow::Error::msg)?;
+    if tasks.is_empty() {
+        bail!("no task folders in {}", dir.display());
+    }
+    let scratch = settings::scratch();
+    let mut trials = Vec::new();
+    for task in &tasks {
+        for attempt in 1..=runs {
+            let mut io = Printer::new(Mode::AcceptEdits, !verbose);
+            let t = bench::trial(task, attempt, flow, base, &scratch, &mut io).map_err(anyhow::Error::msg)?;
+            println!(
+                "{:<10} run {attempt}: {:<9} {:>6.1}s  {} model calls",
+                t.task,
+                t.status.word(),
+                t.seconds,
+                t.model_calls
+            );
+            trials.push(t);
+        }
+    }
+    let _ = std::fs::remove_dir_all(&scratch);
+    println!("\n{:<10} {:>6} {:>8}  model calls", "task", "passed", "mean");
+    let mut all_passed = true;
+    for (name, passed, total, mean, calls) in bench::tally(&trials) {
+        all_passed &= passed == total;
+        let calls: Vec<String> = calls.iter().map(ToString::to_string).collect();
+        println!("{name:<10} {:>6} {mean:>7.1}s  {}", format!("{passed}/{total}"), calls.join(","));
+    }
+    Ok(if all_passed { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+}

@@ -1,0 +1,94 @@
+//! Slash commands: what they are, and what a typed one asks for.
+
+use slm_core::events::Command;
+use slm_core::model::Effort;
+
+pub struct Slash {
+    pub name: &'static str,
+    pub args: &'static str,
+    pub about: &'static str,
+}
+
+pub const COMMANDS: &[Slash] = &[
+    Slash { name: "/fix", args: "[task]", about: "run the check and fix what fails" },
+    Slash { name: "/run", args: "<flow> <task>", about: "run another flow" },
+    Slash { name: "/clear", args: "", about: "start a new conversation" },
+    Slash { name: "/effort", args: "<none|low|medium|high>", about: "how hard the model thinks" },
+    Slash { name: "/model", args: "[name]", about: "show the models, or switch" },
+    Slash { name: "/memory", args: "", about: "show the memory blocks" },
+    Slash { name: "/help", args: "", about: "commands and shortcuts" },
+    Slash { name: "/exit", args: "", about: "leave" },
+];
+
+const DEFAULT_FIX: &str = "Make the check pass.";
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Parsed {
+    Core(Command),
+    Help,
+    Exit,
+    /// What to tell the person instead.
+    Usage(String),
+}
+
+/// The commands whose name starts with what is typed so far.
+pub fn matching(typed: &str) -> Vec<&'static Slash> {
+    let word = typed.split_whitespace().next().unwrap_or(typed);
+    if !word.starts_with('/') || typed.contains(' ') {
+        return Vec::new();
+    }
+    COMMANDS.iter().filter(|c| c.name.starts_with(word)).collect()
+}
+
+/// A typed line as a command; `None` when it is a message.
+pub fn parse(text: &str) -> Option<Parsed> {
+    let text = text.trim();
+    if !text.starts_with('/') {
+        return None;
+    }
+    let (name, rest) = text.split_once(char::is_whitespace).map_or((text, ""), |(n, r)| (n, r.trim()));
+    let start = |flow: &str, task: &str| Parsed::Core(Command::Start { flow: flow.into(), task: task.into() });
+    Some(match name {
+        "/fix" => start("fix", if rest.is_empty() { DEFAULT_FIX } else { rest }),
+        "/run" => match rest.split_once(char::is_whitespace) {
+            Some((flow, task)) => start(flow, task.trim()),
+            None => Parsed::Usage("Usage: /run <flow> <task>".into()),
+        },
+        "/clear" => Parsed::Core(Command::Clear),
+        "/effort" => match rest.parse::<Effort>() {
+            Ok(effort) => Parsed::Core(Command::SetEffort { effort }),
+            Err(why) => Parsed::Usage(why),
+        },
+        "/model" if rest.is_empty() => Parsed::Core(Command::ListModels),
+        "/model" => Parsed::Core(Command::SetModel { model: rest.into() }),
+        "/memory" => Parsed::Core(Command::ShowMemory),
+        "/help" => Parsed::Help,
+        "/exit" | "/quit" => Parsed::Exit,
+        other => Parsed::Usage(format!("No command {other}. /help lists them.")),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn commands_parse_with_their_arguments() {
+        assert_eq!(parse("hello"), None);
+        assert_eq!(parse("/fix"), Some(Parsed::Core(Command::Start { flow: "fix".into(), task: DEFAULT_FIX.into() })));
+        assert_eq!(parse("/fix the tea price"), Some(Parsed::Core(Command::Start { flow: "fix".into(), task: "the tea price".into() })));
+        assert_eq!(parse("/effort high"), Some(Parsed::Core(Command::SetEffort { effort: Effort::High })));
+        assert!(matches!(parse("/effort max"), Some(Parsed::Usage(_))));
+        assert_eq!(parse("/model"), Some(Parsed::Core(Command::ListModels)));
+        assert_eq!(parse("/quit"), Some(Parsed::Exit));
+        assert!(matches!(parse("/nope"), Some(Parsed::Usage(_))));
+    }
+
+    #[test]
+    fn the_popup_narrows_as_one_types() {
+        assert_eq!(matching("/").len(), COMMANDS.len());
+        assert_eq!(matching("/e").iter().map(|c| c.name).collect::<Vec<_>>(), ["/effort", "/exit"]);
+        assert!(matching("/fix now").is_empty());
+        assert!(matching("hi").is_empty());
+    }
+}
