@@ -34,7 +34,7 @@ const FLASH_FOR: Duration = Duration::from_secs(2);
 /// `inline` keeps the live area right after the output instead of on the
 /// terminal's bottom rows.
 pub fn run(config: Config, inline: bool) -> Result<()> {
-    let header = header(&config);
+    let header = header(&config, inline);
     let (mode, effort) = (config.mode, config.effort);
     let handle = spawn(Session::new(config, Vec::new()));
     let _terminal = Terminal::enter()?;
@@ -79,21 +79,17 @@ impl Drop for Terminal {
     }
 }
 
-fn header(config: &Config) -> Vec<Line> {
+fn header(config: &Config, inline: bool) -> Vec<Line> {
     let columns = terminal::size().map_or(80, |(w, _)| usize::from(w));
-    let start = format!("slm · {} · ", config.endpoint.model);
-    let room = columns.saturating_sub(crate::text::width(&start) + 10).max(10);
-    let title = format!("{start}{}", short_path(&config.root, room));
-    let mut title_line = Line::styled("✻ ", style::fg(style::accent()));
-    title_line.push(title, style::bold());
-    let mut lines = boxes::boxed(vec![title_line], None, style::fg(style::accent()));
+    let mut lines = if inline || columns < 40 { title_box(config, columns) } else { icon_box(config, columns) };
     lines.extend([
         Line::default(),
         Line::styled("  /help for commands · ? for shortcuts · shift+tab to change mode", style::dim()),
         Line::default(),
     ]);
     if tip_due(&config.root) {
-        lines.insert(5, Line::styled("  Tip: add .slm/ to .gitignore (memory and run logs live there)", style::dim()));
+        let at = lines.len() - 1;
+        lines.insert(at, Line::styled("  Tip: add .slm/ to .gitignore (memory and run logs live there)", style::dim()));
     }
     lines
 }
@@ -118,6 +114,43 @@ fn tip_due(root: &std::path::Path) -> bool {
     }
     let remembered = std::fs::create_dir_all(root.join(".slm")).and_then(|()| std::fs::write(root.join(TIP_SHOWN), ""));
     remembered.is_ok()
+}
+
+/// One line: `✻ slm · model · cwd`.
+fn title_box(config: &Config, columns: usize) -> Vec<Line> {
+    let start = format!("slm · {} · ", config.endpoint.model);
+    let room = columns.saturating_sub(crate::text::width(&start) + 10).max(10);
+    let mut line = Line::styled("✻ ", style::fg(style::accent()));
+    line.push(format!("{start}{}", short_path(&config.root, room)), style::bold());
+    boxes::boxed(vec![line], None, style::fg(style::accent()))
+}
+
+/// The icon with the name, the model and endpoint, and the directory beside it.
+fn icon_box(config: &Config, columns: usize) -> Vec<Line> {
+    let room = columns.saturating_sub(16).max(10);
+    let texts = [
+        ("slm".to_string(), style::with(style::plain(), crossterm::style::Attribute::Bold)),
+        (format!("{} · {}", config.endpoint.model, host_of(&config.endpoint.base_url)), style::dim()),
+        (short_path(&config.root, room), style::dim()),
+    ];
+    let rows = crate::theme::ICON
+        .iter()
+        .zip(texts)
+        .map(|(icon, (text, tone))| {
+            let mut row = Line::styled(*icon, style::fg(style::accent()));
+            row.push("  ", style::plain());
+            row.push(text, tone);
+            row.push("  ", style::plain());
+            row
+        })
+        .collect();
+    boxes::boxed(rows, None, style::fg(style::accent()))
+}
+
+/// `http://127.0.0.1:18000/v1` → `127.0.0.1:18000`.
+fn host_of(url: &str) -> &str {
+    let rest = url.split_once("://").map_or(url, |(_, r)| r);
+    rest.split('/').next().unwrap_or(rest)
 }
 
 /// The path with the home directory as `~`, cut from the left to `room` columns.
@@ -504,7 +537,7 @@ impl App {
 fn help_lines() -> Vec<Line> {
     let mut lines = vec![Line::styled("Commands", style::bold())];
     for c in slash::COMMANDS {
-        let mut l = Line::styled(format!("  {:<8}", c.name), style::fg(style::RUNNING));
+        let mut l = Line::styled(format!("  {:<8}", c.name), style::fg(style::accent_soft()));
         l.push(format!(" {:<24} {}", c.args, c.about), style::dim());
         lines.push(l);
     }

@@ -89,7 +89,7 @@ impl Renderer {
             Event::Text(t) => self.text(&t),
             Event::Code(t) => {
                 self.start_line();
-                self.current.push(t.to_string(), style::fg(style::CODE));
+                self.current.push(t.to_string(), style::fg(style::accent_soft()));
             }
             Event::SoftBreak => self.text(" "),
             Event::HardBreak => self.flush(),
@@ -107,7 +107,7 @@ impl Renderer {
             let indent = format!("{}    ", self.indent());
             self.lines.push(Line::new(vec![
                 crate::text::span(indent, style::plain()),
-                crate::text::span(line, style::fg(style::GRAY)),
+                crate::text::span(line, style::fg(style::dim_color())),
             ]));
         }
     }
@@ -227,7 +227,7 @@ mod tests {
         let lines = render("a **b** `c`");
         let spans = &lines[0].spans;
         assert!(spans[1].style.attributes.has(Attribute::Bold));
-        assert_eq!(spans[3].style.foreground_color, Some(style::CODE));
+        assert_eq!(spans[3].style.foreground_color, Some(style::accent_soft()));
         let heading = render("# Title");
         assert!(heading[0].spans[0].style.attributes.has(Attribute::Underlined));
     }

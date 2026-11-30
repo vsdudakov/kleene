@@ -239,16 +239,18 @@ pub fn width(text: &str) -> usize {
 pub mod style {
     use super::{Attribute, Color, ContentStyle};
 
+    /// Normal text, in the palette's text colour.
     pub fn plain() -> ContentStyle {
-        ContentStyle::new()
+        fg(crate::theme::TEXT.color())
     }
 
     pub fn fg(color: Color) -> ContentStyle {
         ContentStyle { foreground_color: Some(color), ..ContentStyle::new() }
     }
 
+    /// Secondary text, in the palette's dim colour.
     pub fn dim() -> ContentStyle {
-        with(plain(), Attribute::Dim)
+        fg(dim_color())
     }
 
     pub fn bold() -> ContentStyle {
@@ -265,28 +267,35 @@ pub mod style {
         style
     }
 
-    /// The accent, ultramarine: in truecolor where the terminal has it, else
-    /// colour 63 of the 256. Chosen once at start ([`use_truecolor`]).
+    use crate::theme;
+
     pub fn accent() -> Color {
-        if TRUECOLOR.get().copied().unwrap_or(true) { ACCENT_TRUE } else { ACCENT_256 }
+        theme::ACCENT.color()
     }
-
-    /// Says once, at start, whether the terminal shows 24-bit colour.
-    pub fn use_truecolor(truecolor: bool) {
-        let _ = TRUECOLOR.set(truecolor);
+    pub fn accent_soft() -> Color {
+        theme::ACCENT_SOFT.color()
     }
-
-    static TRUECOLOR: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    const ACCENT_TRUE: Color = Color::Rgb { r: 0x41, g: 0x66, b: 0xF5 };
-    const ACCENT_256: Color = Color::AnsiValue(63);
-    pub const OK: Color = Color::Rgb { r: 78, g: 186, b: 101 };
-    pub const FAIL: Color = Color::Rgb { r: 255, g: 107, b: 128 };
-    pub const RUNNING: Color = Color::Rgb { r: 177, g: 185, b: 249 };
-    pub const CODE: Color = Color::Rgb { r: 177, g: 185, b: 249 };
-    pub const GRAY: Color = Color::Rgb { r: 153, g: 153, b: 153 };
-    pub const ADDED_BG: Color = Color::Rgb { r: 34, g: 92, b: 43 };
-    pub const REMOVED_BG: Color = Color::Rgb { r: 122, g: 41, b: 54 };
-    pub const USER_BG: Color = Color::Rgb { r: 55, g: 55, b: 55 };
+    pub fn dim_color() -> Color {
+        theme::DIM.color()
+    }
+    pub fn success() -> Color {
+        theme::SUCCESS.color()
+    }
+    pub fn error() -> Color {
+        theme::ERROR.color()
+    }
+    pub fn warning() -> Color {
+        theme::WARNING.color()
+    }
+    pub fn added_bg() -> Color {
+        theme::ADDED_BG.color()
+    }
+    pub fn removed_bg() -> Color {
+        theme::REMOVED_BG.color()
+    }
+    pub fn user_bg() -> Color {
+        theme::USER_BG.color()
+    }
 }
 
 #[cfg(test)]
@@ -316,7 +325,7 @@ mod tests {
 
     #[test]
     fn styles_survive_the_wrap() {
-        let code = style::fg(style::CODE);
+        let code = style::fg(style::accent_soft());
         let mut line = Line::plain("⏺ run ");
         line.push("cargo test -q", code);
         line.push(" to check every crate here", style::plain());

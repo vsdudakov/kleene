@@ -121,7 +121,7 @@ fn busy_rows(b: &Busy, tick: usize, width: usize) -> Vec<Line> {
     let mut rows = Vec::new();
     let waiting = b.waiting_since.is_some();
     if let Some(tool) = &b.tool {
-        let color = if waiting || tick % 10 < 5 { style::RUNNING } else { style::GRAY };
+        let color = if waiting || tick % 10 < 5 { style::accent() } else { style::dim_color() };
         rows.push(render::tool_header(tool, color));
     }
     if waiting {
@@ -174,7 +174,7 @@ fn input_box(v: &View<'_>, width: usize) -> (Vec<Line>, (usize, usize)) {
             content.push(line);
         }
     }
-    (boxes::boxed(content, Some(width), style::fg(style::GRAY)), cursor)
+    (boxes::boxed(content, Some(width), style::fg(style::accent())), cursor)
 }
 
 fn permission_box(p: &Permission, width: usize) -> Vec<Line> {
@@ -194,7 +194,7 @@ fn permission_box(p: &Permission, width: usize) -> Vec<Line> {
     for (i, choice) in p.choices().iter().enumerate() {
         let chosen = i == p.selected;
         let mark = if chosen { "❯ " } else { "  " };
-        let tone = if chosen { style::fg(style::RUNNING) } else { style::plain() };
+        let tone = if chosen { style::fg(style::accent_soft()) } else { style::plain() };
         content.push(Line::new(vec![span(mark, tone), span(format!("{}. {choice}", i + 1), tone)]));
     }
     boxes::boxed(content, Some(width), style::fg(style::accent()))
@@ -207,7 +207,7 @@ fn footer(v: &View<'_>, width: usize) -> Vec<Line> {
             .iter()
             .enumerate()
             .map(|(i, c)| {
-                let tone = if i == v.popup % matches.len() { style::fg(style::RUNNING) } else { style::dim() };
+                let tone = if i == v.popup % matches.len() { style::fg(style::accent_soft()) } else { style::dim() };
                 Line::new(vec![
                     span(format!("  {:<9}", c.name), tone),
                     span(format!("{:<26}{}", c.args, c.about), style::dim()),
@@ -219,12 +219,12 @@ fn footer(v: &View<'_>, width: usize) -> Vec<Line> {
         return SHORTCUTS.iter().map(|s| Line::styled(format!("  {s}"), style::dim())).collect();
     }
     let left = match (v.flash, v.mode) {
-        (Some(f), _) => Line::styled(format!("  {f}"), style::fg(crossterm::style::Color::Yellow)),
+        (Some(f), _) => Line::styled(format!("  {f}"), style::fg(style::warning())),
         (None, Mode::Ask) => Line::styled("  ? for shortcuts", style::dim()),
-        (None, Mode::AcceptEdits) => mode_line("⏵⏵ auto-accept edits on", style::fg(style::RUNNING)),
-        (None, Mode::Plan) => mode_line("⏸ plan mode on", style::fg(style::OK)),
+        (None, Mode::AcceptEdits) => mode_line("⏵⏵ auto-accept edits on", style::fg(style::accent_soft())),
+        (None, Mode::Plan) => mode_line("⏸ plan mode on", style::fg(style::success())),
         (None, Mode::Auto) => {
-            mode_line("⏵⏵ auto mode on — runs everything without asking", style::fg(crossterm::style::Color::Yellow))
+            mode_line("⏵⏵ auto mode on — runs everything without asking", style::fg(style::warning()))
         }
     };
     let right = format!("effort {} ", v.effort);

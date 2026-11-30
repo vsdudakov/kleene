@@ -6,6 +6,7 @@ mod render;
 mod settings;
 mod term;
 mod text;
+mod theme;
 mod ui;
 
 use anyhow::{Context, Result, bail};
@@ -90,7 +91,7 @@ enum Action {
 }
 
 fn main() -> ExitCode {
-    text::style::use_truecolor(settings::truecolor());
+    theme::use_truecolor(settings::truecolor());
     match run(Cli::parse()) {
         Ok(code) => code,
         Err(e) => {
@@ -183,8 +184,9 @@ fn run_bench(
         for attempt in 1..=runs {
             let mut io = Printer::new(Mode::AcceptEdits, !verbose);
             let t = bench::trial(task, attempt, flow, base, &scratch, &mut io).map_err(anyhow::Error::msg)?;
+            let verdict = if t.passed { "pass" } else { "FAIL" };
             println!(
-                "{:<10} run {attempt}: {:<9} {:>6.1}s  {} model calls",
+                "{:<12} run {attempt}: {verdict} ({:<9}) {:>6.1}s  {} model calls",
                 t.task,
                 t.status.word(),
                 t.seconds,
@@ -194,12 +196,12 @@ fn run_bench(
         }
     }
     let _ = std::fs::remove_dir_all(&scratch);
-    println!("\n{:<10} {:>6} {:>8}  model calls", "task", "passed", "mean");
+    println!("\n{:<12} {:>6} {:>8}  model calls", "task", "passed", "mean");
     let mut all_passed = true;
     for (name, passed, total, mean, calls) in bench::tally(&trials) {
         all_passed &= passed == total;
         let calls: Vec<String> = calls.iter().map(ToString::to_string).collect();
-        println!("{name:<10} {:>6} {mean:>7.1}s  {}", format!("{passed}/{total}"), calls.join(","));
+        println!("{name:<12} {:>6} {mean:>7.1}s  {}", format!("{passed}/{total}"), calls.join(","));
     }
     Ok(if all_passed { ExitCode::SUCCESS } else { ExitCode::FAILURE })
 }

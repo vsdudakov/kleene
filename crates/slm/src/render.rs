@@ -41,7 +41,7 @@ pub fn wrap(lines: &[Line], columns: usize) -> Vec<Line> {
 }
 
 pub fn user(text: &str) -> Vec<Line> {
-    let bg = style::on(style::plain(), style::USER_BG);
+    let bg = style::on(style::plain(), style::user_bg());
     let mut lines: Vec<Line> = text
         .lines()
         .enumerate()
@@ -84,20 +84,20 @@ pub fn tool_header(title: &str, color: Color) -> Line {
     let mut line = Line::styled("⏺ ", style::fg(color));
     line.push(name, style::bold());
     if !args.is_empty() {
-        line.push(format!("({args}"), style::plain());
+        line.push(format!("({args}"), style::dim());
     }
     line
 }
 
 fn tool(title: &str, ok: bool, view: &ToolView) -> Vec<Line> {
-    let mut lines = vec![tool_header(title, if ok { style::OK } else { style::FAIL })];
+    let mut lines = vec![tool_header(title, if ok { style::success() } else { style::error() })];
     lines.extend(view_lines(view, ok));
     lines.push(Line::default());
     lines
 }
 
 pub fn view_lines(view: &ToolView, ok: bool) -> Vec<Line> {
-    let tone = if ok { style::dim() } else { style::fg(style::FAIL) };
+    let tone = if ok { style::dim() } else { style::fg(style::error()) };
     match view {
         ToolView::Summary(s) => vec![result_line(RESULT_MARK, s, tone)],
         ToolView::Lines(all) => {
@@ -136,8 +136,8 @@ pub fn diff_lines(diff: &Diff) -> Vec<Line> {
         .removed
         .iter()
         .enumerate()
-        .map(|(i, l)| (number(i), '-', l, style::REMOVED_BG))
-        .chain(diff.added.iter().enumerate().map(|(i, l)| (number(i), '+', l, style::ADDED_BG)));
+        .map(|(i, l)| (number(i), '-', l, style::removed_bg()))
+        .chain(diff.added.iter().enumerate().map(|(i, l)| (number(i), '+', l, style::added_bg())));
     let total = a + r;
     for (n, sign, text, bg) in rows.take(DIFF_LINES) {
         lines.push(Line::new(vec![
@@ -155,8 +155,8 @@ pub fn diff_lines(diff: &Diff) -> Vec<Line> {
 fn note(tone: Tone, text: &str) -> Vec<Line> {
     let color = match tone {
         Tone::Info => style::dim(),
-        Tone::Warning => style::fg(Color::Yellow),
-        Tone::Error => style::fg(style::FAIL),
+        Tone::Warning => style::fg(style::warning()),
+        Tone::Error => style::fg(style::error()),
     };
     let mut lines: Vec<Line> = text
         .lines()
@@ -176,11 +176,11 @@ fn finished(result: &RunResult) -> Vec<Line> {
             lines.push(l);
         }
         Status::Done => {}
-        Status::Cancelled => lines.push(Line::styled("Interrupted by you.", style::fg(Color::Yellow))),
+        Status::Cancelled => lines.push(Line::styled("Interrupted by you.", style::fg(style::warning()))),
         Status::Stuck | Status::Failed => {
             let mut l = Line::styled(
                 if result.status == Status::Stuck { "Not done: " } else { "Failed: " },
-                style::fg(style::FAIL),
+                style::fg(style::error()),
             );
             l.push(result.reason.clone().unwrap_or_default(), style::plain());
             lines.push(l);
