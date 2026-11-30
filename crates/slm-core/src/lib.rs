@@ -16,6 +16,7 @@ pub mod conversation;
 pub mod engine;
 pub mod events;
 pub mod flow;
+pub mod hooks;
 pub mod instructions;
 pub mod interrupt;
 pub mod leases;

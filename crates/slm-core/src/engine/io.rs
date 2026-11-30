@@ -33,6 +33,7 @@ pub struct Permissions {
     pub commands: BTreeSet<String>,
     pub edits: bool,
     pub rules: Rules,
+    pub hooks: crate::hooks::Hooks,
 }
 
 /// One call's gate: the mode, the lasting yeses, else the person.
@@ -48,6 +49,7 @@ pub(super) struct Asker<'a> {
     pub scope: Option<&'a [String]>,
     pub access: &'a mut dyn WriteAccess,
     pub interrupt: &'a Interrupt,
+    pub root: &'a std::path::Path,
     pub log: &'a mut dyn FnMut(&Event),
 }
 
@@ -60,7 +62,13 @@ impl Asker<'_> {
 
 impl Gate for Asker<'_> {
     fn admit(&mut self, spec: &ToolSpec, title: &str, args: &Value) -> Admission {
-        let admission = self.decide(spec, title, args);
+        let mut admission = self.decide(spec, title, args);
+        if admission == Admission::Allow && !self.permissions.hooks.before_tool.is_empty() {
+            let env = [("SLM_TOOL", spec.label.as_str()), ("SLM_TITLE", title)];
+            if let Err(why) = crate::hooks::run(&self.permissions.hooks.before_tool, self.root, &env, self.interrupt) {
+                admission = Admission::Refuse(format!("Blocked by a hook: {why}"));
+            }
+        }
         let command = args.get("command").and_then(Value::as_str).unwrap_or_default().trim();
         let writes =
             spec.effect == Effect::Change || (spec.effect == Effect::Execute && !read_only::is_read_only(command));

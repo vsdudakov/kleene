@@ -128,13 +128,14 @@ impl Session {
         providers.extend(extra);
         let library = Library::new(config.flow_dirs.clone());
         let rules = crate::rules::Rules::load(&config.settings_files);
+        let hooks = crate::hooks::Hooks::load(&config.settings_files);
         Session {
             config,
             shared: shared.clone(),
             holder: shared.next_holder.fetch_add(1, Ordering::Relaxed),
             tools: ToolRegistry::new(providers),
             library,
-            permissions: Permissions { rules, ..Permissions::default() },
+            permissions: Permissions { rules, hooks, ..Permissions::default() },
             chat: None,
             told: Vec::new(),
             kept: None,
@@ -268,6 +269,14 @@ impl Session {
         };
         let start = conversation.messages().len();
         let result = engine.run(&flow, conversation, &task);
+        if !self.permissions.hooks.turn_end.is_empty() {
+            let env = [("SLM_TOOL", "turn_end"), ("SLM_TITLE", flow.name.as_str())];
+            match crate::hooks::run(&self.permissions.hooks.turn_end, &self.config.root, &env, interrupt) {
+                Ok(t) if t.is_empty() => {}
+                Ok(text) => io.emit(Event::Note { tone: Tone::Info, text }),
+                Err(text) => io.emit(Event::Note { tone: Tone::Warning, text }),
+            }
+        }
         if flow.name == CHAT {
             let title = sessions::title_of(task.lines().last().unwrap_or_default());
             self.turns.push(Turn { title, conversation: start, before: result.before.clone() });

@@ -183,6 +183,21 @@ impl Engine<'_> {
         let outcome = self.gated_call(call, step, run);
         read_outcome(spec.as_ref().map(|s| (s.effect, s.name.as_str())), &args, &outcome, run);
         let mut for_model = self.config.budget.clip(&outcome.for_model, "a narrower call");
+        let edited = outcome.ok && spec.as_ref().is_some_and(|s| s.effect == Effect::Change);
+        if edited && !self.permissions.hooks.after_edit.is_empty() {
+            let path = args.get("path").and_then(Value::as_str).unwrap_or_default().to_string();
+            let env = [("SLM_TOOL", title.as_str()), ("SLM_TITLE", title.as_str()), ("SLM_FILE", path.as_str())];
+            let said = crate::hooks::run(&self.permissions.hooks.after_edit, &self.config.root, &env, self.interrupt);
+            let text = match said {
+                Ok(t) if t.is_empty() => None,
+                Ok(t) => Some(t),
+                Err(e) => Some(e),
+            };
+            if let Some(text) = text {
+                for_model.push_str(&format!("\n\n{text}"));
+                self.emit(run, Event::Note { tone: crate::events::Tone::Info, text });
+            }
+        }
         if step.diagnostics && outcome.ok && spec.as_ref().is_some_and(|s| s.effect == Effect::Change) {
             let path =
                 args.get("path").and_then(Value::as_str).unwrap_or_default().trim_start_matches("./").to_string();
@@ -206,6 +221,7 @@ impl Engine<'_> {
             scope: self.unit,
             access: &mut *self.access,
             interrupt: self.interrupt,
+            root: &self.config.root,
             log: &mut write,
         };
         self.tools.call(call, &step.tools, &mut asker, &mut run.context)
