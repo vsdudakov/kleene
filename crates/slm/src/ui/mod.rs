@@ -319,7 +319,7 @@ impl App {
                 self.editor.insert(c.encode_utf8(&mut [0; 4]));
             }
             KeyCode::Enter if key.modifiers.intersects(KeyModifiers::SHIFT | KeyModifiers::ALT) => {
-                self.editor.insert("\n")
+                self.editor.insert("\n");
             }
             KeyCode::Enter => self.on_enter()?,
             KeyCode::Tab => self.complete(),
@@ -335,7 +335,7 @@ impl App {
             KeyCode::Home => self.editor.home(),
             KeyCode::End => self.editor.end(),
             KeyCode::Up if self.popup_open() => {
-                self.popup = self.popup.checked_sub(1).unwrap_or(slash::COMMANDS.len() - 1)
+                self.popup = self.popup.checked_sub(1).unwrap_or(slash::COMMANDS.len() - 1);
             }
             KeyCode::Down if self.popup_open() => self.popup += 1,
             KeyCode::Up => self.editor.up(),
