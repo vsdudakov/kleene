@@ -134,6 +134,8 @@ pub enum Command {
     },
     /// Reports the kept conversations as a note.
     ListSessions,
+    /// Reports the permission rules as a note.
+    ShowPermissions,
     /// Starts a new conversation.
     Clear,
     /// Reports the memory blocks as a note.

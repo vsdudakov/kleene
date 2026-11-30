@@ -4,6 +4,7 @@
 use crate::config::Mode;
 use crate::events::{Answer, Event};
 use crate::interrupt::Interrupt;
+use crate::rules::{Rule, Rules, save_allow};
 use crate::tools::{Admission, Diff, Effect, Gate, ToolSpec, ToolView, read_only};
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -26,11 +27,12 @@ pub trait WriteAccess {
     fn ensure(&mut self, io: &mut dyn Io, interrupt: &Interrupt) -> bool;
 }
 
-/// Yeses that last the session.
+/// Yeses that last the session, and the saved rules.
 #[derive(Clone, Debug, Default)]
 pub struct Permissions {
     pub commands: BTreeSet<String>,
     pub edits: bool,
+    pub rules: Rules,
 }
 
 /// One call's gate: the mode, the lasting yeses, else the person.
@@ -72,6 +74,12 @@ impl Gate for Asker<'_> {
 impl Asker<'_> {
     fn decide(&mut self, spec: &ToolSpec, title: &str, args: &Value) -> Admission {
         let command = args.get("command").and_then(Value::as_str).unwrap_or_default().trim().to_string();
+        let subject = spec.subject.as_deref().and_then(|k| args.get(k)).and_then(Value::as_str).unwrap_or_default();
+        match self.permissions.rules.decide(&spec.label, subject.trim()) {
+            Some(false) => return Admission::Refuse(format!("Denied by a permission rule: {title}.")),
+            Some(true) if !self.read_only || spec.effect == Effect::Observe => return Admission::Allow,
+            _ => {}
+        }
         if let Some(files) = self.scope
             && spec.effect == Effect::Change
         {
@@ -120,6 +128,11 @@ impl Asker<'_> {
             Answer::Yes | Answer::Text { .. } => Admission::Allow,
             Answer::Always => {
                 if spec.effect == Effect::Execute {
+                    let rule = Rule { tool: spec.label.clone(), pattern: Some(command.clone()) };
+                    if let Some(file) = self.permissions.rules.save_to.clone() {
+                        let _ = save_allow(&file, &rule);
+                    }
+                    self.permissions.rules.allow.push(rule);
                     self.permissions.commands.insert(command);
                 } else {
                     self.permissions.edits = true;

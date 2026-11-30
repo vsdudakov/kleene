@@ -1,0 +1,183 @@
+//! Saved permission rules: `allow` and `deny` lists in settings files
+//! (`{"permissions": {"allow": ["Shell(cargo test:*)"], "deny": ["Shell(rm:*)"]}}`).
+//! A rule names a tool by its label and, in parentheses, what it applies to:
+//! `cmd:*` is a prefix, a pattern with `*` is a glob, anything else is exact.
+//! Deny wins over allow, and over every mode.
+
+use crate::tools::builtin::files::glob_match;
+use serde_json::{Value, json};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Rule {
+    pub tool: String,
+    pub pattern: Option<String>,
+}
+
+impl Rule {
+    pub fn parse(text: &str) -> Option<Rule> {
+        let text = text.trim();
+        match text.split_once('(') {
+            Some((tool, rest)) => {
+                let pattern = rest.strip_suffix(')')?;
+                Some(Rule { tool: tool.trim().into(), pattern: Some(pattern.to_string()) })
+            }
+            None if !text.is_empty() => Some(Rule { tool: text.into(), pattern: None }),
+            None => None,
+        }
+    }
+
+    fn matches(&self, label: &str, subject: &str) -> bool {
+        if !same_tool(&self.tool, label) {
+            return false;
+        }
+        match &self.pattern {
+            None => true,
+            Some(p) if p.ends_with(":*") => subject.starts_with(&p[..p.len() - 2]),
+            Some(p) if p.contains('*') => glob_match(p, subject),
+            Some(p) => p == subject,
+        }
+    }
+}
+
+impl std::fmt::Display for Rule {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.pattern {
+            Some(p) => write!(f, "{}({p})", self.tool),
+            None => write!(f, "{}", self.tool),
+        }
+    }
+}
+
+/// `Edit` covers the tools that change files, whatever their labels.
+fn same_tool(rule: &str, label: &str) -> bool {
+    let edits = ["edit", "update", "write"];
+    let (r, l) = (rule.to_lowercase(), label.to_lowercase());
+    r == l || (r == "edit" && edits.contains(&l.as_str())) || (r == "bash" && l == "shell")
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Rules {
+    pub allow: Vec<Rule>,
+    pub deny: Vec<Rule>,
+    /// The files they came from, user's first.
+    pub files: Vec<PathBuf>,
+    /// Where a new allow rule is written: the last settings file named.
+    pub save_to: Option<PathBuf>,
+}
+
+impl Rules {
+    /// The rules of every settings file that exists, merged.
+    pub fn load(files: &[PathBuf]) -> Rules {
+        let mut rules = Rules { save_to: files.last().cloned(), ..Rules::default() };
+        for file in files {
+            let Ok(text) = fs::read_to_string(file) else { continue };
+            let Ok(value) = serde_json::from_str::<Value>(&text) else { continue };
+            let list = |key: &str| -> Vec<Rule> {
+                value["permissions"][key]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|r| r.as_str())
+                    .filter_map(Rule::parse)
+                    .collect()
+            };
+            rules.allow.extend(list("allow"));
+            rules.deny.extend(list("deny"));
+            rules.files.push(file.clone());
+        }
+        rules
+    }
+
+    /// `Some(false)` when a deny rule matches, `Some(true)` for an allow rule, else `None`.
+    pub fn decide(&self, label: &str, subject: &str) -> Option<bool> {
+        if self.deny.iter().any(|r| r.matches(label, subject)) {
+            return Some(false);
+        }
+        self.allow.iter().any(|r| r.matches(label, subject)).then_some(true)
+    }
+
+    pub fn describe(&self) -> String {
+        let list = |rules: &[Rule]| {
+            if rules.is_empty() {
+                "(none)".into()
+            } else {
+                rules.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ")
+            }
+        };
+        let files = self.files.iter().map(|f| f.display().to_string()).collect::<Vec<_>>().join(", ");
+        format!(
+            "Allow: {}\nDeny: {}\nFrom: {}",
+            list(&self.allow),
+            list(&self.deny),
+            if files.is_empty() { "(no settings files)".into() } else { files }
+        )
+    }
+}
+
+/// Adds an allow rule to a settings file, keeping what else it holds.
+pub fn save_allow(file: &Path, rule: &Rule) -> std::io::Result<()> {
+    let mut value: Value =
+        fs::read_to_string(file).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_else(|| json!({}));
+    if !value.is_object() {
+        value = json!({});
+    }
+    let allow = value["permissions"]["allow"].as_array().cloned().unwrap_or_default();
+    let text = rule.to_string();
+    if !allow.iter().any(|r| r.as_str() == Some(text.as_str())) {
+        let mut allow = allow;
+        allow.push(Value::String(text));
+        value["permissions"]["allow"] = Value::Array(allow);
+    }
+    if let Some(dir) = file.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    fs::write(file, serde_json::to_string_pretty(&value).unwrap_or_default() + "\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rules(allow: &[&str], deny: &[&str]) -> Rules {
+        Rules {
+            allow: allow.iter().filter_map(|r| Rule::parse(r)).collect(),
+            deny: deny.iter().filter_map(|r| Rule::parse(r)).collect(),
+            files: Vec::new(),
+            save_to: None,
+        }
+    }
+
+    #[test]
+    fn prefixes_globs_and_exact_rules_match() {
+        let r = rules(
+            &["Shell(cargo test:*)", "Edit(src/**)", "Shell(git status)"],
+            &["Shell(rm:*)", "Edit(src/secret.rs)"],
+        );
+        assert_eq!(r.decide("Shell", "cargo test -q -p core"), Some(true));
+        assert_eq!(r.decide("Shell", "git status"), Some(true));
+        assert_eq!(r.decide("Shell", "git status -s"), None);
+        assert_eq!(r.decide("Shell", "rm -rf target"), Some(false));
+        assert_eq!(r.decide("Update", "src/ui/app.rs"), Some(true));
+        assert_eq!(r.decide("Write", "src/secret.rs"), Some(false), "deny wins over allow");
+        assert_eq!(r.decide("Update", "README.md"), None);
+        assert_eq!(rules(&["Bash(ls:*)"], &[]).decide("Shell", "ls src"), Some(true));
+    }
+
+    #[test]
+    fn rules_load_merge_and_save() {
+        let tmp = tempfile::tempdir().unwrap();
+        let user = tmp.path().join("user.json");
+        let project = tmp.path().join("p/.slm/settings.json");
+        fs::write(&user, r#"{"permissions": {"deny": ["Shell(rm:*)"]}, "other": 1}"#).unwrap();
+        save_allow(&project, &Rule::parse("Shell(cargo test -q)").unwrap()).unwrap();
+        save_allow(&project, &Rule::parse("Shell(cargo test -q)").unwrap()).unwrap();
+        let loaded = Rules::load(&[user.clone(), project.clone()]);
+        assert_eq!(loaded.allow, vec![Rule::parse("Shell(cargo test -q)").unwrap()]);
+        assert_eq!(loaded.deny.len(), 1);
+        assert!(loaded.describe().starts_with("Allow: Shell(cargo test -q)\nDeny: Shell(rm:*)"));
+        assert!(fs::read_to_string(&user).unwrap().contains("other"));
+        assert_eq!(Rule::parse("Shell("), None);
+    }
+}

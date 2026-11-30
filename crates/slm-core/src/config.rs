@@ -26,6 +26,9 @@ pub struct Config {
     pub runs_dir: Option<PathBuf>,
     /// Where chat conversations are kept for resuming; `None` keeps none.
     pub sessions_dir: Option<PathBuf>,
+    /// Settings files with permission rules, the user's first; "don't ask
+    /// again" writes to the last (the project's).
+    pub settings_files: Vec<PathBuf>,
     /// The fix check; `None` detects one from the project's files.
     pub check: Option<String>,
     /// Globs of files no edit may touch, besides the usual test files.

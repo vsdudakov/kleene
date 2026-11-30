@@ -116,13 +116,14 @@ impl Session {
         let mut providers: Vec<Box<dyn ToolProvider>> = vec![Box::new(builtin)];
         providers.extend(extra);
         let library = Library::new(config.flow_dirs.clone());
+        let rules = crate::rules::Rules::load(&config.settings_files);
         Session {
             config,
             shared: shared.clone(),
             holder: shared.next_holder.fetch_add(1, Ordering::Relaxed),
             tools: ToolRegistry::new(providers),
             library,
-            permissions: Permissions::default(),
+            permissions: Permissions { rules, ..Permissions::default() },
             chat: None,
             told: Vec::new(),
             kept: None,
@@ -166,6 +167,9 @@ impl Session {
             Command::Shell { command } => self.shell(&command, io, interrupt),
             Command::Resume { id } => self.resume(id.as_deref(), io),
             Command::ListSessions => io.emit(self.sessions_note()),
+            Command::ShowPermissions => {
+                io.emit(Event::Note { tone: Tone::Info, text: self.permissions.rules.describe() });
+            }
             Command::Clear => {
                 self.chat = None;
                 self.kept = None;

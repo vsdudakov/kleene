@@ -21,6 +21,7 @@ pub mod leases;
 pub mod memory;
 pub mod model;
 pub mod process;
+pub mod rules;
 pub mod session;
 pub mod sessions;
 pub mod split;

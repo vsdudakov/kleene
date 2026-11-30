@@ -20,6 +20,7 @@ pub const COMMANDS: &[Slash] = &[
     Slash { name: "/effort", args: "<none|low|medium|high>", about: "how hard the model thinks" },
     Slash { name: "/model", args: "[name]", about: "show the models, or switch" },
     Slash { name: "/memory", args: "", about: "show the memory blocks" },
+    Slash { name: "/permissions", args: "", about: "show the saved allow and deny rules" },
     Slash { name: "/help", args: "", about: "commands and shortcuts" },
     Slash { name: "/exit", args: "", about: "leave" },
 ];
@@ -85,6 +86,7 @@ pub fn parse(text: &str) -> Option<Parsed> {
         "/model" if rest.is_empty() => Parsed::Core(Command::ListModels),
         "/model" => Parsed::Core(Command::SetModel { model: rest.into() }),
         "/memory" => Parsed::Core(Command::ShowMemory),
+        "/permissions" => Parsed::Core(Command::ShowPermissions),
         "/help" => Parsed::Help,
         "/exit" | "/quit" => Parsed::Exit,
         other => Parsed::Usage(format!("No command {other}. /help lists them.")),
