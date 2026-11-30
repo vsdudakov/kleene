@@ -179,3 +179,29 @@ fn the_chat_flow_keeps_its_conversation_between_messages() {
     assert_eq!(sizes, [2, 4, 6], "system + messages grow by appending only");
     assert!(io.events.iter().any(|e| matches!(e, Event::Answer { text } if text == "It says hello.")));
 }
+
+#[test]
+fn rewind_restores_the_files_a_turn_changed_and_the_conversation() {
+    let tmp = tempfile::tempdir().unwrap();
+    fs::write(tmp.path().join("a.txt"), "one\n").unwrap();
+    fs::write(tmp.path().join("other.txt"), "untouched\n").unwrap();
+    let edit = Reply {
+        tool_calls: vec![call("1", "edit", &json!({"path": "a.txt", "old": "one", "new": "two"}))],
+        ..Reply::default()
+    };
+    let done = Reply { content: "Changed.".into(), ..Reply::default() };
+    let (mut session, _) = session(tmp.path(), "true", vec![edit, done]);
+    let mut io = Recorder::default();
+    let interrupt = Interrupt::default();
+    session.run("chat", "Change a.txt", &mut io, &interrupt);
+    fs::write(tmp.path().join("other.txt"), "changed by the person\n").unwrap();
+    assert_eq!(fs::read_to_string(tmp.path().join("a.txt")).unwrap(), "two\n");
+    session.handle(slm_core::Command::Rewind { turn: Some(1), code: true, chat: true }, &mut io, &interrupt);
+    assert_eq!(fs::read_to_string(tmp.path().join("a.txt")).unwrap(), "one\n");
+    assert_eq!(fs::read_to_string(tmp.path().join("other.txt")).unwrap(), "changed by the person\n");
+    assert!(
+        io.events.iter().any(
+            |e| matches!(e, Event::Note { text, .. } if text.starts_with("Back to before turn 1: restored a.txt"))
+        )
+    );
+}

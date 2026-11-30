@@ -82,6 +82,17 @@ pub struct Session {
     told: Vec<String>,
     /// The kept chat conversation's description, once it has a first message.
     kept: Option<SessionInfo>,
+    /// One per chat turn, to go back to.
+    turns: Vec<Turn>,
+}
+
+/// Where a chat turn started: the conversation's length, and the files the
+/// turn changed as they were before it.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+struct Turn {
+    title: String,
+    conversation: usize,
+    before: std::collections::BTreeMap<String, Option<String>>,
 }
 
 impl Session {
@@ -127,6 +138,7 @@ impl Session {
             chat: None,
             told: Vec::new(),
             kept: None,
+            turns: Vec::new(),
         }
     }
 
@@ -167,6 +179,7 @@ impl Session {
             Command::Shell { command } => self.shell(&command, io, interrupt),
             Command::Resume { id } => self.resume(id.as_deref(), io),
             Command::ListSessions => io.emit(self.sessions_note()),
+            Command::Rewind { turn, code, chat } => self.rewind(turn, code, chat, io),
             Command::ShowPermissions => {
                 io.emit(Event::Note { tone: Tone::Info, text: self.permissions.rules.describe() });
             }
@@ -253,8 +266,11 @@ impl Session {
             unit: unit.map(|u| u.files.as_slice()),
             access: &mut access,
         };
+        let start = conversation.messages().len();
         let result = engine.run(&flow, conversation, &task);
         if flow.name == CHAT {
+            let title = sessions::title_of(task.lines().last().unwrap_or_default());
+            self.turns.push(Turn { title, conversation: start, before: result.before.clone() });
             self.keep(&task, &result);
         }
         result
@@ -276,6 +292,8 @@ impl Session {
         info.model_calls += result.stats.model_calls;
         info.messages = chat.messages().len() - 1;
         let _ = sessions::save(dir, info, &chat.messages()[1..]);
+        let turns = serde_json::to_string(&self.turns).unwrap_or_default();
+        let _ = std::fs::write(dir.join(format!("{}.turns.json", info.id)), turns);
     }
 
     /// The chat system prompt, built as for a new conversation.
@@ -305,12 +323,69 @@ impl Session {
             .find(|m| m["role"] == "assistant")
             .and_then(|m| m["content"].as_str())
             .map(String::from);
+        let turns = std::fs::read_to_string(dir.join(format!("{}.turns.json", info.id))).ok();
+        self.turns = turns.and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
         self.chat = Some(Conversation::resumed(&system, messages));
         self.kept = Some(info);
         io.emit(Event::Note { tone: Tone::Info, text });
         if let Some(last) = last.filter(|t| !t.trim().is_empty()) {
             io.emit(Event::Answer { text: last });
         }
+    }
+
+    /// Lists the chat turns, or goes back to before one: the files its turn
+    /// and the later ones changed, the conversation, or both. Files slm did
+    /// not change are never touched.
+    fn rewind(&mut self, turn: Option<usize>, code: bool, chat: bool, io: &mut dyn Io) {
+        let Some(n) = turn.filter(|n| (1..=self.turns.len()).contains(n)) else {
+            let text = if self.turns.is_empty() {
+                "No turns to go back to.".to_string()
+            } else {
+                let lines: Vec<String> = self
+                    .turns
+                    .iter()
+                    .enumerate()
+                    .map(|(i, t)| {
+                        let files =
+                            if t.before.is_empty() { String::new() } else { format!(" — {} files", t.before.len()) };
+                        format!("{}. {}{files}", i + 1, t.title)
+                    })
+                    .collect();
+                format!("{}\n/rewind <n> [code|chat] goes back to before turn n (both by default).", lines.join("\n"))
+            };
+            io.emit(Event::Note { tone: Tone::Info, text });
+            return;
+        };
+        let undone: Vec<Turn> = self.turns.drain(n - 1..).collect();
+        let mut restored = std::collections::BTreeSet::new();
+        if code {
+            for t in undone.iter().rev() {
+                for (path, before) in &t.before {
+                    let full = self.config.root.join(path);
+                    let done = match before {
+                        Some(text) => std::fs::write(&full, text).is_ok(),
+                        None => std::fs::remove_file(&full).is_ok(),
+                    };
+                    if done {
+                        restored.insert(path.clone());
+                    }
+                }
+            }
+        }
+        if chat && let (Some(c), Some(first)) = (&mut self.chat, undone.first()) {
+            c.truncate(first.conversation);
+        }
+        let files = if restored.is_empty() {
+            "no files".to_string()
+        } else {
+            restored.into_iter().collect::<Vec<_>>().join(", ")
+        };
+        let what = match (code, chat) {
+            (true, true) => format!("restored {files} and the conversation"),
+            (true, false) => format!("restored {files}"),
+            _ => "restored the conversation".into(),
+        };
+        io.emit(Event::Note { tone: Tone::Info, text: format!("Back to before turn {n}: {what}.") });
     }
 
     fn sessions_note(&self) -> Event {
@@ -433,6 +508,7 @@ fn ended(flow: &str, status: Status, why: &str, io: &mut dyn Io) -> RunResult {
         summary: String::new(),
         answer: String::new(),
         files_changed: Vec::new(),
+        before: std::collections::BTreeMap::new(),
         stats: Stats::default(),
     };
     io.emit(Event::RunFinished { result: result.clone() });

@@ -48,6 +48,7 @@ pub fn list(dir: &Path) -> Vec<SessionInfo> {
     let Ok(entries) = fs::read_dir(dir) else { return Vec::new() };
     let mut out: Vec<SessionInfo> = entries
         .flatten()
+        .filter(|e| e.path().extension().is_some_and(|x| x == "jsonl"))
         .filter_map(|e| {
             let text = fs::read_to_string(e.path()).ok()?;
             serde_json::from_str(text.lines().next()?).ok()

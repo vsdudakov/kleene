@@ -45,6 +45,11 @@ impl Conversation {
         c
     }
 
+    /// Back to the first `len` messages (never the system prompt).
+    pub fn truncate(&mut self, len: usize) {
+        self.messages.truncate(len.max(1));
+    }
+
     pub fn messages(&self) -> &[Value] {
         &self.messages
     }

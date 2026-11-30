@@ -101,6 +101,7 @@ pub fn run(config: slm_core::Config, flow: &str, task: &str) -> slm_core::RunRes
         summary: String::new(),
         answer: String::new(),
         files_changed: Vec::new(),
+        before: std::collections::BTreeMap::new(),
         stats: slm_core::Stats::default(),
     })
 }

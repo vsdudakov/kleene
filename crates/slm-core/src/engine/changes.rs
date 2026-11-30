@@ -12,6 +12,11 @@ pub struct Changes {
 }
 
 impl Changes {
+    /// Every file the run touched, as it was before the run (`None`: it did not exist).
+    pub fn originals(&self) -> &BTreeMap<String, Option<String>> {
+        &self.originals
+    }
+
     /// A new rollback point: the next edits are undone together.
     pub fn new_checkpoint(&mut self) {
         self.checkpoint.clear();

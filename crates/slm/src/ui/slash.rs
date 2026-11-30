@@ -17,6 +17,7 @@ pub const COMMANDS: &[Slash] = &[
     Slash { name: "/agents", args: "", about: "list the agents" },
     Slash { name: "/clear", args: "", about: "start a new conversation" },
     Slash { name: "/resume", args: "[id]", about: "list kept conversations, or continue one" },
+    Slash { name: "/rewind", args: "[n] [code|chat]", about: "go back to before a turn (esc esc lists them)" },
     Slash { name: "/effort", args: "<none|low|medium|high>", about: "how hard the model thinks" },
     Slash { name: "/model", args: "[name]", about: "show the models, or switch" },
     Slash { name: "/memory", args: "", about: "show the memory blocks" },
@@ -78,6 +79,7 @@ pub fn parse(text: &str) -> Option<Parsed> {
         "/agents" => Parsed::Agents,
         "/resume" if rest.is_empty() => Parsed::Core(Command::ListSessions),
         "/resume" => Parsed::Core(Command::Resume { id: Some(rest.into()) }),
+        "/rewind" => rewind(rest),
         "/clear" => Parsed::Core(Command::Clear),
         "/effort" => match rest.parse::<Effort>() {
             Ok(effort) => Parsed::Core(Command::SetEffort { effort }),
@@ -91,6 +93,18 @@ pub fn parse(text: &str) -> Option<Parsed> {
         "/exit" | "/quit" => Parsed::Exit,
         other => Parsed::Usage(format!("No command {other}. /help lists them.")),
     })
+}
+
+/// `/rewind`, `/rewind 3`, `/rewind 3 code`, `/rewind 3 chat`.
+fn rewind(rest: &str) -> Parsed {
+    let mut words = rest.split_whitespace();
+    let turn = words.next().and_then(|w| w.parse().ok());
+    let (code, chat) = match words.next() {
+        Some("code") => (true, false),
+        Some("chat") => (false, true),
+        _ => (true, true),
+    };
+    Parsed::Core(Command::Rewind { turn, code, chat })
 }
 
 #[cfg(test)]
@@ -128,6 +142,11 @@ mod tests {
             Some(Parsed::Background(Command::Start { flow: "chat".into(), task: "look at the parser".into() }))
         );
         assert_eq!(parse("/agents"), Some(Parsed::Agents));
+        assert_eq!(
+            parse("/rewind 2 code"),
+            Some(Parsed::Core(Command::Rewind { turn: Some(2), code: true, chat: false }))
+        );
+        assert_eq!(parse("/rewind"), Some(Parsed::Core(Command::Rewind { turn: None, code: true, chat: true })));
         assert!(matches!(parse("/nope"), Some(Parsed::Usage(_))));
     }
 

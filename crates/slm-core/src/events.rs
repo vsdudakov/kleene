@@ -136,6 +136,12 @@ pub enum Command {
     ListSessions,
     /// Reports the permission rules as a note.
     ShowPermissions,
+    /// Goes back to before a chat turn (`None`: lists the turns).
+    Rewind {
+        turn: Option<usize>,
+        code: bool,
+        chat: bool,
+    },
     /// Starts a new conversation.
     Clear,
     /// Reports the memory blocks as a note.
@@ -205,6 +211,9 @@ pub struct RunResult {
     pub answer: String,
     pub files_changed: Vec<String>,
     pub stats: Stats,
+    /// The files the run touched, as they were before it (`None`: absent).
+    #[serde(default, skip_serializing)]
+    pub before: std::collections::BTreeMap<String, Option<String>>,
 }
 
 impl RunResult {
@@ -259,6 +268,7 @@ mod tests {
             answer: String::new(),
             files_changed: vec!["src/a.rs".into()],
             stats: Stats { elapsed_ms: 5800, model_calls: 2, ..Stats::default() },
+            before: std::collections::BTreeMap::new(),
         };
         let report = r.report();
         assert!(report.starts_with("Fixed the discount.\nChanged: src/a.rs\nTook 5.8s, 2 model calls"));

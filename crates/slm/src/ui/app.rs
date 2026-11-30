@@ -58,6 +58,8 @@ pub struct App {
     exit_armed: Option<Instant>,
     tick: usize,
     quit: bool,
+    /// When Esc was last pressed on an empty input: twice lists the turns to rewind to.
+    last_esc: Option<Instant>,
     root: std::path::PathBuf,
     /// The project's files, read at the first `@`.
     files: Option<Vec<String>>,
@@ -84,6 +86,7 @@ impl App {
             exit_armed: None,
             tick: 0,
             quit: false,
+            last_esc: None,
             root,
             files: None,
         }
@@ -420,6 +423,13 @@ impl App {
             self.help = false;
         } else if self.popup_open() {
             self.editor.clear();
+        } else if self.editor.is_empty() {
+            if self.last_esc.is_some_and(|at| at.elapsed() < Duration::from_millis(800)) {
+                self.last_esc = None;
+                self.agents.send(self.view, Command::Rewind { turn: None, code: true, chat: true });
+            } else {
+                self.last_esc = Some(Instant::now());
+            }
         }
         Ok(())
     }

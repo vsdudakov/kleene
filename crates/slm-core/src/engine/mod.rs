@@ -128,6 +128,7 @@ impl Engine<'_> {
                 String::new()
             },
             files_changed: run.changes.changed(&self.config.root).into_iter().map(|(p, _, _)| p).collect(),
+            before: run.changes.originals().clone(),
             stats: run.stats,
         };
         self.emit(&mut run, Event::RunFinished { result: result.clone() });
