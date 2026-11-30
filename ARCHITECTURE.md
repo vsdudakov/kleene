@@ -1,0 +1,313 @@
+# Architecture
+
+`slm` is a coding agent for small local models (Inkling 2 Mini on an
+OpenAI-compatible endpoint). The harness does what a small model is slow or
+unreliable at — running the check, finding the code, gathering context,
+undoing a bad edit, deciding when to stop — and the model does one narrow
+job per call. What happens in a run is a **flow**: states and rules in TOML,
+compiled and checked before anything runs.
+
+## Crates and layers
+
+Two crates in one workspace. Dependencies point down only.
+
+```
+slm (binary)          CLI args, terminal UI, headless printers
+  └─ slm-core         no terminal, no environment
+       session        Session, spawn/Handle: one project, one model, the chat conversation
+       engine         runs a flow: harness steps, model steps, person, handoff
+       flow           flow format, compiler/validator, `when` expressions, facts
+       tools          ToolProvider, ToolRegistry (offers, gate, routing), builtin provider
+       code_index     ast-index in process (symbol, usages, implementations, outline, search)
+       memory         markdown memory blocks on disk
+       conversation   append-only history + tail compaction
+       budget         token estimates, clipping tool results
+       model          Model trait, HttpModel (chat/completions, SSE), stream parsing
+       process        the one place that spawns processes (timeout, interrupt, process group)
+       events         Event / Command / Answer / RunResult (all serde)
+       config         Config, Endpoint, Limits, Mode — everything passed in
+```
+
+- `slm` depends on `slm-core`; `slm-core` never on `slm`, and has no terminal
+  dependency (no crossterm).
+- The core reads no environment variable and no home directory: the binary
+  builds one `Config` (`crates/slm/src/settings.rs` is the only reader of
+  `SLM_BASE_URL`, `SLM_MODEL`, `HOME`) and passes it down.
+- Side effects sit at the edges behind small interfaces: HTTP behind `Model`,
+  `ast-index` behind `CodeIndex`, the person behind `Io`, tools behind
+  `ToolProvider`. The engine is tested with a scripted `Model` and a fake index
+  (`crates/slm-core/tests/flows.rs`).
+- The UI only consumes `Event`s from a channel and sends `Command`s back
+  (`Answer`, `SetMode`, `Cancel`, …).
+
+### Binary modules
+
+| module | owns |
+|---|---|
+| `main.rs` | clap: interactive, `fix`, `run`, `bench` |
+| `settings.rs` | the `Config` from env and flags |
+| `ui/` | the inline TUI: `live.rs` (redrawn bottom area), `frame.rs` (what it shows), `input.rs` (line editor, history), `slash.rs` (commands) |
+| `render.rs` | an `Event` as finished scrollback lines (`⏺`, `⎿`, diffs, stats) |
+| `markdown.rs` | markdown → styled lines (pulldown-cmark) |
+| `text.rs`, `term.rs` | styled lines measured with unicode-width; ANSI output |
+| `headless.rs` | `Printer` (styled lines) and `JsonLines` (one event per line) |
+
+The TUI is inline, never an alternate screen: finished output is printed into
+the normal scrollback; only the live area at the bottom (running tool,
+spinner, input box or permission box, footer or command list) is cleared and
+redrawn, inside a synchronized update.
+
+## One chat turn
+
+1. The UI echoes `> text` and sends `Command::Start { flow: "chat", task }`.
+2. The session's thread (`session::spawn`) runs the `chat` flow on the
+   session's conversation (created once, so its system prompt — `chat.md`, the
+   repo map and the memory blocks — stays byte-identical for the prefix cache).
+3. `harness:context` resolves what the message names: existing paths (small
+   files whole, big ones as an outline) and identifiers (backticked, CamelCase,
+   snake_case, `foo()`) through `ast-index symbol`, attached in a `<context>`
+   block, so the model does not spend turns finding them.
+4. `work` (a model state) makes one call with the state's tools. Its reply is
+   streamed (`ModelProgress` drives the spinner); reasoning is emitted as one
+   `Thought` and never replayed into the history; text is emitted as `Answer`.
+5. Each tool call goes through the registry: the gate decides by the mode and
+   the session's lasting yeses, else asks the person (`PermissionAsked` →
+   `Command::Answer`); the provider runs it; the result is clipped to the
+   budget. A repeated identical call is not run (`loop.detected`).
+6. The rules pick the next state: tools were called → `work` again (effort
+   `high` after a failing check run through `shell`, `low` after a passing
+   one); a plain answer → `done`; too many turns or loops → `stuck`.
+7. `RunFinished` carries the `RunResult`; the UI prints
+   `✻ 5.8s · 2 model calls · 4.1K tokens sent`.
+
+## `/fix` (and `slm fix`)
+
+The `fix` flow is the Python prototype's harness, as states:
+
+```
+check ──passes──▶ done
+  │fails
+  ▼
+gather ─▶ edit ──edit.applied──▶ recheck ──passes──▶ summary ─▶ done
+          ▲  │ tools only / no edit (note)   │worse ──▶ rollback ─┐
+          │  └──────────────▶ edit           │fails (effort high) │
+          └──────────────────────────────────┴────────────────────┘
+          turns ≥ 8 | loops ≥ 3 | stalls ≥ 3 ──▶ stuck
+```
+
+- `harness:check` runs the check (`--check`, else detected: `Cargo.toml` →
+  `cargo test -q`, `tsconfig.json` → `npx tsc --noEmit`, Python tests →
+  `python3 -m pytest -q`). After a model edit it tells the model the result
+  (and attaches the source of files the new output names that it has not seen).
+- `harness:gather` builds the one user message: task, digest of the failing
+  output, and the source — files the output names, the definitions those files
+  call (`ast-index symbol`), and the check's entry point with what it imports.
+  The entry point is followed from the check command: `node dist/check.js` →
+  `src/check.ts` through the tsconfig's `outDir`/`rootDir`, then its relative
+  imports (TS/JS), `import`/`from` (Python), `mod`/`use crate::` (Rust), three
+  levels deep. That covers a failure that names no source file
+  (`FAIL Tea: $12.5`).
+- `edit` offers `edit`, `read`, `symbol`, `search`, `outline`. Edits to test
+  files and `--protect` globs are refused. Before the first change of a step
+  the touched files are kept (the rollback point).
+- `check.worse` compares the new failure with the one before the edit: a build
+  that does not build is worse than failing tests, more failing lines worse
+  than fewer. `harness:rollback` restores the files and tells the model.
+- `harness:summarize` reports what changed (from the files, `+a -r`), and the
+  model's `Summary:` line becomes the result's summary.
+
+## Flows
+
+Flows are looked up by name in `Config.flow_dirs` (the binary passes
+`<repo>/.slm/flows/` then `~/.config/slm/flows/`), then the built-ins compiled
+in (`crates/slm-core/flows/fix.toml`, `chat.toml`). Prompt fragments are found
+the same way (`crates/slm-core/prompts/*.md` built in).
+
+```toml
+# ~/.config/slm/flows/fix.toml — overrides the built-in fix flow
+name = "fix"
+system = "fix.md"            # the fragment that opens the system prompt
+context = ["memory"]         # also: "repo_map"
+start = "check"
+
+[states.check]
+step = "harness:check"       # harness:check|gather|context|rollback|summarize
+
+[states.edit]
+step = "model"
+tools = ["edit", "read", "symbol", "search"]   # what the registry offers here
+prompt = "edit-tips.md"      # optional fragment, told once on first entry
+effort = "medium"            # none|low|medium|high; else Config.effort
+max_tokens = 4096
+budget = 24000               # context tokens for this state's requests
+samples = 1                  # v2 seam: read and validated, v1 runs one
+
+[states.ask]
+step = "person"              # asks and waits; sets person.answered|declined
+ask = "Which test should pass?"
+
+[states.escalate]
+step = "handoff"             # v2 seam: v1 stops (stuck) and says so
+to = "a stronger model"
+
+[[rules]]                    # first rule from the state whose `when` holds wins
+from = "check"
+when = "check.passes"        # default "true"
+to = "done"                  # a state, `done` or `stuck`
+
+[[rules]]
+from = "edit"
+when = "model.called_tools & !edit.applied & turns < 8"
+to = "edit"
+effort = "high"              # override for the next model call
+note = "Make the edit now."  # told to the model before the next model call
+```
+
+Compiling checks, and reports every problem at once: TOML shape (unknown keys
+refused), unknown step kinds, harness names, tools and fragments; rules from or
+to unknown states; `when` syntax and unknown facts; a missing start; states the
+start cannot reach; states with no rule out; states with no path to `done` or
+`stuck`.
+
+### Facts
+
+`when` is facts joined by `&`/`&&`, `|`/`||`, `!`, parentheses; a counter
+compared with `< <= > >= == !=`; a bare counter is true above zero.
+
+| fact | set by | lasts |
+|---|---|---|
+| `check.passes`, `check.fails` | `harness:check`; a check-like command through `shell` | until the next check |
+| `check.worse` | `harness:check`: worse than before the last edit | until the next check |
+| `check.unchanged` | `harness:check`: the same failing output again | until the next check |
+| `edit.applied`, `edit.refused` | a model step's `edit`/`write` | the step |
+| `model.called_tools`, `model.answered` | a model step | the step |
+| `model.outcome:<word>` | a reply line `Outcome: <word>` | the step |
+| `loop.detected` | a model step repeated an identical call | the step |
+| `person.answered`, `person.declined` | a person step | the step |
+| `tries` | visits of the current state | counter |
+| `turns` | model calls in the run | counter |
+| `edits`, `checks`, `loops` | applied edits, checks run, repeated calls | counters |
+| `stalls` | consecutive unchanged failing checks | counter |
+| `true` | always | — |
+
+A run also stops at `Limits.max_transitions` state changes whatever the rules say.
+
+## Tools
+
+`ToolProvider` lists `ToolSpec`s (name, label, description, JSON schema,
+`Effect`, the argument shown in the title) and runs a call by name.
+`ToolRegistry` merges providers, returns the schemas a state offers, and runs a
+call: a tool outside the state's offer is refused, then the `Gate` decides
+(`Observe` never asks; `Change` asks unless accept-edits/auto or "allow all
+edits"; `Execute` asks unless auto or the same command was allowed always;
+plan mode refuses changes), then the provider runs it. Permissions live in the
+registry's gate, never inside tools.
+
+The built-in provider: `read` (a file over `whole_file_lines` returns its
+outline and a hint to read a range; never more than `read_lines`), `edit`
+(exact unique replace; with no `path`, the one shown file holding `old`
+once), `write` (new files only), `shell` (timeout, interrupt, process group),
+`symbol`, `usages`, `implementations`, `outline`, `search` (ast-index),
+`memory_get`, `memory_set`, `memory_replace`.
+
+The tool list is part of the request prefix: model states that share one
+conversation should offer the same tools, or each change of state costs the
+prefix cache.
+
+## Code index
+
+`AstIndex::prepare` runs `ast-index update` (and `rebuild` when it says the
+index is missing) on a background thread at session start; the prompt is
+usable at once and a lookup waits until the index is ready. The harness
+(gather, context, outlines) and the tools use the same `CodeIndex`.
+
+## Memory
+
+Blocks are markdown files: `human.md` and `persona.md` in
+`~/.config/slm/memory/`, `project.md` in `<repo>/.slm/memory/` (add `.slm/` to
+the repository's `.gitignore`). Each has a character budget (2000, 2000,
+4000). They are read once into the system prompt when a conversation starts —
+so the prefix stays cached — and the chat prompt tells the model to record
+durable facts (commands, conventions, where things are). A change is on disk
+at once and in the prompt from the next conversation. `/memory` shows them.
+Nothing is written outside these two directories.
+
+## Budgets
+
+- `Budget.context_tokens` (default 24K) per request, `answer_tokens` kept for
+  the reply; a state may set its own (`budget`, `max_tokens`).
+- Tool results are clipped to `result_lines`/`result_chars` with
+  `… N more lines, narrow with <how>`.
+- Compaction: once the history passes 80% of the prompt budget, the oldest
+  tool results (never the last four) become one-line stubs
+  (`(earlier result of read({"path":…}) dropped …)`) until it is under 60%.
+  The system prompt and every message before the first stub stay
+  byte-identical; a stub is never rewritten again, so the cache breaks once
+  per compaction.
+- Reasoning is never replayed into the history.
+- The repo map is the top level with file counts, not a dump.
+
+## Run log and bench
+
+Every event of a run is written with its time to
+`<runs_dir>/<run id>.jsonl` (the binary uses `<repo>/.slm/runs/`).
+
+`slm bench <dir> [--spec bench.toml] [--runs 3] [--flow fix]` copies each
+task folder fresh per trial, runs the flow, and prints per-task passes, mean
+time and model calls. `bench/bench-base.toml` describes the rust/py/ts
+archive.
+
+## Embedding
+
+Underdy (or any embedder) drives the core without the terminal:
+
+```rust
+let config = slm_core::Config { root, endpoint, effort, budget, limits, memory,
+                                flow_dirs, runs_dir, check, protect, mode };
+let session = slm_core::Session::new(config, vec![/* extra ToolProviders */]);
+let handle = slm_core::spawn(session);
+handle.send(Command::Start { flow: "fix".into(), task: "…".into() });
+for event in handle.events.iter() {
+    // forward as JSON: serde_json::to_string(&event)
+    if let Event::PermissionAsked { id, .. } = &event { handle.send(Command::Answer { id: *id, answer: Answer::Yes }); }
+    if let Event::RunFinished { result } = &event { println!("{}", result.report()); break; }
+}
+// handle.cancel() stops a run; dropping the handle shuts the thread down.
+```
+
+Or synchronously: `session.run(flow, task, &mut my_io, &interrupt)` with an
+`Io` of your own (emit, answer, mode). `Session::with_parts` takes a `Model`
+and a `CodeIndex` of the caller's.
+
+A run ends with a `RunResult` (status `done|stuck|cancelled|failed`, reason,
+summary, files changed, stats); `report()` renders it ending with an
+`Outcome: <word>` line. Before linking the library, a process can drive it:
+`slm run --flow <name> --json "<task>"` prints every event as a JSON line and
+reads `{"type":"answer","id":N,"answer":{"type":"yes"}}` lines on stdin.
+
+## Extending: MCP
+
+Two directions, neither built yet, both without touching `engine`, `flow` or
+the UI:
+
+- **An MCP client as a tool provider.** A `tools::mcp::McpProvider` would start
+  a server over stdio (e.g. `underdy-server mcp`), map `tools/list` to
+  `ToolSpec`s (effect from the tool's annotations: read-only → `Observe`,
+  otherwise `Execute`; label = name), and `call` to `tools/call`. It is passed
+  to `Session::new(config, vec![Box::new(provider)])`; flows name its tools in
+  a state's `tools`, and the registry's gate applies to them like any other.
+- **`slm mcp`, a server.** A binary subcommand serving `code_index` and
+  `memory` over stdio JSON-RPC: it would build a `Builtin` provider (or the
+  `CodeIndex` and `MemoryStore` directly) and answer `tools/list` from
+  `ToolProvider::specs` and `tools/call` from `ToolProvider::call`.
+
+The harness keeps calling `CodeIndex` and `MemoryStore` in process; only the
+model's tools go through providers.
+
+## Seams for later
+
+- `samples = N` is read and validated; the engine runs one sample. Running N
+  in parallel needs a copy of the workspace per sample and keeping the first
+  whose edit passes the check.
+- `handoff` steps stop the run as `stuck` and say a stronger model is needed;
+  a provider for another model would plug in as another `Model`.

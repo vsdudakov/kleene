@@ -86,14 +86,24 @@ fn header(config: &Config) -> Vec<Line> {
     middle.push("✻ ", style::fg(style::ACCENT));
     middle.push(title, style::bold());
     middle.push("  │", border);
-    vec![
+    let mut lines = vec![
         Line::styled(format!("╭{rule}╮"), border),
         middle,
         Line::styled(format!("╰{rule}╯"), border),
         Line::default(),
         Line::styled("  /help for commands · ? for shortcuts · shift+tab to change mode", style::dim()),
         Line::default(),
-    ]
+    ];
+    if !ignores_slm(&config.root) {
+        lines.insert(5, Line::styled("  Tip: add .slm/ to .gitignore (memory and run logs live there)", style::dim()));
+    }
+    lines
+}
+
+/// Whether the project's `.gitignore` already leaves out `.slm/`.
+fn ignores_slm(root: &std::path::Path) -> bool {
+    std::fs::read_to_string(root.join(".gitignore"))
+        .is_ok_and(|text| text.lines().any(|l| matches!(l.trim(), ".slm" | ".slm/" | "/.slm" | "/.slm/")))
 }
 
 /// The path with the home directory as `~`, cut from the left to `room` columns.
