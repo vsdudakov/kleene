@@ -47,7 +47,8 @@ impl Engine<'_> {
         if let Some(c) = &run.check {
             return Ok(c.clone());
         }
-        let found = check::detect(&self.config.root).ok_or_else(|| Stop::Failed("No check found: name one with --check.".into()))?;
+        let found = check::detect(&self.config.root)
+            .ok_or_else(|| Stop::Failed("No check found: name one with --check.".into()))?;
         run.check = Some(found.clone());
         Ok(found)
     }
@@ -66,29 +67,13 @@ impl Engine<'_> {
         let now = CheckRun { severity: check::severity(&out.text, passes), output: out.text, passes };
         let line = check::summary(&now.output);
         self.emit(run, Event::ToolFinished { title, ok: passes, view: ToolView::Summary(line) });
-        self.read_check(&now, run);
+        read_check(&now, run);
         if run.stats.model_calls > 0 {
             let verdict = self.verdict(&command, &now, run);
             run.conversation.tell(&verdict);
         }
         run.last_check = Some(now);
         Ok(())
-    }
-
-    fn read_check(&self, now: &CheckRun, run: &mut Run<'_>) {
-        let before = run.check_before_edit.as_ref().or(run.last_check.as_ref());
-        run.facts.checked(now.passes);
-        run.facts.count("checks", 1);
-        if let Some(before) = before.filter(|_| !now.passes) {
-            run.facts.set_if("check.worse", now.severity > before.severity);
-        }
-        let unchanged = run.last_check.as_ref().is_some_and(|l| !now.passes && l.output == now.output);
-        run.facts.set_if("check.unchanged", unchanged);
-        if unchanged {
-            run.facts.count("stalls", 1);
-        } else {
-            run.facts.put("stalls", 0);
-        }
     }
 
     /// What the model is told after its edit: the result, and the source of
@@ -103,7 +88,8 @@ impl Engine<'_> {
             .filter(|f| !run.context.shown.contains(f))
             .collect();
         if !unseen.is_empty() {
-            let more = gather::shown(&self.config.root, unseen, self.config.limits.whole_file_lines, self.source_chars() / 2);
+            let more =
+                gather::shown(&self.config.root, unseen, self.config.limits.whole_file_lines, self.source_chars() / 2);
             for f in &more.files {
                 run.context.saw(f);
             }
@@ -124,7 +110,14 @@ impl Engine<'_> {
         let command = run.check.clone().unwrap_or_default();
         self.emit(run, Event::ToolStarted { title: "Context".into() });
         let limits = &self.config.limits;
-        let g = gather::gather(&self.config.root, &output, &command, self.index, limits.whole_file_lines, self.source_chars());
+        let g = gather::gather(
+            &self.config.root,
+            &output,
+            &command,
+            self.index,
+            limits.whole_file_lines,
+            self.source_chars(),
+        );
         for f in &g.files {
             run.context.saw(f);
         }
@@ -156,10 +149,16 @@ impl Engine<'_> {
         let text = if restored.is_empty() {
             "Your last edit made the check worse.".to_string()
         } else {
-            format!("Your last edit made the check worse, so it was undone: {} are as they were before it.", restored.join(", "))
+            format!(
+                "Your last edit made the check worse, so it was undone: {} are as they were before it.",
+                restored.join(", ")
+            )
         };
         run.conversation.tell(&format!("{text} Try a different fix."));
-        let view = ToolView::Summary(format!("restored {}", if restored.is_empty() { "nothing".into() } else { restored.join(", ") }));
+        let view = ToolView::Summary(format!(
+            "restored {}",
+            if restored.is_empty() { "nothing".into() } else { restored.join(", ") }
+        ));
         self.emit(run, Event::ToolFinished { title: "Rollback".into(), ok: true, view });
     }
 
@@ -167,10 +166,30 @@ impl Engine<'_> {
         let changed = run.changes.changed(&self.config.root);
         let lines: Vec<String> = changed.iter().map(|(p, a, r)| format!("{p} (+{a} -{r})")).collect();
         if run.summary.is_none() {
-            run.summary = Some(if lines.is_empty() { "Nothing changed.".into() } else { format!("Changed {}.", lines.join(", ")) });
+            run.summary = Some(if lines.is_empty() {
+                "Nothing changed.".into()
+            } else {
+                format!("Changed {}.", lines.join(", "))
+            });
         }
         if !lines.is_empty() {
             self.emit(run, Event::Note { tone: Tone::Info, text: format!("Changed {}", lines.join(", ")) });
         }
+    }
+}
+
+fn read_check(now: &CheckRun, run: &mut Run<'_>) {
+    let before = run.check_before_edit.as_ref().or(run.last_check.as_ref());
+    run.facts.checked(now.passes);
+    run.facts.count("checks", 1);
+    if let Some(before) = before.filter(|_| !now.passes) {
+        run.facts.set_if("check.worse", now.severity > before.severity);
+    }
+    let unchanged = run.last_check.as_ref().is_some_and(|l| !now.passes && l.output == now.output);
+    run.facts.set_if("check.unchanged", unchanged);
+    if unchanged {
+        run.facts.count("stalls", 1);
+    } else {
+        run.facts.put("stalls", 0);
     }
 }

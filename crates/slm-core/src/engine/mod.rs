@@ -140,7 +140,10 @@ impl Engine<'_> {
             match &rule.to {
                 Target::Done => return (Status::Done, None),
                 Target::Stuck => {
-                    return (Status::Stuck, Some(format!("`{state}` gave up after {} model calls", run.stats.model_calls)));
+                    return (
+                        Status::Stuck,
+                        Some(format!("`{state}` gave up after {} model calls", run.stats.model_calls)),
+                    );
                 }
                 Target::State(next) => state.clone_from(next),
             }

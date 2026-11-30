@@ -72,7 +72,8 @@ impl Conversation {
             if self.estimate_tokens() * 5 <= limit * 3 {
                 break;
             }
-            let stub = format!("{STUB_PREFIX}{} dropped to save context; call it again if you need it)", self.call_of(i));
+            let stub =
+                format!("{STUB_PREFIX}{} dropped to save context; call it again if you need it)", self.call_of(i));
             self.messages[i]["content"] = Value::String(stub);
             stubbed += 1;
         }
@@ -93,11 +94,14 @@ impl Conversation {
             .filter_map(|m| m["tool_calls"].as_array())
             .flatten()
             .find(|c| &c["id"] == id)
-            .map(|c| {
-                let args: String = c["function"]["arguments"].as_str().unwrap_or_default().chars().take(80).collect();
-                format!("{}({args})", c["function"]["name"].as_str().unwrap_or("tool"))
-            })
-            .unwrap_or_else(|| "a tool".into())
+            .map_or_else(
+                || "a tool".into(),
+                |c| {
+                    let args: String =
+                        c["function"]["arguments"].as_str().unwrap_or_default().chars().take(80).collect();
+                    format!("{}({args})", c["function"]["name"].as_str().unwrap_or("tool"))
+                },
+            )
     }
 }
 
@@ -110,7 +114,8 @@ mod tests {
         let mut c = Conversation::new("system");
         c.push_user("task");
         for i in 0..n {
-            let call = ToolCall { id: format!("c{i}"), name: "read".into(), arguments: format!("{{\"path\":\"f{i}\"}}") };
+            let call =
+                ToolCall { id: format!("c{i}"), name: "read".into(), arguments: format!("{{\"path\":\"f{i}\"}}") };
             c.push_reply(&Reply { tool_calls: vec![call], ..Reply::default() });
             c.push_tool(&format!("c{i}"), &"x".repeat(size));
         }
@@ -142,7 +147,10 @@ mod tests {
         let stubbed = c.compact(&budget);
         assert!(stubbed > 0 && stubbed <= 6);
         assert_eq!(&c.messages()[..2], &prefix[..2]);
-        assert_eq!(c.messages()[3]["content"], "(earlier result of read({\"path\":\"f0\"}) dropped to save context; call it again if you need it)");
+        assert_eq!(
+            c.messages()[3]["content"],
+            "(earlier result of read({\"path\":\"f0\"}) dropped to save context; call it again if you need it)"
+        );
         let last = c.messages().last().unwrap();
         assert_eq!(last["content"].as_str().unwrap().len(), 3_500);
         assert!(c.estimate_tokens() * 5 <= budget.prompt_tokens() * 3 || stubbed == 6);

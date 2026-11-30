@@ -56,12 +56,11 @@ impl Engine<'_> {
 
     /// The fragment, a rule's note, and room in the context before the call.
     fn prepare(&mut self, step: &ModelStep, run: &mut Run<'_>) {
-        if let Some(name) = &step.prompt {
-            if run.told.insert(name.clone()) {
-                if let Some(text) = self.library.fragment(name) {
-                    run.conversation.tell(&text);
-                }
-            }
+        if let Some(name) = &step.prompt
+            && run.told.insert(name.clone())
+            && let Some(text) = self.library.fragment(name)
+        {
+            run.conversation.tell(&text);
         }
         if let Some(note) = run.note.take() {
             run.conversation.tell(&note);
@@ -106,7 +105,7 @@ impl Engine<'_> {
             if now != Phase::Thinking && thinking_ended.is_none() {
                 thinking_ended = Some(Instant::now());
             }
-            if now != phase || tokens % PROGRESS_EVERY == 0 {
+            if now != phase || tokens.is_multiple_of(PROGRESS_EVERY) {
                 phase = now;
                 io.emit(Event::ModelProgress { phase, tokens });
             }
@@ -161,7 +160,7 @@ impl Engine<'_> {
         }
         self.emit(run, Event::ToolStarted { title: title.clone() });
         let outcome = self.gated_call(call, step, run);
-        self.read_outcome(spec.as_ref().map(|s| (s.effect, s.name.as_str())), &args, &outcome, run);
+        read_outcome(spec.as_ref().map(|s| (s.effect, s.name.as_str())), &args, &outcome, run);
         let for_model = self.config.budget.clip(&outcome.for_model, "a narrower call");
         self.emit(run, Event::ToolFinished { title, ok: outcome.ok, view: outcome.view });
         for_model
@@ -170,32 +169,36 @@ impl Engine<'_> {
     fn gated_call(&mut self, call: &ToolCall, step: &ModelStep, run: &mut Run<'_>) -> Outcome {
         let log = &mut run.log;
         let mut write = |e: &Event| log.write(e);
-        let mut asker =
-            Asker { io: &mut *self.io, permissions: &mut *self.permissions, next_id: &mut run.next_id, log: &mut write };
+        let mut asker = Asker {
+            io: &mut *self.io,
+            permissions: &mut *self.permissions,
+            next_id: &mut run.next_id,
+            log: &mut write,
+        };
         self.tools.call(call, &step.tools, &mut asker, &mut run.context)
     }
+}
 
-    fn read_outcome(&mut self, spec: Option<(Effect, &str)>, args: &Value, outcome: &Outcome, run: &mut Run<'_>) {
-        if outcome.refused {
-            return;
+fn read_outcome(spec: Option<(Effect, &str)>, args: &Value, outcome: &Outcome, run: &mut Run<'_>) {
+    if outcome.refused {
+        return;
+    }
+    match spec {
+        Some((Effect::Change, _)) if outcome.ok => {
+            // The files changed: reading them again is no loop.
+            run.seen_calls.clear();
+            run.facts.set("edit.applied");
+            run.facts.count("edits", 1);
         }
-        match spec {
-            Some((Effect::Change, _)) if outcome.ok => {
-                // The files changed: reading them again is no loop.
-                run.seen_calls.clear();
-                run.facts.set("edit.applied");
-                run.facts.count("edits", 1);
+        Some((Effect::Change, _)) => run.facts.set("edit.refused"),
+        Some((Effect::Execute, "shell")) => {
+            let command = args.get("command").and_then(Value::as_str).unwrap_or_default();
+            if super::harness::check::is_check_command(command) {
+                run.facts.checked(outcome.ok);
+                run.facts.count("checks", 1);
             }
-            Some((Effect::Change, _)) => run.facts.set("edit.refused"),
-            Some((Effect::Execute, "shell")) => {
-                let command = args.get("command").and_then(Value::as_str).unwrap_or_default();
-                if super::harness::check::is_check_command(command) {
-                    run.facts.checked(outcome.ok);
-                    run.facts.count("checks", 1);
-                }
-            }
-            _ => {}
         }
+        _ => {}
     }
 }
 

@@ -10,25 +10,64 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Event {
-    RunStarted { run: String, flow: String },
-    StateEntered { state: String },
-    ModelStarted { effort: Effort },
+    RunStarted {
+        run: String,
+        flow: String,
+    },
+    StateEntered {
+        state: String,
+    },
+    ModelStarted {
+        effort: Effort,
+    },
     /// While a reply streams: what it is doing and how many tokens came.
-    ModelProgress { phase: Phase, tokens: u64 },
+    ModelProgress {
+        phase: Phase,
+        tokens: u64,
+    },
     /// The reasoning of one reply, once it is complete.
-    Thought { text: String, seconds: f64 },
+    Thought {
+        text: String,
+        seconds: f64,
+    },
     /// The words of one reply, once it is complete (markdown).
-    Answer { text: String },
-    ToolStarted { title: String },
-    ToolFinished { title: String, ok: bool, view: ToolView },
+    Answer {
+        text: String,
+    },
+    ToolStarted {
+        title: String,
+    },
+    ToolFinished {
+        title: String,
+        ok: bool,
+        view: ToolView,
+    },
     /// A call waits for [`Command::Answer`] with this id.
-    PermissionAsked { id: u64, title: String, question: String, effect: Effect, preview: Option<ToolView> },
+    PermissionAsked {
+        id: u64,
+        title: String,
+        question: String,
+        effect: Effect,
+        preview: Option<ToolView>,
+    },
     /// A person step waits for [`Command::Answer`] with this id and [`Answer::Text`].
-    PersonAsked { id: u64, question: String },
-    Note { tone: Tone, text: String },
-    RunFinished { result: RunResult },
+    PersonAsked {
+        id: u64,
+        question: String,
+    },
+    Note {
+        tone: Tone,
+        text: String,
+    },
+    RunFinished {
+        result: RunResult,
+    },
     /// The session's settings, after a command changed them or on request.
-    Settings { mode: Mode, effort: Effort, model: String },
+    Settings {
+        mode: Mode,
+        effort: Effort,
+        model: String,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -51,13 +90,25 @@ pub enum Tone {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Command {
     /// Runs a flow on a task. The chat flow continues the session's conversation.
-    Start { flow: String, task: String },
-    Answer { id: u64, answer: Answer },
+    Start {
+        flow: String,
+        task: String,
+    },
+    Answer {
+        id: u64,
+        answer: Answer,
+    },
     /// Stops the run in progress (an embedder also raises the interrupt).
     Cancel,
-    SetMode { mode: Mode },
-    SetEffort { effort: Effort },
-    SetModel { model: String },
+    SetMode {
+        mode: Mode,
+    },
+    SetEffort {
+        effort: Effort,
+    },
+    SetModel {
+        model: String,
+    },
     /// Starts a new conversation.
     Clear,
     /// Reports the memory blocks as a note.
@@ -73,8 +124,12 @@ pub enum Answer {
     Yes,
     /// Yes, and the same command or edits never ask again this session.
     Always,
-    No { say: Option<String> },
-    Text { text: String },
+    No {
+        say: Option<String>,
+    },
+    Text {
+        text: String,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -149,7 +204,8 @@ mod tests {
 
     #[test]
     fn events_and_commands_are_json() {
-        let e = Event::ToolFinished { title: "Read(a)".into(), ok: true, view: ToolView::Summary("Read 3 lines".into()) };
+        let e =
+            Event::ToolFinished { title: "Read(a)".into(), ok: true, view: ToolView::Summary("Read 3 lines".into()) };
         let text = serde_json::to_string(&e).unwrap();
         assert!(text.starts_with(r#"{"type":"tool_finished""#), "{text}");
         let c: Command = serde_json::from_str(r#"{"type":"answer","id":3,"answer":{"type":"always"}}"#).unwrap();

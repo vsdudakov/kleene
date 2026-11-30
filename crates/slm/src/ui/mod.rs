@@ -160,7 +160,7 @@ impl App {
         while !self.quit {
             let mut changed = false;
             while let Ok(e) = self.handle.events.try_recv() {
-                self.on_core(e)?;
+                self.on_core(&e)?;
                 changed = true;
             }
             if event::poll(TICK)? {
@@ -227,14 +227,14 @@ impl App {
         self.flash = Some((text.to_string(), Instant::now()));
     }
 
-    fn on_core(&mut self, e: Event) -> Result<()> {
-        self.track(&e)?;
-        let lines = render::event(&e, Options { reasoning: self.reasoning });
+    fn on_core(&mut self, e: &Event) -> Result<()> {
+        self.track(e)?;
+        let lines = render::event(e, Options { reasoning: self.reasoning });
         self.print(&lines)?;
-        if self.busy.is_none() {
-            if let Some(next) = self.queued.pop_front() {
-                self.submit(&next)?;
-            }
+        if self.busy.is_none()
+            && let Some(next) = self.queued.pop_front()
+        {
+            self.submit(&next)?;
         }
         Ok(())
     }
@@ -318,7 +318,9 @@ impl App {
                 self.popup = 0;
                 self.editor.insert(c.encode_utf8(&mut [0; 4]));
             }
-            KeyCode::Enter if key.modifiers.intersects(KeyModifiers::SHIFT | KeyModifiers::ALT) => self.editor.insert("\n"),
+            KeyCode::Enter if key.modifiers.intersects(KeyModifiers::SHIFT | KeyModifiers::ALT) => {
+                self.editor.insert("\n")
+            }
             KeyCode::Enter => self.on_enter()?,
             KeyCode::Tab => self.complete(),
             KeyCode::BackTab => {
@@ -332,7 +334,9 @@ impl App {
             KeyCode::Right => self.editor.right(),
             KeyCode::Home => self.editor.home(),
             KeyCode::End => self.editor.end(),
-            KeyCode::Up if self.popup_open() => self.popup = self.popup.checked_sub(1).unwrap_or(slash::COMMANDS.len() - 1),
+            KeyCode::Up if self.popup_open() => {
+                self.popup = self.popup.checked_sub(1).unwrap_or(slash::COMMANDS.len() - 1)
+            }
             KeyCode::Down if self.popup_open() => self.popup += 1,
             KeyCode::Up => self.editor.up(),
             KeyCode::Down => self.editor.down(),
@@ -417,7 +421,13 @@ impl App {
         };
         self.print(&render::user(text.trim()))?;
         if matches!(command, Command::Start { .. }) {
-            self.busy = Some(Busy { started: Instant::now(), earlier_tokens: 0, tokens: 0, phase: Phase::Thinking, tool: None });
+            self.busy = Some(Busy {
+                started: Instant::now(),
+                earlier_tokens: 0,
+                tokens: 0,
+                phase: Phase::Thinking,
+                tool: None,
+            });
         }
         self.handle.send(command);
         Ok(())

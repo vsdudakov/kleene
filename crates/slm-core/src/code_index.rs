@@ -11,7 +11,7 @@ use std::thread;
 use std::time::Duration;
 
 const LOOKUP_TIMEOUT: Duration = Duration::from_secs(60);
-const BUILD_TIMEOUT: Duration = Duration::from_secs(1800);
+const BUILD_TIMEOUT: Duration = Duration::from_mins(30);
 const READY_WAIT: Duration = Duration::from_secs(300);
 
 /// One place in the code a lookup found.
@@ -73,10 +73,7 @@ impl AstIndex {
     /// Brings the index up to date now, on this thread.
     pub fn prepared_now(root: &Path) -> AstIndex {
         update_or_rebuild(root);
-        AstIndex {
-            root: root.to_path_buf(),
-            ready: Arc::new((Mutex::new(Readiness::Ready), Condvar::new())),
-        }
+        AstIndex { root: root.to_path_buf(), ready: Arc::new((Mutex::new(Readiness::Ready), Condvar::new())) }
     }
 
     fn wait_ready(&self) {
@@ -169,7 +166,8 @@ mod tests {
 
     #[test]
     fn hits_come_from_items_and_search_lists() {
-        let symbol = r#"{"items":[{"name":"format","kind":"function","line":4,"signature":"fn format()","path":"src/m.ts"}]}"#;
+        let symbol =
+            r#"{"items":[{"name":"format","kind":"function","line":4,"signature":"fn format()","path":"src/m.ts"}]}"#;
         let hits = parse_hits(symbol);
         assert_eq!(hits[0].describe(), "src/m.ts:4 function fn format()");
         let search = r#"{"content_matches":[{"content":"x()","line":2,"path":"a.rs"}],"files":[]}"#;

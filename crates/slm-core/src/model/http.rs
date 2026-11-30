@@ -108,7 +108,7 @@ fn refusal(error: ureq::Error) -> ModelError {
             let body = response.into_string().unwrap_or_default().chars().take(300).collect();
             ModelError::Refused { status, body }
         }
-        other => ModelError::Unreachable(other.to_string()),
+        transport @ ureq::Error::Transport(_) => ModelError::Unreachable(transport.to_string()),
     }
 }
 

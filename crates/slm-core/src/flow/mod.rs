@@ -61,9 +61,13 @@ pub enum Step {
     Harness(Harness),
     Model(ModelStep),
     /// Asks the person and waits for the answer.
-    Person { ask: String },
+    Person {
+        ask: String,
+    },
     /// Passes the task to a stronger model. v1 stops and tells the person.
-    Handoff { to: String },
+    Handoff {
+        to: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -180,7 +184,8 @@ pub struct Known<'a> {
 /// Reads and checks a flow: every name resolves, every state is reachable
 /// from the start, every state can reach an end.
 pub fn compile(name: &str, text: &str, known: &Known<'_>) -> Result<Flow, FlowError> {
-    let raw: RawFlow = toml::from_str(text).map_err(|e| FlowError::Syntax { name: name.into(), error: e.to_string() })?;
+    let raw: RawFlow =
+        toml::from_str(text).map_err(|e| FlowError::Syntax { name: name.into(), error: e.to_string() })?;
     let mut problems = Vec::new();
     let states = states_of(&raw, known, &mut problems);
     let rules = rules_of(&raw, &mut problems);
@@ -319,10 +324,10 @@ fn reachable<'a>(start: &'a str, rules: &'a [Rule]) -> BTreeSet<&'a str> {
     let mut queue = vec![start];
     while let Some(s) = queue.pop() {
         for r in rules.iter().filter(|r| r.from == s) {
-            if let Target::State(t) = &r.to {
-                if seen.insert(t.as_str()) {
-                    queue.push(t);
-                }
+            if let Target::State(t) = &r.to
+                && seen.insert(t.as_str())
+            {
+                queue.push(t);
             }
         }
     }
@@ -396,9 +401,12 @@ mod tests {
     fn names_that_do_not_resolve_are_reported() {
         let bad = GOOD
             .replace(r#"tools = ["edit"]"#, r#"tools = ["shell"]"#)
-            .replace(r#"to = "check"
-        effort"#, r#"to = "nowhere"
-        effort"#)
+            .replace(
+                r#"to = "check"
+        effort"#,
+                r#"to = "nowhere"
+        effort"#,
+            )
             .replace("harness:check", "harness:test");
         let found = problems(&bad);
         assert!(found.contains("no tool `shell`"), "{found}");
@@ -410,13 +418,23 @@ mod tests {
 
     #[test]
     fn shape_errors_are_reported() {
-        let unreachable = format!("{GOOD}\n[states.lonely]\nstep = \"harness:gather\"\n[[rules]]\nfrom = \"lonely\"\nto = \"done\"\n");
+        let unreachable = format!(
+            "{GOOD}\n[states.lonely]\nstep = \"harness:gather\"\n[[rules]]\nfrom = \"lonely\"\nto = \"done\"\n"
+        );
         assert!(problems(&unreachable).contains("`lonely` cannot be reached"));
-        let endless = GOOD.replace(r#"when = "check.passes"
-        to = "done""#, r#"when = "check.passes"
-        to = "edit""#).replace(r#"when = "turns >= 8"
-        to = "stuck""#, r#"when = "turns >= 8"
-        to = "check""#);
+        let endless = GOOD
+            .replace(
+                r#"when = "check.passes"
+        to = "done""#,
+                r#"when = "check.passes"
+        to = "edit""#,
+            )
+            .replace(
+                r#"when = "turns >= 8"
+        to = "stuck""#,
+                r#"when = "turns >= 8"
+        to = "check""#,
+            );
         assert!(problems(&endless).contains("no path to `done` or `stuck`"));
         assert!(matches!(check("name = 1"), Err(FlowError::Syntax { .. })));
     }

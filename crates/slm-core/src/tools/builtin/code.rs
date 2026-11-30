@@ -19,11 +19,11 @@ impl Builtin {
             return Outcome::failed(format!("Give `{key}`."));
         }
         let lines: Vec<String> = match name {
-            "symbol" => described(self.index.symbol(what)),
-            "usages" => described(self.index.usages(what)),
-            "implementations" => described(self.index.implementations(what)),
+            "symbol" => described(&self.index.symbol(what)),
+            "usages" => described(&self.index.usages(what)),
+            "implementations" => described(&self.index.implementations(what)),
             "outline" => self.index.outline(what),
-            _ => described(self.index.search(what)),
+            _ => described(&self.index.search(what)),
         };
         if lines.is_empty() {
             return Outcome::done("Nothing found.", ToolView::Summary("Nothing found".into()));
@@ -39,6 +39,6 @@ impl Builtin {
     }
 }
 
-fn described(hits: Vec<Hit>) -> Vec<String> {
+fn described(hits: &[Hit]) -> Vec<String> {
     hits.iter().map(Hit::describe).collect()
 }

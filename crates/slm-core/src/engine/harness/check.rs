@@ -15,10 +15,8 @@ pub fn detect(root: &Path) -> Option<String> {
     if root.join("tsconfig.json").exists() {
         return Some("npx tsc --noEmit".into());
     }
-    let has_tests = std::fs::read_dir(root)
-        .ok()?
-        .flatten()
-        .any(|e| e.file_name().to_string_lossy().starts_with("test"));
+    let has_tests =
+        std::fs::read_dir(root).ok()?.flatten().any(|e| e.file_name().to_string_lossy().starts_with("test"));
     (has_tests || root.join("pyproject.toml").exists()).then(|| "python3 -m pytest -q".into())
 }
 
@@ -32,9 +30,8 @@ pub fn digest(output: &str) -> String {
     let mut keep = vec![false; lines.len()];
     for (i, line) in lines.iter().enumerate() {
         if SIGNAL.is_match(line) {
-            for k in i.saturating_sub(2)..(i + 4).min(lines.len()) {
-                keep[k] = true;
-            }
+            let end = (i + 4).min(lines.len());
+            keep[i.saturating_sub(2)..end].fill(true);
         }
     }
     let picked: Vec<&str> = lines.iter().zip(&keep).filter(|(_, k)| **k).map(|(l, _)| *l).collect();
@@ -123,7 +120,7 @@ mod tests {
         assert_eq!(summary(CARGO), "test b ... FAILED");
         assert_eq!(summary("ok\n3 passed in 0.1s\n"), "3 passed in 0.1s");
         assert_eq!(summary("test result: ok. 0 passed\ntest result: ok. 5 passed"), "test result: ok. 5 passed");
-        let quiet: String = (0..100).map(|i| format!("line {i}\n")).collect();
+        let quiet: String = (0..100).map(|i| format!("line {i}")).collect::<Vec<_>>().join("\n");
         assert!(digest(&quiet).starts_with("line 60"));
     }
 

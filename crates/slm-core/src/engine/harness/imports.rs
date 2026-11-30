@@ -49,7 +49,8 @@ pub fn entry_files(root: &Path, command: &str) -> Vec<String> {
 /// `dist/check.js` → `src/check.ts`, by the tsconfig's `outDir` and `rootDir`.
 fn from_build_output(root: &Path, file: &str) -> Option<String> {
     let text = std::fs::read_to_string(root.join("tsconfig.json")).ok()?;
-    let without_comments: String = text.lines().filter(|l| !l.trim_start().starts_with("//")).collect::<Vec<_>>().join("\n");
+    let without_comments: String =
+        text.lines().filter(|l| !l.trim_start().starts_with("//")).collect::<Vec<_>>().join("\n");
     let config: Value = serde_json::from_str(&without_comments).ok()?;
     let options = &config["compilerOptions"];
     let out_dir = options["outDir"].as_str()?.trim_start_matches("./").trim_end_matches('/');
@@ -61,7 +62,8 @@ fn from_build_output(root: &Path, file: &str) -> Option<String> {
 }
 
 static JS_IMPORT: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?:from\s*|import\s*\(\s*|require\s*\(\s*|^\s*import\s+)['"](\.{1,2}/[^'"]+)['"]"#).expect("valid regex")
+    Regex::new(r#"(?:from\s*|import\s*\(\s*|require\s*\(\s*|^\s*import\s+)['"](\.{1,2}/[^'"]+)['"]"#)
+        .expect("valid regex")
 });
 static PY_IMPORT: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?m)^\s*(?:from\s+(\.*[\w.]*)\s+import|import\s+([\w.]+))").expect("valid regex"));
@@ -125,15 +127,14 @@ fn rust(file: &str, text: &str) -> Vec<Vec<PathBuf>> {
     let crate_root = crate_dir(path);
     let modules = RS_MOD.captures_iter(text).map(|c| (mod_dir.clone(), c[1].to_string()));
     let uses = RS_USE.captures_iter(text).map(|c| (crate_root.clone(), c[1].to_string()));
-    modules
-        .chain(uses)
-        .map(|(d, name)| vec![d.join(format!("{name}.rs")), d.join(&name).join("mod.rs")])
-        .collect()
+    modules.chain(uses).map(|(d, name)| vec![d.join(format!("{name}.rs")), d.join(&name).join("mod.rs")]).collect()
 }
 
 /// The `src` directory a Rust file is under.
 fn crate_dir(file: &Path) -> PathBuf {
-    file.ancestors().find(|a| a.file_name().is_some_and(|n| n == "src")).map_or_else(|| PathBuf::from("src"), Path::to_path_buf)
+    file.ancestors()
+        .find(|a| a.file_name().is_some_and(|n| n == "src"))
+        .map_or_else(|| PathBuf::from("src"), Path::to_path_buf)
 }
 
 /// `a/./b/../c` → `a/c`.
@@ -189,8 +190,14 @@ mod tests {
             ("src/cart.rs", "use crate::pricing::discounted;\n"),
             ("src/pricing.rs", ""),
         ]);
-        assert_eq!(entry_closure(tmp.path(), "python3 check.py"), ["check.py", "timeparse/__init__.py", "util.py", "timeparse/duration.py"]);
-        assert_eq!(imports_of(tmp.path(), "src/lib.rs", "pub mod cart;\nmod pricing;\n"), ["src/cart.rs", "src/pricing.rs"]);
+        assert_eq!(
+            entry_closure(tmp.path(), "python3 check.py"),
+            ["check.py", "timeparse/__init__.py", "util.py", "timeparse/duration.py"]
+        );
+        assert_eq!(
+            imports_of(tmp.path(), "src/lib.rs", "pub mod cart;\nmod pricing;\n"),
+            ["src/cart.rs", "src/pricing.rs"]
+        );
         assert_eq!(imports_of(tmp.path(), "src/cart.rs", "use crate::pricing::discounted;"), ["src/pricing.rs"]);
         assert!(entry_files(tmp.path(), "cargo test -q").is_empty());
     }

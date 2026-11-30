@@ -51,7 +51,13 @@ impl ToolRegistry {
 
     /// Runs a call through the gate and its provider; a tool outside
     /// `offered` is refused.
-    pub fn call(&mut self, call: &ToolCall, offered: &[String], gate: &mut dyn Gate, context: &mut CallContext) -> Outcome {
+    pub fn call(
+        &mut self,
+        call: &ToolCall,
+        offered: &[String],
+        gate: &mut dyn Gate,
+        context: &mut CallContext,
+    ) -> Outcome {
         let args = call.args();
         let Some(spec) = self.find(&call.name).filter(|s| offered.contains(&s.name)).cloned() else {
             return Outcome::refused(format!("No tool `{}` here. Tools: {}.", call.name, offered.join(", ")));

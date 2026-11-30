@@ -16,8 +16,30 @@ static PATH: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"([\w./-]+\.(?:rs|py|tsx?|jsx?))(?::(\d+))?").expect("valid regex"));
 static CALL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b([A-Za-z_]\w{2,})\s*[(<]").expect("valid regex"));
 const SKIP: &[&str] = &[
-    "assert", "assert_eq", "format", "println", "print", "len", "range", "Some", "None", "Ok", "Err", "self", "super",
-    "return", "function", "const", "export", "import", "isinstance", "raises", "string", "Vec", "Option", "Result",
+    "assert",
+    "assert_eq",
+    "format",
+    "println",
+    "print",
+    "len",
+    "range",
+    "Some",
+    "None",
+    "Ok",
+    "Err",
+    "self",
+    "super",
+    "return",
+    "function",
+    "const",
+    "export",
+    "import",
+    "isinstance",
+    "raises",
+    "string",
+    "Vec",
+    "Option",
+    "Result",
 ];
 
 /// The source files to show, in the order they matter, and their text.
@@ -52,7 +74,14 @@ pub fn called_names(text: &str) -> Vec<String> {
 }
 
 /// Everything the first model call is shown, within `max_chars`.
-pub fn gather(root: &Path, output: &str, check: &str, index: &dyn CodeIndex, whole_lines: usize, max_chars: usize) -> Gathered {
+pub fn gather(
+    root: &Path,
+    output: &str,
+    check: &str,
+    index: &dyn CodeIndex,
+    whole_lines: usize,
+    max_chars: usize,
+) -> Gathered {
     let mut files = named_files(root, output);
     let named = files.clone();
     let mut names = Vec::new();

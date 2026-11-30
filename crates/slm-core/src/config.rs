@@ -55,7 +55,7 @@ impl Default for Limits {
     fn default() -> Limits {
         Limits {
             shell_timeout: Duration::from_secs(120),
-            check_timeout: Duration::from_secs(900),
+            check_timeout: Duration::from_mins(15),
             whole_file_lines: 250,
             read_lines: 200,
             max_file_bytes: 1 << 20,

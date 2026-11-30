@@ -115,11 +115,7 @@ fn collect(mut stream: Box<dyn Read + Send>, sink: Arc<Mutex<Vec<u8>>>) -> threa
 }
 
 fn kill_group(pid: u32) {
-    let _ = Command::new("kill")
-        .args(["-9", &format!("-{pid}")])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
+    let _ = Command::new("kill").args(["-9", &format!("-{pid}")]).stdout(Stdio::null()).stderr(Stdio::null()).status();
 }
 
 #[cfg(test)]
@@ -128,8 +124,9 @@ mod tests {
 
     #[test]
     fn captures_both_streams_and_the_exit_code() {
-        let out = run(shell("echo out; echo err >&2; exit 3", Path::new(".")), Duration::from_secs(5), &Interrupt::default())
-            .unwrap();
+        let out =
+            run(shell("echo out; echo err >&2; exit 3", Path::new(".")), Duration::from_secs(5), &Interrupt::default())
+                .unwrap();
         assert_eq!(out.ended, Ended::Exited(3));
         assert!(out.text.contains("out") && out.text.contains("err"));
     }

@@ -156,12 +156,11 @@ fn permission_box(p: &Permission, width: usize) -> Vec<Line> {
         _ => "Edit file",
     };
     let mut content = vec![Line::styled(kind, style::bold()), Line::default()];
-    match &p.preview {
-        Some(view) => content.extend(render::view_lines(view, true).into_iter().skip(1).take(12)),
-        None => {
-            let subject = p.title.split_once('(').map_or(p.title.as_str(), |(_, s)| s.strip_suffix(')').unwrap_or(s));
-            content.push(Line::plain(format!("  {subject}")));
-        }
+    if let Some(view) = &p.preview {
+        content.extend(render::view_lines(view, true).into_iter().skip(1).take(12))
+    } else {
+        let subject = p.title.split_once('(').map_or(p.title.as_str(), |(_, s)| s.strip_suffix(')').unwrap_or(s));
+        content.push(Line::plain(format!("  {subject}")));
     }
     content.push(Line::default());
     content.push(Line::plain(p.question.clone()));
@@ -182,7 +181,10 @@ fn footer(v: &View<'_>, width: usize) -> Vec<Line> {
             .enumerate()
             .map(|(i, c)| {
                 let tone = if i == v.popup % matches.len() { style::fg(style::RUNNING) } else { style::dim() };
-                Line::new(vec![span(format!("  {:<9}", c.name), tone), span(format!("{:<26}{}", c.args, c.about), style::dim())])
+                Line::new(vec![
+                    span(format!("  {:<9}", c.name), tone),
+                    span(format!("{:<26}{}", c.args, c.about), style::dim()),
+                ])
             })
             .collect();
     }

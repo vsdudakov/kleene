@@ -73,8 +73,12 @@ pub enum ModelError {
 pub trait Model: Send + Sync {
     fn name(&self) -> &str;
 
-    fn complete(&self, request: &Request<'_>, interrupt: &Interrupt, on: &mut dyn FnMut(&Delta))
-    -> Result<Reply, ModelError>;
+    fn complete(
+        &self,
+        request: &Request<'_>,
+        interrupt: &Interrupt,
+        on: &mut dyn FnMut(&Delta),
+    ) -> Result<Reply, ModelError>;
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -118,7 +122,9 @@ impl Reply {
             message["tool_calls"] = self
                 .tool_calls
                 .iter()
-                .map(|c| json!({"id": c.id, "type": "function", "function": {"name": c.name, "arguments": c.arguments}}))
+                .map(
+                    |c| json!({"id": c.id, "type": "function", "function": {"name": c.name, "arguments": c.arguments}}),
+                )
                 .collect();
         }
         message

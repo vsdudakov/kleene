@@ -112,9 +112,9 @@ impl Renderer {
         }
     }
 
+    #[allow(clippy::needless_pass_by_value)]
     fn start(&mut self, tag: Tag<'_>) {
         match tag {
-            Tag::Paragraph => {}
             Tag::Heading { level, .. } => {
                 self.blank();
                 self.push_style(|s| {
@@ -129,10 +129,10 @@ impl Renderer {
             Tag::CodeBlock(kind) => {
                 self.flush();
                 self.in_code = true;
-                if let CodeBlockKind::Fenced(lang) = kind {
-                    if !lang.is_empty() {
-                        self.lines.push(Line::styled(format!("{}  {lang}", self.indent()), style::dim()));
-                    }
+                if let CodeBlockKind::Fenced(lang) = kind
+                    && !lang.is_empty()
+                {
+                    self.lines.push(Line::styled(format!("{}  {lang}", self.indent()), style::dim()));
                 }
             }
             Tag::List(start) => {
@@ -203,10 +203,22 @@ mod tests {
 
     #[test]
     fn paragraphs_lists_and_code() {
-        let md = "Fix **this** in `cart.rs`:\n\n1. one\n2. two\n   - nested\n\n```rust\nfn a() {}\n```\n\nПривет, *мир*.";
+        let md =
+            "Fix **this** in `cart.rs`:\n\n1. one\n2. two\n   - nested\n\n```rust\nfn a() {}\n```\n\nПривет, *мир*.";
         assert_eq!(
             texts(md),
-            ["Fix this in cart.rs:", "", "1. one", "2. two", "  • nested", "", "  rust", "    fn a() {}", "", "Привет, мир."]
+            [
+                "Fix this in cart.rs:",
+                "",
+                "1. one",
+                "2. two",
+                "  • nested",
+                "",
+                "  rust",
+                "    fn a() {}",
+                "",
+                "Привет, мир."
+            ]
         );
     }
 

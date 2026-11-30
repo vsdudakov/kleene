@@ -58,7 +58,13 @@ impl Gate for Asker<'_> {
             Effect::Execute => format!("Do you want to run {command}?"),
             _ => format!("Do you want to make this change: {title}?"),
         };
-        self.emit(Event::PermissionAsked { id, title: title.into(), question, effect: spec.effect, preview: preview(args) });
+        self.emit(Event::PermissionAsked {
+            id,
+            title: title.into(),
+            question,
+            effect: spec.effect,
+            preview: preview(args),
+        });
         match self.io.answer(id) {
             Answer::Yes | Answer::Text { .. } => Admission::Allow,
             Answer::Always => {

@@ -25,8 +25,8 @@ impl Library {
 
     /// A flow by name, compiled against the tools the registry has.
     pub fn flow(&self, name: &str, tools: &[String]) -> Result<Flow, FlowError> {
-        let text = self.find(&format!("{name}.toml"), BUILT_IN_FLOWS, name)
-            .ok_or_else(|| FlowError::Missing(name.into()))?;
+        let text =
+            self.find(&format!("{name}.toml"), BUILT_IN_FLOWS, name).ok_or_else(|| FlowError::Missing(name.into()))?;
         compile(name, &text, &Known { tools, fragment: &|f| self.fragment(f).is_some() })
     }
 
@@ -65,11 +65,23 @@ mod tests {
     use super::*;
 
     fn tools() -> Vec<String> {
-        ["read", "edit", "write", "shell", "symbol", "usages", "implementations", "outline", "search", "memory_get",
-            "memory_set", "memory_replace"]
-            .iter()
-            .map(|s| (*s).to_string())
-            .collect()
+        [
+            "read",
+            "edit",
+            "write",
+            "shell",
+            "symbol",
+            "usages",
+            "implementations",
+            "outline",
+            "search",
+            "memory_get",
+            "memory_set",
+            "memory_replace",
+        ]
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect()
     }
 
     #[test]

@@ -48,10 +48,16 @@ pub fn user(text: &str) -> Vec<Line> {
 
 fn thought(text: &str, seconds: f64, options: Options) -> Vec<Line> {
     if !options.reasoning {
-        return vec![Line::styled(format!("∴ Thought for {seconds:.0}s (ctrl+r to expand)"), style::dim()), Line::default()];
+        return vec![
+            Line::styled(format!("∴ Thought for {seconds:.0}s (ctrl+r to expand)"), style::dim()),
+            Line::default(),
+        ];
     }
     let mut lines = vec![Line::styled("∴ Thinking…", style::dim())];
-    lines.extend(text.lines().map(|l| Line::styled(format!("  {l}"), style::with(style::dim(), crossterm::style::Attribute::Italic))));
+    lines.extend(
+        text.lines()
+            .map(|l| Line::styled(format!("  {l}"), style::with(style::dim(), crossterm::style::Attribute::Italic))),
+    );
     lines.push(Line::default());
     lines
 }
@@ -117,7 +123,9 @@ pub fn diff_lines(diff: &Diff) -> Vec<Line> {
     let plural = |n: usize, word: &str| format!("{n} {word}{}", if n == 1 { "" } else { "s" });
     let head = format!("Updated {} with {} and {}", diff.path, plural(a, "addition"), plural(r, "removal"));
     let mut lines = vec![result_line(RESULT_MARK, &head, style::dim())];
-    let number = |offset: usize| if diff.first_line == 0 { "    ".to_string() } else { format!("{:>4}", diff.first_line + offset) };
+    let number = |offset: usize| {
+        if diff.first_line == 0 { "    ".to_string() } else { format!("{:>4}", diff.first_line + offset) }
+    };
     let rows = diff
         .removed
         .iter()
@@ -164,7 +172,10 @@ fn finished(result: &RunResult) -> Vec<Line> {
         Status::Done => {}
         Status::Cancelled => lines.push(Line::styled("Interrupted by you.", style::fg(Color::Yellow))),
         Status::Stuck | Status::Failed => {
-            let mut l = Line::styled(if result.status == Status::Stuck { "Not done: " } else { "Failed: " }, style::fg(style::FAIL));
+            let mut l = Line::styled(
+                if result.status == Status::Stuck { "Not done: " } else { "Failed: " },
+                style::fg(style::FAIL),
+            );
             l.push(result.reason.clone().unwrap_or_default(), style::plain());
             lines.push(l);
         }
@@ -200,15 +211,36 @@ mod tests {
     fn a_tool_shows_its_first_lines_and_how_many_more() {
         let view = ToolView::Lines((1..=7).map(|i| format!("line {i}")).collect());
         let lines = tool("Shell(cargo test -q)", true, &view);
-        assert_eq!(texts(&lines), ["⏺ Shell(cargo test -q)", "  ⎿  line 1", "     line 2", "     line 3", "     line 4", "     … +3 lines", ""]);
+        assert_eq!(
+            texts(&lines),
+            [
+                "⏺ Shell(cargo test -q)",
+                "  ⎿  line 1",
+                "     line 2",
+                "     line 3",
+                "     line 4",
+                "     … +3 lines",
+                ""
+            ]
+        );
     }
 
     #[test]
     fn a_diff_numbers_its_lines() {
-        let diff = Diff { path: "src/a.rs".into(), first_line: 12, removed: vec!["old".into()], added: vec!["new".into(), "more".into()] };
+        let diff = Diff {
+            path: "src/a.rs".into(),
+            first_line: 12,
+            removed: vec!["old".into()],
+            added: vec!["new".into(), "more".into()],
+        };
         assert_eq!(
             texts(&diff_lines(&diff)),
-            ["  ⎿  Updated src/a.rs with 2 additions and 1 removal", "       12 - old", "       12 + new", "       13 + more"]
+            [
+                "  ⎿  Updated src/a.rs with 2 additions and 1 removal",
+                "       12 - old",
+                "       12 + new",
+                "       13 + more"
+            ]
         );
     }
 

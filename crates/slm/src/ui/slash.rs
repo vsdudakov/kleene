@@ -76,7 +76,10 @@ mod tests {
     fn commands_parse_with_their_arguments() {
         assert_eq!(parse("hello"), None);
         assert_eq!(parse("/fix"), Some(Parsed::Core(Command::Start { flow: "fix".into(), task: DEFAULT_FIX.into() })));
-        assert_eq!(parse("/fix the tea price"), Some(Parsed::Core(Command::Start { flow: "fix".into(), task: "the tea price".into() })));
+        assert_eq!(
+            parse("/fix the tea price"),
+            Some(Parsed::Core(Command::Start { flow: "fix".into(), task: "the tea price".into() }))
+        );
         assert_eq!(parse("/effort high"), Some(Parsed::Core(Command::SetEffort { effort: Effort::High })));
         assert!(matches!(parse("/effort max"), Some(Parsed::Usage(_))));
         assert_eq!(parse("/model"), Some(Parsed::Core(Command::ListModels)));

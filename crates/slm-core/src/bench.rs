@@ -80,7 +80,14 @@ pub struct Trial {
 }
 
 /// One trial: a fresh copy of the task folder under `scratch`, the flow run on it.
-pub fn trial(task: &BenchTask, attempt: usize, flow: &str, base: &Config, scratch: &Path, io: &mut dyn Io) -> Result<Trial, String> {
+pub fn trial(
+    task: &BenchTask,
+    attempt: usize,
+    flow: &str,
+    base: &Config,
+    scratch: &Path,
+    io: &mut dyn Io,
+) -> Result<Trial, String> {
     let copy = scratch.join(format!("{}-{attempt}", task.name));
     let _ = fs::remove_dir_all(&copy);
     fs::create_dir_all(scratch).map_err(|e| e.to_string())?;
@@ -130,7 +137,8 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         fs::create_dir(tmp.path().join("rust")).unwrap();
         fs::create_dir(tmp.path().join("ts")).unwrap();
-        fs::write(tmp.path().join("bench.toml"), "[tasks.ts]\ncheck = \"npx tsc\"\nprotect = [\"src/check.ts\"]\n").unwrap();
+        fs::write(tmp.path().join("bench.toml"), "[tasks.ts]\ncheck = \"npx tsc\"\nprotect = [\"src/check.ts\"]\n")
+            .unwrap();
         let found = tasks(tmp.path()).unwrap();
         assert_eq!(found.len(), 2);
         assert_eq!(found[0].name, "rust");
@@ -142,7 +150,14 @@ mod tests {
 
     #[test]
     fn the_tally_counts_passes_per_task() {
-        let t = |task: &str, status, seconds| Trial { task: task.into(), attempt: 0, status, seconds, model_calls: 1, tokens_sent: 0 };
+        let t = |task: &str, status, seconds| Trial {
+            task: task.into(),
+            attempt: 0,
+            status,
+            seconds,
+            model_calls: 1,
+            tokens_sent: 0,
+        };
         let rows = tally(&[t("a", Status::Done, 2.0), t("a", Status::Stuck, 4.0), t("b", Status::Done, 1.0)]);
         assert_eq!(rows[0], ("a".into(), 1, 2, 3.0, vec![1, 1]));
         assert_eq!(rows[1].1, 1);

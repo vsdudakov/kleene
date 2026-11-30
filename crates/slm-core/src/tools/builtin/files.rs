@@ -71,9 +71,8 @@ pub fn infer_path(root: &Path, shown: &[String], old: &str) -> Option<String> {
     if old.is_empty() {
         return None;
     }
-    let mut holders = shown
-        .iter()
-        .filter(|f| fs::read_to_string(root.join(f)).is_ok_and(|t| t.matches(old).count() == 1));
+    let mut holders =
+        shown.iter().filter(|f| fs::read_to_string(root.join(f)).is_ok_and(|t| t.matches(old).count() == 1));
     let first = holders.next()?;
     holders.next().is_none().then(|| first.clone())
 }
@@ -117,13 +116,18 @@ impl Builtin {
             return self.outline_instead(&path, lines.len());
         }
         let first = start.unwrap_or(1).max(1);
-        let last = end.unwrap_or(first + self.limits.read_lines - 1).min(lines.len()).min(first + self.limits.read_lines - 1);
+        let last =
+            end.unwrap_or(first + self.limits.read_lines - 1).min(lines.len()).min(first + self.limits.read_lines - 1);
         if first > lines.len() {
             return Outcome::failed(format!("{path} has {} lines.", lines.len()));
         }
         let body = lines[first - 1..last].join("\n");
-        let more = if last < lines.len() { format!("\n… lines {first}–{last} of {}", lines.len()) } else { String::new() };
-        Outcome::done(format!("{body}{more}"), ToolView::Summary(format!("Read lines {first}–{last} of {}", lines.len())))
+        let more =
+            if last < lines.len() { format!("\n… lines {first}–{last} of {}", lines.len()) } else { String::new() };
+        Outcome::done(
+            format!("{body}{more}"),
+            ToolView::Summary(format!("Read lines {first}–{last} of {}", lines.len())),
+        )
     }
 
     fn outline_instead(&self, path: &str, total: usize) -> Outcome {

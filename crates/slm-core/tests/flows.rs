@@ -18,7 +18,7 @@ struct Scripted {
 }
 
 impl Model for Scripted {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "scripted"
     }
 
@@ -26,7 +26,11 @@ impl Model for Scripted {
         self.seen.lock().unwrap().push((request.messages.len(), request.effort));
         on(&Delta::Text("x".into()));
         let mut replies = self.replies.lock().unwrap();
-        Ok(if replies.is_empty() { Reply { content: "Nothing more.".into(), ..Reply::default() } } else { replies.remove(0) })
+        Ok(if replies.is_empty() {
+            Reply { content: "Nothing more.".into(), ..Reply::default() }
+        } else {
+            replies.remove(0)
+        })
     }
 }
 
@@ -83,11 +87,13 @@ fn config(root: &Path, check: &str) -> Config {
     }
 }
 
-fn call(id: &str, name: &str, args: serde_json::Value) -> ToolCall {
+fn call(id: &str, name: &str, args: &serde_json::Value) -> ToolCall {
     ToolCall { id: id.into(), name: name.into(), arguments: args.to_string() }
 }
 
-fn session(root: &Path, check: &str, replies: Vec<Reply>) -> (Session, Arc<Mutex<Vec<(usize, Effort)>>>) {
+type Seen = Arc<Mutex<Vec<(usize, Effort)>>>;
+
+fn session(root: &Path, check: &str, replies: Vec<Reply>) -> (Session, Seen) {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let model = Box::new(Scripted { replies: Mutex::new(replies), seen: Arc::clone(&seen) });
     (Session::with_parts(config(root, check), model, Arc::new(NoIndex), Vec::new()), seen)
@@ -99,7 +105,7 @@ fn the_fix_flow_edits_rechecks_and_ends_done() {
     fs::write(tmp.path().join("a.txt"), "state = broken\n").unwrap();
     let edit = Reply {
         content: "Summary: the state was broken.".into(),
-        tool_calls: vec![call("1", "edit", json!({"path": "a.txt", "old": "broken", "new": "fixed"}))],
+        tool_calls: vec![call("1", "edit", &json!({"path": "a.txt", "old": "broken", "new": "fixed"}))],
         ..Reply::default()
     };
     let (mut session, _) = session(tmp.path(), "grep -q fixed a.txt || (echo 'FAIL a.txt'; exit 1)", vec![edit]);
@@ -119,11 +125,15 @@ fn an_edit_that_breaks_the_build_is_rolled_back_and_effort_rises() {
     let tmp = tempfile::tempdir().unwrap();
     fs::write(tmp.path().join("a.txt"), "FAIL one\n").unwrap();
     let worse = Reply {
-        tool_calls: vec![call("1", "edit", json!({"path": "a.txt", "old": "FAIL one", "new": "error[E0308]: broken"}))],
+        tool_calls: vec![call(
+            "1",
+            "edit",
+            &json!({"path": "a.txt", "old": "FAIL one", "new": "error[E0308]: broken"}),
+        )],
         ..Reply::default()
     };
     let better = Reply {
-        tool_calls: vec![call("2", "edit", json!({"path": "a.txt", "old": "FAIL one", "new": "ok"}))],
+        tool_calls: vec![call("2", "edit", &json!({"path": "a.txt", "old": "FAIL one", "new": "ok"}))],
         ..Reply::default()
     };
     let (mut session, seen) = session(tmp.path(), "cat a.txt; ! grep -qE 'FAIL|error' a.txt", vec![worse, better]);
@@ -139,7 +149,8 @@ fn an_edit_that_breaks_the_build_is_rolled_back_and_effort_rises() {
 fn a_repeated_call_is_a_loop_and_the_fix_flow_gives_up() {
     let tmp = tempfile::tempdir().unwrap();
     fs::write(tmp.path().join("a.txt"), "x\n").unwrap();
-    let read = || Reply { tool_calls: vec![call("r", "read", json!({"path": "a.txt", "start": 1}))], ..Reply::default() };
+    let read =
+        || Reply { tool_calls: vec![call("r", "read", &json!({"path": "a.txt", "start": 1}))], ..Reply::default() };
     let (mut session, _) = session(tmp.path(), "false", (0..8).map(|_| read()).collect());
     let result = session.run("fix", "Fix it.", &mut Recorder::default(), &Interrupt::default());
     assert_eq!(result.status, Status::Stuck);
@@ -150,7 +161,7 @@ fn a_repeated_call_is_a_loop_and_the_fix_flow_gives_up() {
 fn the_chat_flow_keeps_its_conversation_between_messages() {
     let tmp = tempfile::tempdir().unwrap();
     fs::write(tmp.path().join("notes.md"), "hello\n").unwrap();
-    let read = Reply { tool_calls: vec![call("1", "read", json!({"path": "notes.md"}))], ..Reply::default() };
+    let read = Reply { tool_calls: vec![call("1", "read", &json!({"path": "notes.md"}))], ..Reply::default() };
     let answer = Reply { content: "It says hello.".into(), ..Reply::default() };
     let again = Reply { content: "Still hello.".into(), ..Reply::default() };
     let (mut session, seen) = session(tmp.path(), "true", vec![read, answer, again]);

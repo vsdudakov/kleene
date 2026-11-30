@@ -157,7 +157,14 @@ impl Session {
             .iter()
             .map(|b| {
                 let text = if b.text.trim().is_empty() { "(empty)" } else { b.text.trim() };
-                format!("{} — {} ({}/{} chars, {})\n{text}", b.name, b.about, b.text.chars().count(), b.limit, b.path.display())
+                format!(
+                    "{} — {} ({}/{} chars, {})\n{text}",
+                    b.name,
+                    b.about,
+                    b.text.chars().count(),
+                    b.limit,
+                    b.path.display()
+                )
             })
             .collect::<Vec<_>>()
             .join("\n\n")
