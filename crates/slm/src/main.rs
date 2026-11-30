@@ -32,6 +32,9 @@ struct Cli {
     /// Edits and commands go ahead without asking.
     #[arg(long, global = true)]
     auto: bool,
+    /// Keep the input right after the output instead of on the bottom rows.
+    #[arg(long)]
+    inline: bool,
     #[command(subcommand)]
     command: Option<Action>,
 }
@@ -103,7 +106,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
     let asked = if cli.auto { Mode::Auto } else { Mode::Ask };
     match cli.command {
         None => {
-            ui::run(settings::config(choices(None, Vec::new(), asked)))?;
+            ui::run(settings::config(choices(None, Vec::new(), asked)), cli.inline)?;
             Ok(ExitCode::SUCCESS)
         }
         Some(Action::Fix { task, check, protect }) => {

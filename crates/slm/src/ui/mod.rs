@@ -30,12 +30,15 @@ use std::time::{Duration, Instant};
 const TICK: Duration = Duration::from_millis(80);
 const FLASH_FOR: Duration = Duration::from_secs(2);
 
-pub fn run(config: Config) -> Result<()> {
+/// `inline` keeps the live area right after the output instead of on the
+/// terminal's bottom rows.
+pub fn run(config: Config, inline: bool) -> Result<()> {
     let header = header(&config);
     let (mode, effort) = (config.mode, config.effort);
     let handle = spawn(Session::new(config, Vec::new()));
     let _terminal = Terminal::enter()?;
-    let mut app = App::new(handle, mode, effort);
+    let live = if inline { Live::inline() } else { Live::anchored(&mut io::stdout())? };
+    let mut app = App::new(handle, live, mode, effort);
     app.print(&header)?;
     app.main_loop()
 }
@@ -143,11 +146,11 @@ struct App {
 }
 
 impl App {
-    fn new(handle: Handle, mode: Mode, effort: Effort) -> App {
+    fn new(handle: Handle, live: Live, mode: Mode, effort: Effort) -> App {
         App {
             handle,
             out: io::stdout(),
-            live: Live::default(),
+            live,
             editor: Editor::default(),
             busy: None,
             permission: None,
@@ -178,6 +181,7 @@ impl App {
                 match event::read()? {
                     TermEvent::Key(key) if key.kind != KeyEventKind::Release => self.on_key(key)?,
                     TermEvent::Paste(text) => self.editor.insert(&text),
+                    TermEvent::Resize(..) => self.live.resized(&mut self.out)?,
                     _ => {}
                 }
             }

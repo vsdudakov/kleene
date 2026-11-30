@@ -52,10 +52,15 @@ slm (binary)          CLI args, terminal UI, headless printers
 | `text.rs`, `term.rs` | styled lines measured with unicode-width; ANSI output |
 | `headless.rs` | `Printer` (styled lines) and `JsonLines` (one event per line) |
 
-The TUI is inline, never an alternate screen: finished output is printed into
-the normal scrollback; only the live area at the bottom (running tool,
-spinner, input box or permission box, footer or command list) is cleared and
-redrawn, inside a synchronized update.
+The TUI never uses the alternate screen: finished output is printed into
+the normal scrollback and stays after exit; only the live area (running tool,
+spinner or "waiting for your answer", input box or permission box, footer or
+command list) is cleared and redrawn, inside a synchronized update. By
+default the visible screen is cleared at start (not the scrollback), the
+header goes to the top and the live area is anchored to the bottom rows;
+output fills the screen above it and scrolls up into the scrollback, and a
+resize re-anchors it. `slm --inline` keeps the live area right after the
+output instead.
 
 ## One chat turn
 
