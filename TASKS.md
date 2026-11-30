@@ -8,13 +8,13 @@ What slm still needs, in the order it is worked on. A task moves to **Done** wit
 
 ## Next: daily-use gaps against Claude Code
 
-1. [ ] **Session resume.** Conversations kept in `.slm/sessions/<id>.jsonl`; `slm -c` continues the last, `slm -r` and `/resume` pick one. The prefix is rebuilt identically so the cache still hits.
-2. [ ] **`@file` and `@symbol` mentions** with fuzzy autocomplete (git ls-files, ast-index symbols); the harness attaches what is mentioned before the model call.
-3. [ ] **`!command`**: runs in the project without the model; command and trimmed output join the conversation.
-4. [ ] **`/rewind`** (and Esc Esc on an empty input): a checkpoint per user turn; restore code, conversation or both; never touches files slm did not change.
-5. [x] **Project instructions** — `c3` commit "Project instructions (CLAUDE.md, AGENTS.md) in the stable prefix…". Underdy's CLAUDE.md (46 KB) becomes a 5,991-character section: every heading and the start of each section, with a note to read the file.: `CLAUDE.md` and `AGENTS.md` from the repo root and the cwd's ancestors, plus `~/.config/slm/AGENTS.md`, in the stable prefix within a budget (long files by headings and section starts). Checked on Underdy's CLAUDE.md.
-6. [ ] **Saved permissions**: `allow`/`deny` rules in `.slm/settings.json` and `~/.config/slm/settings.json` (`Shell(cargo test:*)`, `Edit(src/**)`, …); "don't ask again" writes an allow rule; deny wins; `/permissions` lists them.
-7. [ ] **Diagnostics after edits** in every flow: the fastest check for the touched files (`cargo check -p`, `tsc --noEmit -p`, `ruff`/`pyright`), only their errors fed back, time-capped and skipped while one is running.
+1. [x] **Session resume.** (`cba46ac`) Conversations kept in `.slm/sessions/<id>.jsonl`; `slm -c` continues the last, `slm -r` and `/resume` pick one. The prefix is rebuilt identically so the cache still hits.
+2. [x] **`@file` and `@symbol` mentions** (`fcabe76`) with fuzzy autocomplete (git ls-files, ast-index symbols); the harness attaches what is mentioned before the model call.
+3. [x] **`!command`** (`fcabe76`): runs in the project without the model; command and trimmed output join the conversation.
+4. [x] **`/rewind`** (`d74fcfe`) (and Esc Esc on an empty input): a checkpoint per user turn; restore code, conversation or both; never touches files slm did not change.
+5. [x] **Project instructions** (`99b31a9`). Underdy's CLAUDE.md (46 KB) becomes a 5,991-character section: every heading and the start of each section, with a note to read the file.: `CLAUDE.md` and `AGENTS.md` from the repo root and the cwd's ancestors, plus `~/.config/slm/AGENTS.md`, in the stable prefix within a budget (long files by headings and section starts). Checked on Underdy's CLAUDE.md.
+6. [x] **Saved permissions** (`9c4b226`): `allow`/`deny` rules in `.slm/settings.json` and `~/.config/slm/settings.json` (`Shell(cargo test:*)`, `Edit(src/**)`, …); "don't ask again" writes an allow rule; deny wins; `/permissions` lists them.
+7. [x] **Diagnostics after edits** (`2dbb471`) in every flow: the fastest check for the touched files (`cargo check -p`, `tsc --noEmit -p`, `ruff`/`pyright`), only their errors fed back, time-capped and skipped while one is running.
 
 ## Then: measure on a real repository, then optimise what it shows
 
@@ -44,7 +44,7 @@ Every number so far comes from three toy projects of 2–3 files. These come aft
 - [ ] **`samples = N`**: run N variants in parallel (gr8 serves 24 sessions) and keep the first whose edit passes the check. The field is read and validated; one sample runs today.
 - [ ] **Handoff** to a stronger model or provider after repeated failure; today it stops as stuck and says so.
 - [ ] **Repo map from the code index** (`ast-index map`) instead of top-level directories with file counts.
-- [ ] **Checkpoints on disk** (`.slm/checkpoints/`) instead of in memory (lands with `/rewind`).
+- [x] **Checkpoints on disk**: a session's turns (files before each turn) are kept in `.slm/sessions/<id>.turns.json` (`d74fcfe`).
 
 ## Known issues
 
@@ -68,3 +68,9 @@ Taken without asking (the user approved deciding defaults); each can be changed.
 - **The write lease is taken at a run's first change**, not at its start: a run that only reads, or hands its work to units, never blocks others. A parent that already edited and then delegates would deadlock its units; no built-in flow does that (edits come after the split).
 - **The model client waits for an unreachable endpoint** up to 10 minutes (40 × 15 s), interruptibly, instead of failing the run: the endpoint is behind a reconnecting tunnel.
 - **Review effort is `medium`**: on the planted bugs it found every one in one call; `high` found them too, about twice as slowly (rust 62.6 s vs 28 s).
+- **`@` completion lists `git ls-files`** (read at the first `@`); symbols are resolved by the harness when the message names `@Name`, not completed (completion would need an index query per keystroke).
+- **`!command` output joins the next chat message** (its last 60 lines), not the conversation at once, so the conversation stays a strict user/assistant alternation and the prefix is untouched.
+- **Kept sessions live in `.slm/sessions/`** (`<id>.jsonl`: a description line, then one message per line; `<id>.turns.json` for `/rewind`). The system prompt is not kept: it is rebuilt on resume exactly as for a new session.
+- **`/rewind` restores only files a turn changed through slm's edits**, from the run's own record of them; a file the person changed afterwards is overwritten only if slm had changed it in a rewound turn. Shell commands' changes are not tracked.
+- **"Don't ask again" for a command writes `Shell(<exact command>)`** to `.slm/settings.json`; edits keep the session-only "allow all edits" (no rule written).
+- **Diagnostics run only in model states that ask for them** (`diagnostics = true`: chat and work); the fix flow runs its own check after every edit anyway. Python uses `ruff` when installed, else `py_compile` (no pyright: not installed here). Time cap 90 s.

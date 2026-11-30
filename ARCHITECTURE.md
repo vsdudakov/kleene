@@ -173,6 +173,30 @@ back to the main conversation, `x` cancels, 1–9 jump. A background agent's
 question marks it ⏸ and says so in the footer; it is answered in its view.
 `/agents` lists them.
 
+## Daily-use features
+
+- **Kept conversations** (`sessions.rs`): every chat turn rewrites
+  `.slm/sessions/<id>.jsonl`; `slm -c`, `slm -r` and `/resume` continue one
+  under a freshly built system prompt, so the cached prefix matches.
+- **Mentions**: `@path` completes from `git ls-files`; the context step
+  resolves `@path` and `@Symbol` and attaches them before the model call.
+- **`!command`** runs in the project without the model (`Command::Shell`); its
+  output joins the next chat message.
+- **`/rewind`** (or Esc Esc): each chat turn records the conversation's length
+  and the files it changed as they were before (`RunResult.before`); going
+  back restores those files, the conversation, or both.
+- **Project instructions** (`instructions.rs`): `CLAUDE.md`/`AGENTS.md` from
+  the user's config, the git root and down to the working directory, in the
+  stable prefix within `Budget.instructions_chars`; a long file is condensed
+  to its headings and section starts.
+- **Saved permissions** (`rules.rs`): `allow`/`deny` rules in
+  `~/.config/slm/settings.json` and `.slm/settings.json`, evaluated by the
+  gate before the mode; deny wins; "don't ask again" writes the project rule.
+- **Diagnostics** (`harness/diagnostics.rs`): a model state with
+  `diagnostics = true` runs the edited file's fastest check after each edit
+  (`cargo check -p`, `tsc -p`, `ruff`/`py_compile`) and joins only that file's
+  errors to the edit's result.
+
 ## Splitting into parallel units
 
 The harness — never the model — decides whether a task splits, from
