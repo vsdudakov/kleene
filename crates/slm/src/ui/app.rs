@@ -35,6 +35,8 @@ struct AgentUi {
     /// Messages typed while it worked, sent when it is free.
     queued: VecDeque<String>,
     last_task: String,
+    /// The model's latest task list in the current run.
+    tasks: Vec<(String, bool)>,
 }
 
 pub struct App {
@@ -169,6 +171,7 @@ impl App {
             tray,
             agents: others,
             suggestions: self.suggestions(),
+            tasks: here.filter(|u| u.busy.is_some()).map(|u| u.tasks.clone()).unwrap_or_default(),
         }
     }
 
@@ -598,6 +601,7 @@ fn rule(title: &str) -> Line {
 fn track(ui: &mut AgentUi, e: &Event) {
     match e {
         Event::RunStarted { .. } => {
+            ui.tasks.clear();
             ui.busy.get_or_insert_with(Busy::new);
         }
         Event::ModelStarted { .. } => {
@@ -618,9 +622,12 @@ fn track(ui: &mut AgentUi, e: &Event) {
                 b.tool = Some(title.clone());
             }
         }
-        Event::ToolFinished { .. } => {
+        Event::ToolFinished { view, .. } => {
             if let Some(b) = &mut ui.busy {
                 b.tool = None;
+            }
+            if let slm_core::tools::ToolView::Checklist(items) = view {
+                ui.tasks.clone_from(items);
             }
         }
         Event::PermissionAsked { id, title, question, effect, preview } => {

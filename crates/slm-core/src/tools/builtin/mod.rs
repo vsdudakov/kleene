@@ -142,6 +142,17 @@ impl ToolProvider for Builtin {
                 object(&json!({"query": s}), &["query"]),
             ),
             spec(
+                "todo",
+                "Tasks",
+                Observe,
+                None,
+                "Keep your task list for this request: the whole list each time, each item with done true or false. The person sees it.",
+                object(
+                    &json!({"items": {"type": "array", "items": object(&json!({"text": s, "done": {"type": "boolean"}}), &["text", "done"])}}),
+                    &["items"],
+                ),
+            ),
+            spec(
                 "memory_get",
                 "Memory",
                 Observe,
@@ -176,8 +187,24 @@ impl ToolProvider for Builtin {
             "shell" => self.shell(args, context),
             "symbol" | "usages" | "implementations" | "outline" | "search" => self.lookup(name, args),
             "memory_get" | "memory_set" | "memory_replace" => self.remember(name, args),
+            "todo" => todo(args),
             _ => return None,
         };
         Some(outcome)
     }
+}
+
+/// `todo`: the model's task list, shown to the person and echoed back short.
+fn todo(args: &Value) -> Outcome {
+    let items: Vec<(String, bool)> = args["items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|i| Some((i["text"].as_str()?.to_string(), i["done"].as_bool().unwrap_or(false))))
+        .collect();
+    if items.is_empty() {
+        return Outcome::failed("Give `items`: each with `text` and `done`.");
+    }
+    let done = items.iter().filter(|(_, d)| *d).count();
+    Outcome::done(format!("Task list kept: {done} of {} done.", items.len()), crate::tools::ToolView::Checklist(items))
 }

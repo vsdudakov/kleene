@@ -95,6 +95,8 @@ pub enum ToolView {
     /// Output a person may glance at; the UI shows its start.
     Lines(Vec<String>),
     Diff(Diff),
+    /// The model's task list: each item and whether it is done.
+    Checklist(Vec<(String, bool)>),
 }
 
 /// One replacement in a file, for showing.

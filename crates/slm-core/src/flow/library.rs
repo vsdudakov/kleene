@@ -84,6 +84,7 @@ mod tests {
             "memory_get",
             "memory_set",
             "memory_replace",
+            "todo",
         ]
         .iter()
         .map(|s| (*s).to_string())

@@ -96,12 +96,17 @@ pub struct View<'a> {
     pub agents: usize,
     /// What the input could be completed to: (insert, about).
     pub suggestions: Vec<(String, String)>,
+    /// The running agent's task list, shown above the input.
+    pub tasks: Vec<(String, bool)>,
 }
 
 /// The rows of the live area and the cursor's place among them.
 pub fn frame(v: &View<'_>) -> super::live::Frame {
     let width = usize::from(v.width.max(20)) - 1;
     let mut rows = Vec::new();
+    if !v.tasks.is_empty() {
+        rows.extend(crate::render::checklist(&v.tasks));
+    }
     if let Some(b) = v.busy {
         rows.extend(busy_rows(b, v.tick, width));
     }
@@ -283,6 +288,7 @@ mod tests {
             tray: Vec::new(),
             agents: 0,
             suggestions: Vec::new(),
+            tasks: Vec::new(),
         }
     }
 

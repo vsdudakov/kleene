@@ -117,7 +117,26 @@ pub fn view_lines(view: &ToolView, ok: bool) -> Vec<Line> {
             lines
         }
         ToolView::Diff(diff) => diff_lines(diff),
+        ToolView::Checklist(items) => checklist(items),
     }
+}
+
+/// The model's task list: `☒ done` and `☐ to do`.
+pub fn checklist(items: &[(String, bool)]) -> Vec<Line> {
+    items
+        .iter()
+        .enumerate()
+        .map(|(i, (text, done))| {
+            let mark = if *done { "☒ " } else { "☐ " };
+            let tone =
+                if *done { style::with(style::dim(), crossterm::style::Attribute::CrossedOut) } else { style::plain() };
+            Line::new(vec![
+                span(if i == 0 { RESULT_MARK } else { UNDER }, style::dim()),
+                span(mark, style::fg(style::accent_soft())),
+                span(text.clone(), tone),
+            ])
+        })
+        .collect()
 }
 
 fn result_line(prefix: &str, text: &str, tone: crossterm::style::ContentStyle) -> Line {
