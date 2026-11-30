@@ -43,11 +43,14 @@ struct TaskSpec {
     protect: Vec<String>,
 }
 
-/// The tasks of a bench directory, by folder name.
-pub fn tasks(dir: &Path) -> Result<Vec<BenchTask>, String> {
-    let spec: Spec = match fs::read_to_string(dir.join("bench.toml")) {
-        Ok(text) => toml::from_str(&text).map_err(|e| format!("bench.toml: {e}"))?,
-        Err(_) => Spec::default(),
+/// The tasks of a bench directory, by folder name, described by `spec`
+/// (`<dir>/bench.toml` when not named).
+pub fn tasks(dir: &Path, spec: Option<&Path>) -> Result<Vec<BenchTask>, String> {
+    let spec_path = spec.map_or_else(|| dir.join("bench.toml"), Path::to_path_buf);
+    let spec: Spec = match fs::read_to_string(&spec_path) {
+        Ok(text) => toml::from_str(&text).map_err(|e| format!("{}: {e}", spec_path.display()))?,
+        Err(_) if spec.is_none() => Spec::default(),
+        Err(e) => return Err(format!("{}: {e}", spec_path.display())),
     };
     let mut out = Vec::new();
     let entries = fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -139,7 +142,8 @@ mod tests {
         fs::create_dir(tmp.path().join("ts")).unwrap();
         fs::write(tmp.path().join("bench.toml"), "[tasks.ts]\ncheck = \"npx tsc\"\nprotect = [\"src/check.ts\"]\n")
             .unwrap();
-        let found = tasks(tmp.path()).unwrap();
+        let found = tasks(tmp.path(), None).unwrap();
+        assert!(tasks(tmp.path(), Some(&tmp.path().join("missing.toml"))).is_err());
         assert_eq!(found.len(), 2);
         assert_eq!(found[0].name, "rust");
         assert_eq!(found[0].check, None);

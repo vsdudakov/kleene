@@ -14,7 +14,7 @@ use headless::{JsonLines, Printer};
 use slm_core::events::Status;
 use slm_core::model::Effort;
 use slm_core::{Interrupt, Mode, Session, bench};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 #[derive(Parser)]
@@ -68,6 +68,9 @@ enum Action {
         runs: usize,
         #[arg(long, default_value = "fix")]
         flow: String,
+        /// The tasks' descriptions (default: <dir>/bench.toml).
+        #[arg(long)]
+        spec: Option<PathBuf>,
         /// Print each run's steps too.
         #[arg(long)]
         verbose: bool,
@@ -121,9 +124,13 @@ fn run(cli: Cli) -> Result<ExitCode> {
             };
             Ok(exit(result.status))
         }
-        Some(Action::Bench { dir, runs, flow, verbose }) => {
+        Some(Action::Bench { dir, runs, flow, spec, verbose }) => {
             let base = settings::config(choices(None, Vec::new(), Mode::AcceptEdits));
-            run_bench(&dir, runs, &flow, verbose, &base)
+            let tasks = bench::tasks(&dir, spec.as_deref()).map_err(anyhow::Error::msg)?;
+            if tasks.is_empty() {
+                bail!("no task folders in {}", dir.display());
+            }
+            run_bench(&tasks, runs, &flow, verbose, &base)
         }
     }
 }
@@ -132,14 +139,16 @@ fn exit(status: Status) -> ExitCode {
     if status == Status::Done { ExitCode::SUCCESS } else { ExitCode::FAILURE }
 }
 
-fn run_bench(dir: &Path, runs: usize, flow: &str, verbose: bool, base: &slm_core::Config) -> Result<ExitCode> {
-    let tasks = bench::tasks(dir).map_err(anyhow::Error::msg)?;
-    if tasks.is_empty() {
-        bail!("no task folders in {}", dir.display());
-    }
+fn run_bench(
+    tasks: &[bench::BenchTask],
+    runs: usize,
+    flow: &str,
+    verbose: bool,
+    base: &slm_core::Config,
+) -> Result<ExitCode> {
     let scratch = settings::scratch();
     let mut trials = Vec::new();
-    for task in &tasks {
+    for task in tasks {
         for attempt in 1..=runs {
             let mut io = Printer::new(Mode::AcceptEdits, !verbose);
             let t = bench::trial(task, attempt, flow, base, &scratch, &mut io).map_err(anyhow::Error::msg)?;
