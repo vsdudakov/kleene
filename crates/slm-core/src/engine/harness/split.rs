@@ -56,6 +56,12 @@ impl Engine<'_> {
         if added + removed < self.config.split.review_lines {
             return Err(format!("the diff is small ({} lines)", added + removed));
         }
+        // One call that sees everything beats parallel calls that each see a part.
+        let size: usize =
+            run.diff.iter().map(|f| f.header.len() + f.hunks.iter().map(|h| h.text.len()).sum::<usize>()).sum();
+        if size <= self.source_chars() {
+            return Err("the whole diff fits one call".into());
+        }
         let refs: Vec<BTreeSet<String>> = run
             .diff
             .iter()
@@ -96,6 +102,12 @@ impl Engine<'_> {
                 return Err(format!("the failure of {} names no file", f.test));
             }
             sets.push(files);
+        }
+        let all: BTreeSet<&String> = sets.iter().flatten().collect();
+        let size: usize =
+            all.iter().map(|f| std::fs::metadata(self.config.root.join(f)).map_or(0, |m| m.len() as usize)).sum();
+        if size <= self.source_chars() {
+            return Err("all the failing code fits one call".into());
         }
         let groups = split::groups(sets.len(), |a, b| !sets[a].is_disjoint(&sets[b]));
         let mut units = Vec::new();

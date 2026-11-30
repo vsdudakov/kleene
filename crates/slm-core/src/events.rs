@@ -123,6 +123,11 @@ pub enum Command {
     SetModel {
         model: String,
     },
+    /// Runs a command the person typed (`!cmd`) without the model; its output
+    /// joins the next chat message as context.
+    Shell {
+        command: String,
+    },
     /// Starts a new conversation.
     Clear,
     /// Reports the memory blocks as a note.

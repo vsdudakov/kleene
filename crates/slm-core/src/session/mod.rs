@@ -76,6 +76,8 @@ pub struct Session {
     library: Library,
     permissions: Permissions,
     chat: Option<Conversation>,
+    /// What the person ran (`!cmd`) since the last chat message, for the next one.
+    told: Vec<String>,
 }
 
 impl Session {
@@ -118,6 +120,7 @@ impl Session {
             library,
             permissions: Permissions::default(),
             chat: None,
+            told: Vec::new(),
         }
     }
 
@@ -155,6 +158,7 @@ impl Session {
                 let mode = io.mode();
                 io.emit(self.settings(mode));
             }
+            Command::Shell { command } => self.shell(&command, io, interrupt),
             Command::Clear => {
                 self.chat = None;
                 io.emit(Event::Note { tone: Tone::Info, text: "Started a new conversation.".into() });
@@ -190,6 +194,10 @@ impl Session {
             Ok(flow) => flow,
             Err(e) => return failed(flow_name, &e.to_string(), io),
         };
+        let mut task = task.to_string();
+        if flow_name == CHAT && !self.told.is_empty() {
+            task = format!("{}\n\n{task}", std::mem::take(&mut self.told).join("\n\n"));
+        }
         let task = if io.mode() == Mode::Plan {
             format!("{}\n\n{task}", self.library.fragment("plan.md").unwrap_or_default().trim())
         } else {
@@ -277,6 +285,28 @@ struct LeaseKeeper {
     holder: u64,
     scope: Scope,
     held: Option<Lease>,
+}
+
+const TOLD_LINES: usize = 60;
+
+impl Session {
+    /// `!cmd`: runs it in the project, shows it like a tool call, and keeps
+    /// the command and the end of its output for the next chat message.
+    fn shell(&mut self, command: &str, io: &mut dyn Io, interrupt: &Interrupt) {
+        interrupt.reset();
+        let title = format!("Shell({command})");
+        io.emit(Event::ToolStarted { title: title.clone() });
+        let cmd = crate::process::shell(command, &self.config.root);
+        let (ok, text) = match crate::process::run(cmd, self.config.limits.shell_timeout, interrupt) {
+            Ok(out) => (out.success(), format!("{}\n({})", out.text.trim_end(), out.status())),
+            Err(e) => (false, format!("could not run it: {e}")),
+        };
+        let lines: Vec<&str> = text.lines().collect();
+        let tail = lines[lines.len().saturating_sub(TOLD_LINES)..].join("\n");
+        self.told.push(format!("I ran `{command}`:\n```\n{tail}\n```"));
+        let view = crate::tools::ToolView::Lines(lines.iter().map(|l| (*l).to_string()).collect());
+        io.emit(Event::ToolFinished { title, ok, view });
+    }
 }
 
 impl WriteAccess for LeaseKeeper {

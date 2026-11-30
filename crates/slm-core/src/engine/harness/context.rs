@@ -15,7 +15,7 @@ const SNIPPET_LINES: usize = 30;
 
 static PATHLIKE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\w./-]+\.[A-Za-z0-9]{1,5}\b").expect("valid regex"));
 static IDENT: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"`([A-Za-z_][\w:.]*)`|\b([A-Z][a-z0-9]+(?:[A-Z][a-z0-9]*)+|[a-z][a-z0-9]*(?:_[a-z0-9]+)+|[A-Za-z_]\w*::\w+)\b|\b([A-Za-z_]\w{2,})\(")
+    Regex::new(r"@([A-Za-z_][\w:]*)\b|`([A-Za-z_][\w:.]*)`|\b([A-Z][a-z0-9]+(?:[A-Z][a-z0-9]*)+|[a-z][a-z0-9]*(?:_[a-z0-9]+)+|[A-Za-z_]\w*::\w+)\b|\b([A-Za-z_]\w{2,})\(")
         .expect("valid regex")
 });
 
@@ -35,7 +35,7 @@ pub fn mentions(root: &Path, text: &str) -> Mentions {
         }
     }
     for c in IDENT.captures_iter(text) {
-        let Some(raw) = c.get(1).or_else(|| c.get(2)).or_else(|| c.get(3)) else { continue };
+        let Some(raw) = (1..=4).find_map(|i| c.get(i)) else { continue };
         let name = raw.as_str().rsplit([':', '.']).next().unwrap_or_default().to_string();
         let is_path = m.paths.iter().any(|p| p.contains(raw.as_str()));
         if name.len() > 2 && !is_path && !m.names.contains(&name) {
@@ -134,6 +134,9 @@ mod tests {
         let m = mentions(tmp.path(), "Почини `total` в src/cart.rs и CartLine, parse_duration() и missing.rs");
         assert_eq!(m.paths, ["src/cart.rs"]);
         assert_eq!(m.names, ["total", "CartLine", "parse_duration"]);
+        let at = mentions(tmp.path(), "see @src/cart.rs and @discounted please");
+        assert_eq!(at.paths, ["src/cart.rs"]);
+        assert_eq!(at.names, ["discounted"]);
     }
 
     #[test]

@@ -4,7 +4,7 @@ What slm still needs, in the order it is worked on. A task moves to **Done** wit
 
 ## In progress
 
-- [ ] **Automatic parallelism.** The harness decides whether a task splits into independent units and runs them as agents: review groups of a large diff, fix clusters of failures with disjoint files, chat units from a validated plan. Per-file write leases, `--worktrees` as the strict option, parallel only when the expected gain beats the planning and merge cost; the decision shown as one line. Bench: two independent failing modules, a large review diff, sequential vs parallel.
+(nothing)
 
 ## Next: daily-use gaps against Claude Code
 
@@ -12,7 +12,7 @@ What slm still needs, in the order it is worked on. A task moves to **Done** wit
 2. [ ] **`@file` and `@symbol` mentions** with fuzzy autocomplete (git ls-files, ast-index symbols); the harness attaches what is mentioned before the model call.
 3. [ ] **`!command`**: runs in the project without the model; command and trimmed output join the conversation.
 4. [ ] **`/rewind`** (and Esc Esc on an empty input): a checkpoint per user turn; restore code, conversation or both; never touches files slm did not change.
-5. [ ] **Project instructions**: `CLAUDE.md` and `AGENTS.md` from the repo root and the cwd's ancestors, plus `~/.config/slm/AGENTS.md`, in the stable prefix within a budget (long files by headings and section starts). Checked on Underdy's CLAUDE.md.
+5. [x] **Project instructions** — `c3` commit "Project instructions (CLAUDE.md, AGENTS.md) in the stable prefix…". Underdy's CLAUDE.md (46 KB) becomes a 5,991-character section: every heading and the start of each section, with a note to read the file.: `CLAUDE.md` and `AGENTS.md` from the repo root and the cwd's ancestors, plus `~/.config/slm/AGENTS.md`, in the stable prefix within a budget (long files by headings and section starts). Checked on Underdy's CLAUDE.md.
 6. [ ] **Saved permissions**: `allow`/`deny` rules in `.slm/settings.json` and `~/.config/slm/settings.json` (`Shell(cargo test:*)`, `Edit(src/**)`, …); "don't ask again" writes an allow rule; deny wins; `/permissions` lists them.
 7. [ ] **Diagnostics after edits** in every flow: the fastest check for the touched files (`cargo check -p`, `tsc --noEmit -p`, `ruff`/`pyright`), only their errors fed back, time-capped and skipped while one is running.
 
@@ -55,3 +55,16 @@ Every number so far comes from three toy projects of 2–3 files. These come aft
 ## Later still: Underdy
 
 - [ ] Run `slm-core` as a model engine for an Underdy skill run: first as a process (`slm run --json`), then linked as a library; Underdy's tools through the MCP provider; the run's report ending with `Outcome:`.
+
+## Done
+
+- [x] **Automatic parallelism** (`7c1b7a5`, then "split only when one call cannot hold it"). Review groups of a large diff, fix clusters of failures with narrowed checks, planned work units (`/run work`); child agents with per-file write leases taken at the first change; the decision shown as one line. Measured on `bench/projects` (2 runs each, real model): with everything fitting one call, parallel units were slower — fix-two 3.9 s / 2 calls vs 3.3 s / 1 call sequential, review-big 18.5 s / 3 calls vs 14.3 s / 1 call — so the harness now splits only when the gathered context does not fit one call (see Decisions). All runs correct both ways.
+
+## Decisions
+
+Taken without asking (the user approved deciding defaults); each can be changed.
+
+- **Split only when one call cannot hold the work.** Measured: a single call that sees everything beats parallel calls that each see a part (above). The gain rule `(units − 1) × unit_secs > overhead_secs` still applies on top.
+- **The write lease is taken at a run's first change**, not at its start: a run that only reads, or hands its work to units, never blocks others. A parent that already edited and then delegates would deadlock its units; no built-in flow does that (edits come after the split).
+- **The model client waits for an unreachable endpoint** up to 10 minutes (40 × 15 s), interruptibly, instead of failing the run: the endpoint is behind a reconnecting tunnel.
+- **Review effort is `medium`**: on the planted bugs it found every one in one call; `high` found them too, about twice as slowly (rust 62.6 s vs 28 s).
