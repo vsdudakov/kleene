@@ -124,7 +124,11 @@ impl Session {
             Arc::clone(&shared.index),
             Arc::clone(&shared.memory),
         );
-        let mut providers: Vec<Box<dyn ToolProvider>> = vec![Box::new(builtin)];
+        let mut providers: Vec<Box<dyn ToolProvider>> = vec![
+            Box::new(builtin),
+            Box::new(crate::tools::processes::Processes::new(config.root.clone())),
+            Box::new(crate::tools::web::Web::new(config.web)),
+        ];
         providers.extend(extra);
         let library = Library::new(config.flow_dirs.clone());
         let rules = crate::rules::Rules::load(&config.settings_files);

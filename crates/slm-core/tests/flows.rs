@@ -90,6 +90,7 @@ fn config(root: &Path, check: &str) -> Config {
         settings_files: Vec::new(),
         command_dirs: Vec::new(),
         replay_reasoning: false,
+        web: false,
         max_agents: 4,
     }
 }

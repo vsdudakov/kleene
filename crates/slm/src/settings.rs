@@ -20,6 +20,7 @@ pub struct Choices {
     pub mode: Mode,
     pub max_agents: usize,
     pub replay_reasoning: bool,
+    pub web: bool,
     /// Whether tasks may be split into parallel units.
     pub split: bool,
 }
@@ -51,6 +52,7 @@ pub fn config(choices: Choices) -> Config {
         ),
         max_agents: choices.max_agents,
         replay_reasoning: choices.replay_reasoning,
+        web: choices.web,
         split: SplitConfig { enabled: choices.split, ..SplitConfig::default() },
         root,
     }

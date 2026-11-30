@@ -38,6 +38,8 @@ pub struct Config {
     pub mode: Mode,
     /// Instruction files (`CLAUDE.md`, `AGENTS.md`) for the system prompt, in order.
     pub instructions: Vec<PathBuf>,
+    /// Whether the `fetch` tool may reach the web.
+    pub web: bool,
     /// Send a tool-calling reply's reasoning back with it (measured: see TASKS.md).
     pub replay_reasoning: bool,
     /// How many agents run at once; more wait in a queue.

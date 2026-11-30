@@ -35,6 +35,9 @@ struct Cli {
     /// Edits and commands go ahead without asking.
     #[arg(long, global = true)]
     auto: bool,
+    /// Let the fetch tool reach the web.
+    #[arg(long, global = true)]
+    web: bool,
     /// Send a tool-calling reply's reasoning back to the model with it.
     #[arg(long, global = true)]
     replay_reasoning: bool,
@@ -132,6 +135,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         mode,
         max_agents: cli.agents,
         replay_reasoning: cli.replay_reasoning,
+        web: cli.web,
         split: !cli.no_split,
     };
     let asked = if cli.auto { Mode::Auto } else { Mode::Ask };

@@ -94,6 +94,7 @@ fn agents(root: &Path, cap: usize) -> (Agents, Arc<Gated>) {
         settings_files: Vec::new(),
         command_dirs: Vec::new(),
         replay_reasoning: false,
+        web: false,
         max_agents: cap,
     };
     let model = Arc::new(Gated::default());
