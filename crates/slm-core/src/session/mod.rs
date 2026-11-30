@@ -198,11 +198,9 @@ impl Session {
         if flow_name == CHAT && !self.told.is_empty() {
             task = format!("{}\n\n{task}", std::mem::take(&mut self.told).join("\n\n"));
         }
-        let task = if io.mode() == Mode::Plan {
-            format!("{}\n\n{task}", self.library.fragment("plan.md").unwrap_or_default().trim())
-        } else {
-            task.to_string()
-        };
+        if io.mode() == Mode::Plan {
+            task = format!("{}\n\n{task}", self.library.fragment("plan.md").unwrap_or_default().trim());
+        }
         let memory = match self.shared.memory.lock() {
             Ok(memory) => memory.clone(),
             Err(_) => return failed(flow_name, "memory is unavailable", io),

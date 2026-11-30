@@ -3,7 +3,6 @@
 
 use super::boxes;
 use super::input::Editor;
-use super::slash;
 use crate::render;
 use crate::text::{Line, span, style};
 use slm_core::Mode;
@@ -95,6 +94,8 @@ pub struct View<'a> {
     pub tray: Vec<Line>,
     /// How many agents there are besides the main conversation.
     pub agents: usize,
+    /// What the input could be completed to: (insert, about).
+    pub suggestions: Vec<(String, String)>,
 }
 
 /// The rows of the live area and the cursor's place among them.
@@ -206,17 +207,17 @@ fn permission_box(p: &Permission, width: usize) -> Vec<Line> {
 }
 
 fn footer(v: &View<'_>, width: usize) -> Vec<Line> {
-    let matches = slash::matching(v.editor.text());
-    if !matches.is_empty() && v.permission.is_none() {
-        return matches
+    if !v.suggestions.is_empty() && v.permission.is_none() {
+        let width = v.suggestions.iter().map(|(s, _)| crate::text::width(s)).max().unwrap_or(0).min(40) + 2;
+        return v
+            .suggestions
             .iter()
             .enumerate()
-            .map(|(i, c)| {
-                let tone = if i == v.popup % matches.len() { style::fg(style::accent_soft()) } else { style::dim() };
-                Line::new(vec![
-                    span(format!("  {:<9}", c.name), tone),
-                    span(format!("{:<26}{}", c.args, c.about), style::dim()),
-                ])
+            .map(|(i, (insert, about))| {
+                let chosen = i == v.popup % v.suggestions.len();
+                let tone = if chosen { style::fg(style::accent_soft()) } else { style::dim() };
+                let pad = width.saturating_sub(crate::text::width(insert));
+                Line::new(vec![span(format!("  {insert}{}", " ".repeat(pad)), tone), span(about.clone(), style::dim())])
             })
             .collect();
     }
@@ -281,6 +282,7 @@ mod tests {
             flash: None,
             tray: Vec::new(),
             agents: 0,
+            suggestions: Vec::new(),
         }
     }
 
@@ -313,7 +315,8 @@ mod tests {
     fn typing_a_slash_lists_the_commands() {
         let mut editor = Editor::default();
         editor.insert("/e");
-        let texts: Vec<String> = frame(&view(&editor)).rows.iter().map(Line::text).collect();
+        let v = View { suggestions: super::super::slash::suggestions("/e"), ..view(&editor) };
+        let texts: Vec<String> = frame(&v).rows.iter().map(Line::text).collect();
         assert!(texts[3].trim_start().starts_with("/effort"));
         assert!(texts[4].trim_start().starts_with("/exit"));
     }

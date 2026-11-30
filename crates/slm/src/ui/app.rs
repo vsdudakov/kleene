@@ -4,6 +4,7 @@
 use super::frame::{self, Busy, Permission};
 use super::input::Editor;
 use super::live::Live;
+use super::mentions;
 use super::slash::{self, Parsed};
 use super::tray;
 use crate::render::{self, Options};
@@ -23,6 +24,7 @@ use std::time::{Duration, Instant};
 const TICK: Duration = Duration::from_millis(80);
 const FLASH_FOR: Duration = Duration::from_secs(3);
 const MAIN: &str = "main";
+const MOST_SUGGESTIONS: usize = 8;
 
 /// What the UI keeps per agent.
 #[derive(Default)]
@@ -56,10 +58,13 @@ pub struct App {
     exit_armed: Option<Instant>,
     tick: usize,
     quit: bool,
+    root: std::path::PathBuf,
+    /// The project's files, read at the first `@`.
+    files: Option<Vec<String>>,
 }
 
 impl App {
-    pub fn new(mut agents: Agents, live: Live, mode: Mode, effort: Effort) -> App {
+    pub fn new(mut agents: Agents, live: Live, mode: Mode, effort: Effort, root: std::path::PathBuf) -> App {
         let main = agents.add(MAIN, None);
         App {
             agents,
@@ -79,6 +84,8 @@ impl App {
             exit_armed: None,
             tick: 0,
             quit: false,
+            root,
+            files: None,
         }
     }
 
@@ -143,6 +150,7 @@ impl App {
             flash: self.flash.as_ref().map(|(f, _)| f.as_str()),
             tray,
             agents: others,
+            suggestions: self.suggestions(),
         }
     }
 
@@ -244,6 +252,9 @@ impl App {
             KeyCode::Char('j') if ctrl => self.editor.insert("\n"),
             KeyCode::Char('?') if self.editor.is_empty() => self.help = !self.help,
             KeyCode::Char(c) => {
+                if c == '@' && self.files.is_none() {
+                    self.files = Some(slm_core::code_index::project_files(&self.root));
+                }
                 self.help = false;
                 self.popup = 0;
                 self.editor.insert(c.encode_utf8(&mut [0; 4]));
@@ -262,7 +273,7 @@ impl App {
             KeyCode::Home => self.editor.home(),
             KeyCode::End => self.editor.end(),
             KeyCode::Up if self.popup_open() => {
-                self.popup = self.popup.checked_sub(1).unwrap_or(slash::COMMANDS.len() - 1);
+                self.popup = self.popup.checked_sub(1).unwrap_or(self.suggestions().len().saturating_sub(1));
             }
             KeyCode::Down if self.popup_open() => self.popup += 1,
             KeyCode::Down if self.editor.is_empty() && self.tray_len() > 0 => self.tray_focus = Some(0),
@@ -352,15 +363,32 @@ impl App {
         self.print(&[rule(&format!("sent to the background: {name} — ↓ to manage")), Line::default()])
     }
 
+    /// What the input could be completed to: commands after `/`, paths after `@`.
+    fn suggestions(&self) -> Vec<(String, String)> {
+        let text = self.editor.text();
+        if text.starts_with('/') {
+            return slash::suggestions(text);
+        }
+        match (mentions::typed(text), &self.files) {
+            (Some((_, query)), Some(files)) => mentions::fuzzy(files, query, MOST_SUGGESTIONS)
+                .into_iter()
+                .map(|p| (format!("@{p}"), String::new()))
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
     fn popup_open(&self) -> bool {
-        !slash::matching(self.editor.text()).is_empty()
+        !self.suggestions().is_empty()
     }
 
     fn complete(&mut self) {
-        let matches = slash::matching(self.editor.text());
-        if let Some(c) = matches.get(self.popup % matches.len().max(1)) {
-            self.editor.set(&format!("{} ", c.name));
-        }
+        let suggestions = self.suggestions();
+        let Some((insert, _)) = suggestions.get(self.popup % suggestions.len().max(1)) else { return };
+        let text = self.editor.text().to_string();
+        let start = mentions::typed(&text).map_or(0, |(start, _)| start);
+        self.editor.set(&format!("{}{insert} ", &text[..start]));
+        self.popup = 0;
     }
 
     fn on_ctrl_c(&mut self) {
@@ -411,6 +439,11 @@ impl App {
                 b.answered();
             }
             self.agents.send(self.view, Command::Answer { id, answer: Answer::Text { text } });
+            return Ok(());
+        }
+        if let Some(command) = text.trim().strip_prefix('!') {
+            self.print(&render::user(text.trim()))?;
+            self.agents.send(self.view, Command::Shell { command: command.trim().to_string() });
             return Ok(());
         }
         let starts_a_run = matches!(slash::parse(&text), None | Some(Parsed::Core(Command::Start { .. })));

@@ -130,6 +130,16 @@ impl CodeIndex for AstIndex {
     }
 }
 
+/// The project's files: `git ls-files`, else nothing (a project outside git
+/// gets no `@` completion).
+pub fn project_files(root: &Path) -> Vec<String> {
+    let cmd = process::program("git", &["ls-files"], root);
+    match process::run(cmd, LOOKUP_TIMEOUT, &Interrupt::default()) {
+        Ok(out) if out.success() => out.text.lines().map(String::from).collect(),
+        _ => Vec::new(),
+    }
+}
+
 /// Hits from `ast-index … --format json`: an `items` list, or the lists of `search`.
 pub fn parse_hits(json: &str) -> Vec<Hit> {
     let Ok(value) = serde_json::from_str::<Value>(json) else { return Vec::new() };

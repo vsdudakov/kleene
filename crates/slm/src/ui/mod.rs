@@ -8,6 +8,7 @@ mod boxes;
 mod frame;
 mod input;
 mod live;
+mod mentions;
 mod slash;
 mod tray;
 
@@ -25,12 +26,12 @@ use std::io::{self, Write};
 /// terminal's bottom rows.
 pub fn run(config: Config, inline: bool) -> Result<()> {
     let header = header(&config, inline);
-    let (mode, effort) = (config.mode, config.effort);
+    let (mode, effort, root) = (config.mode, config.effort, config.root.clone());
     let shared = Shared::new(&config);
     let agents = Agents::new(config, shared);
     let _terminal = Terminal::enter()?;
     let live = if inline { Live::inline() } else { Live::anchored(&mut io::stdout())? };
-    let mut app = App::new(agents, live, mode, effort);
+    let mut app = App::new(agents, live, mode, effort, root);
     app.print(&header)?;
     app.main_loop()
 }

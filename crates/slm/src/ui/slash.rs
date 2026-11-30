@@ -38,6 +38,11 @@ pub enum Parsed {
 }
 
 /// The commands whose name starts with what is typed so far.
+/// The commands as suggestions: (name, args and about).
+pub fn suggestions(typed: &str) -> Vec<(String, String)> {
+    matching(typed).iter().map(|c| (c.name.to_string(), format!("{:<26}{}", c.args, c.about))).collect()
+}
+
 pub fn matching(typed: &str) -> Vec<&'static Slash> {
     let word = typed.split_whitespace().next().unwrap_or(typed);
     if !word.starts_with('/') || typed.contains(' ') {
