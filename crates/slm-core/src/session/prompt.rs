@@ -14,12 +14,19 @@ const COUNT_LIMIT: usize = 5_000;
 /// The repository map's share of the prompt.
 const MAP_CHARS: usize = 5_000;
 
-/// `repo_map` is the session's cached [`repo_map`].
-pub fn system_prompt(flow: &Flow, library: &Library, memory: &MemoryStore, repo_map: &str) -> String {
+/// The parts read from disk once per session, in the order flows name them.
+pub struct Stable<'a> {
+    pub repo_map: &'a str,
+    pub instructions: &'a str,
+}
+
+pub fn system_prompt(flow: &Flow, library: &Library, memory: &MemoryStore, stable: &Stable<'_>) -> String {
     let mut parts = vec![library.fragment(&flow.system).unwrap_or_default().trim().to_string()];
     for part in &flow.context {
         match part {
-            ContextPart::RepoMap => parts.push(repo_map.to_string()),
+            ContextPart::Instructions if stable.instructions.is_empty() => {}
+            ContextPart::Instructions => parts.push(stable.instructions.to_string()),
+            ContextPart::RepoMap => parts.push(stable.repo_map.to_string()),
             ContextPart::Memory => parts.push(memory.prompt_section()),
         }
     }

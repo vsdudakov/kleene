@@ -37,6 +37,7 @@ pub struct Shared {
     index: Arc<dyn CodeIndex>,
     memory: Arc<Mutex<MemoryStore>>,
     repo_map: Arc<OnceLock<String>>,
+    instructions: Arc<OnceLock<String>>,
     leases: Arc<Leases>,
     next_holder: Arc<AtomicU64>,
 }
@@ -55,6 +56,7 @@ impl Shared {
             index,
             memory: Arc::new(Mutex::new(MemoryStore::open(&config.memory))),
             repo_map: Arc::new(OnceLock::new()),
+            instructions: Arc::new(OnceLock::new()),
             leases: Arc::new(Leases::default()),
             next_holder: Arc::new(AtomicU64::new(1)),
         }
@@ -199,6 +201,9 @@ impl Session {
         };
         let root = &self.config.root;
         let repo_map = self.shared.repo_map.get_or_init(|| prompt::repo_map(root));
+        let (files, chars) = (&self.config.instructions, self.config.budget.instructions_chars);
+        let instructions = self.shared.instructions.get_or_init(|| crate::instructions::section(files, root, chars));
+        let stable = prompt::Stable { repo_map, instructions };
         let mut access = LeaseKeeper {
             leases: Arc::clone(&self.shared.leases),
             holder: self.holder,
@@ -210,7 +215,7 @@ impl Session {
         if let Some(check) = unit.and_then(|u| u.check.clone()) {
             config.check = Some(check);
         }
-        let system = prompt::system_prompt(&flow, &self.library, &memory, repo_map);
+        let system = prompt::system_prompt(&flow, &self.library, &memory, &stable);
         let mut own = None;
         let conversation = if flow.name == CHAT {
             self.chat.get_or_insert_with(|| Conversation::new(&system))

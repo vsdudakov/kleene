@@ -64,12 +64,30 @@ impl Model for HttpModel {
         interrupt: &Interrupt,
         on: &mut dyn FnMut(&Delta),
     ) -> Result<Reply, ModelError> {
-        let response = self
-            .agent
-            .post(&format!("{}/chat/completions", self.base_url))
-            .send_json(self.body(request))
-            .map_err(refusal)?;
+        let body = self.body(request);
+        let mut tries = 0;
+        let response = loop {
+            match self.agent.post(&format!("{}/chat/completions", self.base_url)).send_json(&body).map_err(refusal) {
+                // The endpoint may be behind a tunnel that reconnects: wait for it.
+                Err(ModelError::Unreachable(_)) if tries < UNREACHABLE_TRIES && !interrupt.is_raised() => {
+                    tries += 1;
+                    wait(UNREACHABLE_WAIT, interrupt);
+                }
+                other => break other?,
+            }
+        };
         read_stream(BufReader::new(response.into_reader()), interrupt, on)
+    }
+}
+
+/// How long an unreachable endpoint is waited for: 40 × 15 s = 10 minutes.
+const UNREACHABLE_TRIES: u32 = 40;
+const UNREACHABLE_WAIT: Duration = Duration::from_secs(15);
+
+fn wait(time: Duration, interrupt: &Interrupt) {
+    let until = std::time::Instant::now() + time;
+    while std::time::Instant::now() < until && !interrupt.is_raised() {
+        std::thread::sleep(Duration::from_millis(100));
     }
 }
 

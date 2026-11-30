@@ -40,10 +40,20 @@ pub fn config(choices: Choices) -> Config {
         check: choices.check,
         protect: choices.protect,
         mode: choices.mode,
+        instructions: slm_core::instructions::candidates(
+            &git_root(&root).unwrap_or_else(|| root.clone()),
+            &root,
+            Some(&home.join(".config/slm/AGENTS.md")),
+        ),
         max_agents: choices.max_agents,
         split: SplitConfig { enabled: choices.split, ..SplitConfig::default() },
         root,
     }
+}
+
+/// The nearest directory at or above `dir` that holds `.git`.
+fn git_root(dir: &Path) -> Option<PathBuf> {
+    dir.ancestors().find(|d| d.join(".git").exists()).map(Path::to_path_buf)
 }
 
 fn flow_dirs(home: &Path, root: &Path) -> Vec<PathBuf> {

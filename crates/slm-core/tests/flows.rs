@@ -85,6 +85,7 @@ fn config(root: &Path, check: &str) -> Config {
         protect: Vec::new(),
         mode: Mode::Ask,
         split: slm_core::config::SplitConfig::default(),
+        instructions: Vec::new(),
         max_agents: 4,
     }
 }

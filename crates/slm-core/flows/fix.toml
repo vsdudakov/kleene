@@ -2,7 +2,7 @@
 # points at, and re-runs the check after every edit. The model only edits.
 name = "fix"
 system = "fix.md"
-context = ["memory"]
+context = ["instructions", "memory"]
 start = "check"
 
 [states.check]

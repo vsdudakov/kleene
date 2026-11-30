@@ -16,11 +16,19 @@ pub struct Budget {
     /// The most lines and characters one tool result shows.
     pub result_lines: usize,
     pub result_chars: usize,
+    /// The system prompt's share for project instructions.
+    pub instructions_chars: usize,
 }
 
 impl Default for Budget {
     fn default() -> Budget {
-        Budget { context_tokens: 24_000, answer_tokens: 4_096, result_lines: 120, result_chars: 8_000 }
+        Budget {
+            context_tokens: 24_000,
+            answer_tokens: 4_096,
+            result_lines: 120,
+            result_chars: 8_000,
+            instructions_chars: 6_000,
+        }
     }
 }
 

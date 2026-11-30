@@ -108,6 +108,7 @@ pub struct Rule {
 /// What the session puts in a flow's system prompt besides its fragment.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ContextPart {
+    Instructions,
     Memory,
     RepoMap,
 }
@@ -312,10 +313,11 @@ fn context_of(names: &[String], problems: &mut Vec<String>) -> Vec<ContextPart> 
     names
         .iter()
         .filter_map(|n| match n.as_str() {
+            "instructions" => Some(ContextPart::Instructions),
             "memory" => Some(ContextPart::Memory),
             "repo_map" => Some(ContextPart::RepoMap),
             other => {
-                problems.push(format!("context: unknown part `{other}` (memory, repo_map)"));
+                problems.push(format!("context: unknown part `{other}` (instructions, memory, repo_map)"));
                 None
             }
         })

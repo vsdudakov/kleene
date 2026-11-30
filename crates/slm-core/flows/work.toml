@@ -4,7 +4,7 @@
 # parallel when it pays. Otherwise the model does the task itself.
 name = "work"
 system = "chat.md"
-context = ["repo_map", "memory"]
+context = ["instructions", "repo_map", "memory"]
 start = "context"
 
 [states.context]

@@ -2,7 +2,7 @@
 # model works with every tool, one call per visit, until it answers in words.
 name = "chat"
 system = "chat.md"
-context = ["repo_map", "memory"]   # memory last: what the model reads right before the conversation
+context = ["instructions", "repo_map", "memory"]   # memory last: what the model reads right before the conversation
 start = "context"
 
 [states.context]
