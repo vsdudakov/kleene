@@ -36,17 +36,20 @@ impl HttpModel {
     }
 
     fn body(&self, request: &Request<'_>) -> Value {
-        json!({
+        let mut body = json!({
             "model": self.model,
             "messages": request.messages,
-            "tools": request.tools,
             "max_tokens": request.max_tokens,
             "temperature": 1.0,
             "top_p": 1.0,
             "reasoning_effort": request.effort.as_str(),
             "stream": true,
             "stream_options": {"include_usage": true},
-        })
+        });
+        if request.tools.as_array().is_some_and(|t| !t.is_empty()) {
+            body["tools"] = request.tools.clone();
+        }
+        body
     }
 }
 
