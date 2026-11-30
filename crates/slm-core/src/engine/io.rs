@@ -3,9 +3,10 @@
 
 use crate::config::Mode;
 use crate::events::{Answer, Event};
-use crate::tools::{Admission, Diff, Effect, Gate, ToolSpec, ToolView};
+use crate::tools::{Admission, Diff, Effect, Gate, ToolSpec, ToolView, read_only};
 use serde_json::Value;
 use std::collections::BTreeSet;
+use std::time::{Duration, Instant};
 
 /// What the engine needs from whoever runs it.
 pub trait Io {
@@ -28,6 +29,8 @@ pub(super) struct Asker<'a> {
     pub io: &'a mut dyn Io,
     pub permissions: &'a mut Permissions,
     pub next_id: &'a mut u64,
+    /// Time spent waiting for the person, left out of the run's time.
+    pub waited: &'a mut Duration,
     pub log: &'a mut dyn FnMut(&Event),
 }
 
@@ -47,7 +50,7 @@ impl Gate for Asker<'_> {
                 return Admission::Refuse("Plan mode: nothing may be changed. Answer with the plan.".into());
             }
             (_, Effect::Change) => self.permissions.edits,
-            (_, Effect::Execute) => self.permissions.commands.contains(&command),
+            (_, Effect::Execute) => read_only::is_read_only(&command) || self.permissions.commands.contains(&command),
         };
         if allowed {
             return Admission::Allow;
@@ -65,7 +68,10 @@ impl Gate for Asker<'_> {
             effect: spec.effect,
             preview: preview(args),
         });
-        match self.io.answer(id) {
+        let asked = Instant::now();
+        let answer = self.io.answer(id);
+        *self.waited += asked.elapsed();
+        match answer {
             Answer::Yes | Answer::Text { .. } => Admission::Allow,
             Answer::Always => {
                 if spec.effect == Effect::Execute {

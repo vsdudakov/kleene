@@ -24,7 +24,7 @@ use changes::Changes;
 use harness::CheckRun;
 use log::RunLog;
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Everything a run uses, borrowed from its session.
 pub struct Engine<'a> {
@@ -67,6 +67,8 @@ pub(crate) struct Run<'c> {
     pub context: CallContext,
     pub log: RunLog,
     pub next_id: u64,
+    /// Time spent waiting for the person's answers.
+    pub waited: Duration,
 }
 
 impl Engine<'_> {
@@ -94,11 +96,12 @@ impl Engine<'_> {
             summary: None,
             context,
             next_id: 0,
+            waited: Duration::ZERO,
         };
         let started_event = Event::RunStarted { run: run.id.clone(), flow: flow.name.clone() };
         self.emit(&mut run, started_event);
         let (status, reason) = self.walk(flow, &mut run);
-        run.stats.elapsed_ms = started.elapsed().as_millis() as u64;
+        run.stats.elapsed_ms = started.elapsed().saturating_sub(run.waited).as_millis() as u64;
         run.conversation.shown = std::mem::take(&mut run.context.shown);
         let result = RunResult {
             run: run.id.clone(),
@@ -174,7 +177,10 @@ impl Engine<'_> {
         run.next_id += 1;
         let id = run.next_id;
         self.emit(run, Event::PersonAsked { id, question: ask.to_string() });
-        let text = match self.io.answer(id) {
+        let asked = Instant::now();
+        let answer = self.io.answer(id);
+        run.waited += asked.elapsed();
+        let text = match answer {
             crate::events::Answer::Text { text } => text,
             _ => String::new(),
         };

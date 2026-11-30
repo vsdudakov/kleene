@@ -4,6 +4,7 @@
 
 mod channel;
 pub mod prompt;
+mod shape;
 
 pub use channel::{Handle, spawn};
 
@@ -33,6 +34,8 @@ pub struct Session {
     library: Library,
     permissions: Permissions,
     chat: Option<Conversation>,
+    /// The repository map, read once per session.
+    repo_map: Option<String>,
 }
 
 impl Session {
@@ -72,6 +75,7 @@ impl Session {
             library,
             permissions: Permissions::default(),
             chat: None,
+            repo_map: None,
         }
     }
 
@@ -131,7 +135,9 @@ impl Session {
             Ok(memory) => memory.clone(),
             Err(_) => return failed(flow_name, "memory is unavailable", io),
         };
-        let system = prompt::system_prompt(&flow, &self.library, &memory, &self.config.root);
+        let root = &self.config.root;
+        let repo_map = self.repo_map.get_or_insert_with(|| prompt::repo_map(root));
+        let system = prompt::system_prompt(&flow, &self.library, &memory, repo_map);
         let mut own = None;
         let conversation = if flow.name == CHAT {
             self.chat.get_or_insert_with(|| Conversation::new(&system))

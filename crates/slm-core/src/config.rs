@@ -68,10 +68,10 @@ impl Default for Limits {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Mode {
-    /// Ask before every edit and command.
+    /// Ask before every edit and every command that may change something.
     #[default]
     Ask,
-    /// Edits go ahead; commands ask.
+    /// Edits go ahead; commands that may change something ask.
     AcceptEdits,
     /// Nothing is changed; the model plans.
     Plan,
@@ -80,12 +80,13 @@ pub enum Mode {
 }
 
 impl Mode {
-    /// The next mode on Shift+Tab. `Auto` is reached only by asking for it at start.
+    /// The next mode on Shift+Tab: ask → accept edits → auto → plan → ask.
     pub fn cycled(self) -> Mode {
         match self {
             Mode::Ask => Mode::AcceptEdits,
-            Mode::AcceptEdits => Mode::Plan,
-            Mode::Plan | Mode::Auto => Mode::Ask,
+            Mode::AcceptEdits => Mode::Auto,
+            Mode::Auto => Mode::Plan,
+            Mode::Plan => Mode::Ask,
         }
     }
 }

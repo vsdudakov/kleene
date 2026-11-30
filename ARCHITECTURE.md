@@ -201,8 +201,11 @@ A run also stops at `Limits.max_transitions` state changes whatever the rules sa
 `ToolRegistry` merges providers, returns the schemas a state offers, and runs a
 call: a tool outside the state's offer is refused, then the `Gate` decides
 (`Observe` never asks; `Change` asks unless accept-edits/auto or "allow all
-edits"; `Execute` asks unless auto or the same command was allowed always;
-plan mode refuses changes), then the provider runs it. Permissions live in the
+edits"; `Execute` asks unless the command is read-only, the mode is auto, or
+the same command was allowed always; plan mode refuses changes), then the
+provider runs it. The modes, cycled by Shift+Tab: ask → accept edits → auto
+(nothing asks) → plan; `--auto` starts in auto. Time spent waiting for an
+answer is left out of the run's elapsed time. Permissions live in the
 registry's gate, never inside tools.
 
 The built-in provider: `read` (a file over `whole_file_lines` returns its
@@ -210,8 +213,11 @@ outline and a hint to read a range; never more than `read_lines`), `edit`
 (exact unique replace; with no `path`, the one shown file holding `old`
 once), `write` (new files only), `shell` (timeout, interrupt, process group),
 `symbol`, `usages`, `implementations`, `outline`, `search` (ast-index),
-(`shell` refuses a plain `cat`/`head`/`grep`/`rg`/`find`/`ls` and names the
-tool to use instead — those need no permission and cost less context),
+(a read-only shell command — every part of it, split on `&&`, `||`, `;`, `|`,
+a known reader such as grep/rg/cat/head/tail/wc/ls/find/file/stat/tree, the
+reading `git` and `cargo metadata|tree` subcommands or `ast-index`, with no
+redirection into a file and no writing flag like `-exec`/`-delete`/`-o` — runs
+without asking in every mode: `tools::read_only`),
 `memory_get`, `memory_set`, `memory_replace`.
 
 The tool list is part of the request prefix: model states that share one
@@ -251,7 +257,12 @@ Nothing is written outside these two directories.
   byte-identical; a stub is never rewritten again, so the cache breaks once
   per compaction.
 - Reasoning is never replayed into the history.
-- The repo map is the top level with file counts, not a dump.
+- The repo map is the project's shape from its manifests — a Cargo
+  workspace's members as `dir → package`, a package.json's name, workspaces
+  and scripts, a pyproject's name and tests, the detected check — then the top
+  level with file counts; at most 5,000 characters, read once per session and
+  kept in the stable prefix.
+- A message written in Russian gets `(Answer in Russian.)` next to it.
 
 ## Run log and bench
 

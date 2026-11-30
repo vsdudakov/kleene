@@ -4,6 +4,7 @@
 //! an MCP client would be another (see ARCHITECTURE.md, "Extending: MCP").
 
 pub mod builtin;
+pub mod read_only;
 mod registry;
 
 pub use registry::{Admission, Gate, ToolRegistry};

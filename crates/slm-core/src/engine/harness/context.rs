@@ -94,6 +94,15 @@ pub fn snippet(root: &Path, path: &str, line: u64) -> Option<String> {
     Some(format!("### {path}:{line}\n```\n{}\n```", lines[first..end].join("\n").trim_end()))
 }
 
+/// The language a message is written in, when it is not English: told to the
+/// model next to the message, since a small model drifts into English.
+pub fn language(text: &str) -> Option<&'static str> {
+    let prose: String = text.split('`').step_by(2).collect();
+    let letters = prose.chars().filter(|c| c.is_alphabetic()).count();
+    let cyrillic = prose.chars().filter(|c| matches!(c, 'а'..='я' | 'А'..='Я' | 'ё' | 'Ё')).count();
+    (letters > 0 && cyrillic * 2 >= letters).then_some("Russian")
+}
+
 /// Doc comments and attributes that belong to the definition below them.
 fn is_preamble(line: &str) -> bool {
     let t = line.trim_start();
@@ -117,6 +126,13 @@ mod tests {
         let m = mentions(tmp.path(), "Почини `total` в src/cart.rs и CartLine, parse_duration() и missing.rs");
         assert_eq!(m.paths, ["src/cart.rs"]);
         assert_eq!(m.names, ["total", "CartLine", "parse_duration"]);
+    }
+
+    #[test]
+    fn russian_messages_are_told_apart() {
+        assert_eq!(language("Что делает функция `discounted_price_in_cents`?"), Some("Russian"));
+        assert_eq!(language("What does `ПРИВЕТ` do?"), None);
+        assert_eq!(language("123"), None);
     }
 
     #[test]

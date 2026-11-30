@@ -173,6 +173,7 @@ impl Engine<'_> {
             io: &mut *self.io,
             permissions: &mut *self.permissions,
             next_id: &mut run.next_id,
+            waited: &mut run.waited,
             log: &mut write,
         };
         self.tools.call(call, &step.tools, &mut asker, &mut run.context)

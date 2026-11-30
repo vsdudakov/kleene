@@ -9,7 +9,7 @@ use slm_core::Mode;
 use slm_core::events::Phase;
 use slm_core::model::Effort;
 use slm_core::tools::{Effect, ToolView};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 const SPINNER: &[&str] = &["·", "✢", "✳", "✶", "✻", "✽", "✻", "✶", "✳", "✢"];
 
@@ -20,6 +20,40 @@ pub struct Busy {
     pub tokens: u64,
     pub phase: Phase,
     pub tool: Option<String>,
+    /// Since when the run waits for the person's answer.
+    pub waiting_since: Option<Instant>,
+    /// Time already spent waiting, left out of the clock.
+    pub waited: Duration,
+}
+
+impl Busy {
+    pub fn new() -> Busy {
+        Busy {
+            started: Instant::now(),
+            earlier_tokens: 0,
+            tokens: 0,
+            phase: Phase::Thinking,
+            tool: None,
+            waiting_since: None,
+            waited: Duration::ZERO,
+        }
+    }
+
+    /// The run's time, not counting the time it waited for the person.
+    pub fn working(&self) -> Duration {
+        let waiting = self.waiting_since.map_or(Duration::ZERO, |at| at.elapsed());
+        self.started.elapsed().saturating_sub(self.waited + waiting)
+    }
+
+    pub fn wait(&mut self) {
+        self.waiting_since.get_or_insert_with(Instant::now);
+    }
+
+    pub fn answered(&mut self) {
+        if let Some(at) = self.waiting_since.take() {
+            self.waited += at.elapsed();
+        }
+    }
 }
 
 pub struct Permission {
@@ -84,9 +118,18 @@ pub fn frame(v: &View<'_>) -> super::live::Frame {
 
 fn busy_rows(b: &Busy, tick: usize, width: usize) -> Vec<Line> {
     let mut rows = Vec::new();
+    let waiting = b.waiting_since.is_some();
     if let Some(tool) = &b.tool {
-        let color = if tick % 10 < 5 { style::RUNNING } else { style::GRAY };
+        let color = if waiting || tick % 10 < 5 { style::RUNNING } else { style::GRAY };
         rows.push(render::tool_header(tool, color));
+    }
+    if waiting {
+        let mut line = Line::styled("⏸ ", style::fg(style::ACCENT));
+        line.push("Waiting for your answer…", style::fg(style::ACCENT));
+        line.push(format!(" ({}s working)", b.working().as_secs()), style::dim());
+        rows.push(line.truncated(width));
+        rows.push(Line::default());
+        return rows;
     }
     let verb = match (&b.tool, b.phase) {
         (Some(_), _) => "Running…",
@@ -94,7 +137,7 @@ fn busy_rows(b: &Busy, tick: usize, width: usize) -> Vec<Line> {
         (None, Phase::Writing) => "Writing…",
         (None, Phase::Calling) => "Calling tools…",
     };
-    let secs = b.started.elapsed().as_secs();
+    let secs = b.working().as_secs();
     let tokens = render::thousands(b.earlier_tokens + b.tokens).to_lowercase();
     let mut line = Line::styled(format!("{} ", SPINNER[tick % SPINNER.len()]), style::fg(style::ACCENT));
     line.push(verb, style::fg(style::ACCENT));
@@ -196,7 +239,9 @@ fn footer(v: &View<'_>, width: usize) -> Vec<Line> {
         (None, Mode::Ask) => Line::styled("  ? for shortcuts", style::dim()),
         (None, Mode::AcceptEdits) => mode_line("⏵⏵ auto-accept edits on", style::fg(style::RUNNING)),
         (None, Mode::Plan) => mode_line("⏸ plan mode on", style::fg(style::OK)),
-        (None, Mode::Auto) => mode_line("⏵⏵ auto mode on", style::fg(style::FAIL)),
+        (None, Mode::Auto) => {
+            mode_line("⏵⏵ auto mode on — runs everything without asking", style::fg(crossterm::style::Color::Yellow))
+        }
     };
     let right = format!("effort {} ", v.effort);
     let gap = width.saturating_sub(left.width() + right.chars().count());
@@ -247,6 +292,18 @@ mod tests {
         assert_eq!(f.cursor, (1, 10));
         assert!(texts[3].starts_with("  ⏵⏵ auto-accept edits on (shift+tab"), "{}", texts[3]);
         assert!(f.rows.iter().all(|r| r.width() <= 39));
+    }
+
+    #[test]
+    fn waiting_for_an_answer_stops_the_clock() {
+        let mut busy = Busy::new();
+        busy.started = Instant::now().checked_sub(Duration::from_secs(10)).unwrap();
+        busy.waiting_since = Instant::now().checked_sub(Duration::from_secs(4));
+        assert_eq!(busy.working().as_secs(), 6);
+        let rows = busy_rows(&busy, 0, 80);
+        assert_eq!(rows[0].text(), "⏸ Waiting for your answer… (6s working)");
+        busy.answered();
+        assert_eq!(busy.waited.as_secs(), 4);
     }
 
     #[test]

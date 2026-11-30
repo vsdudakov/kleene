@@ -276,6 +276,9 @@ impl App {
                 }
             }
             Event::PermissionAsked { id, title, question, effect, preview } => {
+                if let Some(b) = &mut self.busy {
+                    b.wait();
+                }
                 self.permission = Some(Permission {
                     id: *id,
                     title: title.clone(),
@@ -285,7 +288,12 @@ impl App {
                     selected: 0,
                 });
             }
-            Event::PersonAsked { id, question } => self.person = Some((*id, question.clone())),
+            Event::PersonAsked { id, question } => {
+                if let Some(b) = &mut self.busy {
+                    b.wait();
+                }
+                self.person = Some((*id, question.clone()));
+            }
             Event::RunFinished { .. } => self.busy = None,
             Event::Settings { mode, effort, model } => {
                 let changed = *effort != self.effort;
@@ -407,6 +415,9 @@ impl App {
         }
         if let Some((id, _)) = self.person.take() {
             self.print(&render::user(&text))?;
+            if let Some(b) = &mut self.busy {
+                b.answered();
+            }
             self.handle.send(Command::Answer { id, answer: Answer::Text { text } });
             return Ok(());
         }
@@ -432,13 +443,7 @@ impl App {
         };
         self.print(&render::user(text.trim()))?;
         if matches!(command, Command::Start { .. }) {
-            self.busy = Some(Busy {
-                started: Instant::now(),
-                earlier_tokens: 0,
-                tokens: 0,
-                phase: Phase::Thinking,
-                tool: None,
-            });
+            self.busy = Some(Busy::new());
         }
         self.handle.send(command);
         Ok(())
@@ -472,6 +477,9 @@ impl App {
             _ => Answer::No { say: None },
         };
         self.permission = None;
+        if let Some(b) = &mut self.busy {
+            b.answered();
+        }
         self.handle.send(Command::Answer { id, answer });
     }
 }

@@ -147,6 +147,9 @@ impl Engine<'_> {
         if !block.is_empty() {
             message.push_str(&format!("\n\n{block}"));
         }
+        if let Some(language) = context::language(&run.task) {
+            message.push_str(&format!("\n\n(Answer in {language}.)"));
+        }
         run.conversation.push_user(&message);
     }
 

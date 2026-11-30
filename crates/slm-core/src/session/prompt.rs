@@ -11,19 +11,32 @@ const SKIPPED_DIRS: &[&str] = &["target", "node_modules", "dist", "build", "__py
 const MOST_ENTRIES: usize = 40;
 const COUNT_LIMIT: usize = 5_000;
 
-pub fn system_prompt(flow: &Flow, library: &Library, memory: &MemoryStore, root: &Path) -> String {
+/// The repository map's share of the prompt.
+const MAP_CHARS: usize = 5_000;
+
+/// `repo_map` is the session's cached [`repo_map`].
+pub fn system_prompt(flow: &Flow, library: &Library, memory: &MemoryStore, repo_map: &str) -> String {
     let mut parts = vec![library.fragment(&flow.system).unwrap_or_default().trim().to_string()];
     for part in &flow.context {
         match part {
-            ContextPart::RepoMap => parts.push(repo_map(root)),
+            ContextPart::RepoMap => parts.push(repo_map.to_string()),
             ContextPart::Memory => parts.push(memory.prompt_section()),
         }
     }
     parts.join("\n\n")
 }
 
-/// The top of the repository: directories with how many files they hold, then files.
+/// The project's shape from its manifests, then the top of the repository:
+/// directories with how many files they hold, then files.
 pub fn repo_map(root: &Path) -> String {
+    let shape = super::shape::describe(root);
+    let listing = listing(root);
+    let text = if shape.is_empty() { listing } else { format!("{}\n{listing}", shape.join("\n")) };
+    let text = crate::budget::clip(&text, usize::MAX, MAP_CHARS, "`outline` and `search`");
+    format!("# Repository\n{text}")
+}
+
+fn listing(root: &Path) -> String {
     let Ok(entries) = fs::read_dir(root) else { return String::new() };
     let mut dirs = Vec::new();
     let mut files = Vec::new();
@@ -46,7 +59,7 @@ pub fn repo_map(root: &Path) -> String {
     if lines.is_empty() {
         lines.push("(empty)".into());
     }
-    format!("# Repository\n{}", lines.join("\n"))
+    lines.join("\n")
 }
 
 fn count_files(dir: &Path, depth: usize) -> usize {
@@ -78,6 +91,6 @@ mod tests {
         fs::write(tmp.path().join("src/a.rs"), "").unwrap();
         fs::write(tmp.path().join("src/ui/b.rs"), "").unwrap();
         fs::write(tmp.path().join("Cargo.toml"), "").unwrap();
-        assert_eq!(repo_map(tmp.path()), "# Repository\nsrc/ (2 files)\nCargo.toml");
+        assert_eq!(repo_map(tmp.path()), "# Repository\nCheck: `cargo test -q`\nsrc/ (2 files)\nCargo.toml");
     }
 }
