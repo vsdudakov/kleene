@@ -127,10 +127,11 @@ impl Session {
         } else {
             task.to_string()
         };
-        let system = match self.memory.lock() {
-            Ok(memory) => prompt::system_prompt(&flow, &self.library, &memory, &self.config.root),
+        let memory = match self.memory.lock() {
+            Ok(memory) => memory.clone(),
             Err(_) => return failed(flow_name, "memory is unavailable", io),
         };
+        let system = prompt::system_prompt(&flow, &self.library, &memory, &self.config.root);
         let mut own = None;
         let conversation = if flow.name == CHAT {
             self.chat.get_or_insert_with(|| Conversation::new(&system))
@@ -141,6 +142,7 @@ impl Session {
             model: self.model.as_ref(),
             tools: &mut self.tools,
             index: self.index.as_ref(),
+            memory: &memory,
             library: &self.library,
             config: &self.config,
             io,

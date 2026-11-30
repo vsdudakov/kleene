@@ -28,6 +28,16 @@ impl Handle {
         self.send(Command::Cancel);
     }
 
+    /// Shuts the session down and waits for its thread: a run in progress
+    /// is cancelled first.
+    pub fn join(mut self) {
+        self.cancel();
+        self.send(Command::Shutdown);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+
     /// A sender for another thread (a reader of answers, say).
     pub fn commands(&self) -> Sender<Command> {
         self.commands.clone()
@@ -38,11 +48,13 @@ impl Handle {
     }
 }
 
+/// Dropping a handle cancels what runs and lets the thread end on its own,
+/// without waiting for a model that is slow to answer; [`Handle::join`] waits.
 impl Drop for Handle {
     fn drop(&mut self) {
-        self.send(Command::Shutdown);
-        if let Some(t) = self.thread.take() {
-            let _ = t.join();
+        if self.thread.is_some() {
+            self.cancel();
+            self.send(Command::Shutdown);
         }
     }
 }

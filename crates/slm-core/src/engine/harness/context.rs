@@ -82,15 +82,22 @@ pub fn attach(root: &Path, text: &str, index: &dyn CodeIndex, whole_lines: usize
 pub fn snippet(root: &Path, path: &str, line: u64) -> Option<String> {
     let text = std::fs::read_to_string(root.join(path)).ok()?;
     let lines: Vec<&str> = text.lines().collect();
-    let first = usize::try_from(line).ok()?.checked_sub(1)?;
-    if first >= lines.len() {
+    let at = usize::try_from(line).ok()?.checked_sub(1)?;
+    if at >= lines.len() {
         return None;
     }
-    let mut end = (first + SNIPPET_LINES).min(lines.len());
-    if let Some(next) = (first + 1..end).find(|&i| starts_item(lines[i])) {
+    let first = (0..at).rev().take_while(|&i| is_preamble(lines[i])).last().unwrap_or(at);
+    let mut end = (at + SNIPPET_LINES).min(lines.len());
+    if let Some(next) = (at + 1..end).find(|&i| starts_item(lines[i])) {
         end = next;
     }
     Some(format!("### {path}:{line}\n```\n{}\n```", lines[first..end].join("\n").trim_end()))
+}
+
+/// Doc comments and attributes that belong to the definition below them.
+fn is_preamble(line: &str) -> bool {
+    let t = line.trim_start();
+    ["///", "//!", "#[", "@", "/**", " *", "*", "#"].iter().any(|p| t.starts_with(p)) && !t.is_empty()
 }
 
 /// A line at the left margin that starts something new (not a closing brace).
@@ -116,7 +123,7 @@ mod tests {
     fn a_snippet_ends_where_the_next_item_starts() {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(tmp.path().join("a.rs"), "/// doc\npub fn a() {\n    1\n}\n\npub fn b() {}\n").unwrap();
-        assert_eq!(snippet(tmp.path(), "a.rs", 2).unwrap(), "### a.rs:2\n```\npub fn a() {\n    1\n}\n```");
+        assert_eq!(snippet(tmp.path(), "a.rs", 2).unwrap(), "### a.rs:2\n```\n/// doc\npub fn a() {\n    1\n}\n```");
         assert_eq!(snippet(tmp.path(), "a.rs", 99), None);
     }
 }

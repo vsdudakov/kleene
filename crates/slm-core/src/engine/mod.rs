@@ -17,6 +17,7 @@ use crate::events::{Event, RunResult, Stats, Status, Tone};
 use crate::flow::facts::Facts;
 use crate::flow::{Flow, Library, Step, Target};
 use crate::interrupt::Interrupt;
+use crate::memory::MemoryStore;
 use crate::model::{Effort, Model};
 use crate::tools::{CallContext, ToolRegistry};
 use changes::Changes;
@@ -30,6 +31,8 @@ pub struct Engine<'a> {
     pub model: &'a dyn Model,
     pub tools: &'a mut ToolRegistry,
     pub index: &'a dyn CodeIndex,
+    /// Memory as it was when the run started.
+    pub memory: &'a MemoryStore,
     pub library: &'a Library,
     pub config: &'a Config,
     pub io: &'a mut dyn Io,

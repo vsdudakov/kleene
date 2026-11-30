@@ -104,6 +104,27 @@ impl MemoryStore {
         out
     }
 
+    /// Memory lines that share words with `question`, best first: what a
+    /// small model should see next to the question rather than go looking for.
+    pub fn recall(&self, question: &str) -> Vec<String> {
+        let asked = stems(question);
+        if asked.is_empty() {
+            return Vec::new();
+        }
+        let needed = if asked.len() <= 3 { 1 } else { 2 };
+        let mut scored: Vec<(usize, String)> = self
+            .blocks
+            .iter()
+            .flat_map(|b| b.text.lines())
+            .map(|l| l.trim().trim_start_matches(['-', '*', ' ']).to_string())
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .map(|l| (stems(&l).intersection(&asked).count(), l))
+            .filter(|(score, _)| *score >= needed)
+            .collect();
+        scored.sort_by_key(|s| std::cmp::Reverse(s.0));
+        scored.into_iter().take(RECALLED_LINES).map(|(_, l)| l).collect()
+    }
+
     fn find(&self, name: &str) -> Result<&Block, MemoryError> {
         self.blocks.iter().find(|b| b.name == name).ok_or_else(|| MemoryError::Unknown(name.into()))
     }
@@ -111,6 +132,23 @@ impl MemoryStore {
     fn find_mut(&mut self, name: &str) -> Result<&mut Block, MemoryError> {
         self.blocks.iter_mut().find(|b| b.name == name).ok_or_else(|| MemoryError::Unknown(name.into()))
     }
+}
+
+const RECALLED_LINES: usize = 5;
+const STEM: usize = 5;
+const COMMON: &[&str] = &[
+    "the", "and", "this", "that", "what", "how", "with", "from", "for", "does", "into", "about", "your", "you", "are",
+    "was", "one", "line", "как", "что", "это", "для", "где", "или", "его", "все",
+];
+
+/// The words of a text that carry meaning, cut to a common stem so that
+/// `tests` meets `test` and `тесты` meets `тестов`.
+fn stems(text: &str) -> std::collections::BTreeSet<String> {
+    text.split(|c: char| !c.is_alphanumeric() && c != '_')
+        .map(str::to_lowercase)
+        .filter(|w| w.chars().count() >= 3 && !COMMON.contains(&w.as_str()))
+        .map(|w| w.chars().take(STEM).collect())
+        .collect()
 }
 
 fn write(path: &Path, text: &str) -> io::Result<()> {
@@ -139,6 +177,22 @@ mod tests {
         let again = store(tmp.path());
         assert_eq!(again.get("project").unwrap(), "Check: `cargo test -q`");
         assert!(again.prompt_section().contains("## persona (how you should behave)\n(empty)"));
+    }
+
+    #[test]
+    fn recall_finds_lines_that_share_words_with_the_question() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut memory = store(tmp.path());
+        memory
+            .set("project", "# Project\n- Run the tests of this crate with `cargo test -q`.\n- Prices are in cents.")
+            .unwrap();
+        assert_eq!(
+            memory.recall("How do I run the tests of this crate? One line."),
+            ["Run the tests of this crate with `cargo test -q`."]
+        );
+        assert_eq!(memory.recall("What is in cents?"), ["Prices are in cents."]);
+        assert!(memory.recall("Почини парсер").is_empty());
+        assert!(memory.recall("?").is_empty());
     }
 
     #[test]

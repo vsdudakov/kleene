@@ -139,7 +139,14 @@ impl Engine<'_> {
         for f in &whole {
             run.context.saw(f);
         }
-        let message = if block.is_empty() { run.task.clone() } else { format!("{}\n\n{block}", run.task) };
+        let recalled = self.memory.recall(&run.task);
+        let mut message = run.task.clone();
+        if !recalled.is_empty() {
+            message.push_str(&format!("\n\nFrom memory:\n{}", recalled.join("\n")));
+        }
+        if !block.is_empty() {
+            message.push_str(&format!("\n\n{block}"));
+        }
         run.conversation.push_user(&message);
     }
 
