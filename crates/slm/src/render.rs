@@ -17,6 +17,8 @@ const UNDER: &str = "     ";
 pub struct Options {
     /// Reasoning in full instead of one line.
     pub reasoning: bool,
+    /// Keys can change what is shown (the interactive UI).
+    pub interactive: bool,
 }
 
 /// The lines an event leaves in the scrollback; most events leave none.
@@ -48,10 +50,8 @@ pub fn user(text: &str) -> Vec<Line> {
 
 fn thought(text: &str, seconds: f64, options: Options) -> Vec<Line> {
     if !options.reasoning {
-        return vec![
-            Line::styled(format!("∴ Thought for {seconds:.0}s (ctrl+r to expand)"), style::dim()),
-            Line::default(),
-        ];
+        let hint = if options.interactive { " (ctrl+r to expand)" } else { "" };
+        return vec![Line::styled(format!("∴ Thought for {seconds:.0}s{hint}"), style::dim()), Line::default()];
     }
     let mut lines = vec![Line::styled("∴ Thinking…", style::dim())];
     lines.extend(
@@ -246,8 +246,11 @@ mod tests {
 
     #[test]
     fn reasoning_collapses_and_counts_read_well() {
-        assert_eq!(texts(&thought("a\nb", 3.2, Options::default()))[0], "∴ Thought for 3s (ctrl+r to expand)");
-        assert_eq!(texts(&thought("a\nb", 3.2, Options { reasoning: true })).len(), 4);
+        assert_eq!(
+            texts(&thought("a\nb", 3.2, Options { reasoning: false, interactive: true }))[0],
+            "∴ Thought for 3s (ctrl+r to expand)"
+        );
+        assert_eq!(texts(&thought("a\nb", 3.2, Options { reasoning: true, interactive: true })).len(), 4);
         assert_eq!(thousands(4100), "4.1K");
         assert_eq!(texts(&answer("**Готово**"))[0], "⏺ Готово");
     }

@@ -239,7 +239,7 @@ impl App {
 
     fn on_core(&mut self, e: &Event) -> Result<()> {
         self.track(e)?;
-        let lines = render::event(e, Options { reasoning: self.reasoning });
+        let lines = render::event(e, Options { reasoning: self.reasoning, interactive: true });
         self.print(&lines)?;
         if self.busy.is_none()
             && let Some(next) = self.queued.pop_front()
