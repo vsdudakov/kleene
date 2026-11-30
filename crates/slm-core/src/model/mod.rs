@@ -100,6 +100,8 @@ impl ToolCall {
 pub struct Usage {
     pub prompt: u64,
     pub completion: u64,
+    /// Prompt tokens the engine served from its prefix cache, when it says.
+    pub cached: Option<u64>,
 }
 
 /// One model answer, put together from its stream.

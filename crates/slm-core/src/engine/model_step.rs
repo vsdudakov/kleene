@@ -26,7 +26,11 @@ impl Engine<'_> {
         self.prepare(step, run);
         let reply = self.ask(step, run)?;
         self.read_reply(&reply, run);
-        run.conversation.push_reply(&reply);
+        if self.config.replay_reasoning && !reply.tool_calls.is_empty() {
+            run.conversation.push_reply_with_reasoning(&reply);
+        } else {
+            run.conversation.push_reply(&reply);
+        }
         if reply.interrupted {
             return Err(Stop::Cancelled);
         }
@@ -95,11 +99,13 @@ impl Engine<'_> {
         self.io.emit(Event::ModelStarted { effort });
         let started = Instant::now();
         let mut thinking_ended: Option<Instant> = None;
+        let mut first_token: Option<Instant> = None;
         let mut tokens = 0u64;
         let mut phase = Phase::Thinking;
         let io = &mut *self.io;
         let answer = self.model.complete(&request, self.interrupt, &mut |delta| {
             tokens += 1;
+            first_token.get_or_insert_with(Instant::now);
             let now = match delta {
                 Delta::Reasoning(_) => Phase::Thinking,
                 Delta::Text(_) => Phase::Writing,
@@ -117,6 +123,15 @@ impl Engine<'_> {
         run.stats.model_calls += 1;
         run.facts.count("turns", 1);
         let usage = reply.usage.unwrap_or_default();
+        let ttft = first_token.map_or(0, |t| t.duration_since(started).as_millis() as u64);
+        let cost = Event::ModelUsage {
+            ttft_ms: ttft,
+            ms: started.elapsed().as_millis() as u64,
+            prompt: usage.prompt,
+            cached: usage.cached,
+            completion: usage.completion,
+        };
+        run.log.write(&cost);
         run.stats.tokens_sent += usage.prompt;
         run.stats.tokens_received += if usage.completion > 0 { usage.completion } else { tokens };
         if !reply.reasoning.trim().is_empty() {

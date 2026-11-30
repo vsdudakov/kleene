@@ -88,6 +88,7 @@ fn config(root: &Path, check: &str) -> Config {
         instructions: Vec::new(),
         sessions_dir: None,
         settings_files: Vec::new(),
+        replay_reasoning: false,
         max_agents: 4,
     }
 }

@@ -30,18 +30,13 @@ when = "loop.detected"
 to = "work"
 note = "You already made that exact call; its result is above. Do something else."
 
-# A failing check makes the next call think harder; after a pass, the summary needs little.
+# A failing check makes the next call think harder. Effort is part of the
+# prompt's tail: changing it re-reads the conversation, so it changes rarely.
 [[rules]]
 from = "work"
 when = "model.called_tools & check.fails"
 to = "work"
 effort = "high"
-
-[[rules]]
-from = "work"
-when = "model.called_tools & check.passes"
-to = "work"
-effort = "low"
 
 [[rules]]
 from = "work"

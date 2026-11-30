@@ -36,6 +36,8 @@ pub struct Config {
     pub mode: Mode,
     /// Instruction files (`CLAUDE.md`, `AGENTS.md`) for the system prompt, in order.
     pub instructions: Vec<PathBuf>,
+    /// Send a tool-calling reply's reasoning back with it (measured: see TASKS.md).
+    pub replay_reasoning: bool,
     /// How many agents run at once; more wait in a queue.
     pub max_agents: usize,
     /// When a task is split into parallel units.

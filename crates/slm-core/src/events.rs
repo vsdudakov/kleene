@@ -25,6 +25,15 @@ pub enum Event {
         phase: Phase,
         tokens: u64,
     },
+    /// What one model call cost: the time to its first token, its whole
+    /// time, and its tokens (with those served from the prefix cache).
+    ModelUsage {
+        ttft_ms: u64,
+        ms: u64,
+        prompt: u64,
+        cached: Option<u64>,
+        completion: u64,
+    },
     /// The reasoning of one reply, once it is complete.
     Thought {
         text: String,

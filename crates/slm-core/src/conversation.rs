@@ -58,6 +58,16 @@ impl Conversation {
         self.messages.push(json!({"role": "user", "content": text}));
     }
 
+    /// The reply with its reasoning, for a model that continues a tool-calling
+    /// turn from its own reasoning (see `Config::replay_reasoning`).
+    pub fn push_reply_with_reasoning(&mut self, reply: &Reply) {
+        let mut message = reply.message();
+        if !reply.reasoning.is_empty() {
+            message["reasoning_content"] = Value::String(reply.reasoning.clone());
+        }
+        self.messages.push(message);
+    }
+
     pub fn push_reply(&mut self, reply: &Reply) {
         self.messages.push(reply.message());
     }

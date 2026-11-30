@@ -35,6 +35,9 @@ struct Cli {
     /// Edits and commands go ahead without asking.
     #[arg(long, global = true)]
     auto: bool,
+    /// Send a tool-calling reply's reasoning back to the model with it.
+    #[arg(long, global = true)]
+    replay_reasoning: bool,
     /// Never split a task into parallel units.
     #[arg(long, global = true)]
     no_split: bool,
@@ -128,6 +131,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         protect,
         mode,
         max_agents: cli.agents,
+        replay_reasoning: cli.replay_reasoning,
         split: !cli.no_split,
     };
     let asked = if cli.auto { Mode::Auto } else { Mode::Ask };

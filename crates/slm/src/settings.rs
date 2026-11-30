@@ -19,6 +19,7 @@ pub struct Choices {
     pub protect: Vec<String>,
     pub mode: Mode,
     pub max_agents: usize,
+    pub replay_reasoning: bool,
     /// Whether tasks may be split into parallel units.
     pub split: bool,
 }
@@ -48,6 +49,7 @@ pub fn config(choices: Choices) -> Config {
             Some(&home.join(".config/slm/AGENTS.md")),
         ),
         max_agents: choices.max_agents,
+        replay_reasoning: choices.replay_reasoning,
         split: SplitConfig { enabled: choices.split, ..SplitConfig::default() },
         root,
     }

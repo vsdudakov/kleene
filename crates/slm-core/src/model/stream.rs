@@ -50,6 +50,7 @@ impl Accumulator {
             self.reply.usage = Some(Usage {
                 prompt: usage["prompt_tokens"].as_u64().unwrap_or(0),
                 completion: usage["completion_tokens"].as_u64().unwrap_or(0),
+                cached: usage["prompt_tokens_details"]["cached_tokens"].as_u64(),
             });
         }
         let Some(choice) = chunk["choices"].get(0) else { return out };
@@ -150,7 +151,7 @@ mod tests {
         assert_eq!(reply.tool_calls[0].name, "read");
         assert_eq!(reply.tool_calls[0].args()["path"], "a");
         assert_eq!(reply.finish.as_deref(), Some("tool_calls"));
-        assert_eq!(reply.usage, Some(Usage { prompt: 23, completion: 5 }));
+        assert_eq!(reply.usage, Some(Usage { prompt: 23, completion: 5, cached: None }));
         let message = reply.message();
         assert_eq!(message["tool_calls"][0]["function"]["name"], "read");
         assert!(message.get("reasoning").is_none());
