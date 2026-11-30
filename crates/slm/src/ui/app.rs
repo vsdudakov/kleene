@@ -63,10 +63,19 @@ pub struct App {
     root: std::path::PathBuf,
     /// The project's files, read at the first `@`.
     files: Option<Vec<String>>,
+    /// Custom commands from `.slm/commands/` and the user's.
+    custom: Vec<slm_core::commands::CustomCommand>,
 }
 
 impl App {
-    pub fn new(mut agents: Agents, live: Live, mode: Mode, effort: Effort, root: std::path::PathBuf) -> App {
+    pub fn new(
+        mut agents: Agents,
+        live: Live,
+        mode: Mode,
+        effort: Effort,
+        root: std::path::PathBuf,
+        custom: Vec<slm_core::commands::CustomCommand>,
+    ) -> App {
         let main = agents.add(MAIN, None);
         App {
             agents,
@@ -89,6 +98,7 @@ impl App {
             last_esc: None,
             root,
             files: None,
+            custom,
         }
     }
 
@@ -375,7 +385,17 @@ impl App {
     fn suggestions(&self) -> Vec<(String, String)> {
         let text = self.editor.text();
         if text.starts_with('/') {
-            return slash::suggestions(text);
+            let mut all = slash::suggestions(text);
+            let word = text.split_whitespace().next().unwrap_or(text);
+            if !text.contains(' ') {
+                all.extend(
+                    self.custom
+                        .iter()
+                        .filter(|c| format!("/{}", c.name).starts_with(word))
+                        .map(|c| (format!("/{}", c.name), c.description.clone())),
+                );
+            }
+            return all;
         }
         match (mentions::typed(text), &self.files) {
             (Some((_, query)), Some(files)) => mentions::fuzzy(files, query, MOST_SUGGESTIONS)
@@ -472,7 +492,11 @@ impl App {
 
     /// Carries out a typed line for agent `id` (the one in view, or one whose queue it waited in).
     fn start_in(&mut self, id: AgentId, text: &str) -> Result<()> {
-        let command = match slash::parse(text) {
+        let parsed = match self.custom_command(text) {
+            Some(start) => Some(Parsed::Core(start)),
+            None => slash::parse(text),
+        };
+        let command = match parsed {
             None => Command::Start { flow: CHAT.into(), task: text.trim().to_string() },
             Some(Parsed::Core(c)) => c,
             Some(Parsed::Help) => return self.print(&super::help_lines()),
@@ -501,6 +525,14 @@ impl App {
             self.agents.send(id, command);
         }
         Ok(())
+    }
+
+    /// A typed `/name args` as the start of the custom command `name`.
+    fn custom_command(&self, text: &str) -> Option<Command> {
+        let rest = text.trim().strip_prefix('/')?;
+        let (name, args) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+        let c = self.custom.iter().find(|c| c.name == name)?;
+        Some(Command::Start { flow: c.flow.clone(), task: c.task(args) })
     }
 
     fn agent_list(&self) -> Vec<Line> {

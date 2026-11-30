@@ -26,6 +26,8 @@ pub struct Config {
     pub runs_dir: Option<PathBuf>,
     /// Where chat conversations are kept for resuming; `None` keeps none.
     pub sessions_dir: Option<PathBuf>,
+    /// Directories of custom commands (`*.md`), the project's first.
+    pub command_dirs: Vec<PathBuf>,
     /// Settings files with permission rules, the user's first; "don't ask
     /// again" writes to the last (the project's).
     pub settings_files: Vec<PathBuf>,

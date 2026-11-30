@@ -10,6 +10,7 @@ pub mod agents;
 pub mod bench;
 pub mod budget;
 pub mod code_index;
+pub mod commands;
 pub mod config;
 pub mod conversation;
 pub mod engine;

@@ -28,11 +28,12 @@ use std::io::{self, Write};
 pub fn run(config: Config, inline: bool, resume: Option<slm_core::Command>) -> Result<()> {
     let header = header(&config, inline);
     let (mode, effort, root) = (config.mode, config.effort, config.root.clone());
+    let custom = slm_core::commands::load(&config.command_dirs);
     let shared = Shared::new(&config);
     let agents = Agents::new(config, shared);
     let _terminal = Terminal::enter()?;
     let live = if inline { Live::inline() } else { Live::anchored(&mut io::stdout())? };
-    let mut app = App::new(agents, live, mode, effort, root);
+    let mut app = App::new(agents, live, mode, effort, root, custom);
     app.print(&header)?;
     if let Some(command) = resume {
         app.send_main(command);

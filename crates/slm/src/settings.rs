@@ -39,6 +39,7 @@ pub fn config(choices: Choices) -> Config {
         flow_dirs: flow_dirs(&home, &root),
         runs_dir: Some(root.join(".slm/runs")),
         sessions_dir: Some(root.join(".slm/sessions")),
+        command_dirs: vec![root.join(".slm/commands"), home.join(".config/slm/commands")],
         settings_files: vec![home.join(".config/slm/settings.json"), root.join(".slm/settings.json")],
         check: choices.check,
         protect: choices.protect,
