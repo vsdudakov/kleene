@@ -82,11 +82,30 @@ pub fn gather(
     whole_lines: usize,
     max_chars: usize,
 ) -> Gathered {
-    let mut files = named_files(root, output);
-    let named = files.clone();
+    let mut focus = Focus::default();
+    for c in PATH.captures_iter(output) {
+        let path = c[1].trim_start_matches("./").to_string();
+        if root.join(&path).is_file() {
+            let line = c.get(2).and_then(|l| l.as_str().parse::<usize>().ok());
+            focus.add(&path, line.map(|l| (l.saturating_sub(WINDOW), l + WINDOW)));
+        }
+    }
+    let named: Vec<String> = focus.files.clone();
+    for failure in crate::split::failures(output) {
+        let name = failure.test.rsplit("::").next().unwrap_or(&failure.test).to_string();
+        for hit in index.symbol(&name).into_iter().filter(|h| named.contains(&h.path)) {
+            let line = hit.line as usize;
+            focus.add(&hit.path, Some((line.saturating_sub(2), line + BODY)));
+        }
+    }
+    // In a workspace, definitions come from the crates the failure is in, not every crate's namesakes.
+    let workspace = std::fs::read_to_string(root.join("Cargo.toml")).is_ok_and(|t| t.contains("[workspace]"));
+    let crates: Vec<&str> =
+        if workspace { named.iter().filter_map(|p| p.split('/').next()).collect() } else { Vec::new() };
     let mut names = Vec::new();
     for path in &named {
-        for n in called_names(&std::fs::read_to_string(root.join(path)).unwrap_or_default()) {
+        let text = std::fs::read_to_string(root.join(path)).unwrap_or_default();
+        for n in called_names(&focus.text_of(path, &text, whole_lines)) {
             if !names.contains(&n) {
                 names.push(n);
             }
@@ -95,17 +114,98 @@ pub fn gather(
     for name in names.iter().take(MOST_NAMES) {
         for hit in index.symbol(name) {
             let is_definition = hit.kind.as_deref().is_some_and(|k| DEFINITIONS.contains(&k));
-            if is_definition && SOURCE.iter().any(|s| hit.path.ends_with(s)) && !files.contains(&hit.path) {
-                files.push(hit.path);
+            let same_crate = crates.is_empty() || crates.iter().any(|c| hit.path.starts_with(&format!("{c}/")));
+            if is_definition && same_crate && SOURCE.iter().any(|s| hit.path.ends_with(s)) {
+                let line = hit.line as usize;
+                focus.add(&hit.path, Some((line.saturating_sub(3), line + BODY)));
             }
         }
     }
     for f in imports::entry_closure(root, check) {
-        if !files.contains(&f) {
-            files.push(f);
+        focus.add(&f, None);
+    }
+    focus.render(root, whole_lines, max_chars)
+}
+
+/// How many lines around a line the output names are shown.
+const WINDOW: usize = 25;
+/// How many lines of a definition are shown from its first line.
+const BODY: usize = 45;
+
+/// The files to show, and for a large file the line ranges that matter.
+#[derive(Default)]
+struct Focus {
+    files: Vec<String>,
+    ranges: std::collections::BTreeMap<String, Vec<(usize, usize)>>,
+}
+
+impl Focus {
+    fn add(&mut self, path: &str, range: Option<(usize, usize)>) {
+        if !self.files.iter().any(|f| f == path) {
+            self.files.push(path.to_string());
+        }
+        if let Some(r) = range {
+            self.ranges.entry(path.to_string()).or_default().push(r);
         }
     }
-    shown(root, files, whole_lines, max_chars)
+
+    /// The 1-based ranges of a file to show, merged; the whole file when it is small.
+    fn spans(&self, path: &str, total: usize, whole_lines: usize) -> Vec<(usize, usize)> {
+        let mut ranges = self.ranges.get(path).cloned().unwrap_or_default();
+        if total <= whole_lines || ranges.is_empty() {
+            return vec![(1, total.min(whole_lines.max(1)))];
+        }
+        ranges.sort_unstable();
+        let mut merged: Vec<(usize, usize)> = Vec::new();
+        for (a, b) in ranges {
+            let (a, b) = (a.max(1), b.min(total));
+            match merged.last_mut() {
+                Some(last) if a <= last.1 + 1 => last.1 = last.1.max(b),
+                _ => merged.push((a, b)),
+            }
+        }
+        merged
+    }
+
+    fn text_of(&self, path: &str, text: &str, whole_lines: usize) -> String {
+        let lines: Vec<&str> = text.lines().collect();
+        self.spans(path, lines.len(), whole_lines)
+            .iter()
+            .map(|&(a, b)| lines[a - 1..b.min(lines.len())].join("\n"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn render(&self, root: &Path, whole_lines: usize, max_chars: usize) -> Gathered {
+        let mut out = Gathered::default();
+        let mut blocks = Vec::new();
+        let mut size = 0;
+        for path in &self.files {
+            let Ok(text) = std::fs::read_to_string(root.join(path)) else { continue };
+            let lines: Vec<&str> = text.lines().collect();
+            let spans = self.spans(path, lines.len(), whole_lines);
+            let whole = spans == [(1, lines.len())];
+            let mut file_blocks = Vec::new();
+            for (a, b) in spans {
+                let body = lines[a - 1..b.min(lines.len())].join("\n");
+                let head = if whole {
+                    format!("### {path}")
+                } else {
+                    format!("### {path}, lines {a}–{b} of {}", lines.len())
+                };
+                file_blocks.push(format!("{head}\n```\n{}\n```", body.trim_end()));
+            }
+            let block = file_blocks.join("\n\n");
+            if size + block.len() > max_chars {
+                continue;
+            }
+            size += block.len();
+            blocks.push(block);
+            out.files.push(path.clone());
+        }
+        out.source = blocks.join("\n\n");
+        out
+    }
 }
 
 /// The files as one text of `### path` blocks, as many as fit.
@@ -175,6 +275,18 @@ mod tests {
         assert!(g.source.starts_with("### src/cart.rs\n```\nfn total()"));
         let tight = gather(tmp.path(), output, "cargo test -q", &Index, 250, 60);
         assert_eq!(tight.files, ["src/cart.rs"]);
+    }
+
+    #[test]
+    fn a_large_file_is_shown_around_the_failure_not_from_its_top() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::create_dir(tmp.path().join("src")).unwrap();
+        let mut text: Vec<String> = (1..=400).map(|i| format!("// filler {i}")).collect();
+        text[299] = "fn broken() { wrong() }".into();
+        fs::write(tmp.path().join("src/big.rs"), text.join("\n")).unwrap();
+        let g = gather(tmp.path(), "panicked at src/big.rs:300:5", "cargo test -q", &Index, 250, 40_000);
+        assert!(g.source.starts_with("### src/big.rs, lines 275–325 of 400"), "{}", &g.source[..80]);
+        assert!(g.source.contains("fn broken()") && !g.source.contains("// filler 1\n"));
     }
 
     #[test]
