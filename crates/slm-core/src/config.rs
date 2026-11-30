@@ -4,6 +4,7 @@
 use crate::budget::Budget;
 use crate::memory::MemoryDirs;
 use crate::model::Effort;
+pub use crate::split::SplitConfig;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::time::Duration;
@@ -30,6 +31,8 @@ pub struct Config {
     pub mode: Mode,
     /// How many agents run at once; more wait in a queue.
     pub max_agents: usize,
+    /// When a task is split into parallel units.
+    pub split: SplitConfig,
 }
 
 /// The OpenAI-compatible endpoint.

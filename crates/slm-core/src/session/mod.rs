@@ -11,16 +11,15 @@ pub use channel::{Handle, spawn};
 use crate::code_index::{AstIndex, CodeIndex};
 use crate::config::{Config, Mode};
 use crate::conversation::Conversation;
-use crate::engine::{Engine, Io, Permissions};
+use crate::engine::{Engine, Io, Permissions, WriteAccess};
 use crate::events::{Command, Event, RunResult, Stats, Status, Tone};
 use crate::flow::Library;
-use crate::flow::{Flow, Step};
 use crate::interrupt::Interrupt;
 use crate::leases::{Lease, Leases, Scope};
 use crate::memory::MemoryStore;
 use crate::model::Model;
 use crate::model::http::HttpModel;
-use crate::tools::Effect;
+use crate::split::Unit;
 use crate::tools::builtin::Builtin;
 use crate::tools::{ToolProvider, ToolRegistry};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -138,6 +137,9 @@ impl Session {
             Command::Start { flow, task } => {
                 self.run(&flow, &task, io, interrupt);
             }
+            Command::StartUnit { unit } => {
+                self.run_unit(&unit, io, interrupt);
+            }
             Command::SetEffort { effort } => {
                 self.config.effort = effort;
                 let mode = io.mode();
@@ -164,6 +166,23 @@ impl Session {
     /// Runs a flow to its end. The chat flow continues the session's
     /// conversation; any other starts a conversation of its own.
     pub fn run(&mut self, flow_name: &str, task: &str, io: &mut dyn Io, interrupt: &Interrupt) -> RunResult {
+        self.run_with(flow_name, task, None, io, interrupt)
+    }
+
+    /// Runs one unit of a split: its flow on its task, with its own check,
+    /// a lease on its files only, and edits refused outside them.
+    pub fn run_unit(&mut self, unit: &Unit, io: &mut dyn Io, interrupt: &Interrupt) -> RunResult {
+        self.run_with(&unit.flow, &unit.task, Some(unit), io, interrupt)
+    }
+
+    fn run_with(
+        &mut self,
+        flow_name: &str,
+        task: &str,
+        unit: Option<&Unit>,
+        io: &mut dyn Io,
+        interrupt: &Interrupt,
+    ) -> RunResult {
         interrupt.reset();
         let flow = match self.library.flow(flow_name, &self.tools.names()) {
             Ok(flow) => flow,
@@ -180,15 +199,17 @@ impl Session {
         };
         let root = &self.config.root;
         let repo_map = self.shared.repo_map.get_or_init(|| prompt::repo_map(root));
-        let _lease = if io.mode() != Mode::Plan && flow_writes(&flow, &self.tools) {
-            match self.write_lease(io, interrupt) {
-                Some(lease) => Some(lease),
-                None => return ended(flow_name, Status::Cancelled, "cancelled while waiting for the write lease", io),
-            }
-        } else {
-            None
+        let mut access = LeaseKeeper {
+            leases: Arc::clone(&self.shared.leases),
+            holder: self.holder,
+            scope: unit.map_or(Scope::Whole, |u| Scope::Files(u.files.clone())),
+            held: None,
         };
         let model = self.shared.model();
+        let mut config = self.config.clone();
+        if let Some(check) = unit.and_then(|u| u.check.clone()) {
+            config.check = Some(check);
+        }
         let system = prompt::system_prompt(&flow, &self.library, &memory, repo_map);
         let mut own = None;
         let conversation = if flow.name == CHAT {
@@ -202,10 +223,12 @@ impl Session {
             index: self.shared.index.as_ref(),
             memory: &memory,
             library: &self.library,
-            config: &self.config,
+            config: &config,
             io,
             permissions: &mut self.permissions,
             interrupt,
+            unit: unit.map(|u| u.files.as_slice()),
+            access: &mut access,
         };
         engine.run(&flow, conversation, &task)
     }
@@ -242,25 +265,28 @@ impl Session {
     }
 }
 
-impl Session {
-    /// The whole repository's write lease, waiting (and saying so) while another run holds it.
-    fn write_lease(&self, io: &mut dyn Io, interrupt: &Interrupt) -> Option<Lease> {
-        if let Some(lease) = self.shared.leases.try_take(self.holder, Scope::Whole) {
-            return Some(lease);
-        }
-        io.emit(Event::Waiting { reason: "another run is changing files: waiting for the write lease".into() });
-        self.shared.leases.take(self.holder, Scope::Whole, interrupt)
-    }
+/// A run's write lease: taken at its first change, held to its end — the
+/// whole repository, or a unit's files.
+struct LeaseKeeper {
+    leases: Arc<Leases>,
+    holder: u64,
+    scope: Scope,
+    held: Option<Lease>,
 }
 
-/// Whether a flow can change files: one of its model states offers a tool that changes them.
-fn flow_writes(flow: &Flow, tools: &ToolRegistry) -> bool {
-    flow.states.values().any(|step| match step {
-        Step::Model(m) => {
-            !m.read_only && m.tools.iter().any(|t| tools.find(t).is_some_and(|s| s.effect == Effect::Change))
+impl WriteAccess for LeaseKeeper {
+    fn ensure(&mut self, io: &mut dyn Io, interrupt: &Interrupt) -> bool {
+        if self.held.is_some() {
+            return true;
         }
-        _ => false,
-    })
+        self.held = self.leases.try_take(self.holder, self.scope.clone()).or_else(|| {
+            io.emit(Event::Waiting {
+                reason: "another run is changing these files: waiting for the write lease".into(),
+            });
+            self.leases.take(self.holder, self.scope.clone(), interrupt)
+        });
+        self.held.is_some()
+    }
 }
 
 fn failed(flow: &str, why: &str, io: &mut dyn Io) -> RunResult {

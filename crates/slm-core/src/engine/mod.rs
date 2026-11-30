@@ -8,7 +8,7 @@ mod io;
 mod log;
 mod model_step;
 
-pub use io::{Io, Permissions};
+pub use io::{Io, Permissions, WriteAccess};
 
 use crate::code_index::CodeIndex;
 use crate::config::Config;
@@ -38,6 +38,10 @@ pub struct Engine<'a> {
     pub io: &'a mut dyn Io,
     pub permissions: &'a mut Permissions,
     pub interrupt: &'a Interrupt,
+    /// The files of the unit this run is, when it is one: it changes only
+    /// these and never splits again.
+    pub unit: Option<&'a [String]>,
+    pub access: &'a mut dyn WriteAccess,
 }
 
 /// Why a step ends the run early.
@@ -73,6 +77,8 @@ pub(crate) struct Run<'c> {
     pub draft: Option<String>,
     /// The changes under review, as shown to the model.
     pub diff: Vec<harness::diff::FileDiff>,
+    /// What the units of a split came to.
+    pub children: Vec<(crate::split::Unit, RunResult)>,
 }
 
 impl Engine<'_> {
@@ -103,6 +109,7 @@ impl Engine<'_> {
             waited: Duration::ZERO,
             draft: None,
             diff: Vec::new(),
+            children: Vec::new(),
         };
         let started_event = Event::RunStarted { run: run.id.clone(), flow: flow.name.clone() };
         self.emit(&mut run, started_event);

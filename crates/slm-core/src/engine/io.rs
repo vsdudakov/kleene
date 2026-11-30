@@ -3,6 +3,7 @@
 
 use crate::config::Mode;
 use crate::events::{Answer, Event};
+use crate::interrupt::Interrupt;
 use crate::tools::{Admission, Diff, Effect, Gate, ToolSpec, ToolView, read_only};
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -15,6 +16,14 @@ pub trait Io {
     fn answer(&mut self, id: u64) -> Answer;
     /// The mode now; the person may change it while a run works.
     fn mode(&mut self) -> Mode;
+}
+
+/// The right to change files, taken at the first change a run makes (so a
+/// run that only reads, or hands its work to units, never holds it).
+pub trait WriteAccess {
+    /// Holds the write lease from now to the run's end; `false` when the
+    /// run was cancelled while waiting for it.
+    fn ensure(&mut self, io: &mut dyn Io, interrupt: &Interrupt) -> bool;
 }
 
 /// Yeses that last the session.
@@ -33,6 +42,10 @@ pub(super) struct Asker<'a> {
     pub waited: &'a mut Duration,
     /// The step only reads: no edit, no command that may change something.
     pub read_only: bool,
+    /// A unit's files: changes anywhere else are refused.
+    pub scope: Option<&'a [String]>,
+    pub access: &'a mut dyn WriteAccess,
+    pub interrupt: &'a Interrupt,
     pub log: &'a mut dyn FnMut(&Event),
 }
 
@@ -45,7 +58,28 @@ impl Asker<'_> {
 
 impl Gate for Asker<'_> {
     fn admit(&mut self, spec: &ToolSpec, title: &str, args: &Value) -> Admission {
+        let admission = self.decide(spec, title, args);
+        let command = args.get("command").and_then(Value::as_str).unwrap_or_default().trim();
+        let writes =
+            spec.effect == Effect::Change || (spec.effect == Effect::Execute && !read_only::is_read_only(command));
+        if admission == Admission::Allow && writes && !self.access.ensure(&mut *self.io, self.interrupt) {
+            return Admission::Refuse("Cancelled while waiting for the write lease.".into());
+        }
+        admission
+    }
+}
+
+impl Asker<'_> {
+    fn decide(&mut self, spec: &ToolSpec, title: &str, args: &Value) -> Admission {
         let command = args.get("command").and_then(Value::as_str).unwrap_or_default().trim().to_string();
+        if let Some(files) = self.scope
+            && spec.effect == Effect::Change
+        {
+            let path = args.get("path").and_then(Value::as_str).unwrap_or_default().trim_start_matches("./");
+            if !files.iter().any(|f| f == path) {
+                return Admission::Refuse(format!("This unit may only change {}.", files.join(", ")));
+            }
+        }
         if self.read_only {
             let reads =
                 spec.effect == Effect::Observe || (spec.effect == Effect::Execute && read_only::is_read_only(&command));
@@ -92,6 +126,7 @@ impl Gate for Asker<'_> {
                 }
                 Admission::Allow
             }
+            Answer::Results { .. } => Admission::Refuse("The person did not answer.".into()),
             Answer::No { say } => Admission::Refuse(match say.filter(|s| !s.trim().is_empty()) {
                 Some(say) => format!("The person said no, and: {say}"),
                 None => "The person said no. Stop and wait for what they say next.".into(),

@@ -69,7 +69,7 @@ fn row(a: &AgentInfo, index: usize, selected: bool, viewed: bool, tick: usize, w
 
 fn glyph(status: AgentStatus, tick: usize) -> (&'static str, crossterm::style::Color) {
     match status {
-        AgentStatus::Running => (SPINNER[tick % SPINNER.len()], style::accent()),
+        AgentStatus::Running | AgentStatus::WaitingForUnits => (SPINNER[tick % SPINNER.len()], style::accent()),
         AgentStatus::WaitingForYou => ("⏸", style::warning()),
         AgentStatus::WaitingForLease | AgentStatus::Queued | AgentStatus::Idle => ("·", style::dim_color()),
         AgentStatus::Done => ("✓", style::success()),
@@ -85,6 +85,7 @@ fn detail(a: &AgentInfo, viewed: bool) -> String {
         AgentStatus::Queued => "queued · ",
         AgentStatus::WaitingForLease => "waiting for the write lease · ",
         AgentStatus::WaitingForYou => "needs you · ",
+        AgentStatus::WaitingForUnits => "waiting for its units · ",
         _ => "",
     };
     let seen = if viewed { " · shown" } else { "" };

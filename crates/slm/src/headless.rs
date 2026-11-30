@@ -75,3 +75,32 @@ impl Io for JsonLines {
         self.mode
     }
 }
+
+/// Runs a flow through the agents supervisor, so its units can run in
+/// parallel; prints the run's own events and one line per unit.
+pub fn run(config: slm_core::Config, flow: &str, task: &str) -> slm_core::RunResult {
+    let mode = config.mode;
+    let shared = slm_core::Shared::new(&config);
+    let mut agents = slm_core::agents::Agents::new(config, shared);
+    let root = agents.start(flow, task, None);
+    let mut printer = Printer::new(mode, false);
+    let mut show = |id: slm_core::agents::AgentId, e: &Event| {
+        if id == root {
+            printer.emit(e.clone());
+        } else if let Event::RunFinished { result } = e {
+            let text = format!("unit {}: {}", result.flow, result.status.word());
+            printer.emit(Event::Note { tone: slm_core::events::Tone::Info, text });
+        }
+    };
+    let answer = &mut |e: &Event| slm_core::agents::headless_answer(mode, e);
+    agents.wait(root, &mut show, answer).unwrap_or_else(|| slm_core::RunResult {
+        run: String::new(),
+        flow: flow.to_string(),
+        status: slm_core::Status::Failed,
+        reason: Some("the run ended without a result".into()),
+        summary: String::new(),
+        answer: String::new(),
+        files_changed: Vec::new(),
+        stats: slm_core::Stats::default(),
+    })
+}

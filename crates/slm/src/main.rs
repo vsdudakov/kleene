@@ -12,6 +12,7 @@ mod ui;
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use headless::{JsonLines, Printer};
+use slm_core::Io;
 use slm_core::events::Status;
 use slm_core::model::Effort;
 use slm_core::{Interrupt, Mode, Session, bench};
@@ -33,6 +34,9 @@ struct Cli {
     /// Edits and commands go ahead without asking.
     #[arg(long, global = true)]
     auto: bool,
+    /// Never split a task into parallel units.
+    #[arg(long, global = true)]
+    no_split: bool,
     /// How many agents run at once.
     #[arg(long, global = true, default_value_t = 4)]
     agents: usize,
@@ -117,6 +121,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         protect,
         mode,
         max_agents: cli.agents,
+        split: !cli.no_split,
     };
     let asked = if cli.auto { Mode::Auto } else { Mode::Ask };
     match cli.command {
@@ -127,26 +132,25 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Some(Action::Fix { task, check, protect }) => {
             // The fix flow's model only edits; its edits need no question.
             let mode = if cli.auto { Mode::Auto } else { Mode::AcceptEdits };
-            let mut session = Session::new(settings::config(choices(check, protect, mode)), Vec::new());
-            let result = session.run("fix", &task, &mut Printer::new(mode, false), &Interrupt::default());
+            let result = headless::run(settings::config(choices(check, protect, mode)), "fix", &task);
             Ok(exit(result.status))
         }
         Some(Action::Review { base, check }) => {
-            let mut session = Session::new(settings::config(choices(check, Vec::new(), asked)), Vec::new());
-            let result = session.run(
-                "review",
-                &review_task(base.as_deref()),
-                &mut Printer::new(asked, false),
-                &Interrupt::default(),
-            );
+            let config = settings::config(choices(check, Vec::new(), asked));
+            let result = headless::run(config, "review", &review_task(base.as_deref()));
             Ok(exit(result.status))
         }
         Some(Action::Run { flow, json, check, task }) => {
-            let mut session = Session::new(settings::config(choices(check, Vec::new(), asked)), Vec::new());
+            let config = settings::config(choices(check, Vec::new(), asked));
             let result = if json {
-                session.run(&flow, &task, &mut JsonLines { mode: asked }, &Interrupt::default())
+                Session::new(config, Vec::new()).run(
+                    &flow,
+                    &task,
+                    &mut JsonLines { mode: asked },
+                    &Interrupt::default(),
+                )
             } else {
-                let result = session.run(&flow, &task, &mut Printer::new(asked, false), &Interrupt::default());
+                let result = headless::run(config, &flow, &task);
                 println!("{}", result.report());
                 result
             };
@@ -187,7 +191,8 @@ fn run_bench(
     for task in tasks {
         for attempt in 1..=runs {
             let mut io = Printer::new(Mode::AcceptEdits, !verbose);
-            let t = bench::trial(task, attempt, flow, base, &scratch, &mut io).map_err(anyhow::Error::msg)?;
+            let mut show = |_: slm_core::agents::AgentId, e: &slm_core::Event| io.emit(e.clone());
+            let t = bench::trial(task, attempt, flow, base, &scratch, &mut show).map_err(anyhow::Error::msg)?;
             let verdict = if t.passed { "pass" } else { "FAIL" };
             println!(
                 "{:<12} run {attempt}: {verdict} ({:<9}) {:>6.1}s  {} model calls",

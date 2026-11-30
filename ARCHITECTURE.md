@@ -173,6 +173,41 @@ back to the main conversation, `x` cancels, 1–9 jump. A background agent's
 question marks it ⏸ and says so in the footer; it is answered in its view.
 `/agents` lists them.
 
+## Splitting into parallel units
+
+The harness — never the model — decides whether a task splits, from
+structure it can check (`split.rs`, pure; `harness:split` and
+`harness:merge`):
+
+- **review:** a diff of at least `split.review_lines` changed lines (300) is
+  grouped by file: files whose added code calls a symbol another changed file
+  defines stay in one group (ast-index, union–find). Each group is a
+  read-only review unit (`Files: …` in its task); `harness:merge` joins the
+  findings, one per `path:line`, bugs first.
+- **fix:** the failing check's output is split per failing test (cargo's
+  `---- test stdout ----` blocks, pytest's sections); each failure's files are
+  those it names plus the files defining what they call. Failures with
+  overlapping files are one unit. Each unit gets a narrowed check
+  (`cargo test -q -- <tests>`, `pytest <file>::<test>`); a check that cannot be
+  narrowed keeps the run sequential. After the units, the full check runs once
+  more; if it still fails, the normal fix loop takes over.
+- **work** (`/run work <task>`): the model first answers with a JSON plan
+  (goals and the files each touches); the harness resolves the files (paths,
+  else symbols through ast-index) and merges units that share a file or whose
+  files call each other's code; a unit naming no file cannot be checked and
+  is merged with the rest.
+
+`split::decide` runs units in parallel only when there are two or more and
+`(units − 1) × unit_secs` beats `overhead_secs`; the decision is one line
+("Running 2 units in parallel: …" / "Kept sequential: the diff is small").
+The engine emits `Delegated { id, units }` and waits for
+`Answer::Results`; `Agents` starts a child agent per unit (shown under its
+parent in the tray), each holding the write lease of its own files only, so
+units with disjoint files write at the same time; an edit outside a unit's
+files is refused. The parent gives its place up while it waits. Without a
+supervisor (`slm run --json`) the answer is not results and the run continues
+sequentially. Units never split again. `--no-split` turns it off.
+
 ## Flows
 
 Flows are looked up by name in `Config.flow_dirs` (the binary passes

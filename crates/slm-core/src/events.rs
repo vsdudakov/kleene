@@ -66,6 +66,12 @@ pub enum Event {
     RunFinished {
         result: RunResult,
     },
+    /// The run hands units to child agents and waits for [`Command::Answer`]
+    /// with [`Answer::Results`] under this id; any other answer runs them in sequence.
+    Delegated {
+        id: u64,
+        units: Vec<crate::split::Unit>,
+    },
     /// The session's settings, after a command changed them or on request.
     Settings {
         mode: Mode,
@@ -104,6 +110,10 @@ pub enum Command {
     },
     /// Stops the run in progress (an embedder also raises the interrupt).
     Cancel,
+    /// Runs one unit of a split: its own check, and edits only to its files.
+    StartUnit {
+        unit: crate::split::Unit,
+    },
     SetMode {
         mode: Mode,
     },
@@ -133,6 +143,10 @@ pub enum Answer {
     },
     Text {
         text: String,
+    },
+    /// The results of delegated units, in their order.
+    Results {
+        results: Vec<RunResult>,
     },
 }
 

@@ -33,10 +33,14 @@ pub enum Harness {
     GatherContext,
     /// Fetches what the model's `Need:` lines ask for.
     FetchNeeds,
+    /// Splits the task into independent units run by child agents, when it pays.
+    Split,
+    /// Puts the units' results together.
+    Merge,
 }
 
 impl Harness {
-    const ALL: [(&'static str, Harness); 8] = [
+    const ALL: [(&'static str, Harness); 10] = [
         ("check", Harness::Check),
         ("gather", Harness::Gather),
         ("context", Harness::Context),
@@ -45,6 +49,8 @@ impl Harness {
         ("gather_diff", Harness::GatherDiff),
         ("gather_context", Harness::GatherContext),
         ("fetch_needs", Harness::FetchNeeds),
+        ("split", Harness::Split),
+        ("merge", Harness::Merge),
     ];
 
     fn named(name: &str) -> Option<Harness> {

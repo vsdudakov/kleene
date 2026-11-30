@@ -18,6 +18,7 @@ pub const FLAGS: &[&str] = &[
     "person.declined",
     "diff.empty",
     "model.needs",
+    "split.ran",
 ];
 
 /// Counters the engine keeps for a run.

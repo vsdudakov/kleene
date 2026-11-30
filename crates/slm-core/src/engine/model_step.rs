@@ -181,6 +181,9 @@ impl Engine<'_> {
             next_id: &mut run.next_id,
             waited: &mut run.waited,
             read_only: step.read_only,
+            scope: self.unit,
+            access: &mut *self.access,
+            interrupt: self.interrupt,
             log: &mut write,
         };
         self.tools.call(call, &step.tools, &mut asker, &mut run.context)

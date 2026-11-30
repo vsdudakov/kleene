@@ -2,6 +2,7 @@
 //! This is the only place that reads the environment.
 
 use slm_core::budget::Budget;
+use slm_core::config::SplitConfig;
 use slm_core::memory::MemoryDirs;
 use slm_core::model::Effort;
 use slm_core::{Config, Endpoint, Limits, Mode};
@@ -18,6 +19,8 @@ pub struct Choices {
     pub protect: Vec<String>,
     pub mode: Mode,
     pub max_agents: usize,
+    /// Whether tasks may be split into parallel units.
+    pub split: bool,
 }
 
 pub fn config(choices: Choices) -> Config {
@@ -38,6 +41,7 @@ pub fn config(choices: Choices) -> Config {
         protect: choices.protect,
         mode: choices.mode,
         max_agents: choices.max_agents,
+        split: SplitConfig { enabled: choices.split, ..SplitConfig::default() },
         root,
     }
 }

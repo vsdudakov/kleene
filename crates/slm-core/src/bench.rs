@@ -9,12 +9,12 @@
 //! `expect` (`path:line`: the run passes only if its answer names that file
 //! within two lines).
 
+use crate::agents::{AgentId, Agents, headless_answer};
 use crate::config::Config;
-use crate::engine::Io;
-use crate::events::Status;
+use crate::events::{Event, Status};
 use crate::interrupt::Interrupt;
 use crate::process;
-use crate::session::Session;
+use crate::session::Shared;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::fs;
@@ -115,7 +115,7 @@ pub fn trial(
     flow: &str,
     base: &Config,
     scratch: &Path,
-    io: &mut dyn Io,
+    on_event: &mut dyn FnMut(AgentId, &Event),
 ) -> Result<Trial, String> {
     let copy = scratch.join(format!("{}-{attempt}", task.name));
     let _ = fs::remove_dir_all(&copy);
@@ -136,9 +136,15 @@ pub fn trial(
     config.root.clone_from(&copy);
     config.check.clone_from(&task.check);
     config.protect.extend(task.protect.iter().cloned());
-    let mut session = Session::new(config, Vec::new());
-    let result = session.run(task.flow.as_deref().unwrap_or(flow), &task.task, io, &Interrupt::default());
-    let found = task.expect.as_deref().is_none_or(|e| names_place(&result.answer, e));
+    let mode = config.mode;
+    let shared = Shared::new(&config);
+    let mut agents = Agents::new(config, shared);
+    let id = agents.start(task.flow.as_deref().unwrap_or(flow), &task.task, None);
+    let result = agents
+        .wait(id, on_event, &mut |e| headless_answer(mode, e))
+        .ok_or_else(|| format!("{} ended without a result", task.name))?;
+    let said = format!("{}\n{}", result.answer, result.summary);
+    let found = task.expect.as_deref().is_none_or(|e| names_place(&said, e));
     Ok(Trial {
         passed: result.status == Status::Done && found,
         task: task.name.clone(),

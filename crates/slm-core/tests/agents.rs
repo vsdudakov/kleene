@@ -6,7 +6,7 @@ use slm_core::code_index::{CodeIndex, Hit};
 use slm_core::config::{Config, Endpoint, Limits, Mode};
 use slm_core::events::Event;
 use slm_core::memory::MemoryDirs;
-use slm_core::model::{Delta, Effort, Model, ModelError, Reply, Request};
+use slm_core::model::{Delta, Effort, Model, ModelError, Reply, Request, ToolCall};
 use slm_core::{Interrupt, Shared};
 use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex};
@@ -31,7 +31,22 @@ impl Model for Gated {
         "gated"
     }
 
-    fn complete(&self, _: &Request<'_>, interrupt: &Interrupt, _: &mut dyn FnMut(&Delta)) -> Result<Reply, ModelError> {
+    fn complete(
+        &self,
+        request: &Request<'_>,
+        interrupt: &Interrupt,
+        _: &mut dyn FnMut(&Delta),
+    ) -> Result<Reply, ModelError> {
+        let has_tools = request.tools.as_array().is_some_and(|t| t.iter().any(|t| t["function"]["name"] == "edit"));
+        let edited = request.messages.iter().any(|m| m["role"] == "tool");
+        if has_tools && !edited {
+            let call = ToolCall {
+                id: "e".into(),
+                name: "edit".into(),
+                arguments: r#"{"path": "a.txt", "old": "old", "new": "new"}"#.into(),
+            };
+            return Ok(Reply { tool_calls: vec![call], ..Reply::default() });
+        }
         let mut open = self.open.lock().unwrap();
         while !*open && !interrupt.is_raised() {
             open = self.opened.wait_timeout(open, Duration::from_millis(20)).unwrap().0;
@@ -73,6 +88,7 @@ fn agents(root: &Path, cap: usize) -> (Agents, Arc<Gated>) {
         check: Some("false".into()),
         protect: Vec::new(),
         mode: Mode::Auto,
+        split: slm_core::config::SplitConfig::default(),
         max_agents: cap,
     };
     let model = Arc::new(Gated::default());
@@ -114,10 +130,12 @@ fn the_cap_queues_runs_and_events_carry_their_agent() {
 #[test]
 fn a_second_writing_run_waits_for_the_write_lease() {
     let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(tmp.path().join("a.txt"), "old\n").unwrap();
     let (mut agents, model) = agents(tmp.path(), 2);
     let a = agents.start("fix", "fix one", None);
     let mut events = Vec::new();
-    until(&mut agents, &mut events, |ag| ag.transcript(a).iter().any(|e| matches!(e, Event::ModelStarted { .. })));
+    let edited = |ag: &Agents| ag.transcript(a).iter().any(|e| matches!(e, Event::ToolFinished { ok: true, .. }));
+    until(&mut agents, &mut events, edited);
     let b = agents.start("fix", "fix two", None);
     until(&mut agents, &mut events, |ag| status(ag, b) == AgentStatus::WaitingForLease);
     let r = agents.start("review", "Review the changes.", None);

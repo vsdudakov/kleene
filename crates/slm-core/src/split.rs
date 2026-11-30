@@ -1,0 +1,310 @@
+//! Splitting a task into units that can run in parallel, from structure the
+//! harness can check: files that reference each other stay together, units
+//! that would write the same file are merged, and the split happens only when
+//! the expected saving beats its cost. Pure functions; the engine and the
+//! agents supervisor do the running.
+
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+use std::sync::LazyLock;
+
+/// One unit of work for a child agent.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Unit {
+    pub name: String,
+    pub flow: String,
+    pub task: String,
+    /// The files it may change (its write lease) or look at (a review's share).
+    pub files: Vec<String>,
+    /// A narrower check for this unit, where one is known.
+    pub check: Option<String>,
+}
+
+/// When splitting pays: settings of [`decide`].
+#[derive(Clone, Copy, Debug)]
+pub struct SplitConfig {
+    pub enabled: bool,
+    /// A review splits only when the diff changes at least this many lines.
+    pub review_lines: usize,
+    /// What one unit's run is expected to take, in seconds.
+    pub unit_secs: u64,
+    /// What splitting and merging cost, in seconds.
+    pub overhead_secs: u64,
+}
+
+impl Default for SplitConfig {
+    fn default() -> SplitConfig {
+        SplitConfig { enabled: true, review_lines: 300, unit_secs: 20, overhead_secs: 10 }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Decision {
+    Parallel,
+    /// Why not, in words for the person.
+    Sequential(String),
+}
+
+/// Parallel only for two or more units whose saving beats the overhead.
+pub fn decide(units: usize, config: &SplitConfig) -> Decision {
+    if !config.enabled {
+        return Decision::Sequential("splitting is off".into());
+    }
+    if units < 2 {
+        return Decision::Sequential("there is one independent unit".into());
+    }
+    let saving = (units as u64 - 1) * config.unit_secs;
+    if saving <= config.overhead_secs {
+        return Decision::Sequential(format!("{units} units save ~{saving}s, less than splitting costs"));
+    }
+    Decision::Parallel
+}
+
+/// Groups of items, joined wherever `related(a, b)` holds (union–find).
+pub fn groups(count: usize, related: impl Fn(usize, usize) -> bool) -> Vec<Vec<usize>> {
+    let mut parent: Vec<usize> = (0..count).collect();
+    for a in 0..count {
+        for b in a + 1..count {
+            if related(a, b) {
+                let (ra, rb) = (root(&mut parent, a), root(&mut parent, b));
+                parent[rb] = ra;
+            }
+        }
+    }
+    let mut out: Vec<Vec<usize>> = Vec::new();
+    let mut roots: Vec<usize> = Vec::new();
+    for i in 0..count {
+        let r = root(&mut parent, i);
+        if let Some(g) = roots.iter().position(|x| *x == r) {
+            out[g].push(i);
+        } else {
+            roots.push(r);
+            out.push(vec![i]);
+        }
+    }
+    out
+}
+
+fn root(parent: &mut [usize], mut i: usize) -> usize {
+    while parent[i] != i {
+        parent[i] = parent[parent[i]];
+        i = parent[i];
+    }
+    i
+}
+
+/// One failing test of a check's output, with the text that tells about it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Failure {
+    pub test: String,
+    pub text: String,
+}
+
+static CARGO_BLOCK: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?m)^---- (\S+) stdout ----$").expect("valid regex"));
+static PYTEST_FAILED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)^FAILED (\S+::\S+)").expect("valid regex"));
+static PYTEST_BLOCK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)^_{3,} (\S+) _{3,}$").expect("valid regex"));
+
+/// The failures of a cargo or pytest run, each with its own part of the output.
+pub fn failures(output: &str) -> Vec<Failure> {
+    let cargo = blocks(output, &CARGO_BLOCK);
+    if !cargo.is_empty() {
+        return cargo;
+    }
+    let mut found = blocks(output, &PYTEST_BLOCK);
+    let ids: Vec<String> = PYTEST_FAILED.captures_iter(output).map(|c| c[1].to_string()).collect();
+    for f in &mut found {
+        if let Some(id) = ids.iter().find(|id| id.ends_with(&format!("::{}", f.test))) {
+            f.test.clone_from(id);
+        }
+    }
+    found
+}
+
+fn blocks(output: &str, header: &Regex) -> Vec<Failure> {
+    let starts: Vec<(usize, String)> =
+        header.captures_iter(output).filter_map(|c| Some((c.get(0)?.start(), c[1].to_string()))).collect();
+    starts
+        .iter()
+        .enumerate()
+        .map(|(i, (at, test))| {
+            let end = starts.get(i + 1).map_or(output.len(), |(next, _)| *next);
+            Failure { test: test.clone(), text: output[*at..end].to_string() }
+        })
+        .collect()
+}
+
+/// A check narrowed to `tests`, where the check's tool allows it.
+pub fn narrowed_check(check: &str, tests: &[String]) -> Option<String> {
+    let names = tests.join(" ");
+    if check.starts_with("cargo test") {
+        return Some(format!("{check} -- {names}"));
+    }
+    if check.contains("pytest") && tests.iter().all(|t| t.contains("::")) {
+        return Some(format!("python3 -m pytest -q {names}"));
+    }
+    None
+}
+
+/// A unit a model proposed: its goal and the files it will touch.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct Proposed {
+    pub goal: String,
+    #[serde(default)]
+    pub files: Vec<String>,
+}
+
+/// The units of a planning answer: the first JSON array in it.
+pub fn proposed(answer: &str) -> Vec<Proposed> {
+    let Some(start) = answer.find('[') else { return Vec::new() };
+    let Some(end) = answer.rfind(']') else { return Vec::new() };
+    if end < start {
+        return Vec::new();
+    }
+    serde_json::from_str(&answer[start..=end]).unwrap_or_default()
+}
+
+/// Proposed units merged until independent: units sharing a file, or whose
+/// files reference each other (`related_files`), become one.
+pub fn independent(units: &[Proposed], related_files: impl Fn(&str, &str) -> bool) -> Vec<Proposed> {
+    let sets: Vec<BTreeSet<&str>> = units.iter().map(|u| u.files.iter().map(String::as_str).collect()).collect();
+    let joined = groups(units.len(), |a, b| {
+        sets[a].is_empty()
+            || sets[b].is_empty()
+            || !sets[a].is_disjoint(&sets[b])
+            || sets[a].iter().any(|x| sets[b].iter().any(|y| related_files(x, y) || related_files(y, x)))
+    });
+    joined
+        .into_iter()
+        .map(|g| {
+            let goal = g.iter().map(|i| units[*i].goal.as_str()).collect::<Vec<_>>().join("; ");
+            let mut files: Vec<String> = g.iter().flat_map(|i| units[*i].files.clone()).collect();
+            files.sort();
+            files.dedup();
+            Proposed { goal, files }
+        })
+        .collect()
+}
+
+static FINDING_PLACE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"([\w./-]+\.\w+):(\d+)").expect("valid regex"));
+
+/// Several reviews as one: findings in order of severity, one per place.
+pub fn merge_reviews(answers: &[String]) -> String {
+    let mut findings: Vec<(usize, String)> = Vec::new();
+    let mut places: BTreeSet<String> = BTreeSet::new();
+    for answer in answers {
+        for block in finding_blocks(answer) {
+            let place = FINDING_PLACE.captures(&block).map(|c| format!("{}:{}", &c[1], &c[2]));
+            if place.as_ref().is_some_and(|p| !places.insert(p.clone())) {
+                continue;
+            }
+            findings.push((severity(&block), block));
+        }
+    }
+    if findings.is_empty() {
+        return "No findings.".into();
+    }
+    findings.sort_by_key(|(s, _)| *s);
+    findings.into_iter().map(|(_, b)| b).collect::<Vec<_>>().join("\n")
+}
+
+/// A review's findings: each starts at a line naming bug, risk or nit.
+fn finding_blocks(answer: &str) -> Vec<String> {
+    let mut blocks: Vec<String> = Vec::new();
+    for line in answer.lines() {
+        if line.trim_start().starts_with("Outcome:") || line.trim() == "No findings." {
+            continue;
+        }
+        let starts = severity(line) < 3 && !line.starts_with(' ');
+        match blocks.last_mut() {
+            Some(b) if !starts => {
+                b.push('\n');
+                b.push_str(line);
+            }
+            _ if starts => blocks.push(line.to_string()),
+            _ => {}
+        }
+    }
+    blocks.into_iter().map(|b| b.trim_end().to_string()).collect()
+}
+
+fn severity(text: &str) -> usize {
+    let head = text.lines().next().unwrap_or_default().to_lowercase();
+    ["bug", "risk", "nit"].iter().position(|w| head.contains(w)).unwrap_or(3)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_gain_decides() {
+        let c = SplitConfig::default();
+        assert_eq!(decide(3, &c), Decision::Parallel);
+        assert!(matches!(decide(1, &c), Decision::Sequential(_)));
+        let costly = SplitConfig { overhead_secs: 60, ..c };
+        assert!(matches!(decide(2, &costly), Decision::Sequential(r) if r.contains("less than")));
+        assert!(matches!(decide(4, &SplitConfig { enabled: false, ..c }), Decision::Sequential(_)));
+    }
+
+    #[test]
+    fn related_items_end_in_one_group() {
+        let g = groups(5, |a, b| (a, b) == (0, 3) || (a, b) == (3, 4));
+        assert_eq!(g, vec![vec![0, 3, 4], vec![1], vec![2]]);
+    }
+
+    #[test]
+    fn cargo_and_pytest_failures_are_told_apart() {
+        let cargo = "running 2 tests\n\nfailures:\n\n---- tax::tests::rate stdout ----\npanicked at src/tax.rs:9:5\n\n---- stock::tests::left stdout ----\npanicked at src/stock.rs:4:5\n\nfailures:\n";
+        let f = failures(cargo);
+        assert_eq!(f.iter().map(|f| f.test.as_str()).collect::<Vec<_>>(), ["tax::tests::rate", "stock::tests::left"]);
+        assert!(f[0].text.contains("src/tax.rs") && !f[0].text.contains("src/stock.rs"));
+        let pytest = "____ test_a ____\nE assert 1\ntimeparse/d.py:3\n____ test_b ____\nE assert 2\nFAILED tests/t.py::test_a - x\nFAILED tests/t.py::test_b - y\n";
+        let f = failures(pytest);
+        assert_eq!(f.iter().map(|f| f.test.as_str()).collect::<Vec<_>>(), ["tests/t.py::test_a", "tests/t.py::test_b"]);
+        assert_eq!(narrowed_check("cargo test -q", &["a::b".into()]).as_deref(), Some("cargo test -q -- a::b"));
+        assert_eq!(
+            narrowed_check("python3 -m pytest -q", &["t.py::x".into()]).as_deref(),
+            Some("python3 -m pytest -q t.py::x")
+        );
+        assert_eq!(narrowed_check("npx tsc", &["x".into()]), None);
+    }
+
+    #[test]
+    fn overlapping_or_related_units_are_merged() {
+        let answer = r#"Plan: [{"goal": "a", "files": ["src/a.rs"]}, {"goal": "b", "files": ["src/b.rs"]},
+            {"goal": "c", "files": ["src/a.rs", "src/c.rs"]}, {"goal": "d", "files": ["src/d.rs"]}]"#;
+        let units = proposed(answer);
+        assert_eq!(units.len(), 4);
+        let merged = independent(&units, |x, y| x == "src/b.rs" && y == "src/d.rs");
+        let files: Vec<Vec<String>> = merged.iter().map(|u| u.files.clone()).collect();
+        assert_eq!(
+            files,
+            vec![vec!["src/a.rs".to_string(), "src/c.rs".into()], vec!["src/b.rs".into(), "src/d.rs".into()]]
+        );
+        assert_eq!(merged[0].goal, "a; c");
+        assert!(proposed("no plan").is_empty());
+        let unknown =
+            vec![Proposed { goal: "x".into(), files: vec![] }, Proposed { goal: "y".into(), files: vec!["a".into()] }];
+        assert_eq!(independent(&unknown, |_, _| false).len(), 1, "a unit that names no files cannot be checked");
+    }
+
+    #[test]
+    fn reviews_merge_without_duplicates_bugs_first() {
+        let a = "- **nit** `src/a.rs:3` — naming.\n- **bug** `src/b.rs:7` — drops a line.\n  Fix: remove skip.\nOutcome: done";
+        let b = "- **bug** `src/b.rs:7` — same bug.\n- **risk** `src/c.rs:1` — unchecked.\nOutcome: done";
+        let merged = merge_reviews(&[a.into(), b.into()]);
+        let heads: Vec<&str> = merged.lines().filter(|l| l.starts_with('-')).collect();
+        assert_eq!(
+            heads,
+            [
+                "- **bug** `src/b.rs:7` — drops a line.",
+                "- **risk** `src/c.rs:1` — unchecked.",
+                "- **nit** `src/a.rs:3` — naming."
+            ]
+        );
+        assert!(merged.contains("  Fix: remove skip."));
+        assert_eq!(merge_reviews(&["No findings.\nOutcome: done".into()]), "No findings.");
+    }
+}

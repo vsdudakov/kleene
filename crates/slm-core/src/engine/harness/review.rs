@@ -23,6 +23,13 @@ pub fn named_base(task: &str) -> Option<String> {
     AGAINST.captures(task).map(|c| c[1].trim_end_matches('.').to_string())
 }
 
+/// The files a unit's task limits it to (`Files: a, b`).
+pub fn only_files(task: &str) -> Option<Vec<String>> {
+    task.lines()
+        .find_map(|l| l.strip_prefix("Files:"))
+        .map(|rest| rest.split(',').map(|f| f.trim().to_string()).filter(|f| !f.is_empty()).collect())
+}
+
 impl Engine<'_> {
     fn git(&self, args: &[&str]) -> Option<String> {
         let out =
@@ -52,7 +59,10 @@ impl Engine<'_> {
         } else {
             ("the uncommitted changes".to_string(), uncommitted)
         };
-        let files = diff::parse(&text);
+        let mut files = diff::parse(&text);
+        if let Some(only) = only_files(&run.task) {
+            files.retain(|f| only.contains(&f.path));
+        }
         if files.iter().all(|f| f.hunks.is_empty()) {
             run.facts.set("diff.empty");
             let view = ToolView::Summary(format!("nothing to review in {what}"));

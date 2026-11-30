@@ -3,9 +3,11 @@
 //! `cap` run at a time; the rest wait in a queue. Agents are started by the
 //! person or the harness, never by the model.
 
-use crate::config::Config;
-use crate::events::{Command, Event, Status};
+use crate::config::{Config, Mode};
+use crate::events::{Answer, Command, Event, RunResult, Status};
 use crate::session::{Handle, Session, Shared, spawn};
+use crate::split::Unit;
+use crate::tools::Effect;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
@@ -21,6 +23,8 @@ pub enum AgentStatus {
     WaitingForYou,
     /// Another run holds the files it would change.
     WaitingForLease,
+    /// Its units run as child agents.
+    WaitingForUnits,
     Done,
     Stuck,
     Failed,
@@ -30,7 +34,7 @@ pub enum AgentStatus {
 impl AgentStatus {
     /// Started and not ended.
     pub fn is_active(self) -> bool {
-        matches!(self, Self::Running | Self::WaitingForYou | Self::WaitingForLease)
+        matches!(self, Self::Running | Self::WaitingForYou | Self::WaitingForLease | Self::WaitingForUnits)
     }
 
     /// Holds one of the `cap` places; a run waiting for a lease gives its place up.
@@ -69,6 +73,14 @@ pub struct Agents {
     members: Vec<Agent>,
     queue: VecDeque<AgentId>,
     next_id: AgentId,
+    delegations: Vec<Delegation>,
+}
+
+/// Units a run handed out, and the run waiting for them.
+struct Delegation {
+    parent: AgentId,
+    question: u64,
+    children: Vec<AgentId>,
 }
 
 const NAME_WORDS: usize = 5;
@@ -83,7 +95,7 @@ pub fn name_of(flow: &str, task: &str) -> String {
 impl Agents {
     pub fn new(config: Config, shared: Shared) -> Agents {
         let cap = config.max_agents.max(1);
-        Agents { config, shared, cap, members: Vec::new(), queue: VecDeque::new(), next_id: 1 }
+        Agents { config, shared, cap, members: Vec::new(), queue: VecDeque::new(), next_id: 1, delegations: Vec::new() }
     }
 
     /// A new agent with a session of its own, idle until it is given a run.
@@ -114,7 +126,10 @@ impl Agents {
 
     /// Gives an agent a run (a turn of the main conversation, say).
     pub fn run(&mut self, id: AgentId, flow: &str, task: &str) {
-        let command = Command::Start { flow: flow.into(), task: task.into() };
+        self.enqueue(id, Command::Start { flow: flow.into(), task: task.into() });
+    }
+
+    fn enqueue(&mut self, id: AgentId, command: Command) {
         let Some(agent) = self.find_mut(id) else { return };
         agent.start = Some(command);
         agent.info.status = AgentStatus::Queued;
@@ -153,10 +168,81 @@ impl Agents {
                 out.push((agent.info.id, event));
             }
         }
+        for (id, event) in &out {
+            if let Event::Delegated { id: question, units } = event {
+                self.delegate(*id, *question, units);
+            }
+        }
         if !out.is_empty() {
+            self.answer_delegations();
             self.start_queued();
         }
         out
+    }
+
+    /// Starts a child agent per unit; the parent hears back when all ended.
+    fn delegate(&mut self, parent: AgentId, question: u64, units: &[Unit]) {
+        let mut children = Vec::new();
+        for unit in units {
+            let child = self.add(&unit.name, Some(parent));
+            self.enqueue(child, Command::StartUnit { unit: unit.clone() });
+            children.push(child);
+        }
+        self.delegations.push(Delegation { parent, question, children });
+    }
+
+    fn answer_delegations(&mut self) {
+        let mut answered = Vec::new();
+        for (i, d) in self.delegations.iter().enumerate() {
+            let results: Option<Vec<RunResult>> = d.children.iter().map(|c| self.last_result(*c)).collect();
+            if let Some(results) = results {
+                self.send(d.parent, Command::Answer { id: d.question, answer: Answer::Results { results } });
+                answered.push(i);
+            }
+        }
+        for i in answered.into_iter().rev() {
+            self.delegations.remove(i);
+        }
+    }
+
+    /// The result of an agent's last run, once it ended.
+    pub fn last_result(&self, id: AgentId) -> Option<RunResult> {
+        let agent = self.find(id)?;
+        if agent.info.status.is_active() || agent.info.status == AgentStatus::Queued {
+            return None;
+        }
+        agent.transcript.iter().rev().find_map(|e| match e {
+            Event::RunFinished { result } => Some(result.clone()),
+            _ => None,
+        })
+    }
+
+    /// Runs `id`'s queued run to its end, answering its questions and those
+    /// of the units it hands out: for headless callers (`slm fix`, the bench).
+    pub fn wait(
+        &mut self,
+        id: AgentId,
+        on_event: &mut dyn FnMut(AgentId, &Event),
+        answer: &mut dyn FnMut(&Event) -> Answer,
+    ) -> Option<RunResult> {
+        loop {
+            let events = self.poll();
+            for (from, event) in &events {
+                on_event(*from, event);
+                match event {
+                    Event::PermissionAsked { id: q, .. } | Event::PersonAsked { id: q, .. } => {
+                        self.send(*from, Command::Answer { id: *q, answer: answer(event) });
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(result) = self.last_result(id) {
+                return Some(result);
+            }
+            if events.is_empty() {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
     }
 
     pub fn list(&self) -> Vec<AgentInfo> {
@@ -204,11 +290,23 @@ impl Agents {
     }
 }
 
+/// How a run without a person answers its questions: by the mode alone.
+/// Auto allows everything; accept-edits allows edits; anything else is refused.
+pub fn headless_answer(mode: Mode, event: &Event) -> Answer {
+    let allowed = match (mode, event) {
+        (Mode::Auto, _) => true,
+        (Mode::AcceptEdits, Event::PermissionAsked { effect, .. }) => *effect == Effect::Change,
+        _ => false,
+    };
+    if allowed { Answer::Yes } else { Answer::No { say: Some("Not allowed in this mode.".into()) } }
+}
+
 /// An agent's status and numbers, as its events tell them.
 fn track(info: &mut AgentInfo, event: &Event) {
     match event {
         Event::PermissionAsked { .. } | Event::PersonAsked { .. } => info.status = AgentStatus::WaitingForYou,
         Event::Waiting { .. } => info.status = AgentStatus::WaitingForLease,
+        Event::Delegated { .. } => info.status = AgentStatus::WaitingForUnits,
         Event::RunFinished { result } => {
             info.status = match result.status {
                 Status::Done => AgentStatus::Done,

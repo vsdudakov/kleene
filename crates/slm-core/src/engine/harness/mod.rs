@@ -6,6 +6,7 @@ pub mod diff;
 pub mod gather;
 pub mod imports;
 pub mod review;
+mod split;
 
 use super::{Engine, Run, Stop};
 use crate::events::{Event, Tone};
@@ -49,6 +50,14 @@ impl Engine<'_> {
             }
             Harness::FetchNeeds => {
                 self.fetch_needs(run);
+                Ok(())
+            }
+            Harness::Split => {
+                self.split(run);
+                Ok(())
+            }
+            Harness::Merge => {
+                self.merge(run);
                 Ok(())
             }
         }

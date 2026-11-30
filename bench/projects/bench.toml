@@ -1,0 +1,16 @@
+# Tasks that can split into parallel units:
+#   slm bench bench/projects --runs 2              (units in parallel)
+#   slm bench bench/projects --runs 2 --no-split   (the same, sequential)
+[tasks.fix-two]
+dir = "twomods"
+flow = "fix"
+task = "Make the check pass."
+check = "cargo test -q"
+
+# ~450 changed lines in three modules that do not reference each other; one bug.
+[tasks.review-big]
+dir = "bigdiff"
+flow = "review"
+task = "Review the changes."
+seed = "mv new ../new-$$ && git init -q && git add -A && git -c user.name=bench -c user.email=bench@localhost commit -qm base && cp -R ../new-$$/. . && rm -rf ../new-$$"
+expect = "src/b.rs:161"

@@ -21,6 +21,7 @@ pub mod memory;
 pub mod model;
 pub mod process;
 pub mod session;
+pub mod split;
 pub mod tools;
 
 pub use config::{Config, Endpoint, Limits, Mode};

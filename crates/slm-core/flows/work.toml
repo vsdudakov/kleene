@@ -1,0 +1,66 @@
+# A task that may split: the model first plans units of work (goals and the
+# files each touches); the harness checks the plan, merges units that touch
+# the same files or each other's code, and runs independent units in
+# parallel when it pays. Otherwise the model does the task itself.
+name = "work"
+system = "chat.md"
+context = ["repo_map", "memory"]
+start = "context"
+
+[states.context]
+step = "harness:context"
+
+[states.plan]
+step = "model"
+tools = []
+prompt = "work-plan.md"
+effort = "medium"
+max_tokens = 2048
+
+[states.split]
+step = "harness:split"
+
+[states.merge]
+step = "harness:merge"
+
+[states.work]
+step = "model"
+tools = ["read", "edit", "write", "shell", "symbol", "usages", "implementations", "outline", "search",
+         "memory_get", "memory_set", "memory_replace"]
+max_tokens = 8192
+
+[[rules]]
+from = "context"
+to = "plan"
+
+[[rules]]
+from = "plan"
+to = "split"
+
+[[rules]]
+from = "split"
+when = "split.ran"
+to = "merge"
+
+[[rules]]
+from = "split"
+to = "work"
+note = "Now do the task."
+
+[[rules]]
+from = "merge"
+to = "done"
+
+[[rules]]
+from = "work"
+when = "turns >= 30 | loops >= 3"
+to = "stuck"
+
+[[rules]]
+from = "work"
+when = "model.called_tools"
+to = "work"
+
+[[rules]]
+from = "work"
+to = "done"

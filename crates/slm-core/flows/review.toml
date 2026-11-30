@@ -10,6 +10,12 @@ start = "diff"
 [states.diff]
 step = "harness:gather_diff"
 
+[states.split]
+step = "harness:split"
+
+[states.merge]
+step = "harness:merge"
+
 [states.context]
 step = "harness:gather_context"
 
@@ -31,7 +37,21 @@ to = "done"
 
 [[rules]]
 from = "diff"
+to = "split"
+
+# A large diff is reviewed by groups of files in parallel, then merged.
+[[rules]]
+from = "split"
+when = "split.ran"
+to = "merge"
+
+[[rules]]
+from = "split"
 to = "context"
+
+[[rules]]
+from = "merge"
+to = "done"
 
 [[rules]]
 from = "context"

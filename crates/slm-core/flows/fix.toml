@@ -8,6 +8,15 @@ start = "check"
 [states.check]
 step = "harness:check"
 
+[states.split]
+step = "harness:split"
+
+[states.merge]
+step = "harness:merge"
+
+[states.final]
+step = "harness:check"
+
 [states.gather]
 step = "harness:gather"
 
@@ -33,6 +42,30 @@ to = "done"
 
 [[rules]]
 from = "check"
+to = "split"
+
+# Failures in disjoint code are fixed by parallel units, each with its own
+# narrowed check; then the whole check runs once more.
+[[rules]]
+from = "split"
+when = "split.ran"
+to = "merge"
+
+[[rules]]
+from = "split"
+to = "gather"
+
+[[rules]]
+from = "merge"
+to = "final"
+
+[[rules]]
+from = "final"
+when = "check.passes"
+to = "summary"
+
+[[rules]]
+from = "final"
 to = "gather"
 
 [[rules]]
