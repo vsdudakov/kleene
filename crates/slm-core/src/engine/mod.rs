@@ -7,6 +7,7 @@ pub mod harness;
 mod io;
 mod log;
 mod model_step;
+mod samples;
 
 pub use io::{Io, Permissions, WriteAccess};
 

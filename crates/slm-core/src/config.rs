@@ -40,6 +40,9 @@ pub struct Config {
     pub instructions: Vec<PathBuf>,
     /// Where the model's commands run sandboxed (`None`: as they are).
     pub sandbox: Option<crate::sandbox::Sandbox>,
+    /// Answers asked at once for each edit call, the first that passes the
+    /// check kept; `None` takes each flow state's own `samples`.
+    pub samples: Option<u32>,
     /// Whether the `fetch` tool may reach the web.
     pub web: bool,
     /// Send a tool-calling reply's reasoning back with it (measured: see TASKS.md).

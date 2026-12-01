@@ -38,6 +38,9 @@ struct Cli {
     /// Run the model's commands in a sandbox: writes only in the project, temp and caches; no network unless --web.
     #[arg(long, global = true)]
     sandbox: bool,
+    /// Answers asked at once for each fix edit; the first that passes the check is kept.
+    #[arg(long, global = true)]
+    samples: Option<u32>,
     /// Let the fetch tool reach the web.
     #[arg(long, global = true)]
     web: bool,
@@ -142,6 +145,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         replay_reasoning: cli.replay_reasoning,
         web: cli.web,
         sandbox: cli.sandbox,
+        samples: cli.samples,
         split: !cli.no_split,
     };
     let asked = if cli.auto { Mode::Auto } else { Mode::Ask };

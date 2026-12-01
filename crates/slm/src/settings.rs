@@ -23,6 +23,7 @@ pub struct Choices {
     pub replay_reasoning: bool,
     pub web: bool,
     pub sandbox: bool,
+    pub samples: Option<u32>,
     /// Whether tasks may be split into parallel units.
     pub split: bool,
 }
@@ -55,6 +56,7 @@ pub fn config(choices: Choices) -> Config {
         max_agents: choices.max_agents,
         replay_reasoning: choices.replay_reasoning,
         web: choices.web,
+        samples: choices.samples,
         sandbox: choices.sandbox.then(|| slm_core::sandbox::Sandbox {
             writable: [
                 root.clone(),

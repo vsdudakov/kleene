@@ -24,7 +24,12 @@ static SUMMARY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"Summary:\s*(.+)"
 impl Engine<'_> {
     pub(super) fn model_step(&mut self, step: &ModelStep, run: &mut Run<'_>) -> Result<(), Stop> {
         self.prepare(step, run);
-        let reply = self.ask(step, run)?;
+        let mut reply = self.ask(step, run)?;
+        let samples = self.config.samples.unwrap_or(step.samples);
+        if samples > 1 && run.check.is_some() && reply.tool_calls.iter().any(|c| c.name == "edit") && !reply.interrupted
+        {
+            reply = self.best_of(step, run, reply, samples);
+        }
         self.read_reply(&reply, run);
         if self.config.replay_reasoning && !reply.tool_calls.is_empty() {
             run.conversation.push_reply_with_reasoning(&reply);
@@ -56,6 +61,26 @@ impl Engine<'_> {
             run.conversation.push_tool(&call.id, &result);
         }
         Ok(())
+    }
+
+    /// The first of `samples` answers whose edits pass the check (the first
+    /// answer when none does).
+    fn best_of(&mut self, step: &ModelStep, run: &mut Run<'_>, first: Reply, samples: u32) -> Reply {
+        let effort = step.effort.unwrap_or(self.config.effort);
+        let tools = self.tools.schemas(&step.tools);
+        let request = Request {
+            messages: run.conversation.messages(),
+            tools: &tools,
+            effort,
+            max_tokens: step.max_tokens.unwrap_or(self.config.budget.answer_tokens as u32),
+        };
+        let mut replies = vec![first];
+        replies.extend(self.more_answers(&request, samples - 1));
+        run.stats.model_calls += samples - 1;
+        match self.passing(&replies, run) {
+            Some(i) => replies.swap_remove(i),
+            None => replies.swap_remove(0),
+        }
     }
 
     /// The fragment, a rule's note, and room in the context before the call.
