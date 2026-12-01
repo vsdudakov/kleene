@@ -1,32 +1,32 @@
 # Benchmarks
 
-`slm-bench` measures coding agents — slm and others — on suites of tasks, for
+`kleene-bench` measures coding agents — kleene and others — on suites of tasks, for
 quality and for speed. Every number it reports comes with its conditions and
 its noise.
 
 ```sh
 cargo build --release
-./target/release/slm-bench validate synthetic-test          # every task fails as given and passes with its reference
-./target/release/slm-bench run synthetic-test --agent slm --runs 3 --seed 42 --label shipped
-./target/release/slm-bench run synthetic-test --agent slm:samples=1 --runs 3 --seed 42 --label samples1
-./target/release/slm-bench run synthetic-test --agent opencode:lean --runs 3 --seed 42 --label lean
-./target/release/slm-bench compare bench/results/A.jsonl bench/results/B.jsonl
-./target/release/slm-bench report bench/results/*.jsonl --out bench/REPORT.md
-./target/release/slm-bench report bench/results/*.jsonl --out bench/report.html --html
-./target/release/slm-bench gate --baseline bench/results/A.jsonl bench/results/B.jsonl --max-drop 5 --max-slowdown 20
+./target/release/kleene-bench validate synthetic-test          # every task fails as given and passes with its reference
+./target/release/kleene-bench run synthetic-test --agent kleene --runs 3 --seed 42 --label shipped
+./target/release/kleene-bench run synthetic-test --agent kleene:samples=1 --runs 3 --seed 42 --label samples1
+./target/release/kleene-bench run synthetic-test --agent opencode:lean --runs 3 --seed 42 --label lean
+./target/release/kleene-bench compare bench/results/A.jsonl bench/results/B.jsonl
+./target/release/kleene-bench report bench/results/*.jsonl --out bench/REPORT.md
+./target/release/kleene-bench report bench/results/*.jsonl --out bench/report.html --html
+./target/release/kleene-bench gate --baseline bench/results/A.jsonl bench/results/B.jsonl --max-drop 5 --max-slowdown 20
 ```
 
 ## Agents
 
 | agent | what runs |
 |---|---|
-| `slm[:samples=N,effort=E,context=T,flow=F]` | slm in process, with a clean configuration (no user memory, rules, hooks or sessions), auto mode |
-| `slm-process[:…]` | the release binary: `slm run --flow … --json --auto` |
+| `kleene[:samples=N,effort=E,context=T,flow=F]` | kleene in process, with a clean configuration (no user memory, rules, hooks or sessions), auto mode |
+| `kleene-process[:…]` | the release binary: `kleene run --flow … --json --auto` |
 | `opencode:<agent>` | `opencode run --agent <agent> --auto --format json` (e.g. `lean`, `build`) |
-| `claude`, `codex` | `claude -p`, `codex exec --full-auto`; only with `SLM_BENCH_EXTERNAL=1`, as they use your own account |
+| `claude`, `codex` | `claude -p`, `codex exec --full-auto`; only with `KLEENE_BENCH_EXTERNAL=1`, as they use your own account |
 
 Every agent gets the same words: the task, and for a fix the check to make
-pass. Same time limit, same model endpoint (`SLM_BASE_URL`, `SLM_MODEL`), a
+pass. Same time limit, same model endpoint (`KLEENE_BASE_URL`, `KLEENE_MODEL`), a
 fresh copy per run.
 
 ## Suites
@@ -67,17 +67,17 @@ are written beside it (`<copy>.hidden`) and used only after the agent
 finishes. A run fails if it changed a protected file (the visible tests, or
 the code in a test-writing task), checked by fingerprint.
 
-**Validated.** `slm-bench validate <suite>` builds every task, checks that its
+**Validated.** `kleene-bench validate <suite>` builds every task, checks that its
 grading fails as given and passes with the reference solution (and that the
 reference touches no protected file), and that every review has a change to
 review. Run it whenever the generator changes.
 
-**Splits.** `dev` (22 tasks) is for tuning slm; `test` (23 tasks) is held out:
+**Splits.** `dev` (22 tasks) is for tuning kleene; `test` (23 tasks) is held out:
 headline numbers come from `test`.
 
 **Offline and deterministic.** Rust uses only std, Python only the standard
 library, TypeScript the `tsc` and `@types/node` in a local cache
-(`~/.cache/slm-bench/node_modules`, `SLM_BENCH_NODE_MODULES`). No check reads
+(`~/.cache/kleene-bench/node_modules`, `KLEENE_BENCH_NODE_MODULES`). No check reads
 the time, the network or random numbers.
 
 ### `toy`, `review-seeded` (3 tasks each)
@@ -105,6 +105,6 @@ grading).
   (⚑) only beyond the noise: non-overlapping Wilson intervals for pass rates, a
   bootstrap interval of the time difference that excludes zero.
 - Results: `bench/results/<time>-<suite>-<label>.jsonl` (the conditions, then one
-  line per run) and `.summary.json`. Conditions: slm commit and whether the
+  line per run) and `.summary.json`. Conditions: kleene commit and whether the
   tree was dirty, model, endpoint, what the engine serves, machine, runs,
   concurrency, seed, overrides.

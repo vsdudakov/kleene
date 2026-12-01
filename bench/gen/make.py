@@ -16,7 +16,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from libs import LIBS  # noqa: E402
 from tasks import CHECK, TASKS  # noqa: E402
 
-NODE_MODULES = os.environ.get("SLM_BENCH_NODE_MODULES") or os.path.expanduser("~/.cache/slm-bench/node_modules")
+NODE_MODULES = os.environ.get("KLEENE_BENCH_NODE_MODULES") or os.path.expanduser("~/.cache/kleene-bench/node_modules")
 SIZES = {"tiny": 0, "medium": 40, "large": 400}
 
 

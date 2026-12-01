@@ -1,0 +1,659 @@
+//! The interactive app: the input, the agent being viewed, the tray of
+//! background agents, and what their events print.
+
+use super::frame::{self, Busy, Permission};
+use super::input::Editor;
+use super::live::Live;
+use super::mentions;
+use super::slash::{self, Parsed};
+use super::tray;
+use crate::render::{self, Options};
+use crate::text::{Line, style};
+use anyhow::Result;
+use crossterm::event::{self, Event as TermEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crossterm::terminal;
+use kleene_core::Mode;
+use kleene_core::agents::{AgentId, AgentStatus, Agents, name_of};
+use kleene_core::events::{Answer, Command, Event, Phase};
+use kleene_core::model::Effort;
+use kleene_core::session::CHAT;
+use std::collections::{HashMap, VecDeque};
+use std::io::{self, Stdout, Write};
+use std::time::{Duration, Instant};
+
+const TICK: Duration = Duration::from_millis(80);
+const FLASH_FOR: Duration = Duration::from_secs(3);
+const MAIN: &str = "main";
+const MOST_SUGGESTIONS: usize = 8;
+
+/// What the UI keeps per agent.
+#[derive(Default)]
+struct AgentUi {
+    busy: Option<Busy>,
+    permission: Option<Permission>,
+    person: Option<(u64, String)>,
+    /// Messages typed while it worked, sent when it is free.
+    queued: VecDeque<String>,
+    last_task: String,
+    /// The model's latest task list in the current run.
+    tasks: Vec<(String, bool)>,
+}
+
+pub struct App {
+    agents: Agents,
+    ui: HashMap<AgentId, AgentUi>,
+    /// The main conversation.
+    main: AgentId,
+    /// The agent whose output is shown.
+    view: AgentId,
+    /// The selected tray row while the tray has the keys.
+    tray_focus: Option<usize>,
+    out: Stdout,
+    live: Live,
+    editor: Editor,
+    mode: Mode,
+    effort: Effort,
+    reasoning: bool,
+    help: bool,
+    popup: usize,
+    flash: Option<(String, Instant)>,
+    exit_armed: Option<Instant>,
+    tick: usize,
+    quit: bool,
+    /// When Esc was last pressed on an empty input: twice lists the turns to rewind to.
+    last_esc: Option<Instant>,
+    root: std::path::PathBuf,
+    /// The project's files, read at the first `@`.
+    files: Option<Vec<String>>,
+    /// Custom commands from `.kleene/commands/` and the user's.
+    custom: Vec<kleene_core::commands::CustomCommand>,
+}
+
+impl App {
+    pub fn new(
+        mut agents: Agents,
+        live: Live,
+        mode: Mode,
+        effort: Effort,
+        root: std::path::PathBuf,
+        custom: Vec<kleene_core::commands::CustomCommand>,
+    ) -> App {
+        let main = agents.add(MAIN, None);
+        App {
+            agents,
+            ui: HashMap::new(),
+            main,
+            view: main,
+            tray_focus: None,
+            out: io::stdout(),
+            live,
+            editor: Editor::default(),
+            mode,
+            effort,
+            reasoning: false,
+            help: false,
+            popup: 0,
+            flash: None,
+            exit_armed: None,
+            tick: 0,
+            quit: false,
+            last_esc: None,
+            root,
+            files: None,
+            custom,
+        }
+    }
+
+    pub fn main_loop(&mut self) -> Result<()> {
+        self.draw()?;
+        while !self.quit {
+            let mut changed = false;
+            for (id, e) in self.agents.poll() {
+                self.on_core(id, &e)?;
+                changed = true;
+            }
+            if event::poll(TICK)? {
+                changed = true;
+                match event::read()? {
+                    TermEvent::Key(key) if key.kind != KeyEventKind::Release => self.on_key(key)?,
+                    TermEvent::Paste(text) => self.editor.insert(&text),
+                    TermEvent::Resize(..) => self.live.resized(&mut self.out)?,
+                    _ => {}
+                }
+            }
+            self.tick += 1;
+            if self.flash.as_ref().is_some_and(|(_, at)| at.elapsed() > FLASH_FOR) {
+                self.flash = None;
+                changed = true;
+            }
+            let moving = self.agents.list().iter().any(|a| a.status == AgentStatus::Running);
+            if changed || moving {
+                self.draw()?;
+            }
+        }
+        for a in self.agents.list() {
+            if a.status.is_active() {
+                self.agents.cancel(a.id);
+            }
+        }
+        self.live.clear(&mut self.out)?;
+        self.out.flush()?;
+        Ok(())
+    }
+
+    /// A command for the main conversation (resuming a kept one, say).
+    pub fn send_main(&mut self, command: Command) {
+        self.agents.send(self.main, command);
+    }
+
+    fn here(&mut self) -> &mut AgentUi {
+        self.ui.entry(self.view).or_default()
+    }
+
+    fn view(&self) -> frame::View<'_> {
+        let width = terminal::size().map_or(80, |(w, _)| w);
+        let here = self.ui.get(&self.view);
+        let infos = self.agents.list();
+        let others = tray::listed(&infos, self.main).len();
+        let tray = tray::rows(&infos, self.main, self.view, self.tray_focus, self.tick, usize::from(width) - 1);
+        frame::View {
+            width,
+            tick: self.tick,
+            editor: &self.editor,
+            busy: here.and_then(|u| u.busy.as_ref()),
+            permission: here.and_then(|u| u.permission.as_ref()),
+            person: here.and_then(|u| u.person.as_ref()).map(|(_, q)| q.as_str()),
+            mode: self.mode,
+            effort: self.effort,
+            help: self.help,
+            popup: self.popup,
+            flash: self.flash.as_ref().map(|(f, _)| f.as_str()),
+            tray,
+            agents: others,
+            suggestions: self.suggestions(),
+            tasks: here.filter(|u| u.busy.is_some()).map(|u| u.tasks.clone()).unwrap_or_default(),
+        }
+    }
+
+    fn draw(&mut self) -> Result<()> {
+        let f = frame::frame(&self.view());
+        self.live.draw(&mut self.out, &f)?;
+        Ok(())
+    }
+
+    pub fn print(&mut self, lines: &[Line]) -> Result<()> {
+        if lines.is_empty() {
+            return Ok(());
+        }
+        let columns = terminal::size().map_or(80, |(w, _)| usize::from(w));
+        let lines = &render::wrap(lines, columns);
+        let f = frame::frame(&self.view());
+        self.live.print_above(&mut self.out, lines, &f)?;
+        Ok(())
+    }
+
+    fn say(&mut self, text: &str) -> Result<()> {
+        self.print(&[Line::styled(format!("  ⎿  {text}"), style::dim()), Line::default()])
+    }
+
+    fn flash(&mut self, text: &str) {
+        self.flash = Some((text.to_string(), Instant::now()));
+    }
+
+    fn name(&self, id: AgentId) -> String {
+        self.agents.info(id).map_or_else(|| format!("#{id}"), |a| a.name.clone())
+    }
+
+    fn options(&self) -> Options {
+        Options { reasoning: self.reasoning, interactive: true }
+    }
+
+    fn on_core(&mut self, id: AgentId, e: &Event) -> Result<()> {
+        track(self.ui.entry(id).or_default(), e);
+        if let Event::Settings { mode, effort, model } = e {
+            let changed = *effort != self.effort;
+            self.mode = *mode;
+            self.effort = *effort;
+            if changed && id == self.view {
+                self.say(&format!("Effort {effort} · model {model}"))?;
+            }
+        }
+        if id == self.view {
+            let lines = render::event(e, self.options());
+            self.print(&lines)?;
+        } else {
+            self.notify(id, e);
+        }
+        let free = self.ui.get(&id).is_some_and(|u| u.busy.is_none());
+        if free && let Some(next) = self.ui.get_mut(&id).and_then(|u| u.queued.pop_front()) {
+            self.start_in(id, &next)?;
+        }
+        Ok(())
+    }
+
+    /// One line about what a background agent did that needs a look.
+    fn notify(&mut self, id: AgentId, e: &Event) {
+        let name = self.name(id);
+        match e {
+            Event::PermissionAsked { .. } | Event::PersonAsked { .. } => {
+                self.flash(&format!("agent {name} needs you — ↓ to answer"));
+            }
+            Event::RunFinished { result } => {
+                self.flash(&format!("agent {name}: {} — ↓ to see it", result.status.word()));
+            }
+            _ => {}
+        }
+    }
+
+    fn on_key(&mut self, key: KeyEvent) -> Result<()> {
+        if self.ui.get(&self.view).is_some_and(|u| u.permission.is_some()) {
+            self.on_permission_key(key);
+            return Ok(());
+        }
+        if self.tray_focus.is_some() {
+            return self.on_tray_key(key);
+        }
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        if !(ctrl && key.code == KeyCode::Char('c')) {
+            self.exit_armed = None;
+        }
+        match key.code {
+            KeyCode::Char('c') if ctrl => self.on_ctrl_c(),
+            KeyCode::Char('d') if ctrl && self.editor.is_empty() => self.quit = true,
+            KeyCode::Char('b') if ctrl => self.send_to_background()?,
+            KeyCode::Char('r') if ctrl => {
+                self.reasoning = !self.reasoning;
+                let state = if self.reasoning { "in full" } else { "collapsed" };
+                self.flash(&format!("Reasoning {state} from the next answer"));
+            }
+            KeyCode::Char('u') if ctrl => self.editor.delete_to_start(),
+            KeyCode::Char('w') if ctrl => self.editor.delete_word(),
+            KeyCode::Char('a') if ctrl => self.editor.home(),
+            KeyCode::Char('e') if ctrl => self.editor.end(),
+            KeyCode::Char('j') if ctrl => self.editor.insert("\n"),
+            KeyCode::Char('?') if self.editor.is_empty() => self.help = !self.help,
+            KeyCode::Char(c) => {
+                if c == '@' && self.files.is_none() {
+                    self.files = Some(kleene_core::code_index::project_files(&self.root));
+                }
+                self.help = false;
+                self.popup = 0;
+                self.editor.insert(c.encode_utf8(&mut [0; 4]));
+            }
+            KeyCode::Enter if key.modifiers.intersects(KeyModifiers::SHIFT | KeyModifiers::ALT) => {
+                self.editor.insert("\n");
+            }
+            KeyCode::Enter => self.on_enter()?,
+            KeyCode::Tab => self.complete(),
+            KeyCode::BackTab => self.cycle_mode(),
+            KeyCode::Esc => self.on_esc()?,
+            KeyCode::Backspace => self.editor.backspace(),
+            KeyCode::Delete => self.editor.delete(),
+            KeyCode::Left => self.editor.left(),
+            KeyCode::Right => self.editor.right(),
+            KeyCode::Home => self.editor.home(),
+            KeyCode::End => self.editor.end(),
+            KeyCode::Up if self.popup_open() => {
+                self.popup = self.popup.checked_sub(1).unwrap_or(self.suggestions().len().saturating_sub(1));
+            }
+            KeyCode::Down if self.popup_open() => self.popup += 1,
+            KeyCode::Down if self.editor.is_empty() && self.tray_len() > 0 => self.tray_focus = Some(0),
+            KeyCode::Up => self.editor.up(),
+            KeyCode::Down => self.editor.down(),
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn cycle_mode(&mut self) {
+        self.mode = self.mode.cycled();
+        for a in self.agents.list() {
+            self.agents.send(a.id, Command::SetMode { mode: self.mode });
+        }
+    }
+
+    fn tray_len(&self) -> usize {
+        tray::listed(&self.agents.list(), self.main).len()
+    }
+
+    fn tray_id(&self, index: usize) -> Option<AgentId> {
+        tray::listed(&self.agents.list(), self.main).get(index).map(|a| a.id)
+    }
+
+    fn on_tray_key(&mut self, key: KeyEvent) -> Result<()> {
+        let Some(focus) = self.tray_focus else { return Ok(()) };
+        let len = self.tray_len();
+        match key.code {
+            KeyCode::Up if focus == 0 => self.tray_focus = None,
+            KeyCode::Up => self.tray_focus = Some(focus - 1),
+            KeyCode::Down => self.tray_focus = Some((focus + 1).min(len.saturating_sub(1))),
+            KeyCode::Esc => self.tray_focus = None,
+            KeyCode::Enter => {
+                if let Some(id) = self.tray_id(focus) {
+                    self.switch(id)?;
+                }
+            }
+            KeyCode::Char('x') => {
+                if let Some(id) = self.tray_id(focus) {
+                    self.agents.cancel(id);
+                    self.flash(&format!("cancelled agent {}", self.name(id)));
+                }
+            }
+            KeyCode::Char(c @ '1'..='9') => {
+                if let Some(id) = self.tray_id(c as usize - '1' as usize) {
+                    self.switch(id)?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// Shows another agent: a rule, its transcript so far, then it live.
+    fn switch(&mut self, id: AgentId) -> Result<()> {
+        self.tray_focus = None;
+        if id == self.view {
+            return Ok(());
+        }
+        self.view = id;
+        let title = if id == self.main { MAIN.to_string() } else { format!("agent: {}", self.name(id)) };
+        let mut lines = vec![rule(&title)];
+        for e in self.agents.transcript(id).to_vec() {
+            lines.extend(render::event(&e, self.options()));
+        }
+        if id != self.main {
+            lines.push(Line::styled("  esc to go back to the main conversation", style::dim()));
+            lines.push(Line::default());
+        }
+        self.print(&lines)
+    }
+
+    /// Ctrl+B: the running turn goes on as a background agent, and a new
+    /// main conversation takes its place.
+    fn send_to_background(&mut self) -> Result<()> {
+        if self.view != self.main || self.ui.get(&self.main).is_none_or(|u| u.busy.is_none()) {
+            self.flash("nothing running to send to the background");
+            return Ok(());
+        }
+        let old = self.main;
+        let task = self.ui.get(&old).map(|u| u.last_task.clone()).unwrap_or_default();
+        self.agents.rename(old, &name_of(CHAT, &task));
+        self.main = self.agents.add(MAIN, None);
+        self.view = self.main;
+        let name = self.name(old);
+        self.print(&[rule(&format!("sent to the background: {name} — ↓ to manage")), Line::default()])
+    }
+
+    /// What the input could be completed to: commands after `/`, paths after `@`.
+    fn suggestions(&self) -> Vec<(String, String)> {
+        let text = self.editor.text();
+        if text.starts_with('/') {
+            let mut all = slash::suggestions(text);
+            let word = text.split_whitespace().next().unwrap_or(text);
+            if !text.contains(' ') {
+                all.extend(
+                    self.custom
+                        .iter()
+                        .filter(|c| format!("/{}", c.name).starts_with(word))
+                        .map(|c| (format!("/{}", c.name), c.description.clone())),
+                );
+            }
+            return all;
+        }
+        match (mentions::typed(text), &self.files) {
+            (Some((_, query)), Some(files)) => mentions::fuzzy(files, query, MOST_SUGGESTIONS)
+                .into_iter()
+                .map(|p| (format!("@{p}"), String::new()))
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    fn popup_open(&self) -> bool {
+        !self.suggestions().is_empty()
+    }
+
+    fn complete(&mut self) {
+        let suggestions = self.suggestions();
+        let Some((insert, _)) = suggestions.get(self.popup % suggestions.len().max(1)) else { return };
+        let text = self.editor.text().to_string();
+        let start = mentions::typed(&text).map_or(0, |(start, _)| start);
+        self.editor.set(&format!("{}{insert} ", &text[..start]));
+        self.popup = 0;
+    }
+
+    fn on_ctrl_c(&mut self) {
+        if !self.editor.is_empty() {
+            self.editor.clear();
+        } else if self.ui.get(&self.view).is_some_and(|u| u.busy.is_some()) {
+            self.agents.cancel(self.view);
+        } else if self.exit_armed.is_some_and(|at| at.elapsed() < FLASH_FOR) {
+            self.quit = true;
+        } else {
+            self.exit_armed = Some(Instant::now());
+            self.flash("Press Ctrl-C again to exit");
+        }
+    }
+
+    fn on_esc(&mut self) -> Result<()> {
+        if self.view != self.main {
+            return self.switch(self.main);
+        }
+        if self.ui.get(&self.view).is_some_and(|u| u.busy.is_some()) {
+            self.agents.cancel(self.view);
+            self.here().queued.clear();
+        } else if self.help {
+            self.help = false;
+        } else if self.popup_open() {
+            self.editor.clear();
+        } else if self.editor.is_empty() {
+            if self.last_esc.is_some_and(|at| at.elapsed() < Duration::from_millis(800)) {
+                self.last_esc = None;
+                self.agents.send(self.view, Command::Rewind { turn: None, code: true, chat: true });
+            } else {
+                self.last_esc = Some(Instant::now());
+            }
+        }
+        Ok(())
+    }
+
+    fn on_enter(&mut self) -> Result<()> {
+        let typed = self.editor.text().trim().to_string();
+        let exact = slash::COMMANDS.iter().any(|c| c.name == typed);
+        if self.popup_open() && !exact {
+            self.complete();
+            return Ok(());
+        }
+        if self.editor.continues_line() {
+            return Ok(());
+        }
+        let text = self.editor.take();
+        if text.trim().is_empty() {
+            return Ok(());
+        }
+        if let Some((id, _)) = self.here().person.take() {
+            self.print(&render::user(&text))?;
+            if let Some(b) = &mut self.here().busy {
+                b.answered();
+            }
+            self.agents.send(self.view, Command::Answer { id, answer: Answer::Text { text } });
+            return Ok(());
+        }
+        if let Some(command) = text.trim().strip_prefix('!') {
+            self.print(&render::user(text.trim()))?;
+            self.agents.send(self.view, Command::Shell { command: command.trim().to_string() });
+            return Ok(());
+        }
+        let starts_a_run = matches!(slash::parse(&text), None | Some(Parsed::Core(Command::Start { .. })));
+        if self.here().busy.is_some() && starts_a_run {
+            self.here().queued.push_back(text);
+            self.flash("Queued: it goes when this turn ends");
+            return Ok(());
+        }
+        self.start_in(self.view, &text)
+    }
+
+    /// Carries out a typed line for agent `id` (the one in view, or one whose queue it waited in).
+    fn start_in(&mut self, id: AgentId, text: &str) -> Result<()> {
+        let parsed = match self.custom_command(text) {
+            Some(start) => Some(Parsed::Core(start)),
+            None => slash::parse(text),
+        };
+        let command = match parsed {
+            None => Command::Start { flow: CHAT.into(), task: text.trim().to_string() },
+            Some(Parsed::Core(c)) => c,
+            Some(Parsed::Help) => return self.print(&super::help_lines()),
+            Some(Parsed::Agents) => return self.print(&self.agent_list()),
+            Some(Parsed::Exit) => {
+                self.quit = true;
+                return Ok(());
+            }
+            Some(Parsed::Usage(why)) => return self.say(&why),
+            Some(Parsed::Background(Command::Start { flow, task })) => {
+                let started = self.agents.start(&flow, &task, None);
+                let name = self.name(started);
+                return self.say(&format!("Started agent {name} in the background — ↓ to see it"));
+            }
+            Some(Parsed::Background(_)) => return Ok(()),
+        };
+        if id == self.view {
+            self.print(&render::user(text.trim()))?;
+        }
+        if let Command::Start { flow, task } = command {
+            let ui = self.ui.entry(id).or_default();
+            ui.busy = Some(Busy::new());
+            ui.last_task.clone_from(&task);
+            self.agents.run(id, &flow, &task);
+        } else {
+            self.agents.send(id, command);
+        }
+        Ok(())
+    }
+
+    /// A typed `/name args` as the start of the custom command `name`.
+    fn custom_command(&self, text: &str) -> Option<Command> {
+        let rest = text.trim().strip_prefix('/')?;
+        let (name, args) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+        let c = self.custom.iter().find(|c| c.name == name)?;
+        Some(Command::Start { flow: c.flow.clone(), task: c.task(args) })
+    }
+
+    fn agent_list(&self) -> Vec<Line> {
+        let infos = self.agents.list();
+        let listed = tray::listed(&infos, self.main);
+        if listed.is_empty() {
+            return vec![
+                Line::styled("  No agents. Start one with /bg <task> or /review &.", style::dim()),
+                Line::default(),
+            ];
+        }
+        let mut lines = vec![Line::styled("Agents", style::bold())];
+        let columns = terminal::size().map_or(80, |(w, _)| usize::from(w)).saturating_sub(3);
+        lines.extend(tray::rows(&infos, self.main, self.view, None, self.tick, columns));
+        lines.push(Line::default());
+        lines
+    }
+
+    fn on_permission_key(&mut self, key: KeyEvent) {
+        let view = self.view;
+        let Some(p) = self.ui.get_mut(&view).and_then(|u| u.permission.as_mut()) else { return };
+        let choice = match key.code {
+            KeyCode::Up => {
+                p.selected = p.selected.saturating_sub(1);
+                None
+            }
+            KeyCode::Down => {
+                p.selected = (p.selected + 1).min(2);
+                None
+            }
+            KeyCode::Char(c @ '1'..='3') => Some(c as usize - '1' as usize),
+            KeyCode::Enter => Some(p.selected),
+            KeyCode::Esc => Some(2),
+            KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                self.agents.cancel(view);
+                Some(2)
+            }
+            _ => None,
+        };
+        let Some(choice) = choice else { return };
+        let Some(ui) = self.ui.get_mut(&view) else { return };
+        let Some(p) = ui.permission.take() else { return };
+        if let Some(b) = &mut ui.busy {
+            b.answered();
+        }
+        let answer = match choice {
+            0 => Answer::Yes,
+            1 => Answer::Always,
+            _ => Answer::No { say: None },
+        };
+        self.agents.send(view, Command::Answer { id: p.id, answer });
+    }
+}
+
+/// `── title ──────`
+fn rule(title: &str) -> Line {
+    let columns = terminal::size().map_or(80, |(w, _)| usize::from(w));
+    let tail = columns.saturating_sub(crate::text::width(title) + 6).min(60);
+    Line::styled(format!("── {title} {}", "─".repeat(tail)), style::fg(style::accent()))
+}
+
+/// Keeps an agent's live state in step with its events.
+fn track(ui: &mut AgentUi, e: &Event) {
+    match e {
+        Event::RunStarted { .. } => {
+            ui.tasks.clear();
+            ui.busy.get_or_insert_with(Busy::new);
+        }
+        Event::ModelStarted { .. } => {
+            if let Some(b) = &mut ui.busy {
+                b.earlier_tokens += b.tokens;
+                b.tokens = 0;
+                b.phase = Phase::Thinking;
+            }
+        }
+        Event::ModelProgress { phase, tokens } => {
+            if let Some(b) = &mut ui.busy {
+                b.phase = *phase;
+                b.tokens = *tokens;
+            }
+        }
+        Event::ToolStarted { title } => {
+            if let Some(b) = &mut ui.busy {
+                b.tool = Some(title.clone());
+            }
+        }
+        Event::ToolFinished { view, .. } => {
+            if let Some(b) = &mut ui.busy {
+                b.tool = None;
+            }
+            if let kleene_core::tools::ToolView::Checklist(items) = view {
+                ui.tasks.clone_from(items);
+            }
+        }
+        Event::PermissionAsked { id, title, question, effect, preview } => {
+            if let Some(b) = &mut ui.busy {
+                b.wait();
+            }
+            ui.permission = Some(Permission {
+                id: *id,
+                title: title.clone(),
+                question: question.clone(),
+                effect: *effect,
+                preview: preview.clone(),
+                selected: 0,
+            });
+        }
+        Event::PersonAsked { id, question } => {
+            if let Some(b) = &mut ui.busy {
+                b.wait();
+            }
+            ui.person = Some((*id, question.clone()));
+        }
+        Event::RunFinished { .. } => {
+            ui.busy = None;
+            ui.permission = None;
+            ui.person = None;
+        }
+        _ => {}
+    }
+}

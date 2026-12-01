@@ -1,6 +1,6 @@
 # Tasks that can split into parallel units:
-#   slm bench bench/projects --runs 2              (units in parallel)
-#   slm bench bench/projects --runs 2 --no-split   (the same, sequential)
+#   kleene bench bench/projects --runs 2              (units in parallel)
+#   kleene bench bench/projects --runs 2 --no-split   (the same, sequential)
 [tasks.fix-two]
 dir = "twomods"
 flow = "fix"

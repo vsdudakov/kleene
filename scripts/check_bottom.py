@@ -1,6 +1,6 @@
-"""Start slm in a pseudo-terminal at several sizes and check the footer is on the last row and the header box is square.
+"""Start kleene in a pseudo-terminal at several sizes and check the footer is on the last row and the header box is square.
 
-Usage: python3 -I scripts/check_bottom.py target/release/slm <project dir>   (needs the pyte package)
+Usage: python3 -I scripts/check_bottom.py target/release/kleene <project dir>   (needs the pyte package)
 """
 import os, pty, select, sys, time, struct, fcntl, termios
 import pyte, wcwidth

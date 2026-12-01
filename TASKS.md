@@ -1,6 +1,6 @@
 # Tasks
 
-What slm still needs, in the order it is worked on. A task moves to **Done** with the commit that finished it.
+What kleene still needs, in the order it is worked on. A task moves to **Done** with the commit that finished it.
 
 ## In progress
 
@@ -8,19 +8,19 @@ What slm still needs, in the order it is worked on. A task moves to **Done** wit
 
 ## Next: daily-use gaps against Claude Code
 
-1. [x] **Session resume.** (`cba46ac`) Conversations kept in `.slm/sessions/<id>.jsonl`; `slm -c` continues the last, `slm -r` and `/resume` pick one. The prefix is rebuilt identically so the cache still hits.
+1. [x] **Session resume.** (`cba46ac`) Conversations kept in `.kleene/sessions/<id>.jsonl`; `kleene -c` continues the last, `kleene -r` and `/resume` pick one. The prefix is rebuilt identically so the cache still hits.
 2. [x] **`@file` and `@symbol` mentions** (`fcabe76`) with fuzzy autocomplete (git ls-files, ast-index symbols); the harness attaches what is mentioned before the model call.
 3. [x] **`!command`** (`fcabe76`): runs in the project without the model; command and trimmed output join the conversation.
-4. [x] **`/rewind`** (`d74fcfe`) (and Esc Esc on an empty input): a checkpoint per user turn; restore code, conversation or both; never touches files slm did not change.
-5. [x] **Project instructions** (`99b31a9`). Underdy's CLAUDE.md (46 KB) becomes a 5,991-character section: every heading and the start of each section, with a note to read the file.: `CLAUDE.md` and `AGENTS.md` from the repo root and the cwd's ancestors, plus `~/.config/slm/AGENTS.md`, in the stable prefix within a budget (long files by headings and section starts). Checked on Underdy's CLAUDE.md.
-6. [x] **Saved permissions** (`9c4b226`): `allow`/`deny` rules in `.slm/settings.json` and `~/.config/slm/settings.json` (`Shell(cargo test:*)`, `Edit(src/**)`, …); "don't ask again" writes an allow rule; deny wins; `/permissions` lists them.
+4. [x] **`/rewind`** (`d74fcfe`) (and Esc Esc on an empty input): a checkpoint per user turn; restore code, conversation or both; never touches files kleene did not change.
+5. [x] **Project instructions** (`99b31a9`). Underdy's CLAUDE.md (46 KB) becomes a 5,991-character section: every heading and the start of each section, with a note to read the file.: `CLAUDE.md` and `AGENTS.md` from the repo root and the cwd's ancestors, plus `~/.config/kleene/AGENTS.md`, in the stable prefix within a budget (long files by headings and section starts). Checked on Underdy's CLAUDE.md.
+6. [x] **Saved permissions** (`9c4b226`): `allow`/`deny` rules in `.kleene/settings.json` and `~/.config/kleene/settings.json` (`Shell(cargo test:*)`, `Edit(src/**)`, …); "don't ask again" writes an allow rule; deny wins; `/permissions` lists them.
 7. [x] **Diagnostics after edits** (`2dbb471`) in every flow: the fastest check for the touched files (`cargo check -p`, `tsc --noEmit -p`, `ruff`/`pyright`), only their errors fed back, time-capped and skipped while one is running.
 
 ## Then: measure on a real repository, then optimise what it shows
 
 Every number so far comes from three toy projects of 2–3 files. These come after the seven gaps above, in this order; 3–8 are ranked by what 1 and 2 show, not done blindly.
 
-1. [x] **A bench from a real large repository's history.** `bench/underdy.toml`: 15 real fix commits of `core`/`shared` (tests run without a database), each with its code undone by `bench/underdy/revert_fix.py` and its tests kept; pass = the check passes and only files of the real fix changed. Results below. 10–20 tasks from Underdy's git history (150K+ lines): take a real fix commit, check out its parent with the fix reverted, give the task (the commit message or the failing test) and the narrow check its tests imply; pass = the check passes and the diff touches the same files. `slm bench` runs it; report pass rate, time, model calls, tokens, where context gathering missed. Keep the task list in the repo (`bench/underdy.toml`), with the repository path configurable.
+1. [x] **A bench from a real large repository's history.** `bench/underdy.toml`: 15 real fix commits of `core`/`shared` (tests run without a database), each with its code undone by `bench/underdy/revert_fix.py` and its tests kept; pass = the check passes and only files of the real fix changed. Results below. 10–20 tasks from Underdy's git history (150K+ lines): take a real fix commit, check out its parent with the fix reverted, give the task (the commit message or the failing test) and the narrow check its tests imply; pass = the check passes and the diff touches the same files. `kleene bench` runs it; report pass rate, time, model calls, tokens, where context gathering missed. Keep the task list in the repo (`bench/underdy.toml`), with the repository path configurable.
 2. [x] **Prove the prefix cache hits.** Done: each call's time to first token, prompt and cached tokens are in the run log (`model_usage`). Findings below under Decisions (cache). Record time to first token and prompt tokens per model call in the run log; show cache hit/miss (engine-reported cached tokens if gr8 returns them, else TTFT against prompt size). Find what changes the prefix between calls (OpenCode's calls had ~0.7s TTFT where the recipe says 0.2–0.4s cached) and fix it.
 3. [x] **Several edit variants, choose by the check** (`--samples N`; numbers below) (`samples = N`): N parallel variants (gr8 serves 24 sessions), keep the first whose edit passes; measure quality and time against N=1.
 4. [x] **Constrained output** — measured: gr8 honours `tool_choice: "required"` (forces a call, but does not enforce the argument schema: a forced `edit` came without `path`) and `response_format: json_schema` (output matched the schema); naming one tool gave arguments that were not JSON. Used: rules may set `require_tool`; the fix flow does when it pushes for an edit. Arguments stay validated by the harness. Check whether gr8 supports JSON-schema/grammar-constrained decoding or strict tool-call schemas; if so, constrain tool calls (an edit without a path cannot be produced); else validate and repair in the harness.
@@ -31,10 +31,10 @@ Every number so far comes from three toy projects of 2–3 files. These come aft
 
 ## Later
 
-- [x] **Sandbox for commands** (`--sandbox`, macOS `sandbox-exec`; on other systems commands run as they are — Linux namespaces not done). Claude Code and Codex isolate commands at the OS level; slm has only its own permission gate, the main risk with code it did not write. macOS `sandbox-exec` profile / Linux namespaces (bubblewrap or landlock), writes limited to the project and temp, network off unless allowed.
+- [x] **Sandbox for commands** (`--sandbox`, macOS `sandbox-exec`; on other systems commands run as they are — Linux namespaces not done). Claude Code and Codex isolate commands at the OS level; kleene has only its own permission gate, the main risk with code it did not write. macOS `sandbox-exec` profile / Linux namespaces (bubblewrap or landlock), writes limited to the project and temp, network off unless allowed.
 - [x] **Hooks**: user commands before and after tool calls and at turn end (e.g. format after an edit), configured in settings, with their output shown and able to block a call.
-- [x] **Custom commands and skills** from markdown files (`.slm/commands/*.md`, `~/.config/slm/commands/`), e.g. `/commit`, `/deploy`, with arguments; a skill may name its flow.
-- [x] **MCP** (client tested against a stub server and against `slm mcp`; not against `underdy-server mcp`, which needs a running Underdy): an `mcp` ToolProvider (stdio JSON-RPC client, e.g. `underdy-server mcp`) and `slm mcp` serving code_index and memory. The seam is in the core already.
+- [x] **Custom commands and skills** from markdown files (`.kleene/commands/*.md`, `~/.config/kleene/commands/`), e.g. `/commit`, `/deploy`, with arguments; a skill may name its flow.
+- [x] **MCP** (client tested against a stub server and against `kleene mcp`; not against `underdy-server mcp`, which needs a running Underdy): an `mcp` ToolProvider (stdio JSON-RPC client, e.g. `underdy-server mcp`) and `kleene mcp` serving code_index and memory. The seam is in the core already.
 - [x] **Web** (`fetch` only, off unless `--web`; no search: there is no search API to call without a key): fetch a page as text and search, as tools the registry can offer, off by default.
 - [x] **Background processes**: start a long-running command (a dev server), follow its output, stop it; output on request, not in every turn.
 - [x] **Task list on screen**: the model's plan as a checklist it ticks off, shown above the input, kept by the harness rather than in the answer text.
@@ -44,7 +44,7 @@ Every number so far comes from three toy projects of 2–3 files. These come aft
 - [ ] **`samples = N`**: run N variants in parallel (gr8 serves 24 sessions) and keep the first whose edit passes the check. The field is read and validated; one sample runs today.
 - [ ] **Handoff** to a stronger model or provider after repeated failure; today it stops as stuck and says so.
 - [ ] **Repo map from the code index** (`ast-index map`) instead of top-level directories with file counts.
-- [x] **Checkpoints on disk**: a session's turns (files before each turn) are kept in `.slm/sessions/<id>.turns.json` (`d74fcfe`).
+- [x] **Checkpoints on disk**: a session's turns (files before each turn) are kept in `.kleene/sessions/<id>.turns.json` (`d74fcfe`).
 
 ## Known issues
 
@@ -54,11 +54,11 @@ Every number so far comes from three toy projects of 2–3 files. These come aft
 
 ## Later still: Underdy
 
-- [ ] Run `slm-core` as a model engine for an Underdy skill run: first as a process (`slm run --json`), then linked as a library; Underdy's tools through the MCP provider; the run's report ending with `Outcome:`.
+- [ ] Run `kleene-core` as a model engine for an Underdy skill run: first as a process (`kleene run --json`), then linked as a library; Underdy's tools through the MCP provider; the run's report ending with `Outcome:`.
 
 ## Benchmarks
 
-- [x] **`slm-bench`**: runners for slm (in process, as a binary), OpenCode, Claude Code and Codex; suites in TOML; hidden grading; Wilson intervals, pass@k, comparisons beyond the noise, reports and a gate. The synthetic suites (45 tasks, dev and test splits) replace the bench of a real repository's history, which was removed at the user's request.
+- [x] **`kleene-bench`**: runners for kleene (in process, as a binary), OpenCode, Claude Code and Codex; suites in TOML; hidden grading; Wilson intervals, pass@k, comparisons beyond the noise, reports and a gate. The synthetic suites (45 tasks, dev and test splits) replace the bench of a real repository's history, which was removed at the user's request.
 
 ## Done
 
@@ -68,18 +68,19 @@ Every number so far comes from three toy projects of 2–3 files. These come aft
 
 Taken without asking (the user approved deciding defaults); each can be changed.
 
+- **slm is now Kleene** (`(k)*`, the Kleene star: a loop of small steps repeated until the check passes). Crates `kleene-core`, `kleene`, `kleene-bench`; folders `~/.config/kleene/` and `.kleene/`, moved from the old names at the first start where only the old one exists (said once, in the header or on stderr); `KLEENE_BASE_URL`/`KLEENE_MODEL`, with `SLM_*` read when they are not set. Hooks see `KLEENE_TOOL`/`KLEENE_TITLE`/`KLEENE_FILE` only (no hook outside this repository used the old names). The bench's agents are `kleene`, `kleene-process`; results recorded before the rename keep the name `slm`. The Python prototype (`slm.py`) is removed.
 - **Split only when one call cannot hold the work.** Measured: a single call that sees everything beats parallel calls that each see a part (above). The gain rule `(units − 1) × unit_secs > overhead_secs` still applies on top.
 - **The write lease is taken at a run's first change**, not at its start: a run that only reads, or hands its work to units, never blocks others. A parent that already edited and then delegates would deadlock its units; no built-in flow does that (edits come after the split).
 - **The model client waits for an unreachable endpoint** up to 10 minutes (40 × 15 s), interruptibly, instead of failing the run: the endpoint is behind a reconnecting tunnel.
 - **Review effort is `medium`**: on the planted bugs it found every one in one call; `high` found them too, about twice as slowly (rust 62.6 s vs 28 s).
 - **`@` completion lists `git ls-files`** (read at the first `@`); symbols are resolved by the harness when the message names `@Name`, not completed (completion would need an index query per keystroke).
 - **`!command` output joins the next chat message** (its last 60 lines), not the conversation at once, so the conversation stays a strict user/assistant alternation and the prefix is untouched.
-- **Kept sessions live in `.slm/sessions/`** (`<id>.jsonl`: a description line, then one message per line; `<id>.turns.json` for `/rewind`). The system prompt is not kept: it is rebuilt on resume exactly as for a new session.
-- **`/rewind` restores only files a turn changed through slm's edits**, from the run's own record of them; a file the person changed afterwards is overwritten only if slm had changed it in a rewound turn. Shell commands' changes are not tracked.
-- **"Don't ask again" for a command writes `Shell(<exact command>)`** to `.slm/settings.json`; edits keep the session-only "allow all edits" (no rule written).
+- **Kept sessions live in `.kleene/sessions/`** (`<id>.jsonl`: a description line, then one message per line; `<id>.turns.json` for `/rewind`). The system prompt is not kept: it is rebuilt on resume exactly as for a new session.
+- **`/rewind` restores only files a turn changed through kleene's edits**, from the run's own record of them; a file the person changed afterwards is overwritten only if kleene had changed it in a rewound turn. Shell commands' changes are not tracked.
+- **"Don't ask again" for a command writes `Shell(<exact command>)`** to `.kleene/settings.json`; edits keep the session-only "allow all edits" (no rule written).
 - **Diagnostics run only in model states that ask for them** (`diagnostics = true`: chat and work); the fix flow runs its own check after every edit anyway. Python uses `ruff` when installed, else `py_compile` (no pyright: not installed here). Time cap 90 s.
 - **Cache (measured on gr8, `model_usage` in run logs).** The system prompt and tools (~1,850 tokens) hit across sessions; a later call in a turn hits everything up to its previous prompt (e.g. 2,546 of 2,547), except the assistant message just generated (it is re-read once). TTFT: ~0.3–0.4 s cached vs ~0.75–1.1 s for ~2K uncached tokens. Two things break it: (1) **changing `reasoning_effort`** — the engine renders it after the system prompt, so a change re-reads the conversation (1,829-token prompt: 1,828 cached at the same effort, 1,536 after a change); the chat flow no longer drops to `low` after a passing check, and escalates to `high` only after a failure; (2) **replaying reasoning** with tool-calling replies (`--replay-reasoning`) made hits worse (2,240–2,432 of ~2,700 vs 2,546) — reasoning stays out of the history.
-- **Hooks are plain command lists** per event (`before_tool`, `after_edit`, `turn_end`) in the settings files, with `SLM_TOOL`, `SLM_TITLE`, `SLM_FILE` in their environment; no per-tool matchers (a hook can test `$SLM_TOOL` itself).
+- **Hooks are plain command lists** per event (`before_tool`, `after_edit`, `turn_end`) in the settings files, with `KLEENE_TOOL`, `KLEENE_TITLE`, `KLEENE_FILE` in their environment; no per-tool matchers (a hook can test `$KLEENE_TOOL` itself).
 - **MCP tools are offered in chat and work** through the pattern `*__*` in the flows' tool lists (flows may name tools by glob now); an MCP tool marked read-only needs no permission, any other asks like a command.
 - **The sandbox is opt-in** (`--sandbox`): writes allowed in the project, temp, `~/.cargo`, `~/.npm`, `~/.cache`, `~/Library/Caches`; network off unless `--web`. Harness checks are not sandboxed (they are the person's commands).
 - **A run whose thread panics ends as failed** (an `Agents` member whose channel closed), so a bench or a headless run never waits forever.

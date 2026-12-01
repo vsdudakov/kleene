@@ -1,6 +1,6 @@
 # Architecture
 
-`slm` is a coding agent for small local models (Inkling 2 Mini on an
+`kleene` is a coding agent for small local models (Inkling 2 Mini on an
 OpenAI-compatible endpoint). The harness does what a small model is slow or
 unreliable at — running the check, finding the code, gathering context,
 undoing a bad edit, deciding when to stop — and the model does one narrow
@@ -9,11 +9,11 @@ compiled and checked before anything runs.
 
 ## Crates and layers
 
-Two crates in one workspace. Dependencies point down only.
+Three crates in one workspace: `kleene-core`, `kleene` and `kleene-bench` (benchmarks, see `bench/README.md`). Dependencies point down only.
 
 ```
-slm (binary)          CLI args, terminal UI, headless printers
-  └─ slm-core         no terminal, no environment
+kleene (binary)          CLI args, terminal UI, headless printers
+  └─ kleene-core         no terminal, no environment
        agents         Agents: several sessions at once, a cap, a queue, statuses, transcripts
        leases         write leases: the whole repository or a set of files
        session        Session, Shared, spawn/Handle: one project, one model, the chat conversation
@@ -30,15 +30,15 @@ slm (binary)          CLI args, terminal UI, headless printers
        config         Config, Endpoint, Limits, Mode — everything passed in
 ```
 
-- `slm` depends on `slm-core`; `slm-core` never on `slm`, and has no terminal
+- `kleene` depends on `kleene-core`; `kleene-core` never on `kleene`, and has no terminal
   dependency (no crossterm).
 - The core reads no environment variable and no home directory: the binary
-  builds one `Config` (`crates/slm/src/settings.rs` is the only reader of
-  `SLM_BASE_URL`, `SLM_MODEL`, `HOME`) and passes it down.
+  builds one `Config` (`crates/kleene/src/settings.rs` is the only reader of
+  `KLEENE_BASE_URL`, `KLEENE_MODEL` — or their names before the rename, `SLM_BASE_URL`, `SLM_MODEL` — and `HOME`) and passes it down. At start it moves `~/.config/slm` and `<project>/.slm` to their new names where only the old one exists, and says so once.
 - Side effects sit at the edges behind small interfaces: HTTP behind `Model`,
   `ast-index` behind `CodeIndex`, the person behind `Io`, tools behind
   `ToolProvider`. The engine is tested with a scripted `Model` and a fake index
-  (`crates/slm-core/tests/flows.rs`).
+  (`crates/kleene-core/tests/flows.rs`).
 - The UI only consumes `Event`s from a channel and sends `Command`s back
   (`Answer`, `SetMode`, `Cancel`, …).
 
@@ -61,7 +61,7 @@ command list) is cleared and redrawn, inside a synchronized update. By
 default the visible screen is cleared at start (not the scrollback), the
 header goes to the top and the live area is anchored to the bottom rows;
 output fills the screen above it and scrolls up into the scrollback, and a
-resize re-anchors it. `slm --inline` keeps the live area right after the
+resize re-anchors it. `kleene --inline` keeps the live area right after the
 output instead. Printed text is word-wrapped (display-width aware, styles
 kept) with a right margin of two, continuations hanging under their marker
 (`⏺ `, `⎿  `, `• `, `1. `); only a word longer than a whole line is broken.
@@ -93,9 +93,9 @@ function in `text::style`.
 7. `RunFinished` carries the `RunResult`; the UI prints
    `✻ 5.8s · 2 model calls · 4.1K tokens sent`.
 
-## `/fix` (and `slm fix`)
+## `/fix` (and `kleene fix`)
 
-The `fix` flow is the Python prototype's harness, as states:
+The `fix` flow is the fix loop Kleene started from, as states:
 
 ```
 check ──passes──▶ done
@@ -129,7 +129,7 @@ gather ─▶ edit ──edit.applied──▶ recheck ──passes──▶ sum
 - `harness:summarize` reports what changed (from the files, `+a -r`), and the
   model's `Summary:` line becomes the result's summary.
 
-## `/review` (and `slm review [--base B] [--check CMD]`)
+## `/review` (and `kleene review [--base B] [--check CMD]`)
 
 The `review` flow: `harness:gather_diff` takes the uncommitted changes
 (`git diff -U5 HEAD`), else the branch against its base (`… against <base>`
@@ -176,7 +176,7 @@ question marks it ⏸ and says so in the footer; it is answered in its view.
 ## Daily-use features
 
 - **Kept conversations** (`sessions.rs`): every chat turn rewrites
-  `.slm/sessions/<id>.jsonl`; `slm -c`, `slm -r` and `/resume` continue one
+  `.kleene/sessions/<id>.jsonl`; `kleene -c`, `kleene -r` and `/resume` continue one
   under a freshly built system prompt, so the cached prefix matches.
 - **Mentions**: `@path` completes from `git ls-files`; the context step
   resolves `@path` and `@Symbol` and attaches them before the model call.
@@ -190,7 +190,7 @@ question marks it ⏸ and says so in the footer; it is answered in its view.
   stable prefix within `Budget.instructions_chars`; a long file is condensed
   to its headings and section starts.
 - **Saved permissions** (`rules.rs`): `allow`/`deny` rules in
-  `~/.config/slm/settings.json` and `.slm/settings.json`, evaluated by the
+  `~/.config/kleene/settings.json` and `.kleene/settings.json`, evaluated by the
   gate before the mode; deny wins; "don't ask again" writes the project rule.
 - **Diagnostics** (`harness/diagnostics.rs`): a model state with
   `diagnostics = true` runs the edited file's fastest check after each edit
@@ -199,8 +199,8 @@ question marks it ⏸ and says so in the footer; it is answered in its view.
 
 ## Extras
 
-- **Custom commands** (`commands.rs`): `.slm/commands/<name>.md` and
-  `~/.config/slm/commands/` are `/name`; the text is the task (`$ARGUMENTS`
+- **Custom commands** (`commands.rs`): `.kleene/commands/<name>.md` and
+  `~/.config/kleene/commands/` are `/name`; the text is the task (`$ARGUMENTS`
   filled), an optional front block names the flow.
 - **Hooks** (`hooks.rs`): command lists in the settings files run before a
   tool call (a failing hook blocks it), after an edit and at a turn's end.
@@ -213,7 +213,7 @@ question marks it ⏸ and says so in the footer; it is answered in its view.
   under `sandbox-exec` with writes limited to the project, temp and caches.
 - **MCP** (`mcp/`): servers named in the settings files
   (`{"mcp": {"name": {"command": …, "args": […]}}}`) become tool providers
-  whose tools are `<server>__<tool>`; `slm mcp` serves the code index and
+  whose tools are `<server>__<tool>`; `kleene mcp` serves the code index and
   memory over stdio.
 - **Samples** (`engine/samples.rs`): a model state's `samples = N` (or
   `--samples N`) asks N answers at once from its second call on, tries each
@@ -255,18 +255,18 @@ The engine emits `Delegated { id, units }` and waits for
 parent in the tray), each holding the write lease of its own files only, so
 units with disjoint files write at the same time; an edit outside a unit's
 files is refused. The parent gives its place up while it waits. Without a
-supervisor (`slm run --json`) the answer is not results and the run continues
+supervisor (`kleene run --json`) the answer is not results and the run continues
 sequentially. Units never split again. `--no-split` turns it off.
 
 ## Flows
 
 Flows are looked up by name in `Config.flow_dirs` (the binary passes
-`<repo>/.slm/flows/` then `~/.config/slm/flows/`), then the built-ins compiled
-in (`crates/slm-core/flows/fix.toml`, `chat.toml`). Prompt fragments are found
-the same way (`crates/slm-core/prompts/*.md` built in).
+`<repo>/.kleene/flows/` then `~/.config/kleene/flows/`), then the built-ins compiled
+in (`crates/kleene-core/flows/fix.toml`, `chat.toml`). Prompt fragments are found
+the same way (`crates/kleene-core/prompts/*.md` built in).
 
 ```toml
-# ~/.config/slm/flows/fix.toml — overrides the built-in fix flow
+# ~/.config/kleene/flows/fix.toml — overrides the built-in fix flow
 name = "fix"
 system = "fix.md"            # the fragment that opens the system prompt
 context = ["memory"]         # also: "repo_map"
@@ -376,7 +376,7 @@ usable at once and a lookup waits until the index is ready. The harness
 ## Memory
 
 Blocks are markdown files: `human.md` and `persona.md` in
-`~/.config/slm/memory/`, `project.md` in `<repo>/.slm/memory/` (add `.slm/` to
+`~/.config/kleene/memory/`, `project.md` in `<repo>/.kleene/memory/` (add `.kleene/` to
 the repository's `.gitignore`). Each has a character budget (2000, 2000,
 4000). They are read once into the system prompt when a conversation starts —
 last, right before the conversation, and still a stable prefix — and the chat
@@ -406,10 +406,10 @@ Nothing is written outside these two directories.
   kept in the stable prefix.
 - A message written in Russian gets `(Answer in Russian.)` next to it.
 
-## Benchmarks (`crates/slm-bench`)
+## Benchmarks (`crates/kleene-bench`)
 
-A crate of its own, depending on the core only to run slm in process. Agents
-are `Runner`s (`runners/`: slm in process with config overrides, slm as its
+A crate of its own, depending on the core only to run kleene in process. Agents
+are `Runner`s (`runners/`: kleene in process with config overrides, kleene as its
 release binary, OpenCode, Claude Code and Codex); suites are TOML
 (`bench/suites/`, `suite.rs`); a task's project comes from an archive, a git
 commit, or a generator (`bench/gen/make.py`) that also writes hidden grading
@@ -424,9 +424,9 @@ the method.
 ## Run log and bench
 
 Every event of a run is written with its time to
-`<runs_dir>/<run id>.jsonl` (the binary uses `<repo>/.slm/runs/`).
+`<runs_dir>/<run id>.jsonl` (the binary uses `<repo>/.kleene/runs/`).
 
-`slm bench <dir> [--spec bench.toml] [--runs 3] [--flow fix]` copies each
+`kleene bench <dir> [--spec bench.toml] [--runs 3] [--flow fix]` copies each
 task folder fresh per trial, runs the flow, and prints per-task passes, mean
 time and model calls. `bench/bench-base.toml` describes the rust/py/ts
 archive.
@@ -436,10 +436,10 @@ archive.
 Underdy (or any embedder) drives the core without the terminal:
 
 ```rust
-let config = slm_core::Config { root, endpoint, effort, budget, limits, memory,
+let config = kleene_core::Config { root, endpoint, effort, budget, limits, memory,
                                 flow_dirs, runs_dir, check, protect, mode };
-let session = slm_core::Session::new(config, vec![/* extra ToolProviders */]);
-let handle = slm_core::spawn(session);
+let session = kleene_core::Session::new(config, vec![/* extra ToolProviders */]);
+let handle = kleene_core::spawn(session);
 handle.send(Command::Start { flow: "fix".into(), task: "…".into() });
 for event in handle.events.iter() {
     // forward as JSON: serde_json::to_string(&event)
@@ -457,7 +457,7 @@ and a `CodeIndex` of the caller's.
 A run ends with a `RunResult` (status `done|stuck|cancelled|failed`, reason,
 summary, files changed, stats); `report()` renders it ending with an
 `Outcome: <word>` line. Before linking the library, a process can drive it:
-`slm run --flow <name> --json "<task>"` prints every event as a JSON line and
+`kleene run --flow <name> --json "<task>"` prints every event as a JSON line and
 reads `{"type":"answer","id":N,"answer":{"type":"yes"}}` lines on stdin.
 
 ## Extending: MCP
@@ -471,7 +471,7 @@ nor the UI:
   otherwise `Execute`; label = name), and `call` to `tools/call`. It is passed
   to `Session::new(config, vec![Box::new(provider)])`; flows name its tools in
   a state's `tools`, and the registry's gate applies to them like any other.
-- **`slm mcp`, a server.** A binary subcommand serving `code_index` and
+- **`kleene mcp`, a server.** A binary subcommand serving `code_index` and
   `memory` over stdio JSON-RPC: it would build a `Builtin` provider (or the
   `CodeIndex` and `MemoryStore` directly) and answer `tools/list` from
   `ToolProvider::specs` and `tools/call` from `ToolProvider::call`.

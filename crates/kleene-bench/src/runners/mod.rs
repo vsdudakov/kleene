@@ -1,0 +1,81 @@
+//! Agents behind one interface, so a suite can run kleene in process, kleene as a
+//! process, `OpenCode`, Claude Code or Codex on the same tasks.
+
+mod external;
+mod kleene;
+mod opencode;
+
+use crate::record::Metrics;
+use crate::suite::{Kind, Task};
+use anyhow::{Result, bail};
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::time::Duration;
+
+/// What an agent's run came to, before the harness judges the copy.
+#[derive(Clone, Debug, Default)]
+pub struct AgentRun {
+    pub answer: String,
+    /// The agent stopped without finishing (stuck, refused, failed).
+    pub gave_up: bool,
+    pub timed_out: bool,
+    /// The agent could not run at all.
+    pub crash: Option<String>,
+    pub metrics: Metrics,
+}
+
+pub trait Runner: Send + Sync {
+    /// `kleene`, `kleene:samples=1`, `opencode:lean`.
+    fn name(&self) -> String;
+    /// Whether it can run here; why not, otherwise.
+    fn available(&self) -> Result<(), String>;
+    /// Settings it changes from its defaults, for the record.
+    fn overrides(&self) -> BTreeMap<String, String> {
+        BTreeMap::new()
+    }
+    fn run(&self, task: &Task, dir: &Path, timeout: Duration) -> AgentRun;
+}
+
+/// The same words for every agent: the task, and for a fix the check to make pass.
+pub fn prompt(task: &Task) -> String {
+    match (task.kind, &task.check) {
+        (Kind::Fix, Some(check)) => format!("{}\nThe check to make pass: `{check}`. Do not change tests.", task.text),
+        (Kind::Chat, Some(check)) => format!("{}\nThe tests run with `{check}`.", task.text),
+        _ => task.text.clone(),
+    }
+}
+
+/// `kleene[:k=v,…]`, `kleene-process[:k=v,…]`, `opencode:<agent>`, `claude`, `codex`.
+pub fn parse(spec: &str, kleene_binary: &Path) -> Result<Box<dyn Runner>> {
+    let (kind, rest) = spec.split_once(':').unwrap_or((spec, ""));
+    let options: BTreeMap<String, String> = rest
+        .split(',')
+        .filter(|p| !p.is_empty())
+        .map(|p| p.split_once('=').map_or((p.to_string(), String::new()), |(k, v)| (k.to_string(), v.to_string())))
+        .collect();
+    Ok(match kind {
+        "kleene" => Box::new(kleene::InProcess::new(options)?),
+        "kleene-process" => Box::new(kleene::Process::new(kleene_binary.to_path_buf(), options)?),
+        "opencode" if !rest.is_empty() => Box::new(opencode::OpenCode::new(rest)),
+        "opencode" => bail!("name the OpenCode agent: opencode:lean, opencode:build"),
+        "claude" => Box::new(external::External::claude()),
+        "codex" => Box::new(external::External::codex()),
+        other => bail!("no agent `{other}`: kleene, kleene-process, opencode:<agent>, claude, codex"),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn agents_parse_with_their_options() {
+        let bin = Path::new("/x/kleene");
+        assert_eq!(parse("kleene:samples=1,effort=high", bin).unwrap().name(), "kleene:effort=high,samples=1");
+        assert_eq!(parse("kleene", bin).unwrap().name(), "kleene");
+        assert_eq!(parse("opencode:lean", bin).unwrap().name(), "opencode:lean");
+        assert!(parse("opencode", bin).is_err());
+        assert!(parse("kleene:color=red", bin).is_err());
+        assert!(parse("gpt", bin).is_err());
+    }
+}

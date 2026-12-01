@@ -1,0 +1,48 @@
+# Kleene
+
+Kleene is a terminal coding agent for small local models. It talks to an
+OpenAI-compatible endpoint (Inkling 2 Mini by default) and looks and works
+like Claude Code: a chat, tools, permissions, background agents, sessions,
+memory, slash commands, MCP.
+
+What makes it work with a small model is the harness. A run is a **flow** —
+states and rules in TOML — and the harness does what a small model is slow or
+unreliable at: it runs the check, gathers the code a failure points at,
+re-runs the check after every edit, undoes an edit that made things worse,
+splits independent failures into parallel units, and decides when to stop.
+The model gets one narrow job per call.
+
+## Why the name
+
+`(k)*` — the Kleene star: zero or more repetitions. An agent is a loop of
+small steps repeated until the check passes, and the flows it runs are state
+machines, Kleene's subject. The k with a star is the logo in the header.
+
+## Running it
+
+```sh
+cargo build --release
+export KLEENE_BASE_URL=http://127.0.0.1:18000/v1   # default
+export KLEENE_MODEL=inkling-2-mini                 # default
+target/release/kleene                     # the chat, in the current directory
+target/release/kleene fix --check "cargo test -q" "the tea price is wrong"
+target/release/kleene review              # review the uncommitted changes
+target/release/kleene run --flow work --json "add a --verbose flag"
+target/release/kleene --help
+```
+
+`SLM_BASE_URL` and `SLM_MODEL` are still read when the new names are not set.
+Kleene keeps its memory, run logs and sessions in `<project>/.kleene/` (add it
+to `.gitignore`) and its own settings in `~/.config/kleene/`; folders left by
+`slm`, its earlier name, are moved there on the first start.
+
+## History
+
+Kleene began as `slm`, after a Python prototype of its fix loop (now removed).
+
+## In this repository
+
+- `crates/kleene-core` — the engine: flows, tools, model client, memory, agents; no terminal, no environment.
+- `crates/kleene` — the `kleene` binary: CLI, terminal UI, headless and JSON output.
+- `crates/kleene-bench` — `kleene-bench`, benchmarks of coding agents on synthetic suites with hidden grading (`bench/README.md`).
+- `ARCHITECTURE.md` — how it is built; `TASKS.md` — what is done, what is next, and the decisions.

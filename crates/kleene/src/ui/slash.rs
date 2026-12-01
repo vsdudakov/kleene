@@ -1,0 +1,160 @@
+//! Slash commands: what they are, and what a typed one asks for.
+
+use kleene_core::events::Command;
+use kleene_core::model::Effort;
+
+pub struct Slash {
+    pub name: &'static str,
+    pub args: &'static str,
+    pub about: &'static str,
+}
+
+pub const COMMANDS: &[Slash] = &[
+    Slash { name: "/fix", args: "[task]", about: "run the check and fix what fails" },
+    Slash { name: "/review", args: "[base]", about: "review the changes (uncommitted, else the branch)" },
+    Slash { name: "/run", args: "<flow> <task>", about: "run another flow" },
+    Slash { name: "/bg", args: "<task>", about: "start an agent in the background (or end /fix, /review with &)" },
+    Slash { name: "/agents", args: "", about: "list the agents" },
+    Slash { name: "/clear", args: "", about: "start a new conversation" },
+    Slash { name: "/resume", args: "[id]", about: "list kept conversations, or continue one" },
+    Slash { name: "/rewind", args: "[n] [code|chat]", about: "go back to before a turn (esc esc lists them)" },
+    Slash { name: "/effort", args: "<none|low|medium|high>", about: "how hard the model thinks" },
+    Slash { name: "/model", args: "[name]", about: "show the models, or switch" },
+    Slash { name: "/memory", args: "", about: "show the memory blocks" },
+    Slash { name: "/permissions", args: "", about: "show the saved allow and deny rules" },
+    Slash { name: "/help", args: "", about: "commands and shortcuts" },
+    Slash { name: "/exit", args: "", about: "leave" },
+];
+
+const DEFAULT_FIX: &str = kleene_core::flow::CHECK_ONLY_TASK;
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Parsed {
+    Core(Command),
+    Help,
+    Exit,
+    /// What to tell the person instead.
+    Usage(String),
+    /// A run for a new agent in the background.
+    Background(Command),
+    Agents,
+}
+
+/// The commands whose name starts with what is typed so far.
+/// The commands as suggestions: (name, args and about).
+pub fn suggestions(typed: &str) -> Vec<(String, String)> {
+    matching(typed).iter().map(|c| (c.name.to_string(), format!("{:<26}{}", c.args, c.about))).collect()
+}
+
+pub fn matching(typed: &str) -> Vec<&'static Slash> {
+    let word = typed.split_whitespace().next().unwrap_or(typed);
+    if !word.starts_with('/') || typed.contains(' ') {
+        return Vec::new();
+    }
+    COMMANDS.iter().filter(|c| c.name.starts_with(word)).collect()
+}
+
+/// A typed line as a command; `None` when it is a message.
+pub fn parse(text: &str) -> Option<Parsed> {
+    let text = text.trim();
+    if !text.starts_with('/') {
+        return None;
+    }
+    if let Some(front) = text.strip_suffix('&').map(str::trim_end)
+        && let Some(Parsed::Core(start @ Command::Start { .. })) = parse(front)
+    {
+        return Some(Parsed::Background(start));
+    }
+    let (name, rest) = text.split_once(char::is_whitespace).map_or((text, ""), |(n, r)| (n, r.trim()));
+    let start = |flow: &str, task: &str| Parsed::Core(Command::Start { flow: flow.into(), task: task.into() });
+    Some(match name {
+        "/fix" => start("fix", if rest.is_empty() { DEFAULT_FIX } else { rest }),
+        "/review" => start("review", &crate::review_task((!rest.is_empty()).then_some(rest))),
+        "/run" => match rest.split_once(char::is_whitespace) {
+            Some((flow, task)) => start(flow, task.trim()),
+            None => Parsed::Usage("Usage: /run <flow> <task>".into()),
+        },
+        "/bg" if rest.is_empty() => Parsed::Usage("Usage: /bg <task>".into()),
+        "/bg" => Parsed::Background(Command::Start { flow: "chat".into(), task: rest.into() }),
+        "/agents" => Parsed::Agents,
+        "/resume" if rest.is_empty() => Parsed::Core(Command::ListSessions),
+        "/resume" => Parsed::Core(Command::Resume { id: Some(rest.into()) }),
+        "/rewind" => rewind(rest),
+        "/clear" => Parsed::Core(Command::Clear),
+        "/effort" => match rest.parse::<Effort>() {
+            Ok(effort) => Parsed::Core(Command::SetEffort { effort }),
+            Err(why) => Parsed::Usage(why),
+        },
+        "/model" if rest.is_empty() => Parsed::Core(Command::ListModels),
+        "/model" => Parsed::Core(Command::SetModel { model: rest.into() }),
+        "/memory" => Parsed::Core(Command::ShowMemory),
+        "/permissions" => Parsed::Core(Command::ShowPermissions),
+        "/help" => Parsed::Help,
+        "/exit" | "/quit" => Parsed::Exit,
+        other => Parsed::Usage(format!("No command {other}. /help lists them.")),
+    })
+}
+
+/// `/rewind`, `/rewind 3`, `/rewind 3 code`, `/rewind 3 chat`.
+fn rewind(rest: &str) -> Parsed {
+    let mut words = rest.split_whitespace();
+    let turn = words.next().and_then(|w| w.parse().ok());
+    let (code, chat) = match words.next() {
+        Some("code") => (true, false),
+        Some("chat") => (false, true),
+        _ => (true, true),
+    };
+    Parsed::Core(Command::Rewind { turn, code, chat })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn commands_parse_with_their_arguments() {
+        assert_eq!(parse("hello"), None);
+        assert_eq!(parse("/fix"), Some(Parsed::Core(Command::Start { flow: "fix".into(), task: DEFAULT_FIX.into() })));
+        assert_eq!(
+            parse("/fix the tea price"),
+            Some(Parsed::Core(Command::Start { flow: "fix".into(), task: "the tea price".into() }))
+        );
+        assert_eq!(parse("/effort high"), Some(Parsed::Core(Command::SetEffort { effort: Effort::High })));
+        assert!(matches!(parse("/effort max"), Some(Parsed::Usage(_))));
+        assert_eq!(parse("/model"), Some(Parsed::Core(Command::ListModels)));
+        assert_eq!(
+            parse("/review main"),
+            Some(Parsed::Core(Command::Start {
+                flow: "review".into(),
+                task: "Review the changes against main.".into()
+            }))
+        );
+        assert_eq!(parse("/quit"), Some(Parsed::Exit));
+        assert_eq!(
+            parse("/review main &"),
+            Some(Parsed::Background(Command::Start {
+                flow: "review".into(),
+                task: "Review the changes against main.".into()
+            }))
+        );
+        assert_eq!(
+            parse("/bg look at the parser"),
+            Some(Parsed::Background(Command::Start { flow: "chat".into(), task: "look at the parser".into() }))
+        );
+        assert_eq!(parse("/agents"), Some(Parsed::Agents));
+        assert_eq!(
+            parse("/rewind 2 code"),
+            Some(Parsed::Core(Command::Rewind { turn: Some(2), code: true, chat: false }))
+        );
+        assert_eq!(parse("/rewind"), Some(Parsed::Core(Command::Rewind { turn: None, code: true, chat: true })));
+        assert!(matches!(parse("/nope"), Some(Parsed::Usage(_))));
+    }
+
+    #[test]
+    fn the_popup_narrows_as_one_types() {
+        assert_eq!(matching("/").len(), COMMANDS.len());
+        assert_eq!(matching("/e").iter().map(|c| c.name).collect::<Vec<_>>(), ["/effort", "/exit"]);
+        assert!(matching("/fix now").is_empty());
+        assert!(matching("hi").is_empty());
+    }
+}

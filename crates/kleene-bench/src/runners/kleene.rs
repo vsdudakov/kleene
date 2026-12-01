@@ -1,0 +1,208 @@
+//! kleene, in this process (any flow and config overrides) or as its release binary.
+
+use super::{AgentRun, Runner, prompt};
+use crate::record::Metrics;
+use crate::suite::Task;
+use anyhow::{Result, bail};
+use kleene_core::agents::{Agents, headless_answer};
+use kleene_core::budget::Budget;
+use kleene_core::memory::MemoryDirs;
+use kleene_core::model::Effort;
+use kleene_core::{Config, Endpoint, Event, Limits, Mode, Shared, Status};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+const KNOWN: &[&str] = &["samples", "effort", "context", "flow"];
+
+fn check_options(options: &BTreeMap<String, String>) -> Result<()> {
+    if let Some(bad) = options.keys().find(|k| !KNOWN.contains(&k.as_str())) {
+        bail!("no kleene option `{bad}`: {}", KNOWN.join(", "));
+    }
+    if let Some(e) = options.get("effort") {
+        e.parse::<Effort>().map_err(anyhow::Error::msg)?;
+    }
+    Ok(())
+}
+
+fn named(base: &str, options: &BTreeMap<String, String>) -> String {
+    if options.is_empty() {
+        return base.into();
+    }
+    let parts: Vec<String> = options.iter().map(|(k, v)| format!("{k}={v}")).collect();
+    format!("{base}:{}", parts.join(","))
+}
+
+/// `KLEENE_<name>`, else its name before the rename, `SLM_<name>`.
+pub fn variable(name: &str) -> Option<String> {
+    std::env::var(format!("KLEENE_{name}")).or_else(|_| std::env::var(format!("SLM_{name}"))).ok()
+}
+
+fn endpoint() -> Endpoint {
+    Endpoint {
+        base_url: variable("BASE_URL").unwrap_or_else(|| "http://127.0.0.1:18000/v1".into()),
+        model: variable("MODEL").unwrap_or_else(|| "inkling-2-mini".into()),
+    }
+}
+
+pub struct InProcess {
+    options: BTreeMap<String, String>,
+}
+
+impl InProcess {
+    pub fn new(options: BTreeMap<String, String>) -> Result<InProcess> {
+        check_options(&options)?;
+        Ok(InProcess { options })
+    }
+
+    /// A clean configuration: no user memory, rules, hooks or kept sessions.
+    fn config(&self, task: &Task, dir: &Path) -> Config {
+        let home = dir.join(".kleene/bench-home");
+        let mut budget = Budget::default();
+        if let Some(c) = self.options.get("context").and_then(|c| c.parse().ok()) {
+            budget.context_tokens = c;
+        }
+        Config {
+            root: dir.to_path_buf(),
+            endpoint: endpoint(),
+            effort: self.options.get("effort").and_then(|e| e.parse().ok()).unwrap_or(Effort::Medium),
+            budget,
+            limits: Limits::default(),
+            memory: MemoryDirs::for_project(&home, dir),
+            flow_dirs: Vec::new(),
+            runs_dir: Some(dir.join(".kleene/runs")),
+            sessions_dir: None,
+            check: task.check.clone(),
+            protect: task.protect.clone(),
+            mode: Mode::Auto,
+            instructions: Vec::new(),
+            command_dirs: Vec::new(),
+            settings_files: Vec::new(),
+            replay_reasoning: false,
+            web: false,
+            sandbox: None,
+            samples: self.options.get("samples").and_then(|s| s.parse().ok()),
+            max_agents: 4,
+            split: kleene_core::config::SplitConfig::default(),
+        }
+    }
+}
+
+impl Runner for InProcess {
+    fn name(&self) -> String {
+        named("kleene", &self.options)
+    }
+
+    fn available(&self) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn overrides(&self) -> BTreeMap<String, String> {
+        self.options.clone()
+    }
+
+    fn run(&self, task: &Task, dir: &Path, timeout: Duration) -> AgentRun {
+        let config = self.config(task, dir);
+        let flow = self.options.get("flow").cloned().unwrap_or_else(|| task.kind.flow().to_string());
+        let shared = Shared::new(&config);
+        let mut agents = Agents::new(config, shared);
+        let root = agents.start(&flow, &prompt(task), None);
+        let deadline = Instant::now() + timeout;
+        let mut events = Vec::new();
+        let mut timed_out = false;
+        let result = loop {
+            for (from, event) in agents.poll() {
+                if let Event::PermissionAsked { id, .. } | Event::PersonAsked { id, .. } = &event {
+                    agents.send(
+                        from,
+                        kleene_core::Command::Answer { id: *id, answer: headless_answer(Mode::Auto, &event) },
+                    );
+                }
+                if from == root {
+                    events.push(event);
+                }
+            }
+            if let Some(result) = agents.last_result(root) {
+                break Some(result);
+            }
+            if !timed_out && Instant::now() > deadline {
+                timed_out = true;
+                agents.cancel(root);
+            }
+            if timed_out && Instant::now() > deadline + Duration::from_secs(30) {
+                break None;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        let metrics = Metrics::from_events(&events);
+        match result {
+            Some(r) => AgentRun {
+                answer: format!("{}\n{}", r.answer, r.summary),
+                gave_up: r.status != Status::Done,
+                timed_out,
+                crash: (r.status == Status::Failed).then(|| r.reason.clone().unwrap_or_default()),
+                metrics,
+            },
+            None => AgentRun { timed_out: true, metrics, ..AgentRun::default() },
+        }
+    }
+}
+
+/// The release binary, headless: `kleene run --flow … --json --auto`.
+pub struct Process {
+    binary: PathBuf,
+    options: BTreeMap<String, String>,
+}
+
+impl Process {
+    pub fn new(binary: PathBuf, options: BTreeMap<String, String>) -> Result<Process> {
+        check_options(&options)?;
+        Ok(Process { binary, options })
+    }
+}
+
+impl Runner for Process {
+    fn name(&self) -> String {
+        named("kleene-process", &self.options)
+    }
+
+    fn available(&self) -> Result<(), String> {
+        if self.binary.is_file() { Ok(()) } else { Err(format!("no kleene binary at {}", self.binary.display())) }
+    }
+
+    fn overrides(&self) -> BTreeMap<String, String> {
+        self.options.clone()
+    }
+
+    fn run(&self, task: &Task, dir: &Path, timeout: Duration) -> AgentRun {
+        let flow = self.options.get("flow").cloned().unwrap_or_else(|| task.kind.flow().to_string());
+        let mut args: Vec<String> = vec!["run".into(), "--flow".into(), flow, "--json".into(), "--auto".into()];
+        for (k, flag) in [("samples", "--samples"), ("effort", "--effort"), ("context", "--context-tokens")] {
+            if let Some(v) = self.options.get(k) {
+                args.extend([flag.to_string(), v.clone()]);
+            }
+        }
+        if let Some(check) = &task.check {
+            args.extend(["--check".into(), check.clone()]);
+        }
+        args.push(prompt(task));
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        let cmd = kleene_core::process::program(&self.binary.to_string_lossy(), &refs, dir);
+        let out = match kleene_core::process::run(cmd, timeout, &kleene_core::Interrupt::default()) {
+            Ok(out) => out,
+            Err(e) => return AgentRun { crash: Some(e.to_string()), ..AgentRun::default() },
+        };
+        let events: Vec<Event> = out.text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+        let result = events.iter().rev().find_map(|e| match e {
+            Event::RunFinished { result } => Some(result.clone()),
+            _ => None,
+        });
+        AgentRun {
+            answer: result.as_ref().map(|r| format!("{}\n{}", r.answer, r.summary)).unwrap_or_default(),
+            gave_up: result.as_ref().is_none_or(|r| r.status != Status::Done),
+            timed_out: out.ended == kleene_core::process::Ended::TimedOut,
+            crash: result.is_none().then(|| format!("no result ({})", out.status())),
+            metrics: Metrics::from_events(&events),
+        }
+    }
+}
