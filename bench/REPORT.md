@@ -321,3 +321,11 @@ the added authority regression and existing authority test passed afterwards,
 with strict workspace Clippy and a fresh optimized build. A passing visible
 check still cannot prove untested requirement details. No synthetic task-specific
 solution was inserted into the agent or grader.
+
+
+The final publication-word correction was then checked separately on the affected
+TypeScript feature task: 3/3 passed, seed 111, three concurrent runs, binary built
+from 51074c4. Records: `evaluations/p6-authority-results.json`. This narrow exposed
+regression probe confirms that execution can complete after the gate fix; it does
+not replace the 67/69 full replay or establish broad unseen quality. All GitHub
+CI jobs for PR #6 passed, including Linux and macOS workspace tests.

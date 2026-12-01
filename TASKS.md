@@ -271,5 +271,6 @@ Post-P5 reliability corrections on `codex/p6-subprocess-reliability`, based on P
 - [x] Corrected-candidate replay: 67/69 versus 61/69, tokens/success 6,246 versus 7,579.
   One false done remains; exposed-set diagnostics, not new held-out acceptance.
 - [x] Follow-up publication-word fix (51074c4); targeted regression, strict Clippy,
-  optimized build. This follow-up is not included in the 67/69 replay.
+  optimized build. Separate affected-task probe: 3/3; full CI green.
+  This follow-up is not included in the 67/69 replay.
 - [ ] Fresh unseen evaluation is still needed for a new acceptance claim.
