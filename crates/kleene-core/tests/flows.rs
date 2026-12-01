@@ -465,3 +465,43 @@ fn an_operation_keeps_its_shell_however_long_it_looks_around() {
     );
     assert_eq!(result.status, Status::Done, "{result:?}");
 }
+
+#[test]
+fn ignoring_a_folder_and_discarding_the_rest_is_one_turn_and_the_discard_is_asked() {
+    let tmp = tempfile::tempdir().unwrap();
+    let git = |args: &[&str]| {
+        std::process::Command::new("git").args(args).current_dir(tmp.path()).output().unwrap();
+    };
+    fs::write(tmp.path().join(".gitignore"), "target\n").unwrap();
+    fs::write(tmp.path().join("a.txt"), "kept\n").unwrap();
+    git(&["init", "-q"]);
+    git(&["add", "-A"]);
+    git(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "start"]);
+    fs::write(tmp.path().join("a.txt"), "changed\n").unwrap();
+    let replies = vec![
+        Reply {
+            tool_calls: vec![call(
+                "1",
+                "edit",
+                &json!({"path": ".gitignore", "old": "target\n", "new": "target\n.tool/\n"}),
+            )],
+            ..Reply::default()
+        },
+        Reply {
+            tool_calls: vec![call("2", "shell", &json!({"command": "git checkout -- a.txt"}))],
+            ..Reply::default()
+        },
+        Reply { content: "Ignored .tool/ and discarded the change to a.txt.".into(), ..Reply::default() },
+    ];
+    let (mut session, _) = session(tmp.path(), "true", replies);
+    let mut io = Recorder::default();
+    let result =
+        session.run("chat", "add .tool/ to .gitignore and discard the other changes", &mut io, &Interrupt::default());
+    assert_eq!(result.status, Status::Done, "{result:?}");
+    assert_eq!(fs::read_to_string(tmp.path().join(".gitignore")).unwrap(), "target\n.tool/\n");
+    assert_eq!(fs::read_to_string(tmp.path().join("a.txt")).unwrap(), "kept\n");
+    assert!(
+        io.events.iter().any(|e| matches!(e, Event::PermissionAsked { title, .. } if title.contains("git checkout"))),
+        "discarding was asked in ask mode"
+    );
+}
