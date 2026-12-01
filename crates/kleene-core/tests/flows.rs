@@ -253,3 +253,27 @@ fn sampled_edits_the_person_did_not_allow_never_touch_the_project_nor_run_its_ch
     assert_eq!(fs::read_to_string(tmp.path().join("a.txt")).unwrap(), "state = broken\n");
     assert!(!tmp.path().join("marker").exists(), "a sampled edit was checked in the project");
 }
+
+#[test]
+fn a_check_that_passed_before_an_edit_does_not_let_the_edit_end_done_unchecked() {
+    let tmp = tempfile::tempdir().unwrap();
+    fs::write(tmp.path().join("a.txt"), "good\n").unwrap();
+    let check = "test -f a.txt && grep -q good a.txt";
+    let replies = vec![
+        Reply { tool_calls: vec![call("1", "shell", &json!({"command": check}))], ..Reply::default() },
+        Reply {
+            tool_calls: vec![call("2", "edit", &json!({"path": "a.txt", "old": "good", "new": "bad"}))],
+            ..Reply::default()
+        },
+        Reply { content: "Changed it.".into(), ..Reply::default() },
+    ];
+    let (mut session, _) = session(tmp.path(), check, replies);
+    let mut io = Recorder::default();
+    let result = session.run("chat", "Change a.txt to say bad.", &mut io, &Interrupt::default());
+    let edited = io.events.iter().position(|e| matches!(e, Event::ToolFinished { title, .. } if title.starts_with("Update") || title.starts_with("Edit"))).expect("the edit ran");
+    let checked_after = io.events[edited..]
+        .iter()
+        .any(|e| matches!(e, Event::ToolFinished { title, .. } if title.starts_with("Check(")));
+    assert!(checked_after, "the check ran again after the edit");
+    assert_ne!(result.status, Status::Done, "{result:?}");
+}

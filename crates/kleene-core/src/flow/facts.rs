@@ -85,6 +85,12 @@ impl Facts {
         self.flags.retain(|f| LASTING.contains(&f.as_str()) || RUN_LONG.contains(&f.as_str()));
     }
 
+    /// Files changed: what the last check said no longer holds, so a rule
+    /// that wants a passing check needs a new one.
+    pub fn changed(&mut self) {
+        self.flags.retain(|f| !LASTING.contains(&f.as_str()));
+    }
+
     /// A check ran: its flags replace the last check's.
     pub fn checked(&mut self, passes: bool) {
         self.flags.retain(|f| !LASTING.contains(&f.as_str()));
@@ -122,5 +128,7 @@ mod tests {
         f.checked(true);
         f.next_step();
         assert!(f.flag("task.asked") && f.flag("check.passes"));
+        f.changed();
+        assert!(!f.flag("check.passes") && !f.flag("check.fails") && f.flag("task.asked"));
     }
 }

@@ -341,6 +341,7 @@ fn read_outcome(spec: Option<(Effect, &str)>, args: &Value, outcome: &Outcome, r
             // The files changed: reading them again is no loop.
             run.seen_calls.clear();
             run.facts.set("edit.applied");
+            run.facts.changed();
             run.facts.count("edits", 1);
             run.facts.put("since_edit", 0);
         }
@@ -350,6 +351,9 @@ fn read_outcome(spec: Option<(Effect, &str)>, args: &Value, outcome: &Outcome, r
             if super::harness::check::is_check_command(command) {
                 run.facts.checked(outcome.ok);
                 run.facts.count("checks", 1);
+            } else if !crate::tools::read_only::is_read_only(command) {
+                // It may have changed files: the last check no longer holds.
+                run.facts.changed();
             }
         }
         _ => {}

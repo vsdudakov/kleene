@@ -100,7 +100,10 @@ function in `text::style`.
    `edit_now` offers only `edit` and `write`, with the call required; an
    answer in words with nothing changed goes the same way; twelve calls
    without an edit end the run as `stuck`. After changes, when a check was
-   given (`check.given`), `verify` runs it and a failure goes back to `work`.
+   given (`check.given`), `verify` runs it and a failure goes back to `work`;
+   a change forgets what the last check said, so the run ends `done` only
+   with a check passed after its last change (else, after three checks,
+   `stuck`).
    When the message asks for tests (`task.tests`), `harness:mutants` then
    flips one comparison or operator in each function the message names, runs
    the check against each mutant and restores the file; a mutant the tests
@@ -356,9 +359,9 @@ compared with `< <= > >= == !=`; a bare counter is true above zero.
 
 | fact | set by | lasts |
 |---|---|---|
-| `check.passes`, `check.fails` | `harness:check`; a check-like command through `shell` | until the next check |
-| `check.worse` | `harness:check`: worse than before the last edit | until the next check |
-| `check.unchanged` | `harness:check`: the same failing output again | until the next check |
+| `check.passes`, `check.fails` | `harness:check`; a check-like command through `shell` | until the next check or the next change (an applied edit or write, a command that is not read-only) |
+| `check.worse` | `harness:check`: worse than before the last edit | until the next check or change |
+| `check.unchanged` | `harness:check`: the same failing output again | until the next check or change |
 | `edit.applied`, `edit.refused` | a model step's `edit`/`write` | the step |
 | `model.called_tools`, `model.answered` | a model step | the step |
 | `model.outcome:<word>` | a reply line `Outcome: <word>` | the step |

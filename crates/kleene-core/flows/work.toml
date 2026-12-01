@@ -102,6 +102,13 @@ from = "work"
 when = "check.given & edits > 0 & checks < 3 & !check.passes"
 to = "verify"
 
+# Done needs a check after the last change: changes the check never passed
+# after end stuck, not done.
+[[rules]]
+from = "work"
+when = "check.given & edits > 0 & !check.passes"
+to = "stuck"
+
 [[rules]]
 from = "work"
 to = "done"
