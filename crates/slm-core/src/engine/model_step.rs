@@ -26,7 +26,9 @@ impl Engine<'_> {
         self.prepare(step, run);
         let mut reply = self.ask(step, run)?;
         let samples = self.config.samples.unwrap_or(step.samples);
-        if samples > 1 && run.check.is_some() && !reply.interrupted {
+        // Only once the first answer did not do it: easy fixes stay one call.
+        let retrying = run.stats.model_calls > 1;
+        if samples > 1 && retrying && run.check.is_some() && !reply.interrupted {
             reply = self.best_of(step, run, reply, samples);
         }
         self.read_reply(&reply, run);

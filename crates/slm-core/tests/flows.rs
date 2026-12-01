@@ -91,7 +91,7 @@ fn config(root: &Path, check: &str) -> Config {
         command_dirs: Vec::new(),
         replay_reasoning: false,
         web: false,
-        samples: None,
+        samples: Some(1),
         sandbox: None,
         max_agents: 4,
     }

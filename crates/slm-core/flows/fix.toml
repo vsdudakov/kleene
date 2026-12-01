@@ -25,6 +25,10 @@ step = "model"
 tools = ["edit", "read", "symbol", "search", "outline"]
 effort = "medium"
 max_tokens = 4096
+# From the second call on, three answers at once, the first whose edits pass
+# the check kept (else the first that edits): on Underdy's history this took
+# 4/30 to 10/30; the first call stays single, so easy fixes cost nothing more.
+samples = 3
 
 [states.recheck]
 step = "harness:check"

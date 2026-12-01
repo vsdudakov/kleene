@@ -95,7 +95,7 @@ fn agents(root: &Path, cap: usize) -> (Agents, Arc<Gated>) {
         command_dirs: Vec::new(),
         replay_reasoning: false,
         web: false,
-        samples: None,
+        samples: Some(1),
         sandbox: None,
         max_agents: cap,
     };
