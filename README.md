@@ -19,7 +19,10 @@ The subprocess architecture is under active implementation. The opt-in
 execution and language adapters. It has not yet passed the comparative P0
 acceptance gates; the original `fix` remains available. P1–P5 (complete task
 pipelines, isolated changing agents, recoverable commits and final evaluation)
-are in progress. See [TASKS.md](TASKS.md) and [ARCHITECTURE.md](ARCHITECTURE.md).
+are in progress. The opt-in `task` flow now routes requests through a typed
+subprocess FSM; `task-plan` previews its template. Optional per-subprocess adapters
+have an extension interface and use local implementations by default; external
+Codex/Claude CLI adapters are not included yet. See [TASKS.md](TASKS.md) and [ARCHITECTURE.md](ARCHITECTURE.md).
 
 Local benchmark logs, snapshots and raw results are excluded from version control.
 
@@ -39,6 +42,8 @@ target/release/kleene                     # the chat, in the current directory
 target/release/kleene fix --check "cargo test -q" "the tea price is wrong"
 target/release/kleene review              # review the uncommitted changes
 target/release/kleene run --flow work --json "add a --verbose flag"
+target/release/kleene run --flow task-plan "Fix the tax calculation"
+target/release/kleene run --flow task --check "cargo test -q" "Fix the tax calculation"
 target/release/kleene --help
 ```
 

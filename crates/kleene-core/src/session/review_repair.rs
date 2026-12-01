@@ -7,9 +7,9 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 /// Child events share the caller's permissions but not its task lifecycle.
-struct StageIo<'a> {
-    inner: &'a mut dyn Io,
-    stage: &'a str,
+pub(super) struct StageIo<'a> {
+    pub(super) inner: &'a mut dyn Io,
+    pub(super) stage: &'a str,
 }
 impl Io for StageIo<'_> {
     fn emit(&mut self, event: Event) {
@@ -29,7 +29,7 @@ impl Io for StageIo<'_> {
     }
 }
 
-fn absorb(parent: &mut RunResult, child: &RunResult) {
+pub(super) fn absorb(parent: &mut RunResult, child: &RunResult) {
     parent.stats.model_calls += child.stats.model_calls;
     parent.stats.tool_calls += child.stats.tool_calls;
     parent.stats.tokens_sent += child.stats.tokens_sent;
@@ -100,7 +100,7 @@ impl Session {
         result
     }
 
-    fn review_loop(
+    pub(super) fn review_loop(
         &mut self,
         task: &str,
         io: &mut dyn Io,

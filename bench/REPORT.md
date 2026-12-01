@@ -120,3 +120,32 @@ probe's token accounting was incomplete and must not be compared as task cost.
 This is one independent-pair development task, not broad quality or throughput
 acceptance. One changing branch remains the default. Records:
 `bench/results/20261201-1412-parallel-dev-p2-writers-r2-{a,b}.jsonl`.
+
+
+## P3 task-catalog development probe (2026-12-01)
+
+Four existing Python tasks from `pipeline-dev` (build/import, new function,
+local bug, multi-file bug), three paired runs each, seed 103, inkling-2-mini.
+The same compiled implementation runs `fix-pipeline` and the new `task` router;
+this isolates the task composition choice, not all changes since the original
+Kleene baseline. No tasks, grading or protections were changed for this probe.
+
+| agent | passed | p50 s | p95 s | tokens/success, including failures |
+|---|---|---|---|---|
+| `fix-pipeline` | 10/12 | 6.7 | 27.8 | 8.3K |
+| `task` | 11/12 | 15.7 | 39.5 | 24.7K |
+
+The task-averaged difference is +8.3 percentage points, with a 95% task-bootstrap
+interval of +0.0 to +25.0 pp. Four task clusters are too few for a broad quality
+claim. Both variants failed on the import task: the baseline twice, candidate
+once. Logs show ineffective reproduction/repair attempts reaching their budgets;
+these are recorded failures, not successful task completion.
+
+The new catalog is about 2.3 times slower at the median and costs about 3 times
+as many tokens per success on this sample. Features add review and verification
+stages, and model trajectories differ between repeated runs; the aggregate
+measurement does not identify each mechanism's causal cost. This is **not a
+performance acceptance pass** and does not supersede the failed P0 gates.
+
+Records: `bench/results/20261201-1501-pipeline-dev-p3-task-r1-{a,b}.jsonl` and
+`bench/results/20261201-1501-pipeline-dev-p3-task-r1.paired.md`.

@@ -37,7 +37,7 @@ pub struct Permissions {
 }
 
 /// One call's gate: the mode, the lasting yeses, else the person.
-pub(super) struct Asker<'a> {
+pub(crate) struct Asker<'a> {
     pub io: &'a mut dyn Io,
     pub permissions: &'a mut Permissions,
     pub next_id: &'a mut u64,

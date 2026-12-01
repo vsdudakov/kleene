@@ -828,3 +828,206 @@ fn isolated_python_edits_do_not_publish_diagnostic_cache_as_source() {
     assert_eq!(result.status, Status::Done, "{result:?}");
     assert_eq!(result.patch.unwrap().changes.keys().collect::<Vec<_>>(), vec!["value.py"]);
 }
+
+#[test]
+fn task_catalog_executes_the_bug_template_through_typed_fsm_ports() {
+    let tmp = tempfile::tempdir().unwrap();
+    fs::write(tmp.path().join("a.txt"), "broken").unwrap();
+    let edit = Reply {
+        tool_calls: vec![call("e", "edit", &json!({"path":"a.txt","old":"broken","new":"fixed"}))],
+        ..Reply::default()
+    };
+    let (mut session, _) = session(tmp.path(), "grep -q fixed a.txt || (echo 'FAIL a.txt'; exit 1)", vec![edit]);
+    let mut io = Recorder::default();
+    let result = session.run("task", "Fix a.txt", &mut io, &Interrupt::default());
+    assert_eq!(result.status, Status::Done, "{result:?}");
+    assert!(result.patch.unwrap().changes.contains_key("a.txt"));
+    assert!(io.events.iter().any(|e| matches!(e, Event::StateEntered { state } if state == "implement")));
+    assert_eq!(io.events.iter().filter(|e| matches!(e, Event::RunFinished { .. })).count(), 1);
+    assert!(tmp.path().join(".kleene/tasks").is_dir());
+}
+
+#[test]
+fn task_plan_only_describes_the_compiled_template_without_running_checks() {
+    let tmp = tempfile::tempdir().unwrap();
+    fs::write(tmp.path().join("a.txt"), "broken").unwrap();
+    let (mut session, calls) = session(tmp.path(), "touch CHECK_WAS_RUN", vec![]);
+    let result = session.run("task-plan", "Fix a.txt", &mut Recorder::default(), &Interrupt::default());
+    assert_eq!(result.status, Status::Done, "{result:?}");
+    assert!(result.summary.contains("builtin:task-bug.toml@1"));
+    assert!(!tmp.path().join("CHECK_WAS_RUN").exists());
+    assert!(calls.lock().unwrap().is_empty());
+}
+
+#[test]
+fn an_unregistered_subprocess_adapter_fails_before_any_model_or_check_call() {
+    let tmp = tempfile::tempdir().unwrap();
+    fs::write(tmp.path().join("settings.json"), r#"{"subprocess_backends":{"plan":"not-installed"}}"#).unwrap();
+    let mut cfg = config(tmp.path(), "touch CHECK_WAS_RUN");
+    cfg.settings_files = vec![tmp.path().join("settings.json")];
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let model = Box::new(Scripted { replies: Mutex::new(vec![]), seen: seen.clone() });
+    let mut session = Session::with_parts(cfg, model, Arc::new(NoIndex), vec![]);
+    let result = session.run("task", "Fix a.txt", &mut Recorder::default(), &Interrupt::default());
+    assert_ne!(result.status, Status::Done);
+    assert!(result.reason.unwrap().contains("not registered"));
+    assert!(seen.lock().unwrap().is_empty());
+    assert!(!tmp.path().join("CHECK_WAS_RUN").exists());
+}
+
+#[test]
+fn task_requires_a_separate_answer_to_every_unresolved_decision() {
+    let tmp = tempfile::tempdir().unwrap();
+    fs::write(tmp.path().join("a.txt"), "broken").unwrap();
+    let replies = vec![
+        Reply {
+            tool_calls: vec![call(
+                "p",
+                "plan_task",
+                &json!({"kind":"bug","files":["a.txt"],"docs_required":false,
+            "uncertainties":["Which behavior?", "Which compatibility target?"]}),
+            )],
+            ..Reply::default()
+        },
+        Reply {
+            tool_calls: vec![call("e", "edit", &json!({"path":"a.txt","old":"broken","new":"fixed"}))],
+            ..Reply::default()
+        },
+    ];
+    let (mut session, _) = session(tmp.path(), "grep -q fixed a.txt || (echo 'FAIL a.txt'; exit 1)", replies);
+    let mut io =
+        Recorder { reply: Some(Answer::Text { text: "Use the documented behavior".into() }), ..Recorder::default() };
+    let result = session.run("task", "Resolve the behavior of a.txt", &mut io, &Interrupt::default());
+    assert_eq!(result.status, Status::Done, "{result:?}");
+    assert_eq!(io.events.iter().filter(|e| matches!(e, Event::PersonAsked { .. })).count(), 2);
+}
+
+#[test]
+fn task_override_cannot_omit_the_required_verification_stage() {
+    use kleene_core::{artifacts::task::TaskKind, subprocess::catalog};
+    let tmp = tempfile::tempdir().unwrap();
+    fs::write(tmp.path().join("a.txt"), "broken").unwrap();
+    let flows = tmp.path().join(".kleene/flows");
+    fs::create_dir_all(&flows).unwrap();
+    let template =
+        catalog::load(TaskKind::Bug, &[]).unwrap().text.replace("process = \"verify\"", "process = \"intake\"");
+    fs::write(flows.join("task-bug.toml"), template).unwrap();
+    let mut cfg = config(tmp.path(), "grep -q fixed a.txt || (echo 'FAIL a.txt'; exit 1)");
+    cfg.flow_dirs = vec![flows];
+    let reply = Reply {
+        tool_calls: vec![call("e", "edit", &json!({"path":"a.txt","old":"broken","new":"fixed"}))],
+        ..Reply::default()
+    };
+    let model = Box::new(Scripted { replies: Mutex::new(vec![reply]), seen: Arc::new(Mutex::new(vec![])) });
+    let mut session = Session::with_parts(cfg, model, Arc::new(NoIndex), vec![]);
+    let result = session.run("task", "Fix a.txt", &mut Recorder::default(), &Interrupt::default());
+    assert_ne!(result.status, Status::Done);
+    assert!(result.reason.unwrap().contains("omitted required subprocess verify"));
+}
+
+#[test]
+fn task_bulk_replaces_all_cited_occurrences_and_verifies_the_combined_result() {
+    let tmp = tempfile::tempdir().unwrap();
+    fs::write(tmp.path().join("a.txt"), "old old\n").unwrap();
+    fs::write(tmp.path().join("b.txt"), "old\n").unwrap();
+    let replies =
+        vec![Reply { tool_calls: vec![call("r", "report_findings", &json!({"findings":[]}))], ..Reply::default() }];
+    let (mut session, _) = session(tmp.path(), "grep -q 'new new' a.txt && grep -q new b.txt", replies);
+    let result = session.run(
+        "task",
+        "Replace 'old' with 'new' in a.txt and b.txt",
+        &mut Recorder::default(),
+        &Interrupt::default(),
+    );
+    assert_eq!(result.status, Status::Done, "{result:?}");
+    assert_eq!(fs::read_to_string(tmp.path().join("a.txt")).unwrap(), "new new\n");
+    assert_eq!(fs::read_to_string(tmp.path().join("b.txt")).unwrap(), "new\n");
+    assert!(result.findings.unwrap().entries.is_empty());
+}
+
+#[test]
+fn task_bulk_does_not_publish_when_permission_is_denied() {
+    let tmp = tempfile::tempdir().unwrap();
+    fs::write(tmp.path().join("a.txt"), "old\n").unwrap();
+    let (mut session, calls) = session(tmp.path(), "true", vec![]);
+    let mut io = Recorder { reply: Some(Answer::No { say: None }), ..Recorder::default() };
+    let result = session.run("task", "Replace 'old' with 'new' in a.txt", &mut io, &Interrupt::default());
+    assert_ne!(result.status, Status::Done);
+    assert_eq!(fs::read_to_string(tmp.path().join("a.txt")).unwrap(), "old\n");
+    assert!(calls.lock().unwrap().is_empty());
+}
+
+#[test]
+fn optional_adapter_can_wrap_both_planning_and_review_without_changing_the_default() {
+    use kleene_core::artifacts::{Bindings, StepResult};
+    use kleene_core::subprocess::{Context, Contract, Error, Subprocess, adapters::Adapter};
+    struct Spy(Arc<Mutex<Vec<String>>>);
+    struct Wrapped {
+        local: Arc<dyn Subprocess>,
+        seen: Arc<Mutex<Vec<String>>>,
+    }
+    impl Adapter for Spy {
+        fn bind(&self, local: Arc<dyn Subprocess>) -> Result<Arc<dyn Subprocess>, Error> {
+            Ok(Arc::new(Wrapped { local, seen: self.0.clone() }))
+        }
+    }
+    impl Subprocess for Wrapped {
+        fn name(&self) -> &str {
+            self.local.name()
+        }
+        fn contract(&self) -> &Contract {
+            self.local.contract()
+        }
+        fn run(&self, ctx: &mut Context<'_>, inputs: &Bindings) -> Result<StepResult, Error> {
+            self.seen.lock().unwrap().push(self.name().into());
+            self.local.run(ctx, inputs)
+        }
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let settings = tmp.path().join(".kleene/settings.json");
+    fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    fs::write(&settings, r#"{"subprocess_backends":{"plan":"spy","review":"spy"}}"#).unwrap();
+    let mut cfg = config(tmp.path(), "false");
+    cfg.settings_files = vec![settings];
+    let reply = Reply { tool_calls: vec![call("r", "report_findings", &json!({"findings":[]}))], ..Reply::default() };
+    let model = Box::new(Scripted { replies: Mutex::new(vec![reply]), seen: Arc::new(Mutex::new(vec![])) });
+    let mut session = Session::with_parts(cfg, model, Arc::new(NoIndex), vec![]);
+    let seen = Arc::new(Mutex::new(vec![]));
+    session.register_subprocess_adapter("spy", Arc::new(Spy(seen.clone()))).unwrap();
+    let result = session.run("task", "Review the changes", &mut Recorder::default(), &Interrupt::default());
+    assert_eq!(result.status, Status::Done, "{result:?}");
+    assert_eq!(*seen.lock().unwrap(), vec!["plan", "review"]);
+}
+
+#[test]
+fn invalid_planner_output_is_not_executed_but_its_usage_is_counted() {
+    let tmp = tempfile::tempdir().unwrap();
+    let reply = Reply {
+        content: "unstructured plan".into(),
+        usage: Some(kleene_core::model::Usage { prompt: 123, completion: 45, cached: None }),
+        ..Reply::default()
+    };
+    let (mut session, _) = session(tmp.path(), "touch CHECK_WAS_RUN", vec![reply]);
+    let result = session.run("task", "Do something useful", &mut Recorder::default(), &Interrupt::default());
+    assert_ne!(result.status, Status::Done);
+    assert_eq!(result.stats.model_calls, 1);
+    assert_eq!(result.stats.tokens_sent, 123);
+    assert_eq!(result.stats.tokens_received, 45);
+    assert!(!tmp.path().join("CHECK_WAS_RUN").exists());
+}
+
+#[test]
+fn docs_flow_rejects_build_code_and_allows_readme_edits() {
+    let tmp = tempfile::tempdir().unwrap();
+    fs::write(tmp.path().join("CMakeLists.txt"), "old").unwrap();
+    fs::write(tmp.path().join("README"), "old").unwrap();
+    let edit = |path| Reply {
+        tool_calls: vec![call("e", "edit", &json!({"path":path,"old":"old","new":"new"}))],
+        ..Reply::default()
+    };
+    let (mut session, _) = session(tmp.path(), "true", vec![edit("CMakeLists.txt"), edit("README")]);
+    let result = session.run("docs", "Update documentation", &mut Recorder::default(), &Interrupt::default());
+    assert_eq!(result.status, Status::Done, "{result:?}");
+    assert_eq!(fs::read_to_string(tmp.path().join("CMakeLists.txt")).unwrap(), "old");
+    assert_eq!(fs::read_to_string(tmp.path().join("README")).unwrap(), "new");
+}

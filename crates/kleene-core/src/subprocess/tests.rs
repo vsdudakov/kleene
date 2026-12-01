@@ -86,6 +86,7 @@ fn machine_runs_with_explicit_ids_and_schemas_and_can_be_nested() {
     let mut remaining = 8;
     let interrupt = crate::Interrupt::default();
     let mut ctx = Context {
+        executor: None,
         state: &mut state,
         current: snapshot,
         base: None,
@@ -124,6 +125,7 @@ fn nested_machine_consumes_the_shared_budget() {
     let mut remaining = 1;
     let interrupt = crate::Interrupt::default();
     let mut ctx = Context {
+        executor: None,
         state: &mut state,
         current: snapshot,
         base: None,
@@ -169,6 +171,7 @@ fn baseline_outputs_keep_their_snapshot_and_invalid_outputs_publish_nothing() {
     let mut remaining = 3;
     let interrupt = crate::Interrupt::default();
     let mut ctx = Context {
+        executor: None,
         state: &mut state,
         current,
         base: Some(base.id.clone()),

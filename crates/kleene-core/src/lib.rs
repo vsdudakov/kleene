@@ -26,6 +26,7 @@ pub mod leases;
 pub mod mcp;
 pub mod memory;
 pub mod model;
+pub mod planning;
 pub mod process;
 pub mod project;
 pub mod rules;

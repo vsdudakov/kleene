@@ -325,7 +325,11 @@ impl Engine<'_> {
         }
         let current = Snapshot::capture(&self.config.root).map_err(stuck)?;
         p.pins_match(&current)?;
-        run.context.tests_only = p.policy.acceptance == Acceptance::Tests;
+        run.context.file_policy = if p.policy.acceptance == Acceptance::Tests {
+            crate::tools::FilePolicy::NewTests
+        } else {
+            crate::tools::FilePolicy::General
+        };
         run.context.allow_check_proposal = matches!(step, Step::Model(m) if m.role == crate::flow::ModelRole::Reproduce)
             && p.evidence.base_run.is_none();
         if let Step::Model(model) = step {

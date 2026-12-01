@@ -174,7 +174,7 @@ Current implementation evidence (2026-12-01):
 - Follow-up P0 pair `p0-r2` was interrupted when the local model endpoint became
   unavailable (29 baseline and 23 candidate runs logged). It is **not** an
   acceptance result; see `bench/results/p0-r2-status.json`.
-- Latest local verification: 267 tests pass; workspace clippy with `-D warnings`
+- Latest local verification: 279 tests pass; workspace clippy with `-D warnings`
   passes. Regression coverage includes literal check arguments, verification
   after the last allowed model call, bounded reproduction, stable progress
   accounting, generated-source mapping and baseline artifact publication.
@@ -205,3 +205,21 @@ P2 implementation on `codex/p2-isolated-branches`, based on P1:
 - [x] End-to-end delegated-plan test; 267 tests and Clippy pass.
 - [x] One-vs-two-writer development probe: 3/3 on each side after the cache fix.
 - [ ] Broad parallel quality/performance acceptance; one dev task is insufficient.
+
+
+P3 implementation on `codex/p3-task-catalog`, based on P2:
+
+- [x] `task` and `task-plan`, deterministic/schema-bound classification and explicit uncertainties.
+- [x] Versioned catalog templates on the shared typed FSM; source shown; required-stage checks.
+- [x] Retained verification obligations, read-only task restrictions and bounded task budgets.
+- [x] Refactor, requested documentation, narrow offline environment recipe and routed literal bulk edits.
+- [x] Optional adapter registry/routes for any subprocess; local default, no external CLI implementation.
+- [x] Integration tests for routing, plan mode, clarification, adapter dispatch, bulk publication and refusal.
+- [x] 279 workspace tests; strict Clippy passes.
+- [x] Paired Python development probe versus `fix-pipeline`: 10/12 vs 11/12;
+  p50 6.7 vs 15.7 s; tokens/success 8.3K vs 24.7K. No performance acceptance;
+  four task clusters are insufficient for a broad quality claim. See bench/REPORT.md.
+- [ ] Broad task-type acceptance and mechanism ablations (not established by the probe).
+
+P1 and P2 draft PRs have passing Linux/macOS tests, format/Clippy, workflow lint
+and development fixture validation. Comparative acceptance remains separate.

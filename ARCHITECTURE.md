@@ -852,5 +852,68 @@ The model/agent limit and changing-branch limit are independent. The latter defa
 to one, configurable with `--write-branches`; benchmark overrides use `writers=N`.
 `workspace::foreach` also supports bounded deterministic work without agents, and
 `workspace::bulk::prepare` creates checked per-file literal patches from cited findings.
-The routed CLI bulk-edit template belongs to P3. The legacy `work` flow can already
+The P3 task catalog routes explicit literal replacements to this bulk-edit API. The legacy `work` flow can already
 plan, delegate isolated units, merge their patches and verify the combined result.
+
+
+### P3 task catalog and optional subprocess adapters
+
+`run --flow task` classifies a request, selects a versioned template and executes
+it with `subprocess::machine::FlowSubprocess`. Deterministic English/Russian rules
+handle recognized intents; ambiguous requests get one schema-bound `plan_task`
+model proposal. The original requirement is retained. `task-plan` and plan mode
+compile and describe the selected machine without implementation or check runs.
+Every unresolved decision is asked separately; one answer cannot clear other
+uncertainties.
+
+Templates cover bugs, features, refactoring, test writing, audit, review, code
+questions, narrow environment repair and explicit literal bulk replacement.
+Each stage receives named `TaskSpec` and `Receipt` artifact IDs. The shared
+`Subprocess` protocol checks contracts and snapshot validity; `runtime::Executor`
+connects it to the session's existing implementation. Receipts retain every
+accepted check. The host enforces required stages independently of project
+TOML overrides, rejects changing stages in read-only tasks, and verifies the
+complete obligation set before success. Features, refactors and bulk edits also
+require a current review without unresolved bug findings.
+
+Project overrides use `.kleene/flows/task-<kind>.toml` with the same machine schema.
+The chosen path or built-in version is shown in events and plan output. One
+shared budget caps a task at 64 model requests, 800K reserved tokens, 15 minutes
+and 64 checked transitions; individual legacy stages retain their smaller
+budgets. Invalid model planning replies still count toward usage. Private task
+artifacts and bulk patches are journalled under `.kleene/tasks`. This is durable
+evidence, **not yet automatic whole-FSM resume**.
+
+`docs` restricts edits to documentation and runs only when requested by a feature
+task. Its edits invalidate previous checks. `refactor` requires passing initial
+and final behavior checks; a structural requirement must be included in the
+configured check. Environment repair currently recognizes offline Cargo.lock
+regeneration; it uses the command permission gate and configured sandbox.
+Unknown infrastructure failures return a diagnosis for user input.
+
+Bulk replacement currently requires explicit existing paths and a single-line
+literal rule, for example `Replace 'old' with 'new' in a.py and b.py`. The harness
+constructs snapshot-bound findings, prepares private per-file patches, runs
+available language diagnostics, checks all permissions, and publishes serially.
+Protected tests/check inputs cannot be rewritten. Aggregate verification and
+review follow publication. General semantic API migrations remain deferred.
+
+Adapters are registered explicitly through `Session::register_subprocess_adapter`.
+An `Adapter` can wrap any catalog `Subprocess`; registration and routing require
+exactly the same name, named ports, outcomes and payload schemas. All routes
+use the checked protocol. The session settings may select registered backends:
+
+```json
+{"subprocess_backends": {"plan": "local", "review": "local"}}
+```
+
+Unspecified routes use `local`. Unknown subprocesses or unregistered adapters
+fail before any model call or command. No external CLI adapter is registered,
+spawned or enabled by default. A future Codex/Claude adapter must treat responses
+as proposals and preserve host validation, permissions and budgets. The current
+extension point does not grant an external process arbitrary execution rights.
+
+The `task` catalog currently composes sequential subprocesses. The existing
+`work` flow separately plans and delegates independent implementation units
+through P2's isolated agents. Automatic decomposition of every feature request
+into multiple catalog pipelines is not claimed by this first router.
