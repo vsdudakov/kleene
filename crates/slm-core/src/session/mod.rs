@@ -125,7 +125,7 @@ impl Session {
             Arc::clone(&shared.memory),
         );
         let mut providers: Vec<Box<dyn ToolProvider>> = vec![
-            Box::new(builtin),
+            Box::new(builtin.sandboxed(config.sandbox.clone())),
             Box::new(crate::tools::processes::Processes::new(config.root.clone())),
             Box::new(crate::tools::web::Web::new(config.web)),
         ];

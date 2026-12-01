@@ -1,0 +1,69 @@
+//! A sandbox for the commands the model runs: on macOS through
+//! `sandbox-exec`, writes only where the sandbox allows (the project, temp
+//! and the caches the caller names), the network only when allowed.
+//! Elsewhere the command runs as it is, and the session says so.
+
+use std::path::PathBuf;
+use std::process::Command;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sandbox {
+    /// Directories a command may write under.
+    pub writable: Vec<PathBuf>,
+    pub network: bool,
+}
+
+impl Sandbox {
+    /// The `sandbox-exec` profile.
+    pub fn profile(&self) -> String {
+        let quote = |p: &PathBuf| p.display().to_string().replace('\\', "\\\\").replace('"', "\\\"");
+        let writable = self.writable.iter().map(|p| format!(" (subpath \"{}\")", quote(p))).collect::<Vec<_>>().join("");
+        let network = if self.network { "" } else { "(deny network-outbound (remote ip))" };
+        format!(
+            "(version 1)(allow default)(deny file-write*)(allow file-write*{writable} (subpath \"/private/tmp\") (subpath \"/private/var/folders\") (literal \"/dev/null\") (literal \"/dev/tty\") (regex #\"^/dev/fd/\")){network}"
+        )
+    }
+
+    /// `sh -c command` inside the sandbox, where the system has one.
+    pub fn shell(&self, command: &str, root: &std::path::Path) -> Command {
+        if cfg!(target_os = "macos") {
+            let mut cmd = Command::new("sandbox-exec");
+            cmd.arg("-p").arg(self.profile()).arg("sh").arg("-c").arg(command).current_dir(root);
+            cmd
+        } else {
+            crate::process::shell(command, root)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_profile_allows_writes_only_where_named() {
+        let s = Sandbox { writable: vec![PathBuf::from("/work/p")], network: false };
+        let p = s.profile();
+        assert!(
+            p.contains("(deny file-write*)") && p.contains("(subpath \"/work/p\")") && p.contains("network-outbound")
+        );
+        assert!(!Sandbox { network: true, ..s }.profile().contains("network-outbound"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_sandboxed_command_cannot_write_outside() {
+        let tmp = tempfile::tempdir().unwrap();
+        let inside = tmp.path().canonicalize().unwrap();
+        let s = Sandbox { writable: vec![inside.clone()], network: false };
+        let out = crate::process::run(
+            s.shell("echo ok > inside.txt && (echo no > /Users/Shared/slm-sandbox-test 2>/dev/null; echo $?)", &inside),
+            std::time::Duration::from_secs(10),
+            &crate::interrupt::Interrupt::default(),
+        )
+        .unwrap();
+        assert!(inside.join("inside.txt").exists());
+        assert!(out.text.trim().ends_with("Operation not permitted\n1"), "{}", out.text);
+        assert!(!std::path::Path::new("/Users/Shared/slm-sandbox-test").exists());
+    }
+}

@@ -35,6 +35,9 @@ struct Cli {
     /// Edits and commands go ahead without asking.
     #[arg(long, global = true)]
     auto: bool,
+    /// Run the model's commands in a sandbox: writes only in the project, temp and caches; no network unless --web.
+    #[arg(long, global = true)]
+    sandbox: bool,
     /// Let the fetch tool reach the web.
     #[arg(long, global = true)]
     web: bool,
@@ -136,6 +139,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         max_agents: cli.agents,
         replay_reasoning: cli.replay_reasoning,
         web: cli.web,
+        sandbox: cli.sandbox,
         split: !cli.no_split,
     };
     let asked = if cli.auto { Mode::Auto } else { Mode::Ask };

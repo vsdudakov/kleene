@@ -21,6 +21,7 @@ pub struct Choices {
     pub max_agents: usize,
     pub replay_reasoning: bool,
     pub web: bool,
+    pub sandbox: bool,
     /// Whether tasks may be split into parallel units.
     pub split: bool,
 }
@@ -53,6 +54,19 @@ pub fn config(choices: Choices) -> Config {
         max_agents: choices.max_agents,
         replay_reasoning: choices.replay_reasoning,
         web: choices.web,
+        sandbox: choices.sandbox.then(|| slm_core::sandbox::Sandbox {
+            writable: [
+                root.clone(),
+                home.join(".cargo"),
+                home.join(".npm"),
+                home.join("Library/Caches"),
+                home.join(".cache"),
+            ]
+            .into_iter()
+            .map(|p| p.canonicalize().unwrap_or(p))
+            .collect(),
+            network: choices.web,
+        }),
         split: SplitConfig { enabled: choices.split, ..SplitConfig::default() },
         root,
     }

@@ -16,6 +16,7 @@ use std::sync::{Arc, Mutex};
 
 pub struct Builtin {
     root: PathBuf,
+    sandbox: Option<crate::sandbox::Sandbox>,
     protect: Vec<String>,
     limits: Limits,
     budget: Budget,
@@ -32,7 +33,7 @@ impl Builtin {
         index: Arc<dyn CodeIndex>,
         memory: Arc<Mutex<MemoryStore>>,
     ) -> Builtin {
-        Builtin { root, protect, limits, budget, index, memory }
+        Builtin { root, sandbox: None, protect, limits, budget, index, memory }
     }
 }
 
@@ -60,6 +61,14 @@ fn object(properties: &Value, required: &[&str]) -> Value {
 
 fn name_only(what: &str) -> Value {
     object(&json!({"name": {"type": "string", "description": what}}), &["name"])
+}
+
+impl Builtin {
+    /// Runs the model's shell commands in `sandbox`.
+    pub fn sandboxed(mut self, sandbox: Option<crate::sandbox::Sandbox>) -> Builtin {
+        self.sandbox = sandbox;
+        self
+    }
 }
 
 impl ToolProvider for Builtin {

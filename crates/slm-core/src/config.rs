@@ -38,6 +38,8 @@ pub struct Config {
     pub mode: Mode,
     /// Instruction files (`CLAUDE.md`, `AGENTS.md`) for the system prompt, in order.
     pub instructions: Vec<PathBuf>,
+    /// Where the model's commands run sandboxed (`None`: as they are).
+    pub sandbox: Option<crate::sandbox::Sandbox>,
     /// Whether the `fetch` tool may reach the web.
     pub web: bool,
     /// Send a tool-calling reply's reasoning back with it (measured: see TASKS.md).

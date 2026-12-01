@@ -19,7 +19,11 @@ impl Builtin {
             .and_then(Value::as_u64)
             .map_or(self.limits.shell_timeout, Duration::from_secs)
             .min(LONGEST);
-        let out = match process::run(process::shell(command, &self.root), timeout, &context.interrupt) {
+        let cmd = match &self.sandbox {
+            Some(sandbox) => sandbox.shell(command, &self.root),
+            None => process::shell(command, &self.root),
+        };
+        let out = match process::run(cmd, timeout, &context.interrupt) {
             Ok(out) => out,
             Err(e) => return Outcome::failed(format!("Could not run it: {e}")),
         };
