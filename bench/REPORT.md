@@ -297,3 +297,33 @@ connection. It is excluded from accepted latency comparisons. The tunnel was
 restored with automatic reconnect; timing is restarted as a separate complete
 series rather than splicing records around the outage. Completed quality series
 finished before this interruption and retain their original results.
+
+
+## P5 uncontended Kleene latency and final status
+
+The complete retry (`20261201-1809-synthetic-test-p5-latency-r2`, seed 109)
+used one process at a time, 23 tasks once per side, after SSH was restored.
+No other benchmark job shared the model during this series. Records:
+`evaluations/p5-latency-results.json`.
+
+| frozen agent | passed | p50 seconds | p95 seconds | tokens/success including failures |
+|---|---|---|---|---|
+| main 0cb50c7 | 23/23 | 9.0 | 47.1 | 13,319 |
+| initial catalog dd027b4 | 20/23 | 16.8 | 33.6 | 8,884 |
+
+The initial catalog has a slower median, a shorter observed tail and lower token
+use on this run. It does not pass the quality or median-time gate. These timing
+results are for dd027b4, not the corrected candidate in PR #6. One repetition
+per task provides limited evidence about tail latency; the three-repetition
+quality series is the primary success comparison.
+
+The user then cancelled further OpenCode execution. Its serial timing series
+(`20261201-1824-synthetic-test-p5-opencode-latency`) was stopped with its child
+agent; partial records are excluded. Its earlier completed quality/cost pair
+remains valid. No further OpenCode run is scheduled.
+
+P1-P5 implementation and the requested comparisons are published. Broad fresh
+held-out acceptance, complete mechanism ablations, and general FSM recovery
+remain unestablished; commit recovery is covered by deterministic interruption
+tests. The legacy fix path remains available. The required catalog architecture
+is retained while execution reliability is improved in the follow-up PR.

@@ -255,5 +255,7 @@ P5 development/evaluation on `codex/p5-evaluation`, based on P4:
 - [ ] Repeat affected development scenarios, freeze candidate and protocol.
 - [x] Frozen quality comparison: main 65/69 versus catalog 59/69; OpenCode
   build 62/69 versus lean 61/69. Quality gate failed; published without retuning.
-- [ ] Complete uncontended serial latency measurements (first attempt interrupted by SSH).
-- [ ] Publish results, limitations and acceptance status in the stacked P5 PR.
+- [x] Complete uncontended Kleene timing: p50 9.0 → 16.8 s, p95 47.1 → 33.6 s;
+  initial catalog remains outside quality/median-time gates.
+- [x] Further OpenCode execution cancelled by user; its partial serial run is excluded.
+- [x] Publish results, limitations and failed acceptance status in the stacked P5 PR.
