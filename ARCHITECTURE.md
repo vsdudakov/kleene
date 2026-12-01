@@ -22,7 +22,8 @@ kleene (binary)          CLI args, terminal UI, headless printers
        tools          ToolProvider, ToolRegistry (offers, gate, routing), builtin provider
        code_index     ast-index in process (symbol, usages, implementations, outline, search)
        memory         markdown memory blocks on disk
-       conversation   append-only history + tail compaction
+       conversation   append-only history + tail compaction; only the last two search outputs
+                      (search, matches, literals, usages, grep/rg/find) kept whole, older ones stubbed
        budget         token estimates, clipping tool results
        model          Model trait, HttpModel (chat/completions, SSE), stream parsing, a model's
                       profile (settings files' `models.<name>`: temperature, top_p, the effort

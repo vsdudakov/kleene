@@ -131,6 +131,7 @@ impl Engine<'_> {
         if let Some(note) = run.note.take() {
             run.conversation.tell(&note);
         }
+        run.conversation.stub_old_searches(KEPT_SEARCHES);
         run.conversation.compact(&self.budget(step));
     }
 
@@ -571,6 +572,9 @@ impl Engine<'_> {
 /// build, an install) when the model runs them to change something.
 const OPERATION_PROGRAMS: &[&str] =
     &["git", "make", "npm", "pnpm", "yarn", "npx", "cargo", "docker", "pip", "pip3", "brew", "go", "uv", "poetry"];
+
+/// Search outputs kept whole; older ones become one-line stubs.
+const KEPT_SEARCHES: usize = 2;
 
 /// The most tokens a reply cut off at its limit is given when asked again.
 const MOST_ANSWER_TOKENS: u32 = 16_384;

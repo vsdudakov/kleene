@@ -7,6 +7,18 @@ use crate::budget::{Budget, estimate_tokens};
 use crate::model::Reply;
 use serde_json::{Value, json};
 
+/// Whether a tool call is a search, whose output goes stale.
+fn is_search(call: &Value) -> bool {
+    let name = call["function"]["name"].as_str().unwrap_or_default();
+    if matches!(name, "search" | "matches" | "literals" | "usages" | "implementations") {
+        return true;
+    }
+    let args: Value =
+        serde_json::from_str(call["function"]["arguments"].as_str().unwrap_or("{}")).unwrap_or(Value::Null);
+    let command = args["command"].as_str().unwrap_or_default().trim_start();
+    name == "shell" && ["grep ", "rg ", "find ", "ag ", "git grep "].iter().any(|p| command.starts_with(p))
+}
+
 /// Tool results this close to the end are never stubbed.
 const KEEP_RECENT_RESULTS: usize = 4;
 const STUB_PREFIX: &str = "(earlier result of ";
@@ -127,6 +139,23 @@ impl Conversation {
         stubbed
     }
 
+    /// Stubs the output of every search but the last `keep` (`search`,
+    /// `matches`, `literals`, `usages`, and `grep`/`rg`/`find` through the
+    /// shell): a search's output is what it found then, and old ones fill the
+    /// context with lists the model has already used. Returns how many.
+    pub fn stub_old_searches(&mut self, keep: usize) -> usize {
+        let searches: Vec<usize> = (0..self.messages.len())
+            .filter(|&i| self.is_live_result(i) && self.call_value(i).is_some_and(is_search))
+            .collect();
+        let old = searches.len().saturating_sub(keep);
+        for &i in &searches[..old] {
+            let lines = self.messages[i]["content"].as_str().unwrap_or_default().lines().count();
+            let stub = format!("{STUB_PREFIX}{}: {lines} lines; run it again if you need them)", self.call_of(i));
+            self.messages[i]["content"] = Value::String(stub);
+        }
+        old
+    }
+
     fn call_value(&self, result: usize) -> Option<&Value> {
         let id = &self.messages[result]["tool_call_id"];
         self.messages[..result]
@@ -227,5 +256,34 @@ mod tests {
         assert!(c.messages()[3]["content"].as_str().unwrap().contains("has changed since"));
         assert_eq!(c.messages()[5]["content"], "fn b() {}");
         assert_eq!(c.forget_reads_of("src/a.rs"), 0);
+    }
+
+    #[test]
+    fn only_the_last_two_searches_keep_their_output() {
+        let mut c = Conversation::new("sys");
+        c.push_user("task");
+        let call = |id: &str, name: &str, args: &str| json!({"role": "assistant", "content": "", "tool_calls": [{"id": id, "type": "function", "function": {"name": name, "arguments": args}}]});
+        for (i, (name, args)) in [
+            ("shell", r#"{"command": "grep -rn foo src"}"#),
+            ("read", r#"{"path": "a.rs"}"#),
+            ("matches", r#"{"pattern": "x"}"#),
+            ("shell", r#"{"command": "cargo test"}"#),
+            ("search", r#"{"query": "y"}"#),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let id = i.to_string();
+            c.messages.push(call(&id, name, args));
+            c.push_tool(&id, "line one\nline two\nline three");
+        }
+        assert_eq!(c.stub_old_searches(2), 1);
+        let contents: Vec<&str> =
+            c.messages().iter().filter(|m| m["role"] == "tool").map(|m| m["content"].as_str().unwrap()).collect();
+        assert!(contents[0].contains("3 lines"), "the oldest search is a stub: {}", contents[0]);
+        assert_eq!(contents[1], "line one\nline two\nline three", "a read is no search");
+        assert_eq!(contents[2], "line one\nline two\nline three");
+        assert_eq!(contents[3], "line one\nline two\nline three", "a check is no search");
+        assert_eq!(contents[4], "line one\nline two\nline three");
     }
 }
