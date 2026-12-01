@@ -236,7 +236,15 @@ mod tests {
             text: "fix".into(),
             check: Some("grep -q fixed a.txt".into()),
             protect: Vec::new(),
-            pass: Pass { check: true, files: vec!["a.txt".into()], review: None, command: None, grade: None },
+            pass: Pass {
+                check: true,
+                files: vec!["a.txt".into()],
+                review: None,
+                command: None,
+                grade: None,
+                edits: true,
+            },
+            dirty: false,
             timeout_secs: 30,
         };
         Suite { name: "s".into(), dir: PathBuf::new(), tasks: vec![task("one"), task("two")] }

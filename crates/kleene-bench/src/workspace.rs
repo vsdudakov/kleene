@@ -70,13 +70,14 @@ pub fn prepare(task: &Task, dir: &Path, cache: &Path) -> Result<()> {
     // A review's setup stays uncommitted: it is what is reviewed. A fix's
     // setup is part of the start, so only the agent's changes show.
     let start = "git add -A && git -c user.name=bench -c user.email=bench@localhost commit -q --allow-empty --no-verify -m bench-start";
-    if task.kind == Kind::Review {
+    let uncommitted = task.kind == Kind::Review || task.dirty;
+    if uncommitted {
         ok(start, dir)?;
     }
     if let Some(setup) = &task.setup {
         ok(&fill(setup, dir), dir)?;
     }
-    if task.kind == Kind::Review { Ok(()) } else { ok(start, dir) }
+    if uncommitted { Ok(()) } else { ok(start, dir) }
 }
 
 /// Runs the hidden grading (`true` when there is none to run).
@@ -153,7 +154,7 @@ pub fn changes(dir: &Path) -> (Vec<String>, usize) {
 
 /// Whether the run passed, judged from the copy and the answer.
 pub fn judge(task: &Task, dir: &Path, answer: &str, files: &[String], before: &[(String, u64)]) -> Option<Failure> {
-    if task.kind != Kind::Review && files.is_empty() {
+    if task.kind != Kind::Review && task.pass.edits && files.is_empty() {
         return Some(Failure::NoEdit);
     }
     if fingerprint(task, dir) != before {
@@ -214,7 +215,9 @@ mod tests {
                 review: (kind == Kind::Review).then(|| "a.txt:1".into()),
                 command: None,
                 grade: None,
+                edits: true,
             },
+            dirty: false,
             timeout_secs: 30,
         }
     }
@@ -263,6 +266,15 @@ mod tests {
         std::fs::write(dir.join("tests/a_test.py"), "def test_a():\n    assert True\n\ndef test_b():\n    assert 1\n")
             .unwrap();
         assert_eq!(judge(&tests_guarded, &dir, "", &["a.txt".into()], &before), Some(Failure::Tampered));
+        // A task done by commands (a merge) need not leave a change behind.
+        let operation = Task { pass: Pass { files: Vec::new(), edits: false, ..fix.pass.clone() }, ..fix.clone() };
+        std::fs::write(dir.join("a.txt"), "fixed\n").unwrap();
+        assert_eq!(judge(&operation, &dir, "", &[], &[]), None);
+        // A dirty setup stays uncommitted: the agent starts from those changes.
+        let dirty = Task { dirty: true, setup: Some("echo planted > bug.txt".into()), ..fix.clone() };
+        let dir2 = tmp.path().join("run2");
+        prepare(&dirty, &dir2, &tmp.path().join("cache")).unwrap();
+        assert_eq!(changes(&dir2).0, vec!["bug.txt".to_string()], "the setup shows as a change");
         assert_eq!(judge(&review, &dir, "bug at a.txt:9", &[], &[]), Some(Failure::ReviewMissed));
         assert_eq!(judge(&review, &dir, "- **bug** `a.txt:2`", &[], &[]), None);
     }

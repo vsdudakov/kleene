@@ -49,6 +49,8 @@ pub struct Pass {
     pub command: Option<String>,
     /// The hidden grading: run after the run with `HIDDEN` naming the grading files.
     pub grade: Option<String>,
+    /// The run must leave a change (false for work done by commands, a merge).
+    pub edits: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -60,6 +62,9 @@ pub struct Task {
     pub source: Source,
     /// Run in the fresh copy before anything (plants a bug, undoes a fix).
     pub setup: Option<String>,
+    /// The setup's changes stay uncommitted, as a review's do: the agent
+    /// starts from a dirty working tree.
+    pub dirty: bool,
     pub text: String,
     pub check: Option<String>,
     pub protect: Vec<String>,
@@ -119,6 +124,8 @@ struct RawTask {
     review: Option<String>,
     command: Option<String>,
     timeout: Option<u64>,
+    dirty: Option<bool>,
+    edits: Option<bool>,
 }
 
 impl RawTask {
@@ -146,6 +153,8 @@ impl RawTask {
             review: pick(&self.review, &d.review),
             command: pick(&self.command, &d.command),
             timeout: self.timeout.or(d.timeout),
+            dirty: self.dirty.or(d.dirty),
+            edits: self.edits.or(d.edits),
         }
     }
 }
@@ -223,7 +232,9 @@ pub fn load(path: &Path, env: &dyn Fn(&str) -> Option<String>) -> Result<Suite> 
                 review: t.review.clone(),
                 command: t.command.clone(),
                 grade: t.grade.as_deref().map(x),
+                edits: t.edits.unwrap_or(true),
             },
+            dirty: t.dirty.unwrap_or(false),
             timeout_secs: t.timeout.unwrap_or(600),
         });
     }
