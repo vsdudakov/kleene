@@ -182,45 +182,54 @@ impl Engine<'_> {
         run.conversation.push_user(&message);
     }
 
-    /// One mutant per function the task names (at most four), each checked
-    /// and the file restored at once; the mutants the check passes are told.
+    /// One mutant per function the task names (at most four), each tried in
+    /// a copy of the project of its own and checked there, never in the
+    /// project; only a file the gate would let the model edit without
+    /// asking (and not protected) is mutated. The mutants the check passes
+    /// are told.
     fn mutants(&mut self, run: &mut Run<'_>) -> Result<(), Stop> {
         run.facts.set("mutants.ran");
         let command = self.check_command(run)?;
         let names = context::mentions(&self.config.root, &run.task).names;
         self.emit(run, Event::ToolStarted { title: "Mutants".into() });
         let (mut tried, mut missed) = (0, Vec::new());
+        let scratch = self.config.scratch_dir.clone();
         for name in names.iter().take(4) {
+            let Some(scratch) = &scratch else { break };
             let hits = self.index.symbol(name);
             let Some(hit) = hits.iter().find(|h| {
                 h.kind.as_deref().is_some_and(|k| ["function", "method"].contains(&k)) && !h.path.contains("test")
             }) else {
                 continue;
             };
-            let full = self.config.root.join(&hit.path);
+            let Ok((path, full)) = crate::tools::builtin::files::contained(&self.config.root, &hit.path) else {
+                continue;
+            };
             let Ok(text) = std::fs::read_to_string(&full) else { continue };
             let lines: Vec<&str> = text.lines().collect();
             let Some(span) = context::definition_span(&lines, hit.line) else { continue };
             let Some(m) = mutants::mutant(&text, span) else { continue };
-            if std::fs::write(&full, &m.text).is_err() {
+            let args = serde_json::json!({"path": path, "old": text, "new": m.text});
+            if !self.quietly_allowed_change("edit", &args, false, run) {
                 continue;
             }
-            let out = process::run(
-                process::shell(&command, &self.config.root),
-                self.config.limits.check_timeout,
-                self.interrupt,
-            );
-            let restored = std::fs::write(&full, &text);
-            if restored.is_err() {
-                return Err(Stop::Failed(format!("could not restore {} after a mutant", hit.path)));
+            let copy = scratch.join(format!("{}-mutant-{tried}", run.id));
+            let checked = super::samples::copy_project(&self.config.root, &copy).is_ok()
+                && std::fs::write(copy.join(&path), &m.text).is_ok();
+            let passes = checked
+                && process::run(process::shell(&command, &copy), self.config.limits.check_timeout, self.interrupt)
+                    .is_ok_and(|o| o.success());
+            let _ = std::fs::remove_dir_all(&copy);
+            if !checked {
+                continue;
             }
             tried += 1;
-            if out.is_ok_and(|o| o.success()) {
-                missed.push(format!(
-                    "`{name}` in {} with `{}` changed to `{}` on line {}",
-                    hit.path, m.from, m.to, m.line
-                ));
+            if passes {
+                missed.push(format!("`{name}` in {path} with `{}` changed to `{}` on line {}", m.from, m.to, m.line));
             }
+        }
+        if let Some(scratch) = &scratch {
+            let _ = std::fs::remove_dir(scratch);
         }
         let line = format!("{} of {tried} mistakes caught", tried - missed.len());
         self.emit(

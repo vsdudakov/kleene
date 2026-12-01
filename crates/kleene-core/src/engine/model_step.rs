@@ -279,14 +279,24 @@ impl Engine<'_> {
     }
 
     /// Whether the call would go ahead with no question and no refusal: the
-    /// state offers it, the gate lets it through silently, and a change
-    /// touches no protected file the run did not write itself.
+    /// state offers it, and it is [`Engine::quietly_allowed_change`].
     pub(super) fn quietly_allowed(&mut self, call: &ToolCall, step: &ModelStep, run: &mut Run<'_>) -> bool {
-        let Some(spec) = self.tools.find(&call.name).cloned() else { return false };
-        if !tools_of(&self.tools.schemas(&step.tools)).contains(&call.name) {
-            return false;
-        }
-        let args = call.args();
+        tools_of(&self.tools.schemas(&step.tools)).contains(&call.name)
+            && self.quietly_allowed_change(&call.name, &call.args(), step.read_only, run)
+    }
+
+    /// Whether the gate lets the call through silently (mode, rules, plan
+    /// mode, a read-only step, a unit's files) and a change touches no
+    /// protected file the run did not write itself. The check a harness
+    /// step makes before it changes a file on its own (a mutant) too.
+    pub(super) fn quietly_allowed_change(
+        &mut self,
+        tool: &str,
+        args: &Value,
+        read_only: bool,
+        run: &mut Run<'_>,
+    ) -> bool {
+        let Some(spec) = self.tools.find(tool).cloned() else { return false };
         if let Some(path) = args.get("path").and_then(Value::as_str) {
             let path = path.trim_start_matches("./");
             if spec.effect == Effect::Change
@@ -303,14 +313,14 @@ impl Engine<'_> {
             permissions: &mut *self.permissions,
             next_id: &mut run.next_id,
             waited: &mut run.waited,
-            read_only: step.read_only,
+            read_only,
             scope: self.unit,
             access: &mut *self.access,
             interrupt: self.interrupt,
             root: &self.config.root,
             log: &mut write,
         };
-        asker.admits_silently(&spec, &args)
+        asker.admits_silently(&spec, args)
     }
 
     fn gated_call(&mut self, call: &ToolCall, step: &ModelStep, run: &mut Run<'_>) -> Outcome {

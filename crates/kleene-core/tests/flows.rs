@@ -277,3 +277,110 @@ fn a_check_that_passed_before_an_edit_does_not_let_the_edit_end_done_unchecked()
     assert!(checked_after, "the check ran again after the edit");
     assert_ne!(result.status, Status::Done, "{result:?}");
 }
+
+/// Says yes to everything, in a mode of the test's choosing.
+struct InMode {
+    mode: Mode,
+    events: Vec<Event>,
+}
+
+impl Io for InMode {
+    fn emit(&mut self, event: Event) {
+        self.events.push(event);
+    }
+    fn answer(&mut self, _: u64) -> Answer {
+        Answer::Yes
+    }
+    fn mode(&mut self) -> Mode {
+        self.mode
+    }
+}
+
+/// An index that knows one function: `double` in `src/lib.py`.
+struct OneFunction;
+
+impl CodeIndex for OneFunction {
+    fn symbol(&self, name: &str) -> Vec<Hit> {
+        if name != "double" {
+            return Vec::new();
+        }
+        vec![Hit { path: "src/lib.py".into(), line: 1, kind: Some("function".into()), text: "def double(x):".into() }]
+    }
+    fn usages(&self, _: &str) -> Vec<Hit> {
+        Vec::new()
+    }
+    fn implementations(&self, _: &str) -> Vec<Hit> {
+        Vec::new()
+    }
+    fn outline(&self, _: &str) -> Vec<String> {
+        Vec::new()
+    }
+    fn search(&self, _: &str) -> Vec<Hit> {
+        Vec::new()
+    }
+}
+
+/// Runs a test-writing chat turn; what the mutants step said.
+fn write_tests_for_double(protect: &[&str], mode: Mode) -> (tempfile::TempDir, Vec<String>) {
+    let tmp = tempfile::tempdir().unwrap();
+    fs::create_dir_all(tmp.path().join("src")).unwrap();
+    fs::write(tmp.path().join("src/lib.py"), "def double(x):\n    return x + x\n").unwrap();
+    // The check leaves a marker in the folder it runs in whenever it sees a mutant.
+    let check = "grep -q 'x - x' src/lib.py && touch mutant-checked; true";
+    let write = Reply {
+        tool_calls: vec![call("1", "write", &json!({"path": "tests/test_double.py", "content": "assert True\n"}))],
+        ..Reply::default()
+    };
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let model = Box::new(Scripted { replies: Mutex::new(vec![write]), seen });
+    let mut config = config(tmp.path(), check);
+    config.protect = protect.iter().map(|p| (*p).to_string()).collect();
+    let mut session = Session::with_parts(config, model, Arc::new(OneFunction), Vec::new());
+    let mut io = InMode { mode, events: Vec::new() };
+    let result =
+        session.run("chat", "Write tests for `double` in tests/test_double.py.", &mut io, &Interrupt::default());
+    let titles: Vec<String> = io
+        .events
+        .iter()
+        .filter_map(|e| match e {
+            Event::ToolFinished { title, .. } | Event::StateEntered { state: title } => Some(title.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(titles.iter().any(|t| t == "Mutants"), "{titles:?} {result:?}");
+    let said: Vec<String> = io
+        .events
+        .iter()
+        .filter_map(|e| match e {
+            Event::ToolFinished { title, view, .. } if title == "Mutants" => Some(format!("{view:?}")),
+            _ => None,
+        })
+        .collect();
+    eprintln!("MUTANTS {said:?}");
+    assert!(tmp.path().join("tests/test_double.py").exists(), "the test was written");
+    let said = io
+        .events
+        .iter()
+        .filter_map(|e| match e {
+            Event::ToolFinished { title, view, .. } if title == "Mutants" => Some(format!("{view:?}")),
+            _ => None,
+        })
+        .collect();
+    (tmp, said)
+}
+
+#[test]
+fn mutants_never_touch_a_protected_file_nor_run_the_check_in_the_project() {
+    let (tmp, said) = write_tests_for_double(&["src/*"], Mode::Auto);
+    assert!(said[0].contains("0 of 0"), "{said:?}");
+    assert_eq!(fs::read_to_string(tmp.path().join("src/lib.py")).unwrap(), "def double(x):\n    return x + x\n");
+    assert!(!tmp.path().join("mutant-checked").exists(), "a mutant was checked in the project");
+    // Edits need a yes: no mutant either.
+    let (_, said) = write_tests_for_double(&[], Mode::Ask);
+    assert!(said[0].contains("0 of 0"), "{said:?}");
+    // Allowed, the mutant is tried — in a copy, not here.
+    let (tmp, said) = write_tests_for_double(&[], Mode::Auto);
+    assert!(said[0].contains("0 of 1"), "{said:?}");
+    assert_eq!(fs::read_to_string(tmp.path().join("src/lib.py")).unwrap(), "def double(x):\n    return x + x\n");
+    assert!(!tmp.path().join("mutant-checked").exists(), "a mutant was checked in the project");
+}

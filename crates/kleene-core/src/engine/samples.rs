@@ -83,7 +83,7 @@ const LINKED: &[&str] = &["target", "node_modules", ".venv", "venv"];
 /// The project's files (tracked and untracked, not ignored; every file
 /// outside `.git` where it is no git repository) copied to `to`, with the
 /// build and dependency folders linked.
-fn copy_project(root: &Path, to: &Path) -> std::io::Result<()> {
+pub(super) fn copy_project(root: &Path, to: &Path) -> std::io::Result<()> {
     let _ = fs::remove_dir_all(to);
     fs::create_dir_all(to)?;
     let listed = process::run(

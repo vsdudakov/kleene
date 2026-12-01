@@ -105,9 +105,11 @@ function in `text::style`.
    with a check passed after its last change (else, after three checks,
    `stuck`).
    When the message asks for tests (`task.tests`), `harness:mutants` then
-   flips one comparison or operator in each function the message names, runs
-   the check against each mutant and restores the file; a mutant the tests
-   still pass goes back to the model once.
+   flips one comparison or operator in each function the message names and
+   runs the check against each mutant in a copy of the project of its own
+   (never in the project), and only in a file the gate would let the model
+   edit without asking and that no `--protect` glob holds; a mutant the
+   tests still pass goes back to the model once.
 7. `RunFinished` carries the `RunResult`; the UI prints
    `✻ 5.8s · 2 model calls · 4.1K tokens sent`.
 
