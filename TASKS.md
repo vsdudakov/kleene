@@ -73,6 +73,7 @@ Every number so far comes from three toy projects of 2–3 files. These come aft
 
 ## Done
 
+- [x] **Tests may be added to an existing test file** (`3b8b2b9`): an edit that keeps every line of the file, unchanged and in order, is applied in any flow; changing, moving or deleting a line is refused ("you may add tests to <file>, not change existing ones"); `--protect` globs stay whole and the bench's tamper check still catches a changed protected test. Found with it on the bench: after a change, six calls without an edit now run the check instead of forcing edits (`9a3c126`), and a shell command can no longer change a `--protect` file — it is put back after the command (`17e6031`).
 - [x] **Second review: four findings fixed and two requests**, each with a test that failed first:
   - a sampled edit's path goes through the edit tool's own containment check (relative, no `..`, links resolved inside the copy), so a sample never writes outside its copy (`7596884`);
   - a line break outside quotes splits a shell command like `;`, so `echo ok` then `touch marker` asks (`e8ddd50`);
