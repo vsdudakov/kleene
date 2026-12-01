@@ -249,6 +249,9 @@ impl Engine<'_> {
         read_outcome(spec.as_ref().map(|s| (s.effect, s.name.as_str())), &args, &outcome, run);
         let mut for_model = self.config.budget.clip(&outcome.for_model, "a narrower call");
         let edited = outcome.ok && spec.as_ref().is_some_and(|s| s.effect == Effect::Change);
+        if edited && let Some(path) = args.get("path").and_then(Value::as_str) {
+            run.conversation.forget_reads_of(path.trim_start_matches("./"));
+        }
         if edited && !self.permissions.hooks.after_edit.is_empty() {
             let path = args.get("path").and_then(Value::as_str).unwrap_or_default().to_string();
             let env =

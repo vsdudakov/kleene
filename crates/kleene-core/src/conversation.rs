@@ -102,6 +102,41 @@ impl Conversation {
         stubbed
     }
 
+    /// Stubs the results of earlier `read`s of `path`: after an edit they
+    /// show text the file no longer has, which a small model copies into its
+    /// next edit. Returns how many were stubbed.
+    pub fn forget_reads_of(&mut self, path: &str) -> usize {
+        let mut stubbed = 0;
+        for i in 0..self.messages.len() {
+            if !self.is_live_result(i) {
+                continue;
+            }
+            let read_of_path = self.call_value(i).is_some_and(|c| {
+                let args: Value =
+                    serde_json::from_str(c["function"]["arguments"].as_str().unwrap_or("{}")).unwrap_or(Value::Null);
+                c["function"]["name"] == "read"
+                    && args["path"].as_str().map(|p| p.trim_start_matches("./")) == Some(path)
+            });
+            if read_of_path {
+                let stub =
+                    format!("{STUB_PREFIX}read({path}): the file has changed since; read it again if you need it)");
+                self.messages[i]["content"] = Value::String(stub);
+                stubbed += 1;
+            }
+        }
+        stubbed
+    }
+
+    fn call_value(&self, result: usize) -> Option<&Value> {
+        let id = &self.messages[result]["tool_call_id"];
+        self.messages[..result]
+            .iter()
+            .rev()
+            .filter_map(|m| m["tool_calls"].as_array())
+            .flatten()
+            .find(|c| &c["id"] == id)
+    }
+
     fn is_live_result(&self, i: usize) -> bool {
         let m = &self.messages[i];
         m["role"] == "tool" && !m["content"].as_str().unwrap_or_default().starts_with(STUB_PREFIX)
@@ -177,5 +212,20 @@ mod tests {
         assert_eq!(last["content"].as_str().unwrap().len(), 3_500);
         assert!(c.estimate_tokens() * 5 <= budget.prompt_tokens() * 3 || stubbed == 6);
         assert_eq!(c.compact(&budget), 0, "a second pass under the budget changes nothing");
+    }
+
+    #[test]
+    fn reads_of_an_edited_file_are_forgotten() {
+        let mut c = Conversation::new("sys");
+        c.push_user("task");
+        let call = |id: &str, name: &str, args: &str| json!({"role": "assistant", "content": "", "tool_calls": [{"id": id, "type": "function", "function": {"name": name, "arguments": args}}]});
+        c.messages.push(call("1", "read", r#"{"path": "./src/a.rs"}"#));
+        c.push_tool("1", "fn a() { old }");
+        c.messages.push(call("2", "read", r#"{"path": "src/b.rs"}"#));
+        c.push_tool("2", "fn b() {}");
+        assert_eq!(c.forget_reads_of("src/a.rs"), 1);
+        assert!(c.messages()[3]["content"].as_str().unwrap().contains("has changed since"));
+        assert_eq!(c.messages()[5]["content"], "fn b() {}");
+        assert_eq!(c.forget_reads_of("src/a.rs"), 0);
     }
 }
