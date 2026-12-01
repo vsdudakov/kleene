@@ -171,7 +171,11 @@ in the task, else `origin/HEAD`, else `main`), keeps the largest hunks that
 fit the budget and lists what it left out; with a configured check it runs
 the check first and adds its failures. `harness:gather_context` maps hunks to
 the symbols they change (the file's outline) and adds each one's source and
-where it is used. The `review` state is `read_only`: the gate refuses edits
+where it is used. Added lines that are data — a table or map entry that
+starts with a string (`("Send …", "…"),`, `"key": …`), a key in a
+configuration file — have their key searched as exact text and where it is
+used shown (or that the search found nothing outside the file), so a new
+translation's English is seen in use without a `Need:` round. The `review` state is `read_only`: the gate refuses edits
 and any command that is not read-only, whatever the mode. The model reports
 findings ranked bug / risk / nit with `path:line`, a failure scenario and a
 fix, or "No findings", and ends with `Outcome: done`; the result's `answer`

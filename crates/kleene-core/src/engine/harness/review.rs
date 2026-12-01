@@ -126,6 +126,9 @@ impl Engine<'_> {
                 }
             }
         }
+        for part in literal_usages(&self.config.root, &run.diff) {
+            pack.add(part);
+        }
         let names: Vec<&str> = touched.iter().map(|(_, s)| s.name.as_str()).collect();
         if !pack.parts.is_empty() {
             let block = format!(
@@ -173,6 +176,75 @@ impl Engine<'_> {
     fn fetch(&self, need: &str) -> String {
         resolve_need(&self.config.root, need, self.index, self.config.limits.read_lines)
     }
+}
+
+/// Keys of added table entries searched for, and matches shown for each.
+const MOST_KEYS: usize = 8;
+const MATCHES_PER_KEY: usize = 6;
+const CONFIG: &[&str] = &[".json", ".yaml", ".yml", ".toml", ".ini", ".env", ".properties"];
+
+/// The key of an added line that looks like data: a table entry or a map
+/// entry that starts with a string (`("Send …", "…"),`, `"key": …`), or a
+/// key in a configuration file (`name = …`, `name: …`). `None` for code.
+fn data_key(path: &str, line: &str) -> Option<String> {
+    let t = line.trim_start();
+    let opened = t.trim_start_matches(['(', '[', '{', ' ']);
+    if let Some(quote) = opened.chars().next().filter(|c| *c == '"' || *c == '\'') {
+        let rest = &opened[1..];
+        let mut key = String::new();
+        let mut chars = rest.chars();
+        while let Some(c) = chars.next() {
+            match c {
+                '\\' => {
+                    key.push(c);
+                    key.extend(chars.next());
+                }
+                c if c == quote => return (key.chars().filter(|c| c.is_alphabetic()).count() >= 3).then_some(key),
+                c => key.push(c),
+            }
+        }
+        return None;
+    }
+    if CONFIG.iter().any(|e| path.ends_with(e)) {
+        let key = t.split([':', '=']).next()?.trim().trim_matches(['"', '\'']);
+        return (key.len() >= 3 && key.chars().all(|c| c.is_alphanumeric() || "_-.".contains(c)))
+            .then(|| key.to_string());
+    }
+    None
+}
+
+/// For each added table entry or configuration key, where its key is used
+/// elsewhere, by an exact text search: so a review sees that a new
+/// translation's English is used, without a `Need:` round.
+pub fn literal_usages(root: &std::path::Path, files: &[diff::FileDiff]) -> Vec<String> {
+    let mut keys: Vec<(String, String)> = Vec::new();
+    for file in files {
+        for hunk in &file.hunks {
+            for line in hunk.text.lines().filter_map(|l| l.strip_prefix('+')) {
+                if let Some(key) = data_key(&file.path, line)
+                    && !keys.iter().any(|(_, k)| *k == key)
+                {
+                    keys.push((file.path.clone(), key));
+                }
+            }
+        }
+    }
+    keys.into_iter()
+        .take(MOST_KEYS)
+        .map(|(path, key)| {
+            let found: Vec<String> = search::text(root, &key, MATCHES_PER_KEY + 4)
+                .into_iter()
+                .filter(|m| m.path != path)
+                .take(MATCHES_PER_KEY)
+                .map(|m| format!("{}:{}: {}", m.path, m.line, m.text))
+                .collect();
+            if found.is_empty() {
+                format!("Text search for `{key}` (added in {path}) outside {path}: no match for this exact text in tracked files.")
+            } else {
+                format!("Where `{key}` (added in {path}) is used, by text search:\n{}", found.join("\n"))
+            }
+        })
+        .collect()
 }
 
 /// Lines of a text search shown for one `Need:`.
@@ -320,5 +392,34 @@ mod tests {
         // Absent only once both searches came up empty, and said so exactly.
         let said = resolve_need(tmp.path(), "\"Nowhere at all\"", &NoSymbols, 200);
         assert!(said.contains("no match for this exact text in tracked files"), "{said}");
+    }
+
+    #[test]
+    fn an_added_table_entry_is_shown_where_its_key_is_used() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("src")).unwrap();
+        std::fs::write(
+            tmp.path().join("src/changes.rs"),
+            "fn a() {\n    say(language, \"Send the answers to {name}\");\n}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            tmp.path().join("src/i18n.rs"),
+            "const T: &[(&str, &str)] = &[\n    (\"Send the answers to {name}\", \"Отправьте ответы {name}\"),\n];\n",
+        )
+        .unwrap();
+        let diff = "diff --git a/src/i18n.rs b/src/i18n.rs\n--- a/src/i18n.rs\n+++ b/src/i18n.rs\n@@ -1,2 +1,3 @@\n const T: &[(&str, &str)] = &[\n+    (\"Send the answers to {name}\", \"Отправьте ответы {name}\"),\n ];\n";
+        let files = diff::parse(diff);
+        let parts = literal_usages(tmp.path(), &files);
+        assert_eq!(parts.len(), 1, "{parts:?}");
+        assert!(
+            parts[0].contains("Send the answers to {name}") && parts[0].contains("src/changes.rs:2"),
+            "{}",
+            parts[0]
+        );
+        assert!(!parts[0].contains("src/i18n.rs:2"), "the changed line itself is not a use: {}", parts[0]);
+        // Code that only mentions a string is no table.
+        let code = "diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1 +1 @@\n-x\n+    println!(\"hello there\");\n";
+        assert!(literal_usages(tmp.path(), &diff::parse(code)).is_empty());
     }
 }
