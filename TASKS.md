@@ -253,10 +253,12 @@ P5 development/evaluation on `codex/p5-evaluation`, based on P4:
 - [x] Whole-word English intent rules; retain explicit test-writing/implementation/explanation intent.
 - [x] 294 workspace tests and strict Clippy pass.
 - [x] Repeat affected development scenarios, freeze candidate and protocol.
-- [x] Frozen primary quality: baseline 65/69, candidate 59/69; quality gate failed.
-  Keep this result unchanged; follow-up correction replays are exposed-set diagnostics.
-- [ ] Final contemporaneous comparison with main and external OpenCode build/lean.
-- [ ] Publish results, limitations and acceptance status in the stacked P5 PR.
+- [x] Frozen quality comparison: main 65/69 versus catalog 59/69; OpenCode
+  build 62/69 versus lean 61/69. Quality gate failed; published without retuning.
+- [x] Complete uncontended Kleene timing: p50 9.0 → 16.8 s, p95 47.1 → 33.6 s;
+  initial catalog remains outside quality/median-time gates.
+- [x] Further OpenCode execution cancelled by user; its partial serial run is excluded.
+- [x] Publish results, limitations and failed acceptance status in the stacked P5 PR.
 
 
 Post-P5 reliability corrections on `codex/p6-subprocess-reliability`, based on P5:
