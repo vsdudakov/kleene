@@ -4,7 +4,18 @@ What kleene still needs, in the order it is worked on. A task moves to **Done** 
 
 ## In progress
 
-(nothing)
+- **Making the small model edit** (`docs/research-small-model-harness.md`), measured on dev one change at a time (rounds in `bench/REPORT.md`), then test once:
+  - [x] classify the no_edit runs from the run logs (16 of 20 were the harness: a fix that stopped because the visible check passed, a new test file refused); continuation on truncation, text tool-call rescue and argument repair (no truncated or malformed reply was seen)
+  - [x] a fix whose check passes still does the task; chat and work run the check after changes
+  - [x] new test files may be written; a file the run wrote is its own to edit
+  - [x] the ladder on calls since the last edit: a named target, then only the edit tools, then stop
+  - [x] mutants for tests written on request (the generated-test check for test-writing tasks)
+  - [x] localization by the task's words (BM25 over identifiers) where nothing names a place
+  - [x] diverse samples (a different file to look at first for each), four in the fix flow; samples=1 if they do not win
+  - [x] effort per state (low for the fix flow's edits)
+  - [x] whitespace-tolerant edit apply; trajectories of passing runs kept for later fine-tuning
+  - [ ] observation masking beyond the budget-driven stubs; a harness-held plan re-injected each turn (the target note is the first piece)
+  - [ ] features through a generated target test before the edit loop
 
 ## Next: daily-use gaps against Claude Code
 
