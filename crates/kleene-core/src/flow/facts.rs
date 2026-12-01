@@ -22,6 +22,9 @@ pub const FLAGS: &[&str] = &[
     "task.asked",
     "task.changes",
     "check.given",
+    "task.tests",
+    "mutants.ran",
+    "mutant.survived",
 ];
 
 /// Counters the engine keeps for a run.
@@ -35,7 +38,7 @@ pub const OUTCOME_PREFIX: &str = "model.outcome:";
 const LASTING: &[&str] = &["check.passes", "check.fails", "check.worse", "check.unchanged"];
 
 /// Flags set once, when a run starts, that hold to its end.
-const RUN_LONG: &[&str] = &["task.asked", "task.changes", "check.given"];
+const RUN_LONG: &[&str] = &["task.asked", "task.changes", "check.given", "task.tests", "mutants.ran"];
 
 pub fn is_known(name: &str) -> bool {
     name == "true"

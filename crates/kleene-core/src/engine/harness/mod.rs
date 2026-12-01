@@ -7,6 +7,7 @@ pub mod diff;
 pub mod gather;
 pub mod imports;
 pub mod locate;
+pub mod mutants;
 pub mod review;
 mod split;
 
@@ -66,6 +67,7 @@ impl Engine<'_> {
                 self.target(run);
                 Ok(())
             }
+            Harness::Mutants => self.mutants(run),
         }
     }
 
@@ -178,6 +180,61 @@ impl Engine<'_> {
             message.push_str(&format!("\n\n(Answer in {language}.)"));
         }
         run.conversation.push_user(&message);
+    }
+
+    /// One mutant per function the task names (at most four), each checked
+    /// and the file restored at once; the mutants the check passes are told.
+    fn mutants(&mut self, run: &mut Run<'_>) -> Result<(), Stop> {
+        run.facts.set("mutants.ran");
+        let command = self.check_command(run)?;
+        let names = context::mentions(&self.config.root, &run.task).names;
+        self.emit(run, Event::ToolStarted { title: "Mutants".into() });
+        let (mut tried, mut missed) = (0, Vec::new());
+        for name in names.iter().take(4) {
+            let hits = self.index.symbol(name);
+            let Some(hit) = hits.iter().find(|h| {
+                h.kind.as_deref().is_some_and(|k| ["function", "method"].contains(&k)) && !h.path.contains("test")
+            }) else {
+                continue;
+            };
+            let full = self.config.root.join(&hit.path);
+            let Ok(text) = std::fs::read_to_string(&full) else { continue };
+            let lines: Vec<&str> = text.lines().collect();
+            let Some(span) = context::definition_span(&lines, hit.line) else { continue };
+            let Some(m) = mutants::mutant(&text, span) else { continue };
+            if std::fs::write(&full, &m.text).is_err() {
+                continue;
+            }
+            let out = process::run(
+                process::shell(&command, &self.config.root),
+                self.config.limits.check_timeout,
+                self.interrupt,
+            );
+            let restored = std::fs::write(&full, &text);
+            if restored.is_err() {
+                return Err(Stop::Failed(format!("could not restore {} after a mutant", hit.path)));
+            }
+            tried += 1;
+            if out.is_ok_and(|o| o.success()) {
+                missed.push(format!(
+                    "`{name}` in {} with `{}` changed to `{}` on line {}",
+                    hit.path, m.from, m.to, m.line
+                ));
+            }
+        }
+        let line = format!("{} of {tried} mistakes caught", tried - missed.len());
+        self.emit(
+            run,
+            Event::ToolFinished { title: "Mutants".into(), ok: missed.is_empty(), view: ToolView::Summary(line) },
+        );
+        if !missed.is_empty() {
+            run.facts.set("mutant.survived");
+            run.draft = Some(format!(
+                "Your tests still pass when the code is wrong: {}. Add tests that fail on such a change; do not change the code.",
+                missed.join("; ")
+            ));
+        }
+        Ok(())
     }
 
     fn target(&mut self, run: &mut Run<'_>) {

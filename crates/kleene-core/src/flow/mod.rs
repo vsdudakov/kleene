@@ -44,10 +44,14 @@ pub enum Harness {
     /// Tells the model where to make its change now: the files the task
     /// names, else the source files it has read.
     Target,
+    /// Runs the check against one small mistake in each function the task
+    /// names; sets `mutants.ran`, and `mutant.survived` when the check
+    /// still passes on one (the tests miss it).
+    Mutants,
 }
 
 impl Harness {
-    const ALL: [(&'static str, Harness); 11] = [
+    const ALL: [(&'static str, Harness); 12] = [
         ("check", Harness::Check),
         ("gather", Harness::Gather),
         ("context", Harness::Context),
@@ -59,6 +63,7 @@ impl Harness {
         ("split", Harness::Split),
         ("merge", Harness::Merge),
         ("target", Harness::Target),
+        ("mutants", Harness::Mutants),
     ];
 
     fn named(name: &str) -> Option<Harness> {

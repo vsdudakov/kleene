@@ -147,4 +147,18 @@ mod tests {
         assert_eq!(fix.next("edit", &facts).unwrap().to, Target::State("target".into()));
         assert_eq!(fix.next("target", &facts).unwrap().to, Target::State("edit_only".into()));
     }
+
+    #[test]
+    fn tests_written_for_a_task_meet_mutants_once() {
+        use crate::flow::{Target, facts::Facts};
+        let chat = Library::new(Vec::new()).flow("chat", &tools()).unwrap();
+        let mut facts = Facts::default();
+        facts.checked(true);
+        facts.set("task.tests");
+        assert_eq!(chat.next("verify", &facts).unwrap().to, Target::State("mutants".into()));
+        facts.set("mutant.survived");
+        assert_eq!(chat.next("mutants", &facts).unwrap().to, Target::State("work".into()));
+        facts.set("mutants.ran");
+        assert!(matches!(chat.next("verify", &facts).unwrap().to, Target::Done));
+    }
 }

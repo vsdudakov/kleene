@@ -20,6 +20,9 @@ max_tokens = 8192
 [states.verify]
 step = "harness:check"
 
+[states.mutants]
+step = "harness:mutants"
+
 # The edit the ladder forces: only the tools that change files.
 [states.target]
 step = "harness:target"
@@ -89,9 +92,26 @@ to = "verify"
 from = "work"
 to = "done"
 
+# Tests the person asked for are tried against small mistakes in the code
+# they test, once; a mistake they miss goes back to the model.
+[[rules]]
+from = "verify"
+when = "check.passes & task.tests & !mutants.ran"
+to = "mutants"
+
 [[rules]]
 from = "verify"
 when = "check.passes"
+to = "done"
+
+[[rules]]
+from = "mutants"
+when = "mutant.survived"
+to = "work"
+effort = "high"
+
+[[rules]]
+from = "mutants"
 to = "done"
 
 [[rules]]
