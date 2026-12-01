@@ -49,6 +49,10 @@ impl Runner for OpenCode {
         format!("opencode:{}", self.agent)
     }
 
+    fn isolated_process(&self) -> bool {
+        true
+    }
+
     fn available(&self) -> Result<(), String> {
         let found = kleene_core::process::run(
             kleene_core::process::program("opencode", &["--version"], Path::new(".")),
@@ -73,7 +77,8 @@ impl Runner for OpenCode {
             args.extend(["--model", model]);
         }
         args.push(&text);
-        let cmd = kleene_core::process::program("opencode", &args, dir);
+        let mut cmd = kleene_core::process::program("opencode", &args, dir);
+        crate::workspace::build_environment(&mut cmd, dir);
         match kleene_core::process::run(cmd, timeout, &kleene_core::Interrupt::default()) {
             Ok(out) => {
                 super::keep_output(dir, "opencode", &out.text);

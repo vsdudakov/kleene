@@ -178,6 +178,10 @@ impl Runner for Process {
         named("kleene-process", &self.options)
     }
 
+    fn isolated_process(&self) -> bool {
+        true
+    }
+
     fn available(&self) -> Result<(), String> {
         if self.binary.is_file() { Ok(()) } else { Err(format!("no kleene binary at {}", self.binary.display())) }
     }
@@ -208,7 +212,8 @@ impl Runner for Process {
         }
         args.push(prompt(task));
         let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-        let cmd = kleene_core::process::program(&self.binary.to_string_lossy(), &refs, dir);
+        let mut cmd = kleene_core::process::program(&self.binary.to_string_lossy(), &refs, dir);
+        crate::workspace::build_environment(&mut cmd, dir);
         let out = match kleene_core::process::run(cmd, timeout, &kleene_core::Interrupt::default()) {
             Ok(out) => out,
             Err(e) => return AgentRun { crash: Some(e.to_string()), ..AgentRun::default() },

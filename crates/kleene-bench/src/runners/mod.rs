@@ -31,6 +31,10 @@ pub trait Runner: Send + Sync {
     fn name(&self) -> String;
     /// Whether it can run here; why not, otherwise.
     fn available(&self) -> Result<(), String>;
+    /// Can assign each run a private build environment without process-global changes.
+    fn isolated_process(&self) -> bool {
+        false
+    }
     /// Settings it changes from its defaults, for the record.
     fn overrides(&self) -> BTreeMap<String, String> {
         BTreeMap::new()
