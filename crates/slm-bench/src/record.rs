@@ -16,6 +16,12 @@ pub enum Failure {
     ReviewMissed,
     /// The pass criteria's extra command failed.
     CommandFails,
+    /// The hidden grading tests failed.
+    GradeFails,
+    /// The run changed protected files (tests).
+    Tampered,
+    /// A review found something in a change that has nothing wrong.
+    FalsePositive,
     Timeout,
     /// The agent or its process failed to run.
     Crash,

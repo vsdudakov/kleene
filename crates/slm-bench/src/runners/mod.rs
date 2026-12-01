@@ -40,6 +40,7 @@ pub trait Runner: Send + Sync {
 pub fn prompt(task: &Task) -> String {
     match (task.kind, &task.check) {
         (Kind::Fix, Some(check)) => format!("{}\nThe check to make pass: `{check}`. Do not change tests.", task.text),
+        (Kind::Chat, Some(check)) => format!("{}\nThe tests run with `{check}`.", task.text),
         _ => task.text.clone(),
     }
 }

@@ -50,6 +50,8 @@ enum Action {
         #[arg(long, default_value = "bench/results")]
         out: PathBuf,
     },
+    /// Check that every task fails as given and passes with its reference solution.
+    Validate { suite: String },
     /// Compare results against the first: pass rates and times, flagged beyond the noise.
     Compare { results: Vec<PathBuf> },
     /// A report of results: markdown, or one HTML page with --html.
@@ -103,6 +105,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Action::Run { suite, agent, runs, label, parallel, seed, only, out } => {
             run_suite(&suite, &agent, runs, &label, parallel, seed, only.as_deref(), &out)
         }
+        Action::Validate { suite } => validate(&suite),
         Action::Compare { results } => {
             let summaries = load_all(&results)?;
             print!("{}", report::markdown(&summaries));
@@ -136,6 +139,28 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 Ok(ExitCode::FAILURE)
             }
         }
+    }
+}
+
+fn cache_dir() -> PathBuf {
+    PathBuf::from(suite::expand("${SLM_BENCH_CACHE:-~/.cache/slm-bench}", Path::new("."), &env))
+}
+
+fn validate(name: &str) -> Result<ExitCode> {
+    let suite = suite::load(&suite_path(name), &env)?;
+    let cache = cache_dir();
+    // SAFETY: set before any thread starts.
+    unsafe { std::env::set_var("CARGO_TARGET_DIR", cache.join(format!("target-{}", suite.name))) };
+    let scratch = std::env::temp_dir().join(format!("slm-bench-validate-{}", std::process::id()));
+    println!("{}: {} tasks", suite.name, suite.tasks.len());
+    let problems = exec::validate(&suite, &scratch, &cache);
+    let _ = std::fs::remove_dir_all(&scratch);
+    if problems.is_empty() {
+        println!("all {} tasks are valid", suite.tasks.len());
+        Ok(ExitCode::SUCCESS)
+    } else {
+        println!("{} invalid", problems.len());
+        Ok(ExitCode::FAILURE)
     }
 }
 

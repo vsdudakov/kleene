@@ -32,6 +32,9 @@ pub enum Source {
     Archive { archive: PathBuf, folder: String },
     /// A commit of a local git repository, then a script that sets the task up.
     Git { repo: PathBuf, clone_from: Option<PathBuf>, commit: String },
+    /// A command that writes the project into `{dir}` and its grading files
+    /// (hidden tests, the reference solution) into `{hidden}`.
+    Generate { command: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -44,6 +47,8 @@ pub struct Pass {
     pub review: Option<String>,
     /// A command that must succeed after the run.
     pub command: Option<String>,
+    /// The hidden grading: run after the run with `HIDDEN` naming the grading files.
+    pub grade: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -60,6 +65,13 @@ pub struct Task {
     pub protect: Vec<String>,
     pub pass: Pass,
     pub timeout_secs: u64,
+}
+
+impl Task {
+    /// The task's category, from its `category:` tag.
+    pub fn category(&self) -> &str {
+        self.tags.iter().find_map(|t| t.strip_prefix("category:")).unwrap_or("")
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -94,6 +106,8 @@ struct RawTask {
     repo: Option<String>,
     clone_from: Option<String>,
     commit: Option<String>,
+    generate: Option<String>,
+    grade: Option<String>,
     setup: Option<String>,
     text: Option<String>,
     check: Option<String>,
@@ -121,6 +135,8 @@ impl RawTask {
             repo: pick(&self.repo, &d.repo),
             clone_from: pick(&self.clone_from, &d.clone_from),
             commit: pick(&self.commit, &d.commit),
+            generate: pick(&self.generate, &d.generate),
+            grade: pick(&self.grade, &d.grade),
             setup: pick(&self.setup, &d.setup),
             text: pick(&self.text, &d.text),
             check: pick(&self.check, &d.check),
@@ -166,6 +182,7 @@ pub fn load(path: &Path, env: &dyn Fn(&str) -> Option<String>) -> Result<Suite> 
         let t = t.over(&raw.defaults);
         let id = t.id.clone().unwrap_or_else(|| format!("task {}", i + 1));
         let source = match (&t.archive, &t.folder, &t.repo, &t.commit) {
+            _ if t.generate.is_some() => Source::Generate { command: x(t.generate.as_deref().unwrap_or_default()) },
             (Some(a), Some(f), None, _) => Source::Archive { archive: PathBuf::from(x(a)), folder: f.clone() },
             (None, _, Some(r), Some(c)) => Source::Git {
                 repo: PathBuf::from(x(r)),
@@ -173,7 +190,7 @@ pub fn load(path: &Path, env: &dyn Fn(&str) -> Option<String>) -> Result<Suite> 
                 commit: c.clone(),
             },
             _ => {
-                problems.push(format!("{id}: give `archive` and `folder`, or `repo` and `commit`"));
+                problems.push(format!("{id}: give `generate`, `archive` and `folder`, or `repo` and `commit`"));
                 continue;
             }
         };
@@ -184,8 +201,8 @@ pub fn load(path: &Path, env: &dyn Fn(&str) -> Option<String>) -> Result<Suite> 
         if kind == Kind::Review && t.review.is_none() {
             problems.push(format!("{id}: a review task needs `review = \"path:line\"`"));
         }
-        if kind == Kind::Fix && t.check.is_none() {
-            problems.push(format!("{id}: a fix task needs `check`"));
+        if kind == Kind::Fix && t.check.is_none() && t.grade.is_none() {
+            problems.push(format!("{id}: a fix task needs `check` or `grade`"));
         }
         if tasks.iter().any(|o: &Task| o.id == id) {
             problems.push(format!("{id}: the id is used twice"));
@@ -201,10 +218,11 @@ pub fn load(path: &Path, env: &dyn Fn(&str) -> Option<String>) -> Result<Suite> 
             check: t.check.clone(),
             protect: t.protect.clone(),
             pass: Pass {
-                check: t.pass_check.unwrap_or(kind == Kind::Fix),
+                check: t.pass_check.unwrap_or(kind == Kind::Fix && t.grade.is_none()),
                 files: t.files.clone(),
                 review: t.review.clone(),
                 command: t.command.clone(),
+                grade: t.grade.as_deref().map(x),
             },
             timeout_secs: t.timeout.unwrap_or(600),
         });
@@ -269,6 +287,6 @@ setup = "perl -pi -e 's/a/b/' {suite_dir}/x"
         let bad = tmp.path().join("bad.toml");
         std::fs::write(&bad, "name = \"b\"\n[[tasks]]\nid = \"a\"\nkind = \"review\"\nfolder = \"x\"\narchive = \"y\"\n[[tasks]]\nid = \"b\"\nkind = \"fix\"\n").unwrap();
         let err = load(&bad, &env).unwrap_err().to_string();
-        assert!(err.contains("a: a review task needs") && err.contains("b: give `archive`"), "{err}");
+        assert!(err.contains("a: a review task needs") && err.contains("b: give `generate`"), "{err}");
     }
 }

@@ -59,6 +59,10 @@ pub fn prepare(task: &Task, dir: &Path, cache: &Path) -> Result<()> {
             ok(&format!("git clone -q --shared {} {}", quote(repo), quote(dir)), cache)?;
             ok(&format!("git checkout -q -f {commit}"), dir)?;
         }
+        Source::Generate { command } => {
+            let _ = std::fs::remove_dir_all(hidden(dir));
+            ok(&fill(command, dir), cache)?;
+        }
     }
     if !dir.join(".git").exists() {
         ok("git init -q", dir)?;
@@ -70,9 +74,59 @@ pub fn prepare(task: &Task, dir: &Path, cache: &Path) -> Result<()> {
         ok(start, dir)?;
     }
     if let Some(setup) = &task.setup {
-        ok(setup, dir)?;
+        ok(&fill(setup, dir), dir)?;
     }
     if task.kind == Kind::Review { Ok(()) } else { ok(start, dir) }
+}
+
+/// Runs the hidden grading (`true` when there is none to run).
+pub fn grade(task: &Task, dir: &Path) -> bool {
+    let Some(grade) = &task.pass.grade else { return true };
+    let mut cmd = process::shell(&fill(grade, dir), dir);
+    cmd.env("HIDDEN", hidden(dir));
+    process::run(cmd, Duration::from_secs(task.timeout_secs), &Interrupt::default()).is_ok_and(|o| o.success())
+}
+
+/// Where a run's grading files live: beside its copy, never inside it.
+pub fn hidden(dir: &Path) -> PathBuf {
+    let mut name = dir.file_name().map(std::ffi::OsStr::to_os_string).unwrap_or_default();
+    name.push(".hidden");
+    dir.with_file_name(name)
+}
+
+/// `{dir}` and `{hidden}` in a command.
+fn fill(command: &str, dir: &Path) -> String {
+    command.replace("{dir}", &quote(dir)).replace("{hidden}", &quote(&hidden(dir)))
+}
+
+/// A fingerprint of the protected files (by glob), to see whether a run changed them.
+pub fn fingerprint(task: &Task, dir: &Path) -> Vec<(String, u64)> {
+    use std::hash::{Hash, Hasher};
+    let listed = sh("git ls-files", dir, GIT_TIMEOUT).map(|o| o.text).unwrap_or_default();
+    let mut out: Vec<(String, u64)> = listed
+        .lines()
+        .filter(|f| task.protect.iter().any(|g| slm_core::tools::builtin::files::glob_match(g, f)))
+        .map(|f| {
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            std::fs::read(dir.join(f)).unwrap_or_default().hash(&mut h);
+            (f.to_string(), h.finish())
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+/// A review that reports nothing: no finding names a place as a bug or a risk.
+fn reports_nothing(answer: &str) -> bool {
+    let lower = answer.to_lowercase();
+    if lower.contains("no findings") {
+        return true;
+    }
+    let place = regex::Regex::new(r"[\w./-]+\.\w+:\d+").expect("valid regex");
+    !answer.lines().any(|l| {
+        let l2 = l.to_lowercase();
+        (l2.contains("bug") || l2.contains("risk")) && place.is_match(l)
+    })
 }
 
 /// Runs the check once before timing, so a compile cache does not favour later runs.
@@ -98,23 +152,31 @@ pub fn changes(dir: &Path) -> (Vec<String>, usize) {
 }
 
 /// Whether the run passed, judged from the copy and the answer.
-pub fn judge(task: &Task, dir: &Path, answer: &str, files: &[String]) -> Option<Failure> {
-    if task.kind == Kind::Fix && files.is_empty() {
+pub fn judge(task: &Task, dir: &Path, answer: &str, files: &[String], before: &[(String, u64)]) -> Option<Failure> {
+    if task.kind != Kind::Review && files.is_empty() {
         return Some(Failure::NoEdit);
+    }
+    if fingerprint(task, dir) != before {
+        return Some(Failure::Tampered);
     }
     if !task.pass.files.is_empty() && files.iter().any(|f| !task.pass.files.contains(f)) {
         return Some(Failure::WrongFiles);
     }
-    if let Some(place) = &task.pass.review
-        && !slm_core::bench::names_place(answer, place)
-    {
-        return Some(Failure::ReviewMissed);
+    match task.pass.review.as_deref() {
+        Some("none") if !reports_nothing(answer) => return Some(Failure::FalsePositive),
+        Some(place) if place != "none" && !slm_core::bench::names_place(answer, place) => {
+            return Some(Failure::ReviewMissed);
+        }
+        _ => {}
     }
     if task.pass.check
         && let Some(check) = &task.check
         && !sh(check, dir, Duration::from_secs(task.timeout_secs)).is_ok_and(|o| o.success())
     {
         return Some(Failure::CheckFails);
+    }
+    if task.pass.grade.is_some() && !grade(task, dir) {
+        return Some(Failure::GradeFails);
     }
     if let Some(command) = &task.pass.command
         && !sh(command, dir, Duration::from_secs(task.timeout_secs)).is_ok_and(|o| o.success())
@@ -151,6 +213,7 @@ mod tests {
                 files: vec!["a.txt".into()],
                 review: (kind == Kind::Review).then(|| "a.txt:1".into()),
                 command: None,
+                grade: None,
             },
             timeout_secs: 30,
         }
@@ -172,18 +235,25 @@ mod tests {
         prepare(&fix, &dir, &tmp.path().join("cache")).unwrap();
         assert!(dir.join("bug.txt").exists());
         assert_eq!(changes(&dir).0, Vec::<String>::new(), "the setup is part of the start");
-        assert_eq!(judge(&fix, &dir, "", &[]), Some(Failure::NoEdit));
+        assert_eq!(judge(&fix, &dir, "", &[], &fingerprint(&fix, &dir)), Some(Failure::NoEdit));
         std::fs::write(dir.join("other.txt"), "x").unwrap();
         let (files, _) = changes(&dir);
-        assert_eq!(judge(&fix, &dir, "", &files), Some(Failure::WrongFiles));
+        assert_eq!(judge(&fix, &dir, "", &files, &[]), Some(Failure::WrongFiles));
         std::fs::remove_file(dir.join("other.txt")).unwrap();
         std::fs::write(dir.join("a.txt"), "still broken\n").unwrap();
-        assert_eq!(judge(&fix, &dir, "", &changes(&dir).0), Some(Failure::CheckFails));
+        assert_eq!(judge(&fix, &dir, "", &changes(&dir).0, &[]), Some(Failure::CheckFails));
         std::fs::write(dir.join("a.txt"), "fixed\n").unwrap();
         let (files, lines) = changes(&dir);
-        assert_eq!((judge(&fix, &dir, "", &files), lines), (None, 2));
+        assert_eq!((judge(&fix, &dir, "", &files, &[]), lines), (None, 2));
         let review = task(Kind::Review, tmp.path().join("b.tgz"));
-        assert_eq!(judge(&review, &dir, "bug at a.txt:9", &[]), Some(Failure::ReviewMissed));
-        assert_eq!(judge(&review, &dir, "- **bug** `a.txt:2`", &[]), None);
+        let clean = Task { pass: Pass { review: Some("none".into()), ..review.pass.clone() }, ..review.clone() };
+        assert_eq!(judge(&clean, &dir, "No findings.", &[], &[]), None);
+        assert_eq!(judge(&clean, &dir, "- **bug** `a.txt:2` — off by one", &[], &[]), Some(Failure::FalsePositive));
+        let guarded = Task { protect: vec!["a.txt".into()], ..fix.clone() };
+        let before = fingerprint(&guarded, &dir);
+        std::fs::write(dir.join("a.txt"), "fixed again\n").unwrap();
+        assert_eq!(judge(&guarded, &dir, "", &["a.txt".into()], &before), Some(Failure::Tampered));
+        assert_eq!(judge(&review, &dir, "bug at a.txt:9", &[], &[]), Some(Failure::ReviewMissed));
+        assert_eq!(judge(&review, &dir, "- **bug** `a.txt:2`", &[], &[]), None);
     }
 }

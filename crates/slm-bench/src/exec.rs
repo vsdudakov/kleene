@@ -78,6 +78,7 @@ fn one(plan: &Plan<'_>, task: &Task, run: usize) -> RunRecord {
         return record;
     }
     workspace::warm_up(task, &dir);
+    let before = workspace::fingerprint(task, &dir);
     let started = Instant::now();
     let outcome = plan.runner.run(task, &dir, Duration::from_secs(task.timeout_secs));
     record.wall_s = started.elapsed().as_secs_f64();
@@ -88,7 +89,7 @@ fn one(plan: &Plan<'_>, task: &Task, run: usize) -> RunRecord {
     } else if outcome.timed_out {
         Some(Failure::Timeout)
     } else {
-        workspace::judge(task, &dir, &outcome.answer, &files)
+        workspace::judge(task, &dir, &outcome.answer, &files, &before)
             .or((outcome.gave_up && task.kind != Kind::Review).then_some(Failure::Refused))
     };
     record.passed = record.failure.is_none();
@@ -100,7 +101,56 @@ fn one(plan: &Plan<'_>, task: &Task, run: usize) -> RunRecord {
     record.files_changed = files;
     record.diff_lines = lines;
     let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(workspace::hidden(&dir));
     record
+}
+
+/// Checks every task the way it will be graded: it must fail as given and
+/// pass with its reference solution (a review must have a change to review).
+/// Returns the problems, one per task that is not right.
+pub fn validate(suite: &Suite, scratch: &Path, cache: &Path) -> Vec<String> {
+    let mut problems = Vec::new();
+    for task in &suite.tasks {
+        let dir = workspace::run_dir(scratch, &task.id, "validate", 0);
+        let _ = std::fs::remove_dir_all(&dir);
+        let verdict = check_task(task, &dir, cache);
+        println!("  {:<22} {}", task.id, verdict.as_ref().map_or_else(|e| format!("INVALID: {e}"), |()| "ok".into()));
+        if let Err(e) = verdict {
+            problems.push(format!("{}: {e}", task.id));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(workspace::hidden(&dir));
+    }
+    problems
+}
+
+fn check_task(task: &Task, dir: &Path, cache: &Path) -> Result<(), String> {
+    let quiet = slm_core::Interrupt::default();
+    workspace::prepare(task, dir, cache).map_err(|e| format!("setup: {e:#}"))?;
+    if task.kind == Kind::Review {
+        let planted =
+            slm_core::process::run(slm_core::process::shell("git diff --stat", dir), Duration::from_secs(30), &quiet);
+        return if planted.is_ok_and(|o| !o.text.trim().is_empty()) {
+            Ok(())
+        } else {
+            Err("no change to review".into())
+        };
+    }
+    let before = workspace::fingerprint(task, dir);
+    if workspace::grade(task, dir) {
+        return Err("passes its grading before any fix".into());
+    }
+    let solution = workspace::hidden(dir).join("solution");
+    let copy = format!("cp -R '{}/.' '{}'", solution.display(), dir.display());
+    slm_core::process::run(slm_core::process::shell(&copy, dir), Duration::from_secs(60), &quiet)
+        .map_err(|e| e.to_string())?;
+    if !workspace::grade(task, dir) {
+        return Err("fails its grading with the reference solution".into());
+    }
+    if task.category() != "tests" && workspace::fingerprint(task, dir) != before {
+        return Err("the reference solution changes protected files".into());
+    }
+    Ok(())
 }
 
 /// Writes a run's records as JSON lines, with its conditions as the first line.
@@ -163,7 +213,7 @@ mod tests {
             text: "fix".into(),
             check: Some("grep -q fixed a.txt".into()),
             protect: Vec::new(),
-            pass: Pass { check: true, files: vec!["a.txt".into()], review: None, command: None },
+            pass: Pass { check: true, files: vec!["a.txt".into()], review: None, command: None, grade: None },
             timeout_secs: 30,
         };
         Suite { name: "s".into(), dir: PathBuf::new(), tasks: vec![task("one"), task("two")] }
