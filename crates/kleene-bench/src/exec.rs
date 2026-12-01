@@ -255,7 +255,8 @@ fn check_task(task: &Task, dir: &Path, cache: &Path) -> Result<(), String> {
                 return Err(format!("no line {place}"));
             }
         }
-        return if expected.trim().is_empty() { Err("an empty expected list".into()) } else { Ok(()) };
+        // An empty list is a valid clean audit, used to measure false positives.
+        return Ok(());
     }
     let before = workspace::fingerprint(task, dir);
     if workspace::grade(task, dir) {

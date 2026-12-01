@@ -1,0 +1,29 @@
+name: Set up benchmark tools
+description: Install Rust, Python and pinned TypeScript dependencies.
+runs:
+  using: composite
+  steps:
+    - name: Install Rust
+      shell: bash
+      run: rustup toolchain install stable --profile minimal --no-self-update
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      with:
+        key: bench
+    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version: '3.12'
+    - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      with:
+        node-version: '24'
+        cache: npm
+        cache-dependency-path: bench/toolchain/package-lock.json
+    - name: Install fixture dependencies outside the checkout
+      shell: bash
+      run: |
+        mkdir -p "$RUNNER_TEMP/kleene-bench-node"
+        cp bench/toolchain/package*.json "$RUNNER_TEMP/kleene-bench-node/"
+        npm ci --prefix "$RUNNER_TEMP/kleene-bench-node" --ignore-scripts --no-audit --no-fund
+        {
+          echo "KLEENE_BENCH_NODE_MODULES=$RUNNER_TEMP/kleene-bench-node/node_modules"
+          echo "KLEENE_BENCH_CACHE=$RUNNER_TEMP/kleene-bench-cache"
+        } >> "$GITHUB_ENV"

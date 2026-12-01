@@ -1,0 +1,158 @@
+name: Bench
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Validate fixtures, measure one configuration, or compare fix with fix-pipeline
+        type: choice
+        options: [validate, run, pair]
+        default: validate
+      suite:
+        description: Development suite (pair requires pipeline-dev)
+        type: choice
+        options: [pipeline-dev, synthetic-dev, audit-dev]
+        default: pipeline-dev
+      runs:
+        description: Repetitions per task and configuration
+        type: choice
+        options: ['1', '3', '5']
+        default: '3'
+      agent:
+        description: Configuration for run mode (kleene selects the task's default flow)
+        type: choice
+        options: [kleene, 'kleene:flow=fix-pipeline', 'kleene:flow=audit']
+        default: kleene
+      seed:
+        description: Task shuffle seed
+        type: string
+        default: '1201'
+permissions:
+  contents: read
+concurrency:
+  group: bench
+  cancel-in-progress: false
+env:
+  CARGO_TERM_COLOR: always
+  GIT_CONFIG_COUNT: '1'
+  GIT_CONFIG_KEY_0: commit.gpgsign
+  GIT_CONFIG_VALUE_0: 'false'
+defaults:
+  run:
+    shell: bash
+jobs:
+  validate:
+    name: Validate fixtures
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Validate inputs
+        env:
+          MODE: ${{ inputs.mode }}
+          SUITE: ${{ inputs.suite }}
+          SEED: ${{ inputs.seed }}
+        run: |
+          if [[ ! "$SEED" =~ ^[0-9]{1,10}$ ]]; then
+            echo "::error::seed must be an unsigned integer of at most 10 digits"
+            exit 1
+          fi
+          if [[ "$MODE" == pair && "$SUITE" != pipeline-dev ]]; then
+            echo "::error::pair compares fix flows; select pipeline-dev"
+            exit 1
+          fi
+          if [[ "$MODE" != validate && "$GITHUB_REF" != refs/heads/main ]]; then
+            echo "::error::Model benchmarks run only from main"
+            exit 1
+          fi
+      - uses: ./.github/actions/setup-bench
+      - run: cargo +stable build --locked -p kleene-bench
+      - name: Validate suite
+        env:
+          SUITE: ${{ inputs.suite }}
+        run: target/debug/kleene-bench validate "$SUITE"
+  measure:
+    name: Measure
+    needs: validate
+    if: inputs.mode != 'validate' && github.ref == 'refs/heads/main'
+    # Optional repository variable, e.g. ["self-hosted", "linux", "kleene-bench"].
+    runs-on: ${{ fromJSON(vars.BENCH_RUNNER || '["ubuntu-24.04"]') }}
+    environment: bench
+    timeout-minutes: 180
+    env:
+      KLEENE_BASE_URL: ${{ vars.KLEENE_BASE_URL }}
+      KLEENE_MODEL: ${{ vars.KLEENE_MODEL }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Check model access
+        run: python3 .github/scripts/check-model.py
+      - uses: ./.github/actions/setup-bench
+      - run: cargo +stable build --release --locked -p kleene-bench
+      - name: Record tool versions
+        run: |
+          mkdir -p bench/results/ci
+          {
+            git rev-parse HEAD
+            rustc +stable --version
+            cargo +stable --version
+            python3 --version
+            node --version
+            npm --version
+            "$KLEENE_BENCH_NODE_MODULES/.bin/tsc" --version
+          } > bench/results/ci/toolchain.txt
+      - name: Run benchmark
+        env:
+          MODE: ${{ inputs.mode }}
+          SUITE: ${{ inputs.suite }}
+          RUNS: ${{ inputs.runs }}
+          AGENT: ${{ inputs.agent }}
+          SEED: ${{ inputs.seed }}
+        run: |
+          bench=target/release/kleene-bench
+          label="ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          if [[ "$MODE" == pair ]]; then
+            "$bench" pair "$SUITE" --a kleene:flow=fix --b kleene:flow=fix-pipeline \
+              --runs "$RUNS" --seed "$SEED" --label "$label" --out bench/results/ci
+          else
+            "$bench" run "$SUITE" --agent "$AGENT" --parallel 1 \
+              --runs "$RUNS" --seed "$SEED" --label "$label" --out bench/results/ci
+          fi
+      - name: Report completed measurements
+        env:
+          MODE: ${{ inputs.mode }}
+        run: |
+          shopt -s nullglob
+          results=(bench/results/ci/*.jsonl)
+          expected=1
+          if [[ "$MODE" == pair ]]; then expected=2; fi
+          if [[ "${#results[@]}" -ne "$expected" ]]; then
+            echo "::error::Expected $expected result files; measurement did not complete"
+            exit 1
+          fi
+          target/release/kleene-bench report "${results[@]}" --out bench/results/ci/report.md
+          {
+            echo "## Benchmark measurements"
+            echo
+            echo "Completion is not a quality gate. Failed tasks remain in the results."
+            echo
+            cat bench/results/ci/report.md
+            for report in bench/results/ci/*.paired.md; do cat "$report"; done
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload measurements
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bench-${{ inputs.suite }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            bench/results/ci/*.jsonl
+            bench/results/ci/*.json
+            bench/results/ci/*.md
+            bench/results/ci/toolchain.txt
+          if-no-files-found: warn
+          retention-days: 30

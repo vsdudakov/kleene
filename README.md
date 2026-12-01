@@ -47,6 +47,13 @@ Kleene keeps its memory, run logs and sessions in `<project>/.kleene/` (add it
 to `.gitignore`) and its own settings in `~/.config/kleene/`; folders left by
 `slm`, its earlier name, are moved there on the first start.
 
+## Continuous integration
+
+PRs and pushes to main run formatting, Clippy, workspace tests on Linux and
+macOS, workflow lint, and benchmark fixture validation without a model.
+The manual **Bench** workflow also runs model measurements and paired comparisons;
+see [benchmark CI setup](bench/README.md#github-actions).
+
 ## History
 
 Kleene began as `slm`, after a Python prototype of its fix loop (now removed).

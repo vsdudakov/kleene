@@ -211,3 +211,48 @@ The `p0-r2` follow-up was stopped during a local endpoint outage; its retained l
 are diagnostic evidence only, not a complete paired result. See
 `results/p0-r2-status.json`. Re-run the full pair with the frozen next candidate
 once the endpoint is healthy; do not splice measurements from different binaries.
+
+## GitHub Actions
+
+**CI** runs `cargo fmt`, `cargo clippy --locked --workspace --all-targets -- -D warnings`,
+`cargo test --locked --workspace` (Linux and macOS), actionlint, and fixture
+validation for `synthetic-dev` and `audit-dev` on each PR and push to main.
+These checks need no model or secrets and do not access the held-out suite.
+
+**Bench** is dispatched from Actions → Bench → Run workflow:
+
+- `validate` (default): validate the selected development suite without a model.
+- `run`: measure one Kleene configuration, one task at a time.
+- `pair`: compare `kleene:flow=fix` with `kleene:flow=fix-pipeline` on
+  `pipeline-dev`, shuffled together. Use at least three repetitions for P0 analysis.
+
+Before model measurements, set Actions variables `KLEENE_BASE_URL` (including `/v1`)
+and `KLEENE_MODEL` in the repository or the `bench` environment.
+The endpoint must be reachable **from the runner**; the developer's local tunnel
+is not available on GitHub-hosted runners. Authentication/access will be connected
+when server credentials are provided. Do not embed credentials in URLs: URLs are
+recorded in measurement results. The current client expects a locally accessible
+or network-protected endpoint without per-request authentication.
+
+The default runner is `ubuntu-24.04`. For a dedicated runner with model access,
+set the **repository** variable `BENCH_RUNNER` to a JSON label array, for example
+`["self-hosted", "linux", "kleene-bench"]`. Use an isolated disposable runner:
+benchmark agents execute code. Model jobs run only from main, in the `bench`
+environment; PR checks always use GitHub-hosted runners. PRs do not start model
+benchmarks automatically.
+
+The workflow checks model access before building, serializes measurements, and
+has a three-hour job timeout. JSONL measurements, summary JSON, Markdown reports
+and tool versions are saved as a 30-day artifact and the report appears in the run
+summary. Raw agent transcripts and snapshots are not uploaded. A green job means
+the measurement completed, **not** that P0 passed; apply `pipeline-gate` with
+actual recovery evidence separately. Missing access or result files fails the job.
+
+TypeScript dependencies are pinned in `bench/toolchain/package-lock.json` and
+installed outside the checkout. To reproduce dependency setup locally:
+
+```sh
+npm ci --prefix bench/toolchain --ignore-scripts --no-audit --no-fund
+export KLEENE_BENCH_NODE_MODULES="$PWD/bench/toolchain/node_modules"
+cargo run --locked -p kleene-bench -- validate synthetic-dev
+```
