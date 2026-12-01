@@ -96,7 +96,7 @@ enum Action {
     Mcp,
     /// Run any flow headless.
     Run {
-        #[arg(long, default_value = "chat")]
+        #[arg(long, default_value = "auto")]
         flow: String,
         /// Print every event as a JSON line; answer questions with JSON commands on stdin.
         #[arg(long)]

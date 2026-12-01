@@ -6,6 +6,7 @@ mod channel;
 mod isolated;
 pub mod prompt;
 mod review_repair;
+mod routing;
 mod task;
 
 pub use channel::{Handle, spawn};
@@ -31,6 +32,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 /// The flow a plain message runs; its conversation lasts the session.
 pub const CHAT: &str = "chat";
+/// Ordinary requests first ask the model to choose a supported workflow.
+pub const AUTO: &str = "auto";
 
 /// What the sessions of one project share: the model client, the code index
 /// (one updater, readers at once), memory (writes one at a time), the repo
@@ -191,6 +194,7 @@ impl Session {
     pub fn flows(&self) -> Vec<String> {
         let mut flows = self.library.flow_names();
         flows.extend([
+            AUTO.into(),
             "review-fix".into(),
             "task".into(),
             "task-plan".into(),
@@ -251,6 +255,9 @@ impl Session {
     /// Runs a flow to its end. The chat flow continues the session's
     /// conversation; any other starts a conversation of its own.
     pub fn run(&mut self, flow_name: &str, task: &str, io: &mut dyn Io, interrupt: &Interrupt) -> RunResult {
+        if flow_name == AUTO {
+            return self.run_auto(task, io, interrupt);
+        }
         if flow_name == "recover-commit" {
             return self.recover_commit(task, io, interrupt);
         }
@@ -292,15 +299,6 @@ impl Session {
         interrupt: &Interrupt,
         model_override: Option<&dyn Model>,
     ) -> RunResult {
-        // An enumeration asked in the chat (or as work) runs as an audit.
-        let flow_name = if matches!(flow_name, "chat" | "work")
-            && unit.is_none()
-            && crate::engine::harness::context::asks_for_audit(task)
-        {
-            "audit"
-        } else {
-            flow_name
-        };
         let flow = match self.library.flow(flow_name, &self.tools.names()) {
             Ok(flow) => flow,
             Err(e) => return failed(flow_name, &e.to_string(), io),

@@ -2,7 +2,7 @@
 
 /// The `@` token at the end of the input: where it starts and what follows `@`.
 pub fn typed(text: &str) -> Option<(usize, &str)> {
-    let start = text.rfind(char::is_whitespace).map_or(0, |i| i + 1);
+    let start = text.char_indices().rev().find(|(_, c)| c.is_whitespace()).map_or(0, |(i, c)| i + c.len_utf8());
     let token = &text[start..];
     token.strip_prefix('@').map(|q| (start, q))
 }
@@ -43,6 +43,7 @@ mod tests {
         assert_eq!(typed("@"), Some((0, "")));
         assert_eq!(typed("mail me@x now"), None);
         assert_eq!(typed("plain"), None);
+        assert_eq!(typed("look\u{3000}@src"), Some((7, "src")));
     }
 
     #[test]

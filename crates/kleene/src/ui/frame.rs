@@ -74,12 +74,13 @@ impl Permission {
             }
             _ => "Yes, allow all edits during this session".to_string(),
         };
-        ["Yes".to_string(), always, "No, and tell kleene what to do differently (esc)".to_string()]
+        ["Yes".to_string(), always, "No (esc)".to_string()]
     }
 }
 
 pub struct View<'a> {
     pub width: u16,
+    pub height: u16,
     pub tick: usize,
     pub editor: &'a Editor,
     pub busy: Option<&'a Busy>,
@@ -99,7 +100,7 @@ pub struct View<'a> {
     /// The running agent's task list, shown above the input.
     pub tasks: Vec<(String, bool)>,
     /// Messages typed while the agent in view works, in the order they go.
-    pub queued: &'a [String],
+    pub queued: Vec<String>,
 }
 
 /// Queued messages listed above the input; the rest counted.
@@ -107,7 +108,7 @@ const MOST_QUEUED: usize = 3;
 
 /// The rows of the live area and the cursor's place among them.
 pub fn frame(v: &View<'_>) -> super::live::Frame {
-    let width = usize::from(v.width.max(20)) - 1;
+    let width = usize::from(v.width.saturating_sub(1).max(1));
     let mut rows = Vec::new();
     if !v.tasks.is_empty() {
         rows.extend(crate::render::checklist(&v.tasks));
@@ -128,21 +129,25 @@ pub fn frame(v: &View<'_>) -> super::live::Frame {
     if v.queued.len() > MOST_QUEUED {
         rows.push(Line::styled(format!("  +{} more queued", v.queued.len() - MOST_QUEUED), style::dim()));
     }
-    let mut cursor = (0, 0);
+    let cursor;
     if let Some(p) = v.permission {
-        rows.extend(permission_box(p, width));
+        let permission = permission_box(p, width);
+        cursor = (rows.len() + permission.len().saturating_sub(4) + p.selected, 2);
+        rows.extend(permission);
     } else {
         let top = rows.len();
         let (input, (r, c)) = input_box(v, width);
         rows.extend(input);
-        cursor = ((top + r) as u16, c as u16);
+        cursor = (top + r, c);
     }
     rows.extend(v.tray.iter().cloned());
     rows.extend(footer(v, width));
-    let rows = rows.into_iter().map(|r| r.truncated(width)).collect();
-    if v.permission.is_some() {
-        cursor = (0, 0);
-    }
+    let height = usize::from(v.height.max(1));
+    // Keep the editing cursor or selected permission visible, even with a long
+    // paste, a large checklist, or a terminal that has just become shorter.
+    let first = cursor.0.saturating_sub(height / 2).min(rows.len().saturating_sub(height));
+    let rows = rows.into_iter().skip(first).take(height).map(|r| r.truncated(width)).collect();
+    let cursor = ((cursor.0 - first) as u16, cursor.1.min(width.saturating_sub(1)) as u16);
     super::live::Frame { rows, cursor }
 }
 
@@ -191,10 +196,22 @@ fn input_box(v: &View<'_>, width: usize) -> (Vec<Line>, (usize, usize)) {
         if v.editor.is_empty() {
             break;
         }
-        let wrapped = Line::plain(*text).wrapped(inner);
+        let mut wrapped = Line::plain(text.as_str()).wrapped(inner);
         if i == cursor_line {
-            let (r, c) = (cursor_col / inner, cursor_col % inner);
-            cursor = (1 + content.len() + r.min(wrapped.len().saturating_sub(1)), 4 + c);
+            let mut col = cursor_col;
+            for row in 0..wrapped.len() {
+                let cells = wrapped[row].width();
+                if col < cells || row + 1 == wrapped.len() {
+                    if col == inner {
+                        wrapped.push(Line::default());
+                        cursor = (1 + content.len() + row + 1, 4);
+                    } else {
+                        cursor = (1 + content.len() + row, 4 + col);
+                    }
+                    break;
+                }
+                col = col.saturating_sub(cells);
+            }
         }
         for (j, row) in wrapped.into_iter().enumerate() {
             let prompt = if i == 0 && j == 0 { "> " } else { "  " };
@@ -231,11 +248,16 @@ fn permission_box(p: &Permission, width: usize) -> Vec<Line> {
 
 fn footer(v: &View<'_>, width: usize) -> Vec<Line> {
     if !v.suggestions.is_empty() && v.permission.is_none() {
+        let selected = v.popup % v.suggestions.len();
+        let count = usize::from(v.height.saturating_sub(6)).clamp(1, 8);
+        let first = selected.saturating_sub(count - 1);
         let width = v.suggestions.iter().map(|(s, _)| crate::text::width(s)).max().unwrap_or(0).min(40) + 2;
         return v
             .suggestions
             .iter()
             .enumerate()
+            .skip(first)
+            .take(count)
             .map(|(i, (insert, about))| {
                 let chosen = i == v.popup % v.suggestions.len();
                 let tone = if chosen { style::fg(style::accent_soft()) } else { style::dim() };
@@ -265,6 +287,9 @@ fn footer(v: &View<'_>, width: usize) -> Vec<Line> {
 
 /// The footer's left part; `short` leaves out the explanations.
 fn left_of(v: &View<'_>, short: bool) -> Line {
+    if v.editor.has_pastes() && v.flash.is_none() {
+        return Line::styled("  ctrl+p to expand pasted text", style::dim());
+    }
     let line = |text: &str, tone| if short { Line::styled(format!("  {text}"), tone) } else { mode_line(text, tone) };
     match (v.flash, v.mode) {
         (Some(f), _) => Line::styled(format!("  {f}"), style::fg(style::warning())),
@@ -284,6 +309,7 @@ pub const SHORTCUTS: &[&str] = &[
     "/ for commands          shift+tab to cycle modes      ctrl+r to show reasoning",
     "\\⏎ or shift+⏎ for a new line   ↑ for history          esc to interrupt",
     "ctrl+c to clear or exit  ctrl+d to exit",
+    "ctrl+p to expand pasted text",
 ];
 
 #[cfg(test)]
@@ -293,6 +319,7 @@ mod tests {
     fn view(editor: &Editor) -> View<'_> {
         View {
             width: 40,
+            height: 24,
             tick: 0,
             editor,
             busy: None,
@@ -307,7 +334,7 @@ mod tests {
             agents: 0,
             suggestions: Vec::new(),
             tasks: Vec::new(),
-            queued: &[],
+            queued: Vec::new(),
         }
     }
 
@@ -322,6 +349,63 @@ mod tests {
         assert_eq!(f.cursor, (1, 10));
         assert!(texts[3].starts_with("  ⏵⏵ auto-accept edits"), "{}", texts[3]);
         assert!(f.rows.iter().all(|r| r.width() <= 39));
+    }
+
+    #[test]
+    fn the_cursor_follows_actual_wraps_and_exactly_full_rows() {
+        let mut editor = Editor::default();
+        editor.insert(&"a".repeat(31));
+        assert_eq!(frame(&view(&editor)).cursor, (2, 4));
+        editor.set(&"日".repeat(16));
+        assert_eq!(frame(&view(&editor)).cursor, (2, 6));
+        editor.left();
+        assert_eq!(frame(&view(&editor)).cursor, (2, 4));
+    }
+
+    #[test]
+    fn long_input_fits_short_and_narrow_terminals_and_keeps_the_cursor_visible() {
+        let mut editor = Editor::default();
+        editor.insert(&format!("{}end", "line\n".repeat(100)));
+        for width in [1, 2, 8, 20, 40] {
+            let v = View { width, height: 6, ..view(&editor) };
+            let f = frame(&v);
+            assert!(f.rows.len() <= 6);
+            assert!(usize::from(f.cursor.0) < f.rows.len());
+            assert!(f.cursor.1 < width);
+            assert!(f.rows.iter().all(|l| l.width() <= usize::from(width)));
+            if width >= 20 {
+                assert!(f.rows[usize::from(f.cursor.0)].text().contains("end"));
+            }
+        }
+    }
+
+    #[test]
+    fn short_permission_view_keeps_the_selected_answer_visible() {
+        let editor = Editor::default();
+        let permission = Permission {
+            id: 1,
+            title: "Shell(cargo test)".into(),
+            question: "Run it?".into(),
+            effect: Effect::Execute,
+            preview: None,
+            selected: 2,
+        };
+        let v = View { height: 5, permission: Some(&permission), ..view(&editor) };
+        let f = frame(&v);
+        assert!(f.rows.len() <= 5);
+        assert!(f.rows[usize::from(f.cursor.0)].text().contains("3. No (esc)"));
+    }
+
+    #[test]
+    fn a_paste_is_shown_as_one_block_with_an_expansion_hint() {
+        let mut editor = Editor::default();
+        editor.paste(&"source line\n".repeat(120));
+        let f = frame(&view(&editor));
+        let text = f.rows.iter().map(Line::text).collect::<Vec<_>>().join("\n");
+        assert!(text.contains("Pasted text · 120 lines"));
+        assert!(text.contains("ctrl+p"));
+        assert!(!text.contains("source line"));
+        assert!(f.rows.len() <= 5);
     }
 
     #[test]
@@ -340,7 +424,7 @@ mod tests {
     fn queued_messages_show_above_the_input_in_order() {
         let editor = Editor::default();
         let queued = vec!["first thing".to_string(), "second thing".to_string()];
-        let v = View { queued: &queued, ..view(&editor) };
+        let v = View { queued, ..view(&editor) };
         let texts: Vec<String> = frame(&v).rows.iter().map(Line::text).collect();
         assert!(texts[0].starts_with("> first thing") && texts[0].ends_with("queued"), "{texts:?}");
         assert!(texts[1].starts_with("> second thing"), "{texts:?}");

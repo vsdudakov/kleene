@@ -14,9 +14,9 @@ use crossterm::event::{self, Event as TermEvent, KeyCode, KeyEvent, KeyEventKind
 use crossterm::terminal;
 use kleene_core::Mode;
 use kleene_core::agents::{AgentId, AgentStatus, Agents, name_of};
-use kleene_core::events::{Answer, Command, Event, Phase};
+use kleene_core::events::{Answer, Command, Event, Phase, Tone};
 use kleene_core::model::Effort;
-use kleene_core::session::CHAT;
+use kleene_core::session::{AUTO, CHAT};
 use std::collections::HashMap;
 use std::io::{self, Stdout, Write};
 use std::time::{Duration, Instant};
@@ -33,7 +33,7 @@ struct AgentUi {
     permission: Option<Permission>,
     person: Option<(u64, String)>,
     /// Messages typed while it worked, sent when it is free.
-    queued: Vec<String>,
+    queued: Vec<(String, String)>,
     last_task: String,
     /// The model's latest task list in the current run.
     tasks: Vec<(String, bool)>,
@@ -55,7 +55,9 @@ pub struct App {
     effort: Effort,
     reasoning: bool,
     help: bool,
-    popup: usize,
+    /// Selected completion, or `None` after Escape dismisses the popup.
+    popup: Option<usize>,
+    connection: Option<std::sync::mpsc::Receiver<Event>>,
     flash: Option<(String, Instant)>,
     exit_armed: Option<Instant>,
     tick: usize,
@@ -92,7 +94,8 @@ impl App {
             effort,
             reasoning: false,
             help: false,
-            popup: 0,
+            popup: Some(0),
+            connection: None,
             flash: None,
             exit_armed: None,
             tick: 0,
@@ -108,6 +111,12 @@ impl App {
         self.draw()?;
         while !self.quit {
             let mut changed = false;
+            if let Some(event) = self.connection.as_ref().and_then(|rx| rx.try_recv().ok()) {
+                self.connection = None;
+                self.flash = None;
+                self.print(&render::event(&event, self.options()))?;
+                changed = true;
+            }
             for (id, e) in self.agents.poll() {
                 self.on_core(id, &e)?;
                 changed = true;
@@ -116,7 +125,10 @@ impl App {
                 changed = true;
                 match event::read()? {
                     TermEvent::Key(key) if key.kind != KeyEventKind::Release => self.on_key(key)?,
-                    TermEvent::Paste(text) => self.editor.insert(&text),
+                    TermEvent::Paste(text) if self.here().permission.is_none() => {
+                        self.popup = Some(0);
+                        self.editor.paste(&text);
+                    }
                     TermEvent::Resize(..) => self.live.resized(&mut self.out)?,
                     _ => {}
                 }
@@ -146,18 +158,47 @@ impl App {
         self.agents.send(self.main, command);
     }
 
+    /// Check in the background so a missing tunnel never freezes the editor.
+    pub fn check_connection(&mut self, endpoint: kleene_core::Endpoint) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.connection = Some(rx);
+        self.flash("Checking model connection…");
+        std::thread::spawn(move || {
+            let model = kleene_core::model::http::HttpModel::new(&endpoint.base_url, &endpoint.model);
+            let event = match model.list() {
+                Ok(models) if models.contains(&endpoint.model) => Event::Note {
+                    tone: Tone::Info,
+                    text: format!("Connected to {} · {}", endpoint.base_url, endpoint.model),
+                },
+                Ok(models) => Event::Note {
+                    tone: Tone::Warning,
+                    text: format!(
+                        "Connected to {}, but model {} is not listed. Served: {}. Use /model <name> to switch.",
+                        endpoint.base_url,
+                        endpoint.model,
+                        models.join(", ")
+                    ),
+                },
+                Err(error) => Event::Note { tone: Tone::Error, text: error.to_string() },
+            };
+            let _ = tx.send(event);
+        });
+    }
+
     fn here(&mut self) -> &mut AgentUi {
         self.ui.entry(self.view).or_default()
     }
 
     fn view(&self) -> frame::View<'_> {
-        let width = terminal::size().map_or(80, |(w, _)| w);
+        let (width, height) = terminal::size().unwrap_or((80, 24));
         let here = self.ui.get(&self.view);
         let infos = self.agents.list();
         let others = tray::listed(&infos, self.main).len().saturating_sub(1);
-        let tray = tray::rows(&infos, self.main, self.view, self.tray_focus, self.tick, usize::from(width) - 1);
+        let tray =
+            tray::rows(&infos, self.main, self.view, self.tray_focus, self.tick, usize::from(width).saturating_sub(1));
         frame::View {
             width,
+            height,
             tick: self.tick,
             editor: &self.editor,
             busy: here.and_then(|u| u.busy.as_ref()),
@@ -166,13 +207,13 @@ impl App {
             mode: self.mode,
             effort: self.effort,
             help: self.help,
-            popup: self.popup,
+            popup: self.popup.unwrap_or_default(),
             flash: self.flash.as_ref().map(|(f, _)| f.as_str()),
             tray,
             agents: others,
             suggestions: self.suggestions(),
             tasks: here.filter(|u| u.busy.is_some()).map(|u| u.tasks.clone()).unwrap_or_default(),
-            queued: here.map_or(&[][..], |u| u.queued.as_slice()),
+            queued: here.map(|u| u.queued.iter().map(|(_, display)| display.clone()).collect()).unwrap_or_default(),
         }
     }
 
@@ -227,7 +268,7 @@ impl App {
         }
         let free = self.ui.get(&id).is_some_and(|u| u.busy.is_none());
         if free && let Some(next) = self.ui.get_mut(&id).filter(|u| !u.queued.is_empty()).map(|u| u.queued.remove(0)) {
-            self.start_in(id, &next)?;
+            self.start_in(id, &next.0, &next.1)?;
         }
         Ok(())
     }
@@ -247,6 +288,16 @@ impl App {
     }
 
     fn on_key(&mut self, key: KeyEvent) -> Result<()> {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        if ctrl && key.code == KeyCode::Char('d') && self.editor.is_empty() {
+            self.quit = true;
+            return Ok(());
+        }
+        if ctrl && key.code == KeyCode::Char('c') && self.tray_focus.is_some() {
+            self.tray_focus = None;
+            self.on_ctrl_c();
+            return Ok(());
+        }
         if self.ui.get(&self.view).is_some_and(|u| u.permission.is_some()) {
             self.on_permission_key(key);
             return Ok(());
@@ -254,7 +305,6 @@ impl App {
         if self.tray_focus.is_some() {
             return self.on_tray_key(key);
         }
-        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         if !(ctrl && key.code == KeyCode::Char('c')) {
             self.exit_armed = None;
         }
@@ -264,21 +314,36 @@ impl App {
             KeyCode::Char('b') if ctrl => self.send_to_background()?,
             KeyCode::Char('r') if ctrl => {
                 self.reasoning = !self.reasoning;
+                if self.reasoning {
+                    let latest = self
+                        .agents
+                        .transcript(self.view)
+                        .iter()
+                        .rev()
+                        .find(|e| matches!(e, Event::Thought { .. }))
+                        .cloned();
+                    if let Some(event) = latest {
+                        self.print(&render::event(&event, self.options()))?;
+                    }
+                }
                 let state = if self.reasoning { "in full" } else { "collapsed" };
                 self.flash(&format!("Reasoning {state} from the next answer"));
             }
             KeyCode::Char('u') if ctrl => self.editor.delete_to_start(),
+            KeyCode::Char('p') if ctrl => self.editor.expand_pastes(),
             KeyCode::Char('w') if ctrl => self.editor.delete_word(),
             KeyCode::Char('a') if ctrl => self.editor.home(),
             KeyCode::Char('e') if ctrl => self.editor.end(),
             KeyCode::Char('j') if ctrl => self.editor.insert("\n"),
             KeyCode::Char('?') if self.editor.is_empty() => self.help = !self.help,
-            KeyCode::Char(c) => {
+            KeyCode::Char(c)
+                if !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER) =>
+            {
                 if c == '@' && self.files.is_none() {
                     self.files = Some(kleene_core::code_index::project_files(&self.root));
                 }
                 self.help = false;
-                self.popup = 0;
+                self.popup = Some(0);
                 self.editor.insert(c.encode_utf8(&mut [0; 4]));
             }
             KeyCode::Enter if key.modifiers.intersects(KeyModifiers::SHIFT | KeyModifiers::ALT) => {
@@ -288,20 +353,28 @@ impl App {
             KeyCode::Tab => self.complete(),
             KeyCode::BackTab => self.cycle_mode(),
             KeyCode::Esc => self.on_esc()?,
-            KeyCode::Backspace => self.editor.backspace(),
-            KeyCode::Delete => self.editor.delete(),
+            KeyCode::Backspace => {
+                self.popup = Some(0);
+                self.editor.backspace();
+            }
+            KeyCode::Delete => {
+                self.popup = Some(0);
+                self.editor.delete();
+            }
             KeyCode::Left => self.editor.left(),
             KeyCode::Right => self.editor.right(),
             KeyCode::Home => self.editor.home(),
             KeyCode::End => self.editor.end(),
             KeyCode::Up if self.popup_open() => {
-                self.popup = self.popup.checked_sub(1).unwrap_or(self.suggestions().len().saturating_sub(1));
+                self.popup = Some(
+                    self.popup.unwrap_or_default().checked_sub(1).unwrap_or(self.suggestions().len().saturating_sub(1)),
+                );
             }
-            KeyCode::Down if self.popup_open() => self.popup += 1,
+            KeyCode::Down if self.popup_open() => self.popup = Some(self.popup.unwrap_or_default() + 1),
             KeyCode::Down if self.editor.is_empty() && self.tray_len() > 0 => self.tray_focus = Some(0),
             // The last queued message comes back to the input while it waits.
             KeyCode::Up if self.editor.is_empty() && self.ui.get(&self.view).is_some_and(|u| !u.queued.is_empty()) => {
-                if let Some(text) = self.here().queued.pop() {
+                if let Some((text, _)) = self.here().queued.pop() {
                     self.editor.set(&text);
                 }
             }
@@ -393,6 +466,9 @@ impl App {
 
     /// What the input could be completed to: commands after `/`, paths after `@`.
     fn suggestions(&self) -> Vec<(String, String)> {
+        if self.popup.is_none() || self.editor.has_pastes() {
+            return Vec::new();
+        }
         let text = self.editor.text();
         if text.starts_with('/') {
             let mut all = slash::suggestions(text);
@@ -422,11 +498,13 @@ impl App {
 
     fn complete(&mut self) {
         let suggestions = self.suggestions();
-        let Some((insert, _)) = suggestions.get(self.popup % suggestions.len().max(1)) else { return };
+        let Some((insert, _)) = suggestions.get(self.popup.unwrap_or_default() % suggestions.len().max(1)) else {
+            return;
+        };
         let text = self.editor.text().to_string();
         let start = mentions::typed(&text).map_or(0, |(start, _)| start);
         self.editor.set(&format!("{}{insert} ", &text[..start]));
-        self.popup = 0;
+        self.popup = Some(0);
     }
 
     fn on_ctrl_c(&mut self) {
@@ -452,7 +530,7 @@ impl App {
         } else if self.help {
             self.help = false;
         } else if self.popup_open() {
-            self.editor.clear();
+            self.popup = None;
         } else if self.editor.is_empty() {
             if self.last_esc.is_some_and(|at| at.elapsed() < Duration::from_millis(800)) {
                 self.last_esc = None;
@@ -474,12 +552,13 @@ impl App {
         if self.editor.continues_line() {
             return Ok(());
         }
+        let display = self.editor.display_text();
         let text = self.editor.take();
         if text.trim().is_empty() {
             return Ok(());
         }
         if let Some((id, _)) = self.here().person.take() {
-            self.print(&render::user(&text))?;
+            self.print(&render::user(&display))?;
             if let Some(b) = &mut self.here().busy {
                 b.answered();
             }
@@ -487,27 +566,28 @@ impl App {
             return Ok(());
         }
         if let Some(command) = text.trim().strip_prefix('!') {
-            self.print(&render::user(text.trim()))?;
+            self.print(&render::user(display.trim()))?;
             self.agents.send(self.view, Command::Shell { command: command.trim().to_string() });
             return Ok(());
         }
-        let starts_a_run = matches!(slash::parse(&text), None | Some(Parsed::Core(Command::Start { .. })));
+        let starts_a_run = self.custom_command(&text).is_some()
+            || matches!(slash::parse(&text), None | Some(Parsed::Core(Command::Start { .. })));
         if self.here().busy.is_some() && starts_a_run {
             // Shown above the input as queued; ↑ takes the last one back.
-            self.here().queued.push(text);
+            self.here().queued.push((text, display));
             return Ok(());
         }
-        self.start_in(self.view, &text)
+        self.start_in(self.view, &text, &display)
     }
 
     /// Carries out a typed line for agent `id` (the one in view, or one whose queue it waited in).
-    fn start_in(&mut self, id: AgentId, text: &str) -> Result<()> {
+    fn start_in(&mut self, id: AgentId, text: &str, display: &str) -> Result<()> {
         let parsed = match self.custom_command(text) {
             Some(start) => Some(Parsed::Core(start)),
             None => slash::parse(text),
         };
         let command = match parsed {
-            None => Command::Start { flow: CHAT.into(), task: text.trim().to_string() },
+            None => Command::Start { flow: AUTO.into(), task: text.trim().to_string() },
             Some(Parsed::Core(c)) => c,
             Some(Parsed::Help) => return self.print(&super::help_lines()),
             Some(Parsed::Agents) => return self.print(&self.agent_list()),
@@ -524,7 +604,7 @@ impl App {
             Some(Parsed::Background(_)) => return Ok(()),
         };
         if id == self.view {
-            self.print(&render::user(text.trim()))?;
+            self.print(&render::user(display.trim()))?;
         }
         if let Command::Start { flow, task } = command {
             let ui = self.ui.entry(id).or_default();
@@ -662,5 +742,95 @@ fn track(ui: &mut AgentUi, e: &Event) {
             ui.person = None;
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn app(root: &std::path::Path) -> App {
+        let config = kleene_core::Config {
+            root: root.into(),
+            languages: std::sync::Arc::new(kleene_core::languages::Registry::default()),
+            endpoint: kleene_core::Endpoint { base_url: "http://127.0.0.1:9/v1".into(), model: "test".into() },
+            effort: Effort::Medium,
+            budget: kleene_core::budget::Budget::default(),
+            limits: kleene_core::Limits::default(),
+            memory: kleene_core::memory::MemoryDirs::for_project(&root.join("home"), root),
+            flow_dirs: Vec::new(),
+            runs_dir: None,
+            sessions_dir: None,
+            command_dirs: Vec::new(),
+            settings_files: Vec::new(),
+            check: None,
+            protect: Vec::new(),
+            mode: Mode::Ask,
+            instructions: Vec::new(),
+            sandbox: None,
+            samples: None,
+            scratch_dir: None,
+            web: false,
+            replay_reasoning: false,
+            max_agents: 1,
+            split: kleene_core::config::SplitConfig::default(),
+        };
+        let shared = kleene_core::Shared::new(&config);
+        App::new(Agents::new(config, shared), Live::inline(), Mode::Ask, Effort::Medium, root.into(), Vec::new())
+    }
+
+    #[test]
+    fn escape_dismisses_completion_without_erasing_the_draft() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = app(tmp.path());
+        app.editor.insert("/he");
+        assert!(app.popup_open());
+        app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)).unwrap();
+        assert_eq!(app.editor.text(), "/he");
+        assert!(!app.popup_open());
+        app.on_key(KeyEvent::new(KeyCode::Char('l'), KeyModifiers::NONE)).unwrap();
+        assert!(app.popup_open());
+    }
+
+    #[test]
+    fn control_keys_do_not_insert_letters_and_exit_works_from_the_tray() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = app(tmp.path());
+        app.on_key(KeyEvent::new(KeyCode::Char('f'), KeyModifiers::CONTROL)).unwrap();
+        assert!(app.editor.is_empty());
+        app.tray_focus = Some(0);
+        app.on_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL)).unwrap();
+        assert!(app.tray_focus.is_none());
+        app.on_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL)).unwrap();
+        assert!(app.quit);
+    }
+
+    #[test]
+    fn custom_commands_wait_for_the_current_turn() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = app(tmp.path());
+        app.custom.push(kleene_core::commands::CustomCommand {
+            name: "inspect".into(),
+            flow: "review".into(),
+            description: "inspect".into(),
+            template: "$ARGUMENTS".into(),
+        });
+        app.here().busy = Some(Busy::new());
+        app.editor.insert("/inspect changes");
+        app.on_enter().unwrap();
+        assert_eq!(app.here().queued, [("/inspect changes".into(), "/inspect changes".into())]);
+    }
+
+    #[test]
+    fn pasted_text_is_queued_in_full_and_is_not_treated_as_completion() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = app(tmp.path());
+        app.here().busy = Some(Busy::new());
+        app.editor.insert("review this: ");
+        app.editor.paste("one\ntwo\nthree\nfour");
+        app.on_enter().unwrap();
+        let queued = &app.here().queued[0];
+        assert_eq!(queued.0, "review this: one\ntwo\nthree\nfour");
+        assert_eq!(queued.1, "review this: [Pasted text · 4 lines]");
     }
 }

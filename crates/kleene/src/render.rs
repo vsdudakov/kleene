@@ -56,7 +56,7 @@ pub fn user(text: &str) -> Vec<Line> {
 
 fn thought(text: &str, seconds: f64, options: Options) -> Vec<Line> {
     if !options.reasoning {
-        let hint = if options.interactive { " (ctrl+r to expand)" } else { "" };
+        let hint = if options.interactive { " (ctrl+r to show latest reasoning)" } else { "" };
         return vec![Line::styled(format!("∴ Thought for {seconds:.0}s{hint}"), style::dim()), Line::default()];
     }
     let mut lines = vec![Line::styled("∴ Thinking…", style::dim())];
@@ -273,7 +273,7 @@ mod tests {
     fn reasoning_collapses_and_counts_read_well() {
         assert_eq!(
             texts(&thought("a\nb", 3.2, Options { reasoning: false, interactive: true }))[0],
-            "∴ Thought for 3s (ctrl+r to expand)"
+            "∴ Thought for 3s (ctrl+r to show latest reasoning)"
         );
         assert_eq!(texts(&thought("a\nb", 3.2, Options { reasoning: true, interactive: true })).len(), 4);
         assert_eq!(thousands(4100), "4.1K");

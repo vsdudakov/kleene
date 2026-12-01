@@ -39,6 +39,7 @@ impl HttpModel {
         let answer: Value = self
             .agent
             .get(&format!("{}/models", self.base_url))
+            .timeout(Duration::from_secs(5))
             .call()
             .map_err(refusal)?
             .into_json()
@@ -88,36 +89,19 @@ impl Model for HttpModel {
         on: &mut dyn FnMut(&Delta),
     ) -> Result<Reply, ModelError> {
         let body = self.body(request);
-        let mut tries = 0;
-        let response = loop {
-            if interrupt.is_raised() {
-                return Ok(Reply { interrupted: true, ..Reply::default() });
-            }
-            let mut call = self.agent.post(&format!("{}/chat/completions", self.base_url));
-            if let Some(remaining) = interrupt.remaining() {
-                call = call.timeout(remaining);
-            }
-            match call.send_json(&body).map_err(refusal) {
-                // The endpoint may be behind a tunnel that reconnects: wait for it.
-                Err(ModelError::Unreachable(_)) if tries < UNREACHABLE_TRIES && !interrupt.is_raised() => {
-                    tries += 1;
-                    wait(UNREACHABLE_WAIT, interrupt);
-                }
-                other => break other?,
-            }
-        };
+        if interrupt.is_raised() {
+            return Ok(Reply { interrupted: true, ..Reply::default() });
+        }
+        let mut call = self.agent.post(&format!("{}/chat/completions", self.base_url));
+        if let Some(remaining) = interrupt.remaining() {
+            call = call.timeout(remaining);
+        }
+        let response = call.send_json(&body).map_err(refusal);
+        if interrupt.is_raised() {
+            return Ok(Reply { interrupted: true, ..Reply::default() });
+        }
+        let response = response?;
         read_stream(BufReader::new(response.into_reader()), interrupt, on)
-    }
-}
-
-/// How long an unreachable endpoint is waited for: 40 × 15 s = 10 minutes.
-const UNREACHABLE_TRIES: u32 = 40;
-const UNREACHABLE_WAIT: Duration = Duration::from_secs(15);
-
-fn wait(time: Duration, interrupt: &Interrupt) {
-    let until = std::time::Instant::now() + time;
-    while std::time::Instant::now() < until && !interrupt.is_raised() {
-        std::thread::sleep(Duration::from_millis(100));
     }
 }
 
@@ -166,6 +150,56 @@ fn refusal(error: ureq::Error) -> ModelError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unreachable_endpoint_reports_the_address_without_retrying() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/v1", listener.local_addr().unwrap());
+        drop(listener);
+        let model = HttpModel::new(&url, "test");
+        let tools = json!([]);
+        let request = Request {
+            messages: &[],
+            tools: &tools,
+            effort: super::super::Effort::None,
+            max_tokens: 16,
+            require_tool: false,
+        };
+        // The old retry loop used up this deadline and returned cancellation.
+        let interrupt = Interrupt::default().with_timeout(Duration::from_secs(2));
+        let error = model.complete(&request, &interrupt, &mut |_| {}).unwrap_err();
+        assert!(matches!(error, ModelError::Unreachable(_)));
+        assert!(!interrupt.is_raised());
+        assert!(error.to_string().contains(&url));
+        assert!(error.to_string().contains("SSH tunnel"));
+        assert!(matches!(model.list(), Err(ModelError::Unreachable(_))));
+    }
+
+    #[test]
+    fn a_connected_endpoint_lists_its_models() {
+        use std::io::Write;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/v1", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            assert!(line.starts_with("GET /v1/models "));
+            loop {
+                line.clear();
+                reader.read_line(&mut line).unwrap();
+                if line == "\r\n" {
+                    break;
+                }
+            }
+            let body = r#"{"data":[{"id":"test-model"}]}"#;
+            write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+        });
+        assert_eq!(HttpModel::new(&url, "test-model").list().unwrap(), ["test-model"]);
+        server.join().unwrap();
+    }
 
     #[test]
     fn a_stream_reads_to_a_reply_and_stops_on_interrupt() {

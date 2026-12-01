@@ -66,7 +66,9 @@ pub struct Request<'a> {
 
 #[derive(Debug, thiserror::Error)]
 pub enum ModelError {
-    #[error("the model could not be reached: {0}")]
+    #[error(
+        "Cannot reach model server: {0}. Check that the server is running, the endpoint is correct, and any SSH tunnel is connected; then retry."
+    )]
     Unreachable(String),
     #[error("the model answered {status}: {body}")]
     Refused { status: u16, body: String },

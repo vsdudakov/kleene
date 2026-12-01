@@ -112,6 +112,74 @@ fn session(root: &Path, check: &str, replies: Vec<Reply>) -> (Session, Seen) {
 }
 
 #[test]
+fn a_plain_review_request_uses_the_diff_harness_and_keeps_the_report_for_followups() {
+    let tmp = tempfile::tempdir().unwrap();
+    fs::write(tmp.path().join("price.rs"), "pub fn price() -> u32 { 10 }\n").unwrap();
+    for args in [
+        vec!["init", "-q"],
+        vec!["add", "price.rs"],
+        vec![
+            "-c",
+            "user.name=test",
+            "-c",
+            "user.email=test@example.test",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "initial",
+        ],
+    ] {
+        assert!(std::process::Command::new("git").args(args).current_dir(tmp.path()).status().unwrap().success());
+    }
+    fs::write(tmp.path().join("price.rs"), "pub fn price() -> u32 { 12 }\n").unwrap();
+    let (mut session, seen) = session(
+        tmp.path(),
+        "true",
+        vec![
+            Reply {
+                tool_calls: vec![call("route", "choose_flow", &json!({"flow": "review", "project": "current"}))],
+                ..Reply::default()
+            },
+            Reply { content: "No findings.".into(), ..Reply::default() },
+            Reply { content: "The review reported no findings.".into(), ..Reply::default() },
+        ],
+    );
+    let mut io = Recorder::default();
+    let result = session.run("auto", "please review underdy changes", &mut io, &Interrupt::default());
+    assert_eq!(result.flow, "review");
+    assert_eq!(result.status, Status::Done, "{result:?}");
+    assert_eq!(result.stats.model_calls, 2, "one classification and one review");
+    assert!(io.events.iter().any(|e| matches!(e, Event::RunFinished { result } if result.stats.model_calls == 2)));
+    assert!(io.events.iter().any(|e| matches!(e, Event::ToolFinished { title, .. } if title.starts_with("Diff("))));
+    assert!(!io.events.iter().any(|e| matches!(e, Event::ToolStarted { title } if title.starts_with("Shell("))));
+    let followup = session.run("chat", "What did the review find?", &mut io, &Interrupt::default());
+    assert_eq!(followup.status, Status::Done, "{followup:?}");
+    assert!(seen.lock().unwrap()[2].0 >= 4, "the review's request and answer remain in the conversation");
+}
+
+#[test]
+fn automatic_routing_uses_the_models_choice_instead_of_request_keywords() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut session, _) = session(
+        tmp.path(),
+        "true",
+        vec![
+            Reply {
+                tool_calls: vec![call("route", "choose_flow", &json!({"flow": "chat", "project": "current"}))],
+                ..Reply::default()
+            },
+            Reply { content: "Which changes do you mean?".into(), ..Reply::default() },
+        ],
+    );
+    let mut io = Recorder::default();
+    let result = session.run("auto", "please review changes", &mut io, &Interrupt::default());
+    assert_eq!(result.flow, "chat");
+    assert_eq!(result.stats.model_calls, 2);
+    assert!(!io.events.iter().any(|e| matches!(e, Event::ToolStarted { title } if title == "Diff")));
+}
+
+#[test]
 fn the_fix_flow_edits_rechecks_and_ends_done() {
     let tmp = tempfile::tempdir().unwrap();
     fs::write(tmp.path().join("a.txt"), "state = broken\n").unwrap();
@@ -583,7 +651,7 @@ fn answers_are_sampled_only_after_an_edit_that_applied_and_failed() {
 }
 
 #[test]
-fn an_enumeration_request_runs_as_an_audit_whose_findings_stay_out_of_the_conversation() {
+fn an_explicit_audit_keeps_its_findings_out_of_the_chat_conversation() {
     let tmp = tempfile::tempdir().unwrap();
     fs::create_dir_all(tmp.path().join("src")).unwrap();
     fs::write(
@@ -601,7 +669,7 @@ fn an_enumeration_request_runs_as_an_audit_whose_findings_stay_out_of_the_conver
     let model = Box::new(Scripted { replies: Mutex::new(vec![plan, chunk, report]), seen: Arc::clone(&seen) });
     let mut session = Session::with_parts(config(tmp.path(), "true"), model, Arc::new(NoIndex), Vec::new());
     let mut io = InMode { mode: Mode::Ask, events: Vec::new() };
-    let result = session.run("chat", "Find all UI strings that are not translated", &mut io, &Interrupt::default());
+    let result = session.run("audit", "Find all UI strings that are not translated", &mut io, &Interrupt::default());
     assert_eq!(result.flow, "audit", "{result:?}");
     assert_eq!(result.status, Status::Done, "{result:?}");
     assert!(result.answer.contains("src/view.ts:2") && result.answer.contains("src/view.ts:3"));

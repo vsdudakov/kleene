@@ -42,6 +42,9 @@ impl Line {
 
     /// The line cut to `columns`, ending in `…` when something was cut.
     pub fn truncated(&self, columns: usize) -> Line {
+        if columns == 0 {
+            return Line::default();
+        }
         if self.width() <= columns {
             return self.clone();
         }
@@ -73,6 +76,13 @@ impl Line {
                 }
                 let (part, used) = take_width(rest, room);
                 if part.is_empty() {
+                    // A wide character cannot fit even on an empty one-column row.
+                    // Consume it rather than repeatedly creating empty rows.
+                    if room == columns {
+                        let c = rest.chars().next().unwrap();
+                        rest = &rest[c.len_utf8()..];
+                        rows.last_mut().unwrap().push("�", s.style);
+                    }
                     room = 0;
                     continue;
                 }
@@ -113,7 +123,10 @@ impl Line {
     /// indented by [`Line::hang`]; a word longer than a whole line is the
     /// only thing broken mid-word. Styles survive the wrap.
     pub fn word_wrapped(&self, columns: usize) -> Vec<Line> {
-        if self.width() <= columns || columns < 8 {
+        if columns < 8 {
+            return self.wrapped(columns);
+        }
+        if self.width() <= columns {
             return vec![self.clone()];
         }
         let hang = self.hang().min(columns / 2);
@@ -228,7 +241,24 @@ fn take_width(text: &str, columns: usize) -> (String, usize) {
 }
 
 pub fn span(text: impl Into<String>, style: ContentStyle) -> Span {
-    Span { text: text.into(), style }
+    Span { text: visible_text(&text.into()), style }
+}
+
+/// Tabs have a stable width; terminal controls from pasted text or tool output
+/// are shown as glyphs instead of moving the cursor or executing ANSI escapes.
+pub fn visible_text(text: &str) -> String {
+    let mut visible = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '\t' => visible.push_str("    "),
+            c if c.is_ascii_control() && c != '\u{7f}' => {
+                visible.push(char::from_u32(0x2400 + u32::from(c)).unwrap());
+            }
+            c if c.is_control() => visible.push('�'),
+            c => visible.push(c),
+        }
+    }
+    visible
 }
 
 pub fn width(text: &str) -> usize {
@@ -310,6 +340,13 @@ mod tests {
     }
 
     #[test]
+    fn output_controls_are_visible_and_cannot_move_the_terminal_cursor() {
+        let line = Line::plain("\x1b[2Jred\ttext\r");
+        assert_eq!(line.text(), "␛[2Jred    text␍");
+        assert!(!line.text().chars().any(char::is_control));
+    }
+
+    #[test]
     fn word_wrap_breaks_at_spaces_and_hangs_under_the_marker() {
         let line = Line::plain("⏺ Проверка переводов идёт через service::i18n::tests в каталоге server/src");
         let rows: Vec<String> = line.word_wrapped(30).iter().map(Line::text).collect();
@@ -347,5 +384,8 @@ mod tests {
         let rows = Line::plain("日本語").wrapped(3);
         assert_eq!(rows.iter().map(Line::text).collect::<Vec<_>>(), ["日", "本", "語"]);
         assert_eq!(Line::plain("abcdef").wrapped(4).len(), 2);
+        assert_eq!(Line::plain("日本").wrapped(1).iter().map(Line::text).collect::<Vec<_>>(), ["�", "�"]);
+        assert!(Line::plain("x").truncated(0).text().is_empty());
+        assert!(Line::plain("abcdef").word_wrapped(2).iter().all(|l| l.width() <= 2));
     }
 }

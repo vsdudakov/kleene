@@ -35,11 +35,13 @@ pub fn run(config: Config, inline: bool, resume: Option<kleene_core::Command>, m
     let (mode, effort, root) = (config.mode, config.effort, config.root.clone());
     let custom = kleene_core::commands::load(&config.command_dirs);
     let shared = Shared::new(&config);
+    let endpoint = config.endpoint.clone();
     let agents = Agents::new(config, shared);
     let _terminal = Terminal::enter()?;
     let live = if inline { Live::inline() } else { Live::anchored(&mut io::stdout())? };
     let mut app = App::new(agents, live, mode, effort, root, custom);
     app.print(&header)?;
+    app.check_connection(endpoint);
     if let Some(command) = resume {
         app.send_main(command);
     }
@@ -55,6 +57,7 @@ impl Terminal {
     fn enter() -> Result<Terminal> {
         terminal::enable_raw_mode()?;
         let enhanced = terminal::supports_keyboard_enhancement().unwrap_or(false);
+        let guard = Terminal { enhanced };
         let mut out = io::stdout();
         execute!(out, event::EnableBracketedPaste)?;
         if enhanced {
@@ -62,10 +65,15 @@ impl Terminal {
         }
         let previous = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
+            let mut out = io::stdout();
+            if enhanced {
+                let _ = execute!(out, PopKeyboardEnhancementFlags);
+            }
+            let _ = execute!(out, event::DisableBracketedPaste);
             let _ = terminal::disable_raw_mode();
             previous(info);
         }));
-        Ok(Terminal { enhanced })
+        Ok(guard)
     }
 }
 

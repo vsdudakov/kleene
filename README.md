@@ -54,6 +54,31 @@ Kleene keeps its memory, run logs and sessions in `<project>/.kleene/` (add it
 to `.gitignore`) and its own settings in `~/.config/kleene/`; folders left by
 `slm`, its earlier name, are moved there on the first start.
 
+The terminal checks the model connection at startup without blocking input.
+If the server or SSH tunnel is unavailable, it shows the endpoint and an error;
+completion requests fail without silently retrying for ten minutes. Reconnect
+the server or tunnel, then retry the request (`/model` checks the connection again).
+
+Large pasted text is displayed as `[Pasted text · N lines]` in the input and
+submitted message; the model receives the full text. Ctrl+P expands pasted text
+for editing. Escape closes completions without erasing the draft, and Ctrl+R
+shows the latest reasoning and toggles full reasoning for subsequent replies.
+
+Ordinary messages and `kleene run` use `auto`: a short model call selects one of
+`chat`, `work`, `explore`, `review`, `audit`, or `fix` from a closed schema. The
+classifier receives the original request in any language and recent conversation
+for follow-ups. Its choice is validated before execution; an invalid answer gets
+one format-repair attempt, then a clear error. The selected flow and classification
+usage are shown. Explicit slash commands and `--flow` bypass classification.
+
+The working project is the directory shown in the header. If classification names
+another known sibling repository, Kleene asks you to select that root instead of
+silently reviewing the wrong project. To review another repository directly:
+
+```sh
+kleene --root ~/Projects/underdy review
+```
+
 ## Continuous integration
 
 The Rust toolchain is pinned in `rust-toolchain.toml` for reproducible lint results.
