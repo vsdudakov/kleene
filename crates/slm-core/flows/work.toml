@@ -31,6 +31,9 @@ tools = ["read", "edit", "write", "shell", "symbol", "usages", "implementations"
 diagnostics = true
 max_tokens = 8192
 
+[states.verify]
+step = "harness:check"
+
 [[rules]]
 from = "context"
 to = "plan"
@@ -60,9 +63,38 @@ to = "stuck"
 
 [[rules]]
 from = "work"
+when = "model.called_tools & edits == 0 & turns >= 8"
+to = "work"
+note = "You have read enough. Make the change the task asks for now with `edit` or `write`."
+require_tool = true
+
+[[rules]]
+from = "work"
 when = "model.called_tools"
 to = "work"
 
 [[rules]]
 from = "work"
+when = "task.changes & edits == 0 & turns < 24"
+to = "work"
+note = "You have not changed any file. Make the change the task asks for with `edit` or `write`; do not only describe it."
+require_tool = true
+
+[[rules]]
+from = "work"
+when = "check.given & edits > 0 & checks < 3 & !check.passes"
+to = "verify"
+
+[[rules]]
+from = "work"
 to = "done"
+
+[[rules]]
+from = "verify"
+when = "check.passes"
+to = "done"
+
+[[rules]]
+from = "verify"
+to = "work"
+effort = "high"

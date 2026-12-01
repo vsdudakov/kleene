@@ -39,6 +39,13 @@ step = "harness:rollback"
 [states.summary]
 step = "harness:summarize"
 
+# A task the check does not show (a bug no test catches, a feature) is
+# still done: the source it names is gathered and the model edits.
+[[rules]]
+from = "check"
+when = "check.passes & task.asked"
+to = "gather"
+
 [[rules]]
 from = "check"
 when = "check.passes"
@@ -105,6 +112,13 @@ require_tool = true
 from = "edit"
 when = "model.called_tools"
 to = "edit"
+
+[[rules]]
+from = "edit"
+when = "check.passes"
+to = "edit"
+note = "The check passes but does not cover the task. Make the edits the task asks for."
+require_tool = true
 
 [[rules]]
 from = "edit"

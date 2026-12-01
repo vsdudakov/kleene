@@ -76,6 +76,7 @@ pub fn called_names(text: &str) -> Vec<String> {
 /// Everything the first model call is shown, within `max_chars`.
 pub fn gather(
     root: &Path,
+    task: &str,
     output: &str,
     check: &str,
     index: &dyn CodeIndex,
@@ -83,6 +84,11 @@ pub fn gather(
     max_chars: usize,
 ) -> Gathered {
     let mut focus = Focus::default();
+    // What the task itself names comes first: a check that passes names nothing.
+    let asked = super::context::mentions(root, task);
+    for path in &asked.paths {
+        focus.add(path, None);
+    }
     for c in PATH.captures_iter(output) {
         let path = c[1].trim_start_matches("./").to_string();
         if root.join(&path).is_file() {
@@ -101,7 +107,7 @@ pub fn gather(
     // In a workspace, definitions come from the crates the failure is in, not every crate's namesakes.
     let workspace = std::fs::read_to_string(root.join("Cargo.toml")).is_ok_and(|t| t.contains("[workspace]"));
     let crates: Vec<String> = if workspace { with_path_dependencies(root, &named) } else { Vec::new() };
-    let mut names = Vec::new();
+    let mut names: Vec<String> = asked.names.clone();
     for path in &named {
         let text = std::fs::read_to_string(root.join(path)).unwrap_or_default();
         for n in called_names(&focus.text_of(path, &text, whole_lines)) {
@@ -306,10 +312,10 @@ mod tests {
         fs::write(tmp.path().join("src/cart.rs"), "fn total() { discounted(1, 2) }").unwrap();
         fs::write(tmp.path().join("src/pricing.rs"), "pub fn discounted(c: u64, p: u64) -> u64 { c }").unwrap();
         let output = "thread 'x' panicked at src/cart.rs:16:9:\n left: 200";
-        let g = gather(tmp.path(), output, "cargo test -q", &Index, 250, 40_000);
+        let g = gather(tmp.path(), "", output, "cargo test -q", &Index, 250, 40_000);
         assert_eq!(g.files, ["src/cart.rs", "src/pricing.rs"]);
         assert!(g.source.starts_with("### src/cart.rs\n```\nfn total()"));
-        let tight = gather(tmp.path(), output, "cargo test -q", &Index, 250, 60);
+        let tight = gather(tmp.path(), "", output, "cargo test -q", &Index, 250, 60);
         assert_eq!(tight.files, ["src/cart.rs"]);
     }
 
@@ -334,7 +340,7 @@ mod tests {
         let mut text: Vec<String> = (1..=400).map(|i| format!("// filler {i}")).collect();
         text[299] = "fn broken() { wrong() }".into();
         fs::write(tmp.path().join("src/big.rs"), text.join("\n")).unwrap();
-        let g = gather(tmp.path(), "panicked at src/big.rs:300:5", "cargo test -q", &Index, 250, 40_000);
+        let g = gather(tmp.path(), "", "panicked at src/big.rs:300:5", "cargo test -q", &Index, 250, 40_000);
         assert!(g.source.starts_with("### src/big.rs, lines 275–325 of 400"), "{}", &g.source[..80]);
         assert!(g.source.contains("fn broken()") && !g.source.contains("// filler 1\n"));
     }
@@ -344,7 +350,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         fs::write(tmp.path().join("check.py"), "from money import fmt\n").unwrap();
         fs::write(tmp.path().join("money.py"), "def fmt(): pass\n").unwrap();
-        let g = gather(tmp.path(), "FAIL Tea: $12.5", "python3 check.py", &Index, 250, 40_000);
+        let g = gather(tmp.path(), "", "FAIL Tea: $12.5", "python3 check.py", &Index, 250, 40_000);
         assert_eq!(g.files, ["check.py", "money.py"]);
         assert_eq!(called_names("total(x); Some(y); fmt::<T>()"), ["total"]);
     }

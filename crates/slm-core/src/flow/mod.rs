@@ -9,6 +9,10 @@ mod library;
 
 pub use library::Library;
 
+/// The fix task that asks for nothing but a passing check; any other task
+/// sets `task.asked`, so a fix whose check already passes still does it.
+pub const CHECK_ONLY_TASK: &str = "Make the check pass.";
+
 use crate::model::Effort;
 use expr::Expr;
 use serde::Deserialize;

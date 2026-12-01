@@ -133,6 +133,7 @@ impl Engine<'_> {
         let limits = &self.config.limits;
         let g = gather::gather(
             &self.config.root,
+            &run.task,
             &output,
             &command,
             self.index,

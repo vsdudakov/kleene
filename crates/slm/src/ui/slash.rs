@@ -26,7 +26,7 @@ pub const COMMANDS: &[Slash] = &[
     Slash { name: "/exit", args: "", about: "leave" },
 ];
 
-const DEFAULT_FIX: &str = "Make the check pass.";
+const DEFAULT_FIX: &str = slm_core::flow::CHECK_ONLY_TASK;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Parsed {

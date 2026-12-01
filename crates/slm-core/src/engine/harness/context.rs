@@ -19,6 +19,29 @@ static IDENT: LazyLock<Regex> = LazyLock::new(|| {
         .expect("valid regex")
 });
 
+/// Verbs a message starts with when it asks for files to change.
+const CHANGE_VERBS: &[&str] = &[
+    "add", "change", "convert", "create", "delete", "edit", "extract", "fix", "implement", "make", "move",
+    "refactor", "remove", "rename", "replace", "rewrite", "update", "write",
+    "добавь", "измени", "исправь", "напиши", "перепиши", "переименуй", "реализуй", "сделай", "создай", "удали",
+    "вынеси", "замени", "обнови", "почини",
+];
+
+/// Whether a message asks for a change rather than an answer: it starts
+/// (after an optional "please") with a verb of changing.
+pub fn asks_for_change(text: &str) -> bool {
+    let words: Vec<String> = text
+        .split_whitespace()
+        .take(2)
+        .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase())
+        .collect();
+    let first = match words.first().map(String::as_str) {
+        Some("please" | "пожалуйста") => words.get(1),
+        _ => words.first(),
+    };
+    first.is_some_and(|w| CHANGE_VERBS.contains(&w.as_str()))
+}
+
 /// The files and identifiers a message names.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Mentions {
@@ -152,5 +175,15 @@ mod tests {
         std::fs::write(tmp.path().join("a.rs"), "/// doc\npub fn a() {\n    1\n}\n\npub fn b() {}\n").unwrap();
         assert_eq!(snippet(tmp.path(), "a.rs", 2).unwrap(), "### a.rs:2\n```\n/// doc\npub fn a() {\n    1\n}\n```");
         assert_eq!(snippet(tmp.path(), "a.rs", 99), None);
+    }
+
+    #[test]
+    fn a_message_that_starts_with_a_verb_of_changing_asks_for_a_change() {
+        assert!(asks_for_change("Write tests for `parse` in `tests/a.rs`."));
+        assert!(asks_for_change("Please fix the tea price"));
+        assert!(asks_for_change("Исправь цену чая"));
+        assert!(!asks_for_change("What does `parse` do?"));
+        assert!(!asks_for_change("Where is the price made?"));
+        assert!(!asks_for_change(""));
     }
 }

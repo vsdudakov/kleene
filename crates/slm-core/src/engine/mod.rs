@@ -115,6 +115,10 @@ impl Engine<'_> {
             diff: Vec::new(),
             children: Vec::new(),
         };
+        let asked = task.trim();
+        run.facts.set_if("task.asked", !asked.is_empty() && asked != crate::flow::CHECK_ONLY_TASK);
+        run.facts.set_if("task.changes", harness::context::asks_for_change(asked));
+        run.facts.set_if("check.given", run.check.is_some());
         let started_event = Event::RunStarted { run: run.id.clone(), flow: flow.name.clone() };
         self.emit(&mut run, started_event);
         let (status, reason) = self.walk(flow, &mut run);

@@ -114,4 +114,15 @@ mod tests {
         assert!(matches!(library.flow("nope", &tools()), Err(FlowError::Missing(_))));
         assert_eq!(library.fragment("../x"), None);
     }
+
+    #[test]
+    fn a_fix_whose_check_passes_still_does_a_task_it_was_given() {
+        use crate::flow::{Target, facts::Facts};
+        let fix = Library::new(Vec::new()).flow("fix", &tools()).unwrap();
+        let mut facts = Facts::default();
+        facts.checked(true);
+        assert!(matches!(fix.next("check", &facts).unwrap().to, Target::Done));
+        facts.set("task.asked");
+        assert_eq!(fix.next("check", &facts).unwrap().to, Target::State("gather".into()));
+    }
 }

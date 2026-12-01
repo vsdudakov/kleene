@@ -16,6 +16,10 @@ tools = ["read", "edit", "write", "shell", "symbol", "usages", "implementations"
 diagnostics = true
 max_tokens = 8192
 
+# After the model's changes, the project's check runs when one was given.
+[states.verify]
+step = "harness:check"
+
 [[rules]]
 from = "context"
 to = "work"
@@ -39,11 +43,44 @@ when = "model.called_tools & check.fails"
 to = "work"
 effort = "high"
 
+# A small model asked for a change can read and read: after eight calls
+# without one, it is told to make it.
+[[rules]]
+from = "work"
+when = "model.called_tools & task.changes & edits == 0 & turns >= 8"
+to = "work"
+note = "You have read enough. Make the change the task asks for now with `edit` or `write`."
+require_tool = true
+
 [[rules]]
 from = "work"
 when = "model.called_tools"
 to = "work"
 
+# A change asked for and only described in words: make it.
+[[rules]]
+from = "work"
+when = "task.changes & edits == 0 & turns < 24"
+to = "work"
+note = "You have not changed any file. Make the change the task asks for with `edit` or `write`; do not only describe it."
+require_tool = true
+
+# Changes made: the check runs, and a failure goes back to the model.
+[[rules]]
+from = "work"
+when = "check.given & edits > 0 & checks < 3 & !check.passes"
+to = "verify"
+
 [[rules]]
 from = "work"
 to = "done"
+
+[[rules]]
+from = "verify"
+when = "check.passes"
+to = "done"
+
+[[rules]]
+from = "verify"
+to = "work"
+effort = "high"

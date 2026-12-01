@@ -19,6 +19,9 @@ pub const FLAGS: &[&str] = &[
     "diff.empty",
     "model.needs",
     "split.ran",
+    "task.asked",
+    "task.changes",
+    "check.given",
 ];
 
 /// Counters the engine keeps for a run.
@@ -28,6 +31,9 @@ pub const OUTCOME_PREFIX: &str = "model.outcome:";
 
 /// Flags that describe the last check and last until the next one.
 const LASTING: &[&str] = &["check.passes", "check.fails", "check.worse", "check.unchanged"];
+
+/// Flags set once, when a run starts, that hold to its end.
+const RUN_LONG: &[&str] = &["task.asked", "task.changes", "check.given"];
 
 pub fn is_known(name: &str) -> bool {
     name == "true"
@@ -71,7 +77,7 @@ impl Facts {
 
     /// Starts a new step: the last step's flags go, the last check's stay.
     pub fn next_step(&mut self) {
-        self.flags.retain(|f| LASTING.contains(&f.as_str()));
+        self.flags.retain(|f| LASTING.contains(&f.as_str()) || RUN_LONG.contains(&f.as_str()));
     }
 
     /// A check ran: its flags replace the last check's.
@@ -101,5 +107,15 @@ mod tests {
         f.checked(true);
         assert!(!f.flag("check.fails") && f.flag("check.passes"));
         assert!(is_known("model.outcome:done") && !is_known("model.outcome:") && !is_known("check.pass"));
+    }
+
+    #[test]
+    fn what_the_task_asks_holds_for_the_whole_run() {
+        let mut f = Facts::default();
+        f.set("task.asked");
+        f.next_step();
+        f.checked(true);
+        f.next_step();
+        assert!(f.flag("task.asked") && f.flag("check.passes"));
     }
 }
