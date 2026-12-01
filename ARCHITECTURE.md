@@ -144,7 +144,11 @@ gather ─▶ edit ──edit.applied──▶ recheck ──passes──▶ sum
   task nor the output names one, the files its words point to
   (`harness/locate.rs`) are shown whole.
 - `edit` offers `edit`, `read`, `symbol`, `search`, `outline`. Edits to
-  existing test files and `--protect` globs are refused; `write` may create a
+  `--protect` globs are refused. An existing test file may only grow: an
+  edit is applied when every line of the file before is still there,
+  unchanged and in order, in the file after (new tests, imports, cases);
+  one that changes, moves or deletes a line is refused ("you may add tests
+  to <file>, not change existing ones"); `write` may create a
   new test file (it weakens no test), and a file the run wrote stays its own
   to edit. An `old` that does not occur exactly but matches once line by line
   with the indentation ignored is applied, shifted to the file's indentation. Before the first change of a step

@@ -77,6 +77,13 @@ pub struct Applied {
     pub line: usize,
 }
 
+/// Whether `after` keeps every line of `before`, unchanged and in order:
+/// the change only inserted lines.
+pub fn only_adds(before: &str, after: &str) -> bool {
+    let mut kept = after.lines();
+    before.lines().all(|line| kept.any(|l| l == line))
+}
+
 /// `text` with `old` replaced by `new`, when `old` occurs exactly once.
 pub fn apply_edit(text: &str, old: &str, new: &str) -> Result<Applied, usize> {
     let count = if old.is_empty() { 0 } else { text.matches(old).count() };
@@ -219,8 +226,9 @@ impl Builtin {
             Ok(found) => found,
             Err(why) => return Outcome::failed(why),
         };
-        if is_protected(&path, &self.protect) && !context.created.contains(&path) {
-            return Outcome::failed(format!("Refused: {path} is a test file; fix the code instead."));
+        let own = context.created.contains(&path);
+        if self.protect.iter().any(|g| glob_match(g, &path)) && !own {
+            return Outcome::failed(format!("Refused: {path} is protected."));
         }
         let Ok(text) = fs::read_to_string(&full) else { return Outcome::failed(format!("{path} is not text.")) };
         let applied = match apply_edit(&text, old, new).or_else(|count| apply_loosely(&text, old, new).ok_or(count)) {
@@ -231,6 +239,13 @@ impl Builtin {
                 ));
             }
         };
+        // A test file may grow (new tests, imports, cases) but no line of it
+        // may change, move or go: adding a test weakens none.
+        if PROTECTED_TESTS.iter().any(|g| glob_match(g, &path)) && !own && !only_adds(&text, &applied.text) {
+            return Outcome::failed(format!(
+                "Refused: you may add tests to {path}, not change existing ones. Keep every line as it is and only insert new ones."
+            ));
+        }
         if let Err(e) = fs::write(&full, &applied.text) {
             return Outcome::failed(format!("Could not write {path}: {e}"));
         }
@@ -383,5 +398,83 @@ mod tests {
             assert!(contained(&root, "out/x.rs").is_err(), "through a link that leaves the root");
             assert!(contained(&root, "out/p/src").is_ok(), "a link that comes back inside");
         }
+    }
+
+    fn tester(root: &Path, protect: Vec<String>) -> Builtin {
+        let index: std::sync::Arc<dyn crate::code_index::CodeIndex> = std::sync::Arc::new(NoIndex);
+        let memory = std::sync::Arc::new(std::sync::Mutex::new(crate::memory::MemoryStore::open(
+            &crate::memory::MemoryDirs::for_project(root, root),
+        )));
+        Builtin::new(
+            root.to_path_buf(),
+            protect,
+            crate::config::Limits::default(),
+            crate::budget::Budget::default(),
+            index,
+            memory,
+        )
+    }
+
+    #[test]
+    fn a_test_file_may_grow_but_its_tests_never_change() {
+        let original = "import unittest\nfrom shop import a\n\nclass T(unittest.TestCase):\n    def test_one(self):\n        self.assertEqual(a(1), 1)\n\n    def test_two(self):\n        self.assertEqual(a(2), 2)\n";
+        let cases: &[(&str, &str, &str, bool)] = &[
+            (
+                "append at the end",
+                "        self.assertEqual(a(2), 2)\n",
+                "        self.assertEqual(a(2), 2)\n\n    def test_three(self):\n        self.assertEqual(a(3), 3)\n",
+                true,
+            ),
+            (
+                "insert in the middle",
+                "    def test_two(self):\n",
+                "    def test_mid(self):\n        self.assertTrue(a(0) == 0)\n\n    def test_two(self):\n",
+                true,
+            ),
+            ("an import at the top", "import unittest\n", "import unittest\nimport math\n", true),
+            ("change an assertion", "self.assertEqual(a(1), 1)", "self.assertEqual(a(1), 2)", false),
+            ("delete a test", "\n    def test_two(self):\n        self.assertEqual(a(2), 2)\n", "\n", false),
+            (
+                "reorder two tests",
+                "    def test_one(self):\n        self.assertEqual(a(1), 1)\n\n    def test_two(self):\n        self.assertEqual(a(2), 2)\n",
+                "    def test_two(self):\n        self.assertEqual(a(2), 2)\n\n    def test_one(self):\n        self.assertEqual(a(1), 1)\n",
+                false,
+            ),
+            (
+                "whitespace of a line",
+                "        self.assertEqual(a(1), 1)\n",
+                "        self.assertEqual(a(1),  1)\n",
+                false,
+            ),
+        ];
+        for (what, old, new, allowed) in cases {
+            let tmp = tempfile::tempdir().unwrap();
+            fs::create_dir_all(tmp.path().join("tests")).unwrap();
+            fs::write(tmp.path().join("tests/test_a.py"), original).unwrap();
+            let b = tester(tmp.path(), Vec::new());
+            let cx = CallContext::new(crate::interrupt::Interrupt::default());
+            let out = b.edit(&serde_json::json!({"path": "tests/test_a.py", "old": old, "new": new}), &cx);
+            let now = fs::read_to_string(tmp.path().join("tests/test_a.py")).unwrap();
+            assert_eq!(out.ok, *allowed, "{what}: {}", out.for_model);
+            if *allowed {
+                assert_ne!(now, original, "{what}");
+            } else {
+                assert_eq!(now, original, "{what}: nothing written");
+                assert!(
+                    out.for_model.contains("you may add tests to tests/test_a.py, not change existing ones"),
+                    "{what}: {}",
+                    out.for_model
+                );
+            }
+        }
+        // A file a --protect glob names stays whole, additions too.
+        let tmp = tempfile::tempdir().unwrap();
+        fs::create_dir_all(tmp.path().join("tests")).unwrap();
+        fs::write(tmp.path().join("tests/test_a.py"), original).unwrap();
+        let b = tester(tmp.path(), vec!["tests/*".into()]);
+        let cx = CallContext::new(crate::interrupt::Interrupt::default());
+        let out = b.edit(&serde_json::json!({"path": "tests/test_a.py", "old": "import unittest\n", "new": "import unittest\nimport math\n"}), &cx);
+        assert!(!out.ok);
+        assert_eq!(fs::read_to_string(tmp.path().join("tests/test_a.py")).unwrap(), original);
     }
 }
