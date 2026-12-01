@@ -125,4 +125,26 @@ mod tests {
         facts.set("task.asked");
         assert_eq!(fix.next("check", &facts).unwrap().to, Target::State("gather".into()));
     }
+
+    #[test]
+    fn reading_without_an_edit_climbs_the_ladder_to_the_edit_tools() {
+        use crate::flow::{Target, facts::Facts};
+        let library = Library::new(Vec::new());
+        let chat = library.flow("chat", &tools()).unwrap();
+        let mut facts = Facts::default();
+        facts.set("task.changes");
+        facts.set("model.called_tools");
+        facts.put("since_edit", 3);
+        assert_eq!(chat.next("work", &facts).unwrap().to, Target::State("work".into()));
+        facts.put("since_edit", 4);
+        assert_eq!(chat.next("work", &facts).unwrap().to, Target::State("target".into()));
+        facts.put("since_edit", 12);
+        assert!(matches!(chat.next("work", &facts).unwrap().to, Target::Stuck));
+        let fix = library.flow("fix", &tools()).unwrap();
+        let mut facts = Facts::default();
+        facts.set("model.called_tools");
+        facts.put("since_edit", 3);
+        assert_eq!(fix.next("edit", &facts).unwrap().to, Target::State("target".into()));
+        assert_eq!(fix.next("target", &facts).unwrap().to, Target::State("edit_only".into()));
+    }
 }

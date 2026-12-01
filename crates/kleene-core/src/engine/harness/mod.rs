@@ -61,6 +61,10 @@ impl Engine<'_> {
                 self.merge(run);
                 Ok(())
             }
+            Harness::Target => {
+                self.target(run);
+                Ok(())
+            }
         }
     }
 
@@ -173,6 +177,12 @@ impl Engine<'_> {
             message.push_str(&format!("\n\n(Answer in {language}.)"));
         }
         run.conversation.push_user(&message);
+    }
+
+    fn target(&mut self, run: &mut Run<'_>) {
+        let named = context::mentions(&self.config.root, &run.task);
+        let text = context::target_note(&named.paths, &run.context.shown, &named.names);
+        run.draft = Some(text);
     }
 
     fn rollback(&mut self, run: &mut Run<'_>) {

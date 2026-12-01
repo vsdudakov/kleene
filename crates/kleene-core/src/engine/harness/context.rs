@@ -70,6 +70,25 @@ pub fn asks_for_change(text: &str) -> bool {
     first.is_some_and(|w| CHANGE_VERBS.contains(&w.as_str()))
 }
 
+/// What the model is told when it must edit now: where, by the task's own
+/// words first, else by what it has read; and with which tool.
+pub fn target_note(named: &[String], read: &[String], names: &[String]) -> String {
+    let files: Vec<&String> =
+        if named.is_empty() { read.iter().rev().take(3).collect() } else { named.iter().collect() };
+    let mut text = String::from("Stop reading and make the change now.");
+    if !files.is_empty() {
+        let list: Vec<String> = files.iter().map(|f| format!("`{f}`")).collect();
+        let what = if named.is_empty() { "You have read" } else { "The task names" };
+        text.push_str(&format!(" {what} {}.", list.join(", ")));
+    }
+    if !names.is_empty() {
+        let list: Vec<String> = names.iter().take(4).map(|n| format!("`{n}`")).collect();
+        text.push_str(&format!(" It is about {}.", list.join(", ")));
+    }
+    text.push_str(" Call `edit` with text copied exactly from a file you have seen, or `write` for a new file.");
+    text
+}
+
 /// The files and identifiers a message names.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Mentions {
@@ -213,5 +232,13 @@ mod tests {
         assert!(!asks_for_change("What does `parse` do?"));
         assert!(!asks_for_change("Where is the price made?"));
         assert!(!asks_for_change(""));
+    }
+
+    #[test]
+    fn the_target_names_the_task_s_files_first_then_what_was_read() {
+        let note = target_note(&["tests/a.rs".into()], &["src/b.rs".into()], &["parse".into()]);
+        assert!(note.contains("The task names `tests/a.rs`") && note.contains("`parse`") && !note.contains("src/b.rs"));
+        let note = target_note(&[], &["src/a.rs".into(), "src/b.rs".into()], &[]);
+        assert!(note.contains("You have read `src/b.rs`, `src/a.rs`"));
     }
 }

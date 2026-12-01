@@ -41,10 +41,13 @@ pub enum Harness {
     Split,
     /// Puts the units' results together.
     Merge,
+    /// Tells the model where to make its change now: the files the task
+    /// names, else the source files it has read.
+    Target,
 }
 
 impl Harness {
-    const ALL: [(&'static str, Harness); 10] = [
+    const ALL: [(&'static str, Harness); 11] = [
         ("check", Harness::Check),
         ("gather", Harness::Gather),
         ("context", Harness::Context),
@@ -55,6 +58,7 @@ impl Harness {
         ("fetch_needs", Harness::FetchNeeds),
         ("split", Harness::Split),
         ("merge", Harness::Merge),
+        ("target", Harness::Target),
     ];
 
     fn named(name: &str) -> Option<Harness> {
