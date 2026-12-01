@@ -175,8 +175,16 @@ where it is used. The `review` state is `read_only`: the gate refuses edits
 and any command that is not read-only, whatever the mode. The model reports
 findings ranked bug / risk / nit with `path:line`, a failure scenario and a
 fix, or "No findings", and ends with `Outcome: done`; the result's `answer`
-carries the review. Harness steps build their message in the run's draft,
-which the next model call sends as one user message.
+carries the review. When a finding depends on code not shown, the model
+answers with `Need:` lines and `harness:fetch_needs` resolves each by kind:
+a path (with a line range) is read; a plain name goes to the code index and,
+when it defines nothing, to a text search; anything else (a quoted string, a
+message, a table key) is searched as exact text (`harness/search.rs`: `git
+grep -F` in a repository, a walk of the files otherwise). The answer says
+which search ran, and something is called absent ("no match for this exact
+text in tracked files") only when every search came up empty. Harness steps
+build their message in the run's draft, which the next model call sends as
+one user message.
 
 ## Agents
 

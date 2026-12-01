@@ -1,6 +1,6 @@
 //! The review's harness steps: the changes to review, then what they touch.
 
-use super::{check, context, diff};
+use super::{check, context, diff, search};
 use crate::engine::{Engine, Run, Stop};
 use crate::events::Event;
 use crate::interrupt::Interrupt;
@@ -162,8 +162,7 @@ impl Engine<'_> {
         self.emit(run, Event::ToolStarted { title: format!("Fetch({})", needs.join(", ")) });
         let mut pack = Pack { parts: Vec::new(), room: self.source_chars() / 2 };
         for need in &needs {
-            let part = self.fetch(need).unwrap_or_else(|| format!("{need}: not found."));
-            pack.add(part);
+            pack.add(self.fetch(need));
         }
         run.draft =
             Some(format!("Here is what you asked for:\n\n{}\n\nNow write the review.", pack.parts.join("\n\n")));
@@ -171,27 +170,64 @@ impl Engine<'_> {
         self.emit(run, Event::ToolFinished { title: "Fetch".into(), ok: true, view });
     }
 
-    fn fetch(&self, need: &str) -> Option<String> {
-        let (path, range) = need.split_once(':').map_or((need, None), |(p, r)| (p, Some(r)));
-        let full = self.config.root.join(path.trim());
-        if full.is_file() {
-            let text = std::fs::read_to_string(&full).ok()?;
-            let lines: Vec<&str> = text.lines().collect();
-            let (from, to) = range
-                .and_then(|r| {
-                    let (a, b) = r.split_once('-').unwrap_or((r, r));
-                    Some((a.trim().parse::<usize>().ok()?.saturating_sub(1), b.trim().parse::<usize>().ok()?))
-                })
-                .unwrap_or((0, lines.len()));
-            let to = to.min(lines.len()).min(from + self.config.limits.read_lines);
-            return Some(format!("### {path}\n```\n{}\n```", numbered(&lines, from, to)));
-        }
-        let name = need.trim().trim_matches('`').rsplit("::").next().unwrap_or(need);
-        let hits = self.index.symbol(name);
-        let parts: Vec<String> =
-            hits.iter().take(2).filter_map(|h| numbered_definition(&self.config.root, &h.path, h.line)).collect();
-        (!parts.is_empty()).then(|| parts.join("\n\n"))
+    fn fetch(&self, need: &str) -> String {
+        resolve_need(&self.config.root, need, self.index, self.config.limits.read_lines)
     }
+}
+
+/// Lines of a text search shown for one `Need:`.
+const MOST_MATCHES: usize = 20;
+
+static IDENTIFIER: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^[A-Za-z_][\w]*(::[A-Za-z_][\w]*)*$").expect("valid regex"));
+
+/// What a `Need:` gets: a path (with an optional line range) is read; a
+/// plain name is looked up in the code index and, when it defines nothing,
+/// searched as text; anything else (a quoted string, a message, a key) is
+/// searched as text. It always says which search ran, and calls something
+/// absent only when every search came up empty.
+pub fn resolve_need(
+    root: &std::path::Path,
+    need: &str,
+    index: &dyn crate::code_index::CodeIndex,
+    read_lines: usize,
+) -> String {
+    let need = need.trim().trim_matches('`');
+    let (path, range) = need.split_once(':').map_or((need, None), |(p, r)| (p, Some(r)));
+    let full = root.join(path.trim());
+    if !path.trim().is_empty()
+        && full.is_file()
+        && crate::tools::builtin::files::contained(root, path.trim()).is_ok()
+        && let Ok(text) = std::fs::read_to_string(&full)
+    {
+        let lines: Vec<&str> = text.lines().collect();
+        let (from, to) = range
+            .and_then(|r| {
+                let (a, b) = r.split_once('-').unwrap_or((r, r));
+                Some((a.trim().parse::<usize>().ok()?.saturating_sub(1), b.trim().parse::<usize>().ok()?))
+            })
+            .unwrap_or((0, lines.len()));
+        let to = to.min(lines.len()).min(from + read_lines);
+        return format!("### {path}\n```\n{}\n```", numbered(&lines, from, to));
+    }
+    let literal = need.trim_matches(|c| c == '"' || c == '\'');
+    let mut said = String::new();
+    if IDENTIFIER.is_match(need) {
+        let name = need.rsplit("::").next().unwrap_or(need);
+        let parts: Vec<String> =
+            index.symbol(name).iter().take(2).filter_map(|h| numbered_definition(root, &h.path, h.line)).collect();
+        if !parts.is_empty() {
+            return parts.join("\n\n");
+        }
+        said = format!("No symbol named `{name}` in the code index; ");
+    }
+    let matches = search::text(root, literal, MOST_MATCHES);
+    if matches.is_empty() {
+        return format!("{said}text search for `{literal}`: no match for this exact text in tracked files.");
+    }
+    let lines: Vec<String> = matches.iter().map(|m| format!("{}:{}: {}", m.path, m.line, m.text)).collect();
+    let more = if matches.len() == MOST_MATCHES { " (the first ones)" } else { "" };
+    format!("{said}text search for `{literal}`: {} matches{more}\n{}", matches.len(), lines.join("\n"))
 }
 
 /// Parts of a message, as many as fit its room.
@@ -244,5 +280,45 @@ mod tests {
         assert_eq!(needs_of("Looks risky.\nNeed: `discounted`\nNeed: src/a.rs:3-9\n"), ["discounted", "src/a.rs:3-9"]);
         assert!(needs_of("No findings.\nOutcome: done").is_empty());
         assert_eq!(numbered(&["a", "b", "c"], 1, 3), "2 | b\n3 | c");
+    }
+
+    struct NoSymbols;
+
+    impl crate::code_index::CodeIndex for NoSymbols {
+        fn symbol(&self, _: &str) -> Vec<crate::code_index::Hit> {
+            Vec::new()
+        }
+        fn usages(&self, _: &str) -> Vec<crate::code_index::Hit> {
+            Vec::new()
+        }
+        fn implementations(&self, _: &str) -> Vec<crate::code_index::Hit> {
+            Vec::new()
+        }
+        fn outline(&self, _: &str) -> Vec<String> {
+            Vec::new()
+        }
+        fn search(&self, _: &str) -> Vec<crate::code_index::Hit> {
+            Vec::new()
+        }
+    }
+
+    #[test]
+    fn a_needed_string_is_found_where_it_is_used() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("src")).unwrap();
+        std::fs::write(
+            tmp.path().join("src/changes.rs"),
+            "fn a() {\n    say(language, \"Send the answers to {name}\");\n}\n",
+        )
+        .unwrap();
+        let said = resolve_need(tmp.path(), "\"Send the answers to {name}\"", &NoSymbols, 200);
+        assert!(said.contains("src/changes.rs:2"), "{said}");
+        assert!(said.contains("text search"), "{said}");
+        // A name the index does not know is searched as text too.
+        let said = resolve_need(tmp.path(), "say", &NoSymbols, 200);
+        assert!(said.contains("No symbol named `say`") && said.contains("src/changes.rs:2"), "{said}");
+        // Absent only once both searches came up empty, and said so exactly.
+        let said = resolve_need(tmp.path(), "\"Nowhere at all\"", &NoSymbols, 200);
+        assert!(said.contains("no match for this exact text in tracked files"), "{said}");
     }
 }

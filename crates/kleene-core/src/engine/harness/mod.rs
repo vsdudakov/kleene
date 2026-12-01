@@ -9,6 +9,7 @@ pub mod imports;
 pub mod locate;
 pub mod mutants;
 pub mod review;
+pub mod search;
 mod split;
 
 use super::{Engine, Run, Stop};
