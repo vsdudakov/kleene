@@ -121,6 +121,9 @@ impl Builtin {
         if first > lines.len() {
             return Outcome::failed(format!("{path} has {} lines.", lines.len()));
         }
+        if last < first {
+            return Outcome::failed(format!("`end` ({last}) is before `start` ({first})."));
+        }
         let body = lines[first - 1..last].join("\n");
         let more =
             if last < lines.len() { format!("\n… lines {first}–{last} of {}", lines.len()) } else { String::new() };
@@ -204,6 +207,48 @@ fn lines_of(text: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_range_that_ends_before_it_starts_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::write(tmp.path().join("a.txt"), "1\n2\n3\n").unwrap();
+        let index: std::sync::Arc<dyn crate::code_index::CodeIndex> = std::sync::Arc::new(NoIndex);
+        let memory = std::sync::Arc::new(std::sync::Mutex::new(crate::memory::MemoryStore::open(
+            &crate::memory::MemoryDirs::for_project(tmp.path(), tmp.path()),
+        )));
+        let b = Builtin::new(
+            tmp.path().to_path_buf(),
+            Vec::new(),
+            crate::config::Limits::default(),
+            crate::budget::Budget::default(),
+            index,
+            memory,
+        );
+        let mut cx = CallContext::new(crate::interrupt::Interrupt::default());
+        let out = b.read(&serde_json::json!({"path": "a.txt", "start": 3, "end": 1}), &mut cx);
+        assert!(!out.ok && out.for_model.contains("before"));
+        assert!(b.read(&serde_json::json!({"path": "a.txt", "start": 2, "end": 3}), &mut cx).ok);
+    }
+
+    struct NoIndex;
+
+    impl crate::code_index::CodeIndex for NoIndex {
+        fn symbol(&self, _: &str) -> Vec<crate::code_index::Hit> {
+            Vec::new()
+        }
+        fn usages(&self, _: &str) -> Vec<crate::code_index::Hit> {
+            Vec::new()
+        }
+        fn implementations(&self, _: &str) -> Vec<crate::code_index::Hit> {
+            Vec::new()
+        }
+        fn outline(&self, _: &str) -> Vec<String> {
+            Vec::new()
+        }
+        fn search(&self, _: &str) -> Vec<crate::code_index::Hit> {
+            Vec::new()
+        }
+    }
 
     #[test]
     fn paths_stay_inside_the_project() {
