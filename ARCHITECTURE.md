@@ -78,8 +78,11 @@ function in `text::style`.
    files whole, big ones as an outline) and identifiers (backticked, CamelCase,
    snake_case, `foo()`) through `ast-index symbol`, attached in a `<context>`
    block, so the model does not spend turns finding them: each definition
-   with its source (doc comments included, up to the next item). Memory lines
-   that share words with the question are put next to it as `From memory:`.
+   with its source (doc comments included, up to the next item). Where a
+   message that asks for a change names no file, the three files whose words
+   it uses most (BM25 over identifiers split at case changes and underscores,
+   `harness/locate.rs`) are listed with their outlines. Memory lines that
+   share words with the question are put next to it as `From memory:`.
 4. `work` (a model state) makes one call with the state's tools. Its reply is
    streamed (`ModelProgress` drives the spinner); reasoning is emitted as one
    `Thought` and never replayed into the history; text is emitted as `Answer`.
@@ -88,8 +91,20 @@ function in `text::style`.
    `Command::Answer`); the provider runs it; the result is clipped to the
    budget. A repeated identical call is not run (`loop.detected`).
 6. The rules pick the next state: tools were called → `work` again (effort
-   `high` after a failing check run through `shell`, `low` after a passing
-   one); a plain answer → `done`; too many turns or loops → `stuck`.
+   `high` after a failing check run through `shell`); a plain answer →
+   `done`; too many turns or loops → `stuck`. A message that asks for a
+   change (it starts with a verb of changing: `task.changes`) climbs a
+   ladder keyed on progress, not on repeated calls: four model calls without
+   an edit (six once something was edited) → `harness:target` names where
+   to edit (the files the message names, else the ones read last) and
+   `edit_now` offers only `edit` and `write`, with the call required; an
+   answer in words with nothing changed goes the same way; twelve calls
+   without an edit end the run as `stuck`. After changes, when a check was
+   given (`check.given`), `verify` runs it and a failure goes back to `work`.
+   When the message asks for tests (`task.tests`), `harness:mutants` then
+   flips one comparison or operator in each function the message names, runs
+   the check against each mutant and restores the file; a mutant the tests
+   still pass goes back to the model once.
 7. `RunFinished` carries the `RunResult`; the UI prints
    `✻ 5.8s · 2 model calls · 4.1K tokens sent`.
 
@@ -98,7 +113,7 @@ function in `text::style`.
 The `fix` flow is the fix loop Kleene started from, as states:
 
 ```
-check ──passes──▶ done
+check ──passes──▶ done   (passes & task.asked ──▶ gather: a task the check does not show)
   │fails
   ▼
 gather ─▶ edit ──edit.applied──▶ recheck ──passes──▶ summary ─▶ done
@@ -106,6 +121,7 @@ gather ─▶ edit ──edit.applied──▶ recheck ──passes──▶ sum
           │  └──────────────▶ edit           │fails (effort high) │
           └──────────────────────────────────┴────────────────────┘
           turns ≥ 8 | loops ≥ 3 | stalls ≥ 3 ──▶ stuck
+          since_edit ≥ 3 ──▶ target ──▶ edit_only (only `edit`, required)
 ```
 
 - `harness:check` runs the check (`--check`, else detected: `Cargo.toml` →
@@ -119,9 +135,14 @@ gather ─▶ edit ──edit.applied──▶ recheck ──passes──▶ sum
   `src/check.ts` through the tsconfig's `outDir`/`rootDir`, then its relative
   imports (TS/JS), `import`/`from` (Python), `mod`/`use crate::` (Rust), three
   levels deep. That covers a failure that names no source file
-  (`FAIL Tea: $12.5`).
-- `edit` offers `edit`, `read`, `symbol`, `search`, `outline`. Edits to test
-  files and `--protect` globs are refused. Before the first change of a step
+  (`FAIL Tea: $12.5`). Files the task names come first; where neither the
+  task nor the output names one, the files its words point to
+  (`harness/locate.rs`) are shown whole.
+- `edit` offers `edit`, `read`, `symbol`, `search`, `outline`. Edits to
+  existing test files and `--protect` globs are refused; `write` may create a
+  new test file (it weakens no test), and a file the run wrote stays its own
+  to edit. An `old` that does not occur exactly but matches once line by line
+  with the indentation ignored is applied, shifted to the file's indentation. Before the first change of a step
   the touched files are kept (the rollback point).
 - `check.worse` compares the new failure with the one before the edit: a build
   that does not build is worse than failing tests, more failing lines worse
@@ -218,10 +239,21 @@ question marks it ⏸ and says so in the footer; it is answered in its view.
 - **Samples** (`engine/samples.rs`): a model state's `samples = N` (or
   `--samples N`) asks N answers at once from its second call on, tries each
   answer's edits on the files and keeps the first that makes the check pass
-  (else the first that edits); the fix flow uses three. A rule may set
+  (else the first that edits). Each extra answer is told to look first at a
+  different file (what the run read, then what the task's words point to),
+  so the answers differ in where they edit. A rule may set
   `require_tool = true` to make the next answer call a tool.
-- **Run costs**: every model call logs `model_usage` (time to first token,
-  prompt, cached and completion tokens) in the run log.
+- **Replies a small model almost gets right** (`model/repair.rs`): a reply
+  cut off at its token limit is asked again once with twice the room; tool
+  calls written as text (`<tool_call>{…}`, a JSON block) are taken as calls;
+  arguments with raw newlines in strings, trailing commas or unclosed
+  brackets are mended. None of it counts as a turn.
+- **Run costs and records**: every model call emits `model_usage` (time to
+  first token, prompt, cached and completion tokens), and the run log keeps
+  each raw reply (`reply`: how it ended, its words, its calls). A run that
+  ends `done` with its check passing keeps its trajectory in
+  `.kleene/trajectories/<run>.json` (messages and tool schemas, the chat
+  format fine-tuning reads).
 
 ## Splitting into parallel units
 
@@ -273,7 +305,7 @@ context = ["memory"]         # also: "repo_map"
 start = "check"
 
 [states.check]
-step = "harness:check"       # harness:check|gather|context|rollback|summarize|gather_diff|gather_context
+step = "harness:check"       # harness:check|gather|context|rollback|summarize|gather_diff|gather_context|fetch_needs|split|merge|target|mutants
 
 [states.edit]
 step = "model"
@@ -282,7 +314,7 @@ prompt = "edit-tips.md"      # optional fragment, told once on first entry
 effort = "medium"            # none|low|medium|high; else Config.effort
 max_tokens = 4096
 budget = 24000               # context tokens for this state's requests
-samples = 1                  # v2 seam: read and validated, v1 runs one
+samples = 1                  # answers at once from the second call on; the first whose edits pass the check is kept
 read_only = false            # true: the gate refuses edits and commands that may change something
 
 [states.ask]
@@ -328,10 +360,15 @@ compared with `< <= > >= == !=`; a bare counter is true above zero.
 | `loop.detected` | a model step repeated an identical call | the step |
 | `person.answered`, `person.declined` | a person step | the step |
 | `diff.empty` | `harness:gather_diff`: nothing to review | the step |
+| `task.asked` | the run's task is more than "Make the check pass." | the run |
+| `task.changes`, `task.tests` | the task starts with a verb of changing; and names tests | the run |
+| `check.given` | a check command was given | the run |
+| `mutants.ran`, `mutant.survived` | `harness:mutants`; a mutant the check passes | the run; the step |
 | `tries` | visits of the current state | counter |
 | `turns` | model calls in the run | counter |
 | `edits`, `checks`, `loops` | applied edits, checks run, repeated calls | counters |
 | `stalls` | consecutive unchanged failing checks | counter |
+| `since_edit` | model calls since the last applied edit | counter |
 | `true` | always | — |
 
 A run also stops at `Limits.max_transitions` state changes whatever the rules say.
@@ -481,8 +518,5 @@ model's tools go through providers.
 
 ## Seams for later
 
-- `samples = N` is read and validated; the engine runs one sample. Running N
-  in parallel needs a copy of the workspace per sample and keeping the first
-  whose edit passes the check.
 - `handoff` steps stop the run as `stuck` and say a stronger model is needed;
   a provider for another model would plug in as another `Model`.
