@@ -49,6 +49,7 @@ to `.gitignore`) and its own settings in `~/.config/kleene/`; folders left by
 
 ## Continuous integration
 
+The Rust toolchain is pinned in `rust-toolchain.toml` for reproducible lint results.
 PRs and pushes to main run formatting, Clippy, workspace tests on Linux and
 macOS, workflow lint, and benchmark fixture validation without a model.
 The manual **Bench** workflow also runs model measurements and paired comparisons;

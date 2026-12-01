@@ -67,7 +67,7 @@ jobs:
             exit 1
           fi
       - uses: ./.github/actions/setup-bench
-      - run: cargo +stable build --locked -p kleene-bench
+      - run: cargo build --locked -p kleene-bench
       - name: Validate suite
         env:
           SUITE: ${{ inputs.suite }}
@@ -93,14 +93,14 @@ jobs:
       - name: Check model access
         run: python3 .github/scripts/check-model.py
       - uses: ./.github/actions/setup-bench
-      - run: cargo +stable build --release --locked -p kleene-bench
+      - run: cargo build --release --locked -p kleene-bench
       - name: Record tool versions
         run: |
           mkdir -p bench/results/ci
           {
             git rev-parse HEAD
-            rustc +stable --version
-            cargo +stable --version
+            rustc --version
+            cargo --version
             python3 --version
             node --version
             npm --version
