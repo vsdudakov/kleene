@@ -169,4 +169,12 @@ mod tests {
         facts.set("mutants.ran");
         assert!(matches!(chat.next("verify", &facts).unwrap().to, Target::Done));
     }
+
+    #[test]
+    fn the_review_prompt_forbids_unproved_absence_and_uncited_test_risks() {
+        let prompt = Library::new(Vec::new()).fragment("review.md").unwrap();
+        assert!(prompt.contains("absent from the codebase"), "{prompt}");
+        assert!(prompt.contains("text search"), "{prompt}");
+        assert!(prompt.contains("cite the test's code"), "{prompt}");
+    }
 }

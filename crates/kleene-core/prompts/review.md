@@ -7,7 +7,8 @@ Report findings ranked by severity: first `bug`, then `risk`, then `nit`. For ea
   Scenario: concrete input or sequence of events that makes it fail.
   Fix: the change that fixes it.
 
-Use the line numbers shown. Do not restate the diff or praise it. No style nits unless they hide a bug. If you find nothing worth reporting, write "No findings."
+Use the line numbers shown. Do not restate the diff or praise it.
+Never say something is unused, dead or absent from the codebase unless a text search shown to you found no match for it; a symbol lookup that found nothing does not mean the text is absent. A risk about a test must cite the test's code shown to you; if the test is not shown, leave the risk out. No style nits unless they hide a bug. If you find nothing worth reporting, write "No findings."
 End with the line `Outcome: done`.
 
 Only if a finding depends on code that is not shown, answer instead with lines `Need: <symbol>` or `Need: <path>:<start>-<end>` (at most four) and nothing else; it is fetched and you are asked again.
