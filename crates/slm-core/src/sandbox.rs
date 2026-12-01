@@ -17,7 +17,10 @@ impl Sandbox {
     /// The `sandbox-exec` profile.
     pub fn profile(&self) -> String {
         let quote = |p: &PathBuf| p.display().to_string().replace('\\', "\\\\").replace('"', "\\\"");
-        let writable = self.writable.iter().map(|p| format!(" (subpath \"{}\")", quote(p))).collect::<Vec<_>>().join("");
+        let mut writable = String::new();
+        for p in &self.writable {
+            writable.push_str(&format!(" (subpath \"{}\")", quote(p)));
+        }
         let network = if self.network { "" } else { "(deny network-outbound (remote ip))" };
         format!(
             "(version 1)(allow default)(deny file-write*)(allow file-write*{writable} (subpath \"/private/tmp\") (subpath \"/private/var/folders\") (literal \"/dev/null\") (literal \"/dev/tty\") (regex #\"^/dev/fd/\")){network}"
