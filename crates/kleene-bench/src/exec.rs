@@ -103,18 +103,21 @@ fn one(plan: &Plan<'_>, task: &Task, run: usize) -> RunRecord {
     record.files_changed = files;
     record.diff_lines = lines;
     if let Some(logs) = &plan.logs {
-        keep_logs(&dir, &logs.join(format!("{}-run{run}", task.id)));
+        keep_logs(&dir, &logs.join(format!("{}-run{run}", task.id)), record.passed);
     }
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(workspace::hidden(&dir));
     record
 }
 
-/// Copies the agent's run logs (`.kleene/runs/*.jsonl`) and the
-/// trajectories of its passing runs (`.kleene/trajectories/*.json`) out of a
-/// copy before it is removed, so a run can be read afterwards.
-fn keep_logs(dir: &Path, to: &Path) {
-    for (from, extension) in [("runs", "jsonl"), ("trajectories", "json")] {
+/// Copies the agent's run logs (`.kleene/runs/*.jsonl`) and, when the hidden
+/// grading passed, the trajectories of its checked runs
+/// (`.kleene/trajectories/*.json`) out of a copy before it is removed.
+fn keep_logs(dir: &Path, to: &Path, graded_pass: bool) {
+    // A trajectory is kept only when the hidden grading passed too.
+    let kinds: &[(&str, &str)] =
+        if graded_pass { &[("runs", "jsonl"), ("trajectories", "json")] } else { &[("runs", "jsonl")] };
+    for &(from, extension) in kinds {
         let Ok(entries) = std::fs::read_dir(dir.join(".kleene").join(from)) else { continue };
         for entry in entries.flatten() {
             let path = entry.path();

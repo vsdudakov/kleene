@@ -537,3 +537,24 @@ fn every_sampled_answer_is_counted_with_its_tokens() {
     assert_eq!(result.stats.tokens_sent, usages.iter().sum::<u64>(), "every answer's tokens are counted");
     assert!(usages.iter().filter(|p| **p == 100).count() >= 4, "the sampled answers' usage: {usages:?}");
 }
+
+#[test]
+fn only_a_run_its_check_passed_after_the_last_change_is_kept_for_training() {
+    let tmp = tempfile::tempdir().unwrap();
+    fs::write(tmp.path().join("a.txt"), "old\n").unwrap();
+    let edit = Reply {
+        tool_calls: vec![call("1", "edit", &json!({"path": "a.txt", "old": "old", "new": "new"}))],
+        ..Reply::default()
+    };
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let model = Box::new(Scripted {
+        replies: Mutex::new(vec![edit, Reply { content: "Done.".into(), ..Reply::default() }]),
+        seen,
+    });
+    let mut config = config(tmp.path(), "true");
+    config.check = None;
+    let mut session = Session::with_parts(config, model, Arc::new(NoIndex), Vec::new());
+    let result = session.run("chat", "Change a.txt to say new.", &mut Recorder::default(), &Interrupt::default());
+    assert_eq!(result.status, Status::Done);
+    assert!(!tmp.path().join(".kleene/trajectories").exists(), "nothing checked it: not kept");
+}

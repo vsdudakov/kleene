@@ -298,7 +298,7 @@ question marks it ⏸ and says so in the footer; it is answered in its view.
 - **Run costs and records**: every model call emits `model_usage` (time to
   first token, prompt, cached and completion tokens), and the run log keeps
   each raw reply (`reply`: how it ended, its words, its calls). A run that
-  ends `done` with its check passing keeps its trajectory in
+  ends `done` with its configured check passed after its last change keeps its trajectory (named by its content, so kept once; with its source) in
   `.kleene/trajectories/<run>.json` (messages and tool schemas, the chat
   format fine-tuning reads).
 

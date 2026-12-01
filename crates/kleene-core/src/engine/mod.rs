@@ -143,9 +143,12 @@ impl Engine<'_> {
             stats: run.stats,
         };
         self.emit(&mut run, Event::RunFinished { result: result.clone() });
+        // Kept only on independent success: the configured check passed after
+        // the run's last change (a change forgets the last check).
         if result.status == Status::Done
             && run.stats.model_calls > 0
-            && run.last_check.as_ref().is_none_or(|c| c.passes)
+            && run.check.is_some()
+            && run.facts.flag("check.passes")
         {
             self.keep_trajectory(flow, &run);
         }
@@ -164,6 +167,7 @@ impl Engine<'_> {
             }
         }
         let record = serde_json::json!({
+            "source": {"tool": "kleene", "flow": flow.name, "verified_by": run.check},
             "flow": flow.name,
             "task": run.task,
             "messages": run.conversation.messages(),
@@ -171,9 +175,13 @@ impl Engine<'_> {
             "checked": run.last_check.as_ref().map(|c| c.passes),
             "model_calls": run.stats.model_calls,
         });
+        // Named by the conversation's content: the same trajectory is kept once.
+        let mut hash = std::collections::hash_map::DefaultHasher::new();
+        std::hash::Hash::hash(&record["messages"].to_string(), &mut hash);
+        let name = format!("{:016x}.json", std::hash::Hasher::finish(&hash));
         let dir = dir.join("trajectories");
-        if std::fs::create_dir_all(&dir).is_ok() {
-            let _ = std::fs::write(dir.join(format!("{}.json", run.id)), record.to_string());
+        if std::fs::create_dir_all(&dir).is_ok() && !dir.join(&name).exists() {
+            let _ = std::fs::write(dir.join(name), record.to_string());
         }
     }
 
