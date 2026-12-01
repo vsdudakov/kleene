@@ -100,8 +100,6 @@ fn parts(command: &str) -> Option<Vec<Vec<String>>> {
         }
         match c {
             '\'' | '"' => quote = Some(c),
-            // An escape outside quotes is not worth proving harmless: it asks.
-            '\\' => return None,
             '$' if matches!(chars.peek(), Some('(' | '{' | '\'')) => return None,
             '>' => {
                 if !harmless_redirect(&word, &mut chars) {
@@ -109,7 +107,9 @@ fn parts(command: &str) -> Option<Vec<Vec<String>>> {
                 }
                 word.clear();
             }
-            '<' | '`' => return None,
+            // Input redirection, heredocs, process substitution, backticks;
+            // an escape outside quotes is not worth proving harmless.
+            '<' | '`' | '\\' => return None,
             '&' | '|' | ';' => {
                 if c != ';' && chars.peek() == Some(&c) {
                     chars.next();
