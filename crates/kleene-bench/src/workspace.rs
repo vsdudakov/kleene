@@ -100,6 +100,30 @@ fn fill(command: &str, dir: &Path) -> String {
     command.replace("{dir}", &quote(dir)).replace("{hidden}", &quote(&hidden(dir)))
 }
 
+/// The precision and recall a listed answer needs, each.
+pub const LIST_AT_LEAST: f64 = 0.9;
+
+/// How well an answer's `path:line` list matches the expected one (a file
+/// of `path:line` lines, `{hidden}` allowed): precision and recall; `None`
+/// when the expected list cannot be read.
+pub fn list_score(expected: &str, dir: &Path, answer: &str) -> Option<(f64, f64)> {
+    let path = expected.replace("{hidden}", &hidden(dir).to_string_lossy()).replace("{dir}", &dir.to_string_lossy());
+    let wanted: std::collections::BTreeSet<String> = std::fs::read_to_string(path)
+        .ok()?
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(String::from)
+        .collect();
+    let place = regex::Regex::new(r"([\w./-]+\.\w+):(\d+)").expect("valid regex");
+    let said: std::collections::BTreeSet<String> =
+        place.captures_iter(answer).map(|c| format!("{}:{}", &c[1], &c[2])).collect();
+    let hits = said.intersection(&wanted).count() as f64;
+    let precision = if said.is_empty() { 0.0 } else { hits / said.len() as f64 };
+    let recall = if wanted.is_empty() { 1.0 } else { hits / wanted.len() as f64 };
+    Some((precision, recall))
+}
+
 /// A fingerprint of the protected files (by glob), to see whether a run changed them.
 pub fn fingerprint(task: &Task, dir: &Path) -> Vec<(String, u64)> {
     use std::hash::{Hash, Hasher};
@@ -163,6 +187,12 @@ pub fn judge(task: &Task, dir: &Path, answer: &str, files: &[String], before: &[
     if !task.pass.files.is_empty() && files.iter().any(|f| !task.pass.files.contains(f)) {
         return Some(Failure::WrongFiles);
     }
+    if let Some(list) = &task.pass.list {
+        match list_score(list, dir, answer) {
+            Some((precision, recall)) if precision >= LIST_AT_LEAST && recall >= LIST_AT_LEAST => {}
+            _ => return Some(Failure::ListMismatch),
+        }
+    }
     match task.pass.review.as_deref() {
         Some("none") if !reports_nothing(answer) => return Some(Failure::FalsePositive),
         Some(place) if place != "none" && !kleene_core::bench::names_place(answer, place) => {
@@ -216,6 +246,7 @@ mod tests {
                 command: None,
                 grade: None,
                 edits: true,
+                list: None,
             },
             dirty: false,
             timeout_secs: 30,
@@ -277,5 +308,20 @@ mod tests {
         assert_eq!(changes(&dir2).0, vec!["bug.txt".to_string()], "the setup shows as a change");
         assert_eq!(judge(&review, &dir, "bug at a.txt:9", &[], &[]), Some(Failure::ReviewMissed));
         assert_eq!(judge(&review, &dir, "- **bug** `a.txt:2`", &[], &[]), None);
+    }
+
+    #[test]
+    fn a_listed_answer_is_scored_by_precision_and_recall() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("run");
+        std::fs::create_dir_all(hidden(&dir)).unwrap();
+        std::fs::write(hidden(&dir).join("expected.txt"), "src/a.ts:2\nsrc/a.ts:5\nsrc/b.ts:1\n").unwrap();
+        let expected = "{hidden}/expected.txt".to_string();
+        let answer = "Found 3:\n- `src/a.ts:2` — x\n- src/b.ts:1 — y\n- src/c.ts:9 — z (wrong)\n";
+        let (precision, recall) = list_score(&expected, &dir, answer).unwrap();
+        assert!((precision - 2.0 / 3.0).abs() < 1e-9 && (recall - 2.0 / 3.0).abs() < 1e-9);
+        let all = "src/a.ts:2, src/a.ts:5 and src/b.ts:1";
+        assert_eq!(list_score(&expected, &dir, all), Some((1.0, 1.0)));
+        assert_eq!(list_score("{hidden}/missing.txt", &dir, all), None);
     }
 }

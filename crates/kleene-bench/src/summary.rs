@@ -177,6 +177,7 @@ mod tests {
             note: String::new(),
             taxonomy: String::new(),
             target_seen: None,
+            list_score: None,
         }
     }
 

@@ -16,6 +16,8 @@ pub enum Failure {
     ReviewMissed,
     /// The pass criteria's extra command failed.
     CommandFails,
+    /// A listed answer's precision or recall fell short.
+    ListMismatch,
     /// The hidden grading tests failed.
     GradeFails,
     /// The run changed protected files (tests).
@@ -97,6 +99,9 @@ pub struct RunRecord {
     /// agent's context (from its run log); `None` where that is not known.
     #[serde(default)]
     pub target_seen: Option<bool>,
+    /// For a task whose answer is a list: its precision and recall.
+    #[serde(default)]
+    pub list_score: Option<(f64, f64)>,
 }
 
 /// Under what a benchmark ran.

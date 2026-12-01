@@ -51,6 +51,9 @@ pub struct Pass {
     pub grade: Option<String>,
     /// The run must leave a change (false for work done by commands, a merge).
     pub edits: bool,
+    /// The answer must list these `path:line` places (a file of them):
+    /// precision and recall at least `LIST_AT_LEAST` each.
+    pub list: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -126,6 +129,7 @@ struct RawTask {
     timeout: Option<u64>,
     dirty: Option<bool>,
     edits: Option<bool>,
+    list: Option<String>,
 }
 
 impl RawTask {
@@ -155,6 +159,7 @@ impl RawTask {
             timeout: self.timeout.or(d.timeout),
             dirty: self.dirty.or(d.dirty),
             edits: self.edits.or(d.edits),
+            list: pick(&self.list, &d.list),
         }
     }
 }
@@ -233,6 +238,7 @@ pub fn load(path: &Path, env: &dyn Fn(&str) -> Option<String>) -> Result<Suite> 
                 command: t.command.clone(),
                 grade: t.grade.as_deref().map(x),
                 edits: t.edits.unwrap_or(true),
+                list: t.list.clone(),
             },
             dirty: t.dirty.unwrap_or(false),
             timeout_secs: t.timeout.unwrap_or(600),

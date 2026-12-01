@@ -31,6 +31,7 @@ pub fn taxonomy(
         Some(Failure::Tampered) => "tampered",
         Some(Failure::ReviewMissed) => "review_missed",
         Some(Failure::FalsePositive) => "false_positive",
+        Some(Failure::ListMismatch) => "list_mismatch",
     }
 }
 
@@ -158,6 +159,7 @@ mod tests {
             note: String::new(),
             taxonomy: if passed { "pass".into() } else { "wrong_edit".into() },
             target_seen: None,
+            list_score: None,
         }
     }
 

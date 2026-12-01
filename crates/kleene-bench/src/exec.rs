@@ -107,6 +107,7 @@ fn one(plan: &Plan<'_>, task: &Task, run: usize) -> RunRecord {
         note: String::new(),
         taxonomy: String::new(),
         target_seen: None,
+        list_score: None,
     };
     if let Err(e) = workspace::prepare(task, &dir, &plan.cache) {
         record.failure = Some(Failure::Crash);
@@ -138,6 +139,7 @@ fn one(plan: &Plan<'_>, task: &Task, run: usize) -> RunRecord {
     record.diff_lines = lines;
     let (seen, invalid) = trace(&dir, &targets(&workspace::hidden(&dir).join("solution")));
     record.target_seen = seen;
+    record.list_score = task.pass.list.as_deref().and_then(|l| workspace::list_score(l, &dir, &outcome.answer));
     record.taxonomy = crate::paired::taxonomy(record.failure, outcome.gave_up, seen, invalid).to_string();
     if let Some(logs) = &plan.logs {
         keep_logs(&dir, &logs.join(format!("{}-run{run}", task.id)), record.passed);
@@ -331,6 +333,7 @@ mod tests {
                 command: None,
                 grade: None,
                 edits: true,
+                list: None,
             },
             dirty: false,
             timeout_secs: 30,
