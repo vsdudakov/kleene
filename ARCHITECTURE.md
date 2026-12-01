@@ -229,7 +229,13 @@ In the UI the main conversation is one agent; `/bg <task>`, `/fix … &` and
 `/review … &` start others in the background, Ctrl+B sends the running turn
 to the background and opens a new main conversation. The tray under the
 input box lists them (status glyph, name, time, calls, tokens; four rows,
-then `+N more`); ↓ from an empty input focuses it, Enter opens an agent's view
+then `+N more`), the main conversation first as row 0 (◆, idle / working /
+waiting for you), the conversation in view in bold and marked `shown`;
+Enter or its number (0–9) opens a row; messages typed while the conversation in
+view works are listed above its input as `> text · queued`, go in order at the
+next turn boundary (or right after an interruption with Esc), and ↑ on an
+empty input takes the last one back to edit; an agent's view queues for that
+agent; ↓ from an empty input focuses it, Enter opens an agent's view
 (its transcript replayed under a `── agent: … ──` rule, then live), Esc goes
 back to the main conversation, `x` cancels, 1–9 jump. A background agent's
 question marks it ⏸ and says so in the footer; it is answered in its view.

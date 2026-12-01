@@ -98,7 +98,12 @@ pub struct View<'a> {
     pub suggestions: Vec<(String, String)>,
     /// The running agent's task list, shown above the input.
     pub tasks: Vec<(String, bool)>,
+    /// Messages typed while the agent in view works, in the order they go.
+    pub queued: &'a [String],
 }
+
+/// Queued messages listed above the input; the rest counted.
+const MOST_QUEUED: usize = 3;
 
 /// The rows of the live area and the cursor's place among them.
 pub fn frame(v: &View<'_>) -> super::live::Frame {
@@ -109,6 +114,19 @@ pub fn frame(v: &View<'_>) -> super::live::Frame {
     }
     if let Some(b) = v.busy {
         rows.extend(busy_rows(b, v.tick, width));
+    }
+    for text in v.queued.iter().take(MOST_QUEUED) {
+        let first = text.lines().next().unwrap_or_default();
+        let mut row = Line::styled(format!("> {first}"), style::plain());
+        let room = width.saturating_sub(row.width() + 9);
+        if room == 0 {
+            row = row.truncated(width.saturating_sub(9));
+        }
+        row.push("  · queued", style::dim());
+        rows.push(row);
+    }
+    if v.queued.len() > MOST_QUEUED {
+        rows.push(Line::styled(format!("  +{} more queued", v.queued.len() - MOST_QUEUED), style::dim()));
     }
     let mut cursor = (0, 0);
     if let Some(p) = v.permission {
@@ -289,6 +307,7 @@ mod tests {
             agents: 0,
             suggestions: Vec::new(),
             tasks: Vec::new(),
+            queued: &[],
         }
     }
 
@@ -315,6 +334,17 @@ mod tests {
         assert_eq!(rows[0].text(), "⏸ Waiting for your answer… (6s working)");
         busy.answered();
         assert_eq!(busy.waited.as_secs(), 4);
+    }
+
+    #[test]
+    fn queued_messages_show_above_the_input_in_order() {
+        let editor = Editor::default();
+        let queued = vec!["first thing".to_string(), "second thing".to_string()];
+        let v = View { queued: &queued, ..view(&editor) };
+        let texts: Vec<String> = frame(&v).rows.iter().map(Line::text).collect();
+        assert!(texts[0].starts_with("> first thing") && texts[0].ends_with("queued"), "{texts:?}");
+        assert!(texts[1].starts_with("> second thing"), "{texts:?}");
+        assert!(texts[2].starts_with("╭─"), "{texts:?}");
     }
 
     #[test]

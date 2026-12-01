@@ -17,7 +17,7 @@ use kleene_core::agents::{AgentId, AgentStatus, Agents, name_of};
 use kleene_core::events::{Answer, Command, Event, Phase};
 use kleene_core::model::Effort;
 use kleene_core::session::CHAT;
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::io::{self, Stdout, Write};
 use std::time::{Duration, Instant};
 
@@ -33,7 +33,7 @@ struct AgentUi {
     permission: Option<Permission>,
     person: Option<(u64, String)>,
     /// Messages typed while it worked, sent when it is free.
-    queued: VecDeque<String>,
+    queued: Vec<String>,
     last_task: String,
     /// The model's latest task list in the current run.
     tasks: Vec<(String, bool)>,
@@ -154,7 +154,7 @@ impl App {
         let width = terminal::size().map_or(80, |(w, _)| w);
         let here = self.ui.get(&self.view);
         let infos = self.agents.list();
-        let others = tray::listed(&infos, self.main).len();
+        let others = tray::listed(&infos, self.main).len().saturating_sub(1);
         let tray = tray::rows(&infos, self.main, self.view, self.tray_focus, self.tick, usize::from(width) - 1);
         frame::View {
             width,
@@ -172,6 +172,7 @@ impl App {
             agents: others,
             suggestions: self.suggestions(),
             tasks: here.filter(|u| u.busy.is_some()).map(|u| u.tasks.clone()).unwrap_or_default(),
+            queued: here.map_or(&[][..], |u| u.queued.as_slice()),
         }
     }
 
@@ -225,7 +226,7 @@ impl App {
             self.notify(id, e);
         }
         let free = self.ui.get(&id).is_some_and(|u| u.busy.is_none());
-        if free && let Some(next) = self.ui.get_mut(&id).and_then(|u| u.queued.pop_front()) {
+        if free && let Some(next) = self.ui.get_mut(&id).filter(|u| !u.queued.is_empty()).map(|u| u.queued.remove(0)) {
             self.start_in(id, &next)?;
         }
         Ok(())
@@ -298,6 +299,12 @@ impl App {
             }
             KeyCode::Down if self.popup_open() => self.popup += 1,
             KeyCode::Down if self.editor.is_empty() && self.tray_len() > 0 => self.tray_focus = Some(0),
+            // The last queued message comes back to the input while it waits.
+            KeyCode::Up if self.editor.is_empty() && self.ui.get(&self.view).is_some_and(|u| !u.queued.is_empty()) => {
+                if let Some(text) = self.here().queued.pop() {
+                    self.editor.set(&text);
+                }
+            }
             KeyCode::Up => self.editor.up(),
             KeyCode::Down => self.editor.down(),
             _ => {}
@@ -339,8 +346,8 @@ impl App {
                     self.flash(&format!("cancelled agent {}", self.name(id)));
                 }
             }
-            KeyCode::Char(c @ '1'..='9') => {
-                if let Some(id) = self.tray_id(c as usize - '1' as usize) {
+            KeyCode::Char(c @ '0'..='9') => {
+                if let Some(id) = self.tray_id(c as usize - '0' as usize) {
                     self.switch(id)?;
                 }
             }
@@ -362,7 +369,7 @@ impl App {
             lines.extend(render::event(&e, self.options()));
         }
         if id != self.main {
-            lines.push(Line::styled("  esc to go back to the main conversation", style::dim()));
+            lines.push(Line::styled("  esc or ↓ main to go back to the main conversation", style::dim()));
             lines.push(Line::default());
         }
         self.print(&lines)
@@ -440,8 +447,8 @@ impl App {
             return self.switch(self.main);
         }
         if self.ui.get(&self.view).is_some_and(|u| u.busy.is_some()) {
+            // Interrupted: what was queued goes right after, in order.
             self.agents.cancel(self.view);
-            self.here().queued.clear();
         } else if self.help {
             self.help = false;
         } else if self.popup_open() {
@@ -486,8 +493,8 @@ impl App {
         }
         let starts_a_run = matches!(slash::parse(&text), None | Some(Parsed::Core(Command::Start { .. })));
         if self.here().busy.is_some() && starts_a_run {
-            self.here().queued.push_back(text);
-            self.flash("Queued: it goes when this turn ends");
+            // Shown above the input as queued; ↑ takes the last one back.
+            self.here().queued.push(text);
             return Ok(());
         }
         self.start_in(self.view, &text)
