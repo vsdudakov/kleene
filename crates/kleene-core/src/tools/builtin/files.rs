@@ -156,6 +156,7 @@ impl Builtin {
         if last < first {
             return Outcome::failed(format!("`end` ({last}) is before `start` ({first})."));
         }
+        context.saw(&path);
         let body = lines[first - 1..last].join("\n");
         let more =
             if last < lines.len() { format!("\n… lines {first}–{last} of {}", lines.len()) } else { String::new() };

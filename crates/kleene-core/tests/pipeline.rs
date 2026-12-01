@@ -1346,3 +1346,130 @@ fn planner_repairs_an_incomplete_schema_once_and_counts_both_attempts() {
     assert_eq!(result.stats.tokens_sent, 307);
     assert_eq!(result.stats.tokens_received, 23);
 }
+
+#[test]
+fn review_reserves_a_reporting_turn_and_rescues_args_through_normal_validation() {
+    struct Inspect {
+        calls: Mutex<usize>,
+        invalid: bool,
+    }
+    impl Model for Inspect {
+        fn name(&self) -> &'static str {
+            "inspect"
+        }
+        fn complete(
+            &self,
+            request: &Request<'_>,
+            _: &Interrupt,
+            _: &mut dyn FnMut(&Delta),
+        ) -> Result<Reply, ModelError> {
+            let mut count = self.calls.lock().unwrap();
+            *count += 1;
+            if *count <= 4 {
+                return Ok(Reply {
+                    tool_calls: vec![call("read", "read", &json!({"path":"a.txt","start":*count,"end":*count}))],
+                    ..Reply::default()
+                });
+            }
+            assert!(request.require_tool);
+            let tools = request.tools.as_array().unwrap();
+            assert_eq!(tools.len(), 1);
+            assert_eq!(tools[0]["function"]["name"], "report_findings");
+            let findings = if self.invalid {
+                json!([{"path":"unseen.txt","line":1,"severity":"bug","message":"Invented finding"}])
+            } else {
+                json!([{"path":"a.txt","line":1,"severity":"bug","message":"The value is broken"}])
+            };
+            Ok(Reply {
+                content: json!({"name":"report_findings","args":{"findings":findings}}).to_string(),
+                ..Reply::default()
+            })
+        }
+    }
+    for invalid in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::write(tmp.path().join("a.txt"), "broken\nline 2\nline 3\nline 4\n").unwrap();
+        let mut session = Session::with_parts(
+            config(tmp.path(), "true"),
+            Box::new(Inspect { calls: Mutex::new(0), invalid }),
+            Arc::new(NoIndex),
+            vec![],
+        );
+        let mut io = Recorder::default();
+        let result = session.run("review-findings", "Review a.txt", &mut io, &Interrupt::default());
+        if !invalid && result.status != Status::Done {
+            for event in &io.events {
+                eprintln!("{event:?}");
+            }
+        }
+        if invalid {
+            assert_eq!(result.status, Status::Stuck, "{result:?}");
+            assert!(result.findings.is_none());
+            assert_eq!(result.stats.model_calls, 6);
+        } else {
+            assert_eq!(result.status, Status::Done, "{result:?}");
+            assert_eq!(result.stats.model_calls, 5);
+            assert_eq!(result.findings.unwrap().entries.len(), 1);
+        }
+    }
+}
+
+#[test]
+fn test_writer_moves_from_bounded_inspection_to_writing_with_its_own_instructions() {
+    struct Inspect {
+        calls: Mutex<usize>,
+    }
+    impl Model for Inspect {
+        fn name(&self) -> &'static str {
+            "inspect"
+        }
+        fn complete(
+            &self,
+            request: &Request<'_>,
+            _: &Interrupt,
+            _: &mut dyn FnMut(&Delta),
+        ) -> Result<Reply, ModelError> {
+            let mut count = self.calls.lock().unwrap();
+            *count += 1;
+            let messages = serde_json::to_string(request.messages).unwrap();
+            assert!(!messages.contains("write a numbered plan"));
+            assert!(!messages.contains("through `shell`"));
+            if *count <= 3 {
+                return Ok(Reply {
+                    tool_calls: vec![call("r", "read", &json!({"path":"value.py","start":*count}))],
+                    ..Reply::default()
+                });
+            }
+            assert!(request.require_tool);
+            let names: Vec<_> =
+                request.tools.as_array().unwrap().iter().map(|t| t["function"]["name"].as_str().unwrap()).collect();
+            assert_eq!(names, ["write", "edit"]);
+            Ok(Reply {
+                tool_calls: vec![call(
+                    "w",
+                    "write",
+                    &json!({"path":"test_boundary.py","content":"import unittest\nfrom value import reorder\nclass Boundary(unittest.TestCase):\n    def test_equal(self):\n        self.assertTrue(reorder(3, 3))\n"}),
+                )],
+                ..Reply::default()
+            })
+        }
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let check = "python3 -B -m unittest discover -s . -p 'test_*.py'";
+    let (_, original) = write_tests(tmp.path(), "self.assertTrue(reorder(3, 3))", check);
+    let mut session = Session::with_parts(
+        config(tmp.path(), check),
+        Box::new(Inspect { calls: Mutex::new(0) }),
+        Arc::new(ReorderIndex),
+        vec![],
+    );
+    let result = session.run(
+        "test-write",
+        "Write tests for reorder() in value.py",
+        &mut Recorder::default(),
+        &Interrupt::default(),
+    );
+    assert_eq!(result.status, Status::Done, "{result:?}");
+    assert_eq!(result.stats.model_calls, 4);
+    assert_eq!(fs::read_to_string(tmp.path().join("value.py")).unwrap(), original);
+}

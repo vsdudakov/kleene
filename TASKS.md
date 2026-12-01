@@ -252,6 +252,21 @@ P5 development/evaluation on `codex/p5-evaluation`, based on P4:
 - [x] Separate repository investigations from essential user decisions in planner schema.
 - [x] Whole-word English intent rules; retain explicit test-writing/implementation/explanation intent.
 - [x] 294 workspace tests and strict Clippy pass.
-- [ ] Repeat affected development scenarios, freeze candidate and protocol.
+- [x] Repeat affected development scenarios, freeze candidate and protocol.
+- [x] Frozen primary quality: baseline 65/69, candidate 59/69; quality gate failed.
+  Keep this result unchanged; follow-up correction replays are exposed-set diagnostics.
 - [ ] Final contemporaneous comparison with main and external OpenCode build/lean.
 - [ ] Publish results, limitations and acceptance status in the stacked P5 PR.
+
+
+Post-P5 reliability corrections on `codex/p6-subprocess-reliability`, based on P5:
+
+- [x] Normalize text tool-call `args` through existing tool and finding validation.
+- [x] Preserve file provenance when reading line ranges.
+- [x] Reserve bounded review reporting and test-writing decision states.
+- [x] Separate test-writing instructions from generic chat/tool instructions.
+- [x] Reject generated probe runtime errors as assertion reproduction evidence.
+- [x] Language-specific Node mutation failure recognition and retained diagnostics.
+- [x] Remove arithmetic-example anchoring; retain the full stated requirement in fix instructions.
+- [ ] Complete corrected-candidate model replay and report remaining failures.
+- [ ] Fresh unseen evaluation is still needed for a new acceptance claim.
