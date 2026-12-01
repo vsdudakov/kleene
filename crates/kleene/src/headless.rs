@@ -102,6 +102,7 @@ pub fn run(config: kleene_core::Config, flow: &str, task: &str) -> kleene_core::
         answer: String::new(),
         findings: None,
         checks: Vec::new(),
+        patch: None,
         files_changed: Vec::new(),
         before: std::collections::BTreeMap::new(),
         stats: kleene_core::Stats::default(),

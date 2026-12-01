@@ -64,6 +64,9 @@ enum Action {
         b: String,
         #[arg(long, default_value_t = 3)]
         runs: usize,
+        /// Concurrent isolated process runs; use 1 for latency comparisons.
+        #[arg(long, default_value_t = 1)]
+        parallel: usize,
         #[arg(long, default_value = "pair")]
         label: String,
         #[arg(long)]
@@ -139,8 +142,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Action::Run { suite, agent, runs, label, parallel, seed, only, out } => {
             run_suite(&suite, &agent, runs, &label, parallel, seed, only.as_deref(), &out)
         }
-        Action::Pair { suite, a, b, runs, label, seed, only, out } => {
-            run_pair(&suite, [&a, &b], runs, &label, seed, only.as_deref(), &out)
+        Action::Pair { suite, a, b, runs, parallel, label, seed, only, out } => {
+            run_pair(&suite, [&a, &b], runs, &label, parallel, seed, only.as_deref(), &out)
         }
         Action::Paired { a, b } => {
             let (_, first) = exec::read_records(&a)?;
@@ -269,6 +272,7 @@ fn run_suite(
         suite.tasks.retain(|t| t.id.contains(only));
     }
     let runner = runners::parse(agent, &kleene_repo().join("target/release/kleene"))?;
+    configure_parallel(&[runner.as_ref()], parallel)?;
     if let Err(why) = runner.available() {
         println!("skipped {}: {why}", runner.name());
         return Ok(ExitCode::SUCCESS);
@@ -292,7 +296,12 @@ fn run_suite(
         logs: Some(out.join("logs").join(format!("{}-{}-{}", stamp(now.as_secs()), suite.name, label))),
     };
     println!("{} · {} · {} tasks × {runs} · seed {seed}", suite.name, runner.name(), suite.tasks.len());
+    let checkpoint = exec::Checkpoint::new(
+        &out.join(format!("{}-{}-{label}.partial", stamp(now.as_secs()), suite.name)),
+        &conditions,
+    )?;
     let records = exec::run(&plan, &|r| {
+        checkpoint.append(r).expect("persist benchmark result before continuing");
         let verdict = if r.passed {
             "pass".to_string()
         } else {
@@ -325,12 +334,26 @@ fn run_suite(
     Ok(ExitCode::SUCCESS)
 }
 
+fn configure_parallel(runners: &[&dyn runners::Runner], parallel: usize) -> Result<()> {
+    if parallel == 0 {
+        bail!("parallel must be at least 1");
+    }
+    if parallel > 1 && runners.iter().any(|r| !r.isolated_process()) {
+        bail!("parallel comparisons require process runners with isolated build environments; use kleene-process");
+    }
+    // SAFETY: configured once before benchmark worker threads start.
+    unsafe { std::env::set_var("KLEENE_BENCH_ISOLATED_BUILDS", if parallel > 1 { "1" } else { "0" }) };
+    Ok(())
+}
+
 /// Two configurations on the same tasks in one session, compared task by task.
+#[allow(clippy::too_many_arguments)]
 fn run_pair(
     name: &str,
     agents: [&str; 2],
     runs: usize,
     label: &str,
+    parallel: usize,
     seed: Option<u64>,
     only: Option<&str>,
     out: &Path,
@@ -341,6 +364,7 @@ fn run_pair(
     }
     let binary = kleene_repo().join("target/release/kleene");
     let runners = [runners::parse(agents[0], &binary)?, runners::parse(agents[1], &binary)?];
+    configure_parallel(&[runners[0].as_ref(), runners[1].as_ref()], parallel)?;
     for r in &runners {
         if let Err(why) = r.available() {
             anyhow::bail!("{} cannot run: {why}", r.name());
@@ -358,7 +382,7 @@ fn run_pair(
             suite: &suite,
             runner: runner.as_ref(),
             runs,
-            parallel: 1,
+            parallel,
             seed,
             scratch: scratch.join(l),
             cache: cache.clone(),
@@ -372,7 +396,27 @@ fn run_pair(
         runners[1].name(),
         suite.tasks.len()
     );
+    let conditions: Vec<_> = runners
+        .iter()
+        .zip(&labels)
+        .map(|(runner, label)| conditions(&suite.name, label, runner.as_ref(), runs, parallel, seed, now.as_secs()))
+        .collect();
+    let checkpoints = labels
+        .iter()
+        .zip(&conditions)
+        .map(|(label, condition)| {
+            exec::Checkpoint::new(
+                &out.join(format!("{}-{}-{label}.partial", stamp(now.as_secs()), suite.name)),
+                condition,
+            )
+        })
+        .collect::<Result<Vec<_>>>()?;
     let records = exec::run_together(&plans, seed, &|r| {
+        for (condition, checkpoint) in conditions.iter().zip(&checkpoints) {
+            if condition.agent == r.agent {
+                checkpoint.append(r).expect("persist benchmark result before continuing");
+            }
+        }
         let verdict = if r.passed { "pass".to_string() } else { format!("FAIL {}", r.taxonomy) };
         println!(
             "  {:<22} {:<14} run {}: {verdict:<20} {:>6.1}s  {} calls",
@@ -381,11 +425,10 @@ fn run_pair(
     });
     let _ = std::fs::remove_dir_all(&scratch);
     let mut files = Vec::new();
-    for ((runner, l), recs) in runners.iter().zip(&labels).zip(&records) {
-        let conditions = conditions(&suite.name, l, runner.as_ref(), runs, 1, seed, now.as_secs());
+    for ((conditions, l), recs) in conditions.iter().zip(&labels).zip(&records) {
         let file = out.join(format!("{}-{}-{l}.jsonl", stamp(now.as_secs()), suite.name));
-        exec::write_records(&file, &conditions, recs)?;
-        let s = summary::summarize(&conditions, recs);
+        exec::write_records(&file, conditions, recs)?;
+        let s = summary::summarize(conditions, recs);
         std::fs::write(file.with_extension("summary.json"), serde_json::to_string_pretty(&s)?)?;
         files.push(file);
     }
@@ -443,7 +486,11 @@ fn conditions(
         suite: suite.into(),
         label: label.into(),
         agent: runner.name(),
-        overrides: runner.overrides(),
+        overrides: {
+            let mut overrides = runner.overrides();
+            overrides.insert("build_output".into(), if parallel > 1 { "per_run" } else { "shared_suite" }.into());
+            overrides
+        },
         kleene_commit: git(&["rev-parse", "--short", "HEAD"]),
         kleene_dirty: !git(&["status", "--porcelain"]).is_empty(),
         model,

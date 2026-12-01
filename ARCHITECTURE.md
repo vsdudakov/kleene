@@ -813,7 +813,11 @@ Language adapters identify test module names. This conservative first version do
 not yet implement safe append to existing test files. Acceptance requires the
 original check to pass, at least one harness-generated mutant, the configured
 mutation score, and no inconclusive mutant executions. Compile errors, timeouts
-and launcher failures do not count as killed mutants.
+and launcher failures do not count as killed mutants. Language adapters classify
+executed-test failures: Node can report a throw inside a named test body before
+its assertion returns. That may kill a mutant after the original tests passed,
+but does not establish an assertion-based reproduction or requirement relevance.
+Mutant diagnostics and outcomes are retained in the run journal.
 
 `review-findings` returns structured, snapshot-bound findings with harness-checked
 code citations. A citation establishes provenance, not correctness. `review-fix`
@@ -823,9 +827,175 @@ use the bounded `fix-finding` stage; the parent still requires a fresh review an
 all checks, and explicitly reports uncertain requirement relevance. Child task
 completion events are scoped to the parent, so a child cannot prematurely complete
 an agent in the UI. New untracked source files participate in review.
+Range reads register file provenance just like whole-file reads. Review reserves
+a bounded reporting state after inspection, offering only `report_findings`;
+invalid or uncited findings still fail. Text tool-call normalization accepts
+`arguments`, `parameters`, or `args` only for offered tools and executes them
+through the existing schema, provenance and permission checks.
+
+`test-write` uses its own system instructions and moves from bounded inspection
+to a write-only decision state. The harness owns execution and mutation checks;
+the model is not instructed to call unavailable shell or memory tools. Generated
+behavior reproductions require assertion diagnostics before production repair;
+unclassified runtime errors remain rejected proposals.
 
 The dedicated test-writing development fixture is `test-write-dev`; its independent
 grader preserves implementation bytes and checks a boundary mutant. Deterministic
 integration tests cover parent obligation retention, stale verification, failed
 mutant launch, and a complete review/repair cycle. These checks establish execution
 invariants; they do not substitute for measured model quality.
+
+
+### P2 isolated units
+
+Delegated units carry the identity of their common input snapshot. A unit refuses
+a changed baseline, materializes its own scratch directory, and returns a scoped
+patch. The original tree stays unchanged until the parent publishes the patches.
+Build products are private; Node dependencies are copied privately with internal
+links retargeted. External dependency links and reusable Python virtual environments
+are not supported by this first isolation implementation. Missing tooling remains
+an environment failure, never a successful branch.
+
+The parent checks branch outcomes, scopes, baselines, overlapping paths and write
+permissions before publication. Conflicting patches are not partially applied.
+An I/O failure reports partial publication explicitly. Every successful merge runs
+the complete task check and the children’s retained specifications on the merged
+tree. Branch evidence and patches are retained locally under `.kleene/branch-evidence`.
+They are omitted from public JSON events. Cancelling a parent cancels its descendants.
+
+The model/agent limit and changing-branch limit are independent. The latter defaults
+to one, configurable with `--write-branches`; benchmark overrides use `writers=N`.
+`workspace::foreach` also supports bounded deterministic work without agents, and
+`workspace::bulk::prepare` creates checked per-file literal patches from cited findings.
+The P3 task catalog routes explicit literal replacements to this bulk-edit API. The legacy `work` flow can already
+plan, delegate isolated units, merge their patches and verify the combined result.
+
+
+### P3 task catalog and optional subprocess adapters
+
+`run --flow task` classifies a request, selects a versioned template and executes
+it with `subprocess::machine::FlowSubprocess`. Deterministic English/Russian rules
+handle recognized intents; ambiguous requests get one schema-bound `plan_task`
+model proposal. The original requirement is retained. `task-plan` and plan mode
+compile and describe the selected machine without implementation or check runs.
+Every unresolved decision is asked separately; one answer cannot clear other
+uncertainties.
+
+Templates cover bugs, features, refactoring, test writing, audit, review, code
+questions, narrow environment repair and explicit literal bulk replacement.
+Each stage receives named `TaskSpec` and `Receipt` artifact IDs. The shared
+`Subprocess` protocol checks contracts and snapshot validity; `runtime::Executor`
+connects it to the session's existing implementation. Receipts retain every
+accepted check. The host enforces required stages independently of project
+TOML overrides, rejects changing stages in read-only tasks, and verifies the
+complete obligation set before success. Features, refactors and bulk edits also
+require a current review without unresolved bug findings.
+
+Project overrides use `.kleene/flows/task-<kind>.toml` with the same machine schema.
+The chosen path or built-in version is shown in events and plan output. One
+shared budget caps a task at 64 model requests, 800K reserved tokens, 15 minutes
+and 64 checked transitions; individual legacy stages retain their smaller
+budgets. Invalid model planning replies still count toward usage. Private task
+artifacts and bulk patches are journalled under `.kleene/tasks`. This is durable
+evidence, **not yet automatic whole-FSM resume**.
+
+`docs` restricts edits to documentation and runs only when requested by a feature
+task. Its edits invalidate previous checks. `refactor` requires passing initial
+and final behavior checks; a structural requirement must be included in the
+configured check. Environment repair currently recognizes offline Cargo.lock
+regeneration; it uses the command permission gate and configured sandbox.
+Unknown infrastructure failures return a diagnosis for user input.
+
+Bulk replacement currently requires explicit existing paths and a single-line
+literal rule, for example `Replace 'old' with 'new' in a.py and b.py`. The harness
+constructs snapshot-bound findings, prepares private per-file patches, runs
+available language diagnostics, checks all permissions, and publishes serially.
+Protected tests/check inputs cannot be rewritten. Aggregate verification and
+review follow publication. General semantic API migrations remain deferred.
+
+Adapters are registered explicitly through `Session::register_subprocess_adapter`.
+An `Adapter` can wrap any catalog `Subprocess`; registration and routing require
+exactly the same name, named ports, outcomes and payload schemas. All routes
+use the checked protocol. The session settings may select registered backends:
+
+```json
+{"subprocess_backends": {"plan": "local", "review": "local"}}
+```
+
+Unspecified routes use `local`. Unknown subprocesses or unregistered adapters
+fail before any model call or command. No external CLI adapter is registered,
+spawned or enabled by default. A future Codex/Claude adapter must treat responses
+as proposals and preserve host validation, permissions and budgets. The current
+extension point does not grant an external process arbitrary execution rights.
+
+The `task` catalog currently composes sequential subprocesses. The existing
+`work` flow separately plans and delegates independent implementation units
+through P2's isolated agents. Automatic decomposition of every feature request
+into multiple catalog pipelines is not claimed by this first router.
+
+
+The task planner separates essential user decisions (`uncertainties`) from
+repository facts to inspect (`investigations`). Intake asks for the former;
+implementation receives the latter as investigation questions alongside the
+unchanged original requirement. Not seeing code or test results at planning time
+is not, by itself, a reason to ask the user. English routing keywords match words,
+not substrings such as `fix` inside `prefix`. Invalid planner proposals receive at most
+one schema-repair request; both attempts count against the task budget and in
+reported usage. A second invalid proposal stops before implementation. Requests
+to reuse code with the same behavior route to refactoring, whose initial behavior
+checks may already pass.
+
+
+
+### P4 task-owned commits and authority
+
+`task-commit` runs the same task catalog and then the contract-checked `commit`
+subprocess. Ordinary `task` and project template overrides cannot authorize this
+extra operation. The commit stage holds the workspace lease and respects commit
+deny rules. Its message is the first line of the request; embedding applications
+can pass an explicit message to `commit::Committer`.
+
+The commit service builds a private index from the original HEAD and applies
+only the task patch. Pre-existing changes to any owned file, including staged
+changes, are rejected. Other staged and unstaged files stay untouched. The exact
+prospective commit tree is materialized privately and every retained check is
+executed there; a pass that depended on unrelated working-tree edits cannot be
+transferred. A small secret preflight rejects recognizable private keys and AWS
+access keys; this is not an exhaustive secret scanner.
+
+Before publication, `.kleene/commits/<task>.json` records the original HEAD, target
+branch, expected tree, patch digest, check specifications and index entries.
+The commit object ID is durably recorded before a compare-and-swap reference
+update. `recover-commit <task>` inspects actual parent/tree/reference state,
+rechecks unpublished trees, and reconciles only owned index entries. A moved
+reference, changed owned file/index entry or foreign index lock produces an
+explicit conflict. Recovery never removes a foreign lock or repeats a published
+commit. Index replacement compares the original index bytes under Git's lock;
+unrelated staged entries are retained.
+
+Tests inject interruption after intent save, object save, reference publication,
+and index reconciliation. Each resumes to one published commit. These tests cover
+those boundaries, not arbitrary whole-task FSM resume or every possible crash
+inside Git/filesystem operations. A stale lock left by a process killed during
+index writing requires explicit resolution; recovery refuses to delete it.
+
+This implementation uses Git plumbing and does not run porcelain commit hooks.
+Required validations must be included in the task check set. Existing repository
+Git identity configuration is used; unborn repositories and detached HEADs are
+rejected. The existing snapshot limitations for source symlinks/submodules also
+apply to commit verification.
+
+`authority::AuthorityPolicy` supplies common decisions for file, command and
+publication operations. Local-only and explicitly granted session policies share
+the same control-file protection. File tools cannot rewrite `.git`, `.kleene` or
+legacy `.slm` control state. Recognized publication commands require a distinct
+grant: `auto` and broad `Shell` allow rules do not grant publication. A specific
+publication command rule, affirmative permission answer or the embedding API
+`Session::grant_publication` can do so; deny rules still win. Project flows cannot
+call that API. No push/PR implementation is added in this milestone.
+
+Shell classification is conservative detection of known publishers, not a proof
+of arbitrary program behavior. Opaque subprocess effects still depend on the
+configured OS sandbox; Linux currently has no equivalent enforced sandbox in this
+repository. This policy interface must also be used by future typed remote/MCP
+operations, rather than treating successful local execution as publication consent.

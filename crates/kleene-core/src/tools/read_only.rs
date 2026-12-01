@@ -66,7 +66,7 @@ pub fn is_read_only(command: &str) -> bool {
 
 /// The command's parts as words, or `None` when it redirects, substitutes,
 /// or cannot be read (an unclosed quote).
-fn parts(command: &str) -> Option<Vec<Vec<String>>> {
+pub(crate) fn parts(command: &str) -> Option<Vec<Vec<String>>> {
     let mut parts = vec![Vec::new()];
     let mut word = String::new();
     let mut quote: Option<char> = None;

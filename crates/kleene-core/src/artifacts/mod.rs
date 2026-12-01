@@ -2,6 +2,7 @@
 pub mod findings;
 pub mod journal;
 pub mod snapshot;
+pub mod task;
 pub mod verification;
 use serde::{Deserialize, Serialize};
 use snapshot::{Entry, Snapshot};
@@ -12,6 +13,8 @@ pub type ArtifactId = u64;
 pub type Bindings = BTreeMap<String, ArtifactId>;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub enum Kind {
+    TaskSpec,
+    Receipt,
     CheckSpec,
     CheckRun,
     Locations,
@@ -80,6 +83,8 @@ pub struct MutationReport {
 }
 #[derive(Clone, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 pub enum Artifact {
+    TaskSpec(task::TaskSpec),
+    Receipt(task::Receipt),
     CheckSpec(CheckSpec),
     CheckRun(CheckRun),
     Locations(Vec<String>),
@@ -90,6 +95,8 @@ pub enum Artifact {
 impl Artifact {
     pub fn kind(&self) -> Kind {
         match self {
+            Self::TaskSpec(_) => Kind::TaskSpec,
+            Self::Receipt(_) => Kind::Receipt,
             Self::CheckSpec(_) => Kind::CheckSpec,
             Self::CheckRun(_) => Kind::CheckRun,
             Self::Locations(_) => Kind::Locations,
@@ -186,6 +193,8 @@ impl Kind {
     /// Schemas are generated from the exact Rust types used on the wire.
     pub fn schema(self) -> schemars::Schema {
         match self {
+            Self::TaskSpec => schemars::schema_for!(task::TaskSpec),
+            Self::Receipt => schemars::schema_for!(task::Receipt),
             Self::CheckSpec => schemars::schema_for!(CheckSpec),
             Self::CheckRun => schemars::schema_for!(CheckRun),
             Self::Locations => schemars::schema_for!(Vec<String>),
@@ -196,6 +205,8 @@ impl Kind {
     }
     pub fn decode(self, value: serde_json::Value) -> Result<Artifact, serde_json::Error> {
         match self {
+            Self::TaskSpec => serde_json::from_value(value).map(Artifact::TaskSpec),
+            Self::Receipt => serde_json::from_value(value).map(Artifact::Receipt),
             Self::CheckSpec => serde_json::from_value(value).map(Artifact::CheckSpec),
             Self::CheckRun => serde_json::from_value(value).map(Artifact::CheckRun),
             Self::Locations => serde_json::from_value(value).map(Artifact::Locations),

@@ -238,6 +238,8 @@ pub struct RunResult {
     /// configuration bytes, so they are never printed in the public event stream.
     #[serde(default, skip_serializing)]
     pub checks: Vec<crate::artifacts::CheckSpec>,
+    #[serde(default, skip_serializing)]
+    pub patch: Option<crate::workspace::Patch>,
     pub files_changed: Vec<String>,
     pub stats: Stats,
     /// The files the run touched, as they were before it (`None`: absent).
@@ -297,6 +299,7 @@ mod tests {
             answer: String::new(),
             findings: None,
             checks: Vec::new(),
+            patch: None,
             files_changed: vec!["src/a.rs".into()],
             stats: Stats { elapsed_ms: 5800, model_calls: 2, ..Stats::default() },
             before: std::collections::BTreeMap::new(),

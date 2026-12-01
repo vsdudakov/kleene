@@ -83,6 +83,7 @@ impl Output {
 pub fn shell(command: &str, root: &Path) -> Command {
     let mut cmd = Command::new("sh");
     cmd.arg("-c").arg(command).current_dir(root);
+    isolate_outputs(&mut cmd, root);
     cmd
 }
 
@@ -90,7 +91,16 @@ pub fn shell(command: &str, root: &Path) -> Command {
 pub fn program(name: &str, args: &[&str], root: &Path) -> Command {
     let mut cmd = Command::new(name);
     cmd.args(args).current_dir(root);
+    isolate_outputs(&mut cmd, root);
     cmd
+}
+
+pub(crate) fn isolate_outputs(cmd: &mut Command, root: &Path) {
+    if root.join(".kleene/isolated").is_file() {
+        cmd.env("CARGO_TARGET_DIR", root.join("target"));
+        cmd.env("PYTHONPYCACHEPREFIX", root.join(".kleene/pycache"));
+        cmd.env("TMPDIR", root.join(".kleene"));
+    }
 }
 
 /// Runs `cmd` to its end, its timeout, or the interrupt, whichever is first.

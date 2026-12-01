@@ -3,8 +3,10 @@
 //! [`spawn`] puts it on a thread driven by commands and answering with events.
 
 mod channel;
+mod isolated;
 pub mod prompt;
 mod review_repair;
+mod task;
 
 pub use channel::{Handle, spawn};
 
@@ -36,6 +38,7 @@ pub const CHAT: &str = "chat";
 #[derive(Clone)]
 pub struct Shared {
     model: Arc<RwLock<Arc<dyn Model>>>,
+    adapters: Arc<RwLock<crate::subprocess::adapters::Adapters>>,
     index: Arc<dyn CodeIndex>,
     memory: Arc<Mutex<MemoryStore>>,
     repo_map: Arc<OnceLock<String>>,
@@ -57,6 +60,7 @@ impl Shared {
     pub fn from_parts(config: &Config, model: Arc<dyn Model>, index: Arc<dyn CodeIndex>) -> Shared {
         Shared {
             model: Arc::new(RwLock::new(model)),
+            adapters: Arc::new(RwLock::new(crate::subprocess::adapters::Adapters::default())),
             index,
             memory: Arc::new(Mutex::new(MemoryStore::open(&config.memory))),
             repo_map: Arc::new(OnceLock::new()),
@@ -162,13 +166,37 @@ impl Session {
         }
     }
 
+    /// Register a host-approved adapter; external CLIs are never enabled by default.
+    pub fn register_subprocess_adapter(
+        &mut self,
+        name: &str,
+        adapter: Arc<dyn crate::subprocess::adapters::Adapter>,
+    ) -> Result<(), crate::subprocess::Error> {
+        self.shared
+            .adapters
+            .write()
+            .map_err(|_| crate::subprocess::Error("adapter registry unavailable".into()))?
+            .register(name, adapter)
+    }
+
+    /// The caller has obtained explicit publication authorization for this session.
+    pub fn grant_publication(&mut self) {
+        self.permissions.authority.grant_publication();
+    }
+
     pub fn config(&self) -> &Config {
         &self.config
     }
 
     pub fn flows(&self) -> Vec<String> {
         let mut flows = self.library.flow_names();
-        flows.push("review-fix".into());
+        flows.extend([
+            "review-fix".into(),
+            "task".into(),
+            "task-plan".into(),
+            "task-commit".into(),
+            "recover-commit".into(),
+        ]);
         flows
     }
 
@@ -223,6 +251,12 @@ impl Session {
     /// Runs a flow to its end. The chat flow continues the session's
     /// conversation; any other starts a conversation of its own.
     pub fn run(&mut self, flow_name: &str, task: &str, io: &mut dyn Io, interrupt: &Interrupt) -> RunResult {
+        if flow_name == "recover-commit" {
+            return self.recover_commit(task, io, interrupt);
+        }
+        if matches!(flow_name, "task" | "task-plan" | "task-commit") {
+            return self.run_task(task, flow_name, io, interrupt);
+        }
         if flow_name == "review-fix" {
             interrupt.reset();
             return self.repair_review(task, io, interrupt);
@@ -233,7 +267,8 @@ impl Session {
     /// Runs one unit of a split: its flow on its task, with its own check,
     /// a lease on its files only, and edits refused outside them.
     pub fn run_unit(&mut self, unit: &Unit, io: &mut dyn Io, interrupt: &Interrupt) -> RunResult {
-        self.run_with(&unit.flow, &unit.task, Some(unit), io, interrupt)
+        interrupt.reset();
+        self.isolated_unit(unit, io, interrupt)
     }
 
     fn run_with(
@@ -568,6 +603,7 @@ fn ended(flow: &str, status: Status, why: &str, io: &mut dyn Io) -> RunResult {
         answer: String::new(),
         findings: None,
         checks: Vec::new(),
+        patch: None,
         files_changed: Vec::new(),
         before: std::collections::BTreeMap::new(),
         stats: Stats::default(),

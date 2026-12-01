@@ -68,10 +68,7 @@ impl Engine<'_> {
                 self.split(run);
                 Ok(())
             }
-            Harness::Merge => {
-                self.merge(run);
-                Ok(())
-            }
+            Harness::Merge => self.merge(run),
             Harness::Target => {
                 self.target(run);
                 Ok(())
@@ -376,8 +373,16 @@ impl Engine<'_> {
             let killed = output.as_ref().is_some_and(|out| {
                 crate::checks::assess(out).failure == Some(crate::checks::FailureClass::Regression)
                     && !check::severity(&out.text, false).broken
-                    && crate::checks::assertion_failed(&out.text)
+                    && self.config.languages.for_path(&path).is_some_and(|language| language.mutation_failed(&out.text))
             });
+            run.log.record(
+                "mutation",
+                &serde_json::json!({
+                    "path": path, "line": m.line, "from": m.from, "to": m.to,
+                    "outcome": if passes { "survived" } else if killed { "killed" } else { "inconclusive" },
+                    "diagnostic": output.as_ref().map(|out| check::digest(&out.text)),
+                }),
+            );
             if passes {
                 evidence.survived += 1;
             } else if killed {

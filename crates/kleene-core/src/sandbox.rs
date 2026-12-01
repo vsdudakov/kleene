@@ -32,6 +32,7 @@ impl Sandbox {
         if cfg!(target_os = "macos") {
             let mut command = Command::new("sandbox-exec");
             command.arg("-p").arg(self.profile()).arg(program).args(args).current_dir(root);
+            crate::process::isolate_outputs(&mut command, root);
             command
         } else {
             crate::process::program(program, args, root)
@@ -43,6 +44,7 @@ impl Sandbox {
         if cfg!(target_os = "macos") {
             let mut cmd = Command::new("sandbox-exec");
             cmd.arg("-p").arg(self.profile()).arg("sh").arg("-c").arg(command).current_dir(root);
+            crate::process::isolate_outputs(&mut cmd, root);
             cmd
         } else {
             crate::process::shell(command, root)

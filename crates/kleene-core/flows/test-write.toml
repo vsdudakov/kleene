@@ -1,5 +1,5 @@
 name = "test-write"
-system = "chat.md"
+system = "test-write.md"
 context = ["instructions", "repo_map", "memory"]
 start = "check"
 
@@ -20,6 +20,13 @@ step = "harness:gather"
 [states.write]
 step = "model"
 tools = ["read", "write", "edit", "symbol", "search", "outline"]
+prompt = "test-write.md"
+effort = "medium"
+max_tokens = 4096
+samples = 1
+[states.write_only]
+step = "model"
+tools = ["write", "edit"]
 prompt = "test-write.md"
 effort = "medium"
 max_tokens = 4096
@@ -49,6 +56,25 @@ to = "verify"
 from = "write"
 when = "turns >= 12 | loops >= 3"
 to = "stuck"
+[[rules]]
+from = "write"
+when = "since_edit >= 3"
+to = "write_only"
+require_tool = true
+note = "Use the implementation and test framework already shown. Write a new test module now; edit only a test file created during this run. The harness runs the checks."
+[[rules]]
+from = "write_only"
+when = "edit.applied"
+to = "verify"
+[[rules]]
+from = "write_only"
+when = "tries >= 2 | turns >= 12"
+to = "stuck"
+[[rules]]
+from = "write_only"
+to = "write_only"
+require_tool = true
+note = "Correct the rejected write/edit using its diagnostic. Only new test modules may change."
 [[rules]]
 from = "write"
 to = "write"

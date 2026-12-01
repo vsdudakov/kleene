@@ -2,7 +2,7 @@
 //! when it pays, and their results put together.
 
 use super::{diff, gather};
-use crate::engine::{Engine, Run};
+use crate::engine::{Engine, Run, Stop};
 use crate::events::{Answer, Event, Status, Tone};
 use crate::split::{self, Decision, Unit};
 use std::collections::BTreeSet;
@@ -19,12 +19,19 @@ impl Engine<'_> {
         } else {
             self.plan_units(run)
         };
-        let units = match units {
+        let mut units = match units {
             Ok(units) => units,
             Err(why) => return self.say(run, &format!("Kept sequential: {why}.")),
         };
         if let Decision::Sequential(why) = split::decide(units.len(), &self.config.split) {
             return self.say(run, &format!("Kept sequential: {why}."));
+        }
+        let snapshot = match crate::artifacts::snapshot::Snapshot::capture(&self.config.root) {
+            Ok(snapshot) => snapshot,
+            Err(e) => return self.say(run, &format!("Kept sequential: {e}")),
+        };
+        for unit in &mut units {
+            unit.baseline = Some(snapshot.id.clone());
         }
         let names: Vec<&str> = units.iter().map(|u| u.name.as_str()).collect();
         self.say(run, &format!("Running {} units in parallel: {}.", units.len(), names.join("; ")));
@@ -77,6 +84,7 @@ impl Engine<'_> {
             .map(|g| {
                 let files: Vec<String> = g.iter().map(|i| paths[*i].to_string()).collect();
                 Unit {
+                    baseline: None,
                     name: format!("review {}", files.join(", ")),
                     flow: "review".into(),
                     task: format!("{}\nFiles: {}", run.task.lines().next().unwrap_or_default(), files.join(", ")),
@@ -117,6 +125,7 @@ impl Engine<'_> {
             let files: Vec<String> =
                 g.iter().flat_map(|i| sets[*i].iter().cloned()).collect::<BTreeSet<_>>().into_iter().collect();
             units.push(Unit {
+                baseline: None,
                 name: format!("fix {}", tests.join(", ")),
                 flow: "fix".into(),
                 task: format!("{}\nFix only: {}", run.task, tests.join(", ")),
@@ -169,6 +178,7 @@ impl Engine<'_> {
         Ok(units
             .into_iter()
             .map(|u| Unit {
+                baseline: None,
                 name: u.goal.chars().take(40).collect(),
                 flow: "chat".into(),
                 task: format!("{}\nChange only: {}", u.goal, u.files.join(", ")),
@@ -187,16 +197,85 @@ impl Engine<'_> {
         self.index.symbol(path).into_iter().next().map(|h| h.path)
     }
 
-    pub(super) fn merge(&mut self, run: &mut Run<'_>) {
+    pub(super) fn merge(&mut self, run: &mut Run<'_>) -> Result<(), Stop> {
         if run.children.is_empty() {
-            return;
+            return Ok(());
+        }
+        if run.children.iter().any(|(_, r)| r.status != Status::Done) {
+            return Err(Stop::Stuck(format!(
+                "partial: {}; patches retained, main tree unchanged",
+                run.children
+                    .iter()
+                    .filter(|(_, r)| r.status != Status::Done)
+                    .map(|(u, r)| format!("{}: {}", u.name, r.reason.as_deref().unwrap_or("incomplete")))
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            )));
         }
         if run.children.iter().all(|(u, _)| u.flow == "review") {
             let answers: Vec<String> = run.children.iter().map(|(_, r)| r.answer.clone()).collect();
             let merged = split::merge_reviews(&answers);
             run.summary = Some(merged.clone());
             self.emit(run, Event::Answer { text: format!("{merged}\n\nOutcome: done") });
-            return;
+            return Ok(());
+        }
+        let check = run
+            .check
+            .clone()
+            .or_else(|| self.config.check.clone())
+            .or_else(|| self.config.languages.detect_check(&self.config.root))
+            .ok_or_else(|| Stop::Stuck("Merging changing branches requires a whole-task check".into()))?;
+        let mut obligations = Vec::new();
+        let mut combined = crate::workspace::Patch { base: String::new(), changes: std::collections::BTreeMap::new() };
+        for (unit, child) in &run.children {
+            let patch = child.patch.as_ref().ok_or_else(|| Stop::Stuck("Branch returned no isolated patch".into()))?;
+            patch.require_scope(&unit.files).map_err(Stop::Stuck)?;
+            if unit.baseline.as_ref().is_some_and(|id| id != &patch.base) {
+                return Err(Stop::Stuck("merge_conflict: branch baseline mismatch".into()));
+            }
+            if combined.base.is_empty() {
+                combined.base.clone_from(&patch.base);
+            }
+            if combined.base != patch.base {
+                return Err(Stop::Stuck("merge_conflict: branches used different baselines".into()));
+            }
+            for (path, change) in &patch.changes {
+                if combined.changes.insert(path.clone(), change.clone()).is_some() {
+                    return Err(Stop::Stuck(format!("merge_conflict: overlapping branch patches at {path}")));
+                }
+            }
+            for spec in &child.checks {
+                if !obligations.contains(spec) {
+                    obligations.push(spec.clone());
+                }
+            }
+        }
+        self.authorize_patch(&combined, run)?;
+        for path in combined.changes.keys() {
+            run.changes.keep(&self.config.root, path);
+        }
+        let applied = combined
+            .apply(&crate::workspace::ProjectTree(self.config.root.clone()))
+            .map_err(|e| Stop::Stuck(e.to_string()))?;
+        for path in applied {
+            if !run.context.shown.contains(&path) {
+                run.context.saw(&path);
+            }
+        }
+        let current =
+            crate::artifacts::snapshot::Snapshot::capture(&self.config.root).map_err(|e| Stop::Stuck(e.to_string()))?;
+        obligations.push(crate::artifacts::CheckSpec {
+            command: check,
+            additional: None,
+            base: current.id.clone(),
+            pins: std::collections::BTreeMap::new(),
+            requirement: run.task.clone(),
+        });
+        let report = crate::checks::batch::verify(self.config, &obligations, self.interrupt).map_err(Stop::Stuck)?;
+        report.require_success().map_err(Stop::Stuck)?;
+        if let Some(dir) = &self.config.runs_dir {
+            crate::artifacts::journal::save(&dir.join(format!("{}.merged-verification.json", run.id)), &report)
+                .map_err(|e| Stop::Stuck(e.to_string()))?;
         }
         let lines: Vec<String> = run
             .children
@@ -210,5 +289,6 @@ impl Engine<'_> {
         run.summary = Some(lines.join("\n"));
         let tone = if all_done { Tone::Info } else { Tone::Warning };
         self.emit(run, Event::Note { tone, text: lines.join("\n") });
+        Ok(())
     }
 }

@@ -20,6 +20,7 @@ pub struct Choices {
     pub protect: Vec<String>,
     pub mode: Mode,
     pub max_agents: usize,
+    pub write_branches: usize,
     pub replay_reasoning: bool,
     pub web: bool,
     pub sandbox: bool,
@@ -72,7 +73,11 @@ pub fn config(choices: Choices) -> Config {
             .collect(),
             network: choices.web,
         }),
-        split: SplitConfig { enabled: choices.split, ..SplitConfig::default() },
+        split: SplitConfig {
+            write_branches: choices.write_branches.max(1),
+            enabled: choices.split,
+            ..SplitConfig::default()
+        },
         root,
     }
 }

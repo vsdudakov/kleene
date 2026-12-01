@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-const KNOWN: &[&str] = &["samples", "effort", "context", "flow"];
+const KNOWN: &[&str] = &["samples", "effort", "context", "flow", "writers"];
 
 fn check_options(options: &BTreeMap<String, String>) -> Result<()> {
     if let Some(bad) = options.keys().find(|k| !KNOWN.contains(&k.as_str())) {
@@ -21,6 +21,11 @@ fn check_options(options: &BTreeMap<String, String>) -> Result<()> {
     }
     if let Some(e) = options.get("effort") {
         e.parse::<Effort>().map_err(anyhow::Error::msg)?;
+    }
+    if let Some(value) = options.get("writers")
+        && value.parse::<usize>().ok().is_none_or(|v| !(1..=24).contains(&v))
+    {
+        bail!("writers must be 1..24");
     }
     Ok(())
 }
@@ -85,7 +90,10 @@ impl InProcess {
             samples: self.options.get("samples").and_then(|s| s.parse().ok()),
             max_agents: 4,
             scratch_dir: Some(dir.with_extension("samples")),
-            split: kleene_core::config::SplitConfig::default(),
+            split: kleene_core::config::SplitConfig {
+                write_branches: self.options.get("writers").and_then(|s| s.parse().ok()).unwrap_or(1),
+                ..kleene_core::config::SplitConfig::default()
+            },
         }
     }
 }
@@ -120,9 +128,8 @@ impl Runner for InProcess {
                         kleene_core::Command::Answer { id: *id, answer: headless_answer(Mode::Auto, &event) },
                     );
                 }
-                if from == root {
-                    events.push(event);
-                }
+                // Child usage is part of task cost; root status is read separately.
+                events.push(event);
             }
             if let Some(result) = agents.last_result(root) {
                 break Some(result);
@@ -159,7 +166,9 @@ pub struct Process {
 
 impl Process {
     pub fn new(binary: PathBuf, options: BTreeMap<String, String>) -> Result<Process> {
-        check_options(&options)?;
+        let mut ordinary = options.clone();
+        let binary = ordinary.remove("binary").map_or(binary, PathBuf::from);
+        check_options(&ordinary)?;
         Ok(Process { binary, options })
     }
 }
@@ -169,18 +178,31 @@ impl Runner for Process {
         named("kleene-process", &self.options)
     }
 
+    fn isolated_process(&self) -> bool {
+        true
+    }
+
     fn available(&self) -> Result<(), String> {
         if self.binary.is_file() { Ok(()) } else { Err(format!("no kleene binary at {}", self.binary.display())) }
     }
 
     fn overrides(&self) -> BTreeMap<String, String> {
-        self.options.clone()
+        let mut options = self.options.clone();
+        if let Ok(bytes) = std::fs::read(&self.binary) {
+            options.insert("binary_sha256".into(), kleene_core::artifacts::snapshot::digest(&bytes));
+        }
+        options
     }
 
     fn run(&self, task: &Task, dir: &Path, timeout: Duration) -> AgentRun {
         let flow = self.options.get("flow").cloned().unwrap_or_else(|| task.kind.flow().to_string());
         let mut args: Vec<String> = vec!["run".into(), "--flow".into(), flow, "--json".into(), "--auto".into()];
-        for (k, flag) in [("samples", "--samples"), ("effort", "--effort"), ("context", "--context-tokens")] {
+        for (k, flag) in [
+            ("samples", "--samples"),
+            ("effort", "--effort"),
+            ("context", "--context-tokens"),
+            ("writers", "--write-branches"),
+        ] {
             if let Some(v) = self.options.get(k) {
                 args.extend([flag.to_string(), v.clone()]);
             }
@@ -190,11 +212,15 @@ impl Runner for Process {
         }
         args.push(prompt(task));
         let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-        let cmd = kleene_core::process::program(&self.binary.to_string_lossy(), &refs, dir);
+        let mut cmd = kleene_core::process::program(&self.binary.to_string_lossy(), &refs, dir);
+        crate::workspace::build_environment(&mut cmd, dir);
         let out = match kleene_core::process::run(cmd, timeout, &kleene_core::Interrupt::default()) {
             Ok(out) => out,
             Err(e) => return AgentRun { crash: Some(e.to_string()), ..AgentRun::default() },
         };
+        // Retain the root task's planning/acceptance failures as well as child logs.
+        // A task can stop before any legacy engine run creates its own journal.
+        super::keep_output(dir, "process", &out.text);
         let events: Vec<Event> = out.text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
         let result = events.iter().rev().find_map(|e| match e {
             Event::RunFinished { result } => Some(result.clone()),
