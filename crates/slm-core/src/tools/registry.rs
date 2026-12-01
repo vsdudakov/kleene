@@ -3,6 +3,7 @@
 
 use super::{CallContext, Outcome, ToolProvider, ToolSpec};
 use crate::model::ToolCall;
+use crate::tools::builtin::files::glob_match;
 use serde_json::Value;
 
 /// Whether a call may run.
@@ -37,7 +38,15 @@ impl ToolRegistry {
     /// cached prefix: a flow's model states that share a conversation should
     /// offer the same names.
     pub fn schemas(&self, offered: &[String]) -> Value {
-        offered.iter().filter_map(|n| self.find(n)).map(ToolSpec::schema).collect()
+        let mut out = Vec::new();
+        for o in offered {
+            if o.contains('*') {
+                out.extend(self.specs.iter().filter(|s| glob_match(o, &s.name)).map(ToolSpec::schema));
+            } else if let Some(s) = self.find(o) {
+                out.push(s.schema());
+            }
+        }
+        Value::Array(out)
     }
 
     pub fn find(&self, name: &str) -> Option<&ToolSpec> {
@@ -59,7 +68,8 @@ impl ToolRegistry {
         context: &mut CallContext,
     ) -> Outcome {
         let args = call.args();
-        let Some(spec) = self.find(&call.name).filter(|s| offered.contains(&s.name)).cloned() else {
+        let offers = |name: &str| offered.iter().any(|o| o == name || (o.contains('*') && glob_match(o, name)));
+        let Some(spec) = self.find(&call.name).filter(|s| offers(&s.name)).cloned() else {
             return Outcome::refused(format!("No tool `{}` here. Tools: {}.", call.name, offered.join(", ")));
         };
         if let Admission::Refuse(why) = gate.admit(&spec, &spec.title(&args), &args) {

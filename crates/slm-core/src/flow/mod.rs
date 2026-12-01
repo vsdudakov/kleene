@@ -261,7 +261,7 @@ fn step_of(s: &RawState, known: &Known<'_>) -> Result<Step, String> {
 }
 
 fn model_step(s: &RawState, known: &Known<'_>) -> Result<ModelStep, String> {
-    if let Some(t) = s.tools.iter().find(|t| !known.tools.contains(t)) {
+    if let Some(t) = s.tools.iter().find(|t| !t.contains('*') && !known.tools.contains(t)) {
         return Err(format!("no tool `{t}`"));
     }
     if let Some(p) = s.prompt.as_deref().filter(|p| !(known.fragment)(p)) {

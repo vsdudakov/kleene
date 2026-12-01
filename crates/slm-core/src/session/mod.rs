@@ -84,6 +84,8 @@ pub struct Session {
     kept: Option<SessionInfo>,
     /// One per chat turn, to go back to.
     turns: Vec<Turn>,
+    /// What went wrong while starting (an MCP server that did not start), told at the first command.
+    startup: Vec<String>,
 }
 
 /// Where a chat turn started: the conversation's length, and the files the
@@ -124,11 +126,18 @@ impl Session {
             Arc::clone(&shared.index),
             Arc::clone(&shared.memory),
         );
+        let mut startup = Vec::new();
         let mut providers: Vec<Box<dyn ToolProvider>> = vec![
             Box::new(builtin.sandboxed(config.sandbox.clone())),
             Box::new(crate::tools::processes::Processes::new(config.root.clone())),
             Box::new(crate::tools::web::Web::new(config.web)),
         ];
+        for server in crate::mcp::servers_in(&config.settings_files) {
+            match crate::mcp::McpClient::start(&server, &config.root) {
+                Ok(client) => providers.push(Box::new(client)),
+                Err(e) => startup.push(e),
+            }
+        }
         providers.extend(extra);
         let library = Library::new(config.flow_dirs.clone());
         let rules = crate::rules::Rules::load(&config.settings_files);
@@ -144,6 +153,7 @@ impl Session {
             told: Vec::new(),
             kept: None,
             turns: Vec::new(),
+            startup,
         }
     }
 
@@ -161,6 +171,9 @@ impl Session {
 
     /// Carries out one command; a run's events and questions go through `io`.
     pub fn handle(&mut self, command: Command, io: &mut dyn Io, interrupt: &Interrupt) {
+        for text in std::mem::take(&mut self.startup) {
+            io.emit(Event::Note { tone: Tone::Warning, text });
+        }
         match command {
             Command::Start { flow, task } => {
                 self.run(&flow, &task, io, interrupt);

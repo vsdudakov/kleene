@@ -20,6 +20,7 @@ pub mod hooks;
 pub mod instructions;
 pub mod interrupt;
 pub mod leases;
+pub mod mcp;
 pub mod memory;
 pub mod model;
 pub mod process;

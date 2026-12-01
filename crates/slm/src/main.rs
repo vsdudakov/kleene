@@ -86,6 +86,8 @@ enum Action {
         #[arg(long)]
         check: Option<String>,
     },
+    /// Serve the project's code index and memory as MCP tools on stdin and stdout.
+    Mcp,
     /// Run any flow headless.
     Run {
         #[arg(long, default_value = "chat")]
@@ -159,6 +161,10 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let mode = if cli.auto { Mode::Auto } else { Mode::AcceptEdits };
             let result = headless::run(settings::config(choices(check, protect, mode)), "fix", &task);
             Ok(exit(result.status))
+        }
+        Some(Action::Mcp) => {
+            slm_core::mcp::serve_project(&settings::config(choices(None, Vec::new(), asked)))?;
+            Ok(ExitCode::SUCCESS)
         }
         Some(Action::Review { base, check }) => {
             let config = settings::config(choices(check, Vec::new(), asked));
