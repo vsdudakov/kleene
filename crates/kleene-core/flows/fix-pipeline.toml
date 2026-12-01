@@ -67,8 +67,95 @@ step = "harness:rollback"
 [states.summary]
 step = "harness:summarize"
 
+# Environment/external failures cannot be repaired as application assertions.
+[states.environment_input]
+step = "person"
+ask = "The check cannot run with this environment. Restore the missing tool or configuration shown above, then confirm to retry."
+
+[states.external_input]
+step = "person"
+ask = "The check timed out or an external dependency failed. Restore access or adjust the task, then confirm to retry."
+
 # A task the check does not show (a bug no test catches, a feature) is
 # localized first, then given a regression check before code changes.
+[[rules]]
+from = "check"
+when = "(check.environment) & checks >= 3"
+to = "stuck"
+
+[[rules]]
+from = "check"
+when = "check.environment"
+to = "environment_input"
+
+[[rules]]
+from = "check"
+when = "(check.external | check.inconclusive) & checks >= 3"
+to = "stuck"
+
+[[rules]]
+from = "check"
+when = "check.external | check.inconclusive"
+to = "external_input"
+
+[[rules]]
+from = "recheck"
+when = "(check.environment) & checks >= 3"
+to = "stuck"
+
+[[rules]]
+from = "recheck"
+when = "check.environment"
+to = "environment_input"
+
+[[rules]]
+from = "recheck"
+when = "(check.external | check.inconclusive) & checks >= 3"
+to = "stuck"
+
+[[rules]]
+from = "recheck"
+when = "check.external | check.inconclusive"
+to = "external_input"
+
+[[rules]]
+from = "reproduced"
+when = "(check.environment) & checks >= 3"
+to = "stuck"
+
+[[rules]]
+from = "reproduced"
+when = "check.environment"
+to = "environment_input"
+
+[[rules]]
+from = "reproduced"
+when = "(check.external | check.inconclusive) & checks >= 3"
+to = "stuck"
+
+[[rules]]
+from = "reproduced"
+when = "check.external | check.inconclusive"
+to = "external_input"
+
+[[rules]]
+from = "environment_input"
+when = "person.declined"
+to = "stuck"
+
+[[rules]]
+from = "environment_input"
+to = "check"
+
+[[rules]]
+from = "external_input"
+when = "person.declined"
+to = "stuck"
+
+[[rules]]
+from = "external_input"
+to = "check"
+
 [[rules]]
 from = "check"
 when = "check.passes & task.asked"

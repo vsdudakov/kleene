@@ -5,6 +5,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// Flags a step may set. `model.outcome:<word>` is open-ended.
 pub const FLAGS: &[&str] = &[
+    "check.regression",
+    "check.environment",
+    "check.external",
+    "check.inconclusive",
     "check.proposed",
     "check.accepted",
     "check.passes",
@@ -42,7 +46,17 @@ pub const COUNTERS: &[&str] = &["tries", "turns", "edits", "checks", "loops", "s
 pub const OUTCOME_PREFIX: &str = "model.outcome:";
 
 /// Flags that describe the last check and last until the next one.
-const LASTING: &[&str] = &["check.passes", "check.fails", "check.worse", "check.unchanged", "check.broken"];
+const LASTING: &[&str] = &[
+    "check.passes",
+    "check.fails",
+    "check.worse",
+    "check.unchanged",
+    "check.broken",
+    "check.regression",
+    "check.environment",
+    "check.external",
+    "check.inconclusive",
+];
 
 /// Flags set once, when a run starts, that hold to its end.
 const RUN_LONG: &[&str] =

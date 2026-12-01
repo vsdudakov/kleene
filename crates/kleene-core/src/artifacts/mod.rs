@@ -1,9 +1,11 @@
 //! Immutable evidence and explicit ports for the sequential pipeline.
 pub mod journal;
 pub mod snapshot;
+pub mod verification;
 use serde::{Deserialize, Serialize};
 use snapshot::{Entry, Snapshot};
 use std::collections::BTreeMap;
+pub use verification::VerifyReport;
 
 pub type ArtifactId = u64;
 pub type Bindings = BTreeMap<String, ArtifactId>;
@@ -12,6 +14,7 @@ pub enum Kind {
     CheckSpec,
     CheckRun,
     Locations,
+    VerifyReport,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub enum Trust {
@@ -60,6 +63,8 @@ pub struct CheckRun {
     pub outcome: RunOutcome,
     pub execution: Execution,
     pub relevance: Relevance,
+    #[serde(default)]
+    pub failure: Option<crate::checks::FailureClass>,
     pub excerpt: String,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, schemars::JsonSchema)]
@@ -67,6 +72,7 @@ pub enum Artifact {
     CheckSpec(CheckSpec),
     CheckRun(CheckRun),
     Locations(Vec<String>),
+    VerifyReport(VerifyReport),
 }
 impl Artifact {
     pub fn kind(&self) -> Kind {
@@ -74,6 +80,7 @@ impl Artifact {
             Self::CheckSpec(_) => Kind::CheckSpec,
             Self::CheckRun(_) => Kind::CheckRun,
             Self::Locations(_) => Kind::Locations,
+            Self::VerifyReport(_) => Kind::VerifyReport,
         }
     }
 }
@@ -167,6 +174,7 @@ impl Kind {
             Self::CheckSpec => schemars::schema_for!(CheckSpec),
             Self::CheckRun => schemars::schema_for!(CheckRun),
             Self::Locations => schemars::schema_for!(Vec<String>),
+            Self::VerifyReport => schemars::schema_for!(VerifyReport),
         }
     }
     pub fn decode(self, value: serde_json::Value) -> Result<Artifact, serde_json::Error> {
@@ -174,6 +182,7 @@ impl Kind {
             Self::CheckSpec => serde_json::from_value(value).map(Artifact::CheckSpec),
             Self::CheckRun => serde_json::from_value(value).map(Artifact::CheckRun),
             Self::Locations => serde_json::from_value(value).map(Artifact::Locations),
+            Self::VerifyReport => serde_json::from_value(value).map(Artifact::VerifyReport),
         }
     }
 }

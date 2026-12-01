@@ -10,6 +10,7 @@ pub mod agents;
 pub mod artifacts;
 pub mod bench;
 pub mod budget;
+pub mod checks;
 pub mod code_index;
 pub mod commands;
 pub mod config;

@@ -172,11 +172,15 @@ impl Engine<'_> {
                 run.context.pinned = pipeline.spec()?.pins.keys().cloned().collect();
             }
         }
+        let assessment = crate::checks::assess(&out);
         let passes = out.success();
         let now = CheckRun { severity: check::severity(&out.text, passes), output: out.text, passes };
         let line = check::summary(&now.output);
         self.emit(run, Event::ToolFinished { title, ok: passes, view: ToolView::Summary(line) });
         read_check(&now, run);
+        if let Some(class) = assessment.failure {
+            run.facts.set(class.flag());
+        }
         run.facts.set_if("check.accepted", run.pipeline.as_ref().is_some_and(|p| p.evidence.base_run.is_some()));
         if run.stats.model_calls > 0 {
             let verdict = self.verdict(&command, &now, run);

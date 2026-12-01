@@ -57,6 +57,7 @@ impl CodeIndex for NoIndex {
 #[derive(Default)]
 struct Recorder {
     events: Vec<Event>,
+    reply: Option<Answer>,
 }
 
 impl Io for Recorder {
@@ -64,7 +65,7 @@ impl Io for Recorder {
         self.events.push(event);
     }
     fn answer(&mut self, _: u64) -> Answer {
-        Answer::Yes
+        self.reply.clone().unwrap_or(Answer::Yes)
     }
     fn mode(&mut self) -> Mode {
         Mode::Ask
@@ -543,4 +544,17 @@ fn source_probe_runs_through_the_language_adapter_and_original_obligation() {
     let (mut session, _) = session(tmp.path(), "test -f value.py", vec![probe, repair]);
     let result = session.run("fix-pipeline", "Fix value()", &mut Recorder::default(), &Interrupt::default());
     assert_eq!(result.status, Status::Done, "{result:?}");
+}
+
+#[test]
+fn unavailable_environment_requests_input_without_spending_model_calls() {
+    let tmp = tempfile::tempdir().unwrap();
+    fs::write(tmp.path().join("a.py"), "x = 1").unwrap();
+    let (mut session, _) = session(tmp.path(), "exit 127", vec![]);
+    let mut io = Recorder { reply: Some(Answer::Text { text: "Retry the check".into() }), ..Recorder::default() };
+    let result = session.run("fix-pipeline", "Fix a.py", &mut io, &Interrupt::default());
+    assert_eq!(result.status, Status::Stuck);
+    assert_eq!(result.stats.model_calls, 0);
+    assert_eq!(io.events.iter().filter(|e| matches!(e, Event::PersonAsked { .. })).count(), 2);
+    assert_eq!(fs::read_to_string(tmp.path().join("a.py")).unwrap(), "x = 1");
 }

@@ -127,7 +127,7 @@ What fails: the model reads and searches until the turn limit (8) without editin
 ## Subprocess delivery (approved v4 plan)
 
 Scope: A0–P5, in order. Do not mark a milestone accepted without its evidence.
-Implementation worktree: `codex/subprocess-pipelines`. The baseline `fix` remains
+Implementation uses ordinary branches in the main repository (no linked worktrees). The baseline `fix` remains
 available; the candidate is `fix-pipeline`. See ARCHITECTURE.md and
 `docs/design/subprocess-catalog-plan.md` for the contracts and acceptance gates.
 
@@ -174,7 +174,7 @@ Current implementation evidence (2026-12-01):
 - Follow-up P0 pair `p0-r2` was interrupted when the local model endpoint became
   unavailable (29 baseline and 23 candidate runs logged). It is **not** an
   acceptance result; see `bench/results/p0-r2-status.json`.
-- Latest local verification: 245 tests pass; workspace clippy with `-D warnings`
+- Latest local verification: 251 tests pass; workspace clippy with `-D warnings`
   passes. Regression coverage includes literal check arguments, verification
   after the last allowed model call, bounded reproduction, stable progress
   accounting, generated-source mapping and baseline artifact publication.
@@ -182,3 +182,14 @@ Current implementation evidence (2026-12-01):
   use literal program arguments; reproduction has an explicit model role and a
   bounded decision step. Contract definitions are checked at registration;
   historical outputs explicitly identify their retained snapshot.
+
+P1 implementation started on `codex/p1-verified-subprocesses` (draft PR):
+
+- [x] Verification reports name the template's complete obligation set and concrete
+  run IDs; missing, duplicate, stale, interrupted and foreign-environment passes
+  cannot complete a task.
+- [x] Classify regression, environment, external and inconclusive check failures;
+  the fix FSM asks for input for infrastructure failures with a bounded retry.
+- [ ] Dedicated test-writing acceptance with mutation evidence.
+- [ ] Review finding reproduction/repair and explicit finding resolution.
+- [ ] P1 development comparison and final review.

@@ -1,9 +1,7 @@
 //! P0: evidence around the existing fix engine, enabled by a versioned flow policy.
 use super::{Engine, Run, Stop};
 use crate::artifacts::snapshot::Snapshot;
-use crate::artifacts::{
-    Artifact, At, Bindings, CheckRun, CheckSpec, Execution, Kind, Relevance, RunOutcome, TaskState,
-};
+use crate::artifacts::{Artifact, At, Bindings, CheckRun, CheckSpec, Kind, RunOutcome, TaskState};
 use crate::flow::Step;
 use crate::flow::pipeline::Policy;
 use crate::subprocess::{Port, SnapshotRequirement, publish_observation};
@@ -135,12 +133,8 @@ impl Pipeline {
         if command != self.spec()?.command || additional != self.spec()?.additional.as_ref() {
             return Err(stuck("check command differs from accepted specification"));
         }
-        let outcome = match output.ended {
-            crate::process::Ended::Exited(0) => RunOutcome::Passed,
-            crate::process::Ended::Exited(_) => RunOutcome::Failed,
-            crate::process::Ended::TimedOut => RunOutcome::Timeout,
-            _ => RunOutcome::Inconclusive,
-        };
+        let assessment = crate::checks::assess(output);
+        let outcome = assessment.outcome;
         let diagnostic = !output.text.trim().is_empty() && outcome == RunOutcome::Failed;
         let inputs = Bindings::from([("spec".into(), spec)]);
         let outputs = publish_observation(
@@ -156,12 +150,9 @@ impl Pipeline {
                     code: before.id.clone(),
                     env: self.evidence.env.clone(),
                     outcome,
-                    execution: if matches!(output.ended, crate::process::Ended::Exited(_)) {
-                        Execution::Completed
-                    } else {
-                        Execution::Interrupted
-                    },
-                    relevance: if diagnostic { Relevance::DiagnosticObserved } else { Relevance::Uncertain },
+                    execution: assessment.execution,
+                    relevance: assessment.relevance,
+                    failure: assessment.failure,
                     excerpt: super::harness::check::digest(&output.text),
                 }),
             )]),
@@ -169,9 +160,26 @@ impl Pipeline {
         .map_err(stuck)?;
         let id = outputs["run"];
         self.evidence.ports.extend(outputs);
+        let report = publish_observation(
+            &mut self.evidence.state,
+            before,
+            "verify-report",
+            &Bindings::from([("run".into(), id), ("spec".into(), spec)]),
+            vec![
+                Port::new("run", Kind::CheckRun, SnapshotRequirement::Current),
+                Port::new("spec", Kind::CheckSpec, SnapshotRequirement::Historical),
+            ],
+            std::collections::BTreeMap::from([(
+                "report".into(),
+                Artifact::VerifyReport(crate::artifacts::VerifyReport { required: vec![spec], runs: vec![id] }),
+            )]),
+        )
+        .map_err(stuck)?;
+        self.evidence.ports.extend(report);
         let broken = crate::languages::checks::severity(&output.text, outcome == RunOutcome::Passed).broken;
         let expected_build_failure = crate::languages::checks::requests_build_repair(task);
         if self.evidence.base_run.is_none()
+            && assessment.failure == Some(crate::checks::FailureClass::Regression)
             && outcome == RunOutcome::Failed
             && (initial || !broken || expected_build_failure)
         {
@@ -211,6 +219,20 @@ impl Pipeline {
     }
     pub fn success(&self, current: &Snapshot) -> Result<(), Stop> {
         self.pins_match(current)?;
+        let report = self
+            .evidence
+            .state
+            .resolve(&self.evidence.ports, "report", Kind::VerifyReport, At::Current(&current.id))
+            .map_err(stuck)?;
+        let Artifact::VerifyReport(report) = &report.value else { unreachable!() };
+        report
+            .require_success(
+                &self.evidence.state,
+                &[self.evidence.spec.ok_or_else(|| stuck("missing check"))?],
+                current,
+                &self.evidence.env,
+            )
+            .map_err(stuck)?;
         let record = self
             .evidence
             .state
