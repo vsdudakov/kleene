@@ -558,3 +558,25 @@ fn only_a_run_its_check_passed_after_the_last_change_is_kept_for_training() {
     assert_eq!(result.status, Status::Done);
     assert!(!tmp.path().join(".kleene/trajectories").exists(), "nothing checked it: not kept");
 }
+
+#[test]
+fn answers_are_sampled_only_after_an_edit_that_applied_and_failed() {
+    let tmp = tempfile::tempdir().unwrap();
+    fs::write(tmp.path().join("a.txt"), "state = broken\n").unwrap();
+    let replies = vec![
+        Reply { tool_calls: vec![call("1", "read", &json!({"path": "a.txt"}))], ..Reply::default() },
+        Reply {
+            tool_calls: vec![call("2", "edit", &json!({"path": "a.txt", "old": "broken", "new": "fixed"}))],
+            ..Reply::default()
+        },
+    ];
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let model = Box::new(Scripted { replies: Mutex::new(replies), seen });
+    let mut config = config(tmp.path(), "grep -q 'state = fixed' a.txt || (echo 'FAIL a.txt'; exit 1)");
+    config.samples = Some(3);
+    let mut session = Session::with_parts(config, model, Arc::new(NoIndex), Vec::new());
+    let result =
+        session.run("fix", "Fix it.", &mut InMode { mode: Mode::Auto, events: Vec::new() }, &Interrupt::default());
+    assert_eq!(result.status, Status::Done, "{result:?}");
+    assert_eq!(result.stats.model_calls, 2, "a read is no failed edit: nothing sampled");
+}

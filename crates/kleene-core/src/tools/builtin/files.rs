@@ -77,6 +77,31 @@ pub struct Applied {
     pub line: usize,
 }
 
+/// Lines shown around the closest match of a missed edit.
+const EXCERPT_AROUND: usize = 6;
+
+/// The lines of `text` around where `old`'s first line comes closest
+/// (most of its words in common), numbered: a fresh copy to edit from.
+pub fn nearest_excerpt(text: &str, old: &str) -> Option<String> {
+    let first = old.lines().map(str::trim).find(|l| !l.is_empty())?;
+    let words = |l: &str| -> Vec<String> {
+        l.split(|c: char| !(c.is_alphanumeric() || c == '_')).filter(|w| !w.is_empty()).map(String::from).collect()
+    };
+    let wanted = words(first);
+    let lines: Vec<&str> = text.lines().collect();
+    let (best, score) = lines
+        .iter()
+        .enumerate()
+        .map(|(i, l)| (i, words(l).iter().filter(|w| wanted.contains(w)).count()))
+        .max_by_key(|(i, score)| (*score, std::cmp::Reverse(*i)))?;
+    if score == 0 {
+        return None;
+    }
+    let (from, to) = (best.saturating_sub(EXCERPT_AROUND), (best + EXCERPT_AROUND + 1).min(lines.len()));
+    let width = to.to_string().len();
+    Some((from..to).map(|i| format!("{:>width$} | {}", i + 1, lines[i])).collect::<Vec<_>>().join("\n"))
+}
+
 /// Whether `after` keeps every line of `before`, unchanged and in order:
 /// the change only inserted lines.
 pub fn only_adds(before: &str, after: &str) -> bool {
@@ -234,9 +259,15 @@ impl Builtin {
         let applied = match apply_edit(&text, old, new).or_else(|count| apply_loosely(&text, old, new).ok_or(count)) {
             Ok(applied) => applied,
             Err(count) => {
-                return Outcome::failed(format!(
+                let mut why = format!(
                     "`old` occurs {count} times in {path}; copy it exactly from the file, with enough lines to be unique."
-                ));
+                );
+                if count == 0
+                    && let Some(excerpt) = nearest_excerpt(&text, old)
+                {
+                    why.push_str(&format!("\nThe file where it comes closest, as it is now:\n```\n{excerpt}\n```"));
+                }
+                return Outcome::failed(why);
             }
         };
         // A test file may grow (new tests, imports, cases) but no line of it
@@ -476,5 +507,22 @@ mod tests {
         let out = b.edit(&serde_json::json!({"path": "tests/test_a.py", "old": "import unittest\n", "new": "import unittest\nimport math\n"}), &cx);
         assert!(!out.ok);
         assert_eq!(fs::read_to_string(tmp.path().join("tests/test_a.py")).unwrap(), original);
+    }
+
+    #[test]
+    fn an_edit_that_misses_shows_the_file_where_it_meant() {
+        let tmp = tempfile::tempdir().unwrap();
+        let text: String = (1..=40)
+            .map(|i| format!("line {i}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+            .replace("line 20", "    total = price * qty");
+        fs::write(tmp.path().join("a.py"), &text).unwrap();
+        let b = tester(tmp.path(), Vec::new());
+        let cx = CallContext::new(crate::interrupt::Interrupt::default());
+        let out = b.edit(&serde_json::json!({"path": "a.py", "old": "total = price * quantity", "new": "x"}), &cx);
+        assert!(!out.ok);
+        assert!(out.for_model.contains("20 |     total = price * qty"), "{}", out.for_model);
+        assert!(!out.for_model.contains(" 2 | line 2\n"), "only around the place: {}", out.for_model);
     }
 }

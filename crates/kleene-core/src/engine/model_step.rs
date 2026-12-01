@@ -27,8 +27,10 @@ impl Engine<'_> {
         self.prepare(step, run);
         let mut reply = self.ask(step, run)?;
         let samples = self.config.samples.unwrap_or(step.samples);
-        // Only once the first answer did not do it: easy fixes stay one call.
-        let retrying = run.stats.model_calls > 1;
+        // The budget grows only where one answer was not enough: an edit that
+        // applied and left the check failing. Easy fixes stay one call; a
+        // missed edit is repaired from a fresh excerpt instead.
+        let retrying = run.facts.flag("check.fails") && run.facts.counter("edits") > 0;
         if samples > 1 && retrying && run.check.is_some() && !reply.interrupted {
             reply = self.best_of(step, run, reply, samples);
         }

@@ -191,8 +191,25 @@ pub(super) fn hints(seen: &[String], located: &[String], n: usize) -> Vec<Option
             places.push(p);
         }
     }
-    (0..n).map(|i| places.get(i).map(|p| format!("Look first at `{p}`: the change is most likely there."))).collect()
+    // Different hypotheses, not only different places: each extra answer
+    // gets another way the last edit could have gone wrong, then a place.
+    (0..n)
+        .map(|i| {
+            let strategy = STRATEGIES[i % STRATEGIES.len()];
+            Some(match places.get(i) {
+                Some(p) => format!("{strategy} Look first at `{p}`."),
+                None => strategy.to_string(),
+            })
+        })
+        .collect()
 }
+
+/// Ways the last edit could have been wrong, one per extra answer.
+const STRATEGIES: &[&str] = &[
+    "Suppose the cause is not where you edited: it may be in what calls that code or in what it calls.",
+    "Suppose your change was right but not enough: another place needs the same kind of change.",
+    "Suppose you misread what is expected: re-read the failing assertion and the rule that produces the expected value.",
+];
 
 /// Applies the edits straight to the files; the files as they were, or
 /// `None` (with nothing left changed) when one does not apply.
@@ -265,10 +282,15 @@ mod tests {
     fn each_extra_answer_is_sent_to_another_place() {
         let seen = vec!["tests/a_test.py".to_string(), "src/a.py".to_string(), "src/b.py".to_string()];
         let hints = hints(&seen, &["src/c.py".into(), "src/a.py".into()], 4);
-        assert!(hints[0].as_deref().unwrap().contains("`src/b.py`"));
-        assert!(hints[1].as_deref().unwrap().contains("`src/a.py`"));
-        assert!(hints[2].as_deref().unwrap().contains("`src/c.py`"));
-        assert_eq!(hints[3], None);
+        assert!(hints[0].as_deref().unwrap().contains("`src/b.py`") && hints[0].as_deref().unwrap().contains("calls"));
+        assert!(
+            hints[1].as_deref().unwrap().contains("`src/a.py`")
+                && hints[1].as_deref().unwrap().contains("another place")
+        );
+        assert!(
+            hints[2].as_deref().unwrap().contains("`src/c.py`") && hints[2].as_deref().unwrap().contains("assertion")
+        );
+        assert!(hints[3].as_deref().is_some_and(|h| !h.contains('`')), "a hypothesis without a place");
     }
 
     #[test]

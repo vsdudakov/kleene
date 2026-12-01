@@ -295,7 +295,13 @@ question marks it ⏸ and says so in the footer; it is answered in its view.
   memory over stdio.
 - **Samples** (`engine/samples.rs`): a model state's `samples = N` (or
   `--samples N`) asks N answers at once from its second call on and keeps
-  the first whose edits make the check pass (else the first that edits). An
+  the first whose edits make the check pass (else the first that edits). The
+  budget is adaptive: one answer first; a missed edit (its `old` not in the
+  file) is answered with a fresh excerpt where it comes closest, not more
+  answers; only an edit that applied and left the check failing brings the
+  extra answers, each with another hypothesis (the cause is in the callers or
+  callees; the change was right but not enough; the expectation was
+  misread) and a different place to look. An
   answer is tried only when the gate would let each of its edits through
   without a question or a refusal (mode, rules, a unit's files, protected
   files), and then in a copy of the project of its own (`Config.scratch_dir`;
