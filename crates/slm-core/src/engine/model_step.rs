@@ -26,8 +26,7 @@ impl Engine<'_> {
         self.prepare(step, run);
         let mut reply = self.ask(step, run)?;
         let samples = self.config.samples.unwrap_or(step.samples);
-        if samples > 1 && run.check.is_some() && reply.tool_calls.iter().any(|c| c.name == "edit") && !reply.interrupted
-        {
+        if samples > 1 && run.check.is_some() && !reply.interrupted {
             reply = self.best_of(step, run, reply, samples);
         }
         self.read_reply(&reply, run);
