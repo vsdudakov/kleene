@@ -31,10 +31,12 @@ pub fn read_events(output: &str) -> (String, Metrics) {
             "step_finish" => {
                 m.model_calls += 1;
                 let tokens = &part["tokens"];
-                m.prompt_tokens += tokens["input"].as_u64().unwrap_or(0);
+                // `input` leaves out what the cache served: the prompt is both.
+                let cached = tokens["cache"]["read"].as_u64().unwrap_or(0);
+                m.prompt_tokens += tokens["input"].as_u64().unwrap_or(0) + cached;
                 m.completion_tokens +=
                     tokens["output"].as_u64().unwrap_or(0) + tokens["reasoning"].as_u64().unwrap_or(0);
-                m.cached_tokens += tokens["cache"]["read"].as_u64().unwrap_or(0);
+                m.cached_tokens += cached;
             }
             _ => {}
         }
@@ -92,7 +94,7 @@ mod tests {
         .join("\n");
         let (answer, m) = read_events(&out);
         assert_eq!(answer, "bug at src/a.rs:7");
-        assert_eq!((m.model_calls, m.prompt_tokens, m.completion_tokens, m.cached_tokens), (1, 1200, 50, 1000));
+        assert_eq!((m.model_calls, m.prompt_tokens, m.completion_tokens, m.cached_tokens), (1, 2200, 50, 1000));
         assert_eq!(m.tool_calls["read"], 1);
     }
 }
