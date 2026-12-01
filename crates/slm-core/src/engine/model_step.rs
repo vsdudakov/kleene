@@ -77,7 +77,9 @@ impl Engine<'_> {
         let mut replies = vec![first];
         replies.extend(self.more_answers(&request, samples - 1));
         run.stats.model_calls += samples - 1;
-        match self.passing(&replies, run) {
+        // The first that passes; else the first that edits at all; else the first.
+        let edits = replies.iter().position(|r| r.tool_calls.iter().any(|c| c.name == "edit"));
+        match self.passing(&replies, run).or(edits) {
             Some(i) => replies.swap_remove(i),
             None => replies.swap_remove(0),
         }
