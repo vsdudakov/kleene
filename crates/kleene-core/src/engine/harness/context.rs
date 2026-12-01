@@ -210,7 +210,7 @@ pub fn attach(root: &Path, text: &str, index: &dyn CodeIndex, whole_lines: usize
             parts.push(snippet);
         }
     }
-    if m.paths.is_empty() && asks_for_change(text) {
+    if m.paths.is_empty() && asks_for_change(text) && !asks_for_operation(text) {
         let files = crate::code_index::project_files(root);
         let located = super::locate::locate(root, &files, text, LOCATED);
         if !located.is_empty() {
@@ -352,5 +352,35 @@ mod tests {
         {
             assert!(!asks_for_operation(not_op), "{not_op}");
         }
+    }
+
+    #[test]
+    fn an_operation_gets_no_related_files() {
+        struct NoIndex;
+        impl CodeIndex for NoIndex {
+            fn symbol(&self, _: &str) -> Vec<crate::code_index::Hit> {
+                Vec::new()
+            }
+            fn usages(&self, _: &str) -> Vec<crate::code_index::Hit> {
+                Vec::new()
+            }
+            fn implementations(&self, _: &str) -> Vec<crate::code_index::Hit> {
+                Vec::new()
+            }
+            fn outline(&self, _: &str) -> Vec<String> {
+                Vec::new()
+            }
+            fn search(&self, _: &str) -> Vec<crate::code_index::Hit> {
+                Vec::new()
+            }
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("main.rs"), "fn update_main_branch() {}\n").unwrap();
+        std::process::Command::new("git").args(["init", "-q"]).current_dir(tmp.path()).output().unwrap();
+        std::process::Command::new("git").args(["add", "-A"]).current_dir(tmp.path()).output().unwrap();
+        let (block, _) = attach(tmp.path(), "update the project to the latest main branch", &NoIndex, 200);
+        assert!(!block.contains("Files most related"), "{block}");
+        let (block, _) = attach(tmp.path(), "Fix update_main_branch so it skips empty branches", &NoIndex, 200);
+        assert!(block.contains("Files most related") || block.contains("main.rs"), "{block}");
     }
 }

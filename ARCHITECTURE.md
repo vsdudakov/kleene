@@ -80,7 +80,7 @@ function in `text::style`.
    block, so the model does not spend turns finding them: each definition
    with its source (doc comments included, up to the next item). Where a
    message that asks for a change names no file, the three files whose words
-   it uses most (BM25 over identifiers split at case changes and underscores,
+   it uses most (BM25 over identifiers split at case changes and underscores; not for an operation such as git, a build or cleaning the tree,
    `harness/locate.rs`) are listed with their outlines. Memory lines that
    share words with the question are put next to it as `From memory:`.
 4. `work` (a model state) makes one call with the state's tools. Its reply is
