@@ -11,6 +11,8 @@ use std::sync::LazyLock;
 const SOURCE: &[&str] = &[".rs", ".py", ".ts", ".tsx", ".js", ".jsx"];
 const DEFINITIONS: &[&str] = &["function", "method", "class", "struct", "interface", "type", "enum", "trait"];
 const MOST_NAMES: usize = 15;
+/// Files shown by their words alone, where nothing names one.
+const LOCATED: usize = 3;
 
 static PATH: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"([\w./-]+\.(?:rs|py|tsx?|jsx?))(?::(\d+))?").expect("valid regex"));
@@ -94,6 +96,14 @@ pub fn gather(
         if root.join(&path).is_file() {
             let line = c.get(2).and_then(|l| l.as_str().parse::<usize>().ok());
             focus.add(&path, line.map(|l| (l.saturating_sub(WINDOW), l + WINDOW)));
+        }
+    }
+    // Nothing names a place (a check that passes, a feature): the files whose
+    // words the task uses.
+    if focus.files.is_empty() {
+        let files = crate::code_index::project_files(root);
+        for path in super::locate::locate(root, &files, task, LOCATED) {
+            focus.add(&path, None);
         }
     }
     let named: Vec<String> = focus.files.clone();

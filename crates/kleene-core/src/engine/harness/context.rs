@@ -7,6 +7,8 @@ use std::path::Path;
 use std::sync::LazyLock;
 
 const MOST_SYMBOLS: usize = 8;
+/// Files suggested by their words where the message names none.
+const LOCATED: usize = 3;
 const HITS_PER_SYMBOL: usize = 3;
 const WHOLE_FILE_CHARS: usize = 6_000;
 /// Definitions shown with their source, and how many lines of it.
@@ -139,6 +141,19 @@ pub fn attach(root: &Path, text: &str, index: &dyn CodeIndex, whole_lines: usize
     for hit in hits.iter().filter(|h| !whole.contains(&h.path)).take(SNIPPETS) {
         if let Some(snippet) = snippet(root, &hit.path, hit.line) {
             parts.push(snippet);
+        }
+    }
+    if m.paths.is_empty() && asks_for_change(text) {
+        let files = crate::code_index::project_files(root);
+        let located = super::locate::locate(root, &files, text, LOCATED);
+        if !located.is_empty() {
+            let mut block = String::from("Files most related to the message (their symbols):");
+            for path in &located {
+                let outline = index.outline(path);
+                let lines = if outline.is_empty() { "(no symbols indexed)".into() } else { outline.join("\n") };
+                block.push_str(&format!("\n### {path}\n{lines}"));
+            }
+            parts.push(block);
         }
     }
     if parts.is_empty() {

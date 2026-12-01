@@ -6,6 +6,7 @@ pub mod diagnostics;
 pub mod diff;
 pub mod gather;
 pub mod imports;
+pub mod locate;
 pub mod review;
 mod split;
 
