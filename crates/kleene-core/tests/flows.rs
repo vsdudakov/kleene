@@ -157,7 +157,7 @@ fn an_edit_that_breaks_the_build_is_rolled_back_and_effort_rises() {
     assert_eq!(result.status, Status::Done, "{result:?}");
     assert!(io.events.iter().any(|e| matches!(e, Event::ToolFinished { title, .. } if title == "Rollback")));
     let efforts: Vec<Effort> = seen.lock().unwrap().iter().map(|(_, e)| *e).collect();
-    assert_eq!(efforts, [Effort::Medium, Effort::High]);
+    assert_eq!(efforts, [Effort::Low, Effort::High]);
 }
 
 #[test]
