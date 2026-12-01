@@ -25,7 +25,7 @@ step = "harness:merge"
 
 [states.work]
 step = "model"
-tools = ["read", "edit", "write", "shell", "symbol", "usages", "implementations", "outline", "search",
+tools = ["read", "edit", "write", "shell", "symbol", "usages", "implementations", "outline", "search", "literals", "matches",
          "memory_get", "memory_set", "memory_replace", "todo",
          "process_start", "process_output", "process_stop", "fetch", "*__*"]
 diagnostics = true

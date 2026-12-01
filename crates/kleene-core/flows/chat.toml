@@ -10,7 +10,7 @@ step = "harness:context"
 
 [states.work]
 step = "model"
-tools = ["read", "edit", "write", "shell", "symbol", "usages", "implementations", "outline", "search",
+tools = ["read", "edit", "write", "shell", "symbol", "usages", "implementations", "outline", "search", "literals", "matches",
          "memory_get", "memory_set", "memory_replace", "todo",
          "process_start", "process_output", "process_stop", "fetch", "start_agent", "agent_result", "*__*"]
 diagnostics = true

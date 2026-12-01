@@ -1,5 +1,6 @@
 //! The harness steps: the work a flow gives to code instead of the model.
 
+pub mod candidates;
 pub mod check;
 pub mod context;
 pub mod diagnostics;

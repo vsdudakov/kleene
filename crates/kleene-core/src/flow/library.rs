@@ -93,6 +93,8 @@ mod tests {
             "fetch",
             "start_agent",
             "agent_result",
+            "literals",
+            "matches",
         ]
         .iter()
         .map(|s| (*s).to_string())

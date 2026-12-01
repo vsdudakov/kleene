@@ -63,7 +63,38 @@ fn name_only(what: &str) -> Value {
     object(&json!({"name": {"type": "string", "description": what}}), &["name"])
 }
 
+/// Candidates shown per page, at most.
+const PAGE: usize = 60;
+
 impl Builtin {
+    /// `literals` and `matches`: the harness's own searches, paged.
+    fn candidates(&self, name: &str, args: &Value) -> Outcome {
+        use crate::engine::harness::candidates;
+        let list = |key: &str| -> Vec<String> {
+            args.get(key)
+                .and_then(Value::as_array)
+                .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
+                .unwrap_or_default()
+        };
+        let number = |key: &str, default: usize| args.get(key).and_then(Value::as_u64).map_or(default, |n| n as usize);
+        let (offset, limit) = (number("offset", 0), number("limit", PAGE).clamp(1, PAGE));
+        let files = crate::code_index::project_files(&self.root);
+        let found = if name == "literals" {
+            Ok(candidates::literals(&self.root, &files, &list("globs"), &list("exclude_calls"), 2))
+        } else {
+            let pattern = args.get("pattern").and_then(Value::as_str).unwrap_or_default();
+            let literal = args.get("literal").and_then(Value::as_bool).unwrap_or(false);
+            candidates::matches(&self.root, &files, &list("globs"), pattern, literal)
+        };
+        match found {
+            Ok(found) => Outcome::done(
+                candidates::page(&found, offset, limit),
+                crate::tools::ToolView::Summary(format!("{} found", found.len())),
+            ),
+            Err(why) => Outcome::failed(format!("The pattern does not parse: {why}")),
+        }
+    }
+
     /// Runs the model's shell commands in `sandbox`.
     pub fn sandboxed(mut self, sandbox: Option<crate::sandbox::Sandbox>) -> Builtin {
         self.sandbox = sandbox;
@@ -162,6 +193,28 @@ impl ToolProvider for Builtin {
                 ),
             ),
             spec(
+                "literals",
+                "Literals",
+                Observe,
+                Some("globs"),
+                "String literals in the files the globs select (all source when empty), with path:line, leaving out those inside the calls named in exclude_calls (e.g. [\"t\", \"tr!\"]). For finding text that is not translated, not configurable, or hardcoded. Paged: offset, limit.",
+                object(
+                    &json!({"globs": {"type": "array", "items": s}, "exclude_calls": {"type": "array", "items": s}, "offset": n, "limit": n}),
+                    &[],
+                ),
+            ),
+            spec(
+                "matches",
+                "Matches",
+                Observe,
+                Some("pattern"),
+                "Lines that match a pattern (a regex, or exact text with literal: true) in the files the globs select, with path:line. Paged: offset, limit.",
+                object(
+                    &json!({"pattern": s, "literal": {"type": "boolean"}, "globs": {"type": "array", "items": s}, "offset": n, "limit": n}),
+                    &["pattern"],
+                ),
+            ),
+            spec(
                 "start_agent",
                 "Agent",
                 Observe,
@@ -217,6 +270,7 @@ impl ToolProvider for Builtin {
             "memory_get" | "memory_set" | "memory_replace" => self.remember(name, args),
             "todo" => todo(args),
             "start_agent" | "agent_result" => Outcome::failed("Agents are started by the engine, not here."),
+            "literals" | "matches" => self.candidates(name, args),
             _ => return None,
         };
         Some(outcome)

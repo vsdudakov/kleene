@@ -477,7 +477,12 @@ no substitution anywhere it would run: `$(…)`, `${…}` and backticks inside
 double quotes as well as outside, `<(…)`, heredocs and here-strings, `$'…'`
 or an escape outside quotes; single-quoted text is literal. What cannot be
 proved to only read asks. It runs without asking: `tools::read_only`),
-`memory_get`, `memory_set`, `memory_replace`.
+`memory_get`, `memory_set`, `memory_replace`; and the harness's own
+searches, offered in chat and work instead of model-written regexes:
+`literals` (string literals of the files some globs select, with path:line,
+leaving out those inside named calls such as `t(…)` or `tr!(…)`, read with a
+tokenizer that knows strings and comments per language) and `matches` (lines
+matching a regex or exact text), both paged (`harness/candidates.rs`).
 
 The tool list is part of the request prefix: model states that share one
 conversation should offer the same tools, or each change of state costs the
