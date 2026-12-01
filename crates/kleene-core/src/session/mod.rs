@@ -47,7 +47,9 @@ pub struct Shared {
 impl Shared {
     /// The configured endpoint, with `ast-index` brought up to date in the background.
     pub fn new(config: &Config) -> Shared {
-        let model: Arc<dyn Model> = Arc::new(HttpModel::new(&config.endpoint.base_url, &config.endpoint.model));
+        let profile = crate::model::profile::Profile::load(&config.settings_files, &config.endpoint.model);
+        let model: Arc<dyn Model> =
+            Arc::new(HttpModel::new(&config.endpoint.base_url, &config.endpoint.model).with_profile(profile));
         Shared::from_parts(config, model, Arc::new(AstIndex::prepare(&config.root)))
     }
 
@@ -117,7 +119,10 @@ impl Session {
     }
 
     /// A session that shares its model, index, memory and leases with others.
-    pub fn with_shared(config: Config, shared: &Shared, extra: Vec<Box<dyn ToolProvider>>) -> Session {
+    pub fn with_shared(mut config: Config, shared: &Shared, extra: Vec<Box<dyn ToolProvider>>) -> Session {
+        // The model's profile may ask for its reasoning back in the history.
+        config.replay_reasoning |=
+            crate::model::profile::Profile::load(&config.settings_files, &config.endpoint.model).replay_reasoning;
         let builtin = Builtin::new(
             config.root.clone(),
             config.protect.clone(),
@@ -189,7 +194,8 @@ impl Session {
             Command::SetModel { model } => {
                 self.config.endpoint.model.clone_from(&model);
                 if let Ok(mut shared) = self.shared.model.write() {
-                    *shared = Arc::new(HttpModel::new(&self.config.endpoint.base_url, &model));
+                    let profile = crate::model::profile::Profile::load(&self.config.settings_files, &model);
+                    *shared = Arc::new(HttpModel::new(&self.config.endpoint.base_url, &model).with_profile(profile));
                 }
                 let mode = io.mode();
                 io.emit(self.settings(mode));

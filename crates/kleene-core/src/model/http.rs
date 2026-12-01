@@ -11,6 +11,7 @@ pub struct HttpModel {
     base_url: String,
     model: String,
     agent: ureq::Agent,
+    profile: super::profile::Profile,
 }
 
 impl HttpModel {
@@ -19,7 +20,18 @@ impl HttpModel {
             .timeout_connect(Duration::from_secs(10))
             .timeout_read(Duration::from_secs(600))
             .build();
-        HttpModel { base_url: base_url.trim_end_matches('/').to_string(), model: model.to_string(), agent }
+        HttpModel {
+            base_url: base_url.trim_end_matches('/').to_string(),
+            model: model.to_string(),
+            agent,
+            profile: super::profile::Profile::default(),
+        }
+    }
+
+    /// The model's profile: how requests are shaped for it.
+    pub fn with_profile(mut self, profile: super::profile::Profile) -> HttpModel {
+        self.profile = profile;
+        self
     }
 
     /// The models the endpoint serves.
@@ -36,19 +48,27 @@ impl HttpModel {
     }
 
     fn body(&self, request: &Request<'_>) -> Value {
+        let p = &self.profile;
+        let max_tokens = p.max_tokens.map_or(request.max_tokens, |cap| request.max_tokens.min(cap));
         let mut body = json!({
             "model": self.model,
             "messages": request.messages,
-            "max_tokens": request.max_tokens,
-            "temperature": 1.0,
-            "top_p": 1.0,
-            "reasoning_effort": request.effort.as_str(),
+            "max_tokens": max_tokens,
             "stream": true,
             "stream_options": {"include_usage": true},
         });
+        if let Some(t) = p.temperature {
+            body["temperature"] = json!(t);
+        }
+        if let Some(t) = p.top_p {
+            body["top_p"] = json!(t);
+        }
+        if let Some(field) = &p.effort_field {
+            body[field.as_str()] = json!(p.effort(request.effort));
+        }
         if request.tools.as_array().is_some_and(|t| !t.is_empty()) {
             body["tools"] = request.tools.clone();
-            if request.require_tool {
+            if request.require_tool && p.tool_choice {
                 body["tool_choice"] = Value::String("required".into());
             }
         }
@@ -150,5 +170,38 @@ mod tests {
         let stopped = Interrupt::default();
         stopped.raise();
         assert!(read_stream(text.as_bytes(), &stopped, &mut |_| {}).unwrap().interrupted);
+    }
+
+    #[test]
+    fn the_profile_shapes_the_request_and_defaults_to_today_s() {
+        let tools = serde_json::json!([{"type": "function", "function": {"name": "edit"}}]);
+        let messages = [serde_json::json!({"role": "user", "content": "x"})];
+        let request = Request {
+            messages: &messages,
+            tools: &tools,
+            effort: super::super::Effort::High,
+            max_tokens: 8192,
+            require_tool: true,
+        };
+        let plain = HttpModel::new("http://h/v1", "m").body(&request);
+        assert_eq!((plain["temperature"].as_f64(), plain["top_p"].as_f64()), (Some(1.0), Some(1.0)));
+        assert_eq!(plain["reasoning_effort"], "high");
+        assert_eq!(plain["tool_choice"], "required");
+        assert_eq!(plain["max_tokens"], 8192);
+        let profile: super::super::profile::Profile = serde_json::from_value(serde_json::json!({
+            "temperature": 0.2, "top_p": null, "efforts": {"high": "max"}, "tool_choice": false, "max_tokens": 4096
+        }))
+        .unwrap();
+        let shaped = HttpModel::new("http://h/v1", "m").with_profile(profile).body(&request);
+        assert_eq!(shaped["temperature"].as_f64(), Some(0.2));
+        assert!(shaped.get("top_p").is_none());
+        assert_eq!(shaped["reasoning_effort"], "max");
+        assert!(shaped.get("tool_choice").is_none());
+        assert_eq!(shaped["max_tokens"], 4096);
+        let quiet: super::super::profile::Profile =
+            serde_json::from_value(serde_json::json!({"effort_field": null})).unwrap();
+        assert!(
+            HttpModel::new("http://h/v1", "m").with_profile(quiet).body(&request).get("reasoning_effort").is_none()
+        );
     }
 }

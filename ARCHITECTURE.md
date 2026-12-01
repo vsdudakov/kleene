@@ -24,7 +24,10 @@ kleene (binary)          CLI args, terminal UI, headless printers
        memory         markdown memory blocks on disk
        conversation   append-only history + tail compaction
        budget         token estimates, clipping tool results
-       model          Model trait, HttpModel (chat/completions, SSE), stream parsing
+       model          Model trait, HttpModel (chat/completions, SSE), stream parsing, a model's
+                      profile (settings files' `models.<name>`: temperature, top_p, the effort
+                      field and names, tool_choice, reply limit, reasoning replay; today's
+                      values by default)
        process        the one place that spawns processes (timeout, interrupt, process group; the deadline holds while output drains, the group is stopped with TERM then KILL)
        events         Event / Command / Answer / RunResult (all serde)
        config         Config, Endpoint, Limits, Mode — everything passed in

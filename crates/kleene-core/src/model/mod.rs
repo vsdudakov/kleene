@@ -2,6 +2,7 @@
 //! and the fix harness call. [`http::HttpModel`] is the OpenAI-compatible one.
 
 pub mod http;
+pub mod profile;
 pub mod repair;
 pub mod stream;
 
