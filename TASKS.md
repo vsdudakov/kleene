@@ -174,7 +174,7 @@ Current implementation evidence (2026-12-01):
 - Follow-up P0 pair `p0-r2` was interrupted when the local model endpoint became
   unavailable (29 baseline and 23 candidate runs logged). It is **not** an
   acceptance result; see `bench/results/p0-r2-status.json`.
-- Latest local verification: 279 tests pass; workspace clippy with `-D warnings`
+- Latest local verification: 291 tests pass; workspace clippy with `-D warnings`
   passes. Regression coverage includes literal check arguments, verification
   after the last allowed model call, bounded reproduction, stable progress
   accounting, generated-source mapping and baseline artifact publication.
@@ -223,3 +223,20 @@ P3 implementation on `codex/p3-task-catalog`, based on P2:
 
 P1 and P2 draft PRs have passing Linux/macOS tests, format/Clippy, workflow lint
 and development fixture validation. Comparative acceptance remains separate.
+
+
+P4 implementation on `codex/p4-recoverable-commit`, based on P3:
+
+- [x] Explicit `task-commit` stage; private task index and exact commit-tree verification.
+- [x] Durable intent, commit object recording, compare-and-swap reference publication.
+- [x] `recover-commit`; owned-index reconciliation; conflicts preserve foreign work and locks.
+- [x] Tests for all four action/record interruption boundaries without duplicate commits.
+- [x] Preserve unrelated staged/unstaged changes; refuse overlapping or changed task inputs.
+- [x] Shared authority interface and distinct publication grants; host control-file protection.
+- [x] Full workspace: 291 tests pass. Strict Clippy checked separately.
+- [ ] General opaque-process authority enforcement across operating systems remains limited by the existing sandbox.
+
+P3 is an accepted, required architecture, not an optional experiment. Before the
+P5 freeze, optimize its implementation on dev tasks. The P3 probe exposed internal
+`.kleene/runs` artifacts entering review context; remove that accidental context,
+retain review/check obligations, and remeasure the same paired tasks.

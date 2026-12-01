@@ -179,13 +179,24 @@ impl Session {
             .register(name, adapter)
     }
 
+    /// The caller has obtained explicit publication authorization for this session.
+    pub fn grant_publication(&mut self) {
+        self.permissions.authority.grant_publication();
+    }
+
     pub fn config(&self) -> &Config {
         &self.config
     }
 
     pub fn flows(&self) -> Vec<String> {
         let mut flows = self.library.flow_names();
-        flows.extend(["review-fix".into(), "task".into(), "task-plan".into()]);
+        flows.extend([
+            "review-fix".into(),
+            "task".into(),
+            "task-plan".into(),
+            "task-commit".into(),
+            "recover-commit".into(),
+        ]);
         flows
     }
 
@@ -240,8 +251,11 @@ impl Session {
     /// Runs a flow to its end. The chat flow continues the session's
     /// conversation; any other starts a conversation of its own.
     pub fn run(&mut self, flow_name: &str, task: &str, io: &mut dyn Io, interrupt: &Interrupt) -> RunResult {
-        if matches!(flow_name, "task" | "task-plan") {
-            return self.run_task(task, flow_name == "task-plan", io, interrupt);
+        if flow_name == "recover-commit" {
+            return self.recover_commit(task, io, interrupt);
+        }
+        if matches!(flow_name, "task" | "task-plan" | "task-commit") {
+            return self.run_task(task, flow_name, io, interrupt);
         }
         if flow_name == "review-fix" {
             interrupt.reset();

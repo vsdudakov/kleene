@@ -917,3 +917,57 @@ The `task` catalog currently composes sequential subprocesses. The existing
 `work` flow separately plans and delegates independent implementation units
 through P2's isolated agents. Automatic decomposition of every feature request
 into multiple catalog pipelines is not claimed by this first router.
+
+
+### P4 task-owned commits and authority
+
+`task-commit` runs the same task catalog and then the contract-checked `commit`
+subprocess. Ordinary `task` and project template overrides cannot authorize this
+extra operation. The commit stage holds the workspace lease and respects commit
+deny rules. Its message is the first line of the request; embedding applications
+can pass an explicit message to `commit::Committer`.
+
+The commit service builds a private index from the original HEAD and applies
+only the task patch. Pre-existing changes to any owned file, including staged
+changes, are rejected. Other staged and unstaged files stay untouched. The exact
+prospective commit tree is materialized privately and every retained check is
+executed there; a pass that depended on unrelated working-tree edits cannot be
+transferred. A small secret preflight rejects recognizable private keys and AWS
+access keys; this is not an exhaustive secret scanner.
+
+Before publication, `.kleene/commits/<task>.json` records the original HEAD, target
+branch, expected tree, patch digest, check specifications and index entries.
+The commit object ID is durably recorded before a compare-and-swap reference
+update. `recover-commit <task>` inspects actual parent/tree/reference state,
+rechecks unpublished trees, and reconciles only owned index entries. A moved
+reference, changed owned file/index entry or foreign index lock produces an
+explicit conflict. Recovery never removes a foreign lock or repeats a published
+commit. Index replacement compares the original index bytes under Git's lock;
+unrelated staged entries are retained.
+
+Tests inject interruption after intent save, object save, reference publication,
+and index reconciliation. Each resumes to one published commit. These tests cover
+those boundaries, not arbitrary whole-task FSM resume or every possible crash
+inside Git/filesystem operations. A stale lock left by a process killed during
+index writing requires explicit resolution; recovery refuses to delete it.
+
+This implementation uses Git plumbing and does not run porcelain commit hooks.
+Required validations must be included in the task check set. Existing repository
+Git identity configuration is used; unborn repositories and detached HEADs are
+rejected. The existing snapshot limitations for source symlinks/submodules also
+apply to commit verification.
+
+`authority::AuthorityPolicy` supplies common decisions for file, command and
+publication operations. Local-only and explicitly granted session policies share
+the same control-file protection. File tools cannot rewrite `.git`, `.kleene` or
+legacy `.slm` control state. Recognized publication commands require a distinct
+grant: `auto` and broad `Shell` allow rules do not grant publication. A specific
+publication command rule, affirmative permission answer or the embedding API
+`Session::grant_publication` can do so; deny rules still win. Project flows cannot
+call that API. No push/PR implementation is added in this milestone.
+
+Shell classification is conservative detection of known publishers, not a proof
+of arbitrary program behavior. Opaque subprocess effects still depend on the
+configured OS sandbox; Linux currently has no equivalent enforced sandbox in this
+repository. This policy interface must also be used by future typed remote/MCP
+operations, rather than treating successful local execution as publication consent.

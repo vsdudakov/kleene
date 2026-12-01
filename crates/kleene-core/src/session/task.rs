@@ -31,13 +31,7 @@ struct Host<'a> {
     idle: usize,
 }
 impl Session {
-    pub(super) fn run_task(
-        &mut self,
-        request: &str,
-        only_plan: bool,
-        io: &mut dyn Io,
-        interrupt: &Interrupt,
-    ) -> RunResult {
+    pub(super) fn run_task(&mut self, request: &str, flow: &str, io: &mut dyn Io, interrupt: &Interrupt) -> RunResult {
         interrupt.reset();
         let started = Instant::now();
         let bounded = interrupt.with_timeout(Duration::from_mins(15));
@@ -49,7 +43,7 @@ impl Session {
         );
         let mut result = RunResult {
             run: run.clone(),
-            flow: "task".into(),
+            flow: flow.into(),
             status: Status::Stuck,
             reason: None,
             summary: String::new(),
@@ -62,7 +56,7 @@ impl Session {
             stats: Stats::default(),
         };
         io.emit(Event::RunStarted { run, flow: result.flow.clone() });
-        let only_plan = only_plan || io.mode() == Mode::Plan;
+        let only_plan = flow == "task-plan" || io.mode() == Mode::Plan;
         let completed = self.execute_task(request, only_plan, io, &bounded, &model, &mut result);
         match completed {
             Ok(()) => result.status = Status::Done,
@@ -76,6 +70,56 @@ impl Session {
         result
     }
 
+    pub(super) fn recover_commit(&mut self, task: &str, io: &mut dyn Io, interrupt: &Interrupt) -> RunResult {
+        interrupt.reset();
+        let mut result = RunResult {
+            run: format!("recover-{task}"),
+            flow: "recover-commit".into(),
+            status: Status::Stuck,
+            reason: None,
+            summary: String::new(),
+            answer: String::new(),
+            findings: None,
+            checks: Vec::new(),
+            patch: None,
+            files_changed: Vec::new(),
+            before: BTreeMap::new(),
+            stats: Stats::default(),
+        };
+        io.emit(Event::RunStarted { run: result.run.clone(), flow: result.flow.clone() });
+        if io.mode() == Mode::Plan {
+            result.status = Status::Done;
+            result.summary = format!(
+                "Plan: inspect commit intent {task}, verify its tree when unpublished, reconcile the recorded reference and index. No writes executed."
+            );
+        } else if self.permissions.rules.decide("Shell", "git commit") == Some(false) {
+            result.reason = Some("Commit recovery denied by a permission rule".into());
+        } else {
+            let mut lease = super::LeaseKeeper {
+                leases: self.shared.leases.clone(),
+                holder: self.holder,
+                scope: crate::leases::Scope::Whole,
+                held: None,
+            };
+            if crate::engine::io::WriteAccess::ensure(&mut lease, io, interrupt) {
+                match crate::commit::Committer::new(&self.config, interrupt).resume(task.trim()) {
+                    Ok(intent) => {
+                        result.status = Status::Done;
+                        result.summary = format!(
+                            "Recovered commit {}; target reference and index reconciled.",
+                            intent.commit.unwrap_or_default()
+                        );
+                    }
+                    Err(e) => result.reason = Some(e.to_string()),
+                }
+            } else {
+                result.status = Status::Cancelled;
+            }
+        }
+        io.emit(Event::RunFinished { result: result.clone() });
+        result
+    }
+
     fn execute_task(
         &mut self,
         request: &str,
@@ -85,6 +129,7 @@ impl Session {
         model: &dyn Model,
         result: &mut RunResult,
     ) -> Result<(), Error> {
+        let should_commit = result.flow == "task-commit";
         let base = Snapshot::capture(&self.config.root).map_err(|e| Error(e.to_string()))?;
         let mut state = TaskState::default();
         state.remember(base.clone());
@@ -144,7 +189,12 @@ impl Session {
                 };
             let template = catalog::load(spec.kind, &dirs)?;
             let machine = FlowSubprocess::compile(&template.text, registry.clone())?;
-            let preview = format!("{}: {}", template.source, machine.describe());
+            let preview = format!(
+                "{}: {}{}",
+                template.source,
+                machine.describe(),
+                if should_commit { "; then commit" } else { "" }
+            );
             if let Some(executor) = &mut ctx.executor {
                 executor.selected_template(&template.source, &machine.describe());
             }
@@ -154,6 +204,10 @@ impl Session {
             let done = machine.run(&mut ctx, &planned.outputs)?;
             if done.outcome != "done" {
                 return Err(Error("A subprocess stopped before task acceptance".into()));
+            }
+            let done = if should_commit { registry.get("commit")?.run(&mut ctx, &done.outputs)? } else { done };
+            if done.outcome != "done" {
+                return Err(Error("Commit did not complete".into()));
             }
             let receipt = match &ctx
                 .state
@@ -348,6 +402,7 @@ impl Executor for Host<'_> {
                     | Operation::Bulk
                     | Operation::ReviewRepair
                     | Operation::Environment
+                    | Operation::Commit
             )
         {
             return Err(Error("Read-only task cannot invoke a changing subprocess".into()));
@@ -451,6 +506,37 @@ impl Executor for Host<'_> {
                 } else {
                     true
                 }
+            }
+            Operation::Commit => {
+                if self.result.flow != "task-commit" {
+                    return Err(Error("Commit requires the explicit task-commit entry point".into()));
+                }
+                // The explicit task-commit entry point authorizes this local
+                // action. Permission deny rules still take precedence.
+                if self.session.permissions.rules.decide("Shell", "git commit") == Some(false) {
+                    return Err(Error("Commit denied by a permission rule".into()));
+                }
+                let mut lease = super::LeaseKeeper {
+                    leases: self.session.shared.leases.clone(),
+                    holder: self.session.holder,
+                    scope: crate::leases::Scope::Whole,
+                    held: None,
+                };
+                if !crate::engine::io::WriteAccess::ensure(&mut lease, self.io, self.interrupt) {
+                    return Err(Error("Commit interrupted while waiting for the workspace".into()));
+                }
+                self.accept_task(&task, &receipt)?;
+                let patch = self.result.patch.as_ref().ok_or_else(|| Error("Missing task patch".into()))?;
+                let message =
+                    task.requirement.lines().next().unwrap_or("Complete task").chars().take(100).collect::<String>();
+                let intent = crate::commit::Committer::new(&self.session.config, self.interrupt)
+                    .commit(&self.result.run, &message, patch, &receipt.required)
+                    .map_err(|e| Error(e.to_string()))?;
+                receipt.summary.push_str(&format!(
+                    " Created commit {} from the verified task tree.",
+                    intent.commit.unwrap_or_default()
+                ));
+                true
             }
             Operation::Bulk => self.bulk(&task, &receipt)?,
             Operation::Environment => self.environment(&task, &mut receipt)?,

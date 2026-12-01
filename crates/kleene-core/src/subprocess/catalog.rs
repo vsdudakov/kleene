@@ -13,6 +13,7 @@ pub fn registry() -> Result<Registry, Error> {
         Operation::Intake,
         Operation::Implement,
         Operation::Bulk,
+        Operation::Commit,
         Operation::Refactor,
         Operation::Tests,
         Operation::Docs,

@@ -190,6 +190,9 @@ impl Builtin {
             Ok(found) => found,
             Err(why) => return Outcome::failed(why),
         };
+        if crate::authority::control_path(&path) {
+            return Outcome::refused("Agent control files are writable only through the host.");
+        }
         if context.file_policy == crate::tools::FilePolicy::Documentation && !is_documentation(&path) {
             return Outcome::refused("Documentation subprocess may only change documentation files.");
         }
@@ -253,6 +256,9 @@ impl Builtin {
         };
         if full.exists() {
             return Outcome::failed(format!("{path} exists; change it with `edit`."));
+        }
+        if crate::authority::control_path(&path) {
+            return Outcome::refused("Agent control files are writable only through the host.");
         }
         if context.file_policy == crate::tools::FilePolicy::Documentation && !is_documentation(&path) {
             return Outcome::refused("Documentation subprocess may only change documentation files.");

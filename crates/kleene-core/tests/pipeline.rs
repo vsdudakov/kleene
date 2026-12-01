@@ -1031,3 +1031,197 @@ fn docs_flow_rejects_build_code_and_allows_readme_edits() {
     assert_eq!(fs::read_to_string(tmp.path().join("CMakeLists.txt")).unwrap(), "old");
     assert_eq!(fs::read_to_string(tmp.path().join("README")).unwrap(), "new");
 }
+
+fn repository(root: &Path) {
+    git_test(root, &["init", "-q"]);
+    git_test(root, &["config", "user.name", "Test"]);
+    git_test(root, &["config", "user.email", "test@example.invalid"]);
+    git_test(root, &["config", "commit.gpgsign", "false"]);
+    fs::write(root.join("a.txt"), "old\n").unwrap();
+    fs::write(root.join("b.txt"), "base\n").unwrap();
+    fs::write(root.join("c.txt"), "base\n").unwrap();
+    fs::write(root.join(".gitignore"), ".kleene/\n.home/\n").unwrap();
+    git_test(root, &["add", "a.txt", "b.txt", "c.txt", ".gitignore"]);
+    git_test(root, &["commit", "-qm", "base"]);
+}
+fn git_test(root: &Path, args: &[&str]) -> String {
+    let output = std::process::Command::new("git").args(args).current_dir(root).output().unwrap();
+    assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
+    String::from_utf8(output.stdout).unwrap().trim_end_matches('\n').into()
+}
+fn commit_inputs(root: &Path) -> (kleene_core::workspace::Patch, Vec<kleene_core::artifacts::CheckSpec>) {
+    use kleene_core::artifacts::{CheckSpec, snapshot::Snapshot};
+    let before = Snapshot::capture(root).unwrap();
+    fs::write(root.join("a.txt"), "new\n").unwrap();
+    let after = Snapshot::capture(root).unwrap();
+    let spec = CheckSpec {
+        command: "grep -q new a.txt".into(),
+        additional: None,
+        pins: std::collections::BTreeMap::default(),
+        base: before.id.clone(),
+        requirement: "change a".into(),
+    };
+    (kleene_core::workspace::Patch::between(&before, &after), vec![spec])
+}
+#[test]
+fn task_commit_preserves_unrelated_staged_and_unstaged_changes() {
+    let tmp = tempfile::tempdir().unwrap();
+    repository(tmp.path());
+    fs::write(tmp.path().join("b.txt"), "staged\n").unwrap();
+    git_test(tmp.path(), &["add", "b.txt"]);
+    fs::write(tmp.path().join("c.txt"), "unstaged\n").unwrap();
+    let (patch, checks) = commit_inputs(tmp.path());
+    let config = config(tmp.path(), "true");
+    let interrupt = Interrupt::default();
+    let service = kleene_core::commit::Committer::new(&config, &interrupt);
+    let intent = service.commit("owned", "Change a", &patch, &checks).unwrap();
+    assert!(intent.complete);
+    assert_eq!(git_test(tmp.path(), &["show", "HEAD:a.txt"]), "new");
+    assert_eq!(git_test(tmp.path(), &["show", "HEAD:b.txt"]), "base");
+    assert_eq!(git_test(tmp.path(), &["diff", "--cached", "--name-only"]), "b.txt");
+    assert_eq!(git_test(tmp.path(), &["diff", "--name-only"]), "c.txt");
+    let again = service.commit("owned", "Change a", &patch, &checks).unwrap();
+    assert_eq!(again.commit, intent.commit);
+    assert_eq!(git_test(tmp.path(), &["rev-list", "--count", "HEAD"]), "2");
+}
+#[test]
+fn task_commit_recovers_every_action_before_record_boundary_without_duplicates() {
+    use kleene_core::commit::{Boundary, Committer, Error};
+    for boundary in
+        [Boundary::IntentSaved, Boundary::ObjectSaved, Boundary::ReferencePublished, Boundary::IndexReconciled]
+    {
+        let tmp = tempfile::tempdir().unwrap();
+        repository(tmp.path());
+        let (patch, checks) = commit_inputs(tmp.path());
+        let cfg = config(tmp.path(), "true");
+        let interrupt = Interrupt::default();
+        let service = Committer::new(&cfg, &interrupt);
+        let interrupted = service.commit_observed("recover", "Change a", &patch, &checks, &mut |at| {
+            if at == boundary { Err(Error::Rejected("simulated process exit".into())) } else { Ok(()) }
+        });
+        assert!(interrupted.is_err());
+        let restored = service.resume("recover").unwrap();
+        assert!(restored.complete, "{boundary:?}");
+        assert_eq!(git_test(tmp.path(), &["rev-list", "--count", "HEAD"]), "2");
+        assert_eq!(git_test(tmp.path(), &["diff", "--cached", "--name-only"]), "");
+        assert_eq!(service.resume("recover").unwrap().commit, restored.commit);
+    }
+}
+#[test]
+fn task_commit_rechecks_the_commit_tree_instead_of_using_a_dirty_tree_pass() {
+    let tmp = tempfile::tempdir().unwrap();
+    repository(tmp.path());
+    fs::write(tmp.path().join("b.txt"), "unrelated fix\n").unwrap();
+    let (patch, mut checks) = commit_inputs(tmp.path());
+    checks[0].command = "grep -q new a.txt && grep -q 'unrelated fix' b.txt".into();
+    let head = git_test(tmp.path(), &["rev-parse", "HEAD"]);
+    let cfg = config(tmp.path(), "true");
+    let interrupt = Interrupt::default();
+    let result = kleene_core::commit::Committer::new(&cfg, &interrupt).commit("tree", "Change a", &patch, &checks);
+    assert!(result.is_err());
+    assert_eq!(git_test(tmp.path(), &["rev-parse", "HEAD"]), head);
+}
+#[test]
+fn task_commit_refuses_preexisting_overlapping_changes() {
+    let tmp = tempfile::tempdir().unwrap();
+    repository(tmp.path());
+    fs::write(tmp.path().join("a.txt"), "user change\n").unwrap();
+    let (patch, checks) = commit_inputs(tmp.path());
+    let cfg = config(tmp.path(), "true");
+    let interrupt = Interrupt::default();
+    let error = kleene_core::commit::Committer::new(&cfg, &interrupt)
+        .commit("overlap", "Change a", &patch, &checks)
+        .unwrap_err();
+    assert!(error.to_string().contains("Pre-existing changes overlap"));
+    assert_eq!(git_test(tmp.path(), &["rev-list", "--count", "HEAD"]), "1");
+}
+#[test]
+fn task_commit_recovery_refuses_a_moved_reference() {
+    use kleene_core::commit::{Boundary, Committer, Error};
+    let tmp = tempfile::tempdir().unwrap();
+    repository(tmp.path());
+    let (patch, checks) = commit_inputs(tmp.path());
+    let cfg = config(tmp.path(), "true");
+    let interrupt = Interrupt::default();
+    let service = Committer::new(&cfg, &interrupt);
+    let _ = service.commit_observed("moved", "Change a", &patch, &checks, &mut |at| {
+        if at == Boundary::ReferencePublished { Err(Error::Rejected("crash".into())) } else { Ok(()) }
+    });
+    git_test(tmp.path(), &["commit", "--allow-empty", "-qm", "other process"]);
+    let head = git_test(tmp.path(), &["rev-parse", "HEAD"]);
+    assert!(service.resume("moved").is_err());
+    assert_eq!(git_test(tmp.path(), &["rev-parse", "HEAD"]), head);
+}
+#[test]
+fn task_commit_entry_point_runs_the_checked_commit_subprocess() {
+    let tmp = tempfile::tempdir().unwrap();
+    repository(tmp.path());
+    let edit = Reply {
+        tool_calls: vec![call("e", "edit", &json!({"path":"a.txt","old":"old","new":"new"}))],
+        ..Reply::default()
+    };
+    let (mut session, _) = session(tmp.path(), "grep -q new a.txt || (echo 'FAIL a.txt'; exit 1)", vec![edit]);
+    let mut io = Recorder::default();
+    let result = session.run("task-commit", "Fix a.txt", &mut io, &Interrupt::default());
+    assert_eq!(result.status, Status::Done, "{result:?}");
+    assert!(io.events.iter().any(|e| matches!(e, Event::StateEntered { state } if state == "commit")));
+    assert_eq!(git_test(tmp.path(), &["show", "HEAD:a.txt"]), "new");
+    assert_eq!(git_test(tmp.path(), &["diff", "--cached", "--name-only"]), "");
+}
+
+#[test]
+fn task_commit_can_add_and_delete_files_without_leaking_other_staged_changes() {
+    use kleene_core::{
+        artifacts::{CheckSpec, snapshot::Snapshot},
+        workspace::Patch,
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    repository(tmp.path());
+    let before = Snapshot::capture(tmp.path()).unwrap();
+    fs::remove_file(tmp.path().join("a.txt")).unwrap();
+    fs::write(tmp.path().join("new.txt"), "added\n").unwrap();
+    let patch = Patch::between(&before, &Snapshot::capture(tmp.path()).unwrap());
+    let checks = vec![CheckSpec {
+        command: "test ! -e a.txt && grep -q added new.txt".into(),
+        additional: None,
+        base: before.id,
+        pins: std::collections::BTreeMap::default(),
+        requirement: "replace a".into(),
+    }];
+    let cfg = config(tmp.path(), "true");
+    let interrupt = Interrupt::default();
+    kleene_core::commit::Committer::new(&cfg, &interrupt).commit("new-files", "Replace a", &patch, &checks).unwrap();
+    assert_eq!(git_test(tmp.path(), &["show", "HEAD:new.txt"]), "added");
+    assert!(!git_test(tmp.path(), &["ls-tree", "--name-only", "HEAD"]).lines().any(|p| p == "a.txt"));
+    assert_eq!(git_test(tmp.path(), &["diff", "--cached", "--name-only"]), "");
+}
+#[test]
+fn task_commit_recovery_refuses_a_changed_working_file_before_publication() {
+    use kleene_core::commit::{Boundary, Committer, Error};
+    let tmp = tempfile::tempdir().unwrap();
+    repository(tmp.path());
+    let (patch, checks) = commit_inputs(tmp.path());
+    let cfg = config(tmp.path(), "true");
+    let interrupt = Interrupt::default();
+    let service = Committer::new(&cfg, &interrupt);
+    let _ = service.commit_observed("edited", "Change a", &patch, &checks, &mut |at| {
+        if at == Boundary::IntentSaved { Err(Error::Rejected("crash".into())) } else { Ok(()) }
+    });
+    fs::write(tmp.path().join("a.txt"), "another edit\n").unwrap();
+    assert!(service.resume("edited").unwrap_err().to_string().contains("Working file changed"));
+    assert_eq!(git_test(tmp.path(), &["rev-list", "--count", "HEAD"]), "1");
+}
+#[test]
+fn task_commit_does_not_publish_or_remove_someone_elses_index_lock() {
+    let tmp = tempfile::tempdir().unwrap();
+    repository(tmp.path());
+    let (patch, checks) = commit_inputs(tmp.path());
+    let lock = tmp.path().join(".git/index.lock");
+    fs::write(&lock, "other process").unwrap();
+    let cfg = config(tmp.path(), "true");
+    let interrupt = Interrupt::default();
+    let result = kleene_core::commit::Committer::new(&cfg, &interrupt).commit("locked", "Change a", &patch, &checks);
+    assert!(result.is_err());
+    assert_eq!(fs::read_to_string(&lock).unwrap(), "other process");
+    assert_eq!(git_test(tmp.path(), &["rev-list", "--count", "HEAD"]), "1");
+}
