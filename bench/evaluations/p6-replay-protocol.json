@@ -1,0 +1,17 @@
+{
+  "evaluation": "post-P5 reliability regression replay",
+  "candidate_commit": "64db3406b8fdd339c18e2e4d22cef8d08638cc58",
+  "candidate_binary": "/private/tmp/kleene-p6-candidate",
+  "candidate_sha256": "ae0d7183d0c1cd0728f8e602833c15d1e6100d602ba32f602375fbe99416e6c7",
+  "baseline_binary": "/private/tmp/kleene-p5-candidate-dd027b4",
+  "suite": "synthetic-test",
+  "tasks": 23,
+  "runs": 3,
+  "parallel": 8,
+  "seed": 110,
+  "frozen_at_utc": "2026-12-01T17:38:12.019051+00:00",
+  "status": "exposed-set diagnostic; not held-out acceptance",
+  "concurrent_job": "OpenCode quality pair, eight workers; up to sixteen simultaneous one-call task workers in total",
+  "latency": "Do not use loaded replay timings as isolated latency.",
+  "grader": "unchanged frozen bench 0d6d208"
+}
