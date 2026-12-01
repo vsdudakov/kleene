@@ -813,7 +813,11 @@ Language adapters identify test module names. This conservative first version do
 not yet implement safe append to existing test files. Acceptance requires the
 original check to pass, at least one harness-generated mutant, the configured
 mutation score, and no inconclusive mutant executions. Compile errors, timeouts
-and launcher failures do not count as killed mutants.
+and launcher failures do not count as killed mutants. Language adapters classify
+executed-test failures: Node can report a throw inside a named test body before
+its assertion returns. That may kill a mutant after the original tests passed,
+but does not establish an assertion-based reproduction or requirement relevance.
+Mutant diagnostics and outcomes are retained in the run journal.
 
 `review-findings` returns structured, snapshot-bound findings with harness-checked
 code citations. A citation establishes provenance, not correctness. `review-fix`
@@ -823,6 +827,17 @@ use the bounded `fix-finding` stage; the parent still requires a fresh review an
 all checks, and explicitly reports uncertain requirement relevance. Child task
 completion events are scoped to the parent, so a child cannot prematurely complete
 an agent in the UI. New untracked source files participate in review.
+Range reads register file provenance just like whole-file reads. Review reserves
+a bounded reporting state after inspection, offering only `report_findings`;
+invalid or uncited findings still fail. Text tool-call normalization accepts
+`arguments`, `parameters`, or `args` only for offered tools and executes them
+through the existing schema, provenance and permission checks.
+
+`test-write` uses its own system instructions and moves from bounded inspection
+to a write-only decision state. The harness owns execution and mutation checks;
+the model is not instructed to call unavailable shell or memory tools. Generated
+behavior reproductions require assertion diagnostics before production repair;
+unclassified runtime errors remain rejected proposals.
 
 The dedicated test-writing development fixture is `test-write-dev`; its independent
 grader preserves implementation bytes and checks a boundary mutant. Deterministic
@@ -917,6 +932,19 @@ The `task` catalog currently composes sequential subprocesses. The existing
 `work` flow separately plans and delegates independent implementation units
 through P2's isolated agents. Automatic decomposition of every feature request
 into multiple catalog pipelines is not claimed by this first router.
+
+
+The task planner separates essential user decisions (`uncertainties`) from
+repository facts to inspect (`investigations`). Intake asks for the former;
+implementation receives the latter as investigation questions alongside the
+unchanged original requirement. Not seeing code or test results at planning time
+is not, by itself, a reason to ask the user. English routing keywords match words,
+not substrings such as `fix` inside `prefix`. Invalid planner proposals receive at most
+one schema-repair request; both attempts count against the task budget and in
+reported usage. A second invalid proposal stops before implementation. Requests
+to reuse code with the same behavior route to refactoring, whose initial behavior
+checks may already pass.
+
 
 
 ### P4 task-owned commits and authority

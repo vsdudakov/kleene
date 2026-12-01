@@ -166,7 +166,9 @@ pub struct Process {
 
 impl Process {
     pub fn new(binary: PathBuf, options: BTreeMap<String, String>) -> Result<Process> {
-        check_options(&options)?;
+        let mut ordinary = options.clone();
+        let binary = ordinary.remove("binary").map_or(binary, PathBuf::from);
+        check_options(&ordinary)?;
         Ok(Process { binary, options })
     }
 }
@@ -176,12 +178,20 @@ impl Runner for Process {
         named("kleene-process", &self.options)
     }
 
+    fn isolated_process(&self) -> bool {
+        true
+    }
+
     fn available(&self) -> Result<(), String> {
         if self.binary.is_file() { Ok(()) } else { Err(format!("no kleene binary at {}", self.binary.display())) }
     }
 
     fn overrides(&self) -> BTreeMap<String, String> {
-        self.options.clone()
+        let mut options = self.options.clone();
+        if let Ok(bytes) = std::fs::read(&self.binary) {
+            options.insert("binary_sha256".into(), kleene_core::artifacts::snapshot::digest(&bytes));
+        }
+        options
     }
 
     fn run(&self, task: &Task, dir: &Path, timeout: Duration) -> AgentRun {
@@ -202,11 +212,15 @@ impl Runner for Process {
         }
         args.push(prompt(task));
         let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-        let cmd = kleene_core::process::program(&self.binary.to_string_lossy(), &refs, dir);
+        let mut cmd = kleene_core::process::program(&self.binary.to_string_lossy(), &refs, dir);
+        crate::workspace::build_environment(&mut cmd, dir);
         let out = match kleene_core::process::run(cmd, timeout, &kleene_core::Interrupt::default()) {
             Ok(out) => out,
             Err(e) => return AgentRun { crash: Some(e.to_string()), ..AgentRun::default() },
         };
+        // Retain the root task's planning/acceptance failures as well as child logs.
+        // A task can stop before any legacy engine run creates its own journal.
+        super::keep_output(dir, "process", &out.text);
         let events: Vec<Event> = out.text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
         let result = events.iter().rev().find_map(|e| match e {
             Event::RunFinished { result } => Some(result.clone()),

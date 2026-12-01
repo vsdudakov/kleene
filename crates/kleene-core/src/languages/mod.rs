@@ -50,6 +50,11 @@ pub trait LanguageAdapter: Debug + Send + Sync {
     fn mutant(&self, text: &str, span: (usize, usize)) -> Option<Mutant> {
         mutants::mutant(text, span)
     }
+    /// Recognizable failure of an executed test against a mutant. Environment,
+    /// compilation and timeout checks are still enforced by the harness.
+    fn mutation_failed(&self, output: &str) -> bool {
+        crate::checks::assertion_failed(output)
+    }
     fn literals(&self, text: &str, exclude_calls: &[String]) -> Vec<(usize, String)> {
         literals::literals_in(text, exclude_calls, false)
     }

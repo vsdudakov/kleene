@@ -78,7 +78,12 @@ pub fn rescue(content: &str, offered: &[String]) -> Vec<ToolCall> {
         if !offered.iter().any(|o| o == name) {
             continue;
         }
-        let args = v.get("arguments").or_else(|| v.get("parameters")).cloned().unwrap_or(Value::Null);
+        let args = v
+            .get("arguments")
+            .or_else(|| v.get("parameters"))
+            .or_else(|| v.get("args"))
+            .cloned()
+            .unwrap_or(Value::Null);
         let args = match args {
             Value::String(s) => json(&s).unwrap_or(Value::Null),
             other => other,
@@ -143,6 +148,22 @@ mod tests {
         assert_eq!(json(r#"{"path": "a.r"#), Some(j!({"path": "a.r"})));
         assert_eq!(json("```json\n{\"a\": 1}\n```"), Some(j!({"a": 1})));
         assert_eq!(json("not json"), None);
+    }
+
+    #[test]
+    fn args_alias_still_requires_an_offered_tool_and_object_arguments() {
+        let offered = vec!["report_findings".to_string()];
+        for key in ["arguments", "parameters", "args"] {
+            let value = j!({"name":"report_findings",key:{"findings":[]}});
+            let calls = rescue(&value.to_string(), &offered);
+            assert_eq!(calls.len(), 1, "{key}");
+            assert_eq!(calls[0].args(), j!({"findings":[]}));
+        }
+        assert!(rescue(r#"{"name":"shell","args":{"command":"echo forbidden"}}"#, &offered).is_empty());
+        assert!(rescue(r#"{"name":"report_findings","args":[]}"#, &offered).is_empty());
+        assert!(rescue(r#"{"name":"report_findings","arguments":null,"args":{"findings":[]}}"#, &offered).is_empty());
+        let calls = rescue(r#"{"name":"report_findings","args":"{\"findings\":[]}"}"#, &offered);
+        assert_eq!(calls[0].args(), j!({"findings":[]}));
     }
 
     #[test]

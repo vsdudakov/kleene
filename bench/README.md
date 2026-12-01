@@ -256,3 +256,44 @@ npm ci --prefix bench/toolchain --ignore-scripts --no-audit --no-fund
 export KLEENE_BENCH_NODE_MODULES="$PWD/bench/toolchain/node_modules"
 cargo run --locked -p kleene-bench -- validate synthetic-dev
 ```
+
+
+### Frozen executable comparisons
+
+`kleene-process:binary=/absolute/path/to/kleene,flow=task` selects a retained binary
+instead of the current release executable. The result conditions record its
+SHA-256 digest. Only the process runner accepts `binary`; normal `kleene` runs
+in-process. Use the same runner mode for both sides of a timing comparison.
+The process runner uses CLI settings and the hidden grader enforces protected-file
+constraints; its configuration is not identical to the isolated in-process runner.
+
+`KLEENE_BENCH_OPENCODE_MODEL=gx10/inkling-2-mini` explicitly pins OpenCode's model
+for comparative runs and is recorded in runner overrides. Without this variable,
+the installed OpenCode configuration continues to choose its model.
+
+P5 freezes source revision, executable hashes, suite hash, task/run counts, seed,
+model and runner conditions before the test-set runs. The existing `synthetic-test`
+was used in earlier historical experiments; it is held out from current P1–P5
+tuning, not a completely new or never-exposed set. Do not tune the current candidate
+on its results. An incomplete run or missing recovery evidence is not acceptance.
+
+
+### Parallel quality and serial latency
+
+`pair ... --parallel 8` runs shuffled tasks from both configurations concurrently.
+Parallel runs require process runners (`kleene-process` or `opencode`); each run
+has its own Cargo target directory and one Cargo build job. The same environment
+is used for warm-up, agent commands and hidden grading. Conditions record worker
+count and build-output policy. Use `--parallel 1` for latency comparisons: wall
+time under concurrent model load measures contention, not isolated response time.
+
+Each completed run is flushed and synced into a `.partial` checkpoint. A completed
+series also writes the final `.jsonl` and summary. Partial files are diagnostic
+progress, not a completed acceptance result; no interrupted runs are silently
+spliced into a later series.
+
+P5 grading rejects empty review answers and explicitly unfinished reviews for
+all runners. Earlier historical files retain their original grading; they are
+not directly interchangeable with P5 results. External runners without an explicit
+successful-completion signal retain unknown `reported_done`, rather than claiming
+a zero false-done rate.

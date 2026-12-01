@@ -126,7 +126,7 @@ What fails: the model reads and searches until the turn limit (8) without editin
 
 ## Subprocess delivery (approved v4 plan)
 
-Scope: A0–P5, in order. Do not mark a milestone accepted without its evidence.
+Scope: A0–P5, in order. Implementation checkboxes do not imply comparative acceptance. Do not mark acceptance without its evidence.
 Implementation uses ordinary branches in the main repository (no linked worktrees). The baseline `fix` remains
 available; the candidate is `fix-pipeline`. See ARCHITECTURE.md and
 `docs/design/subprocess-catalog-plan.md` for the contracts and acceptance gates.
@@ -135,15 +135,15 @@ available; the candidate is `fix-pipeline`. See ARCHITECTURE.md and
   explicit output bindings, independent execution/relevance, partial audits,
   explicit finding resolution and cost accounting across failed attempts.
 - [x] A0: audit development benchmark and contemporaneous fix baseline, ≥3 runs/task.
-- [ ] P0: sequential pipeline; typed immutable records and explicit ports;
+- [x] P0 implementation: sequential pipeline; typed immutable records and explicit ports;
   accepted specs; snapshots; success gate; shared budgets; durable evidence.
 - [ ] P0 acceptance: paired development gates and interruption scenarios all pass.
-- [ ] P1: test-write, classified verification/recovery and finding repair.
-- [ ] P2: isolated branch workspaces/build output, deterministic ForEach,
+- [x] P1 implementation: test-write, classified verification/recovery and finding repair.
+- [x] P2 implementation: isolated branch workspaces/build output, deterministic ForEach,
   then changing branches, bulk-edit and serial merge with aggregate verification.
-- [ ] P3: intake/router, plan preview, remaining templates, refactor, required docs,
+- [x] P3 implementation: intake/router, plan preview, remaining templates, refactor, required docs,
   narrow environment recipes; end-to-end development measurements and ablations.
-- [ ] P4: task-owned commit tree, intent journal, conflict-aware crash recovery;
+- [x] P4 implementation: task-owned commit tree, intent journal, conflict-aware crash recovery;
   common local/remote authority enforcement.
 - [ ] P5: frozen held-out comparison with original Kleene and OpenCode.
 
@@ -174,7 +174,7 @@ Current implementation evidence (2026-12-01):
 - Follow-up P0 pair `p0-r2` was interrupted when the local model endpoint became
   unavailable (29 baseline and 23 candidate runs logged). It is **not** an
   acceptance result; see `bench/results/p0-r2-status.json`.
-- Latest local verification: 291 tests pass; workspace clippy with `-D warnings`
+- Latest local verification: 294 tests pass; workspace clippy with `-D warnings`
   passes. Regression coverage includes literal check arguments, verification
   after the last allowed model call, bounded reproduction, stable progress
   accounting, generated-source mapping and baseline artifact publication.
@@ -240,3 +240,39 @@ P3 is an accepted, required architecture, not an optional experiment. Before the
 P5 freeze, optimize its implementation on dev tasks. The P3 probe exposed internal
 `.kleene/runs` artifacts entering review context; remove that accidental context,
 retain review/check obligations, and remeasure the same paired tasks.
+
+
+P5 development/evaluation on `codex/p5-evaluation`, based on P4:
+
+- [x] Exclude internal journals/generated untracked trees from review while retaining new source.
+- [x] Frozen process-binary selection and SHA-256 recording; explicit OpenCode model override.
+- [x] Paired context correction probe: 10/12 vs 11/12, p50 13.4 vs 10.8 s,
+  tokens/success 25.7K vs 8.3K; p95 unchanged. Four dev tasks, no broad quality claim.
+- [x] Full dev smoke: 19/25; retain all six failures and the one false `done`.
+- [x] Separate repository investigations from essential user decisions in planner schema.
+- [x] Whole-word English intent rules; retain explicit test-writing/implementation/explanation intent.
+- [x] 294 workspace tests and strict Clippy pass.
+- [x] Repeat affected development scenarios, freeze candidate and protocol.
+- [x] Frozen quality comparison: main 65/69 versus catalog 59/69; OpenCode
+  build 62/69 versus lean 61/69. Quality gate failed; published without retuning.
+- [x] Complete uncontended Kleene timing: p50 9.0 → 16.8 s, p95 47.1 → 33.6 s;
+  initial catalog remains outside quality/median-time gates.
+- [x] Further OpenCode execution cancelled by user; its partial serial run is excluded.
+- [x] Publish results, limitations and failed acceptance status in the stacked P5 PR.
+
+
+Post-P5 reliability corrections on `codex/p6-subprocess-reliability`, based on P5:
+
+- [x] Normalize text tool-call `args` through existing tool and finding validation.
+- [x] Preserve file provenance when reading line ranges.
+- [x] Reserve bounded review reporting and test-writing decision states.
+- [x] Separate test-writing instructions from generic chat/tool instructions.
+- [x] Reject generated probe runtime errors as assertion reproduction evidence.
+- [x] Language-specific Node mutation failure recognition and retained diagnostics.
+- [x] Remove arithmetic-example anchoring; retain the full stated requirement in fix instructions.
+- [x] Corrected-candidate replay: 67/69 versus 61/69, tokens/success 6,246 versus 7,579.
+  One false done remains; exposed-set diagnostics, not new held-out acceptance.
+- [x] Follow-up publication-word fix (51074c4); targeted regression, strict Clippy,
+  optimized build. Separate affected-task probe: 3/3; full CI green.
+  This follow-up is not included in the 67/69 replay.
+- [ ] Fresh unseen evaluation is still needed for a new acceptance claim.
