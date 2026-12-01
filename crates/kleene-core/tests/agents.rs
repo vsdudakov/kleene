@@ -76,7 +76,15 @@ impl CodeIndex for NoIndex {
 }
 
 fn agents(root: &Path, cap: usize) -> (Agents, Arc<Gated>) {
-    let config = Config {
+    let mut config = agents_config(root);
+    config.max_agents = cap;
+    let model = Arc::new(Gated::default());
+    let shared = Shared::from_parts(&config, model.clone(), Arc::new(NoIndex));
+    (Agents::new(config, shared), model)
+}
+
+fn agents_config(root: &Path) -> Config {
+    Config {
         root: root.to_path_buf(),
         endpoint: Endpoint { base_url: "http://127.0.0.1:9".into(), model: "gated".into() },
         effort: Effort::Low,
@@ -97,12 +105,9 @@ fn agents(root: &Path, cap: usize) -> (Agents, Arc<Gated>) {
         web: false,
         samples: Some(1),
         sandbox: None,
-        max_agents: cap,
+        max_agents: 4,
         scratch_dir: None,
-    };
-    let model = Arc::new(Gated::default());
-    let shared = Shared::from_parts(&config, model.clone(), Arc::new(NoIndex));
-    (Agents::new(config, shared), model)
+    }
 }
 
 /// Polls until `done` holds of the statuses, collecting events.
@@ -166,4 +171,62 @@ fn cancelling_a_queued_run_takes_it_out_of_the_queue() {
     let mut events = Vec::new();
     until(&mut agents, &mut events, |ag| status(ag, a) == AgentStatus::Done);
     assert!(agents.transcript(b).is_empty());
+}
+
+/// Asks for an agent, then for its result, then answers.
+struct Starter {
+    calls: Mutex<u32>,
+}
+
+impl Model for Starter {
+    fn name(&self) -> &'static str {
+        "starter"
+    }
+
+    fn complete(&self, request: &Request<'_>, _: &Interrupt, _: &mut dyn FnMut(&Delta)) -> Result<Reply, ModelError> {
+        let offers = |n: &str| request.tools.as_array().is_some_and(|t| t.iter().any(|t| t["function"]["name"] == n));
+        if !offers("start_agent") {
+            return Ok(Reply { content: "The README reads fine.".into(), ..Reply::default() });
+        }
+        let mut calls = self.calls.lock().unwrap();
+        *calls += 1;
+        let call =
+            |name: &str, args: &str| ToolCall { id: format!("c{calls}"), name: name.into(), arguments: args.into() };
+        Ok(match *calls {
+            1 => Reply {
+                tool_calls: vec![call(
+                    "start_agent",
+                    r#"{"task": "check the README", "flow": "chat", "read_only": true}"#,
+                )],
+                ..Reply::default()
+            },
+            2 => Reply { tool_calls: vec![call("agent_result", r#"{"id": 2}"#)], ..Reply::default() },
+            _ => Reply { content: "Started it.".into(), ..Reply::default() },
+        })
+    }
+}
+
+#[test]
+fn the_model_asks_for_an_agent_and_the_harness_starts_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let shared =
+        Shared::from_parts(&agents_config(tmp.path()), Arc::new(Starter { calls: Mutex::new(0) }), Arc::new(NoIndex));
+    let mut agents = Agents::new(agents_config(tmp.path()), shared);
+    let root = agents.start("chat", "run an agent to check README", None);
+    let mut events = Vec::new();
+    until(&mut agents, &mut events, |ag| {
+        ag.list().len() == 2 && ag.list().iter().all(|a| !a.status.is_active() && a.status != AgentStatus::Queued)
+    });
+    let child = agents.list().into_iter().find(|a| a.id != root).expect("an agent was started");
+    assert_eq!(child.parent, Some(root));
+    assert!(child.name.contains("check the README"), "{}", child.name);
+    let told: Vec<String> = agents
+        .transcript(root)
+        .iter()
+        .filter_map(|e| match e {
+            Event::ToolFinished { view, .. } => Some(format!("{view:?}")),
+            _ => None,
+        })
+        .collect();
+    assert!(told.iter().any(|t| t.contains("agent 2")), "{told:?}");
 }

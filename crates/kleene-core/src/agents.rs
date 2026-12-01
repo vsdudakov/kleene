@@ -1,7 +1,8 @@
 //! Agents: several runs at once, each a session on a thread of its own,
 //! sharing one model client, code index, memory and write leases. At most
 //! `cap` run at a time; the rest wait in a queue. Agents are started by the
-//! person or the harness, never by the model.
+//! person or the harness; the model may only ask for one (`start_agent`),
+//! and the harness decides and starts it here.
 
 use crate::config::{Config, Mode};
 use crate::events::{Answer, Command, Event, RunResult, Status};
@@ -180,8 +181,17 @@ impl Agents {
             }
         }
         for (id, event) in &out {
-            if let Event::Delegated { id: question, units } = event {
-                self.delegate(*id, *question, units);
+            match event {
+                Event::Delegated { id: question, units } => self.delegate(*id, *question, units),
+                Event::AgentRequested { id: question, flow, task } => {
+                    let child = self.start(flow, task, Some(*id));
+                    self.send(*id, Command::Answer { id: *question, answer: Answer::Text { text: child.to_string() } });
+                }
+                Event::AgentResultAsked { id: question, agent } => {
+                    let text = self.result_for(*id, *agent);
+                    self.send(*id, Command::Answer { id: *question, answer: Answer::Text { text } });
+                }
+                _ => {}
             }
         }
         if !out.is_empty() {
@@ -213,6 +223,18 @@ impl Agents {
         }
         for i in answered.into_iter().rev() {
             self.delegations.remove(i);
+        }
+    }
+
+    /// What `asker` is told about an agent it started: its report once it
+    /// ended, else that it still runs. An agent it did not start is not told.
+    fn result_for(&self, asker: AgentId, agent: AgentId) -> String {
+        match self.find(agent) {
+            Some(a) if a.info.parent == Some(asker) => match self.last_result(agent) {
+                Some(result) => result.report(),
+                None => format!("Agent {agent} has not finished yet ({:?}); ask again later.", a.info.status),
+            },
+            _ => format!("There is no agent {agent} that this conversation started."),
         }
     }
 

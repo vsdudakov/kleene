@@ -245,7 +245,11 @@ impl Engine<'_> {
             }
         }
         self.emit(run, Event::ToolStarted { title: title.clone() });
-        let outcome = self.gated_call(call, step, run);
+        let outcome = match call.name.as_str() {
+            "start_agent" => self.start_agent(&args, step, run),
+            "agent_result" => self.agent_result(&args, run),
+            _ => self.gated_call(call, step, run),
+        };
         read_outcome(spec.as_ref().map(|s| (s.effect, s.name.as_str())), &args, &outcome, run);
         let mut for_model = self.config.budget.clip(&outcome.for_model, "a narrower call");
         let edited = outcome.ok && spec.as_ref().is_some_and(|s| s.effect == Effect::Change);
@@ -321,6 +325,81 @@ impl Engine<'_> {
             log: &mut write,
         };
         asker.admits_silently(&spec, args)
+    }
+
+    /// The model asks for a background agent; the harness decides. One that
+    /// only reads (a read-only chat runs the `explore` flow, a review) starts
+    /// without a question; one that may change files goes through the gate
+    /// like a change (plan mode and read-only steps refuse it, ask mode
+    /// asks). The agents' supervisor then starts or queues it.
+    fn start_agent(&mut self, args: &Value, step: &ModelStep, run: &mut Run<'_>) -> Outcome {
+        let task = args.get("task").and_then(Value::as_str).unwrap_or_default().trim().to_string();
+        let read_only = args.get("read_only").and_then(Value::as_bool).unwrap_or(false);
+        let flow = match (args.get("flow").and_then(Value::as_str).unwrap_or("chat"), read_only) {
+            _ if task.is_empty() => return Outcome::failed("Give the agent a task."),
+            ("chat", true) => "explore",
+            ("chat", false) => "chat",
+            ("review", _) => "review",
+            ("fix", false) => "fix",
+            ("fix", true) => return Outcome::failed("A fix changes files; it cannot be read-only."),
+            (other, _) => return Outcome::failed(format!("No flow `{other}` for an agent: chat, review or fix.")),
+        };
+        if !matches!(flow, "explore" | "review") {
+            let spec = crate::tools::ToolSpec {
+                name: "start_agent".into(),
+                label: "Agent".into(),
+                description: String::new(),
+                parameters: Value::Null,
+                effect: Effect::Change,
+                subject: Some("task".into()),
+            };
+            let title = format!("Agent({flow}: {task})");
+            let log = &mut run.log;
+            let mut write = |e: &Event| log.write(e);
+            let mut asker = Asker {
+                io: &mut *self.io,
+                permissions: &mut *self.permissions,
+                next_id: &mut run.next_id,
+                waited: &mut run.waited,
+                read_only: step.read_only,
+                scope: self.unit,
+                access: &mut *self.access,
+                interrupt: self.interrupt,
+                root: &self.config.root,
+                log: &mut write,
+            };
+            if let crate::tools::Admission::Refuse(why) = asker.decide(&spec, &title, args) {
+                return Outcome::failed(why);
+            }
+        }
+        run.next_id += 1;
+        let id = run.next_id;
+        self.emit(run, Event::AgentRequested { id, flow: flow.into(), task: task.clone() });
+        match self.io.answer(id) {
+            crate::events::Answer::Text { text } => Outcome::done(
+                format!(
+                    "Started agent {text} ({flow}: {task}). It runs in the background and shows in the tray; read how it ended with agent_result {{\"id\": {text}}}."
+                ),
+                crate::tools::ToolView::Summary(format!("agent {text} started")),
+            ),
+            crate::events::Answer::No { say } => Outcome::failed(say.unwrap_or_else(|| "No agent was started.".into())),
+            _ => Outcome::failed("No agents here: nothing was started."),
+        }
+    }
+
+    fn agent_result(&mut self, args: &Value, run: &mut Run<'_>) -> Outcome {
+        let Some(agent) = args.get("id").and_then(Value::as_u64).and_then(|a| u32::try_from(a).ok()) else {
+            return Outcome::failed("Give the agent's id.");
+        };
+        run.next_id += 1;
+        let id = run.next_id;
+        self.emit(run, Event::AgentResultAsked { id, agent });
+        match self.io.answer(id) {
+            crate::events::Answer::Text { text } => {
+                Outcome::done(text, crate::tools::ToolView::Summary(format!("agent {agent}")))
+            }
+            _ => Outcome::failed("No agents here."),
+        }
     }
 
     fn gated_call(&mut self, call: &ToolCall, step: &ModelStep, run: &mut Run<'_>) -> Outcome {

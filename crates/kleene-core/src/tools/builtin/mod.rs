@@ -162,6 +162,25 @@ impl ToolProvider for Builtin {
                 ),
             ),
             spec(
+                "start_agent",
+                "Agent",
+                Observe,
+                Some("task"),
+                "Ask for a background agent to do a task while you go on (the person's /bg does the same). It runs on its own and shows in the person's tray; the harness starts or queues it. flow: chat (default), review (the uncommitted changes) or fix (make the check pass). read_only: true when it only needs to look. Returns its id; read its result with agent_result.",
+                object(
+                    &json!({"task": s, "flow": {"type": "string", "enum": ["chat", "review", "fix"]}, "read_only": {"type": "boolean"}}),
+                    &["task"],
+                ),
+            ),
+            spec(
+                "agent_result",
+                "Agent result",
+                Observe,
+                Some("id"),
+                "How a background agent you started ended: its report, or that it still runs.",
+                object(&json!({"id": n}), &["id"]),
+            ),
+            spec(
                 "memory_get",
                 "Memory",
                 Observe,
@@ -197,6 +216,7 @@ impl ToolProvider for Builtin {
             "symbol" | "usages" | "implementations" | "outline" | "search" => self.lookup(name, args),
             "memory_get" | "memory_set" | "memory_replace" => self.remember(name, args),
             "todo" => todo(args),
+            "start_agent" | "agent_result" => Outcome::failed("Agents are started by the engine, not here."),
             _ => return None,
         };
         Some(outcome)

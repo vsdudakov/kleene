@@ -12,7 +12,7 @@ step = "harness:context"
 step = "model"
 tools = ["read", "edit", "write", "shell", "symbol", "usages", "implementations", "outline", "search",
          "memory_get", "memory_set", "memory_replace", "todo",
-         "process_start", "process_output", "process_stop", "fetch", "*__*"]
+         "process_start", "process_output", "process_stop", "fetch", "start_agent", "agent_result", "*__*"]
 diagnostics = true
 max_tokens = 8192
 

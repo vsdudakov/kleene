@@ -81,6 +81,20 @@ pub enum Event {
         id: u64,
         units: Vec<crate::split::Unit>,
     },
+    /// The model asked for a background agent: the harness starts (or
+    /// queues) it and answers [`Answer::Text`] with its id under this id, or
+    /// [`Answer::No`] with why not.
+    AgentRequested {
+        id: u64,
+        flow: String,
+        task: String,
+    },
+    /// The model asked how an agent it started ended: [`Answer::Text`] with
+    /// its report, or that it is still running.
+    AgentResultAsked {
+        id: u64,
+        agent: u32,
+    },
     /// The session's settings, after a command changed them or on request.
     Settings {
         mode: Mode,

@@ -13,7 +13,11 @@ pub const COMMANDS: &[Slash] = &[
     Slash { name: "/fix", args: "[task]", about: "run the check and fix what fails" },
     Slash { name: "/review", args: "[base]", about: "review the changes (uncommitted, else the branch)" },
     Slash { name: "/run", args: "<flow> <task>", about: "run another flow" },
-    Slash { name: "/bg", args: "<task>", about: "start an agent in the background (or end /fix, /review with &)" },
+    Slash {
+        name: "/bg",
+        args: "<task>",
+        about: "start an agent in the background (or end /fix, /review with &; or just ask: \"run an agent to …\")",
+    },
     Slash { name: "/agents", args: "", about: "list the agents" },
     Slash { name: "/clear", args: "", about: "start a new conversation" },
     Slash { name: "/resume", args: "[id]", about: "list kept conversations, or continue one" },

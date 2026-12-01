@@ -187,7 +187,14 @@ changing tool, outside plan mode) first takes the repository's write lease
 (`leases::Leases`, whole repository or a set of files); a second writing run
 emits `Waiting` and gives its place up until the lease is free. Read-only runs
 (review, plan mode) never wait. Agents are started by the person or the
-harness — never by the model.
+harness. In chat the model may only ask for one: `start_agent` (task, flow
+chat|review|fix, `read_only`) emits `AgentRequested`; a read-only one (a
+read-only chat runs the `explore` flow, or a review) starts without a
+question, one that may change files goes through the gate like a change
+(refused in plan mode and read-only steps, asked in ask mode); the
+supervisor (`Agents::poll`) starts or queues it under the cap, as a child of
+the asking agent, and it shows in the tray. `agent_result(id)` reads how a
+child it started ended (`AgentResultAsked`), nothing more.
 
 In the UI the main conversation is one agent; `/bg <task>`, `/fix … &` and
 `/review … &` start others in the background, Ctrl+B sends the running turn

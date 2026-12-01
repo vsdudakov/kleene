@@ -87,7 +87,7 @@ impl Asker<'_> {
     /// rule or a lasting yes; (5) the person is asked. An allow rule only
     /// removes a question; it never lifts a restriction. Protected files and
     /// the sandbox are held by the tools themselves, after this.
-    fn decide(&mut self, spec: &ToolSpec, title: &str, args: &Value) -> Admission {
+    pub(super) fn decide(&mut self, spec: &ToolSpec, title: &str, args: &Value) -> Admission {
         if let Some(settled) = self.settled(spec, title, args) {
             return settled;
         }

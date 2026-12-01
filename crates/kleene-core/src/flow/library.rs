@@ -10,6 +10,7 @@ const BUILT_IN_FLOWS: &[(&str, &str)] = &[
     ("chat", include_str!("../../flows/chat.toml")),
     ("review", include_str!("../../flows/review.toml")),
     ("work", include_str!("../../flows/work.toml")),
+    ("explore", include_str!("../../flows/explore.toml")),
 ];
 
 const BUILT_IN_FRAGMENTS: &[(&str, &str)] = &[
@@ -89,6 +90,8 @@ mod tests {
             "process_output",
             "process_stop",
             "fetch",
+            "start_agent",
+            "agent_result",
         ]
         .iter()
         .map(|s| (*s).to_string())
