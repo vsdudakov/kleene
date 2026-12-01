@@ -91,6 +91,7 @@ Taken without asking (the user approved deciding defaults); each can be changed.
 | 4 | + `--samples 3` only when the first answer edits | 6/30 | 42 s |
 | 5 | + `tool_choice: required` when pushing for an edit (samples still edit-only) | 5/30 | 29 s |
 | 6 | + `--samples 3` on every call | 10/30 | 62 s |
+| 7 | shipped default: samples = 3 from the second call on | 10/30 | 57 s |
 
 What fails: the model reads and searches until the turn limit (8) without editing; the commit subjects describe features, so the task is closer to "implement" than "fix". Samples help most (a passing answer among three). The toy bench stays at 9/9 (py 5.3 s, rust 4.4 s, ts 10.6 s) with samples only from the second call on.
 - **The fix flow asks three answers at once from its second call on** (`samples = 3` in `fix.toml`): on the Underdy bench this doubled passes (4/30 → 10/30); on the first call it would cost easy fixes 2× time for nothing (measured: toy bench 9.8–16.6 s vs 4.4–5.3 s), so the first call stays single.

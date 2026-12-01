@@ -215,6 +215,11 @@ question marks it ⏸ and says so in the footer; it is answered in its view.
   (`{"mcp": {"name": {"command": …, "args": […]}}}`) become tool providers
   whose tools are `<server>__<tool>`; `slm mcp` serves the code index and
   memory over stdio.
+- **Samples** (`engine/samples.rs`): a model state's `samples = N` (or
+  `--samples N`) asks N answers at once from its second call on, tries each
+  answer's edits on the files and keeps the first that makes the check pass
+  (else the first that edits); the fix flow uses three. A rule may set
+  `require_tool = true` to make the next answer call a tool.
 - **Run costs**: every model call logs `model_usage` (time to first token,
   prompt, cached and completion tokens) in the run log.
 
