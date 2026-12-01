@@ -21,6 +21,28 @@ pub fn relative(path: &str) -> Result<String, String> {
     Ok(trimmed.to_string())
 }
 
+/// `path` as a path inside `root`, and the full path: relative, no `..`,
+/// and — links resolved — still under `root`. The one test every file
+/// change passes, the edit tool's and a sampled edit's alike.
+pub fn contained(root: &Path, path: &str) -> Result<(String, PathBuf), String> {
+    let rel = relative(path)?;
+    let outside = || format!("`{path}` is not a path inside the project.");
+    let base = root.canonicalize().map_err(|_| outside())?;
+    let full = root.join(&rel);
+    // The deepest part that exists, links resolved, must stay under the root.
+    let mut probe = base.join(&rel);
+    while fs::symlink_metadata(&probe).is_err() {
+        if !probe.pop() {
+            return Err(outside());
+        }
+    }
+    let resolved = probe.canonicalize().map_err(|_| outside())?;
+    if !resolved.starts_with(&base) {
+        return Err(outside());
+    }
+    Ok((rel, full))
+}
+
 /// `fnmatch`-style matching: `*` is any run of characters (slashes too), `?` one.
 pub fn glob_match(pattern: &str, text: &str) -> bool {
     let (p, t): (Vec<char>, Vec<char>) = (pattern.chars().collect(), text.chars().collect());
@@ -128,8 +150,7 @@ fn line_arg(args: &Value, key: &str) -> Option<usize> {
 
 impl Builtin {
     fn existing(&self, path: &str) -> Result<(String, PathBuf), String> {
-        let path = relative(path)?;
-        let full = self.root.join(&path);
+        let (path, full) = contained(&self.root, path)?;
         let meta = fs::metadata(&full).map_err(|_| format!("No file {path}."))?;
         if !meta.is_file() {
             return Err(format!("{path} is not a file."));
@@ -218,11 +239,10 @@ impl Builtin {
     }
 
     pub(super) fn write(&self, args: &Value, context: &mut CallContext) -> Outcome {
-        let path = match relative(arg(args, "path")) {
-            Ok(p) => p,
+        let (path, full) = match contained(&self.root, arg(args, "path")) {
+            Ok(found) => found,
             Err(why) => return Outcome::failed(why),
         };
-        let full = self.root.join(&path);
         if full.exists() {
             return Outcome::failed(format!("{path} exists; change it with `edit`."));
         }
@@ -348,5 +368,20 @@ mod tests {
         let both = vec!["a.rs".to_string(), "c.rs".to_string()];
         assert_eq!(infer_path(tmp.path(), &both, "fn a()"), None, "two files hold it");
         assert_eq!(infer_path(tmp.path(), &shown, "nowhere"), None);
+    }
+
+    #[test]
+    fn a_path_is_inside_only_when_its_links_resolve_inside() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("p");
+        fs::create_dir_all(root.join("src")).unwrap();
+        assert!(contained(&root, "src/new.rs").is_ok(), "a new file under the root");
+        assert!(contained(&root, "../x").is_err() && contained(&root, "/etc/hosts").is_err());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(tmp.path(), root.join("out")).unwrap();
+            assert!(contained(&root, "out/x.rs").is_err(), "through a link that leaves the root");
+            assert!(contained(&root, "out/p/src").is_ok(), "a link that comes back inside");
+        }
     }
 }

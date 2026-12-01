@@ -7,7 +7,7 @@ use crate::events::{Event, Tone};
 use crate::flow::ModelStep;
 use crate::model::{Reply, Request, ToolCall};
 use crate::process;
-use crate::tools::builtin::files::{apply_edit, apply_loosely};
+use crate::tools::builtin::files::{apply_edit, apply_loosely, contained};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fs;
@@ -149,8 +149,10 @@ pub(super) fn hints(seen: &[String], located: &[String], n: usize) -> Vec<Option
 fn try_edits(root: &Path, edits: &[Value]) -> Option<BTreeMap<String, String>> {
     let mut before: BTreeMap<String, String> = BTreeMap::new();
     for args in edits {
-        let path = args["path"].as_str().unwrap_or_default().trim_start_matches("./").to_string();
-        let full = root.join(&path);
+        let Ok((path, full)) = contained(root, args["path"].as_str().unwrap_or_default()) else {
+            restore(root, &before);
+            return None;
+        };
         let text = fs::read_to_string(&full).ok();
         let applied = text.as_deref().and_then(|t| {
             let (old, new) = (args["old"].as_str()?, args["new"].as_str()?);
@@ -232,5 +234,23 @@ mod tests {
         assert!(fs::symlink_metadata(copy.join("target")).unwrap().file_type().is_symlink());
         try_edits(&copy, &[json!({"path": "src/a.rs", "old": "one", "new": "1"})]).unwrap();
         assert_eq!(fs::read_to_string(root.join("src/a.rs")).unwrap(), "one", "the project is untouched");
+    }
+
+    #[test]
+    fn a_sampled_edit_never_reaches_outside_its_copy() {
+        let tmp = tempfile::tempdir().unwrap();
+        let copy = tmp.path().join("copy");
+        fs::create_dir_all(copy.join("src")).unwrap();
+        fs::write(tmp.path().join("outside.txt"), "one").unwrap();
+        let outside = tmp.path().join("outside.txt").to_string_lossy().to_string();
+        for path in [outside.as_str(), "../outside.txt", "src/../../outside.txt"] {
+            assert!(try_edits(&copy, &[json!({"path": path, "old": "one", "new": "1"})]).is_none(), "{path}");
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(tmp.path(), copy.join("link")).unwrap();
+            assert!(try_edits(&copy, &[json!({"path": "link/outside.txt", "old": "one", "new": "1"})]).is_none());
+        }
+        assert_eq!(fs::read_to_string(tmp.path().join("outside.txt")).unwrap(), "one");
     }
 }
