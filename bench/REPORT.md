@@ -276,3 +276,24 @@ At the user's explicit request, follow-up corrections are developed separately
 from these frozen executables. Replays of this now-inspected test set are
 regression diagnostics, not a new unseen-set acceptance result. The original
 result remains unchanged. External comparison and isolated timing remain pending.
+
+
+## P5 external quality comparison (2026-12-01)
+
+OpenCode build and lean used the same pinned model and 23 tasks, three repetitions,
+seed 105, eight workers. Build passed 62/69; lean passed 61/69. Difference
+(lean minus build): -1.4 pp, task-bootstrap 95% interval [-8.7, +7.2] pp.
+Tokens/success including failures were 100,549 and 57,868 respectively.
+OpenCode does not expose Kleene's explicit completion status; false done is
+unknown, not zero. Sanitized records: `evaluations/p5-external-quality.json`.
+
+This external series began separately from the primary Kleene pair, then
+overlapped the user-requested follow-up reliability replay. It is an external
+quality/cost reference; its loaded timing is not comparable isolated latency.
+
+The initial serial timing series (`20261201-1800-synthetic-test-p5-latency`)
+was interrupted after five completed records when the relay closed the SSH
+connection. It is excluded from accepted latency comparisons. The tunnel was
+restored with automatic reconnect; timing is restarted as a separate complete
+series rather than splicing records around the outage. Completed quality series
+finished before this interruption and retain their original results.

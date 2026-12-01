@@ -253,5 +253,7 @@ P5 development/evaluation on `codex/p5-evaluation`, based on P4:
 - [x] Whole-word English intent rules; retain explicit test-writing/implementation/explanation intent.
 - [x] 294 workspace tests and strict Clippy pass.
 - [ ] Repeat affected development scenarios, freeze candidate and protocol.
-- [ ] Final contemporaneous comparison with main and external OpenCode build/lean.
+- [x] Frozen quality comparison: main 65/69 versus catalog 59/69; OpenCode
+  build 62/69 versus lean 61/69. Quality gate failed; published without retuning.
+- [ ] Complete uncontended serial latency measurements (first attempt interrupted by SSH).
 - [ ] Publish results, limitations and acceptance status in the stacked P5 PR.
