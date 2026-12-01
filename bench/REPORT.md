@@ -213,3 +213,66 @@ evidence, not acceptance.
 
 Records: `bench/results/20261201-1601-synthetic-dev-p5-planner-refactor.jsonl`
 and `bench/results/20261201-1608-synthetic-dev-p5-planner-build.jsonl`.
+
+
+## Final P5 preparation and infrastructure interruption
+
+The next refactoring probe (`20261201-1612-synthetic-dev-p5-refactor-r2`, seed 107)
+passed 5/6. All six chose the refactor path; one stopped after the review exhausted
+its six-call budget. The earlier build-repair probe passed 3/3. These remain small
+development diagnostics, not broad acceptance.
+
+The subsequent full development run `p5-dev-r2` was interrupted after the SSH
+forward disappeared: two tasks waited 600 seconds and another stopped after its
+subprocess budget. Its logs are retained, but it is not a completed quality result.
+SSH was restored without restarting the model service. The recovered full dev run
+(`20261201-1655-synthetic-dev-p5-dev-recovered`) passed 16/25 under the corrected
+review grading. This does not establish an improvement over the old implementation;
+the earlier 19/25 used the old grader and a different set of model trajectories.
+Two general Git-operation tasks remain outside the catalog's supported scope.
+
+The model-backed OpenCode preflight passed 1/1 for build and 1/1 for lean on a
+Python development task. It only verifies launch/configuration, not comparative
+quality. It finished during the beginning of the parallel Kleene quality series;
+serial latency measurements are run separately without overlapping benchmark jobs.
+
+The user requested concurrent evaluation after noting 25 available model slots.
+P5 quality therefore uses eight independent process runs (baseline sampling can
+issue up to three requests per task). Private Cargo output prevents build results
+from mixing. Every completed run is checkpointed. The frozen protocol records
+source/binary/fixture hashes before test-set evaluation. The old wording about
+no simultaneous requests in `external_order` predates this concurrency change;
+the recorded concurrency of eight applies to quality, one to latency.
+
+Source/agent changes stop at the freeze. Results from `synthetic-test` will be
+reported without tuning the candidate on those results. The suite was used in
+historical pre-pipeline work and is not a never-exposed dataset.
+
+
+## Frozen P5 primary quality result (2026-12-01)
+
+Protocol: `evaluations/p5-protocol.json`; sanitized per-run evidence:
+`evaluations/p5-primary-results.json`. Both agents used process runners on the
+same 23 test tasks, three repetitions per task, seed 105, concurrency eight.
+
+| agent | passed | false done / all runs | tokens per success, including failures | model calls |
+|---|---|---|---|---|
+| baseline 0cb50c7 | 65/69 | 3/69 | 17,225 | 240 |
+| candidate dd027b4 | 59/69 | 1/69 | 9,220 | 203 |
+
+The task-bootstrap success difference is -8.7 percentage points, 95% interval
+[-18.8, 0.0]. The candidate does not satisfy the P0 quality gate. Token cost per
+success fell 46.5%; this does not compensate for the quality regression. Loaded
+p50/p95 were 33.2/121.6 seconds and 42.1/163.1 seconds respectively; these are
+concurrent throughput-run observations, not isolated latency measurements.
+
+Failure inspection identified text tool calls with an unsupported `args` key,
+reviews exhausting their read budget before reporting, generic chat instructions
+conflicting with the test-writing tool set, generated reproduction runtime errors
+being accepted as evidence, and mutation results lacking usable failure detail.
+One candidate repair passed its visible check but missed required boundary behavior.
+
+At the user's explicit request, follow-up corrections are developed separately
+from these frozen executables. Replays of this now-inspected test set are
+regression diagnostics, not a new unseen-set acceptance result. The original
+result remains unchanged. External comparison and isolated timing remain pending.
