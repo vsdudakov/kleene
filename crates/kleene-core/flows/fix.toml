@@ -23,7 +23,7 @@ step = "harness:gather"
 [states.edit]
 step = "model"
 tools = ["edit", "read", "symbol", "search", "outline"]
-effort = "medium"
+effort = "low"
 max_tokens = 4096
 # From the second call on, four answers at once, each extra one told to look
 # first at a different file; the first whose edits pass the check is kept
@@ -38,7 +38,7 @@ step = "harness:target"
 [states.edit_only]
 step = "model"
 tools = ["edit"]
-effort = "medium"
+effort = "low"
 max_tokens = 4096
 samples = 4
 
@@ -117,7 +117,6 @@ note = "You already made that exact call. Use what it returned and make the edit
 from = "edit"
 when = "model.called_tools & since_edit >= 3"
 to = "target"
-effort = "high"
 
 [[rules]]
 from = "edit"
@@ -170,7 +169,6 @@ to = "done"
 [[rules]]
 from = "target"
 to = "edit_only"
-effort = "high"
 note = "The check will tell you if the edit is wrong."
 require_tool = true
 
