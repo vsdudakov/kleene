@@ -11,6 +11,9 @@ impl LanguageAdapter for TypeScript {
             args: vec!["-e".into(), code.into()],
         }))
     }
+    fn is_test_file(&self, path: &str) -> bool {
+        super::is_script_test(path)
+    }
     fn name(&self) -> &'static str {
         "typescript"
     }

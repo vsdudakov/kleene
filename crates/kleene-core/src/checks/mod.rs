@@ -1,4 +1,5 @@
 //! Check execution facts and recovery decisions, independent of the model and UI.
+pub mod batch;
 use crate::artifacts::{Execution, Relevance, RunOutcome};
 use crate::process::{Ended, Output};
 use serde::{Deserialize, Serialize};
@@ -89,6 +90,16 @@ pub fn assess(output: &Output) -> Assessment {
         },
         failure,
     }
+}
+
+/// Named assertion diagnostics are stronger evidence than an arbitrary nonzero
+/// exit. Compilation, import failures, timeout and checker crashes do not kill a mutant.
+pub fn assertion_failed(text: &str) -> bool {
+    let text = text.to_ascii_lowercase();
+    text.contains("assertionerror")
+        || text.contains("err_assertion")
+        || text.contains("assertionfailederror")
+        || (text.contains("assertion") && text.contains("failed"))
 }
 
 #[cfg(test)]

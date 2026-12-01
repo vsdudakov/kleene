@@ -1,0 +1,34 @@
+name = "review-findings"
+system = "review-findings.md"
+context = ["instructions", "repo_map", "memory"]
+start = "diff"
+[states.diff]
+step = "harness:gather_diff"
+[states.context]
+step = "harness:gather_context"
+[states.review]
+step = "model"
+role = "review"
+tools = ["read", "symbol", "search", "outline", "report_findings"]
+prompt = "review-findings.md"
+read_only = true
+effort = "medium"
+max_tokens = 4096
+[[rules]]
+from = "diff"
+to = "context"
+[[rules]]
+from = "context"
+to = "review"
+[[rules]]
+from = "review"
+when = "review.reported"
+to = "done"
+[[rules]]
+from = "review"
+when = "turns >= 6 | loops >= 3"
+to = "stuck"
+[[rules]]
+from = "review"
+to = "review"
+note = "Finish with report_findings using actual file/line citations. Use an empty findings list if there are no actionable findings."

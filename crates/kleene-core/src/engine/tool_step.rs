@@ -50,6 +50,26 @@ impl Engine<'_> {
                 ));
             }
         }
+        if call.name == "report_findings" && outcome.ok && run.context.findings.is_some() {
+            run.facts.set("review.reported");
+            if let Some(findings) = &run.context.findings {
+                run.summary = Some(if findings.entries.is_empty() {
+                    "No actionable findings.".into()
+                } else {
+                    findings
+                        .entries
+                        .iter()
+                        .map(|f| {
+                            format!(
+                                "{}:{} [{:?}] {}",
+                                f.proposal.path, f.proposal.line, f.proposal.severity, f.proposal.message
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                });
+            }
+        }
         if call.name == "propose_check" && outcome.ok && run.context.proposed_check.is_some() {
             run.facts.set("check.proposed");
         }

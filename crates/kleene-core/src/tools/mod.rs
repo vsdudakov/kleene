@@ -136,6 +136,10 @@ pub struct CallContext {
     pub pinned: Vec<String>,
     /// A reproduction stage may propose an additional command before acceptance.
     pub allow_check_proposal: bool,
+    /// Test-writing may only create test files and revise files it created.
+    pub tests_only: bool,
+    pub allow_findings: bool,
+    pub findings: Option<crate::artifacts::findings::Findings>,
     pub proposed_check: Option<crate::artifacts::ProposedCheck>,
 }
 
@@ -147,6 +151,9 @@ impl CallContext {
             created: Vec::new(),
             pinned: Vec::new(),
             allow_check_proposal: false,
+            tests_only: false,
+            allow_findings: false,
+            findings: None,
             proposed_check: None,
         }
     }

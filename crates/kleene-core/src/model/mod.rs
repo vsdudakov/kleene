@@ -1,6 +1,7 @@
 //! The model: request and reply types, and the [`Model`] interface the agent
 //! and the fix harness call. [`http::HttpModel`] is the OpenAI-compatible one.
 
+pub mod budgeted;
 pub mod http;
 pub mod profile;
 pub mod repair;

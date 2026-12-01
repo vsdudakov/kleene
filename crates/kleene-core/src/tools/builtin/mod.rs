@@ -249,6 +249,15 @@ impl ToolProvider for Builtin {
                 ),
             ),
             spec(
+                "report_findings",
+                "Review findings",
+                Observe,
+                None,
+                "Finish the review with structured findings. Each must cite a file you read and its actual line. Use an empty list for no findings. A cited line proves provenance, not the correctness of the claim.",
+                serde_json::to_value(schemars::schema_for!(crate::artifacts::findings::Proposal))
+                    .expect("schema serializes"),
+            ),
+            spec(
                 "propose_check",
                 "Check proposal",
                 Execute,
@@ -311,6 +320,7 @@ impl ToolProvider for Builtin {
             "write" => self.write(args, context),
             "shell" => self.shell(args, context),
             "propose_check" => propose_check(args, context),
+            "report_findings" => self.report_findings(args, context),
             "symbol" | "usages" | "implementations" | "outline" | "search" => self.lookup(name, args),
             "memory_get" | "memory_set" | "memory_replace" => self.remember(name, args),
             "todo" => todo(args),
@@ -319,6 +329,29 @@ impl ToolProvider for Builtin {
             _ => return None,
         };
         Some(outcome)
+    }
+}
+
+impl Builtin {
+    fn report_findings(&self, args: &Value, context: &mut CallContext) -> Outcome {
+        if !context.allow_findings {
+            return Outcome::refused("Structured findings belong to a review step.");
+        }
+        let proposal = match serde_json::from_value(args.clone()) {
+            Ok(value) => value,
+            Err(e) => return Outcome::failed(format!("Invalid finding schema: {e}")),
+        };
+        match crate::artifacts::findings::Findings::accept(&self.root, &context.shown, proposal) {
+            Ok(findings) => {
+                let count = findings.entries.len();
+                context.findings = Some(findings);
+                Outcome::done(
+                    format!("{count} findings recorded with code citations."),
+                    ToolView::Summary(format!("{count} review findings")),
+                )
+            }
+            Err(why) => Outcome::failed(why),
+        }
     }
 }
 

@@ -190,6 +190,11 @@ impl Builtin {
             Ok(found) => found,
             Err(why) => return Outcome::failed(why),
         };
+        if context.tests_only && !self.languages.for_path(&path).is_some_and(|l| l.is_test_file(&path)) {
+            return Outcome::refused(
+                "This subprocess may write only test modules, not implementation or shared fixtures.",
+            );
+        }
         if context.allow_check_proposal && !PROTECTED_TESTS.iter().any(|g| glob_match(g, &path)) {
             return Outcome::refused(
                 "Reproduction may add a test, but cannot change the implementation before a failing check is accepted.",
@@ -199,6 +204,9 @@ impl Builtin {
             return Outcome::refused(format!(
                 "{path} belongs to an accepted check; explicit re-acceptance is required."
             ));
+        }
+        if context.tests_only && !context.created.contains(&path) {
+            return Outcome::refused("Keep existing tests unchanged; write a separate new test module.");
         }
         let own = context.created.contains(&path);
         if self.protect.iter().any(|g| glob_match(g, &path)) && !own {
@@ -240,6 +248,11 @@ impl Builtin {
         };
         if full.exists() {
             return Outcome::failed(format!("{path} exists; change it with `edit`."));
+        }
+        if context.tests_only && !self.languages.for_path(&path).is_some_and(|l| l.is_test_file(&path)) {
+            return Outcome::refused(
+                "This subprocess may write only test modules, not implementation or shared fixtures.",
+            );
         }
         if context.allow_check_proposal && !PROTECTED_TESTS.iter().any(|g| glob_match(g, &path)) {
             return Outcome::refused("Reproduction may write a new test file, not implementation code.");

@@ -1,0 +1,82 @@
+name = "test-write"
+system = "chat.md"
+context = ["instructions", "repo_map", "memory"]
+start = "check"
+
+[pipeline]
+version = 1
+acceptance = "tests"
+min_mutants = 1
+mutation_percent = 100
+max_calls = 16
+max_tokens = 200000
+max_seconds = 600
+max_no_progress = 8
+
+[states.check]
+step = "harness:check"
+[states.gather]
+step = "harness:gather"
+[states.write]
+step = "model"
+tools = ["read", "write", "edit", "symbol", "search", "outline"]
+prompt = "test-write.md"
+effort = "medium"
+max_tokens = 4096
+samples = 1
+[states.verify]
+step = "harness:check"
+[states.mutants]
+step = "harness:mutants"
+[states.summary]
+step = "harness:summarize"
+
+[[rules]]
+from = "check"
+when = "check.passes"
+to = "gather"
+[[rules]]
+from = "check"
+to = "stuck"
+[[rules]]
+from = "gather"
+to = "write"
+[[rules]]
+from = "write"
+when = "edit.applied"
+to = "verify"
+[[rules]]
+from = "write"
+when = "turns >= 12 | loops >= 3"
+to = "stuck"
+[[rules]]
+from = "write"
+to = "write"
+note = "Write a new independent test module for the named function. Existing files stay unchanged."
+[[rules]]
+from = "verify"
+when = "check.passes"
+to = "mutants"
+[[rules]]
+from = "verify"
+when = "check.environment | check.external | check.inconclusive"
+to = "stuck"
+[[rules]]
+from = "verify"
+to = "write"
+note = "Correct the new test file so it executes and passes on the original code."
+[[rules]]
+from = "mutants"
+when = "mutants_attempted == 0 | mutants_inconclusive > 0"
+to = "stuck"
+[[rules]]
+from = "mutants"
+when = "mutant.survived"
+to = "write"
+note = "Add cases in the new test module that catch the surviving mutation. Do not change source."
+[[rules]]
+from = "mutants"
+to = "summary"
+[[rules]]
+from = "summary"
+to = "done"

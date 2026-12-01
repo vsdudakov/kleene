@@ -804,3 +804,28 @@ library and runs it in a temporary directory. Preparation performs reads only;
 the permission gate sees the prepared executable plan before it can run. The
 original check remains mandatory. Compilation and execution share the deadline
 and sandbox. Unsupported or ambiguous build layouts require an explicit command.
+
+
+### P1 executable flows
+
+`test-write` creates separate test modules and leaves all pre-existing files unchanged.
+Language adapters identify test module names. This conservative first version does
+not yet implement safe append to existing test files. Acceptance requires the
+original check to pass, at least one harness-generated mutant, the configured
+mutation score, and no inconclusive mutant executions. Compile errors, timeouts
+and launcher failures do not count as killed mutants.
+
+`review-findings` returns structured, snapshot-bound findings with harness-checked
+code citations. A citation establishes provenance, not correctness. `review-fix`
+runs bounded review/reproduction/repair rounds under one model/time budget and
+rechecks every retained specification at completion. Unreproducible findings may
+use the bounded `fix-finding` stage; the parent still requires a fresh review and
+all checks, and explicitly reports uncertain requirement relevance. Child task
+completion events are scoped to the parent, so a child cannot prematurely complete
+an agent in the UI. New untracked source files participate in review.
+
+The dedicated test-writing development fixture is `test-write-dev`; its independent
+grader preserves implementation bytes and checks a boundary mutant. Deterministic
+integration tests cover parent obligation retention, stale verification, failed
+mutant launch, and a complete review/repair cycle. These checks establish execution
+invariants; they do not substitute for measured model quality.

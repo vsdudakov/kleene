@@ -331,6 +331,8 @@ fn crashed(name: &str) -> RunResult {
         reason: Some("the run's thread stopped unexpectedly".into()),
         summary: String::new(),
         answer: String::new(),
+        findings: None,
+        checks: Vec::new(),
         files_changed: Vec::new(),
         stats: crate::events::Stats::default(),
         before: std::collections::BTreeMap::new(),

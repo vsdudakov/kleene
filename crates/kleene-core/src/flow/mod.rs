@@ -93,6 +93,7 @@ pub enum ModelRole {
     #[default]
     Act,
     Reproduce,
+    Review,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

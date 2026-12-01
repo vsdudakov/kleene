@@ -174,7 +174,7 @@ Current implementation evidence (2026-12-01):
 - Follow-up P0 pair `p0-r2` was interrupted when the local model endpoint became
   unavailable (29 baseline and 23 candidate runs logged). It is **not** an
   acceptance result; see `bench/results/p0-r2-status.json`.
-- Latest local verification: 251 tests pass; workspace clippy with `-D warnings`
+- Latest local verification: 258 tests pass; workspace clippy with `-D warnings`
   passes. Regression coverage includes literal check arguments, verification
   after the last allowed model call, bounded reproduction, stable progress
   accounting, generated-source mapping and baseline artifact publication.
@@ -190,6 +190,7 @@ P1 implementation started on `codex/p1-verified-subprocesses` (draft PR):
   cannot complete a task.
 - [x] Classify regression, environment, external and inconclusive check failures;
   the fix FSM asks for input for infrastructure failures with a bounded retry.
-- [ ] Dedicated test-writing acceptance with mutation evidence.
-- [ ] Review finding reproduction/repair and explicit finding resolution.
-- [ ] P1 development comparison and final review.
+- [x] Dedicated test-writing acceptance with mutation evidence.
+- [x] Review finding reproduction/repair, bounded fallback, fresh re-review and retained checks.
+- [x] P1 test-writing development probe: 3/3 per side on one task; details in bench/REPORT.md.
+- [ ] Broad P1 quality acceptance (the one-task probe is insufficient).

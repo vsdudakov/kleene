@@ -558,3 +558,141 @@ fn unavailable_environment_requests_input_without_spending_model_calls() {
     assert_eq!(io.events.iter().filter(|e| matches!(e, Event::PersonAsked { .. })).count(), 2);
     assert_eq!(fs::read_to_string(tmp.path().join("a.py")).unwrap(), "x = 1");
 }
+
+struct ReorderIndex;
+impl CodeIndex for ReorderIndex {
+    fn symbol(&self, name: &str) -> Vec<Hit> {
+        if name == "reorder" {
+            vec![Hit {
+                path: "value.py".into(),
+                line: 1,
+                kind: Some("function".into()),
+                text: "def reorder(level, minimum):".into(),
+            }]
+        } else {
+            Vec::new()
+        }
+    }
+    fn usages(&self, _: &str) -> Vec<Hit> {
+        Vec::new()
+    }
+    fn implementations(&self, _: &str) -> Vec<Hit> {
+        Vec::new()
+    }
+    fn outline(&self, _: &str) -> Vec<String> {
+        Vec::new()
+    }
+    fn search(&self, _: &str) -> Vec<Hit> {
+        Vec::new()
+    }
+}
+fn write_tests(root: &Path, assertion: &str, check: &str) -> (Session, String) {
+    let original = "def reorder(level, minimum):\n    return level <= minimum\n".to_string();
+    fs::write(root.join("value.py"), &original).unwrap();
+    fs::write(root.join("test_existing.py"),
+        "import unittest\nfrom value import reorder\n\nclass Existing(unittest.TestCase):\n    def test_ordinary(self):\n        self.assertTrue(reorder(2, 3))\n").unwrap();
+    let content = format!(
+        "import unittest\nfrom value import reorder\n\nclass ReorderTests(unittest.TestCase):\n    def test_boundary(self):\n        {assertion}\n"
+    );
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let model = Scripted {
+        replies: Mutex::new(vec![Reply {
+            tool_calls: vec![call("write", "write", &json!({"path":"test_reorder.py","content":content}))],
+            ..Reply::default()
+        }]),
+        seen,
+    };
+    let mut cfg = config(root, check);
+    cfg.protect = vec!["value.py".into()];
+    (Session::with_parts(cfg, Box::new(model), Arc::new(ReorderIndex), Vec::new()), original)
+}
+
+#[test]
+fn test_write_accepts_only_tests_that_pass_original_and_kill_a_mutant() {
+    let tmp = tempfile::tempdir().unwrap();
+    let check = "python3 -B -m unittest discover -s . -p 'test_*.py'";
+    let (mut session, original) = write_tests(tmp.path(), "self.assertTrue(reorder(3, 3))", check);
+    let result = session.run(
+        "test-write",
+        "Write tests for reorder() in value.py.",
+        &mut Recorder::default(),
+        &Interrupt::default(),
+    );
+    assert_eq!(result.status, Status::Done, "{result:?}");
+    assert_eq!(result.files_changed, ["test_reorder.py"]);
+    assert_eq!(fs::read_to_string(tmp.path().join("value.py")).unwrap(), original);
+}
+
+#[test]
+fn test_write_does_not_accept_surviving_mutants() {
+    let tmp = tempfile::tempdir().unwrap();
+    let check = "python3 -B -m unittest discover -s . -p 'test_*.py'";
+    let (mut session, original) = write_tests(tmp.path(), "self.assertTrue(True)", check);
+    let result = session.run(
+        "test-write",
+        "Write tests for reorder() in value.py.",
+        &mut Recorder::default(),
+        &Interrupt::default(),
+    );
+    assert_eq!(result.status, Status::Stuck, "{result:?}");
+    assert_eq!(fs::read_to_string(tmp.path().join("value.py")).unwrap(), original);
+}
+
+#[test]
+fn a_crashed_mutation_check_is_inconclusive_not_a_killed_mutant() {
+    let tmp = tempfile::tempdir().unwrap();
+    let check = "python3 -B -c \"from pathlib import Path; import sys; sys.exit(2 if 'level < minimum' in Path('value.py').read_text() else 0)\"";
+    let (mut session, original) = write_tests(tmp.path(), "self.assertTrue(reorder(3, 3))", check);
+    let result = session.run(
+        "test-write",
+        "Write tests for reorder() in value.py.",
+        &mut Recorder::default(),
+        &Interrupt::default(),
+    );
+    assert_eq!(result.status, Status::Stuck, "{result:?}");
+    assert_eq!(result.stats.model_calls, 1);
+    assert_eq!(fs::read_to_string(tmp.path().join("value.py")).unwrap(), original);
+}
+
+#[test]
+fn review_repair_rechecks_obligations_and_emits_only_one_parent_completion() {
+    let tmp = tempfile::tempdir().unwrap();
+    fs::write(tmp.path().join("a.txt"), "broken").unwrap();
+    let reply = |name, args| Reply { tool_calls: vec![call("1", name, &args)], ..Reply::default() };
+    let replies = vec![
+        reply("read", json!({"path":"a.txt"})),
+        reply(
+            "report_findings",
+            json!({"findings":[{"path":"a.txt","line":1,"severity":"bug","message":"Use fixed instead of broken"}]}),
+        ),
+        reply("edit", json!({"path":"a.txt","old":"broken","new":"fixed"})),
+        reply("report_findings", json!({"findings":[]})),
+    ];
+    let (mut session, _) = session(tmp.path(), "grep -q fixed a.txt || (echo 'FAIL a.txt'; exit 1)", replies);
+    let mut io = Recorder::default();
+    let result = session.run("review-fix", "Review and repair a.txt", &mut io, &Interrupt::default());
+    assert_eq!(result.status, Status::Done, "{result:?}");
+    assert_eq!(result.stats.model_calls, 4);
+    assert_eq!(result.checks.len(), 2);
+    assert_eq!(io.events.iter().filter(|e| matches!(e, Event::RunFinished { .. })).count(), 1);
+    assert!(result.findings.unwrap().entries.is_empty());
+}
+
+#[test]
+fn parent_verification_cannot_forget_an_earlier_obligation() {
+    use kleene_core::artifacts::{CheckSpec, snapshot::Snapshot};
+    let tmp = tempfile::tempdir().unwrap();
+    fs::write(tmp.path().join("a.txt"), "second").unwrap();
+    let snapshot = Snapshot::capture(tmp.path()).unwrap();
+    let spec = |text: &str| CheckSpec {
+        command: format!("grep -q {text} a.txt"),
+        additional: None,
+        base: snapshot.id.clone(),
+        pins: std::collections::BTreeMap::default(),
+        requirement: text.into(),
+    };
+    let cfg = config(tmp.path(), "true");
+    let report =
+        kleene_core::checks::batch::verify(&cfg, &[spec("first"), spec("second")], &Interrupt::default()).unwrap();
+    assert!(report.require_success().is_err(), "the last passing check must not hide the first failure");
+}

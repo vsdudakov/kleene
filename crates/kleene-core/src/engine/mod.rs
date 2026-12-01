@@ -174,6 +174,16 @@ impl Engine<'_> {
             } else {
                 String::new()
             },
+            findings: run.context.findings.clone(),
+            checks: run
+                .pipeline
+                .as_ref()
+                .filter(|p| {
+                    p.evidence.base_run.is_some() || p.policy.acceptance != crate::flow::pipeline::Acceptance::Repair
+                })
+                .and_then(|p| p.spec().ok().cloned())
+                .into_iter()
+                .collect(),
             files_changed: run.changes.changed(&self.config.root).into_iter().map(|(p, _, _)| p).collect(),
             before: run.changes.originals().clone(),
             stats: run.stats,
@@ -286,7 +296,10 @@ impl Engine<'_> {
     fn step(&mut self, step: &Step, run: &mut Run<'_>) -> Result<(), Stop> {
         match step {
             Step::Harness(h) => self.harness(*h, run),
-            Step::Model(m) => self.model_step(m, run),
+            Step::Model(m) => {
+                run.context.allow_findings = m.role == crate::flow::ModelRole::Review;
+                self.model_step(m, run)
+            }
             Step::Person { ask } => {
                 self.person(ask, run);
                 Ok(())

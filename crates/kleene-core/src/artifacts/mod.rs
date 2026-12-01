@@ -1,4 +1,5 @@
 //! Immutable evidence and explicit ports for the sequential pipeline.
+pub mod findings;
 pub mod journal;
 pub mod snapshot;
 pub mod verification;
@@ -15,6 +16,8 @@ pub enum Kind {
     CheckRun,
     Locations,
     VerifyReport,
+    MutationReport,
+    Findings,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub enum Trust {
@@ -44,7 +47,7 @@ pub enum Relevance {
 /// A model proposal remains untrusted until the harness runs it.
 pub type ProposedCheck = crate::process::probe::CheckCommand;
 
-#[derive(Clone, Debug, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CheckSpec {
     pub command: String,
@@ -67,12 +70,22 @@ pub struct CheckRun {
     pub failure: Option<crate::checks::FailureClass>,
     pub excerpt: String,
 }
+#[derive(Clone, Debug, Default, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MutationReport {
+    pub attempted: usize,
+    pub killed: usize,
+    pub survived: usize,
+    pub inconclusive: usize,
+}
 #[derive(Clone, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 pub enum Artifact {
     CheckSpec(CheckSpec),
     CheckRun(CheckRun),
     Locations(Vec<String>),
     VerifyReport(VerifyReport),
+    MutationReport(MutationReport),
+    Findings(findings::Findings),
 }
 impl Artifact {
     pub fn kind(&self) -> Kind {
@@ -81,6 +94,8 @@ impl Artifact {
             Self::CheckRun(_) => Kind::CheckRun,
             Self::Locations(_) => Kind::Locations,
             Self::VerifyReport(_) => Kind::VerifyReport,
+            Self::MutationReport(_) => Kind::MutationReport,
+            Self::Findings(_) => Kind::Findings,
         }
     }
 }
@@ -175,6 +190,8 @@ impl Kind {
             Self::CheckRun => schemars::schema_for!(CheckRun),
             Self::Locations => schemars::schema_for!(Vec<String>),
             Self::VerifyReport => schemars::schema_for!(VerifyReport),
+            Self::MutationReport => schemars::schema_for!(MutationReport),
+            Self::Findings => schemars::schema_for!(findings::Findings),
         }
     }
     pub fn decode(self, value: serde_json::Value) -> Result<Artifact, serde_json::Error> {
@@ -183,6 +200,8 @@ impl Kind {
             Self::CheckRun => serde_json::from_value(value).map(Artifact::CheckRun),
             Self::Locations => serde_json::from_value(value).map(Artifact::Locations),
             Self::VerifyReport => serde_json::from_value(value).map(Artifact::VerifyReport),
+            Self::MutationReport => serde_json::from_value(value).map(Artifact::MutationReport),
+            Self::Findings => serde_json::from_value(value).map(Artifact::Findings),
         }
     }
 }

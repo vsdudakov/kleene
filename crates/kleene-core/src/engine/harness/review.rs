@@ -3,7 +3,6 @@
 use super::{check, context, diff, search};
 use crate::engine::{Engine, Run, Stop};
 use crate::events::Event;
-use crate::interrupt::Interrupt;
 use crate::process;
 use crate::tools::ToolView;
 use regex::Regex;
@@ -32,8 +31,7 @@ pub fn only_files(task: &str) -> Option<Vec<String>> {
 
 impl Engine<'_> {
     fn git(&self, args: &[&str]) -> Option<String> {
-        let out =
-            process::run(process::program("git", args, &self.config.root), GIT_TIMEOUT, &Interrupt::default()).ok()?;
+        let out = process::run(process::program("git", args, &self.config.root), GIT_TIMEOUT, self.interrupt).ok()?;
         out.success().then_some(out.text)
     }
 
@@ -60,6 +58,46 @@ impl Engine<'_> {
             ("the uncommitted changes".to_string(), uncommitted)
         };
         let mut files = diff::parse(&text);
+        // A new module is absent from git diff until staged; review it as an
+        // addition without staging or changing the user's index.
+        if let Some(untracked) = self.git(&["ls-files", "--others", "--exclude-standard", "-z"]) {
+            for path in untracked.split('\0').filter(|p| !p.is_empty()) {
+                if files.iter().any(|f| f.path == path) {
+                    continue;
+                }
+                let Ok((_, full)) = crate::workspace::paths::contained(&self.config.root, path) else {
+                    continue;
+                };
+                let Ok(meta) = std::fs::metadata(&full) else {
+                    continue;
+                };
+                if !meta.is_file() || meta.len() > self.config.limits.max_file_bytes {
+                    continue;
+                }
+                let Ok(source) = std::fs::read_to_string(full) else {
+                    continue;
+                };
+                let lines = source.lines().count() as u64;
+                files.push(diff::FileDiff {
+                    path: path.into(),
+                    header: format!("diff --git a/{path} b/{path}\nnew file\n"),
+                    hunks: vec![diff::Hunk {
+                        start: 1,
+                        len: lines,
+                        text: format!(
+                            "@@ -0,0 +1,{lines} @@\n{}",
+                            source.lines().fold(String::new(), |mut out, line| {
+                                out.push('+');
+                                out.push_str(line);
+                                out.push('\n');
+                                out
+                            })
+                        ),
+                    }],
+                });
+            }
+        }
+
         if let Some(only) = only_files(&run.task) {
             files.retain(|f| only.contains(&f.path));
         }
@@ -90,6 +128,9 @@ impl Engine<'_> {
             run,
             Event::ToolFinished { title: format!("Diff({what})"), ok: true, view: ToolView::Summary(summary) },
         );
+        for file in &shown {
+            run.context.saw(&file.path);
+        }
         run.diff = shown;
         run.draft = Some(message);
         Ok(())

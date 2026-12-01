@@ -4,6 +4,7 @@
 
 mod channel;
 pub mod prompt;
+mod review_repair;
 
 pub use channel::{Handle, spawn};
 
@@ -166,7 +167,9 @@ impl Session {
     }
 
     pub fn flows(&self) -> Vec<String> {
-        self.library.flow_names()
+        let mut flows = self.library.flow_names();
+        flows.push("review-fix".into());
+        flows
     }
 
     pub fn settings(&self, mode: Mode) -> Event {
@@ -220,6 +223,10 @@ impl Session {
     /// Runs a flow to its end. The chat flow continues the session's
     /// conversation; any other starts a conversation of its own.
     pub fn run(&mut self, flow_name: &str, task: &str, io: &mut dyn Io, interrupt: &Interrupt) -> RunResult {
+        if flow_name == "review-fix" {
+            interrupt.reset();
+            return self.repair_review(task, io, interrupt);
+        }
         self.run_with(flow_name, task, None, io, interrupt)
     }
 
@@ -238,6 +245,18 @@ impl Session {
         interrupt: &Interrupt,
     ) -> RunResult {
         interrupt.reset();
+        self.run_primitive(flow_name, task, unit, io, interrupt, None)
+    }
+
+    fn run_primitive(
+        &mut self,
+        flow_name: &str,
+        task: &str,
+        unit: Option<&Unit>,
+        io: &mut dyn Io,
+        interrupt: &Interrupt,
+        model_override: Option<&dyn Model>,
+    ) -> RunResult {
         // An enumeration asked in the chat (or as work) runs as an audit.
         let flow_name = if matches!(flow_name, "chat" | "work")
             && unit.is_none()
@@ -286,7 +305,7 @@ impl Session {
             own.insert(Conversation::new(&system))
         };
         let mut engine = Engine {
-            model: model.as_ref(),
+            model: model_override.unwrap_or(model.as_ref()),
             tools: &mut self.tools,
             index: self.shared.index.as_ref(),
             memory: &memory,
@@ -547,6 +566,8 @@ fn ended(flow: &str, status: Status, why: &str, io: &mut dyn Io) -> RunResult {
         reason: Some(why.to_string()),
         summary: String::new(),
         answer: String::new(),
+        findings: None,
+        checks: Vec::new(),
         files_changed: Vec::new(),
         before: std::collections::BTreeMap::new(),
         stats: Stats::default(),

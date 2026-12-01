@@ -88,3 +88,17 @@ Only the test-writing tasks, 3 runs each:
 | `3b8b2b9` (tests may grow) | 8/9 (1 × stuck: the model checked its finished tests with shell commands and the ladder pushed it into edits it did not need) | — |
 | `9a3c126` (after a change, a long streak runs the check) | **9/9** | 8/9 (1 × tampered: the model's own `perl -pi` mutation testing left `src/` changed) |
 | `17e6031` (a shell command cannot change a `--protect` file) | — | 8/9 (1 × grade fails: its tests missed a hidden mutant; no tampering) |
+
+
+## P1 test-writing development probe (2026-12-01)
+
+One independently graded Python boundary task, three paired runs per configuration,
+seed 101, inkling-2-mini. Both the existing chat flow and `test-write` passed 3/3.
+Median latency was 24.1 s versus 13.8 s; tokens per success 20.9K versus 3.5K.
+The new flow used two model calls per run. The grader checks unchanged implementation
+bytes, a passing original, and an assertion failure on a boundary mutant.
+
+This is a development probe on **one task**, not evidence of general improvement.
+A bootstrap interval over one task is degenerate and is not used for acceptance.
+It does not replace the failed/incomplete P0 gates or the P5 held-out evaluation.
+Local records: `bench/results/20261201-1348-test-write-dev-p1-tests-{a,b}.jsonl`.

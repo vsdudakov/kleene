@@ -100,6 +100,8 @@ pub fn run(config: kleene_core::Config, flow: &str, task: &str) -> kleene_core::
         reason: Some("the run ended without a result".into()),
         summary: String::new(),
         answer: String::new(),
+        findings: None,
+        checks: Vec::new(),
         files_changed: Vec::new(),
         before: std::collections::BTreeMap::new(),
         stats: kleene_core::Stats::default(),
