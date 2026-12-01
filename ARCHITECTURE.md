@@ -404,7 +404,7 @@ outline and a hint to read a range; never more than `read_lines`), `edit`
 (exact unique replace; with no `path`, the one shown file holding `old`
 once), `write` (new files only), `shell` (timeout, interrupt, process group),
 `symbol`, `usages`, `implementations`, `outline`, `search` (ast-index),
-(a read-only shell command — every part of it, split on `&&`, `||`, `;`, `|`,
+(a read-only shell command — every part of it, split on `&&`, `||`, `;`, `|` and line breaks,
 a known reader such as grep/rg/cat/head/tail/wc/ls/find/file/stat/tree, the
 reading `git` and `cargo metadata|tree` subcommands or `ast-index`, with no
 redirection into a file and no writing flag like `-exec`/`-delete`/`-o`, and

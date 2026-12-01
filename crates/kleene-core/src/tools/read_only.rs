@@ -1,8 +1,8 @@
 //! Telling a shell command that only reads from one that may change
 //! something. A read-only command runs without asking, in every mode.
 //!
-//! A command is read-only when every part of it — split on `&&`, `||`, `;`
-//! and `|` — is a known reader with no flag that writes, and nothing is
+//! A command is read-only when every part of it — split on `&&`, `||`, `;`,
+//! `|` and line breaks — is a known reader with no flag that writes, and nothing is
 //! redirected into a file (`2>/dev/null` and `2>&1` are fine). Substitutions
 //! (`$(…)`, `${…}`, backticks) — inside double quotes too, where the shell
 //! still runs them —, process substitution, heredocs and here-strings
@@ -119,6 +119,11 @@ fn parts(command: &str) -> Option<Vec<Vec<String>>> {
                 end_word(&mut word, &mut parts);
                 parts.push(Vec::new());
             }
+            // A line break outside quotes ends a command, like `;`.
+            '\n' | '\r' => {
+                end_word(&mut word, &mut parts);
+                parts.push(Vec::new());
+            }
             c if c.is_whitespace() => end_word(&mut word, &mut parts),
             c => word.push(c),
         }
@@ -210,6 +215,8 @@ mod tests {
             "grep '`id`' a",
             "grep \"\\$(\" a",
             "echo \"$HOME\"",
+            "echo 'a\nb'",
+            "grep x a\ncat b",
         ] {
             assert!(is_read_only(c), "{c}");
         }
@@ -245,6 +252,9 @@ mod tests {
             "cat <<EOF",
             "cat <<< x",
             "diff <(ls) <(ls a)",
+            "echo ok\ntouch marker",
+            "echo ok\r\ntouch marker",
+            "ls\rtouch marker",
         ] {
             assert!(!is_read_only(c), "{c}");
         }
