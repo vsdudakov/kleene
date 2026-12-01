@@ -62,7 +62,7 @@ impl Engine<'_> {
         // addition without staging or changing the user's index.
         if let Some(untracked) = self.git(&["ls-files", "--others", "--exclude-standard", "-z"]) {
             for path in untracked.split('\0').filter(|p| !p.is_empty()) {
-                if files.iter().any(|f| f.path == path) {
+                if crate::artifacts::snapshot::generated_path(path) || files.iter().any(|f| f.path == path) {
                     continue;
                 }
                 let Ok((_, full)) = crate::workspace::paths::contained(&self.config.root, path) else {

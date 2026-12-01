@@ -1010,7 +1010,7 @@ fn invalid_planner_output_is_not_executed_but_its_usage_is_counted() {
     let (mut session, _) = session(tmp.path(), "touch CHECK_WAS_RUN", vec![reply]);
     let result = session.run("task", "Do something useful", &mut Recorder::default(), &Interrupt::default());
     assert_ne!(result.status, Status::Done);
-    assert_eq!(result.stats.model_calls, 1);
+    assert_eq!(result.stats.model_calls, 2);
     assert_eq!(result.stats.tokens_sent, 123);
     assert_eq!(result.stats.tokens_received, 45);
     assert!(!tmp.path().join("CHECK_WAS_RUN").exists());
@@ -1224,4 +1224,125 @@ fn task_commit_does_not_publish_or_remove_someone_elses_index_lock() {
     assert!(result.is_err());
     assert_eq!(fs::read_to_string(&lock).unwrap(), "other process");
     assert_eq!(git_test(tmp.path(), &["rev-list", "--count", "HEAD"]), "1");
+}
+
+#[test]
+fn review_includes_new_source_but_excludes_internal_journals_and_generated_files() {
+    struct Inspect;
+    impl Model for Inspect {
+        fn name(&self) -> &'static str {
+            "inspect"
+        }
+        fn complete(
+            &self,
+            request: &Request<'_>,
+            _: &Interrupt,
+            _: &mut dyn FnMut(&Delta),
+        ) -> Result<Reply, ModelError> {
+            let text = serde_json::to_string(request.messages).unwrap();
+            assert!(text.contains("new.py"));
+            assert!(text.contains("SOURCE_SENTINEL"));
+            assert!(!text.contains("GENERATED_SENTINEL"), "review must not read its own logs or caches");
+            Ok(Reply { tool_calls: vec![call("r", "report_findings", &json!({"findings":[]}))], ..Reply::default() })
+        }
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    git_test(tmp.path(), &["init", "-q"]);
+    fs::write(tmp.path().join("new.py"), "SOURCE_SENTINEL = 1\n").unwrap();
+    for directory in [".kleene/runs", ".kleene/tasks", ".slm", ".ruff_cache", "node_modules/pkg"] {
+        fs::create_dir_all(tmp.path().join(directory)).unwrap();
+        fs::write(tmp.path().join(directory).join("record.json"), "GENERATED_SENTINEL\n").unwrap();
+    }
+    let mut session = Session::with_parts(config(tmp.path(), "true"), Box::new(Inspect), Arc::new(NoIndex), vec![]);
+    let result =
+        session.run("review-findings", "Review the new source", &mut Recorder::default(), &Interrupt::default());
+    assert_eq!(result.status, Status::Done, "{result:?}");
+}
+
+#[test]
+fn repository_investigations_continue_without_requesting_a_user_decision() {
+    struct Inspect {
+        inner: Scripted,
+        prompts: Arc<Mutex<Vec<String>>>,
+    }
+    impl Model for Inspect {
+        fn name(&self) -> &'static str {
+            "inspect"
+        }
+        fn complete(
+            &self,
+            request: &Request<'_>,
+            interrupt: &Interrupt,
+            on: &mut dyn FnMut(&Delta),
+        ) -> Result<Reply, ModelError> {
+            self.prompts.lock().unwrap().push(serde_json::to_string(request.messages).unwrap());
+            self.inner.complete(request, interrupt, on)
+        }
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    fs::write(tmp.path().join("a.txt"), "broken").unwrap();
+    let replies = vec![
+        Reply {
+            tool_calls: vec![call(
+                "p",
+                "plan_task",
+                &json!({
+                    "kind":"bug", "files":["a.txt"], "docs_required":false,
+                    "uncertainties":[], "investigations":["Inspect a.txt and the existing check"]
+                }),
+            )],
+            ..Reply::default()
+        },
+        Reply {
+            tool_calls: vec![call("e", "edit", &json!({"path":"a.txt","old":"broken","new":"fixed"}))],
+            ..Reply::default()
+        },
+    ];
+    let prompts = Arc::new(Mutex::new(Vec::new()));
+    let model = Inspect {
+        inner: Scripted { replies: Mutex::new(replies), seen: Arc::new(Mutex::new(Vec::new())) },
+        prompts: prompts.clone(),
+    };
+    let mut session = Session::with_parts(
+        config(tmp.path(), "grep -q fixed a.txt || (echo 'FAIL a.txt'; exit 1)"),
+        Box::new(model),
+        Arc::new(NoIndex),
+        vec![],
+    );
+
+    let mut io = Recorder::default();
+    let result = session.run("task", "Resolve the behavior of a.txt", &mut io, &Interrupt::default());
+    assert_eq!(result.status, Status::Done, "{result:?}");
+    assert!(!io.events.iter().any(|e| matches!(e, Event::PersonAsked { .. })));
+    assert!(prompts.lock().unwrap().iter().skip(1).any(|text| text.contains("Inspect a.txt and the existing check")));
+}
+
+#[test]
+fn planner_repairs_an_incomplete_schema_once_and_counts_both_attempts() {
+    let tmp = tempfile::tempdir().unwrap();
+    fs::write(tmp.path().join("a.txt"), "broken").unwrap();
+    let proposal = |value, prompt| Reply {
+        tool_calls: vec![call("p", "plan_task", &value)],
+        usage: Some(kleene_core::model::Usage { prompt, completion: 10, cached: None }),
+        ..Reply::default()
+    };
+    let replies = vec![
+        proposal(json!({"kind":"bug", "files":["a.txt"], "uncertainties":[]}), 100),
+        proposal(
+            json!({"kind":"bug", "files":["a.txt"], "docs_required":false,
+            "uncertainties":[], "investigations":[]}),
+            200,
+        ),
+        Reply {
+            tool_calls: vec![call("e", "edit", &json!({"path":"a.txt","old":"broken","new":"fixed"}))],
+            usage: Some(kleene_core::model::Usage { prompt: 7, completion: 3, cached: None }),
+            ..Reply::default()
+        },
+    ];
+    let (mut session, _) = session(tmp.path(), "grep -q fixed a.txt || (echo 'FAIL a.txt'; exit 1)", replies);
+    let result = session.run("task", "Resolve the behavior of a.txt", &mut Recorder::default(), &Interrupt::default());
+    assert_eq!(result.status, Status::Done, "{result:?}");
+    assert_eq!(result.stats.model_calls, 3);
+    assert_eq!(result.stats.tokens_sent, 307);
+    assert_eq!(result.stats.tokens_received, 23);
 }

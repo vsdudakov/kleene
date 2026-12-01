@@ -58,12 +58,25 @@ impl Runner for OpenCode {
         if found.is_ok_and(|o| o.success()) { Ok(()) } else { Err("opencode is not installed".into()) }
     }
 
+    fn overrides(&self) -> std::collections::BTreeMap<String, String> {
+        std::env::var("KLEENE_BENCH_OPENCODE_MODEL")
+            .ok()
+            .map(|model| std::collections::BTreeMap::from([("model".into(), model)]))
+            .unwrap_or_default()
+    }
+
     fn run(&self, task: &Task, dir: &Path, timeout: Duration) -> AgentRun {
         let text = prompt(task);
-        let args = ["run", "--agent", &self.agent, "--auto", "--archived", "--format", "json", &text];
+        let model = std::env::var("KLEENE_BENCH_OPENCODE_MODEL").ok();
+        let mut args = vec!["run", "--agent", &self.agent, "--auto", "--archived", "--format", "json"];
+        if let Some(model) = &model {
+            args.extend(["--model", model]);
+        }
+        args.push(&text);
         let cmd = kleene_core::process::program("opencode", &args, dir);
         match kleene_core::process::run(cmd, timeout, &kleene_core::Interrupt::default()) {
             Ok(out) => {
+                super::keep_output(dir, "opencode", &out.text);
                 let (answer, metrics) = read_events(&out.text);
                 AgentRun {
                     reported_done: None,

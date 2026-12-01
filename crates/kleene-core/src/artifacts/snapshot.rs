@@ -73,6 +73,10 @@ const OUTPUTS: &[&str] = &[
     ".mypy_cache",
     ".ruff_cache",
 ];
+/// Generated trees are not source inputs, even if the project forgot to ignore them.
+pub fn generated_path(path: &str) -> bool {
+    path.split('/').any(|part| OUTPUTS.contains(&part) || part == ".slm")
+}
 fn walk(root: &Path, dir: &Path, files: &mut BTreeMap<String, Entry>) -> io::Result<()> {
     for entry in fs::read_dir(dir)? {
         let entry = entry?;

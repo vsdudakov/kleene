@@ -47,6 +47,14 @@ pub fn prompt(task: &Task) -> String {
     }
 }
 
+/// Preserve CLI diagnostics, including failures before an engine creates a log.
+fn keep_output(dir: &Path, name: &str, output: &str) {
+    let logs = dir.join(".kleene/runs");
+    if std::fs::create_dir_all(&logs).is_ok() {
+        let _ = std::fs::write(logs.join(format!("{name}-events.jsonl")), output);
+    }
+}
+
 /// `kleene[:k=v,…]`, `kleene-process[:k=v,…]`, `opencode:<agent>`, `claude`, `codex`.
 pub fn parse(spec: &str, kleene_binary: &Path) -> Result<Box<dyn Runner>> {
     let (kind, rest) = spec.split_once(':').unwrap_or((spec, ""));
@@ -78,6 +86,11 @@ mod tests {
         assert_eq!(parse("opencode:lean", bin).unwrap().name(), "opencode:lean");
         assert!(parse("opencode", bin).is_err());
         assert!(parse("kleene:color=red", bin).is_err());
+        assert!(parse("kleene:binary=/tmp/old", bin).is_err());
+        assert_eq!(
+            parse("kleene-process:binary=/tmp/old,flow=task", bin).unwrap().name(),
+            "kleene-process:binary=/tmp/old,flow=task"
+        );
         assert!(parse("gpt", bin).is_err());
     }
 }

@@ -256,3 +256,23 @@ npm ci --prefix bench/toolchain --ignore-scripts --no-audit --no-fund
 export KLEENE_BENCH_NODE_MODULES="$PWD/bench/toolchain/node_modules"
 cargo run --locked -p kleene-bench -- validate synthetic-dev
 ```
+
+
+### Frozen executable comparisons
+
+`kleene-process:binary=/absolute/path/to/kleene,flow=task` selects a retained binary
+instead of the current release executable. The result conditions record its
+SHA-256 digest. Only the process runner accepts `binary`; normal `kleene` runs
+in-process. Use the same runner mode for both sides of a timing comparison.
+The process runner uses CLI settings and the hidden grader enforces protected-file
+constraints; its configuration is not identical to the isolated in-process runner.
+
+`KLEENE_BENCH_OPENCODE_MODEL=gx10/inkling-2-mini` explicitly pins OpenCode's model
+for comparative runs and is recorded in runner overrides. Without this variable,
+the installed OpenCode configuration continues to choose its model.
+
+P5 freezes source revision, executable hashes, suite hash, task/run counts, seed,
+model and runner conditions before the test-set runs. The existing `synthetic-test`
+was used in earlier historical experiments; it is held out from current P1–P5
+tuning, not a completely new or never-exposed set. Do not tune the current candidate
+on its results. An incomplete run or missing recovery evidence is not acceptance.

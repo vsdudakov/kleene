@@ -149,3 +149,67 @@ performance acceptance pass** and does not supersede the failed P0 gates.
 
 Records: `bench/results/20261201-1501-pipeline-dev-p3-task-r1-{a,b}.jsonl` and
 `bench/results/20261201-1501-pipeline-dev-p3-task-r1.paired.md`.
+
+
+## P3 review-context correction (2026-12-01)
+
+Review included untracked internal `.kleene/runs` journals when a project had no
+ignore rule. One model call received about 26K prompt tokens and produced a
+finding about a generated journal. The harness correctly refused that finding,
+but the avoidable context and retry made task completion more expensive.
+Untracked generated trees are now excluded; new source files remain reviewable,
+and tracked changes remain included. An integration test covers both cases.
+
+The same four Python development tasks were rerun three times each, seed 104,
+using two frozen **process** runners. The earlier probe used in-process runners;
+its latency must not be treated as the baseline of this comparison.
+
+| executable | passed | p50 s | p95 s | tokens/success, including failures |
+|---|---|---|---|---|
+| P3 before correction (`2775878`) | 10/12 | 13.4 | 35.8 | 25.7K |
+| P4 + review-context correction | 11/12 | 10.8 | 35.7 | 8.3K |
+
+Median time fell by about 19% and tokens/success by about 68%; p95 was essentially
+unchanged. The task-bootstrap success difference is +8.3 pp, interval +0.0 to
++25.0 pp. These four task clusters do not establish broad quality improvement.
+The candidate also contains P4, so this is not a pure single-change ablation.
+One candidate import-task run still failed. Review and mandatory checks were
+retained; no acceptance obligation was removed to obtain the improvement.
+
+Records: `bench/results/20261201-1535-pipeline-dev-p3-context-r2-{a,b}.jsonl`.
+Executable SHA-256 values are recorded in each file's conditions.
+
+
+## P5 pre-freeze development smoke (2026-12-01)
+
+The corrected review-context candidate ran all 25 `synthetic-dev` tasks once,
+seed 106, process runner: 19/25 passed. This is a development diagnostic run,
+not a paired acceptance result. One failed TypeScript discount repair declared
+`done` but failed hidden grading. Two failures were the deferred general Git
+operations. Three tasks (Rust build and Rust/TypeScript refactors) stopped before
+implementation when schema-bound planning treated repository inspection as a
+question requiring a human answer. A separate `task-plan` reproduction showed
+questions about the existing formatter and tests in `uncertainties`.
+
+The planner schema now separates repository `investigations` from essential user
+`uncertainties`. The former are retained in task state and passed to implementation;
+they do not block on human input. Intent rules also match complete English words
+and prioritize explicit requests to write tests, implement or explain. Regression
+tests cover continuing a repository investigation while retaining independent
+questions for actual user decisions. These are development-only corrections;
+the test-set candidate has not yet been frozen or evaluated.
+
+Record: `bench/results/20261201-1547-synthetic-dev-p5-dev-smoke.jsonl`.
+
+
+The first planner follow-up (seed 107, three repetitions) passed the Rust build
+repair 3/3, but refactoring only 1/6. Retained root CLI events revealed two remaining
+problems: a missing mandatory `docs_required` field and classification of a
+behavior-preserving refactor as a bug, followed by futile attempts to reproduce
+an already-passing behavior test. The next candidate adds one schema-repair
+request with complete cost accounting and explicit behavior-preserving routing.
+Invalid proposals still cannot execute. The failed series remains diagnostic
+evidence, not acceptance.
+
+Records: `bench/results/20261201-1601-synthetic-dev-p5-planner-refactor.jsonl`
+and `bench/results/20261201-1608-synthetic-dev-p5-planner-build.jsonl`.

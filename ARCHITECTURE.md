@@ -919,6 +919,19 @@ through P2's isolated agents. Automatic decomposition of every feature request
 into multiple catalog pipelines is not claimed by this first router.
 
 
+The task planner separates essential user decisions (`uncertainties`) from
+repository facts to inspect (`investigations`). Intake asks for the former;
+implementation receives the latter as investigation questions alongside the
+unchanged original requirement. Not seeing code or test results at planning time
+is not, by itself, a reason to ask the user. English routing keywords match words,
+not substrings such as `fix` inside `prefix`. Invalid planner proposals receive at most
+one schema-repair request; both attempts count against the task budget and in
+reported usage. A second invalid proposal stops before implementation. Requests
+to reuse code with the same behavior route to refactoring, whose initial behavior
+checks may already pass.
+
+
+
 ### P4 task-owned commits and authority
 
 `task-commit` runs the same task catalog and then the contract-checked `commit`

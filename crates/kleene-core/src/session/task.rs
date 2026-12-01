@@ -143,6 +143,7 @@ impl Session {
                 replacement: None,
                 docs_required: false,
                 uncertainties: Vec::new(),
+                investigations: Vec::new(),
             }),
             vec![],
         );
@@ -234,6 +235,9 @@ impl Session {
         match outcome {
             Ok((spec, None, preview)) => {
                 host.result.summary = format!("Plan: {preview}. No implementation or verification steps executed.");
+                if !spec.investigations.is_empty() {
+                    host.result.summary.push_str(&format!(" Investigate: {}", spec.investigations.join("; ")));
+                }
                 if !spec.uncertainties.is_empty() {
                     host.result.summary.push_str(&format!(" Unresolved: {}", spec.uncertainties.join("; ")));
                 }
@@ -357,7 +361,7 @@ impl Host<'_> {
             return Ok(repaired.success());
         }
         if crate::checks::assess(&output).failure == Some(crate::checks::FailureClass::Regression) {
-            let child = self.child("fix-pipeline", &task.requirement);
+            let child = self.child("fix-pipeline", &task.instructions());
             for spec in child.checks {
                 if !receipt.required.contains(&spec) {
                     receipt.required.push(spec);
@@ -414,14 +418,14 @@ impl Executor for Host<'_> {
                 let mut plan =
                     RulesPlanner.plan(&task.requirement, &files, self.interrupt).map_err(|e| Error(e.to_string()))?;
                 if plan.slots.kind == TaskKind::Unknown {
-                    self.result.stats.model_calls += 1;
                     self.io.emit(Event::ModelStarted { effort: crate::model::Effort::Medium });
                     let started = Instant::now();
                     let proposal = ModelPlanner(self.model).plan(&task.requirement, &files, self.interrupt);
-                    let usage = match &proposal {
-                        Ok(p) => p.usage,
-                        Err(e) => e.usage,
+                    let (usage, calls) = match &proposal {
+                        Ok(p) => (p.usage, p.calls),
+                        Err(e) => (e.usage, e.calls),
                     };
+                    self.result.stats.model_calls += calls;
                     if let Some(usage) = usage {
                         self.result.stats.tokens_sent += usage.prompt;
                         self.result.stats.tokens_received += usage.completion;
@@ -440,6 +444,7 @@ impl Executor for Host<'_> {
                 task.replacement = plan.slots.replacement;
                 task.docs_required = plan.slots.docs_required;
                 task.uncertainties = plan.slots.uncertainties;
+                task.investigations = plan.slots.investigations;
                 if task.kind == TaskKind::Unknown {
                     self.result.reason = Some(format!("needs_input: {}", task.uncertainties.join("; ")));
                     false
@@ -497,7 +502,7 @@ impl Executor for Host<'_> {
             Operation::ReviewRepair => {
                 self.result.checks.clone_from(&receipt.required);
                 let answer =
-                    self.session.review_loop(&task.requirement, self.io, self.interrupt, self.model, self.result);
+                    self.session.review_loop(&task.instructions(), self.io, self.interrupt, self.model, self.result);
                 receipt.required.clone_from(&self.result.checks);
                 receipt.findings.clone_from(&self.result.findings);
                 if let Err(reason) = answer {
@@ -552,7 +557,7 @@ impl Executor for Host<'_> {
                     Operation::Explore => "explore",
                     _ => return Err(Error("Unsupported process dispatch".into())),
                 };
-                let child = self.child(flow, &task.requirement);
+                let child = self.child(flow, &task.instructions());
                 for spec in &child.checks {
                     if !receipt.required.contains(spec) {
                         receipt.required.push(spec.clone());
