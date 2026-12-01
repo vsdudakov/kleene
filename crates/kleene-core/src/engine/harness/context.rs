@@ -100,16 +100,21 @@ pub struct Mentions {
 
 pub fn mentions(root: &Path, text: &str) -> Mentions {
     let mut m = Mentions::default();
+    let mut spans = Vec::new();
     for found in PATHLIKE.find_iter(text) {
         let path = found.as_str().trim_start_matches("./").to_string();
-        if root.join(&path).is_file() && !m.paths.contains(&path) {
-            m.paths.push(path);
+        if root.join(&path).is_file() {
+            spans.push(found.range());
+            if !m.paths.contains(&path) {
+                m.paths.push(path);
+            }
         }
     }
     for c in IDENT.captures_iter(text) {
         let Some(raw) = (1..=4).find_map(|i| c.get(i)) else { continue };
         let name = raw.as_str().rsplit([':', '.']).next().unwrap_or_default().to_string();
-        let is_path = m.paths.iter().any(|p| p.contains(raw.as_str()));
+        // A word that is part of a path the text names is not a name of its own.
+        let is_path = spans.iter().any(|s| s.start <= raw.start() && raw.end() <= s.end);
         if name.len() > 2 && !is_path && !m.names.contains(&name) {
             m.names.push(name);
         }
@@ -255,5 +260,16 @@ mod tests {
         assert!(note.contains("The task names `tests/a.rs`") && note.contains("`parse`") && !note.contains("src/b.rs"));
         let note = target_note(&[], &["src/a.rs".into(), "src/b.rs".into()], &[]);
         assert!(note.contains("You have read `src/b.rs`, `src/a.rs`"));
+    }
+
+    #[test]
+    fn a_name_is_kept_though_a_named_path_holds_it_too() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("tests")).unwrap();
+        std::fs::write(tmp.path().join("tests/test_double.py"), "").unwrap();
+        let m = mentions(tmp.path(), "Write tests for `double` in tests/test_double.py.");
+        assert_eq!(m.paths, ["tests/test_double.py"]);
+        assert!(m.names.contains(&"double".to_string()), "{:?}", m.names);
+        assert!(!m.names.iter().any(|n| n == "test_double"), "{:?}", m.names);
     }
 }
