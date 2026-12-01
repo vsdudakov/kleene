@@ -139,9 +139,13 @@ const OPERATION_OBJECTS: &[&str] =
 /// cleaning the working tree) rather than a change of code or an answer:
 /// one of the operation words, or an update of a branch or a remote.
 pub fn asks_for_operation(text: &str) -> bool {
-    let lower = text.to_lowercase();
-    let words: Vec<&str> =
-        lower.split(|c: char| !(c.is_alphanumeric() || c == '-')).filter(|w| !w.is_empty()).collect();
+    // Code the message names (`backticked`, snake_case) is not its request.
+    let prose: String = text.split('`').step_by(2).collect::<Vec<_>>().join(" ");
+    let lower = prose.to_lowercase();
+    let words: Vec<&str> = lower
+        .split(|c: char| !(c.is_alphanumeric() || c == '-' || c == '_'))
+        .filter(|w| !w.is_empty() && !w.contains('_'))
+        .collect();
     let has = |stem: &str| words.iter().any(|w| w.starts_with(stem));
     if OPERATION_WORDS.iter().any(|w| has(w)) || lower.contains(".gitignore") {
         return true;
