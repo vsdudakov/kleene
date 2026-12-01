@@ -81,8 +81,32 @@ impl Engine<'_> {
         let files = crate::code_index::project_files(&self.config.root);
         let located = super::harness::locate::locate(&self.config.root, &files, &run.task, samples as usize);
         let hints = super::samples::hints(&run.context.shown, &located, (samples - 1) as usize);
-        replies.extend(self.more_answers(&request, &hints));
-        run.stats.model_calls += samples - 1;
+        for candidate in self.more_answers(&request, &hints) {
+            // A candidate is a model call like any: counted, logged, measured.
+            run.stats.model_calls += 1;
+            let usage = candidate.reply.usage.unwrap_or_default();
+            run.stats.tokens_sent += usage.prompt;
+            run.stats.tokens_received += usage.completion;
+            let calls: Vec<Value> = candidate
+                .reply
+                .tool_calls
+                .iter()
+                .map(|c| serde_json::json!({"name": c.name, "arguments": c.arguments}))
+                .collect();
+            run.log.record(
+                "candidate",
+                &serde_json::json!({"finish": candidate.reply.finish, "content": candidate.reply.content, "calls": calls}),
+            );
+            let cost = Event::ModelUsage {
+                ttft_ms: candidate.ttft_ms,
+                ms: candidate.ms,
+                prompt: usage.prompt,
+                cached: usage.cached,
+                completion: usage.completion,
+            };
+            self.emit(run, cost);
+            replies.push(candidate.reply);
+        }
         // The first that passes; else the first that edits at all; else the first.
         let edits = replies.iter().position(|r| r.tool_calls.iter().any(|c| c.name == "edit"));
         match self.passing(&replies, step, run).or(edits) {

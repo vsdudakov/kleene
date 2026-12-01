@@ -505,3 +505,35 @@ fn ignoring_a_folder_and_discarding_the_rest_is_one_turn_and_the_discard_is_aske
         "discarding was asked in ask mode"
     );
 }
+
+#[test]
+fn every_sampled_answer_is_counted_with_its_tokens() {
+    let tmp = tempfile::tempdir().unwrap();
+    fs::write(tmp.path().join("a.txt"), "state = broken\n").unwrap();
+    let edit = |id: &str, new: &str| Reply {
+        tool_calls: vec![call(id, "edit", &json!({"path": "a.txt", "old": "broken", "new": new}))],
+        usage: Some(kleene_core::model::Usage { prompt: 100, completion: 10, cached: Some(50) }),
+        ..Reply::default()
+    };
+    // The first edit misses; the second call samples three answers.
+    let replies = vec![edit("1", "still broken"), edit("2", "fixed"), edit("3", "fixed"), edit("4", "fixed")];
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let model = Box::new(Scripted { replies: Mutex::new(replies), seen });
+    let mut config = config(tmp.path(), "grep -q 'state = fixed' a.txt || (echo 'FAIL a.txt'; exit 1)");
+    config.samples = Some(3);
+    let mut session = Session::with_parts(config, model, Arc::new(NoIndex), Vec::new());
+    let mut io = InMode { mode: Mode::Auto, events: Vec::new() };
+    let result = session.run("fix", "Fix it.", &mut io, &Interrupt::default());
+    let usages: Vec<u64> = io
+        .events
+        .iter()
+        .filter_map(|e| match e {
+            Event::ModelUsage { prompt, .. } => Some(*prompt),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(usages.len() as u32, result.stats.model_calls, "one usage per model call: {result:?}");
+    assert!(result.stats.model_calls >= 4, "{result:?}");
+    assert_eq!(result.stats.tokens_sent, usages.iter().sum::<u64>(), "every answer's tokens are counted");
+    assert!(usages.iter().filter(|p| **p == 100).count() >= 4, "the sampled answers' usage: {usages:?}");
+}

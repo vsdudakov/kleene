@@ -13,11 +13,18 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
+/// One sampled answer and what it cost to get.
+pub(super) struct Candidate {
+    pub reply: Reply,
+    pub ms: u64,
+    pub ttft_ms: u64,
+}
+
 impl Engine<'_> {
     /// More answers to the request, asked at once, one per hint: a hint is
     /// a place to look first, told after the conversation, so the answers
     /// differ in where they edit (`None`: the request as it is). Order kept.
-    pub(super) fn more_answers(&self, request: &Request<'_>, hints: &[Option<String>]) -> Vec<Reply> {
+    pub(super) fn more_answers(&self, request: &Request<'_>, hints: &[Option<String>]) -> Vec<Candidate> {
         let variants: Vec<Vec<Value>> = hints
             .iter()
             .map(|hint| {
@@ -34,7 +41,15 @@ impl Engine<'_> {
                 .iter()
                 .map(|messages| {
                     let varied = Request { messages, ..*request };
-                    scope.spawn(move || model.complete(&varied, interrupt, &mut |_| {}).ok())
+                    scope.spawn(move || {
+                        let started = std::time::Instant::now();
+                        let mut first: Option<std::time::Instant> = None;
+                        let reply = model.complete(&varied, interrupt, &mut |_| {
+                            first.get_or_insert_with(std::time::Instant::now);
+                        });
+                        let ttft_ms = first.map_or(0, |t| t.duration_since(started).as_millis() as u64);
+                        reply.ok().map(|reply| Candidate { reply, ms: started.elapsed().as_millis() as u64, ttft_ms })
+                    })
                 })
                 .collect();
             asks.into_iter().filter_map(|a| a.join().ok().flatten()).collect()
@@ -52,30 +67,65 @@ impl Engine<'_> {
     pub(super) fn passing(&mut self, replies: &[Reply], step: &ModelStep, run: &mut Run<'_>) -> Option<usize> {
         let check = run.check.clone()?;
         let scratch = self.config.scratch_dir.clone()?;
-        let mut kept = None;
+        // The answers worth trying: edits the gate allows silently, each
+        // patch once (identical answers are tried once).
+        let mut tried: Vec<(usize, Vec<Value>)> = Vec::new();
         for (i, reply) in replies.iter().enumerate() {
             let calls: Vec<&ToolCall> = reply.tool_calls.iter().filter(|c| c.name == "edit").collect();
             if calls.is_empty() || !calls.iter().all(|c| self.quietly_allowed(c, step, run)) {
                 continue;
             }
             let edits: Vec<Value> = calls.iter().map(|c| c.args()).collect();
-            let copy = scratch.join(format!("{}-{i}", run.id));
-            let passes = copy_project(&self.config.root, &copy).is_ok()
-                && try_edits(&copy, &edits).is_some()
-                && process::run(process::shell(&check, &copy), self.config.limits.check_timeout, self.interrupt)
-                    .is_ok_and(|o| o.success());
-            let _ = fs::remove_dir_all(&copy);
-            if passes {
-                let text = format!("Answer {} of {} passes the check; it is kept.", i + 1, replies.len());
-                self.emit(run, Event::Note { tone: Tone::Info, text });
-                kept = Some(i);
-                break;
+            if !tried.iter().any(|(_, e)| *e == edits) {
+                tried.push((i, edits));
             }
         }
+        // Checked side by side, each in its own copy, a few at a time.
+        let (root, timeout) = (self.config.root.clone(), self.config.limits.check_timeout);
+        let interrupt = self.interrupt.clone();
+        let mut results: Vec<(usize, bool, u64)> = Vec::new();
+        for chunk in tried.chunks(CHECKS_AT_ONCE) {
+            let done: Vec<(usize, bool, u64)> = std::thread::scope(|scope| {
+                let jobs: Vec<_> = chunk
+                    .iter()
+                    .map(|(i, edits)| {
+                        let copy = scratch.join(format!("{}-{i}", run.id));
+                        let (root, check, interrupt) = (&root, &check, &interrupt);
+                        scope.spawn(move || {
+                            let started = std::time::Instant::now();
+                            let passes = copy_project(root, &copy).is_ok()
+                                && try_edits(&copy, edits).is_some()
+                                && process::run(process::shell(check, &copy), timeout, interrupt)
+                                    .is_ok_and(|o| o.success());
+                            let _ = fs::remove_dir_all(&copy);
+                            (*i, passes, started.elapsed().as_millis() as u64)
+                        })
+                    })
+                    .collect();
+                jobs.into_iter().filter_map(|j| j.join().ok()).collect()
+            });
+            results.extend(done);
+        }
         let _ = fs::remove_dir(&scratch);
+        let kept = results.iter().filter(|(_, passes, _)| *passes).map(|(i, _, _)| *i).min();
+        run.log.record(
+            "candidates_checked",
+            &serde_json::json!({
+                "answers": replies.len(),
+                "tried": results.iter().map(|(i, passes, ms)| serde_json::json!({"answer": i, "passes": passes, "ms": ms})).collect::<Vec<_>>(),
+                "kept": kept,
+            }),
+        );
+        if let Some(i) = kept {
+            let text = format!("Answer {} of {} passes the check; it is kept.", i + 1, replies.len());
+            self.emit(run, Event::Note { tone: Tone::Info, text });
+        }
         kept
     }
 }
+
+/// Sampled answers checked at once, each in its own copy.
+const CHECKS_AT_ONCE: usize = 4;
 
 /// Build and dependency folders a copy links to instead of copying.
 const LINKED: &[&str] = &["target", "node_modules", ".venv", "venv"];

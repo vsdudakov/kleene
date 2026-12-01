@@ -282,7 +282,11 @@ question marks it ⏸ and says so in the footer; it is answered in its view.
   files), and then in a copy of the project of its own (`Config.scratch_dir`;
   the build and dependency folders linked), never in the project: nothing
   the person has not allowed is written or checked. The kept answer's edits
-  then go through the gate like any call. Each extra answer is told to look first at a
+  then go through the gate like any call. Every sampled answer is a model
+  call like any — counted in the run's stats, emitted as `model_usage` with
+  its time, and kept in the run log (`candidate`) — so sampling's cost is
+  measured; identical patches are tried once, and the tries run side by
+  side (four at a time), their times in the log (`candidates_checked`). Each extra answer is told to look first at a
   different file (what the run read, then what the task's words point to),
   so the answers differ in where they edit. A rule may set
   `require_tool = true` to make the next answer call a tool.
