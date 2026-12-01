@@ -29,6 +29,14 @@ impl RunLog {
             let _ = writeln!(file, "{line}");
         }
     }
+
+    /// A record that is not an event (a model's raw reply), under `kind`.
+    pub fn record(&mut self, kind: &str, value: serde_json::Value) {
+        if let Some(file) = &mut self.file {
+            let line = json!({"ms": self.started.elapsed().as_millis() as u64, kind: value});
+            let _ = writeln!(file, "{line}");
+        }
+    }
 }
 
 #[cfg(test)]
@@ -44,6 +52,8 @@ mod tests {
         let text = fs::read_to_string(tmp.path().join("r1.jsonl")).unwrap();
         assert_eq!(text.lines().count(), 2);
         assert!(text.contains(r#""state":"check""#));
+        log.record("reply", json!({"finish": "length"}));
+        assert!(fs::read_to_string(tmp.path().join("r1.jsonl")).unwrap().contains(r#""reply":{"finish":"length"}"#));
         RunLog::open(None, "r2").write(&Event::StateEntered { state: "x".into() });
     }
 }

@@ -150,6 +150,13 @@ impl Engine<'_> {
             }
         });
         let reply = answer.map_err(|e| Stop::Failed(e.to_string()))?;
+        let calls: Vec<Value> =
+            reply.tool_calls.iter().map(|c| serde_json::json!({"name": c.name, "arguments": c.arguments})).collect();
+        run.log.record(
+            "reply",
+            serde_json::json!({"finish": reply.finish, "content": reply.content, "calls": calls,
+                "reasoning_chars": reply.reasoning.len()}),
+        );
         run.stats.model_calls += 1;
         run.facts.count("turns", 1);
         let usage = reply.usage.unwrap_or_default();
