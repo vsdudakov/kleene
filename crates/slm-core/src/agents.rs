@@ -162,7 +162,18 @@ impl Agents {
     pub fn poll(&mut self) -> Vec<(AgentId, Event)> {
         let mut out = Vec::new();
         for agent in &mut self.members {
-            while let Ok(event) = agent.handle.events.try_recv() {
+            loop {
+                let event = match agent.handle.events.try_recv() {
+                    Ok(event) => event,
+                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                    // The session's thread is gone (it panicked): its run ends as failed.
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        if !agent.info.status.is_active() {
+                            break;
+                        }
+                        Event::RunFinished { result: crashed(&agent.info.name) }
+                    }
+                };
                 track(&mut agent.info, &event);
                 agent.transcript.push(event.clone());
                 out.push((agent.info.id, event));
@@ -287,6 +298,20 @@ impl Agents {
 
     fn find_mut(&mut self, id: AgentId) -> Option<&mut Agent> {
         self.members.iter_mut().find(|a| a.info.id == id)
+    }
+}
+
+fn crashed(name: &str) -> RunResult {
+    RunResult {
+        run: String::new(),
+        flow: name.to_string(),
+        status: Status::Failed,
+        reason: Some("the run's thread stopped unexpectedly".into()),
+        summary: String::new(),
+        answer: String::new(),
+        files_changed: Vec::new(),
+        stats: crate::events::Stats::default(),
+        before: std::collections::BTreeMap::new(),
     }
 }
 
