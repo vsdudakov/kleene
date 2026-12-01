@@ -110,14 +110,17 @@ fn one(plan: &Plan<'_>, task: &Task, run: usize) -> RunRecord {
     record
 }
 
-/// Copies the agent's run logs (`.kleene/runs/*.jsonl`) out of a copy before
-/// it is removed, so a failure can be read afterwards.
+/// Copies the agent's run logs (`.kleene/runs/*.jsonl`) and the
+/// trajectories of its passing runs (`.kleene/trajectories/*.json`) out of a
+/// copy before it is removed, so a run can be read afterwards.
 fn keep_logs(dir: &Path, to: &Path) {
-    let Ok(entries) = std::fs::read_dir(dir.join(".kleene").join("runs")) else { return };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.extension().is_some_and(|e| e == "jsonl") && std::fs::create_dir_all(to).is_ok() {
-            let _ = std::fs::copy(&path, to.join(entry.file_name()));
+    for (from, extension) in [("runs", "jsonl"), ("trajectories", "json")] {
+        let Ok(entries) = std::fs::read_dir(dir.join(".kleene").join(from)) else { continue };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().is_some_and(|e| e == extension) && std::fs::create_dir_all(to).is_ok() {
+                let _ = std::fs::copy(&path, to.join(entry.file_name()));
+            }
         }
     }
 }

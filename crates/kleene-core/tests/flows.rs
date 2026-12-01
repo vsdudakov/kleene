@@ -128,6 +128,11 @@ fn the_fix_flow_edits_rechecks_and_ends_done() {
     assert!(result.report().ends_with("Outcome: done"));
     let logs: Vec<_> = fs::read_dir(tmp.path().join(".kleene/runs")).unwrap().collect();
     assert_eq!(logs.len(), 1);
+    let kept: Vec<_> = fs::read_dir(tmp.path().join(".kleene/trajectories")).unwrap().flatten().collect();
+    let trajectory: serde_json::Value = serde_json::from_str(&fs::read_to_string(kept[0].path()).unwrap()).unwrap();
+    assert_eq!(trajectory["flow"], "fix");
+    assert_eq!(trajectory["checked"], true);
+    assert!(trajectory["messages"].as_array().unwrap().iter().any(|m| m["role"] == "assistant"));
 }
 
 #[test]

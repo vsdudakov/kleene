@@ -140,7 +140,38 @@ impl Engine<'_> {
             stats: run.stats,
         };
         self.emit(&mut run, Event::RunFinished { result: result.clone() });
+        if result.status == Status::Done
+            && run.stats.model_calls > 0
+            && run.last_check.as_ref().is_none_or(|c| c.passes)
+        {
+            self.keep_trajectory(flow, &run);
+        }
         result
+    }
+
+    /// A finished run's conversation and tools, one JSON file in
+    /// `<runs dir>/../trajectories/`, in the chat format fine-tuning reads:
+    /// the record of a run that worked, for training a model on it later.
+    fn keep_trajectory(&self, flow: &Flow, run: &Run<'_>) {
+        let Some(dir) = self.config.runs_dir.as_deref().and_then(std::path::Path::parent) else { return };
+        let mut offered: Vec<String> = Vec::new();
+        for step in flow.states.values() {
+            if let crate::flow::Step::Model(m) = step {
+                offered.extend(m.tools.iter().cloned());
+            }
+        }
+        let record = serde_json::json!({
+            "flow": flow.name,
+            "task": run.task,
+            "messages": run.conversation.messages(),
+            "tools": self.tools.schemas(&offered),
+            "checked": run.last_check.as_ref().map(|c| c.passes),
+            "model_calls": run.stats.model_calls,
+        });
+        let dir = dir.join("trajectories");
+        if std::fs::create_dir_all(&dir).is_ok() {
+            let _ = std::fs::write(dir.join(format!("{}.json", run.id)), record.to_string());
+        }
     }
 
     fn walk(&mut self, flow: &Flow, run: &mut Run<'_>) -> (Status, Option<String>) {
