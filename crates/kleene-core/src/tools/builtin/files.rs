@@ -65,6 +65,46 @@ pub fn apply_edit(text: &str, old: &str, new: &str) -> Result<Applied, usize> {
     Ok(Applied { text: text.replacen(old, new, 1), line: text[..at].matches('\n').count() + 1 })
 }
 
+/// `text` with `old` replaced by `new` where `old` matches only once
+/// line by line with each line's surrounding whitespace ignored — a small
+/// model's copy with the indentation or trailing spaces wrong. `new` is
+/// shifted by the indentation the first line was off by.
+pub fn apply_loosely(text: &str, old: &str, new: &str) -> Option<Applied> {
+    let old = old.trim_end_matches(['\n', ' ', '\t']).trim_start_matches('\n');
+    let wanted: Vec<&str> = old.lines().map(str::trim).collect();
+    if wanted.is_empty() || wanted.iter().all(|l| l.is_empty()) {
+        return None;
+    }
+    let lines: Vec<&str> = text.lines().collect();
+    let starts: Vec<usize> = (0..lines.len().saturating_sub(wanted.len() - 1))
+        .filter(|&i| wanted.iter().enumerate().all(|(k, w)| lines[i + k].trim() == *w))
+        .collect();
+    let [at] = starts[..] else { return None };
+    let indent = |l: &str| l.len() - l.trim_start().len();
+    let first_old = old.lines().next().unwrap_or_default();
+    let (have, gave) = (indent(lines[at]), indent(first_old));
+    let shifted: Vec<String> = new
+        .lines()
+        .map(|l| {
+            if l.trim().is_empty() {
+                String::new()
+            } else if have >= gave {
+                format!("{}{l}", &lines[at][..have - gave])
+            } else {
+                l.chars().skip((gave - have).min(indent(l))).collect()
+            }
+        })
+        .collect();
+    let mut out: Vec<String> = lines[..at].iter().map(|l| (*l).to_string()).collect();
+    out.extend(shifted);
+    out.extend(lines[at + wanted.len()..].iter().map(|l| (*l).to_string()));
+    let mut joined = out.join("\n");
+    if text.ends_with('\n') {
+        joined.push('\n');
+    }
+    Some(Applied { text: joined, line: at + 1 })
+}
+
 /// The one shown file that holds `old` exactly once: the file a model meant
 /// when it left the path out.
 pub fn infer_path(root: &Path, shown: &[String], old: &str) -> Option<String> {
@@ -158,11 +198,11 @@ impl Builtin {
             Ok(found) => found,
             Err(why) => return Outcome::failed(why),
         };
-        if is_protected(&path, &self.protect) {
+        if is_protected(&path, &self.protect) && !context.created.contains(&path) {
             return Outcome::failed(format!("Refused: {path} is a test file; fix the code instead."));
         }
         let Ok(text) = fs::read_to_string(&full) else { return Outcome::failed(format!("{path} is not text.")) };
-        let applied = match apply_edit(&text, old, new) {
+        let applied = match apply_edit(&text, old, new).or_else(|count| apply_loosely(&text, old, new).ok_or(count)) {
             Ok(applied) => applied,
             Err(count) => {
                 return Outcome::failed(format!(
@@ -197,6 +237,7 @@ impl Builtin {
         }
         context.saw(&path);
         let diff = Diff { path: path.clone(), first_line: 1, removed: Vec::new(), added: lines_of(content) };
+        context.created.push(path.clone());
         Outcome::done(format!("Wrote {path}."), ToolView::Diff(diff))
     }
 }
@@ -232,6 +273,20 @@ mod tests {
         // A new test file may be written (it weakens no test); a named glob still holds.
         assert!(b.write(&serde_json::json!({"path": "tests/more.test.ts", "content": "x"}), &mut cx).ok);
         assert!(!b.write(&serde_json::json!({"path": "src/new.ts", "content": "x"}), &mut cx).ok);
+        // A test file this run wrote is its own to edit.
+        assert!(b.edit(&serde_json::json!({"path": "tests/more.test.ts", "old": "x", "new": "y"}), &cx).ok);
+    }
+
+    #[test]
+    fn an_edit_with_the_indentation_wrong_still_applies_once() {
+        let text = "fn a() {\n    let x = 1;\n    x + 1\n}\n";
+        let applied = apply_loosely(text, "let x = 1;\nx + 1", "let x = 2;\nx + 2").unwrap();
+        assert_eq!(applied.text, "fn a() {\n    let x = 2;\n    x + 2\n}\n");
+        assert_eq!(applied.line, 2);
+        let deeper = apply_loosely(text, "        let x = 1;", "        let x = 3;").unwrap();
+        assert_eq!(deeper.text, "fn a() {\n    let x = 3;\n    x + 1\n}\n");
+        assert!(apply_loosely("a\nb\na\nb\n", "a\nb", "c").is_none(), "twice");
+        assert!(apply_loosely(text, "nowhere", "x").is_none());
     }
 
     struct NoIndex;

@@ -116,11 +116,14 @@ pub struct CallContext {
     pub interrupt: Interrupt,
     /// Files the model has been shown in full, for an edit that names no path.
     pub shown: Vec<String>,
+    /// Files this run created with `write`: its own, so they may be edited
+    /// even where a test file could not be.
+    pub created: Vec<String>,
 }
 
 impl CallContext {
     pub fn new(interrupt: Interrupt) -> CallContext {
-        CallContext { interrupt, shown: Vec::new() }
+        CallContext { interrupt, shown: Vec::new(), created: Vec::new() }
     }
 
     pub fn saw(&mut self, path: &str) {
