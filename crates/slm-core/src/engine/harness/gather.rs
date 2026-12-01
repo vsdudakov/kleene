@@ -11,8 +11,6 @@ use std::sync::LazyLock;
 const SOURCE: &[&str] = &[".rs", ".py", ".ts", ".tsx", ".js", ".jsx"];
 const DEFINITIONS: &[&str] = &["function", "method", "class", "struct", "interface", "type", "enum", "trait"];
 const MOST_NAMES: usize = 15;
-/// Definitions from other crates of a workspace, after the failing crates' own.
-const MOST_ELSEWHERE: usize = 6;
 
 static PATH: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"([\w./-]+\.(?:rs|py|tsx?|jsx?))(?::(\d+))?").expect("valid regex"));
@@ -102,8 +100,7 @@ pub fn gather(
     }
     // In a workspace, definitions come from the crates the failure is in, not every crate's namesakes.
     let workspace = std::fs::read_to_string(root.join("Cargo.toml")).is_ok_and(|t| t.contains("[workspace]"));
-    let crates: Vec<&str> =
-        if workspace { named.iter().filter_map(|p| p.split('/').next()).collect() } else { Vec::new() };
+    let crates: Vec<String> = if workspace { with_path_dependencies(root, &named) } else { Vec::new() };
     let mut names = Vec::new();
     for path in &named {
         let text = std::fs::read_to_string(root.join(path)).unwrap_or_default();
@@ -113,8 +110,6 @@ pub fn gather(
             }
         }
     }
-    // Definitions from the failing crates first, then from the crates they use.
-    let mut elsewhere = Vec::new();
     for name in names.iter().take(MOST_NAMES) {
         for hit in index.symbol(name) {
             let is_definition = hit.kind.as_deref().is_some_and(|k| DEFINITIONS.contains(&k));
@@ -125,18 +120,47 @@ pub fn gather(
             let range = Some((line.saturating_sub(3), line + BODY));
             if crates.is_empty() || crates.iter().any(|c| hit.path.starts_with(&format!("{c}/"))) {
                 focus.add(&hit.path, range);
-            } else {
-                elsewhere.push((hit.path, range));
             }
         }
-    }
-    for (path, range) in elsewhere.into_iter().take(MOST_ELSEWHERE) {
-        focus.add(&path, range);
     }
     for f in imports::entry_closure(root, check) {
         focus.add(&f, None);
     }
     focus.render(root, whole_lines, max_chars)
+}
+
+/// The top directories of the failing files' crates, and of the crates
+/// they depend on by path (`underdy-shared = { path = "../shared" }`).
+fn with_path_dependencies(root: &Path, files: &[String]) -> Vec<String> {
+    let base = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let mut crates: Vec<String> = Vec::new();
+    for top in files.iter().filter_map(|p| p.split('/').next()) {
+        if !crates.iter().any(|c| c == top) {
+            crates.push(top.to_string());
+        }
+    }
+    let mut i = 0;
+    while i < crates.len() {
+        let manifest = std::fs::read_to_string(root.join(&crates[i]).join("Cargo.toml")).unwrap_or_default();
+        let table: toml::Table = manifest.parse().unwrap_or_default();
+        let paths: Vec<String> = ["dependencies", "dev-dependencies"]
+            .iter()
+            .filter_map(|s| table.get(*s).and_then(toml::Value::as_table))
+            .flat_map(|deps| {
+                deps.values().filter_map(|d| d.get("path").and_then(toml::Value::as_str).map(String::from))
+            })
+            .collect();
+        for path in paths {
+            let Ok(dir) = root.join(&crates[i]).join(path).canonicalize() else { continue };
+            let Some(top) = dir.strip_prefix(&base).ok().and_then(|r| r.components().next()) else { continue };
+            let top = top.as_os_str().to_string_lossy().into_owned();
+            if !crates.contains(&top) {
+                crates.push(top);
+            }
+        }
+        i += 1;
+    }
+    crates
 }
 
 /// How many lines around a line the output names are shown.
@@ -287,6 +311,20 @@ mod tests {
         assert!(g.source.starts_with("### src/cart.rs\n```\nfn total()"));
         let tight = gather(tmp.path(), output, "cargo test -q", &Index, 250, 60);
         assert_eq!(tight.files, ["src/cart.rs"]);
+    }
+
+    #[test]
+    fn a_workspace_crate_brings_its_path_dependencies() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::create_dir_all(tmp.path().join("core")).unwrap();
+        fs::write(
+            tmp.path().join("core/Cargo.toml"),
+            "[dependencies]\nshared = { path = \"../shared\" }\nserde = \"1\"\n",
+        )
+        .unwrap();
+        fs::create_dir_all(tmp.path().join("shared")).unwrap();
+        fs::write(tmp.path().join("shared/Cargo.toml"), "[package]\nname = \"shared\"\n").unwrap();
+        assert_eq!(with_path_dependencies(tmp.path(), &["core/src/a.rs".into()]), ["core", "shared"]);
     }
 
     #[test]
