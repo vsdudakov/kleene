@@ -205,8 +205,16 @@ fn run_suite(
     let seed = seed.unwrap_or(now.as_secs() ^ u64::from(now.subsec_nanos()));
     let conditions = conditions(&suite.name, label, runner.as_ref(), runs, parallel, seed, now.as_secs());
     let scratch = std::env::temp_dir().join(format!("slm-bench-{}", std::process::id()));
-    let plan =
-        exec::Plan { suite: &suite, runner: runner.as_ref(), runs, parallel, seed, scratch: scratch.clone(), cache };
+    let plan = exec::Plan {
+        suite: &suite,
+        runner: runner.as_ref(),
+        runs,
+        parallel,
+        seed,
+        scratch: scratch.clone(),
+        cache,
+        logs: Some(out.join("logs").join(format!("{}-{}-{}", stamp(now.as_secs()), suite.name, label))),
+    };
     println!("{} · {} · {} tasks × {runs} · seed {seed}", suite.name, runner.name(), suite.tasks.len());
     let records = exec::run(&plan, &|r| {
         let verdict = if r.passed {

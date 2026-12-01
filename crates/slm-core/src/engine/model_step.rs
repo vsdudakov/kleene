@@ -161,7 +161,7 @@ impl Engine<'_> {
             cached: usage.cached,
             completion: usage.completion,
         };
-        run.log.write(&cost);
+        self.emit(run, cost);
         run.stats.tokens_sent += usage.prompt;
         run.stats.tokens_received += if usage.completion > 0 { usage.completion } else { tokens };
         if !reply.reasoning.trim().is_empty() {

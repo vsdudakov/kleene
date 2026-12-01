@@ -22,6 +22,8 @@ pub struct Plan<'a> {
     pub scratch: PathBuf,
     /// Archives unpacked and repositories cloned once.
     pub cache: PathBuf,
+    /// Where each run's own log is kept, when the agent writes one.
+    pub logs: Option<PathBuf>,
 }
 
 /// Runs every task `runs` times; `on_record` sees each record as it is made.
@@ -100,9 +102,24 @@ fn one(plan: &Plan<'_>, task: &Task, run: usize) -> RunRecord {
     record.metrics = outcome.metrics;
     record.files_changed = files;
     record.diff_lines = lines;
+    if let Some(logs) = &plan.logs {
+        keep_logs(&dir, &logs.join(format!("{}-run{run}", task.id)));
+    }
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(workspace::hidden(&dir));
     record
+}
+
+/// Copies the agent's run logs (`.slm/runs/*.jsonl`) out of a copy before
+/// it is removed, so a failure can be read afterwards.
+fn keep_logs(dir: &Path, to: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir.join(".slm").join("runs")) else { return };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().is_some_and(|e| e == "jsonl") && std::fs::create_dir_all(to).is_ok() {
+            let _ = std::fs::copy(&path, to.join(entry.file_name()));
+        }
+    }
 }
 
 /// Checks every task the way it will be graded: it must fail as given and
@@ -245,6 +262,7 @@ mod tests {
                 parallel: 2,
                 seed: 1,
                 scratch: tmp.path().join("runs"),
+                logs: None,
                 cache: tmp.path().join("cache"),
             };
             let records = run(&plan, &|_| {});
@@ -268,6 +286,7 @@ mod tests {
             parallel: 1,
             seed: 1,
             scratch: tmp.path().join("runs"),
+            logs: None,
             cache: tmp.path().join("cache"),
         };
         let records = run(&plan, &|_| {});
