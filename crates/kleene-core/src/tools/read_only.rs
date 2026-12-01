@@ -4,7 +4,11 @@
 //! A command is read-only when every part of it — split on `&&`, `||`, `;`
 //! and `|` — is a known reader with no flag that writes, and nothing is
 //! redirected into a file (`2>/dev/null` and `2>&1` are fine). Substitutions
-//! (`$(…)`, backticks) and anything unknown are not read-only.
+//! (`$(…)`, `${…}`, backticks) — inside double quotes too, where the shell
+//! still runs them —, process substitution, heredocs and here-strings
+//! (`<`), ANSI quoting (`$'…'`), an escape outside quotes and anything
+//! unknown are not read-only: what cannot be proved to only read, asks.
+//! Single-quoted text is literal.
 
 /// Readers whose every use only reads, unless a flag in `WRITING_FLAGS` says otherwise.
 const READERS: &[&str] = &[
@@ -68,17 +72,37 @@ fn parts(command: &str) -> Option<Vec<Vec<String>>> {
     let mut quote: Option<char> = None;
     let mut chars = command.chars().peekable();
     while let Some(c) = chars.next() {
-        if let Some(q) = quote {
-            if c == q {
+        // Single quotes are literal; double quotes still expand `$(…)`,
+        // `${…}` and backticks, so those are as unsafe there as outside.
+        if quote == Some('\'') {
+            if c == '\'' {
                 quote = None;
             } else {
                 word.push(c);
             }
             continue;
         }
+        if quote == Some('"') {
+            match c {
+                '"' => quote = None,
+                '\\' => {
+                    // `\$`, `\``, `\"`, `\\` are literal in double quotes.
+                    word.push(c);
+                    if let Some(next) = chars.next() {
+                        word.push(next);
+                    }
+                }
+                '`' => return None,
+                '$' if matches!(chars.peek(), Some('(' | '{')) => return None,
+                c => word.push(c),
+            }
+            continue;
+        }
         match c {
             '\'' | '"' => quote = Some(c),
-            '$' if chars.peek() == Some(&'(') => return None,
+            // An escape outside quotes is not worth proving harmless: it asks.
+            '\\' => return None,
+            '$' if matches!(chars.peek(), Some('(' | '{' | '\'')) => return None,
             '>' => {
                 if !harmless_redirect(&word, &mut chars) {
                     return None;
@@ -182,6 +206,10 @@ mod tests {
             "ast-index symbol Session --format json",
             "git branch -a",
             "grep x a 2>&1 | head",
+            "echo '$(touch marker)'",
+            "grep '`id`' a",
+            "grep \"\\$(\" a",
+            "echo \"$HOME\"",
         ] {
             assert!(is_read_only(c), "{c}");
         }
@@ -206,6 +234,17 @@ mod tests {
             "cat 'unclosed",
             "",
             "FOO=1 ls",
+            "echo \"$(touch marker)\"",
+            "echo \"a $(touch m) b\"",
+            "echo \"x `touch m`\"",
+            "echo \"'$(touch m)'\"",
+            "echo $'\\x41'",
+            "echo \\$(touch m)",
+            "echo \"${x:=y}\"",
+            "echo ${x:=y}",
+            "cat <<EOF",
+            "cat <<< x",
+            "diff <(ls) <(ls a)",
         ] {
             assert!(!is_read_only(c), "{c}");
         }

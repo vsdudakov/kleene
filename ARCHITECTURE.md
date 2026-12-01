@@ -395,8 +395,11 @@ once), `write` (new files only), `shell` (timeout, interrupt, process group),
 (a read-only shell command — every part of it, split on `&&`, `||`, `;`, `|`,
 a known reader such as grep/rg/cat/head/tail/wc/ls/find/file/stat/tree, the
 reading `git` and `cargo metadata|tree` subcommands or `ast-index`, with no
-redirection into a file and no writing flag like `-exec`/`-delete`/`-o` — runs
-without asking in every mode: `tools::read_only`),
+redirection into a file and no writing flag like `-exec`/`-delete`/`-o`, and
+no substitution anywhere it would run: `$(…)`, `${…}` and backticks inside
+double quotes as well as outside, `<(…)`, heredocs and here-strings, `$'…'`
+or an escape outside quotes; single-quoted text is literal. What cannot be
+proved to only read asks. It runs without asking: `tools::read_only`),
 `memory_get`, `memory_set`, `memory_replace`.
 
 The tool list is part of the request prefix: model states that share one
