@@ -813,7 +813,11 @@ Language adapters identify test module names. This conservative first version do
 not yet implement safe append to existing test files. Acceptance requires the
 original check to pass, at least one harness-generated mutant, the configured
 mutation score, and no inconclusive mutant executions. Compile errors, timeouts
-and launcher failures do not count as killed mutants.
+and launcher failures do not count as killed mutants. Language adapters classify
+executed-test failures: Node can report a throw inside a named test body before
+its assertion returns. That may kill a mutant after the original tests passed,
+but does not establish an assertion-based reproduction or requirement relevance.
+Mutant diagnostics and outcomes are retained in the run journal.
 
 `review-findings` returns structured, snapshot-bound findings with harness-checked
 code citations. A citation establishes provenance, not correctness. `review-fix`
@@ -823,6 +827,17 @@ use the bounded `fix-finding` stage; the parent still requires a fresh review an
 all checks, and explicitly reports uncertain requirement relevance. Child task
 completion events are scoped to the parent, so a child cannot prematurely complete
 an agent in the UI. New untracked source files participate in review.
+Range reads register file provenance just like whole-file reads. Review reserves
+a bounded reporting state after inspection, offering only `report_findings`;
+invalid or uncited findings still fail. Text tool-call normalization accepts
+`arguments`, `parameters`, or `args` only for offered tools and executes them
+through the existing schema, provenance and permission checks.
+
+`test-write` uses its own system instructions and moves from bounded inspection
+to a write-only decision state. The harness owns execution and mutation checks;
+the model is not instructed to call unavailable shell or memory tools. Generated
+behavior reproductions require assertion diagnostics before production repair;
+unclassified runtime errors remain rejected proposals.
 
 The dedicated test-writing development fixture is `test-write-dev`; its independent
 grader preserves implementation bytes and checks a boundary mutant. Deterministic

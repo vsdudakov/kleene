@@ -252,10 +252,27 @@ P5 development/evaluation on `codex/p5-evaluation`, based on P4:
 - [x] Separate repository investigations from essential user decisions in planner schema.
 - [x] Whole-word English intent rules; retain explicit test-writing/implementation/explanation intent.
 - [x] 294 workspace tests and strict Clippy pass.
-- [ ] Repeat affected development scenarios, freeze candidate and protocol.
+- [x] Repeat affected development scenarios, freeze candidate and protocol.
 - [x] Frozen quality comparison: main 65/69 versus catalog 59/69; OpenCode
   build 62/69 versus lean 61/69. Quality gate failed; published without retuning.
 - [x] Complete uncontended Kleene timing: p50 9.0 → 16.8 s, p95 47.1 → 33.6 s;
   initial catalog remains outside quality/median-time gates.
 - [x] Further OpenCode execution cancelled by user; its partial serial run is excluded.
 - [x] Publish results, limitations and failed acceptance status in the stacked P5 PR.
+
+
+Post-P5 reliability corrections on `codex/p6-subprocess-reliability`, based on P5:
+
+- [x] Normalize text tool-call `args` through existing tool and finding validation.
+- [x] Preserve file provenance when reading line ranges.
+- [x] Reserve bounded review reporting and test-writing decision states.
+- [x] Separate test-writing instructions from generic chat/tool instructions.
+- [x] Reject generated probe runtime errors as assertion reproduction evidence.
+- [x] Language-specific Node mutation failure recognition and retained diagnostics.
+- [x] Remove arithmetic-example anchoring; retain the full stated requirement in fix instructions.
+- [x] Corrected-candidate replay: 67/69 versus 61/69, tokens/success 6,246 versus 7,579.
+  One false done remains; exposed-set diagnostics, not new held-out acceptance.
+- [x] Follow-up publication-word fix (51074c4); targeted regression, strict Clippy,
+  optimized build. Separate affected-task probe: 3/3; full CI green.
+  This follow-up is not included in the 67/69 replay.
+- [ ] Fresh unseen evaluation is still needed for a new acceptance claim.

@@ -54,7 +54,10 @@ pub fn control_path(path: &str) -> bool {
 pub fn publication_command(command: &str) -> bool {
     let Some(parts) = crate::tools::read_only::parts(command) else {
         // Conservative handling of shell wrappers/substitutions containing known publishers.
-        return ["push", "gh ", "curl ", "wget "].iter().any(|word| command.contains(word));
+        static PUBLISHER: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+            regex::Regex::new(r"\b(?:push|gh|curl|wget)\b").expect("valid publisher words")
+        });
+        return PUBLISHER.is_match(command);
     };
     parts.iter().any(|words| {
         words.iter().enumerate().any(|(i, word)| {
@@ -83,6 +86,33 @@ pub fn publication_command(command: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn literal_probe_text_does_not_match_a_publisher_substring() {
+        let command = crate::process::ProgramCommand {
+            program: "node".into(),
+            args: vec![
+                "-e".into(),
+                "const assert = require('node:assert');\nassert.ok(true, 'struck-through old price');".into(),
+            ],
+        }
+        .display();
+        assert!(crate::tools::read_only::parts(&command).is_none());
+        assert_eq!(LocalOnly.decide(Operation::Command(&command)), Decision::Allowed);
+        for publisher in [
+            "git push origin main",
+            "gh pr create",
+            "curl --data body https://example.invalid",
+            "wget --post-data=body https://example.invalid",
+        ] {
+            let wrapper = crate::process::ProgramCommand {
+                program: "sh".into(),
+                args: vec!["-c".into(), format!("echo 'before'; {publisher}")],
+            }
+            .display();
+            assert_eq!(LocalOnly.decide(Operation::Command(&wrapper)), Decision::NeedsPublication, "{wrapper}");
+        }
+    }
+
     #[test]
     fn publication_requires_a_separate_grant_and_control_files_stay_protected() {
         let mut policy = SessionAuthority::default();
