@@ -1,0 +1,5289 @@
+{
+  "schema_version": 1,
+  "series": [
+    {
+      "source": "20261201-1706-synthetic-test-p5-quality-a.jsonl",
+      "source_sha256": "899ccc7e4c1dd1907077c6d4ccdcfa72cd5663ebf5bb871a1899b0904d3004be",
+      "conditions": {
+        "agent": "kleene-process:binary=/private/tmp/kleene-p5-baseline-target/release/kleene",
+        "concurrency": 8,
+        "endpoint": "http://127.0.0.1:18000/v1",
+        "engine": "serves inkling-2-mini",
+        "kleene_commit": "1430a27",
+        "kleene_dirty": false,
+        "label": "p5-quality-a",
+        "machine": "Darwin arm64, 10 cpus",
+        "model": "inkling-2-mini",
+        "overrides": {
+          "binary": "/private/tmp/kleene-p5-baseline-target/release/kleene",
+          "binary_sha256": "2f77fbce40361a1312bf42057db4c5129d775bd98475d7d9e44a357635ae5269",
+          "build_output": "per_run"
+        },
+        "runs": 3,
+        "seed": 105,
+        "started": 1796144799,
+        "suite": "synthetic-test"
+      },
+      "summary": {
+        "runs": 69,
+        "passed": 65,
+        "p50_s": 33.180015792,
+        "p95_s": 121.64881871679995,
+        "tokens_total": 1119648,
+        "tokens_per_success": 17225.353846153845,
+        "failure_tokens": 347338,
+        "model_calls": 240,
+        "declared_done": 68,
+        "status_unknown": 0,
+        "false_done": 3
+      },
+      "by_category": {
+        "bug": {
+          "runs": 15,
+          "passed": 14,
+          "p50_s": 30.557923375,
+          "p95_s": 68.83713604629993,
+          "tokens_total": 28382,
+          "tokens_per_success": 2027.2857142857142,
+          "failure_tokens": 1501,
+          "model_calls": 19,
+          "declared_done": 15,
+          "status_unknown": 0,
+          "false_done": 1
+        },
+        "build": {
+          "runs": 9,
+          "passed": 9,
+          "p50_s": 20.752186375,
+          "p95_s": 37.28949188359999,
+          "tokens_total": 17552,
+          "tokens_per_success": 1950.2222222222222,
+          "failure_tokens": 0,
+          "model_calls": 9,
+          "declared_done": 9,
+          "status_unknown": 0,
+          "false_done": 0
+        },
+        "feature": {
+          "runs": 9,
+          "passed": 9,
+          "p50_s": 31.143878625,
+          "p95_s": 78.2286895086,
+          "tokens_total": 57684,
+          "tokens_per_success": 6409.333333333333,
+          "failure_tokens": 0,
+          "model_calls": 27,
+          "declared_done": 9,
+          "status_unknown": 0,
+          "false_done": 0
+        },
+        "multi-file": {
+          "runs": 9,
+          "passed": 9,
+          "p50_s": 43.359534167,
+          "p95_s": 89.9653791168,
+          "tokens_total": 60671,
+          "tokens_per_success": 6741.222222222223,
+          "failure_tokens": 0,
+          "model_calls": 25,
+          "declared_done": 9,
+          "status_unknown": 0,
+          "false_done": 0
+        },
+        "refactor": {
+          "runs": 3,
+          "passed": 3,
+          "p50_s": 62.816540458,
+          "p95_s": 72.89717848330001,
+          "tokens_total": 99233,
+          "tokens_per_success": 33077.666666666664,
+          "failure_tokens": 0,
+          "model_calls": 23,
+          "declared_done": 3,
+          "status_unknown": 0,
+          "false_done": 0
+        },
+        "review": {
+          "runs": 9,
+          "passed": 9,
+          "p50_s": 35.54846125,
+          "p95_s": 43.284956283599996,
+          "tokens_total": 13324,
+          "tokens_per_success": 1480.4444444444443,
+          "failure_tokens": 0,
+          "model_calls": 9,
+          "declared_done": 9,
+          "status_unknown": 0,
+          "false_done": 0
+        },
+        "review-clean": {
+          "runs": 6,
+          "passed": 6,
+          "p50_s": 18.419567604,
+          "p95_s": 31.84723990625,
+          "tokens_total": 9220,
+          "tokens_per_success": 1536.6666666666667,
+          "failure_tokens": 0,
+          "model_calls": 6,
+          "declared_done": 6,
+          "status_unknown": 0,
+          "false_done": 0
+        },
+        "tests": {
+          "runs": 9,
+          "passed": 6,
+          "p50_s": 116.137459042,
+          "p95_s": 284.577899192,
+          "tokens_total": 833582,
+          "tokens_per_success": 138930.33333333334,
+          "failure_tokens": 345837,
+          "model_calls": 122,
+          "declared_done": 8,
+          "status_unknown": 0,
+          "false_done": 2
+        }
+      },
+      "runs": [
+        {
+          "task": "ts-build-type",
+          "kind": "fix",
+          "language": "typescript",
+          "tags": [
+            "lang:typescript",
+            "category:build",
+            "tier:easy",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 2,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 40.00436025,
+          "metrics": {
+            "model_calls": 1,
+            "prompt_tokens": 1668,
+            "completion_tokens": 104,
+            "cached_tokens": 832,
+            "ttft_ms": [
+              6516
+            ],
+            "model_ms": 10354,
+            "tool_calls": {
+              "Check": 2,
+              "Context": 1,
+              "Update": 1
+            }
+          }
+        },
+        {
+          "task": "ts-median-even",
+          "kind": "fix",
+          "language": "typescript",
+          "tags": [
+            "lang:typescript",
+            "category:multi-file",
+            "tier:medium",
+            "size:medium",
+            "split:test"
+          ],
+          "run": 3,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 43.359534167,
+          "metrics": {
+            "model_calls": 2,
+            "prompt_tokens": 3183,
+            "completion_tokens": 176,
+            "cached_tokens": 2333,
+            "ttft_ms": [
+              5149,
+              2036
+            ],
+            "model_ms": 13259,
+            "tool_calls": {
+              "Check": 2,
+              "Context": 1,
+              "Search": 1,
+              "Update": 1
+            }
+          }
+        },
+        {
+          "task": "rs-large-discount",
+          "kind": "fix",
+          "language": "rust",
+          "tags": [
+            "lang:rust",
+            "category:bug",
+            "tier:hard",
+            "size:large",
+            "split:test"
+          ],
+          "run": 1,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 41.352784875,
+          "metrics": {
+            "model_calls": 2,
+            "prompt_tokens": 2834,
+            "completion_tokens": 129,
+            "cached_tokens": 2190,
+            "ttft_ms": [
+              4164,
+              2188
+            ],
+            "model_ms": 13393,
+            "tool_calls": {
+              "Check": 2,
+              "Context": 1,
+              "Search": 1,
+              "Update": 1
+            }
+          }
+        },
+        {
+          "task": "rs-review-sign",
+          "kind": "review",
+          "language": "rust",
+          "tags": [
+            "lang:rust",
+            "category:review",
+            "tier:medium",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 1,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 42.656878833,
+          "metrics": {
+            "model_calls": 1,
+            "prompt_tokens": 1101,
+            "completion_tokens": 459,
+            "cached_tokens": 0,
+            "ttft_ms": [
+              1482
+            ],
+            "model_ms": 18064,
+            "tool_calls": {
+              "Audit": 1,
+              "Context": 1,
+              "Diff": 1
+            }
+          }
+        },
+        {
+          "task": "ts-stock-remaining",
+          "kind": "fix",
+          "language": "typescript",
+          "tags": [
+            "lang:typescript",
+            "category:bug",
+            "tier:easy",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 1,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 12.384228416,
+          "metrics": {
+            "model_calls": 1,
+            "prompt_tokens": 1403,
+            "completion_tokens": 79,
+            "cached_tokens": 832,
+            "ttft_ms": [
+              4390
+            ],
+            "model_ms": 7209,
+            "tool_calls": {
+              "Check": 2,
+              "Context": 1,
+              "Update": 1
+            }
+          }
+        },
+        {
+          "task": "rs-stock-remaining",
+          "kind": "fix",
+          "language": "rust",
+          "tags": [
+            "lang:rust",
+            "category:bug",
+            "tier:easy",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 3,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 29.3297525,
+          "metrics": {
+            "model_calls": 2,
+            "prompt_tokens": 2715,
+            "completion_tokens": 103,
+            "cached_tokens": 1856,
+            "ttft_ms": [
+              3103,
+              2150
+            ],
+            "model_ms": 10131,
+            "tool_calls": {
+              "Check": 2,
+              "Context": 1,
+              "Search": 1,
+              "Update": 1
+            }
+          }
+        },
+        {
+          "task": "ts-review-symbol",
+          "kind": "review",
+          "language": "typescript",
+          "tags": [
+            "lang:typescript",
+            "category:review",
+            "tier:medium",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 1,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 27.96565525,
+          "metrics": {
+            "model_calls": 1,
+            "prompt_tokens": 1240,
+            "completion_tokens": 436,
+            "cached_tokens": 0,
+            "ttft_ms": [
+              5840
+            ],
+            "model_ms": 19786,
+            "tool_calls": {
+              "Audit": 1,
+              "Context": 1,
+              "Diff": 1
+            }
+          }
+        },
+        {
+          "task": "py-large-discount",
+          "kind": "fix",
+          "language": "python",
+          "tags": [
+            "lang:python",
+            "category:bug",
+            "tier:hard",
+            "size:large",
+            "split:test"
+          ],
+          "run": 2,
+          "passed": false,
+          "reported_done": true,
+          "failure": "grade_fails",
+          "taxonomy": "wrong_check",
+          "wall_s": 16.535152917,
+          "metrics": {
+            "model_calls": 1,
+            "prompt_tokens": 1406,
+            "completion_tokens": 95,
+            "cached_tokens": 832,
+            "ttft_ms": [
+              4342
+            ],
+            "model_ms": 8659,
+            "tool_calls": {
+              "Check": 2,
+              "Context": 1,
+              "Update": 1
+            }
+          }
+        },
+        {
+          "task": "py-review-overwrite",
+          "kind": "review",
+          "language": "python",
+          "tags": [
+            "lang:python",
+            "category:review",
+            "tier:medium",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 1,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 36.817367833,
+          "metrics": {
+            "model_calls": 1,
+            "prompt_tokens": 980,
+            "completion_tokens": 384,
+            "cached_tokens": 0,
+            "ttft_ms": [
+              1663
+            ],
+            "model_ms": 18463,
+            "tool_calls": {
+              "Audit": 1,
+              "Context": 1,
+              "Diff": 1
+            }
+          }
+        },
+        {
+          "task": "rs-tests-reorder",
+          "kind": "chat",
+          "language": "rust",
+          "tags": [
+            "lang:rust",
+            "category:tests",
+            "tier:medium",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 3,
+          "passed": false,
+          "reported_done": true,
+          "failure": "grade_fails",
+          "taxonomy": "wrong_check",
+          "wall_s": 116.137459042,
+          "metrics": {
+            "model_calls": 11,
+            "prompt_tokens": 86700,
+            "completion_tokens": 2529,
+            "cached_tokens": 74841,
+            "ttft_ms": [
+              2782,
+              2058,
+              2648,
+              1205,
+              1537,
+              4337,
+              1270,
+              2176,
+              793,
+              2747,
+              1541
+            ],
+            "model_ms": 84387,
+            "tool_calls": {
+              "Check": 1,
+              "Mutants": 1,
+              "Shell": 9,
+              "Write": 1
+            }
+          }
+        },
+        {
+          "task": "py-feature-slugify",
+          "kind": "fix",
+          "language": "python",
+          "tags": [
+            "lang:python",
+            "category:feature",
+            "tier:medium",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 3,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 24.61089525,
+          "metrics": {
+            "model_calls": 2,
+            "prompt_tokens": 3257,
+            "completion_tokens": 247,
+            "cached_tokens": 2379,
+            "ttft_ms": [
+              1802,
+              1425
+            ],
+            "model_ms": 13263,
+            "tool_calls": {
+              "Check": 2,
+              "Context": 1,
+              "Search": 1,
+              "Update": 1
+            }
+          }
+        },
+        {
+          "task": "py-refactor-format",
+          "kind": "chat",
+          "language": "python",
+          "tags": [
+            "lang:python",
+            "category:refactor",
+            "tier:medium",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 3,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 62.816540458,
+          "metrics": {
+            "model_calls": 7,
+            "prompt_tokens": 28749,
+            "completion_tokens": 1102,
+            "cached_tokens": 23252,
+            "ttft_ms": [
+              2240,
+              1436,
+              1895,
+              1896,
+              2428,
+              1819,
+              3329
+            ],
+            "model_ms": 53455,
+            "tool_calls": {
+              "Shell": 5,
+              "State": 1
+            }
+          }
+        },
+        {
+          "task": "ts-median-even",
+          "kind": "fix",
+          "language": "typescript",
+          "tags": [
+            "lang:typescript",
+            "category:multi-file",
+            "tier:medium",
+            "size:medium",
+            "split:test"
+          ],
+          "run": 2,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 13.785234542,
+          "metrics": {
+            "model_calls": 1,
+            "prompt_tokens": 1502,
+            "completion_tokens": 124,
+            "cached_tokens": 832,
+            "ttft_ms": [
+              3338
+            ],
+            "model_ms": 7543,
+            "tool_calls": {
+              "Check": 2,
+              "Context": 1,
+              "Update": 1
+            }
+          }
+        },
+        {
+          "task": "py-invoice-cents",
+          "kind": "fix",
+          "language": "python",
+          "tags": [
+            "lang:python",
+            "category:multi-file",
+            "tier:medium",
+            "size:medium",
+            "split:test"
+          ],
+          "run": 2,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 94.844051834,
+          "metrics": {
+            "model_calls": 6,
+            "prompt_tokens": 16235,
+            "completion_tokens": 1640,
+            "cached_tokens": 5393,
+            "ttft_ms": [
+              2094,
+              3053,
+              3466,
+              2422,
+              2592,
+              9046
+            ],
+            "model_ms": 83268,
+            "tool_calls": {
+              "Check": 2,
+              "Context": 1,
+              "Outline": 1,
+              "Read": 8,
+              "Search": 3,
+              "Update": 1
+            }
+          }
+        },
+        {
+          "task": "rs-stock-remaining",
+          "kind": "fix",
+          "language": "rust",
+          "tags": [
+            "lang:rust",
+            "category:bug",
+            "tier:easy",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 1,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 9.762358875,
+          "metrics": {
+            "model_calls": 1,
+            "prompt_tokens": 1302,
+            "completion_tokens": 72,
+            "cached_tokens": 832,
+            "ttft_ms": [
+              2900
+            ],
+            "model_ms": 4517,
+            "tool_calls": {
+              "Check": 2,
+              "Context": 1,
+              "Update": 1
+            }
+          }
+        },
+        {
+          "task": "py-build-signature",
+          "kind": "fix",
+          "language": "python",
+          "tags": [
+            "lang:python",
+            "category:build",
+            "tier:easy",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 2,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 15.01413675,
+          "metrics": {
+            "model_calls": 1,
+            "prompt_tokens": 2071,
+            "completion_tokens": 102,
+            "cached_tokens": 832,
+            "ttft_ms": [
+              3558
+            ],
+            "model_ms": 6479,
+            "tool_calls": {
+              "Check": 2,
+              "Context": 1,
+              "Update": 1
+            }
+          }
+        },
+        {
+          "task": "rs-review-sign",
+          "kind": "review",
+          "language": "rust",
+          "tags": [
+            "lang:rust",
+            "category:review",
+            "tier:medium",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 3,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 27.750721792,
+          "metrics": {
+            "model_calls": 1,
+            "prompt_tokens": 1101,
+            "completion_tokens": 268,
+            "cached_tokens": 0,
+            "ttft_ms": [
+              3924
+            ],
+            "model_ms": 17005,
+            "tool_calls": {
+              "Audit": 1,
+              "Context": 1,
+              "Diff": 1
+            }
+          }
+        },
+        {
+          "task": "rs-review-sign",
+          "kind": "review",
+          "language": "rust",
+          "tags": [
+            "lang:rust",
+            "category:review",
+            "tier:medium",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 2,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 37.618224125,
+          "metrics": {
+            "model_calls": 1,
+            "prompt_tokens": 1101,
+            "completion_tokens": 570,
+            "cached_tokens": 1100,
+            "ttft_ms": [
+              1603
+            ],
+            "model_ms": 25761,
+            "tool_calls": {
+              "Audit": 1,
+              "Context": 1,
+              "Diff": 1
+            }
+          }
+        },
+        {
+          "task": "py-tests-duration",
+          "kind": "chat",
+          "language": "python",
+          "tags": [
+            "lang:python",
+            "category:tests",
+            "tier:medium",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 2,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 98.707150791,
+          "metrics": {
+            "model_calls": 6,
+            "prompt_tokens": 25840,
+            "completion_tokens": 2347,
+            "cached_tokens": 20154,
+            "ttft_ms": [
+              7138,
+              2768,
+              2859,
+              6094,
+              4090,
+              3299
+            ],
+            "model_ms": 89955,
+            "tool_calls": {
+              "Shell": 3,
+              "State": 1,
+              "Write": 1
+            }
+          }
+        },
+        {
+          "task": "rs-tests-reorder",
+          "kind": "chat",
+          "language": "rust",
+          "tags": [
+            "lang:rust",
+            "category:tests",
+            "tier:medium",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 1,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 101.709319625,
+          "metrics": {
+            "model_calls": 9,
+            "prompt_tokens": 74637,
+            "completion_tokens": 1864,
+            "cached_tokens": 28590,
+            "ttft_ms": [
+              6343,
+              3597,
+              1456,
+              2459,
+              1393,
+              2523,
+              1057,
+              6674,
+              6605
+            ],
+            "model_ms": 89285,
+            "tool_calls": {
+              "Shell": 6,
+              "State": 1,
+              "Write": 1
+            }
+          }
+        },
+        {
+          "task": "rs-review-clean",
+          "kind": "review",
+          "language": "rust",
+          "tags": [
+            "lang:rust",
+            "category:review-clean",
+            "tier:medium",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 1,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 34.540469625,
+          "metrics": {
+            "model_calls": 1,
+            "prompt_tokens": 1047,
+            "completion_tokens": 97,
+            "cached_tokens": 0,
+            "ttft_ms": [
+              1610
+            ],
+            "model_ms": 9399,
+            "tool_calls": {
+              "Audit": 1,
+              "Context": 1,
+              "Diff": 1
+            }
+          }
+        },
+        {
+          "task": "rs-feature-kv",
+          "kind": "fix",
+          "language": "rust",
+          "tags": [
+            "lang:rust",
+            "category:feature",
+            "tier:medium",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 3,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 47.706065875,
+          "metrics": {
+            "model_calls": 2,
+            "prompt_tokens": 2848,
+            "completion_tokens": 313,
+            "cached_tokens": 2188,
+            "ttft_ms": [
+              4606,
+              1796
+            ],
+            "model_ms": 14207,
+            "tool_calls": {
+              "Check": 2,
+              "Context": 1,
+              "Search": 1,
+              "Update": 1
+            }
+          }
+        },
+        {
+          "task": "ts-tests-duration",
+          "kind": "chat",
+          "language": "typescript",
+          "tags": [
+            "lang:typescript",
+            "category:tests",
+            "tier:medium",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 3,
+          "passed": false,
+          "reported_done": false,
+          "failure": "refused",
+          "taxonomy": "no_edit",
+          "wall_s": 281.959463792,
+          "metrics": {
+            "model_calls": 30,
+            "prompt_tokens": 210048,
+            "completion_tokens": 6753,
+            "cached_tokens": 184258,
+            "ttft_ms": [
+              6863,
+              2704,
+              1825,
+              1470,
+              1449,
+              4712,
+              2257,
+              3500,
+              3734,
+              1486,
+              1890,
+              2956,
+              8987,
+              4522,
+              2511,
+              2546,
+              1473,
+              1529,
+              4040,
+              1417,
+              903,
+              1285,
+              1838,
+              1732,
+              2462,
+              1055,
+              2454,
+              2004,
+              727,
+              1408
+            ],
+            "model_ms": 239692,
+            "tool_calls": {
+              "Check": 1,
+              "Mutants": 1,
+              "Read": 1,
+              "Shell": 24,
+              "Update": 2,
+              "Write": 1
+            }
+          }
+        },
+        {
+          "task": "py-large-discount",
+          "kind": "fix",
+          "language": "python",
+          "tags": [
+            "lang:python",
+            "category:bug",
+            "tier:hard",
+            "size:large",
+            "split:test"
+          ],
+          "run": 1,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 42.157996708,
+          "metrics": {
+            "model_calls": 1,
+            "prompt_tokens": 1406,
+            "completion_tokens": 88,
+            "cached_tokens": 832,
+            "ttft_ms": [
+              4607
+            ],
+            "model_ms": 7222,
+            "tool_calls": {
+              "Check": 2,
+              "Context": 1,
+              "Update": 1
+            }
+          }
+        },
+        {
+          "task": "ts-stock-remaining",
+          "kind": "fix",
+          "language": "typescript",
+          "tags": [
+            "lang:typescript",
+            "category:bug",
+            "tier:easy",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 3,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 30.715808334,
+          "metrics": {
+            "model_calls": 1,
+            "prompt_tokens": 1403,
+            "completion_tokens": 80,
+            "cached_tokens": 832,
+            "ttft_ms": [
+              3446
+            ],
+            "model_ms": 6894,
+            "tool_calls": {
+              "Check": 2,
+              "Context": 1,
+              "Update": 1
+            }
+          }
+        },
+        {
+          "task": "py-tax-rounding",
+          "kind": "fix",
+          "language": "python",
+          "tags": [
+            "lang:python",
+            "category:bug",
+            "tier:easy",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 2,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 111.672791,
+          "metrics": {
+            "model_calls": 2,
+            "prompt_tokens": 2952,
+            "completion_tokens": 431,
+            "cached_tokens": 2182,
+            "ttft_ms": [
+              3926,
+              528
+            ],
+            "model_ms": 24864,
+            "tool_calls": {
+              "Check": 2,
+              "Context": 1,
+              "Search": 1,
+              "Update": 1
+            }
+          }
+        },
+        {
+          "task": "ts-median-even",
+          "kind": "fix",
+          "language": "typescript",
+          "tags": [
+            "lang:typescript",
+            "category:multi-file",
+            "tier:medium",
+            "size:medium",
+            "split:test"
+          ],
+          "run": 1,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 54.647529667,
+          "metrics": {
+            "model_calls": 1,
+            "prompt_tokens": 1502,
+            "completion_tokens": 153,
+            "cached_tokens": 832,
+            "ttft_ms": [
+              4405
+            ],
+            "model_ms": 8751,
+            "tool_calls": {
+              "Check": 2,
+              "Context": 1,
+              "Update": 1
+            }
+          }
+        },
+        {
+          "task": "rs-large-discount",
+          "kind": "fix",
+          "language": "rust",
+          "tags": [
+            "lang:rust",
+            "category:bug",
+            "tier:hard",
+            "size:large",
+            "split:test"
+          ],
+          "run": 3,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 50.478998209,
+          "metrics": {
+            "model_calls": 1,
+            "prompt_tokens": 1359,
+            "completion_tokens": 90,
+            "cached_tokens": 832,
+            "ttft_ms": [
+              2925
+            ],
+            "model_ms": 7316,
+            "tool_calls": {
+              "Check": 2,
+              "Context": 1,
+              "Update": 1
+            }
+          }
+        },
+        {
+          "task": "py-build-signature",
+          "kind": "fix",
+          "language": "python",
+          "tags": [
+            "lang:python",
+            "category:build",
+            "tier:easy",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 3,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 29.111661166,
+          "metrics": {
+            "model_calls": 1,
+            "prompt_tokens": 2071,
+            "completion_tokens": 116,
+            "cached_tokens": 832,
+            "ttft_ms": [
+              3756
+            ],
+            "model_ms": 10498,
+            "tool_calls": {
+              "Check": 2,
+              "Context": 1,
+              "Update": 1
+            }
+          }
+        },
+        {
+          "task": "rs-feature-kv",
+          "kind": "fix",
+          "language": "rust",
+          "tags": [
+            "lang:rust",
+            "category:feature",
+            "tier:medium",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 2,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 30.259129625,
+          "metrics": {
+            "model_calls": 1,
+            "prompt_tokens": 1357,
+            "completion_tokens": 234,
+            "cached_tokens": 832,
+            "ttft_ms": [
+              3596
+            ],
+            "model_ms": 13577,
+            "tool_calls": {
+              "Check": 2,
+              "Context": 1,
+              "Update": 1
+            }
+          }
+        },
+        {
+          "task": "ts-review-clean",
+          "kind": "review",
+          "language": "typescript",
+          "tags": [
+            "lang:typescript",
+            "category:review-clean",
+            "tier:medium",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 3,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 13.203976917,
+          "metrics": {
+            "model_calls": 1,
+            "prompt_tokens": 1861,
+            "completion_tokens": 36,
+            "cached_tokens": 0,
+            "ttft_ms": [
+              5956
+            ],
+            "model_ms": 7065,
+            "tool_calls": {
+              "Audit": 1,
+              "Context": 1,
+              "Diff": 1
+            }
+          }
+        },
+        {
+          "task": "ts-review-clean",
+          "kind": "review",
+          "language": "typescript",
+          "tags": [
+            "lang:typescript",
+            "category:review-clean",
+            "tier:medium",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 1,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 22.07560625,
+          "metrics": {
+            "model_calls": 1,
+            "prompt_tokens": 1861,
+            "completion_tokens": 70,
+            "cached_tokens": 0,
+            "ttft_ms": [
+              5952
+            ],
+            "model_ms": 9667,
+            "tool_calls": {
+              "Audit": 1,
+              "Context": 1,
+              "Diff": 1
+            }
+          }
+        },
+        {
+          "task": "py-tax-rounding",
+          "kind": "fix",
+          "language": "python",
+          "tags": [
+            "lang:python",
+            "category:bug",
+            "tier:easy",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 1,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 30.557923375,
+          "metrics": {
+            "model_calls": 2,
+            "prompt_tokens": 2952,
+            "completion_tokens": 118,
+            "cached_tokens": 2176,
+            "ttft_ms": [
+              1840,
+              2783
+            ],
+            "model_ms": 11587,
+            "tool_calls": {
+              "Check": 2,
+              "Context": 1,
+              "Search": 1,
+              "Update": 1
+            }
+          }
+        },
+        {
+          "task": "rs-feature-kv",
+          "kind": "fix",
+          "language": "rust",
+          "tags": [
+            "lang:rust",
+            "category:feature",
+            "tier:medium",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 1,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 28.554860834,
+          "metrics": {
+            "model_calls": 1,
+            "prompt_tokens": 1357,
+            "completion_tokens": 226,
+            "cached_tokens": 832,
+            "ttft_ms": [
+              5171
+            ],
+            "model_ms": 12801,
+            "tool_calls": {
+              "Check": 2,
+              "Context": 1,
+              "Update": 1
+            }
+          }
+        },
+        {
+          "task": "py-refactor-format",
+          "kind": "chat",
+          "language": "python",
+          "tags": [
+            "lang:python",
+            "category:refactor",
+            "tier:medium",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 2,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 46.814290084,
+          "metrics": {
+            "model_calls": 7,
+            "prompt_tokens": 28484,
+            "completion_tokens": 1057,
+            "cached_tokens": 26435,
+            "ttft_ms": [
+              1564,
+              1092,
+              1489,
+              1696,
+              1233,
+              1503,
+              2278
+            ],
+            "model_ms": 41030,
+            "tool_calls": {
+              "Shell": 5,
+              "State": 1
+            }
+          }
+        },
+        {
+          "task": "py-refactor-format",
+          "kind": "chat",
+          "language": "python",
+          "tags": [
+            "lang:python",
+            "category:refactor",
+            "tier:medium",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 1,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 74.017249375,
+          "metrics": {
+            "model_calls": 9,
+            "prompt_tokens": 38530,
+            "completion_tokens": 1311,
+            "cached_tokens": 32361,
+            "ttft_ms": [
+              8338,
+              1348,
+              1530,
+              1399,
+              1406,
+              1282,
+              1524,
+              1261,
+              1308
+            ],
+            "model_ms": 55247,
+            "tool_calls": {
+              "Shell": 7,
+              "State": 1
+            }
+          }
+        },
+        {
+          "task": "ts-review-clean",
+          "kind": "review",
+          "language": "typescript",
+          "tags": [
+            "lang:typescript",
+            "category:review-clean",
+            "tier:medium",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 2,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 23.76755075,
+          "metrics": {
+            "model_calls": 1,
+            "prompt_tokens": 1861,
+            "completion_tokens": 63,
+            "cached_tokens": 1860,
+            "ttft_ms": [
+              2318
+            ],
+            "model_ms": 8473,
+            "tool_calls": {
+              "Audit": 1,
+              "Context": 1,
+              "Diff": 1
+            }
+          }
+        },
+        {
+          "task": "py-tax-rounding",
+          "kind": "fix",
+          "language": "python",
+          "tags": [
+            "lang:python",
+            "category:bug",
+            "tier:easy",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 3,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 9.56059,
+          "metrics": {
+            "model_calls": 1,
+            "prompt_tokens": 1351,
+            "completion_tokens": 223,
+            "cached_tokens": 1088,
+            "ttft_ms": [
+              1297
+            ],
+            "model_ms": 5376,
+            "tool_calls": {
+              "Check": 2,
+              "Context": 1,
+              "Update": 1
+            }
+          }
+        },
+        {
+          "task": "py-feature-slugify",
+          "kind": "fix",
+          "language": "python",
+          "tags": [
+            "lang:python",
+            "category:feature",
+            "tier:medium",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 2,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 31.143878625,
+          "metrics": {
+            "model_calls": 2,
+            "prompt_tokens": 3257,
+            "completion_tokens": 189,
+            "cached_tokens": 2379,
+            "ttft_ms": [
+              5798,
+              2683
+            ],
+            "model_ms": 19600,
+            "tool_calls": {
+              "Check": 2,
+              "Context": 1,
+              "Search": 1,
+              "Update": 1
+            }
+          }
+        },
+        {
+          "task": "py-invoice-cents",
+          "kind": "fix",
+          "language": "python",
+          "tags": [
+            "lang:python",
+            "category:multi-file",
+            "tier:medium",
+            "size:medium",
+            "split:test"
+          ],
+          "run": 3,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 82.647370041,
+          "metrics": {
+            "model_calls": 6,
+            "prompt_tokens": 15783,
+            "completion_tokens": 1361,
+            "cached_tokens": 5440,
+            "ttft_ms": [
+              2488,
+              3887,
+              2757,
+              2547,
+              7690,
+              5878
+            ],
+            "model_ms": 64772,
+            "tool_calls": {
+              "Check": 2,
+              "Context": 1,
+              "Read": 6,
+              "Search": 3,
+              "Update": 1
+            }
+          }
+        },
+        {
+          "task": "rs-tests-reorder",
+          "kind": "chat",
+          "language": "rust",
+          "tags": [
+            "lang:rust",
+            "category:tests",
+            "tier:medium",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 2,
+          "passed": false,
+          "reported_done": true,
+          "failure": "grade_fails",
+          "taxonomy": "wrong_check",
+          "wall_s": 114.7281875,
+          "metrics": {
+            "model_calls": 9,
+            "prompt_tokens": 37658,
+            "completion_tokens": 2149,
+            "cached_tokens": 30965,
+            "ttft_ms": [
+              4359,
+              1260,
+              1507,
+              1474,
+              1494,
+              530,
+              1565,
+              2483,
+              1224
+            ],
+            "model_ms": 89184,
+            "tool_calls": {
+              "Check": 1,
+              "Mutants": 1,
+              "Shell": 7,
+              "Write": 1
+            }
+          }
+        },
+        {
+          "task": "ts-feature-pricetag",
+          "kind": "fix",
+          "language": "typescript",
+          "tags": [
+            "lang:typescript",
+            "category:feature",
+            "tier:medium",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 1,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 90.616287209,
+          "metrics": {
+            "model_calls": 6,
+            "prompt_tokens": 14048,
+            "completion_tokens": 1204,
+            "cached_tokens": 5169,
+            "ttft_ms": [
+              2473,
+              6515,
+              1368,
+              3329,
+              3026,
+              4551
+            ],
+            "model_ms": 66242,
+            "tool_calls": {
+              "Check": 2,
+              "Context": 1,
+              "Outline": 2,
+              "Read": 5,
+              "Search": 3,
+              "Update": 1
+            }
+          }
+        },
+        {
+          "task": "ts-build-type",
+          "kind": "fix",
+          "language": "typescript",
+          "tags": [
+            "lang:typescript",
+            "category:build",
+            "tier:easy",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 3,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 31.673554625,
+          "metrics": {
+            "model_calls": 1,
+            "prompt_tokens": 1668,
+            "completion_tokens": 110,
+            "cached_tokens": 832,
+            "ttft_ms": [
+              5211
+            ],
+            "model_ms": 8923,
+            "tool_calls": {
+              "Check": 2,
+              "Context": 1,
+              "Update": 1
+            }
+          }
+        },
+        {
+          "task": "ts-review-symbol",
+          "kind": "review",
+          "language": "typescript",
+          "tags": [
+            "lang:typescript",
+            "category:review",
+            "tier:medium",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 3,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 43.703674584,
+          "metrics": {
+            "model_calls": 1,
+            "prompt_tokens": 1240,
+            "completion_tokens": 410,
+            "cached_tokens": 0,
+            "ttft_ms": [
+              5982
+            ],
+            "model_ms": 21424,
+            "tool_calls": {
+              "Audit": 1,
+              "Context": 1,
+              "Diff": 1
+            }
+          }
+        },
+        {
+          "task": "rs-review-clean",
+          "kind": "review",
+          "language": "rust",
+          "tags": [
+            "lang:rust",
+            "category:review-clean",
+            "tier:medium",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 2,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 14.397470333,
+          "metrics": {
+            "model_calls": 1,
+            "prompt_tokens": 1047,
+            "completion_tokens": 90,
+            "cached_tokens": 0,
+            "ttft_ms": [
+              4583
+            ],
+            "model_ms": 8124,
+            "tool_calls": {
+              "Audit": 1,
+              "Context": 1,
+              "Diff": 1
+            }
+          }
+        },
+        {
+          "task": "rs-median-even",
+          "kind": "fix",
+          "language": "rust",
+          "tags": [
+            "lang:rust",
+            "category:multi-file",
+            "tier:medium",
+            "size:medium",
+            "split:test"
+          ],
+          "run": 2,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 23.979688542,
+          "metrics": {
+            "model_calls": 1,
+            "prompt_tokens": 1463,
+            "completion_tokens": 185,
+            "cached_tokens": 832,
+            "ttft_ms": [
+              3349
+            ],
+            "model_ms": 8686,
+            "tool_calls": {
+              "Check": 2,
+              "Context": 1,
+              "Update": 1
+            }
+          }
+        },
+        {
+          "task": "py-large-discount",
+          "kind": "fix",
+          "language": "python",
+          "tags": [
+            "lang:python",
+            "category:bug",
+            "tier:hard",
+            "size:large",
+            "split:test"
+          ],
+          "run": 3,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 31.692891,
+          "metrics": {
+            "model_calls": 1,
+            "prompt_tokens": 1406,
+            "completion_tokens": 86,
+            "cached_tokens": 832,
+            "ttft_ms": [
+              5307
+            ],
+            "model_ms": 11712,
+            "tool_calls": {
+              "Check": 2,
+              "Context": 1,
+              "Update": 1
+            }
+          }
+        },
+        {
+          "task": "rs-large-discount",
+          "kind": "fix",
+          "language": "rust",
+          "tags": [
+            "lang:rust",
+            "category:bug",
+            "tier:hard",
+            "size:large",
+            "split:test"
+          ],
+          "run": 2,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 37.126364417,
+          "metrics": {
+            "model_calls": 1,
+            "prompt_tokens": 1359,
+            "completion_tokens": 81,
+            "cached_tokens": 832,
+            "ttft_ms": [
+              1452
+            ],
+            "model_ms": 11499,
+            "tool_calls": {
+              "Check": 2,
+              "Context": 1,
+              "Update": 1
+            }
+          }
+        },
+        {
+          "task": "py-review-overwrite",
+          "kind": "review",
+          "language": "python",
+          "tags": [
+            "lang:python",
+            "category:review",
+            "tier:medium",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 3,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 35.54846125,
+          "metrics": {
+            "model_calls": 1,
+            "prompt_tokens": 980,
+            "completion_tokens": 298,
+            "cached_tokens": 0,
+            "ttft_ms": [
+              3957
+            ],
+            "model_ms": 19720,
+            "tool_calls": {
+              "Audit": 1,
+              "Context": 1,
+              "Diff": 1
+            }
+          }
+        },
+        {
+          "task": "rs-build-type",
+          "kind": "fix",
+          "language": "rust",
+          "tags": [
+            "lang:rust",
+            "category:build",
+            "tier:easy",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 2,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 20.752186375,
+          "metrics": {
+            "model_calls": 1,
+            "prompt_tokens": 1760,
+            "completion_tokens": 139,
+            "cached_tokens": 832,
+            "ttft_ms": [
+              3841
+            ],
+            "model_ms": 7722,
+            "tool_calls": {
+              "Check": 2,
+              "Context": 1,
+              "Update": 1
+            }
+          }
+        },
+        {
+          "task": "rs-median-even",
+          "kind": "fix",
+          "language": "rust",
+          "tags": [
+            "lang:rust",
+            "category:multi-file",
+            "tier:medium",
+            "size:medium",
+            "split:test"
+          ],
+          "run": 1,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 16.380176,
+          "metrics": {
+            "model_calls": 1,
+            "prompt_tokens": 1463,
+            "completion_tokens": 185,
+            "cached_tokens": 832,
+            "ttft_ms": [
+              3646
+            ],
+            "model_ms": 10799,
+            "tool_calls": {
+              "Check": 2,
+              "Context": 1,
+              "Update": 1
+            }
+          }
+        },
+        {
+          "task": "ts-review-symbol",
+          "kind": "review",
+          "language": "typescript",
+          "tags": [
+            "lang:typescript",
+            "category:review",
+            "tier:medium",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 2,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 24.134180208,
+          "metrics": {
+            "model_calls": 1,
+            "prompt_tokens": 1240,
+            "completion_tokens": 252,
+            "cached_tokens": 0,
+            "ttft_ms": [
+              5741
+            ],
+            "model_ms": 16759,
+            "tool_calls": {
+              "Audit": 1,
+              "Context": 1,
+              "Diff": 1
+            }
+          }
+        },
+        {
+          "task": "ts-stock-remaining",
+          "kind": "fix",
+          "language": "typescript",
+          "tags": [
+            "lang:typescript",
+            "category:bug",
+            "tier:easy",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 2,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 11.46908975,
+          "metrics": {
+            "model_calls": 1,
+            "prompt_tokens": 1403,
+            "completion_tokens": 82,
+            "cached_tokens": 832,
+            "ttft_ms": [
+              4298
+            ],
+            "model_ms": 6226,
+            "tool_calls": {
+              "Check": 2,
+              "Context": 1,
+              "Update": 1
+            }
+          }
+        },
+        {
+          "task": "ts-feature-pricetag",
+          "kind": "fix",
+          "language": "typescript",
+          "tags": [
+            "lang:typescript",
+            "category:feature",
+            "tier:medium",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 2,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 59.647292958,
+          "metrics": {
+            "model_calls": 6,
+            "prompt_tokens": 13917,
+            "completion_tokens": 943,
+            "cached_tokens": 4060,
+            "ttft_ms": [
+              2203,
+              4055,
+              4754,
+              2051,
+              3730,
+              8337
+            ],
+            "model_ms": 55588,
+            "tool_calls": {
+              "Check": 2,
+              "Context": 1,
+              "Outline": 2,
+              "Read": 1,
+              "Search": 4,
+              "Update": 1
+            }
+          }
+        },
+        {
+          "task": "ts-tests-duration",
+          "kind": "chat",
+          "language": "typescript",
+          "tags": [
+            "lang:typescript",
+            "category:tests",
+            "tier:medium",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 1,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 232.1394865,
+          "metrics": {
+            "model_calls": 18,
+            "prompt_tokens": 106393,
+            "completion_tokens": 4727,
+            "cached_tokens": 89184,
+            "ttft_ms": [
+              8371,
+              3911,
+              2948,
+              1186,
+              548,
+              970,
+              1673,
+              1924,
+              1647,
+              1662,
+              9524,
+              1970,
+              1875,
+              2194,
+              2099,
+              5328,
+              2139,
+              3244
+            ],
+            "model_ms": 195236,
+            "tool_calls": {
+              "Check": 2,
+              "Mutants": 1,
+              "Shell": 14,
+              "Update": 1,
+              "Write": 1
+            }
+          }
+        },
+        {
+          "task": "ts-feature-pricetag",
+          "kind": "fix",
+          "language": "typescript",
+          "tags": [
+            "lang:typescript",
+            "category:feature",
+            "tier:medium",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 3,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 48.13698775,
+          "metrics": {
+            "model_calls": 6,
+            "prompt_tokens": 11964,
+            "completion_tokens": 682,
+            "cached_tokens": 6842,
+            "ttft_ms": [
+              1100,
+              1408,
+              4928,
+              4412,
+              2446,
+              7058
+            ],
+            "model_ms": 40980,
+            "tool_calls": {
+              "Check": 2,
+              "Context": 1,
+              "Outline": 1,
+              "Search": 4,
+              "Update": 1
+            }
+          }
+        },
+        {
+          "task": "rs-median-even",
+          "kind": "fix",
+          "language": "rust",
+          "tags": [
+            "lang:rust",
+            "category:multi-file",
+            "tier:medium",
+            "size:medium",
+            "split:test"
+          ],
+          "run": 3,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 33.180015792,
+          "metrics": {
+            "model_calls": 1,
+            "prompt_tokens": 1463,
+            "completion_tokens": 162,
+            "cached_tokens": 832,
+            "ttft_ms": [
+              3015
+            ],
+            "model_ms": 12010,
+            "tool_calls": {
+              "Check": 2,
+              "Context": 1,
+              "Update": 1
+            }
+          }
+        },
+        {
+          "task": "rs-build-type",
+          "kind": "fix",
+          "language": "rust",
+          "tags": [
+            "lang:rust",
+            "category:build",
+            "tier:easy",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 3,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 33.217189334,
+          "metrics": {
+            "model_calls": 1,
+            "prompt_tokens": 1760,
+            "completion_tokens": 109,
+            "cached_tokens": 832,
+            "ttft_ms": [
+              6486
+            ],
+            "model_ms": 8735,
+            "tool_calls": {
+              "Check": 2,
+              "Context": 1,
+              "Update": 1
+            }
+          }
+        },
+        {
+          "task": "ts-tests-duration",
+          "kind": "chat",
+          "language": "typescript",
+          "tags": [
+            "lang:typescript",
+            "category:tests",
+            "tier:medium",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 2,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 286.323522792,
+          "metrics": {
+            "model_calls": 24,
+            "prompt_tokens": 191867,
+            "completion_tokens": 6060,
+            "cached_tokens": 155683,
+            "ttft_ms": [
+              2437,
+              2489,
+              1981,
+              1528,
+              2240,
+              614,
+              504,
+              10482,
+              1849,
+              2299,
+              2160,
+              4629,
+              2152,
+              4738,
+              2378,
+              2734,
+              1930,
+              8721,
+              2198,
+              4472,
+              3001,
+              1724,
+              3522,
+              1686
+            ],
+            "model_ms": 250502,
+            "tool_calls": {
+              "Check": 2,
+              "Mutants": 1,
+              "Shell": 20,
+              "Write": 1
+            }
+          }
+        },
+        {
+          "task": "rs-stock-remaining",
+          "kind": "fix",
+          "language": "rust",
+          "tags": [
+            "lang:rust",
+            "category:bug",
+            "tier:easy",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 2,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 16.281467875,
+          "metrics": {
+            "model_calls": 1,
+            "prompt_tokens": 1302,
+            "completion_tokens": 72,
+            "cached_tokens": 832,
+            "ttft_ms": [
+              3569
+            ],
+            "model_ms": 6393,
+            "tool_calls": {
+              "Check": 2,
+              "Context": 1,
+              "Update": 1
+            }
+          }
+        },
+        {
+          "task": "ts-build-type",
+          "kind": "fix",
+          "language": "typescript",
+          "tags": [
+            "lang:typescript",
+            "category:build",
+            "tier:easy",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 1,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 15.356855166999999,
+          "metrics": {
+            "model_calls": 1,
+            "prompt_tokens": 1668,
+            "completion_tokens": 120,
+            "cached_tokens": 1667,
+            "ttft_ms": [
+              2428
+            ],
+            "model_ms": 6734,
+            "tool_calls": {
+              "Check": 2,
+              "Context": 1,
+              "Update": 1
+            }
+          }
+        },
+        {
+          "task": "py-review-overwrite",
+          "kind": "review",
+          "language": "python",
+          "tags": [
+            "lang:python",
+            "category:review",
+            "tier:medium",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 2,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 19.766892542,
+          "metrics": {
+            "model_calls": 1,
+            "prompt_tokens": 980,
+            "completion_tokens": 284,
+            "cached_tokens": 0,
+            "ttft_ms": [
+              2277
+            ],
+            "model_ms": 11863,
+            "tool_calls": {
+              "Audit": 1,
+              "Context": 1,
+              "Diff": 1
+            }
+          }
+        },
+        {
+          "task": "py-build-signature",
+          "kind": "fix",
+          "language": "python",
+          "tags": [
+            "lang:python",
+            "category:build",
+            "tier:easy",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 1,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 16.185058541,
+          "metrics": {
+            "model_calls": 1,
+            "prompt_tokens": 2071,
+            "completion_tokens": 119,
+            "cached_tokens": 832,
+            "ttft_ms": [
+              4640
+            ],
+            "model_ms": 7724,
+            "tool_calls": {
+              "Check": 2,
+              "Context": 1,
+              "Update": 1
+            }
+          }
+        },
+        {
+          "task": "py-feature-slugify",
+          "kind": "fix",
+          "language": "python",
+          "tags": [
+            "lang:python",
+            "category:feature",
+            "tier:medium",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 1,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 13.004674375,
+          "metrics": {
+            "model_calls": 1,
+            "prompt_tokens": 1548,
+            "completion_tokens": 93,
+            "cached_tokens": 832,
+            "ttft_ms": [
+              2750
+            ],
+            "model_ms": 7662,
+            "tool_calls": {
+              "Check": 2,
+              "Context": 1,
+              "Update": 1
+            }
+          }
+        },
+        {
+          "task": "py-tests-duration",
+          "kind": "chat",
+          "language": "python",
+          "tags": [
+            "lang:python",
+            "category:tests",
+            "tier:medium",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 1,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 125.3230585,
+          "metrics": {
+            "model_calls": 9,
+            "prompt_tokens": 42665,
+            "completion_tokens": 2711,
+            "cached_tokens": 35571,
+            "ttft_ms": [
+              7436,
+              2885,
+              3731,
+              2630,
+              2272,
+              1131,
+              1525,
+              2625,
+              1411
+            ],
+            "model_ms": 107887,
+            "tool_calls": {
+              "Check": 1,
+              "Mutants": 1,
+              "Read": 1,
+              "Shell": 6,
+              "Write": 1
+            }
+          }
+        },
+        {
+          "task": "py-invoice-cents",
+          "kind": "fix",
+          "language": "python",
+          "tags": [
+            "lang:python",
+            "category:multi-file",
+            "tier:medium",
+            "size:medium",
+            "split:test"
+          ],
+          "run": 1,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 61.093490042,
+          "metrics": {
+            "model_calls": 6,
+            "prompt_tokens": 13267,
+            "completion_tokens": 824,
+            "cached_tokens": 4060,
+            "ttft_ms": [
+              2392,
+              1802,
+              2787,
+              4102,
+              4924,
+              5835
+            ],
+            "model_ms": 46062,
+            "tool_calls": {
+              "Check": 2,
+              "Context": 1,
+              "Read": 3,
+              "Search": 5,
+              "Update": 1
+            }
+          }
+        },
+        {
+          "task": "rs-review-clean",
+          "kind": "review",
+          "language": "rust",
+          "tags": [
+            "lang:rust",
+            "category:review-clean",
+            "tier:medium",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 3,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 14.763528958,
+          "metrics": {
+            "model_calls": 1,
+            "prompt_tokens": 1047,
+            "completion_tokens": 140,
+            "cached_tokens": 0,
+            "ttft_ms": [
+              2534
+            ],
+            "model_ms": 10215,
+            "tool_calls": {
+              "Audit": 1,
+              "Context": 1,
+              "Diff": 1
+            }
+          }
+        },
+        {
+          "task": "rs-build-type",
+          "kind": "fix",
+          "language": "rust",
+          "tags": [
+            "lang:rust",
+            "category:build",
+            "tier:easy",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 1,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 10.875092541,
+          "metrics": {
+            "model_calls": 1,
+            "prompt_tokens": 1760,
+            "completion_tokens": 136,
+            "cached_tokens": 832,
+            "ttft_ms": [
+              1999
+            ],
+            "model_ms": 4911,
+            "tool_calls": {
+              "Check": 2,
+              "Context": 1,
+              "Update": 1
+            }
+          }
+        },
+        {
+          "task": "py-tests-duration",
+          "kind": "chat",
+          "language": "python",
+          "tags": [
+            "lang:python",
+            "category:tests",
+            "tier:medium",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 3,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 71.419901542,
+          "metrics": {
+            "model_calls": 6,
+            "prompt_tokens": 26651,
+            "completion_tokens": 1983,
+            "cached_tokens": 24495,
+            "ttft_ms": [
+              1368,
+              2333,
+              2179,
+              2574,
+              2087,
+              646
+            ],
+            "model_ms": 65754,
+            "tool_calls": {
+              "Check": 1,
+              "Mutants": 1,
+              "Shell": 4,
+              "Write": 1
+            }
+          }
+        }
+      ]
+    },
+    {
+      "source": "20261201-1706-synthetic-test-p5-quality-b.jsonl",
+      "source_sha256": "bf3a67fe1cc8ecf938d1344f0b3f0c4392703f2fe4fd55861f1d9d8d657354ca",
+      "conditions": {
+        "agent": "kleene-process:binary=/private/tmp/kleene-p5-candidate-dd027b4,flow=task",
+        "concurrency": 8,
+        "endpoint": "http://127.0.0.1:18000/v1",
+        "engine": "serves inkling-2-mini",
+        "kleene_commit": "1430a27",
+        "kleene_dirty": false,
+        "label": "p5-quality-b",
+        "machine": "Darwin arm64, 10 cpus",
+        "model": "inkling-2-mini",
+        "overrides": {
+          "binary": "/private/tmp/kleene-p5-candidate-dd027b4",
+          "binary_sha256": "3231afb44a53fd15677d68156cada4964412d0d0830c7ad71f05c6ed6fa30938",
+          "build_output": "per_run",
+          "flow": "task"
+        },
+        "runs": 3,
+        "seed": 105,
+        "started": 1796144799,
+        "suite": "synthetic-test"
+      },
+      "summary": {
+        "runs": 69,
+        "passed": 59,
+        "p50_s": 42.088592167,
+        "p95_s": 163.10745399179984,
+        "tokens_total": 543974,
+        "tokens_per_success": 9219.898305084746,
+        "failure_tokens": 225722,
+        "model_calls": 203,
+        "declared_done": 60,
+        "status_unknown": 0,
+        "false_done": 1
+      },
+      "by_category": {
+        "bug": {
+          "runs": 15,
+          "passed": 14,
+          "p50_s": 29.392713792,
+          "p95_s": 46.40808761259999,
+          "tokens_total": 22079,
+          "tokens_per_success": 1577.0714285714287,
+          "failure_tokens": 1424,
+          "model_calls": 15,
+          "declared_done": 15,
+          "status_unknown": 0,
+          "false_done": 1
+        },
+        "build": {
+          "runs": 9,
+          "passed": 9,
+          "p50_s": 24.794624625,
+          "p95_s": 36.8582889912,
+          "tokens_total": 21400,
+          "tokens_per_success": 2377.777777777778,
+          "failure_tokens": 0,
+          "model_calls": 12,
+          "declared_done": 9,
+          "status_unknown": 0,
+          "false_done": 0
+        },
+        "feature": {
+          "runs": 9,
+          "passed": 7,
+          "p50_s": 89.468013458,
+          "p95_s": 260.18886785840004,
+          "tokens_total": 152757,
+          "tokens_per_success": 21822.428571428572,
+          "failure_tokens": 68811,
+          "model_calls": 57,
+          "declared_done": 7,
+          "status_unknown": 0,
+          "false_done": 0
+        },
+        "multi-file": {
+          "runs": 9,
+          "passed": 9,
+          "p50_s": 46.997336666,
+          "p95_s": 85.7241521416,
+          "tokens_total": 34311,
+          "tokens_per_success": 3812.3333333333335,
+          "failure_tokens": 0,
+          "model_calls": 14,
+          "declared_done": 9,
+          "status_unknown": 0,
+          "false_done": 0
+        },
+        "refactor": {
+          "runs": 3,
+          "passed": 2,
+          "p50_s": 79.366993292,
+          "p95_s": 89.1136897292,
+          "tokens_total": 30608,
+          "tokens_per_success": 15304.0,
+          "failure_tokens": 14094,
+          "model_calls": 16,
+          "declared_done": 2,
+          "status_unknown": 0,
+          "false_done": 0
+        },
+        "review": {
+          "runs": 9,
+          "passed": 7,
+          "p50_s": 37.74333525,
+          "p95_s": 78.63466663359999,
+          "tokens_total": 68852,
+          "tokens_per_success": 9836.0,
+          "failure_tokens": 30152,
+          "model_calls": 30,
+          "declared_done": 7,
+          "status_unknown": 0,
+          "false_done": 0
+        },
+        "review-clean": {
+          "runs": 6,
+          "passed": 6,
+          "p50_s": 25.274735813,
+          "p95_s": 46.696568531249994,
+          "tokens_total": 30840,
+          "tokens_per_success": 5140.0,
+          "failure_tokens": 0,
+          "model_calls": 13,
+          "declared_done": 6,
+          "status_unknown": 0,
+          "false_done": 0
+        },
+        "tests": {
+          "runs": 9,
+          "passed": 5,
+          "p50_s": 77.656649875,
+          "p95_s": 163.10745399179999,
+          "tokens_total": 183127,
+          "tokens_per_success": 36625.4,
+          "failure_tokens": 111241,
+          "model_calls": 46,
+          "declared_done": 5,
+          "status_unknown": 0,
+          "false_done": 0
+        }
+      },
+      "runs": [
+        {
+          "task": "rs-median-even",
+          "kind": "fix",
+          "language": "rust",
+          "tags": [
+            "lang:rust",
+            "category:multi-file",
+            "tier:medium",
+            "size:medium",
+            "split:test"
+          ],
+          "run": 1,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 42.088592167,
+          "metrics": {
+            "model_calls": 1,
+            "prompt_tokens": 1463,
+            "completion_tokens": 196,
+            "cached_tokens": 832,
+            "ttft_ms": [
+              5252
+            ],
+            "model_ms": 12945,
+            "tool_calls": {
+              "Check": 2,
+              "Context": 1,
+              "Update": 1
+            }
+          }
+        },
+        {
+          "task": "ts-median-even",
+          "kind": "fix",
+          "language": "typescript",
+          "tags": [
+            "lang:typescript",
+            "category:multi-file",
+            "tier:medium",
+            "size:medium",
+            "split:test"
+          ],
+          "run": 3,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 46.414872667,
+          "metrics": {
+            "model_calls": 2,
+            "prompt_tokens": 3183,
+            "completion_tokens": 187,
+            "cached_tokens": 2333,
+            "ttft_ms": [
+              5831,
+              1620
+            ],
+            "model_ms": 12794,
+            "tool_calls": {
+              "Check": 2,
+              "Context": 1,
+              "Search": 1,
+              "Update": 1
+            }
+          }
+        },
+        {
+          "task": "ts-review-symbol",
+          "kind": "review",
+          "language": "typescript",
+          "tags": [
+            "lang:typescript",
+            "category:review",
+            "tier:medium",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 1,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 75.219791584,
+          "metrics": {
+            "model_calls": 3,
+            "prompt_tokens": 6339,
+            "completion_tokens": 444,
+            "cached_tokens": 4744,
+            "ttft_ms": [
+              8250,
+              1007,
+              1271
+            ],
+            "model_ms": 29003,
+            "tool_calls": {
+              "Context": 1,
+              "Diff": 1,
+              "Read": 2,
+              "Review findings": 1,
+              "Search": 1
+            }
+          }
+        },
+        {
+          "task": "py-build-signature",
+          "kind": "fix",
+          "language": "python",
+          "tags": [
+            "lang:python",
+            "category:build",
+            "tier:easy",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 2,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 32.516044834,
+          "metrics": {
+            "model_calls": 1,
+            "prompt_tokens": 2075,
+            "completion_tokens": 88,
+            "cached_tokens": 832,
+            "ttft_ms": [
+              4899
+            ],
+            "model_ms": 10060,
+            "tool_calls": {
+              "Check": 2,
+              "Context": 1,
+              "Update": 1
+            }
+          }
+        },
+        {
+          "task": "rs-stock-remaining",
+          "kind": "fix",
+          "language": "rust",
+          "tags": [
+            "lang:rust",
+            "category:bug",
+            "tier:easy",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 2,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 28.814014541,
+          "metrics": {
+            "model_calls": 1,
+            "prompt_tokens": 1302,
+            "completion_tokens": 72,
+            "cached_tokens": 832,
+            "ttft_ms": [
+              2109
+            ],
+            "model_ms": 10100,
+            "tool_calls": {
+              "Check": 2,
+              "Context": 1,
+              "Update": 1
+            }
+          }
+        },
+        {
+          "task": "py-invoice-cents",
+          "kind": "fix",
+          "language": "python",
+          "tags": [
+            "lang:python",
+            "category:multi-file",
+            "tier:medium",
+            "size:medium",
+            "split:test"
+          ],
+          "run": 1,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 86.437437458,
+          "metrics": {
+            "model_calls": 2,
+            "prompt_tokens": 5723,
+            "completion_tokens": 613,
+            "cached_tokens": 2240,
+            "ttft_ms": [
+              7530,
+              7051
+            ],
+            "model_ms": 32874,
+            "tool_calls": {
+              "Check": 3,
+              "Check proposal": 1,
+              "Context": 2,
+              "Update": 1
+            }
+          }
+        },
+        {
+          "task": "rs-large-discount",
+          "kind": "fix",
+          "language": "rust",
+          "tags": [
+            "lang:rust",
+            "category:bug",
+            "tier:hard",
+            "size:large",
+            "split:test"
+          ],
+          "run": 3,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 39.9642735,
+          "metrics": {
+            "model_calls": 1,
+            "prompt_tokens": 1359,
+            "completion_tokens": 87,
+            "cached_tokens": 832,
+            "ttft_ms": [
+              3971
+            ],
+            "model_ms": 10170,
+            "tool_calls": {
+              "Check": 2,
+              "Context": 1,
+              "Update": 1
+            }
+          }
+        },
+        {
+          "task": "py-tax-rounding",
+          "kind": "fix",
+          "language": "python",
+          "tags": [
+            "lang:python",
+            "category:bug",
+            "tier:easy",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 1,
+          "passed": false,
+          "reported_done": true,
+          "failure": "grade_fails",
+          "taxonomy": "wrong_check",
+          "wall_s": 25.913469417,
+          "metrics": {
+            "model_calls": 1,
+            "prompt_tokens": 1353,
+            "completion_tokens": 71,
+            "cached_tokens": 832,
+            "ttft_ms": [
+              4027
+            ],
+            "model_ms": 7394,
+            "tool_calls": {
+              "Check": 2,
+              "Context": 1,
+              "Update": 1
+            }
+          }
+        },
+        {
+          "task": "ts-review-symbol",
+          "kind": "review",
+          "language": "typescript",
+          "tags": [
+            "lang:typescript",
+            "category:review",
+            "tier:medium",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 3,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 37.74333525,
+          "metrics": {
+            "model_calls": 3,
+            "prompt_tokens": 6489,
+            "completion_tokens": 414,
+            "cached_tokens": 5768,
+            "ttft_ms": [
+              1836,
+              1545,
+              1451
+            ],
+            "model_ms": 20427,
+            "tool_calls": {
+              "Context": 1,
+              "Diff": 1,
+              "Read": 1,
+              "Review findings": 1,
+              "Search": 1
+            }
+          }
+        },
+        {
+          "task": "py-tests-duration",
+          "kind": "chat",
+          "language": "python",
+          "tags": [
+            "lang:python",
+            "category:tests",
+            "tier:medium",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 3,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 76.659397792,
+          "metrics": {
+            "model_calls": 4,
+            "prompt_tokens": 12142,
+            "completion_tokens": 1229,
+            "cached_tokens": 8144,
+            "ttft_ms": [
+              7790,
+              1782,
+              1756,
+              1617
+            ],
+            "model_ms": 40717,
+            "tool_calls": {
+              "Check": 3,
+              "Context": 1,
+              "Mutants": 1,
+              "Read": 3,
+              "Update": 1,
+              "Write": 1
+            }
+          }
+        },
+        {
+          "task": "ts-build-type",
+          "kind": "fix",
+          "language": "typescript",
+          "tags": [
+            "lang:typescript",
+            "category:build",
+            "tier:easy",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 3,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 37.814355208,
+          "metrics": {
+            "model_calls": 1,
+            "prompt_tokens": 1668,
+            "completion_tokens": 99,
+            "cached_tokens": 1667,
+            "ttft_ms": [
+              1921
+            ],
+            "model_ms": 8839,
+            "tool_calls": {
+              "Check": 2,
+              "Context": 1,
+              "Update": 1
+            }
+          }
+        },
+        {
+          "task": "rs-large-discount",
+          "kind": "fix",
+          "language": "rust",
+          "tags": [
+            "lang:rust",
+            "category:bug",
+            "tier:hard",
+            "size:large",
+            "split:test"
+          ],
+          "run": 1,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 32.892319291,
+          "metrics": {
+            "model_calls": 1,
+            "prompt_tokens": 1359,
+            "completion_tokens": 91,
+            "cached_tokens": 832,
+            "ttft_ms": [
+              5997
+            ],
+            "model_ms": 7947,
+            "tool_calls": {
+              "Check": 2,
+              "Context": 1,
+              "Update": 1
+            }
+          }
+        },
+        {
+          "task": "ts-build-type",
+          "kind": "fix",
+          "language": "typescript",
+          "tags": [
+            "lang:typescript",
+            "category:build",
+            "tier:easy",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 2,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 16.336018875,
+          "metrics": {
+            "model_calls": 1,
+            "prompt_tokens": 1668,
+            "completion_tokens": 124,
+            "cached_tokens": 1667,
+            "ttft_ms": [
+              2204
+            ],
+            "model_ms": 4066,
+            "tool_calls": {
+              "Check": 2,
+              "Context": 1,
+              "Update": 1
+            }
+          }
+        },
+        {
+          "task": "rs-review-clean",
+          "kind": "review",
+          "language": "rust",
+          "tags": [
+            "lang:rust",
+            "category:review-clean",
+            "tier:medium",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 2,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 14.993322958,
+          "metrics": {
+            "model_calls": 1,
+            "prompt_tokens": 1700,
+            "completion_tokens": 90,
+            "cached_tokens": 0,
+            "ttft_ms": [
+              3723
+            ],
+            "model_ms": 6510,
+            "tool_calls": {
+              "Context": 1,
+              "Diff": 1,
+              "Review findings": 1
+            }
+          }
+        },
+        {
+          "task": "rs-feature-kv",
+          "kind": "fix",
+          "language": "rust",
+          "tags": [
+            "lang:rust",
+            "category:feature",
+            "tier:medium",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 3,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 56.68090375,
+          "metrics": {
+            "model_calls": 4,
+            "prompt_tokens": 7706,
+            "completion_tokens": 462,
+            "cached_tokens": 4698,
+            "ttft_ms": [
+              3628,
+              2398,
+              1470,
+              1569
+            ],
+            "model_ms": 25763,
+            "tool_calls": {
+              "Check": 3,
+              "Context": 2,
+              "Diff": 1,
+              "Outline": 1,
+              "Read": 1,
+              "Review findings": 1,
+              "Search": 1,
+              "Update": 1
+            }
+          }
+        },
+        {
+          "task": "py-review-overwrite",
+          "kind": "review",
+          "language": "python",
+          "tags": [
+            "lang:python",
+            "category:review",
+            "tier:medium",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 3,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 30.757517875,
+          "metrics": {
+            "model_calls": 3,
+            "prompt_tokens": 5467,
+            "completion_tokens": 462,
+            "cached_tokens": 3264,
+            "ttft_ms": [
+              3921,
+              1165,
+              2004
+            ],
+            "model_ms": 23353,
+            "tool_calls": {
+              "Context": 1,
+              "Diff": 1,
+              "Read": 1,
+              "Review findings": 1,
+              "Search": 1
+            }
+          }
+        },
+        {
+          "task": "py-build-signature",
+          "kind": "fix",
+          "language": "python",
+          "tags": [
+            "lang:python",
+            "category:build",
+            "tier:easy",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 1,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 14.85378225,
+          "metrics": {
+            "model_calls": 1,
+            "prompt_tokens": 2075,
+            "completion_tokens": 161,
+            "cached_tokens": 832,
+            "ttft_ms": [
+              2288
+            ],
+            "model_ms": 8716,
+            "tool_calls": {
+              "Check": 2,
+              "Context": 1,
+              "Update": 1
+            }
+          }
+        },
+        {
+          "task": "py-invoice-cents",
+          "kind": "fix",
+          "language": "python",
+          "tags": [
+            "lang:python",
+            "category:multi-file",
+            "tier:medium",
+            "size:medium",
+            "split:test"
+          ],
+          "run": 2,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 74.352688125,
+          "metrics": {
+            "model_calls": 2,
+            "prompt_tokens": 5699,
+            "completion_tokens": 1440,
+            "cached_tokens": 3747,
+            "ttft_ms": [
+              1701,
+              3492
+            ],
+            "model_ms": 59664,
+            "tool_calls": {
+              "Check": 3,
+              "Check proposal": 1,
+              "Context": 2,
+              "Update": 1
+            }
+          }
+        },
+        {
+          "task": "py-invoice-cents",
+          "kind": "fix",
+          "language": "python",
+          "tags": [
+            "lang:python",
+            "category:multi-file",
+            "tier:medium",
+            "size:medium",
+            "split:test"
+          ],
+          "run": 3,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 84.654224167,
+          "metrics": {
+            "model_calls": 2,
+            "prompt_tokens": 5624,
+            "completion_tokens": 1281,
+            "cached_tokens": 3747,
+            "ttft_ms": [
+              2046,
+              3945
+            ],
+            "model_ms": 60195,
+            "tool_calls": {
+              "Check": 3,
+              "Check proposal": 1,
+              "Context": 2,
+              "Update": 1
+            }
+          }
+        },
+        {
+          "task": "ts-review-clean",
+          "kind": "review",
+          "language": "typescript",
+          "tags": [
+            "lang:typescript",
+            "category:review-clean",
+            "tier:medium",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 1,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 19.845634959,
+          "metrics": {
+            "model_calls": 2,
+            "prompt_tokens": 5130,
+            "completion_tokens": 126,
+            "cached_tokens": 3473,
+            "ttft_ms": [
+              4622,
+              2530
+            ],
+            "model_ms": 10699,
+            "tool_calls": {
+              "Context": 1,
+              "Diff": 1,
+              "Review findings": 1,
+              "Search": 1
+            }
+          }
+        },
+        {
+          "task": "py-refactor-format",
+          "kind": "chat",
+          "language": "python",
+          "tags": [
+            "lang:python",
+            "category:refactor",
+            "tier:medium",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 2,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 57.707592125,
+          "metrics": {
+            "model_calls": 4,
+            "prompt_tokens": 6541,
+            "completion_tokens": 921,
+            "cached_tokens": 4782,
+            "ttft_ms": [
+              2767,
+              1500,
+              3724,
+              2769
+            ],
+            "model_ms": 46399,
+            "tool_calls": {
+              "Check": 3,
+              "Context": 2,
+              "Diff": 1,
+              "Read": 2,
+              "Review findings": 1,
+              "Search": 2,
+              "Update": 1
+            }
+          }
+        },
+        {
+          "task": "py-large-discount",
+          "kind": "fix",
+          "language": "python",
+          "tags": [
+            "lang:python",
+            "category:bug",
+            "tier:hard",
+            "size:large",
+            "split:test"
+          ],
+          "run": 2,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 28.861056833,
+          "metrics": {
+            "model_calls": 1,
+            "prompt_tokens": 1408,
+            "completion_tokens": 98,
+            "cached_tokens": 832,
+            "ttft_ms": [
+              3726
+            ],
+            "model_ms": 7435,
+            "tool_calls": {
+              "Check": 2,
+              "Context": 1,
+              "Update": 1
+            }
+          }
+        },
+        {
+          "task": "rs-build-type",
+          "kind": "fix",
+          "language": "rust",
+          "tags": [
+            "lang:rust",
+            "category:build",
+            "tier:easy",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 1,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 34.724874125,
+          "metrics": {
+            "model_calls": 2,
+            "prompt_tokens": 2702,
+            "completion_tokens": 341,
+            "cached_tokens": 832,
+            "ttft_ms": [
+              0,
+              3597
+            ],
+            "model_ms": 19564,
+            "tool_calls": {
+              "Check": 2,
+              "Context": 1,
+              "Update": 1
+            }
+          }
+        },
+        {
+          "task": "ts-review-clean",
+          "kind": "review",
+          "language": "typescript",
+          "tags": [
+            "lang:typescript",
+            "category:review-clean",
+            "tier:medium",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 3,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 44.58098775,
+          "metrics": {
+            "model_calls": 4,
+            "prompt_tokens": 11462,
+            "completion_tokens": 282,
+            "cached_tokens": 10052,
+            "ttft_ms": [
+              2733,
+              1858,
+              1998,
+              3553
+            ],
+            "model_ms": 24831,
+            "tool_calls": {
+              "Context": 1,
+              "Diff": 1,
+              "Review findings": 1,
+              "Search": 3
+            }
+          }
+        },
+        {
+          "task": "ts-feature-pricetag",
+          "kind": "fix",
+          "language": "typescript",
+          "tags": [
+            "lang:typescript",
+            "category:feature",
+            "tier:medium",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 2,
+          "passed": false,
+          "reported_done": false,
+          "failure": "refused",
+          "taxonomy": "no_edit",
+          "wall_s": 252.009008834,
+          "metrics": {
+            "model_calls": 12,
+            "prompt_tokens": 35077,
+            "completion_tokens": 4460,
+            "cached_tokens": 23037,
+            "ttft_ms": [
+              5930,
+              2092,
+              3112,
+              6220,
+              5756,
+              5000,
+              2506,
+              1494,
+              1069,
+              2077,
+              2541,
+              2005
+            ],
+            "model_ms": 196292,
+            "tool_calls": {
+              "Check": 5,
+              "Check proposal": 2,
+              "Context": 3,
+              "Diff": 1,
+              "Outline": 1,
+              "Read": 4,
+              "Search": 5,
+              "Update": 1
+            }
+          }
+        },
+        {
+          "task": "py-tests-duration",
+          "kind": "chat",
+          "language": "python",
+          "tags": [
+            "lang:python",
+            "category:tests",
+            "tier:medium",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 1,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 57.391199875,
+          "metrics": {
+            "model_calls": 3,
+            "prompt_tokens": 8564,
+            "completion_tokens": 1280,
+            "cached_tokens": 4618,
+            "ttft_ms": [
+              4508,
+              2927,
+              1943
+            ],
+            "model_ms": 35183,
+            "tool_calls": {
+              "Check": 3,
+              "Context": 1,
+              "Mutants": 1,
+              "Read": 2,
+              "Update": 1,
+              "Write": 1
+            }
+          }
+        },
+        {
+          "task": "rs-stock-remaining",
+          "kind": "fix",
+          "language": "rust",
+          "tags": [
+            "lang:rust",
+            "category:bug",
+            "tier:easy",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 1,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 45.25421425,
+          "metrics": {
+            "model_calls": 1,
+            "prompt_tokens": 1302,
+            "completion_tokens": 66,
+            "cached_tokens": 832,
+            "ttft_ms": [
+              1484
+            ],
+            "model_ms": 7027,
+            "tool_calls": {
+              "Check": 2,
+              "Context": 1,
+              "Update": 1
+            }
+          }
+        },
+        {
+          "task": "ts-stock-remaining",
+          "kind": "fix",
+          "language": "typescript",
+          "tags": [
+            "lang:typescript",
+            "category:bug",
+            "tier:easy",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 1,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 49.100458792,
+          "metrics": {
+            "model_calls": 1,
+            "prompt_tokens": 1403,
+            "completion_tokens": 71,
+            "cached_tokens": 832,
+            "ttft_ms": [
+              3288
+            ],
+            "model_ms": 7042,
+            "tool_calls": {
+              "Check": 2,
+              "Context": 1,
+              "Update": 1
+            }
+          }
+        },
+        {
+          "task": "ts-review-clean",
+          "kind": "review",
+          "language": "typescript",
+          "tags": [
+            "lang:typescript",
+            "category:review-clean",
+            "tier:medium",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 2,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 47.401762125,
+          "metrics": {
+            "model_calls": 1,
+            "prompt_tokens": 2514,
+            "completion_tokens": 63,
+            "cached_tokens": 2513,
+            "ttft_ms": [
+              2035
+            ],
+            "model_ms": 7131,
+            "tool_calls": {
+              "Context": 1,
+              "Diff": 1,
+              "Review findings": 1
+            }
+          }
+        },
+        {
+          "task": "ts-median-even",
+          "kind": "fix",
+          "language": "typescript",
+          "tags": [
+            "lang:typescript",
+            "category:multi-file",
+            "tier:medium",
+            "size:medium",
+            "split:test"
+          ],
+          "run": 2,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 46.997336666,
+          "metrics": {
+            "model_calls": 1,
+            "prompt_tokens": 1502,
+            "completion_tokens": 201,
+            "cached_tokens": 832,
+            "ttft_ms": [
+              4474
+            ],
+            "model_ms": 11234,
+            "tool_calls": {
+              "Check": 2,
+              "Context": 1,
+              "Update": 1
+            }
+          }
+        },
+        {
+          "task": "py-tests-duration",
+          "kind": "chat",
+          "language": "python",
+          "tags": [
+            "lang:python",
+            "category:tests",
+            "tier:medium",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 2,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 56.171108041,
+          "metrics": {
+            "model_calls": 3,
+            "prompt_tokens": 8735,
+            "completion_tokens": 1215,
+            "cached_tokens": 6986,
+            "ttft_ms": [
+              3787,
+              1529,
+              1356
+            ],
+            "model_ms": 18445,
+            "tool_calls": {
+              "Check": 3,
+              "Context": 1,
+              "Mutants": 1,
+              "Read": 2,
+              "Update": 1,
+              "Write": 1
+            }
+          }
+        },
+        {
+          "task": "rs-tests-reorder",
+          "kind": "chat",
+          "language": "rust",
+          "tags": [
+            "lang:rust",
+            "category:tests",
+            "tier:medium",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 1,
+          "passed": false,
+          "reported_done": false,
+          "failure": "grade_fails",
+          "taxonomy": "wrong_edit",
+          "wall_s": 175.003055125,
+          "metrics": {
+            "model_calls": 8,
+            "prompt_tokens": 30047,
+            "completion_tokens": 600,
+            "cached_tokens": 24485,
+            "ttft_ms": [
+              5095,
+              1852,
+              1896,
+              1451,
+              1601,
+              2022,
+              4809,
+              1859
+            ],
+            "model_ms": 47569,
+            "tool_calls": {
+              "Check": 1,
+              "Context": 1,
+              "Outline": 1,
+              "Read": 3,
+              "Search": 4,
+              "Shell": 1
+            }
+          }
+        },
+        {
+          "task": "rs-review-sign",
+          "kind": "review",
+          "language": "rust",
+          "tags": [
+            "lang:rust",
+            "category:review",
+            "tier:medium",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 3,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 34.073004791,
+          "metrics": {
+            "model_calls": 1,
+            "prompt_tokens": 1754,
+            "completion_tokens": 418,
+            "cached_tokens": 0,
+            "ttft_ms": [
+              8058
+            ],
+            "model_ms": 19670,
+            "tool_calls": {
+              "Context": 1,
+              "Diff": 1,
+              "Review findings": 1
+            }
+          }
+        },
+        {
+          "task": "rs-large-discount",
+          "kind": "fix",
+          "language": "rust",
+          "tags": [
+            "lang:rust",
+            "category:bug",
+            "tier:hard",
+            "size:large",
+            "split:test"
+          ],
+          "run": 2,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 37.917132083,
+          "metrics": {
+            "model_calls": 1,
+            "prompt_tokens": 1359,
+            "completion_tokens": 84,
+            "cached_tokens": 832,
+            "ttft_ms": [
+              5698
+            ],
+            "model_ms": 9455,
+            "tool_calls": {
+              "Check": 2,
+              "Context": 1,
+              "Update": 1
+            }
+          }
+        },
+        {
+          "task": "ts-stock-remaining",
+          "kind": "fix",
+          "language": "typescript",
+          "tags": [
+            "lang:typescript",
+            "category:bug",
+            "tier:easy",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 2,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 25.142204667,
+          "metrics": {
+            "model_calls": 1,
+            "prompt_tokens": 1403,
+            "completion_tokens": 83,
+            "cached_tokens": 832,
+            "ttft_ms": [
+              5168
+            ],
+            "model_ms": 8575,
+            "tool_calls": {
+              "Check": 2,
+              "Context": 1,
+              "Update": 1
+            }
+          }
+        },
+        {
+          "task": "rs-median-even",
+          "kind": "fix",
+          "language": "rust",
+          "tags": [
+            "lang:rust",
+            "category:multi-file",
+            "tier:medium",
+            "size:medium",
+            "split:test"
+          ],
+          "run": 2,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 48.324649958,
+          "metrics": {
+            "model_calls": 2,
+            "prompt_tokens": 3465,
+            "completion_tokens": 367,
+            "cached_tokens": 1664,
+            "ttft_ms": [
+              6411,
+              1975
+            ],
+            "model_ms": 21821,
+            "tool_calls": {
+              "Check": 3,
+              "Context": 1,
+              "Rollback": 1,
+              "Update": 2
+            }
+          }
+        },
+        {
+          "task": "ts-feature-pricetag",
+          "kind": "fix",
+          "language": "typescript",
+          "tags": [
+            "lang:typescript",
+            "category:feature",
+            "tier:medium",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 3,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 202.622913375,
+          "metrics": {
+            "model_calls": 8,
+            "prompt_tokens": 21241,
+            "completion_tokens": 1175,
+            "cached_tokens": 10406,
+            "ttft_ms": [
+              5193,
+              1515,
+              2105,
+              11907,
+              3338,
+              2074,
+              1334,
+              1695
+            ],
+            "model_ms": 73203,
+            "tool_calls": {
+              "Check": 4,
+              "Check proposal": 1,
+              "Context": 3,
+              "Diff": 1,
+              "Outline": 1,
+              "Read": 3,
+              "Review findings": 1,
+              "Search": 3,
+              "Update": 1
+            }
+          }
+        },
+        {
+          "task": "ts-review-symbol",
+          "kind": "review",
+          "language": "typescript",
+          "tags": [
+            "lang:typescript",
+            "category:review",
+            "tier:medium",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 2,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 18.990130959,
+          "metrics": {
+            "model_calls": 2,
+            "prompt_tokens": 4052,
+            "completion_tokens": 320,
+            "cached_tokens": 1892,
+            "ttft_ms": [
+              3073,
+              2328
+            ],
+            "model_ms": 14698,
+            "tool_calls": {
+              "Context": 1,
+              "Diff": 1,
+              "Read": 1,
+              "Review findings": 1,
+              "Search": 1
+            }
+          }
+        },
+        {
+          "task": "py-large-discount",
+          "kind": "fix",
+          "language": "python",
+          "tags": [
+            "lang:python",
+            "category:bug",
+            "tier:hard",
+            "size:large",
+            "split:test"
+          ],
+          "run": 1,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 29.392713792,
+          "metrics": {
+            "model_calls": 1,
+            "prompt_tokens": 1408,
+            "completion_tokens": 99,
+            "cached_tokens": 832,
+            "ttft_ms": [
+              3132
+            ],
+            "model_ms": 9535,
+            "tool_calls": {
+              "Check": 2,
+              "Context": 1,
+              "Update": 1
+            }
+          }
+        },
+        {
+          "task": "py-refactor-format",
+          "kind": "chat",
+          "language": "python",
+          "tags": [
+            "lang:python",
+            "category:refactor",
+            "tier:medium",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 3,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 79.366993292,
+          "metrics": {
+            "model_calls": 5,
+            "prompt_tokens": 8152,
+            "completion_tokens": 900,
+            "cached_tokens": 5456,
+            "ttft_ms": [
+              4362,
+              2512,
+              5937,
+              1149,
+              1983
+            ],
+            "model_ms": 54844,
+            "tool_calls": {
+              "Check": 3,
+              "Context": 2,
+              "Diff": 1,
+              "Read": 1,
+              "Review findings": 1,
+              "Search": 3,
+              "Update": 1
+            }
+          }
+        },
+        {
+          "task": "ts-stock-remaining",
+          "kind": "fix",
+          "language": "typescript",
+          "tags": [
+            "lang:typescript",
+            "category:bug",
+            "tier:easy",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 3,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 25.648655833,
+          "metrics": {
+            "model_calls": 1,
+            "prompt_tokens": 1403,
+            "completion_tokens": 83,
+            "cached_tokens": 832,
+            "ttft_ms": [
+              3733
+            ],
+            "model_ms": 7351,
+            "tool_calls": {
+              "Check": 2,
+              "Context": 1,
+              "Update": 1
+            }
+          }
+        },
+        {
+          "task": "py-tax-rounding",
+          "kind": "fix",
+          "language": "python",
+          "tags": [
+            "lang:python",
+            "category:bug",
+            "tier:easy",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 3,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 32.713109875,
+          "metrics": {
+            "model_calls": 1,
+            "prompt_tokens": 1353,
+            "completion_tokens": 281,
+            "cached_tokens": 832,
+            "ttft_ms": [
+              3376
+            ],
+            "model_ms": 16591,
+            "tool_calls": {
+              "Check": 2,
+              "Context": 1,
+              "Update": 1
+            }
+          }
+        },
+        {
+          "task": "rs-tests-reorder",
+          "kind": "chat",
+          "language": "rust",
+          "tags": [
+            "lang:rust",
+            "category:tests",
+            "tier:medium",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 2,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 106.966457583,
+          "metrics": {
+            "model_calls": 8,
+            "prompt_tokens": 30194,
+            "completion_tokens": 1037,
+            "cached_tokens": 25765,
+            "ttft_ms": [
+              3850,
+              1442,
+              1305,
+              2274,
+              1607,
+              3098,
+              852,
+              2530
+            ],
+            "model_ms": 62095,
+            "tool_calls": {
+              "Check": 2,
+              "Context": 1,
+              "Mutants": 1,
+              "Read": 3,
+              "Search": 3,
+              "Shell": 1,
+              "Symbol": 1,
+              "Write": 1
+            }
+          }
+        },
+        {
+          "task": "rs-stock-remaining",
+          "kind": "fix",
+          "language": "rust",
+          "tags": [
+            "lang:rust",
+            "category:bug",
+            "tier:easy",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 3,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 24.296961083,
+          "metrics": {
+            "model_calls": 1,
+            "prompt_tokens": 1302,
+            "completion_tokens": 72,
+            "cached_tokens": 832,
+            "ttft_ms": [
+              2282
+            ],
+            "model_ms": 6798,
+            "tool_calls": {
+              "Check": 2,
+              "Context": 1,
+              "Update": 1
+            }
+          }
+        },
+        {
+          "task": "rs-build-type",
+          "kind": "fix",
+          "language": "rust",
+          "tags": [
+            "lang:rust",
+            "category:build",
+            "tier:easy",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 3,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 20.348132208,
+          "metrics": {
+            "model_calls": 2,
+            "prompt_tokens": 3093,
+            "completion_tokens": 346,
+            "cached_tokens": 832,
+            "ttft_ms": [
+              0,
+              3960
+            ],
+            "model_ms": 14587,
+            "tool_calls": {
+              "Check": 2,
+              "Context": 1,
+              "Update": 1
+            }
+          }
+        },
+        {
+          "task": "py-review-overwrite",
+          "kind": "review",
+          "language": "python",
+          "tags": [
+            "lang:python",
+            "category:review",
+            "tier:medium",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 1,
+          "passed": false,
+          "reported_done": false,
+          "failure": "refused",
+          "taxonomy": "no_edit",
+          "wall_s": 63.752105459,
+          "metrics": {
+            "model_calls": 6,
+            "prompt_tokens": 12634,
+            "completion_tokens": 1178,
+            "cached_tokens": 9984,
+            "ttft_ms": [
+              5340,
+              1331,
+              1590,
+              1493,
+              1678,
+              1205
+            ],
+            "model_ms": 43391,
+            "tool_calls": {
+              "Context": 1,
+              "Diff": 1,
+              "Read": 1,
+              "Search": 1
+            }
+          }
+        },
+        {
+          "task": "rs-tests-reorder",
+          "kind": "chat",
+          "language": "rust",
+          "tags": [
+            "lang:rust",
+            "category:tests",
+            "tier:medium",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 3,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 41.192659583,
+          "metrics": {
+            "model_calls": 2,
+            "prompt_tokens": 7084,
+            "completion_tokens": 406,
+            "cached_tokens": 6903,
+            "ttft_ms": [
+              3466,
+              1387
+            ],
+            "model_ms": 19161,
+            "tool_calls": {
+              "Check": 2,
+              "Context": 1,
+              "Mutants": 1,
+              "Read": 2,
+              "Write": 1
+            }
+          }
+        },
+        {
+          "task": "py-large-discount",
+          "kind": "fix",
+          "language": "python",
+          "tags": [
+            "lang:python",
+            "category:bug",
+            "tier:hard",
+            "size:large",
+            "split:test"
+          ],
+          "run": 3,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 20.887078458,
+          "metrics": {
+            "model_calls": 1,
+            "prompt_tokens": 1408,
+            "completion_tokens": 96,
+            "cached_tokens": 832,
+            "ttft_ms": [
+              2028
+            ],
+            "model_ms": 3551,
+            "tool_calls": {
+              "Check": 2,
+              "Context": 1,
+              "Update": 1
+            }
+          }
+        },
+        {
+          "task": "py-review-overwrite",
+          "kind": "review",
+          "language": "python",
+          "tags": [
+            "lang:python",
+            "category:review",
+            "tier:medium",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 2,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 33.180399791,
+          "metrics": {
+            "model_calls": 3,
+            "prompt_tokens": 5467,
+            "completion_tokens": 403,
+            "cached_tokens": 5280,
+            "ttft_ms": [
+              1451,
+              1515,
+              1729
+            ],
+            "model_ms": 24029,
+            "tool_calls": {
+              "Context": 1,
+              "Diff": 1,
+              "Read": 1,
+              "Review findings": 1,
+              "Search": 1
+            }
+          }
+        },
+        {
+          "task": "rs-review-sign",
+          "kind": "review",
+          "language": "rust",
+          "tags": [
+            "lang:rust",
+            "category:review",
+            "tier:medium",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 1,
+          "passed": false,
+          "reported_done": false,
+          "failure": "refused",
+          "taxonomy": "no_edit",
+          "wall_s": 80.91125,
+          "metrics": {
+            "model_calls": 6,
+            "prompt_tokens": 14883,
+            "completion_tokens": 1457,
+            "cached_tokens": 10958,
+            "ttft_ms": [
+              6075,
+              1588,
+              2459,
+              1172,
+              3720,
+              3451
+            ],
+            "model_ms": 69610,
+            "tool_calls": {
+              "Context": 1,
+              "Diff": 1,
+              "Read": 3,
+              "Search": 1
+            }
+          }
+        },
+        {
+          "task": "py-feature-slugify",
+          "kind": "fix",
+          "language": "python",
+          "tags": [
+            "lang:python",
+            "category:feature",
+            "tier:medium",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 2,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 89.468013458,
+          "metrics": {
+            "model_calls": 7,
+            "prompt_tokens": 13878,
+            "completion_tokens": 1108,
+            "cached_tokens": 9648,
+            "ttft_ms": [
+              2039,
+              3096,
+              2058,
+              1864,
+              1707,
+              2676,
+              2687
+            ],
+            "model_ms": 71602,
+            "tool_calls": {
+              "Check": 3,
+              "Context": 2,
+              "Diff": 1,
+              "Read": 2,
+              "Review findings": 1,
+              "Search": 4,
+              "Update": 1
+            }
+          }
+        },
+        {
+          "task": "ts-tests-duration",
+          "kind": "chat",
+          "language": "typescript",
+          "tags": [
+            "lang:typescript",
+            "category:tests",
+            "tier:medium",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 1,
+          "passed": false,
+          "reported_done": false,
+          "failure": "refused",
+          "taxonomy": "no_edit",
+          "wall_s": 145.264052292,
+          "metrics": {
+            "model_calls": 6,
+            "prompt_tokens": 21077,
+            "completion_tokens": 2562,
+            "cached_tokens": 15440,
+            "ttft_ms": [
+              9102,
+              2026,
+              2798,
+              2587,
+              5084,
+              2831
+            ],
+            "model_ms": 116324,
+            "tool_calls": {
+              "Check": 4,
+              "Context": 1,
+              "Mutants": 2,
+              "Read": 4,
+              "Update": 2,
+              "Write": 1
+            }
+          }
+        },
+        {
+          "task": "ts-median-even",
+          "kind": "fix",
+          "language": "typescript",
+          "tags": [
+            "lang:typescript",
+            "category:multi-file",
+            "tier:medium",
+            "size:medium",
+            "split:test"
+          ],
+          "run": 1,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 21.41054375,
+          "metrics": {
+            "model_calls": 1,
+            "prompt_tokens": 1502,
+            "completion_tokens": 212,
+            "cached_tokens": 832,
+            "ttft_ms": [
+              2844
+            ],
+            "model_ms": 6535,
+            "tool_calls": {
+              "Check": 2,
+              "Context": 1,
+              "Update": 1
+            }
+          }
+        },
+        {
+          "task": "py-build-signature",
+          "kind": "fix",
+          "language": "python",
+          "tags": [
+            "lang:python",
+            "category:build",
+            "tier:easy",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 3,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 22.663579875,
+          "metrics": {
+            "model_calls": 1,
+            "prompt_tokens": 2075,
+            "completion_tokens": 83,
+            "cached_tokens": 832,
+            "ttft_ms": [
+              7038
+            ],
+            "model_ms": 8615,
+            "tool_calls": {
+              "Check": 2,
+              "Context": 1,
+              "Update": 1
+            }
+          }
+        },
+        {
+          "task": "rs-median-even",
+          "kind": "fix",
+          "language": "rust",
+          "tags": [
+            "lang:rust",
+            "category:multi-file",
+            "tier:medium",
+            "size:medium",
+            "split:test"
+          ],
+          "run": 3,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 20.49044875,
+          "metrics": {
+            "model_calls": 1,
+            "prompt_tokens": 1463,
+            "completion_tokens": 190,
+            "cached_tokens": 832,
+            "ttft_ms": [
+              4562
+            ],
+            "model_ms": 11764,
+            "tool_calls": {
+              "Check": 2,
+              "Context": 1,
+              "Update": 1
+            }
+          }
+        },
+        {
+          "task": "ts-build-type",
+          "kind": "fix",
+          "language": "typescript",
+          "tags": [
+            "lang:typescript",
+            "category:build",
+            "tier:easy",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 1,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 35.424189666,
+          "metrics": {
+            "model_calls": 1,
+            "prompt_tokens": 1668,
+            "completion_tokens": 110,
+            "cached_tokens": 832,
+            "ttft_ms": [
+              5919
+            ],
+            "model_ms": 10511,
+            "tool_calls": {
+              "Check": 2,
+              "Context": 1,
+              "Update": 1
+            }
+          }
+        },
+        {
+          "task": "rs-feature-kv",
+          "kind": "fix",
+          "language": "rust",
+          "tags": [
+            "lang:rust",
+            "category:feature",
+            "tier:medium",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 2,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 46.550920625,
+          "metrics": {
+            "model_calls": 4,
+            "prompt_tokens": 7824,
+            "completion_tokens": 474,
+            "cached_tokens": 4834,
+            "ttft_ms": [
+              3047,
+              7818,
+              2395,
+              1128
+            ],
+            "model_ms": 22713,
+            "tool_calls": {
+              "Check": 3,
+              "Context": 2,
+              "Diff": 1,
+              "Read": 1,
+              "Review findings": 1,
+              "Search": 1,
+              "Update": 1
+            }
+          }
+        },
+        {
+          "task": "py-tax-rounding",
+          "kind": "fix",
+          "language": "python",
+          "tags": [
+            "lang:python",
+            "category:bug",
+            "tier:easy",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 2,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 33.060136375,
+          "metrics": {
+            "model_calls": 1,
+            "prompt_tokens": 1353,
+            "completion_tokens": 250,
+            "cached_tokens": 832,
+            "ttft_ms": [
+              2588
+            ],
+            "model_ms": 16513,
+            "tool_calls": {
+              "Check": 2,
+              "Context": 1,
+              "Update": 1
+            }
+          }
+        },
+        {
+          "task": "py-feature-slugify",
+          "kind": "fix",
+          "language": "python",
+          "tags": [
+            "lang:python",
+            "category:feature",
+            "tier:medium",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 3,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 75.131249333,
+          "metrics": {
+            "model_calls": 4,
+            "prompt_tokens": 7383,
+            "completion_tokens": 350,
+            "cached_tokens": 5183,
+            "ttft_ms": [
+              5487,
+              4955,
+              2715,
+              3598
+            ],
+            "model_ms": 33587,
+            "tool_calls": {
+              "Check": 3,
+              "Context": 2,
+              "Diff": 1,
+              "Read": 2,
+              "Review findings": 1,
+              "Search": 1,
+              "Update": 1
+            }
+          }
+        },
+        {
+          "task": "rs-build-type",
+          "kind": "fix",
+          "language": "rust",
+          "tags": [
+            "lang:rust",
+            "category:build",
+            "tier:easy",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 2,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 24.794624625,
+          "metrics": {
+            "model_calls": 2,
+            "prompt_tokens": 2702,
+            "completion_tokens": 322,
+            "cached_tokens": 832,
+            "ttft_ms": [
+              0,
+              4071
+            ],
+            "model_ms": 15346,
+            "tool_calls": {
+              "Check": 2,
+              "Context": 1,
+              "Update": 1
+            }
+          }
+        },
+        {
+          "task": "rs-review-sign",
+          "kind": "review",
+          "language": "rust",
+          "tags": [
+            "lang:rust",
+            "category:review",
+            "tier:medium",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 2,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 43.398932709,
+          "metrics": {
+            "model_calls": 3,
+            "prompt_tokens": 5958,
+            "completion_tokens": 713,
+            "cached_tokens": 4466,
+            "ttft_ms": [
+              2140,
+              2318,
+              1960
+            ],
+            "model_ms": 34247,
+            "tool_calls": {
+              "Context": 1,
+              "Diff": 1,
+              "Read": 1,
+              "Review findings": 1,
+              "Search": 1
+            }
+          }
+        },
+        {
+          "task": "ts-feature-pricetag",
+          "kind": "fix",
+          "language": "typescript",
+          "tags": [
+            "lang:typescript",
+            "category:feature",
+            "tier:medium",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 1,
+          "passed": false,
+          "reported_done": false,
+          "failure": "refused",
+          "taxonomy": "no_edit",
+          "wall_s": 265.642107208,
+          "metrics": {
+            "model_calls": 8,
+            "prompt_tokens": 23517,
+            "completion_tokens": 5757,
+            "cached_tokens": 10532,
+            "ttft_ms": [
+              9291,
+              2362,
+              1683,
+              6426,
+              2070,
+              8923,
+              5099,
+              1828
+            ],
+            "model_ms": 237454,
+            "tool_calls": {
+              "Check": 4,
+              "Check proposal": 2,
+              "Context": 2,
+              "Read": 2,
+              "Search": 4,
+              "Update": 1
+            }
+          }
+        },
+        {
+          "task": "py-refactor-format",
+          "kind": "chat",
+          "language": "python",
+          "tags": [
+            "lang:python",
+            "category:refactor",
+            "tier:medium",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 1,
+          "passed": false,
+          "reported_done": false,
+          "failure": "refused",
+          "taxonomy": "no_edit",
+          "wall_s": 90.196656,
+          "metrics": {
+            "model_calls": 7,
+            "prompt_tokens": 12970,
+            "completion_tokens": 1124,
+            "cached_tokens": 9251,
+            "ttft_ms": [
+              3347,
+              2504,
+              1504,
+              1689,
+              2322,
+              2137,
+              2673
+            ],
+            "model_ms": 61618,
+            "tool_calls": {
+              "Check": 3,
+              "Context": 2,
+              "Diff": 1,
+              "Outline": 1,
+              "Search": 5,
+              "Update": 1
+            }
+          }
+        },
+        {
+          "task": "py-feature-slugify",
+          "kind": "fix",
+          "language": "python",
+          "tags": [
+            "lang:python",
+            "category:feature",
+            "tier:medium",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 1,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 106.905796,
+          "metrics": {
+            "model_calls": 6,
+            "prompt_tokens": 12270,
+            "completion_tokens": 1454,
+            "cached_tokens": 8897,
+            "ttft_ms": [
+              5505,
+              2030,
+              3389,
+              2442,
+              2773,
+              4053
+            ],
+            "model_ms": 75341,
+            "tool_calls": {
+              "Check": 3,
+              "Context": 2,
+              "Diff": 1,
+              "Read": 2,
+              "Review findings": 1,
+              "Search": 3,
+              "Update": 1
+            }
+          }
+        },
+        {
+          "task": "rs-review-clean",
+          "kind": "review",
+          "language": "rust",
+          "tags": [
+            "lang:rust",
+            "category:review-clean",
+            "tier:medium",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 1,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 30.703836667,
+          "metrics": {
+            "model_calls": 2,
+            "prompt_tokens": 3603,
+            "completion_tokens": 229,
+            "cached_tokens": 2659,
+            "ttft_ms": [
+              5293,
+              1109
+            ],
+            "model_ms": 16237,
+            "tool_calls": {
+              "Context": 1,
+              "Diff": 1,
+              "Review findings": 1,
+              "Search": 1
+            }
+          }
+        },
+        {
+          "task": "rs-review-clean",
+          "kind": "review",
+          "language": "rust",
+          "tags": [
+            "lang:rust",
+            "category:review-clean",
+            "tier:medium",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 3,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 19.708685833,
+          "metrics": {
+            "model_calls": 3,
+            "prompt_tokens": 5449,
+            "completion_tokens": 192,
+            "cached_tokens": 5097,
+            "ttft_ms": [
+              2127,
+              1348,
+              1340
+            ],
+            "model_ms": 11621,
+            "tool_calls": {
+              "Context": 1,
+              "Diff": 1,
+              "Review findings": 1,
+              "Search": 2
+            }
+          }
+        },
+        {
+          "task": "ts-tests-duration",
+          "kind": "chat",
+          "language": "typescript",
+          "tags": [
+            "lang:typescript",
+            "category:tests",
+            "tier:medium",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 2,
+          "passed": false,
+          "reported_done": false,
+          "failure": "refused",
+          "taxonomy": "no_edit",
+          "wall_s": 96.440215208,
+          "metrics": {
+            "model_calls": 4,
+            "prompt_tokens": 13789,
+            "completion_tokens": 2374,
+            "cached_tokens": 10040,
+            "ttft_ms": [
+              3791,
+              2104,
+              2106,
+              1790
+            ],
+            "model_ms": 82254,
+            "tool_calls": {
+              "Check": 3,
+              "Context": 1,
+              "Mutants": 2,
+              "Read": 3,
+              "Update": 1,
+              "Write": 1
+            }
+          }
+        },
+        {
+          "task": "rs-feature-kv",
+          "kind": "fix",
+          "language": "rust",
+          "tags": [
+            "lang:rust",
+            "category:feature",
+            "tier:medium",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 1,
+          "passed": true,
+          "reported_done": true,
+          "failure": null,
+          "taxonomy": "pass",
+          "wall_s": 58.858521958,
+          "metrics": {
+            "model_calls": 4,
+            "prompt_tokens": 7847,
+            "completion_tokens": 774,
+            "cached_tokens": 5752,
+            "ttft_ms": [
+              2761,
+              4560,
+              1653,
+              1685
+            ],
+            "model_ms": 35684,
+            "tool_calls": {
+              "Check": 3,
+              "Context": 2,
+              "Diff": 1,
+              "Outline": 1,
+              "Read": 1,
+              "Review findings": 1,
+              "Search": 1,
+              "Update": 1
+            }
+          }
+        },
+        {
+          "task": "ts-tests-duration",
+          "kind": "chat",
+          "language": "typescript",
+          "tags": [
+            "lang:typescript",
+            "category:tests",
+            "tier:medium",
+            "size:tiny",
+            "split:test"
+          ],
+          "run": 3,
+          "passed": false,
+          "reported_done": false,
+          "failure": "refused",
+          "taxonomy": "no_edit",
+          "wall_s": 77.656649875,
+          "metrics": {
+            "model_calls": 8,
+            "prompt_tokens": 37620,
+            "completion_tokens": 3172,
+            "cached_tokens": 33031,
+            "ttft_ms": [
+              3821,
+              1812,
+              2123,
+              1162,
+              1311,
+              1666,
+              1013,
+              1102
+            ],
+            "model_ms": 59435,
+            "tool_calls": {
+              "Check": 4,
+              "Context": 1,
+              "Mutants": 2,
+              "Read": 4,
+              "Search": 2,
+              "Update": 2,
+              "Write": 1
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

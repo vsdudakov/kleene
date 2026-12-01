@@ -68,10 +68,7 @@ impl Engine<'_> {
                 self.split(run);
                 Ok(())
             }
-            Harness::Merge => {
-                self.merge(run);
-                Ok(())
-            }
+            Harness::Merge => self.merge(run),
             Harness::Target => {
                 self.target(run);
                 Ok(())
@@ -172,11 +169,15 @@ impl Engine<'_> {
                 run.context.pinned = pipeline.spec()?.pins.keys().cloned().collect();
             }
         }
+        let assessment = crate::checks::assess(&out);
         let passes = out.success();
         let now = CheckRun { severity: check::severity(&out.text, passes), output: out.text, passes };
         let line = check::summary(&now.output);
         self.emit(run, Event::ToolFinished { title, ok: passes, view: ToolView::Summary(line) });
         read_check(&now, run);
+        if let Some(class) = assessment.failure {
+            run.facts.set(class.flag());
+        }
         run.facts.set_if("check.accepted", run.pipeline.as_ref().is_some_and(|p| p.evidence.base_run.is_some()));
         if run.stats.model_calls > 0 {
             let verdict = self.verdict(&command, &now, run);
@@ -291,6 +292,36 @@ impl Engine<'_> {
     /// are told.
     fn mutants(&mut self, run: &mut Run<'_>) -> Result<(), Stop> {
         run.facts.set("mutants.ran");
+        let strict =
+            run.pipeline.as_ref().is_some_and(|p| p.policy.acceptance == crate::flow::pipeline::Acceptance::Tests);
+        let before = if strict {
+            let snapshot = crate::artifacts::snapshot::Snapshot::capture(&self.config.root)
+                .map_err(|e| Stop::Stuck(e.to_string()))?;
+            let p = run.pipeline.as_ref().expect("strict mutation pipeline");
+            let record = p
+                .evidence
+                .state
+                .resolve(
+                    &p.evidence.ports,
+                    "report",
+                    crate::artifacts::Kind::VerifyReport,
+                    crate::artifacts::At::Current(&snapshot.id),
+                )
+                .map_err(|e| Stop::Stuck(e.to_string()))?;
+            let crate::artifacts::Artifact::VerifyReport(report) = &record.value else { unreachable!() };
+            report
+                .require_success(
+                    &p.evidence.state,
+                    &[p.evidence.spec.ok_or_else(|| Stop::Stuck("missing check".into()))?],
+                    &snapshot,
+                    &p.evidence.env,
+                )
+                .map_err(|e| Stop::Stuck(e.to_string()))?;
+            Some(snapshot)
+        } else {
+            None
+        };
+        let mut evidence = crate::artifacts::MutationReport::default();
         let command = self.check_command(run)?;
         let names = context::mentions(&self.config.root, &run.task).names;
         self.emit(run, Event::ToolStarted { title: "Mutants".into() });
@@ -315,16 +346,50 @@ impl Engine<'_> {
                 continue;
             };
             let args = serde_json::json!({"path": path, "old": text, "new": m.text});
-            if !self.quietly_allowed_change("edit", &args, false, run) {
+            // Test-writing mutates only its disposable checker copy. The model
+            // still cannot change implementation in the real workspace.
+            if !strict && !self.quietly_allowed_change("edit", &args, false, run) {
                 continue;
             }
             let copy = scratch.join(format!("{}-mutant-{tried}", run.id));
             let checked = super::samples::copy_project(&self.config.root, &copy).is_ok()
                 && std::fs::write(copy.join(&path), &m.text).is_ok();
-            let passes = checked
-                && process::run(process::shell(&command, &copy), self.config.limits.check_timeout, self.interrupt)
-                    .is_ok_and(|o| o.success());
+            let output = if checked {
+                let cmd = self
+                    .config
+                    .sandbox
+                    .as_ref()
+                    .map_or_else(|| process::shell(&command, &copy), |sandbox| sandbox.shell(&command, &copy));
+                process::run(cmd, self.config.limits.check_timeout, self.interrupt).ok()
+            } else {
+                None
+            };
             let _ = std::fs::remove_dir_all(&copy);
+            if self.interrupt.is_raised() {
+                return Err(Stop::Cancelled);
+            }
+            evidence.attempted += 1;
+            let passes = output.as_ref().is_some_and(process::Output::success);
+            let killed = output.as_ref().is_some_and(|out| {
+                crate::checks::assess(out).failure == Some(crate::checks::FailureClass::Regression)
+                    && !check::severity(&out.text, false).broken
+                    && self.config.languages.for_path(&path).is_some_and(|language| language.mutation_failed(&out.text))
+            });
+            run.log.record(
+                "mutation",
+                &serde_json::json!({
+                    "path": path, "line": m.line, "from": m.from, "to": m.to,
+                    "outcome": if passes { "survived" } else if killed { "killed" } else { "inconclusive" },
+                    "diagnostic": output.as_ref().map(|out| check::digest(&out.text)),
+                }),
+            );
+            if passes {
+                evidence.survived += 1;
+            } else if killed {
+                evidence.killed += 1;
+            } else {
+                evidence.inconclusive += 1;
+            }
             if !checked {
                 continue;
             }
@@ -336,11 +401,29 @@ impl Engine<'_> {
         if let Some(scratch) = &scratch {
             let _ = std::fs::remove_dir(scratch);
         }
-        let line = format!("{} of {tried} mistakes caught", tried - missed.len());
+        run.facts.put("mutants_attempted", evidence.attempted as i64);
+        run.facts.put("mutants_killed", evidence.killed as i64);
+        run.facts.put("mutants_inconclusive", evidence.inconclusive as i64);
+        let line = format!(
+            "{} of {} mutants killed; {} survived; {} inconclusive",
+            evidence.killed, evidence.attempted, evidence.survived, evidence.inconclusive
+        );
         self.emit(
             run,
-            Event::ToolFinished { title: "Mutants".into(), ok: missed.is_empty(), view: ToolView::Summary(line) },
+            Event::ToolFinished {
+                title: "Mutants".into(),
+                ok: evidence.killed > 0 && evidence.survived == 0 && evidence.inconclusive == 0,
+                view: ToolView::Summary(line),
+            },
         );
+        if let (Some(before), Some(pipeline)) = (before, &mut run.pipeline) {
+            let after = crate::artifacts::snapshot::Snapshot::capture(&self.config.root)
+                .map_err(|e| Stop::Stuck(e.to_string()))?;
+            if before != after {
+                return Err(Stop::Stuck("mutation checking changed the source workspace".into()));
+            }
+            pipeline.mutations(&after, evidence)?;
+        }
         if !missed.is_empty() {
             run.facts.set("mutant.survived");
             run.draft = Some(format!(

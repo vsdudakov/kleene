@@ -65,6 +65,9 @@ impl LanguageAdapter for Rust {
             ],
         }))
     }
+    fn is_test_file(&self, path: &str) -> bool {
+        path.starts_with("tests/") || path.contains("/tests/")
+    }
     fn name(&self) -> &'static str {
         "rust"
     }

@@ -124,6 +124,15 @@ pub struct Diff {
     pub added: Vec<String>,
 }
 
+/// Mutually exclusive file policies for specialized model stages.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FilePolicy {
+    #[default]
+    General,
+    NewTests,
+    Documentation,
+}
+
 /// What a call carries besides its arguments.
 pub struct CallContext {
     pub interrupt: Interrupt,
@@ -136,6 +145,10 @@ pub struct CallContext {
     pub pinned: Vec<String>,
     /// A reproduction stage may propose an additional command before acceptance.
     pub allow_check_proposal: bool,
+    /// Test-writing may only create test files and revise files it created.
+    pub file_policy: FilePolicy,
+    pub allow_findings: bool,
+    pub findings: Option<crate::artifacts::findings::Findings>,
     pub proposed_check: Option<crate::artifacts::ProposedCheck>,
 }
 
@@ -147,6 +160,9 @@ impl CallContext {
             created: Vec::new(),
             pinned: Vec::new(),
             allow_check_proposal: false,
+            file_policy: FilePolicy::General,
+            allow_findings: false,
+            findings: None,
             proposed_check: None,
         }
     }

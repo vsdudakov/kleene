@@ -127,8 +127,7 @@ fn one(plan: &Plan<'_>, task: &Task, run: usize) -> RunRecord {
     } else if outcome.timed_out {
         Some(Failure::Timeout)
     } else {
-        workspace::judge(task, &dir, &outcome.answer, &files, &before)
-            .or((outcome.gave_up && task.kind != Kind::Review).then_some(Failure::Refused))
+        workspace::judge(task, &dir, &outcome.answer, &files, &before).or(outcome.gave_up.then_some(Failure::Refused))
     };
     record.passed = record.failure.is_none();
     record.reported_done = outcome.reported_done;
@@ -295,6 +294,26 @@ pub fn write_records(path: &Path, conditions: &Conditions, records: &[RunRecord]
     Ok(())
 }
 
+/// Durable per-run progress. Only the final .jsonl file denotes a completed suite.
+pub struct Checkpoint(Mutex<std::fs::File>);
+impl Checkpoint {
+    pub fn new(path: &Path, conditions: &Conditions) -> Result<Self> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(path)?;
+        writeln!(file, "{}", serde_json::json!({"conditions": conditions}))?;
+        file.sync_data()?;
+        Ok(Self(Mutex::new(file)))
+    }
+    pub fn append(&self, record: &RunRecord) -> Result<()> {
+        let mut file = self.0.lock().map_err(|e| anyhow::anyhow!("checkpoint lock: {e}"))?;
+        writeln!(file, "{}", serde_json::to_string(record)?)?;
+        file.sync_data()?;
+        Ok(())
+    }
+}
+
 /// A results file: its conditions and records.
 pub fn read_records(path: &Path) -> Result<(Conditions, Vec<RunRecord>)> {
     let text = std::fs::read_to_string(path)?;
@@ -412,9 +431,62 @@ mod tests {
         };
         let records = run(&plan, &|_| {});
         let conditions = Conditions { suite: "s".into(), label: "l".into(), ..Conditions::default() };
+        let partial = path.with_extension("partial");
+        let checkpoint = Checkpoint::new(&partial, &conditions).unwrap();
+        for (i, record) in records.iter().enumerate() {
+            checkpoint.append(record).unwrap();
+            assert_eq!(read_records(&partial).unwrap().1.len(), i + 1);
+        }
         write_records(&path, &conditions, &records).unwrap();
         let (back, again) = read_records(&path).unwrap();
         assert_eq!(back.label, "l");
         assert_eq!(again, records);
+    }
+
+    #[test]
+    fn an_unfinished_review_cannot_pass_with_a_clean_answer() {
+        struct Reviewer(bool);
+        impl Runner for Reviewer {
+            fn name(&self) -> String {
+                "reviewer".into()
+            }
+            fn available(&self) -> Result<(), String> {
+                Ok(())
+            }
+            fn run(&self, _: &Task, _: &Path, _: Duration) -> AgentRun {
+                AgentRun {
+                    answer: "No findings.".into(),
+                    gave_up: !self.0,
+                    reported_done: Some(self.0),
+                    ..AgentRun::default()
+                }
+            }
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let mut s = suite(Path::new("unused"));
+        s.tasks.truncate(1);
+        let task = &mut s.tasks[0];
+        task.kind = Kind::Review;
+        task.check = None;
+        task.source = Source::Generate { command: "mkdir -p {dir} && echo base > {dir}/a.txt".into() };
+        task.pass.check = false;
+        task.pass.edits = false;
+        task.pass.review = Some("none".into());
+        for done in [false, true] {
+            let runner = Reviewer(done);
+            let plan = Plan {
+                suite: &s,
+                runner: &runner,
+                runs: 1,
+                parallel: 1,
+                seed: 1,
+                scratch: tmp.path().join("runs"),
+                cache: tmp.path().join("cache"),
+                logs: None,
+            };
+            let records = run(&plan, &|_| {});
+            assert_eq!(records[0].passed, done, "{:?}", records[0]);
+            assert_eq!(records[0].failure, (!done).then_some(Failure::Refused));
+        }
     }
 }

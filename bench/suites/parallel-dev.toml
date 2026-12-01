@@ -1,0 +1,12 @@
+name = "parallel-dev"
+[[tasks]]
+id = "py-independent-values"
+kind = "chat"
+language = "python"
+tags = ["split:dev", "category:parallel"]
+generate = "python3 -I {suite_dir}/../gen/parallel.py {dir} {hidden}"
+text = "Change a.py value_a() to return 2 and b.py value_b() to return 2. These are two independent units in separate files."
+check = "python3 -B -c 'from a import value_a; from b import value_b; assert value_a() == 2 and value_b() == 2'"
+grade = "python3 -B {hidden}/grade.py"
+files = ["a.py", "b.py"]
+timeout = 240

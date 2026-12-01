@@ -53,6 +53,9 @@ struct Cli {
     /// How many agents run at once.
     #[arg(long, global = true, default_value_t = 4)]
     agents: usize,
+    /// Isolated changing branches at once (independent of model/agent concurrency).
+    #[arg(long, default_value_t = 1)]
+    write_branches: usize,
     /// Continue the most recent conversation.
     #[arg(short = 'c', long = "continue")]
     continue_last: bool,
@@ -142,6 +145,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         protect,
         mode,
         max_agents: cli.agents,
+        write_branches: cli.write_branches,
         replay_reasoning: cli.replay_reasoning,
         web: cli.web,
         sandbox: cli.sandbox,

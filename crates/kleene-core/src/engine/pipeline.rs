@@ -1,11 +1,9 @@
 //! P0: evidence around the existing fix engine, enabled by a versioned flow policy.
 use super::{Engine, Run, Stop};
 use crate::artifacts::snapshot::Snapshot;
-use crate::artifacts::{
-    Artifact, At, Bindings, CheckRun, CheckSpec, Execution, Kind, Relevance, RunOutcome, TaskState,
-};
+use crate::artifacts::{Artifact, At, Bindings, CheckRun, CheckSpec, Kind, RunOutcome, TaskState};
 use crate::flow::Step;
-use crate::flow::pipeline::Policy;
+use crate::flow::pipeline::{Acceptance, Policy};
 use crate::subprocess::{Port, SnapshotRequirement, publish_observation};
 use crate::workspace::paths::{PROTECTED_TESTS, glob_match};
 use serde::{Deserialize, Serialize};
@@ -21,6 +19,8 @@ pub struct Evidence {
     pub require_red: bool,
     #[serde(default)]
     pub initial_command: Option<String>,
+    #[serde(default)]
+    pub origin: Option<String>,
     #[serde(default)]
     pub protected: Vec<String>,
 }
@@ -44,8 +44,9 @@ impl Pipeline {
                 base_run: None,
                 spec: None,
                 env,
-                require_red,
+                require_red: require_red && policy.acceptance == Acceptance::Repair,
                 initial_command: None,
+                origin: None,
                 protected: Vec::new(),
             },
             policy,
@@ -96,6 +97,7 @@ impl Pipeline {
         let initial = self.evidence.initial_command.is_none();
         if initial {
             self.evidence.initial_command = Some(command.into());
+            self.evidence.origin = Some(before.id.clone());
         }
         self.pins_match(after)?;
         if before.id != after.id {
@@ -135,12 +137,8 @@ impl Pipeline {
         if command != self.spec()?.command || additional != self.spec()?.additional.as_ref() {
             return Err(stuck("check command differs from accepted specification"));
         }
-        let outcome = match output.ended {
-            crate::process::Ended::Exited(0) => RunOutcome::Passed,
-            crate::process::Ended::Exited(_) => RunOutcome::Failed,
-            crate::process::Ended::TimedOut => RunOutcome::Timeout,
-            _ => RunOutcome::Inconclusive,
-        };
+        let assessment = crate::checks::assess(output);
+        let outcome = assessment.outcome;
         let diagnostic = !output.text.trim().is_empty() && outcome == RunOutcome::Failed;
         let inputs = Bindings::from([("spec".into(), spec)]);
         let outputs = publish_observation(
@@ -156,12 +154,9 @@ impl Pipeline {
                     code: before.id.clone(),
                     env: self.evidence.env.clone(),
                     outcome,
-                    execution: if matches!(output.ended, crate::process::Ended::Exited(_)) {
-                        Execution::Completed
-                    } else {
-                        Execution::Interrupted
-                    },
-                    relevance: if diagnostic { Relevance::DiagnosticObserved } else { Relevance::Uncertain },
+                    execution: assessment.execution,
+                    relevance: assessment.relevance,
+                    failure: assessment.failure,
                     excerpt: super::harness::check::digest(&output.text),
                 }),
             )]),
@@ -169,11 +164,31 @@ impl Pipeline {
         .map_err(stuck)?;
         let id = outputs["run"];
         self.evidence.ports.extend(outputs);
+        let report = publish_observation(
+            &mut self.evidence.state,
+            before,
+            "verify-report",
+            &Bindings::from([("run".into(), id), ("spec".into(), spec)]),
+            vec![
+                Port::new("run", Kind::CheckRun, SnapshotRequirement::Current),
+                Port::new("spec", Kind::CheckSpec, SnapshotRequirement::Historical),
+            ],
+            std::collections::BTreeMap::from([(
+                "report".into(),
+                Artifact::VerifyReport(crate::artifacts::VerifyReport { required: vec![spec], runs: vec![id] }),
+            )]),
+        )
+        .map_err(stuck)?;
+        self.evidence.ports.extend(report);
         let broken = crate::languages::checks::severity(&output.text, outcome == RunOutcome::Passed).broken;
         let expected_build_failure = crate::languages::checks::requests_build_repair(task);
-        if self.evidence.base_run.is_none()
+        if self.policy.acceptance == Acceptance::Repair
+            && self.evidence.base_run.is_none()
+            && assessment.failure == Some(crate::checks::FailureClass::Regression)
             && outcome == RunOutcome::Failed
-            && (initial || !broken || expected_build_failure)
+            && (initial
+                || (!broken && crate::checks::assertion_failed(&output.text))
+                || (broken && expected_build_failure))
         {
             self.evidence.base_run = Some(id);
         }
@@ -209,8 +224,37 @@ impl Pipeline {
         }
         Ok(())
     }
+    pub fn mutations(&mut self, current: &Snapshot, report: crate::artifacts::MutationReport) -> Result<(), Stop> {
+        let run =
+            self.evidence.ports.get("run").copied().ok_or_else(|| stuck("mutation check needs verified tests"))?;
+        let outputs = publish_observation(
+            &mut self.evidence.state,
+            current,
+            "test-write",
+            &Bindings::from([("run".into(), run)]),
+            vec![Port::new("run", Kind::CheckRun, SnapshotRequirement::Current)],
+            std::collections::BTreeMap::from([("mutations".into(), Artifact::MutationReport(report))]),
+        )
+        .map_err(stuck)?;
+        self.evidence.ports.extend(outputs);
+        Ok(())
+    }
     pub fn success(&self, current: &Snapshot) -> Result<(), Stop> {
         self.pins_match(current)?;
+        let report = self
+            .evidence
+            .state
+            .resolve(&self.evidence.ports, "report", Kind::VerifyReport, At::Current(&current.id))
+            .map_err(stuck)?;
+        let Artifact::VerifyReport(report) = &report.value else { unreachable!() };
+        report
+            .require_success(
+                &self.evidence.state,
+                &[self.evidence.spec.ok_or_else(|| stuck("missing check"))?],
+                current,
+                &self.evidence.env,
+            )
+            .map_err(stuck)?;
         let record = self
             .evidence
             .state
@@ -222,6 +266,26 @@ impl Pipeline {
             || Some(check.spec) != self.evidence.spec
         {
             return Err(stuck("mandatory check has no current passing result"));
+        }
+        if self.policy.acceptance == Acceptance::Tests {
+            let origin = self.evidence.origin.as_deref().ok_or_else(|| stuck("missing test-writing baseline"))?;
+            let original = self.evidence.state.snapshot(origin).map_err(stuck)?;
+            if original.files.iter().any(|(path, bytes)| current.files.get(path) != Some(bytes)) {
+                return Err(stuck("test-writing may not change existing source, tests or configuration"));
+            }
+            let record = self
+                .evidence
+                .state
+                .resolve(&self.evidence.ports, "mutations", Kind::MutationReport, At::Current(&current.id))
+                .map_err(stuck)?;
+            let Artifact::MutationReport(m) = &record.value else { unreachable!() };
+            if m.attempted < self.policy.min_mutants
+                || m.inconclusive > 0
+                || m.killed + m.survived + m.inconclusive != m.attempted
+                || m.killed * 100 < self.policy.mutation_percent * m.attempted
+            {
+                return Err(stuck("generated tests do not meet the mutation acceptance threshold"));
+            }
         }
         if self.evidence.require_red {
             let base = self
@@ -263,6 +327,11 @@ impl Engine<'_> {
         }
         let current = Snapshot::capture(&self.config.root).map_err(stuck)?;
         p.pins_match(&current)?;
+        run.context.file_policy = if p.policy.acceptance == Acceptance::Tests {
+            crate::tools::FilePolicy::NewTests
+        } else {
+            crate::tools::FilePolicy::General
+        };
         run.context.allow_check_proposal = matches!(step, Step::Model(m) if m.role == crate::flow::ModelRole::Reproduce)
             && p.evidence.base_run.is_none();
         if let Step::Model(model) = step {
@@ -293,8 +362,47 @@ mod tests {
     use super::*;
     use crate::process::{Ended, Output};
     fn policy() -> Policy {
-        Policy { version: 1, max_calls: 16, max_tokens: 10000, max_seconds: 60, max_no_progress: 4 }
+        Policy {
+            acceptance: Acceptance::Repair,
+            min_mutants: 1,
+            mutation_percent: 100,
+            version: 1,
+            max_calls: 16,
+            max_tokens: 10000,
+            max_seconds: 60,
+            max_no_progress: 4,
+        }
     }
+    #[test]
+    fn generated_probe_runtime_errors_do_not_pin_a_false_reproduction() {
+        let tmp = tempfile::tempdir().unwrap();
+        let snapshot = Snapshot::capture(tmp.path()).unwrap();
+        let mut p = Pipeline::new(policy(), "env".into(), true);
+        let check = |p: &mut Pipeline, code, text: &str| {
+            p.check(
+                &snapshot,
+                &snapshot,
+                "check",
+                None,
+                &Output { ended: Ended::Exited(code), text: text.into() },
+                "Add a feature",
+            )
+            .unwrap();
+        };
+        check(&mut p, 0, "tests passed");
+        for diagnostic in [
+            "ReferenceError: require is not defined in ES module scope",
+            "Error [ERR_AMBIGUOUS_MODULE_SYNTAX]: Cannot determine intended module format",
+            "TypeError: Cannot read properties of undefined",
+            "Traceback: RuntimeError: probe is broken",
+        ] {
+            check(&mut p, 1, diagnostic);
+            assert!(p.evidence.base_run.is_none(), "{diagnostic}");
+        }
+        check(&mut p, 1, "AssertionError [ERR_ASSERTION]: expected 5, got 4");
+        assert!(p.evidence.base_run.is_some());
+    }
+
     #[test]
     fn baseline_remains_evidence_but_only_a_fresh_pass_allows_success() {
         let tmp = tempfile::tempdir().unwrap();

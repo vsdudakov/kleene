@@ -1,6 +1,9 @@
 //! Shared contracts and execution for narrow state machines. Implementations own
 //! their algorithm; this layer owns typed ports, provenance and publication.
+pub mod adapters;
+pub mod catalog;
 pub mod machine;
+pub mod runtime;
 use crate::artifacts::snapshot::Snapshot;
 use crate::artifacts::{Artifact, At, Bindings, Kind, StepResult, TaskState};
 use serde::{Deserialize, Serialize};
@@ -43,6 +46,7 @@ impl From<crate::artifacts::Error> for Error {
     }
 }
 pub struct Context<'a> {
+    pub executor: Option<&'a mut dyn runtime::Executor>,
     pub state: &'a mut TaskState,
     pub current: Snapshot,
     pub base: Option<String>,
@@ -280,8 +284,14 @@ pub(crate) fn publish_observation(
     });
     let mut remaining = 1;
     let interrupt = crate::Interrupt::default();
-    let mut ctx =
-        Context { state, current: current.clone(), base: None, remaining_steps: &mut remaining, interrupt: &interrupt };
+    let mut ctx = Context {
+        executor: None,
+        state,
+        current: current.clone(),
+        base: None,
+        remaining_steps: &mut remaining,
+        interrupt: &interrupt,
+    };
     step.run(&mut ctx, inputs).map(|result| result.outputs)
 }
 

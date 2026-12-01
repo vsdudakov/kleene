@@ -12,6 +12,8 @@ use std::sync::LazyLock;
 /// One unit of work for a child agent.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Unit {
+    #[serde(default)]
+    pub baseline: Option<String>,
     pub name: String,
     pub flow: String,
     pub task: String,
@@ -24,6 +26,8 @@ pub struct Unit {
 /// When splitting pays: settings of [`decide`].
 #[derive(Clone, Copy, Debug)]
 pub struct SplitConfig {
+    /// Independent from the model concurrency limit; one writer until measured.
+    pub write_branches: usize,
     pub enabled: bool,
     /// A review splits only when the diff changes at least this many lines.
     pub review_lines: usize,
@@ -35,7 +39,7 @@ pub struct SplitConfig {
 
 impl Default for SplitConfig {
     fn default() -> SplitConfig {
-        SplitConfig { enabled: true, review_lines: 300, unit_secs: 20, overhead_secs: 10 }
+        SplitConfig { write_branches: 1, enabled: true, review_lines: 300, unit_secs: 20, overhead_secs: 10 }
     }
 }
 

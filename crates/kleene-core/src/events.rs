@@ -232,6 +232,14 @@ pub struct RunResult {
     /// The model's last words in this run (a review, an answer).
     #[serde(default)]
     pub answer: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub findings: Option<crate::artifacts::findings::Findings>,
+    /// Internal obligations passed to a parent pipeline. Pins can contain
+    /// configuration bytes, so they are never printed in the public event stream.
+    #[serde(default, skip_serializing)]
+    pub checks: Vec<crate::artifacts::CheckSpec>,
+    #[serde(default, skip_serializing)]
+    pub patch: Option<crate::workspace::Patch>,
     pub files_changed: Vec<String>,
     pub stats: Stats,
     /// The files the run touched, as they were before it (`None`: absent).
@@ -289,6 +297,9 @@ mod tests {
             reason: None,
             summary: "Fixed the discount.".into(),
             answer: String::new(),
+            findings: None,
+            checks: Vec::new(),
+            patch: None,
             files_changed: vec!["src/a.rs".into()],
             stats: Stats { elapsed_ms: 5800, model_calls: 2, ..Stats::default() },
             before: std::collections::BTreeMap::new(),

@@ -26,6 +26,10 @@ pub use rust::Rust;
 
 pub trait LanguageAdapter: Debug + Send + Sync {
     fn name(&self) -> &'static str;
+    /// Test modules, excluding shared runner configuration and fixtures.
+    fn is_test_file(&self, _path: &str) -> bool {
+        false
+    }
     fn extensions(&self) -> &'static [&'static str];
     /// Prepare a probe without executing commands or modifying files.
     fn probe(&self, _root: &Path, _source: &str, _code: &str) -> Result<crate::process::probe::CheckCommand, String> {
@@ -46,6 +50,11 @@ pub trait LanguageAdapter: Debug + Send + Sync {
     fn mutant(&self, text: &str, span: (usize, usize)) -> Option<Mutant> {
         mutants::mutant(text, span)
     }
+    /// Recognizable failure of an executed test against a mutant. Environment,
+    /// compilation and timeout checks are still enforced by the harness.
+    fn mutation_failed(&self, output: &str) -> bool {
+        crate::checks::assertion_failed(output)
+    }
     fn literals(&self, text: &str, exclude_calls: &[String]) -> Vec<(usize, String)> {
         literals::literals_in(text, exclude_calls, false)
     }
@@ -57,6 +66,12 @@ pub trait LanguageAdapter: Debug + Send + Sync {
     fn source_scope(&self, _root: &Path, _files: &[String]) -> Vec<String> {
         Vec::new()
     }
+}
+fn is_script_test(path: &str) -> bool {
+    Path::new(path)
+        .file_stem()
+        .and_then(|n| Path::new(n).extension())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("test") || ext.eq_ignore_ascii_case("spec"))
 }
 #[derive(Clone, Debug)]
 pub struct Registry {

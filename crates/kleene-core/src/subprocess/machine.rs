@@ -35,6 +35,24 @@ impl FlowSubprocess {
         machine.validate()?;
         Ok(machine)
     }
+    pub fn describe(&self) -> String {
+        self.template
+            .states
+            .iter()
+            .map(|(name, node)| {
+                format!(
+                    "{name}: {} ({})",
+                    node.process,
+                    node.on
+                        .iter()
+                        .map(|(outcome, target)| format!("{outcome} → {target}"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("; ")
+    }
     fn validate(&self) -> Result<(), Error> {
         let t = &self.template;
         t.contract.validate_definition()?;

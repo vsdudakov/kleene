@@ -19,6 +19,12 @@ impl LanguageAdapter for Python {
             ],
         }))
     }
+    fn is_test_file(&self, path: &str) -> bool {
+        Path::new(path)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with("test_") || n.ends_with("_test.py"))
+    }
     fn name(&self) -> &'static str {
         "python"
     }

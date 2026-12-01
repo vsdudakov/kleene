@@ -2,9 +2,30 @@
 use super::{Flow, Harness, Step};
 use serde::Deserialize;
 use std::collections::BTreeSet;
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Acceptance {
+    #[default]
+    Repair,
+    Tests,
+    Finding,
+}
+fn one() -> usize {
+    1
+}
+fn full_score() -> usize {
+    100
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Policy {
+    #[serde(default)]
+    pub acceptance: Acceptance,
+    #[serde(default = "one")]
+    pub min_mutants: usize,
+    #[serde(default = "full_score")]
+    pub mutation_percent: usize,
     pub version: u32,
     pub max_calls: u64,
     pub max_tokens: u64,
@@ -19,6 +40,8 @@ impl Policy {
             || self.max_tokens == 0
             || self.max_seconds == 0
             || self.max_no_progress == 0
+            || self.min_mutants == 0
+            || !(1..=100).contains(&self.mutation_percent)
         {
             errors.push("pipeline version must be 1 and all budgets positive".into());
         }

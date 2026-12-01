@@ -10,6 +10,12 @@ impl LanguageAdapter for JavaScript {
             args: vec!["-e".into(), code.into()],
         }))
     }
+    fn mutation_failed(&self, output: &str) -> bool {
+        mutation_failed(output)
+    }
+    fn is_test_file(&self, path: &str) -> bool {
+        super::is_script_test(path)
+    }
     fn name(&self) -> &'static str {
         "javascript"
     }
@@ -31,4 +37,23 @@ impl LanguageAdapter for JavaScript {
     fn import_candidates(&self, file: &str, text: &str) -> Vec<Vec<PathBuf>> {
         imports::scripts(file, text)
     }
+}
+
+/// A mutation may make a previously passing test body throw before its assertion
+/// returns. Node's named test diagnostics distinguish that from failure to load
+/// the test file. This is mutation evidence, not requirement relevance or L2
+/// evidence for accepting a newly generated reproduction.
+pub(super) fn mutation_failed(text: &str) -> bool {
+    if crate::languages::checks::severity(text, false).broken {
+        return false;
+    }
+    let normalized = text.to_ascii_lowercase();
+    if normalized.contains("err_test_failure") {
+        return false; // Node's file/worker failure, not a completed test body.
+    }
+    crate::checks::assertion_failed(text)
+        || (normalized.contains("testcontext.<anonymous>")
+            && normalized.contains("node:internal/test_runner/test")
+            && ((normalized.contains("test at ") && normalized.contains("✖ failing tests:"))
+                || (normalized.contains("failuretype: 'testcodefailure'") && normalized.contains("not ok "))))
 }

@@ -98,6 +98,16 @@ impl Rules {
         self.allow.iter().any(|r| r.matches(label, subject)).then_some(true)
     }
 
+    /// A broad Shell allow rule is not an explicit publication grant.
+    pub fn allows_publication(&self, label: &str, command: &str) -> bool {
+        self.allow.iter().any(|rule| {
+            rule.matches(label, command)
+                && rule.pattern.as_ref().is_some_and(|pattern| {
+                    crate::authority::publication_command(pattern.strip_suffix(":*").unwrap_or(pattern))
+                })
+        })
+    }
+
     pub fn describe(&self) -> String {
         let list = |rules: &[Rule]| {
             if rules.is_empty() {

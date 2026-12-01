@@ -50,6 +50,26 @@ impl Engine<'_> {
                 ));
             }
         }
+        if call.name == "report_findings" && outcome.ok && run.context.findings.is_some() {
+            run.facts.set("review.reported");
+            if let Some(findings) = &run.context.findings {
+                run.summary = Some(if findings.entries.is_empty() {
+                    "No actionable findings.".into()
+                } else {
+                    findings
+                        .entries
+                        .iter()
+                        .map(|f| {
+                            format!(
+                                "{}:{} [{:?}] {}",
+                                f.proposal.path, f.proposal.line, f.proposal.severity, f.proposal.message
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                });
+            }
+        }
         if call.name == "propose_check" && outcome.ok && run.context.proposed_check.is_some() {
             run.facts.set("check.proposed");
         }
@@ -128,6 +148,42 @@ impl Engine<'_> {
             log: &mut write,
         };
         asker.admits_silently(&spec, args)
+    }
+
+    pub(super) fn authorize_patch(
+        &mut self,
+        patch: &crate::workspace::Patch,
+        run: &mut Run<'_>,
+    ) -> Result<(), super::Stop> {
+        let spec =
+            self.tools.find("write").cloned().ok_or_else(|| super::Stop::Stuck("No file publication tool".into()))?;
+        for (path, change) in &patch.changes {
+            if crate::workspace::paths::is_protected(path, &self.config.protect) {
+                return Err(super::Stop::Stuck(format!("Merge cannot change protected file {path}")));
+            }
+            let args = serde_json::json!({"path":path,"content":change.after.as_ref().map(|e| String::from_utf8_lossy(&e.bytes).into_owned()).unwrap_or_default()});
+            let log = &mut run.log;
+            let mut write = |e: &Event| log.write(e);
+            let mut asker = Asker {
+                io: &mut *self.io,
+                permissions: &mut *self.permissions,
+                next_id: &mut run.next_id,
+                waited: &mut run.waited,
+                read_only: false,
+                scope: self.unit,
+                access: &mut *self.access,
+                interrupt: self.interrupt,
+                root: &self.config.root,
+                log: &mut write,
+            };
+            if !matches!(
+                crate::tools::Gate::admit(&mut asker, &spec, &format!("Merge({path})"), &args),
+                crate::tools::Admission::Allow
+            ) {
+                return Err(super::Stop::Stuck(format!("Publication not permitted for {path}")));
+            }
+        }
+        Ok(())
     }
 
     /// The files the `--protect` globs hold, with their bytes.

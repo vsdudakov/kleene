@@ -60,6 +60,7 @@ pub struct AgentInfo {
 }
 
 struct Agent {
+    isolated_writer: bool,
     info: AgentInfo,
     handle: Handle,
     transcript: Vec<Event>,
@@ -114,7 +115,13 @@ impl Agents {
             model_calls: 0,
             tokens_received: 0,
         };
-        self.members.push(Agent { info, handle: spawn(session), transcript: Vec::new(), start: None });
+        self.members.push(Agent {
+            isolated_writer: false,
+            info,
+            handle: spawn(session),
+            transcript: Vec::new(),
+            start: None,
+        });
         id
     }
 
@@ -125,6 +132,13 @@ impl Agents {
         id
     }
 
+    /// Starts one isolated unit under the independent changing-branch limit.
+    pub fn start_unit(&mut self, unit: &Unit, parent: Option<AgentId>) -> AgentId {
+        let id = self.add(&unit.name, parent);
+        self.enqueue(id, Command::StartUnit { unit: unit.clone() });
+        id
+    }
+
     /// Gives an agent a run (a turn of the main conversation, say).
     pub fn run(&mut self, id: AgentId, flow: &str, task: &str) {
         self.enqueue(id, Command::Start { flow: flow.into(), task: task.into() });
@@ -132,6 +146,7 @@ impl Agents {
 
     fn enqueue(&mut self, id: AgentId, command: Command) {
         let Some(agent) = self.find_mut(id) else { return };
+        agent.isolated_writer = matches!(&command, Command::StartUnit { unit } if !matches!(unit.flow.as_str(), "review" | "review-findings" | "audit" | "explore"));
         agent.start = Some(command);
         agent.info.status = AgentStatus::Queued;
         self.queue.push_back(id);
@@ -147,6 +162,10 @@ impl Agents {
 
     /// Cancels a run, or takes a queued one out of the queue.
     pub fn cancel(&mut self, id: AgentId) {
+        let children: Vec<_> = self.members.iter().filter(|a| a.info.parent == Some(id)).map(|a| a.info.id).collect();
+        for child in children {
+            self.cancel(child);
+        }
         self.queue.retain(|q| *q != id);
         if let Some(a) = self.find_mut(id) {
             if a.info.status == AgentStatus::Queued {
@@ -205,8 +224,7 @@ impl Agents {
     fn delegate(&mut self, parent: AgentId, question: u64, units: &[Unit]) {
         let mut children = Vec::new();
         for unit in units {
-            let child = self.add(&unit.name, Some(parent));
-            self.enqueue(child, Command::StartUnit { unit: unit.clone() });
+            let child = self.start_unit(unit, Some(parent));
             children.push(child);
         }
         self.delegations.push(Delegation { parent, question, children });
@@ -303,7 +321,13 @@ impl Agents {
 
     fn start_queued(&mut self) {
         while self.active() < self.cap {
-            let Some(id) = self.queue.pop_front() else { return };
+            let writing = self.members.iter().filter(|a| a.isolated_writer && a.info.status.is_active()).count();
+            let Some(position) = self.queue.iter().position(|id| {
+                self.find(*id).is_some_and(|a| !a.isolated_writer || writing < self.config.split.write_branches.max(1))
+            }) else {
+                return;
+            };
+            let Some(id) = self.queue.remove(position) else { return };
             let Some(agent) = self.find_mut(id) else { continue };
             if let Some(command) = agent.start.take() {
                 agent.info.status = AgentStatus::Running;
@@ -331,6 +355,9 @@ fn crashed(name: &str) -> RunResult {
         reason: Some("the run's thread stopped unexpectedly".into()),
         summary: String::new(),
         answer: String::new(),
+        findings: None,
+        checks: Vec::new(),
+        patch: None,
         files_changed: Vec::new(),
         stats: crate::events::Stats::default(),
         before: std::collections::BTreeMap::new(),

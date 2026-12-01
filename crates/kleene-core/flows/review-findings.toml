@@ -1,0 +1,57 @@
+name = "review-findings"
+system = "review-findings.md"
+context = ["instructions", "repo_map", "memory"]
+start = "diff"
+[states.diff]
+step = "harness:gather_diff"
+[states.context]
+step = "harness:gather_context"
+[states.review]
+step = "model"
+role = "review"
+tools = ["read", "symbol", "search", "outline", "report_findings"]
+prompt = "review-findings.md"
+read_only = true
+effort = "medium"
+max_tokens = 4096
+[states.report]
+step = "model"
+role = "review"
+tools = ["report_findings"]
+prompt = "review-findings.md"
+read_only = true
+effort = "medium"
+max_tokens = 4096
+[[rules]]
+from = "diff"
+to = "context"
+[[rules]]
+from = "context"
+to = "review"
+[[rules]]
+from = "review"
+when = "review.reported"
+to = "done"
+[[rules]]
+from = "review"
+when = "turns >= 4 | loops >= 2"
+to = "report"
+require_tool = true
+note = "The inspection budget is used. Report the supported findings from the code already shown using report_findings. Do not invent certainty: distinguish bugs from risks; report an empty list only if no actionable finding is supported."
+[[rules]]
+from = "report"
+when = "review.reported"
+to = "done"
+[[rules]]
+from = "report"
+when = "tries >= 2 | turns >= 6"
+to = "stuck"
+[[rules]]
+from = "report"
+to = "report"
+require_tool = true
+note = "Submit report_findings with a findings array and valid path, line, severity, message for every finding. Use only code that was shown."
+[[rules]]
+from = "review"
+to = "review"
+note = "Finish with report_findings using actual file/line citations. Use an empty findings list if there are no actionable findings."
