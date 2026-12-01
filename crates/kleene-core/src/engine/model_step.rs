@@ -498,6 +498,13 @@ fn read_outcome(spec: Option<(Effect, &str)>, args: &Value, outcome: &Outcome, r
                 if !crate::tools::read_only::is_read_only(command) {
                     // It may have changed files: the last check no longer holds.
                     run.facts.changed();
+                    if outcome.ok {
+                        // A command that did something is progress, like an edit.
+                        run.facts.put("since_edit", 0);
+                        if OPERATION_PROGRAMS.contains(&command.split_whitespace().next().unwrap_or_default()) {
+                            run.facts.set("task.operation");
+                        }
+                    }
                 }
             }
         }
@@ -533,6 +540,11 @@ impl Engine<'_> {
         Some(format!("`{command}` reports in {path}:\n{}", errors.join("\n")))
     }
 }
+
+/// Programs whose commands make the work an operation (version control, a
+/// build, an install) when the model runs them to change something.
+const OPERATION_PROGRAMS: &[&str] =
+    &["git", "make", "npm", "pnpm", "yarn", "npx", "cargo", "docker", "pip", "pip3", "brew", "go", "uv", "poetry"];
 
 /// The most tokens a reply cut off at its limit is given when asked again.
 const MOST_ANSWER_TOKENS: u32 = 16_384;

@@ -99,7 +99,13 @@ function in `text::style`.
    to edit (the files the message names, else the ones read last) and
    `edit_now` offers only `edit` and `write`, with the call required; an
    answer in words with nothing changed goes the same way; twelve calls
-   without an edit end the run as `stuck`. Once something was changed,
+   without an edit end the run as `stuck`. The ladder is for code changes
+   only: a request for an operation (`task.operation`: git, a build, a run,
+   an install, cleaning the working tree, an update of a branch — in English
+   or Russian — or work the model itself starts with a `git`/build command)
+   makes progress by commands, so a successful command that is not
+   read-only counts like an edit, its nudge after six calls points to the
+   next command, and the shell is never taken away. Once something was changed,
    six calls without another edit run the configured check (`verify`)
    instead, when one is given; without one they lead to the edit tools. After changes, when a check was
    given (`check.given`), `verify` runs it and a failure goes back to `work`;

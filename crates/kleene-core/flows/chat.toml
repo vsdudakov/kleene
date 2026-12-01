@@ -49,7 +49,7 @@ to = "stuck"
 # without an edit end the run.
 [[rules]]
 from = "work"
-when = "task.changes & !check.passes & since_edit >= 12"
+when = "task.changes & !task.operation & !check.passes & since_edit >= 12"
 to = "stuck"
 
 # Once something was changed, six calls without another edit are taken as
@@ -62,8 +62,16 @@ to = "verify"
 
 [[rules]]
 from = "work"
-when = "model.called_tools & task.changes & !check.passes & (since_edit >= 6 | (edits == 0 & since_edit >= 4))"
+when = "model.called_tools & task.changes & !task.operation & !check.passes & (since_edit >= 6 | (edits == 0 & since_edit >= 4))"
 to = "target"
+
+# An operation (git, a build, a run) makes progress by commands, not edits:
+# its nudge points to the next command and never takes the shell away.
+[[rules]]
+from = "work"
+when = "model.called_tools & task.operation & since_edit >= 6"
+to = "work"
+note = "You have looked enough. Run the next command the request needs, or answer if it is done."
 
 [[rules]]
 from = "work"
@@ -87,7 +95,7 @@ to = "work"
 # A change asked for and only described in words: make it.
 [[rules]]
 from = "work"
-when = "task.changes & edits == 0 & turns < 24"
+when = "task.changes & !task.operation & edits == 0 & turns < 24"
 to = "target"
 
 # Changes made: the check runs, and a failure goes back to the model.

@@ -433,3 +433,35 @@ fn a_command_that_changes_a_protected_file_is_undone() {
     assert_eq!(fs::read_to_string(tmp.path().join("src/a.txt")).unwrap(), "kept\n", "a protected file is put back");
     assert!(!tmp.path().join("src/b.txt").exists(), "a file it created where nothing may change is removed");
 }
+
+#[test]
+fn an_operation_keeps_its_shell_however_long_it_looks_around() {
+    let tmp = tempfile::tempdir().unwrap();
+    let shell = |id: &str, command: &str| Reply {
+        tool_calls: vec![call(id, "shell", &json!({"command": command}))],
+        ..Reply::default()
+    };
+    let replies = vec![
+        shell("1", "git status"),
+        shell("2", "git log --oneline -3"),
+        shell("3", "git branch -a"),
+        shell("4", "git log --oneline -1 origin/main"),
+        shell("5", "touch merged"),
+        Reply { content: "Up to date with main.".into(), ..Reply::default() },
+    ];
+    let (mut session, _) = session(tmp.path(), "true", replies);
+    let mut io = Recorder::default();
+    let result = session.run("chat", "обнови проект до последнего main", &mut io, &Interrupt::default());
+    assert!(
+        tmp.path().join("merged").exists(),
+        "the command ran: {:?}",
+        io.events
+            .iter()
+            .filter_map(|e| match e {
+                Event::ToolFinished { title, view, .. } => Some(format!("{title} {view:?}")),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(result.status, Status::Done, "{result:?}");
+}

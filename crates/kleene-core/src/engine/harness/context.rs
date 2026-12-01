@@ -91,6 +91,68 @@ pub fn target_note(named: &[String], read: &[String], names: &[String]) -> Strin
     text
 }
 
+/// Words of a request for an operation on the project rather than a change
+/// of its code: version control, building, running, installing, cleaning.
+const OPERATION_WORDS: &[&str] = &[
+    "git",
+    "merge",
+    "pull",
+    "rebase",
+    "fetch",
+    "push",
+    "commit",
+    "stash",
+    "checkout",
+    "cherry-pick",
+    "revert",
+    "deploy",
+    "install",
+    "uninstall",
+    "build",
+    "compile",
+    "run",
+    "start",
+    "restart",
+    "stop",
+    "discard",
+    "gitignore",
+    "смерж",
+    "слей",
+    "подтяни",
+    "запушь",
+    "закоммить",
+    "откати",
+    "запусти",
+    "перезапусти",
+    "останови",
+    "собери",
+    "установи",
+    "разверни",
+    "задеплой",
+    "выкати",
+];
+/// What an update is of when it is an operation: a branch, a remote.
+const OPERATION_OBJECTS: &[&str] =
+    &["main", "master", "origin", "branch", "upstream", "latest", "ветк", "последн", "удалённ"];
+
+/// Whether a message asks for an operation (git, a build, a run, an install,
+/// cleaning the working tree) rather than a change of code or an answer:
+/// one of the operation words, or an update of a branch or a remote.
+pub fn asks_for_operation(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    let words: Vec<&str> =
+        lower.split(|c: char| !(c.is_alphanumeric() || c == '-')).filter(|w| !w.is_empty()).collect();
+    let has = |stem: &str| words.iter().any(|w| w.starts_with(stem));
+    if OPERATION_WORDS.iter().any(|w| has(w)) || lower.contains(".gitignore") {
+        return true;
+    }
+    let updates = ["update", "upgrade", "sync", "обнови", "синхрониз"].iter().any(|w| has(w));
+    let discards = ["удали изменения", "отмени изменения", "сбрось изменения", "выкинь изменения"]
+        .iter()
+        .any(|p| lower.contains(p));
+    discards || (updates && OPERATION_OBJECTS.iter().any(|o| has(o)))
+}
+
 /// The files and identifiers a message names.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Mentions {
@@ -271,5 +333,24 @@ mod tests {
         assert_eq!(m.paths, ["tests/test_double.py"]);
         assert!(m.names.contains(&"double".to_string()), "{:?}", m.names);
         assert!(!m.names.iter().any(|n| n == "test_double"), "{:?}", m.names);
+    }
+
+    #[test]
+    fn operations_are_told_from_changes_and_questions() {
+        for op in [
+            "обнови underdy до последнего main",
+            "update to the latest main",
+            "merge origin/main",
+            "add .tool/ to .gitignore and discard the other changes",
+            "запусти тесты и собери релиз",
+            "сбрось изменения в src",
+        ] {
+            assert!(asks_for_operation(op), "{op}");
+        }
+        for not_op in
+            ["Fix the tea price", "обнови цену в корзине", "What does `parse` do?", "Write tests for `reorder`"]
+        {
+            assert!(!asks_for_operation(not_op), "{not_op}");
+        }
     }
 }
