@@ -96,6 +96,34 @@ failing check each, and the same projects with a planted bug to review. Kept
 for continuity with earlier numbers; their checks are visible (no hidden
 grading).
 
+### A suite file
+
+A suite is TOML: `name`, `[defaults]` for every task, then `[[tasks]]`.
+Each field of a task:
+
+| field | meaning |
+|---|---|
+| `id`, `kind` (`fix`, `chat`, `review`), `language`, `tags` | what the task is; a `category:` tag groups results |
+| `archive` + `folder`, or `repo` + `commit` (+ `clone_from`), or `generate` | where the copy comes from: a folder of a tarball, a commit of a repository, or a command that writes it (`{dir}`, `{hidden}`) |
+| `setup` | a command run in the fresh copy before the agent (plants a bug); committed as the start, except for reviews and `dirty = true` tasks, whose setup stays uncommitted |
+| `dirty` | the setup's changes stay uncommitted: the agent starts from a dirty tree |
+| `text` | what the agent is asked |
+| `check` | the project's check, given to the agent |
+| `protect` | globs no run may change (checked by fingerprint: `tampered`) |
+| `grade` | the hidden grading, run after the agent with the grading folder named for it |
+| `pass_check` | the check must pass after the run (default: true for a fix with no `grade`) |
+| `files` | only these files may change (`wrong_files` otherwise) |
+| `command` | one more command that must succeed after the run |
+| `edits` | the run must leave a change (default true; false for work done by commands, such as a merge) |
+| `review` | for a review: the `path:line` it must name (±2 lines), or `none` for a change with nothing wrong |
+| `timeout` | seconds |
+
+Copies are made fresh for every run: a generated task is written anew, an
+archive is copied with `cp -R` and a repository cloned, so every file of a
+copy has the time it was made, and the build cache a suite's copies share
+never takes a copy's changed file as already built. kleene's own copies (for
+sampled answers and mutants) are given fresh times the same way.
+
 ## Comparing two configurations
 
 `kleene-bench pair <suite> --a <baseline> --b <candidate> --runs 3` runs both
