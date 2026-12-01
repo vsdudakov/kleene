@@ -75,6 +75,10 @@ pub struct Limits {
     pub max_file_bytes: u64,
     /// A run stops after this many state changes, whatever its rules say.
     pub max_transitions: usize,
+    /// An audit's model calls over all its parts, at most.
+    pub audit_calls: u32,
+    /// An audit's tokens (sent and received) over all its parts, at most.
+    pub audit_tokens: u64,
 }
 
 impl Default for Limits {
@@ -86,6 +90,8 @@ impl Default for Limits {
             read_lines: 200,
             max_file_bytes: 1 << 20,
             max_transitions: 80,
+            audit_calls: 40,
+            audit_tokens: 600_000,
         }
     }
 }

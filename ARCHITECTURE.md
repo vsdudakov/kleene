@@ -179,6 +179,23 @@ gather ─▶ edit ──edit.applied──▶ recheck ──passes──▶ sum
 - `harness:summarize` reports what changed (from the files, `+a -r`), and the
   model's `Summary:` line becomes the result's summary.
 
+## Audits: "find all", "list every", "check everywhere"
+
+A chat or work message that asks to enumerate (`context::asks_for_audit`,
+English and Russian) runs the `audit` flow, read-only. The model only says
+how to search (`audit-plan.md`: `Search: literals` or `Search: matches
+<regex>`, the globs, the calls whose strings are already handled, the
+question for each candidate); `harness:audit` runs that search over the
+whole project itself (`harness/candidates.rs`), cuts the candidates into
+parts that fit the context, each with the lines around it, and has each part
+judged by a model call of its own (`audit-judge.md`: `Finding: path:line —
+what — why`), several at once (up to the agents' cap). The findings go into
+the harness's own list, deduplicated — never into the conversation — and
+progress shows as `Audit chunk k/n · N findings`. The whole audit has a
+budget (`Limits.audit_calls`, `audit_tokens`); past it the remaining parts
+are left and the report says so. The report call gets the list grouped by
+file with counts, and writes the answer from it alone.
+
 ## `/review` (and `kleene review [--base B] [--check CMD]`)
 
 The `review` flow: `harness:gather_diff` takes the uncommitted changes

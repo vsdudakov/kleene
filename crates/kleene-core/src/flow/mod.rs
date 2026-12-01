@@ -54,10 +54,12 @@ pub enum Harness {
     /// Checks that a review's findings cite files it was shown; sets
     /// `review.uncited` and tells the model which do not.
     Audit,
+    /// The audit's search, judged in parts; the findings kept by the harness.
+    AuditCollect,
 }
 
 impl Harness {
-    const ALL: [(&'static str, Harness); 14] = [
+    const ALL: [(&'static str, Harness); 15] = [
         ("check", Harness::Check),
         ("gather", Harness::Gather),
         ("context", Harness::Context),
@@ -71,7 +73,8 @@ impl Harness {
         ("target", Harness::Target),
         ("mutants", Harness::Mutants),
         ("git_state", Harness::GitState),
-        ("audit", Harness::Audit),
+        ("audit", Harness::AuditCollect),
+        ("audit_review", Harness::Audit),
     ];
 
     fn named(name: &str) -> Option<Harness> {

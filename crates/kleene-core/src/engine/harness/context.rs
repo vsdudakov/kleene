@@ -157,6 +157,36 @@ pub fn asks_for_operation(text: &str) -> bool {
     discards || (updates && OPERATION_OBJECTS.iter().any(|o| has(o)))
 }
 
+/// Phrases of a request to enumerate.
+const AUDIT_PHRASES: &[&str] = &[
+    "find all",
+    "find every",
+    "list all",
+    "list every",
+    "every place",
+    "all places",
+    "check everywhere",
+    "all the places",
+    "all occurrences",
+    "each place",
+    "найди все",
+    "найти все",
+    "перечисли",
+    "проверь везде",
+    "везде, где",
+    "везде где",
+    "все места",
+    "все вхождения",
+    "каждое место",
+];
+
+/// Whether a message asks to enumerate — find all, list every, check
+/// everywhere — rather than to change one thing or answer one question.
+pub fn asks_for_audit(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    AUDIT_PHRASES.iter().any(|p| lower.contains(p))
+}
+
 /// The files and identifiers a message names.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Mentions {
@@ -386,5 +416,30 @@ mod tests {
         assert!(!block.contains("Files most related"), "{block}");
         let (block, _) = attach(tmp.path(), "Fix update_main_branch so it skips empty branches", &NoIndex, 200);
         assert!(block.contains("Files most related") || block.contains("main.rs"), "{block}");
+    }
+
+    #[test]
+    fn enumeration_requests_are_audits() {
+        for a in [
+            "Find all UI strings that are not translated",
+            "list every place where we call unwrap",
+            "check everywhere that errors are logged",
+            "найди все непереведённые строки интерфейса",
+            "перечисли места, где не закрывается файл",
+            "проверь везде, что ошибки логируются",
+        ] {
+            assert!(asks_for_audit(a), "{a}");
+        }
+        for not in ["Fix the tea price", "find the bug in parse", "What does `parse` do?", "обнови до последнего main"]
+        {
+            assert!(!asks_for_audit(not), "{not}");
+        }
+    }
+
+    #[test]
+    fn a_change_made_everywhere_is_no_audit() {
+        assert!(!asks_for_audit("rename `foo` to `bar` everywhere"));
+        assert!(!asks_for_audit("замени импорт везде"));
+        assert!(asks_for_audit("покажи везде, где не закрывается файл"));
     }
 }

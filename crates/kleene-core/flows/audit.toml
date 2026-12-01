@@ -1,0 +1,43 @@
+# An audit: "find all", "list every", "check everywhere". The model says how
+# to search; the harness searches the whole project itself, shows the
+# candidates in parts (in parallel), keeps the findings in a list of its own
+# (never in the conversation), and the model writes the report from it.
+name = "audit"
+system = "chat.md"
+context = ["instructions", "repo_map", "memory"]
+start = "context"
+
+[states.context]
+step = "harness:context"
+
+[states.plan]
+step = "model"
+tools = []
+prompt = "audit-plan.md"
+read_only = true
+max_tokens = 1024
+
+[states.collect]
+step = "harness:audit"
+
+[states.report]
+step = "model"
+tools = []
+read_only = true
+max_tokens = 8192
+
+[[rules]]
+from = "context"
+to = "plan"
+
+[[rules]]
+from = "plan"
+to = "collect"
+
+[[rules]]
+from = "collect"
+to = "report"
+
+[[rules]]
+from = "report"
+to = "done"

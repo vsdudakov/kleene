@@ -1,5 +1,6 @@
 //! The harness steps: the work a flow gives to code instead of the model.
 
+pub mod audit;
 pub mod candidates;
 pub mod check;
 pub mod context;
@@ -76,6 +77,10 @@ impl Engine<'_> {
                 Ok(())
             }
             Harness::Audit => {
+                self.audit_review(run);
+                Ok(())
+            }
+            Harness::AuditCollect => {
                 self.audit(run);
                 Ok(())
             }
@@ -283,7 +288,7 @@ impl Engine<'_> {
 
     /// A review's findings must cite files it was shown (the diff, the
     /// context, what it fetched); "No findings" is a valid review.
-    fn audit(&mut self, run: &mut Run<'_>) {
+    fn audit_review(&mut self, run: &mut Run<'_>) {
         let answer = run.conversation.last_answer().unwrap_or_default();
         let shown: Vec<String> =
             run.diff.iter().map(|f| f.path.clone()).chain(run.context.shown.iter().cloned()).collect();

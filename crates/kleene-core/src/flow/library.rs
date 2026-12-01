@@ -11,6 +11,7 @@ const BUILT_IN_FLOWS: &[(&str, &str)] = &[
     ("review", include_str!("../../flows/review.toml")),
     ("work", include_str!("../../flows/work.toml")),
     ("explore", include_str!("../../flows/explore.toml")),
+    ("audit", include_str!("../../flows/audit.toml")),
 ];
 
 const BUILT_IN_FRAGMENTS: &[(&str, &str)] = &[
@@ -20,6 +21,8 @@ const BUILT_IN_FRAGMENTS: &[(&str, &str)] = &[
     ("review.md", include_str!("../../prompts/review.md")),
     ("work-plan.md", include_str!("../../prompts/work-plan.md")),
     ("reproduce.md", include_str!("../../prompts/reproduce.md")),
+    ("audit-plan.md", include_str!("../../prompts/audit-plan.md")),
+    ("audit-judge.md", include_str!("../../prompts/audit-judge.md")),
 ];
 
 pub struct Library {

@@ -239,6 +239,15 @@ impl Session {
         interrupt: &Interrupt,
     ) -> RunResult {
         interrupt.reset();
+        // An enumeration asked in the chat (or as work) runs as an audit.
+        let flow_name = if matches!(flow_name, "chat" | "work")
+            && unit.is_none()
+            && crate::engine::harness::context::asks_for_audit(task)
+        {
+            "audit"
+        } else {
+            flow_name
+        };
         let flow = match self.library.flow(flow_name, &self.tools.names()) {
             Ok(flow) => flow,
             Err(e) => return failed(flow_name, &e.to_string(), io),

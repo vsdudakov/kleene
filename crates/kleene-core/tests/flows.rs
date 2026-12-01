@@ -580,3 +580,40 @@ fn answers_are_sampled_only_after_an_edit_that_applied_and_failed() {
     assert_eq!(result.status, Status::Done, "{result:?}");
     assert_eq!(result.stats.model_calls, 2, "a read is no failed edit: nothing sampled");
 }
+
+#[test]
+fn an_enumeration_request_runs_as_an_audit_whose_findings_stay_out_of_the_conversation() {
+    let tmp = tempfile::tempdir().unwrap();
+    fs::create_dir_all(tmp.path().join("src")).unwrap();
+    fs::write(
+        tmp.path().join("src/view.ts"),
+        "export const a = t(\"menu.save\");\nexport const b = \"Save changes\";\nexport const c = \"Delete all items\";\n",
+    )
+    .unwrap();
+    let plan = Reply { content: "Search: literals\nGlobs: src/*.ts\nExclude calls: t\nJudge: is it text a person reads that is not translated?".into(), ..Reply::default() };
+    let chunk = Reply {
+        content: "Finding: src/view.ts:2 — \"Save changes\" — shown to people, not passed through t()\nFinding: src/view.ts:3 — \"Delete all items\" — the same".into(),
+        ..Reply::default()
+    };
+    let report = Reply { content: "2 untranslated strings, both in src/view.ts.".into(), ..Reply::default() };
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let model = Box::new(Scripted { replies: Mutex::new(vec![plan, chunk, report]), seen: Arc::clone(&seen) });
+    let mut session = Session::with_parts(config(tmp.path(), "true"), model, Arc::new(NoIndex), Vec::new());
+    let mut io = InMode { mode: Mode::Ask, events: Vec::new() };
+    let result = session.run("chat", "Find all UI strings that are not translated", &mut io, &Interrupt::default());
+    assert_eq!(result.flow, "audit", "{result:?}");
+    assert_eq!(result.status, Status::Done, "{result:?}");
+    assert_eq!(result.answer, "2 untranslated strings, both in src/view.ts.");
+    let progress: Vec<String> = io
+        .events
+        .iter()
+        .filter_map(|e| match e {
+            Event::ToolFinished { title, .. } if title.starts_with("Audit") => Some(title.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(progress.iter().any(|t| t.contains("chunk 1/1 · 2 findings")), "{progress:?}");
+    // The report call saw the findings list, built by the harness.
+    let calls = seen.lock().unwrap().len();
+    assert_eq!(calls, 3, "plan, one chunk, report");
+}

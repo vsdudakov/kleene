@@ -28,7 +28,7 @@ effort = "medium"
 max_tokens = 8192
 
 [states.audit]
-step = "harness:audit"
+step = "harness:audit_review"
 
 [states.fetch]
 step = "harness:fetch_needs"
