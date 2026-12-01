@@ -197,6 +197,27 @@ question marks it ⏸ and says so in the footer; it is answered in its view.
   (`cargo check -p`, `tsc -p`, `ruff`/`py_compile`) and joins only that file's
   errors to the edit's result.
 
+## Extras
+
+- **Custom commands** (`commands.rs`): `.slm/commands/<name>.md` and
+  `~/.config/slm/commands/` are `/name`; the text is the task (`$ARGUMENTS`
+  filled), an optional front block names the flow.
+- **Hooks** (`hooks.rs`): command lists in the settings files run before a
+  tool call (a failing hook blocks it), after an edit and at a turn's end.
+- **Task list**: the `todo` tool keeps the model's checklist; the UI shows it
+  above the input while the run works.
+- **Background processes** (`tools/processes.rs`): `process_start`,
+  `process_output`, `process_stop`; they live as long as the session.
+- **Web** (`tools/web.rs`): `fetch` returns a page as text, only with `--web`.
+- **Sandbox** (`sandbox.rs`, `--sandbox`): the model's shell commands run
+  under `sandbox-exec` with writes limited to the project, temp and caches.
+- **MCP** (`mcp/`): servers named in the settings files
+  (`{"mcp": {"name": {"command": …, "args": […]}}}`) become tool providers
+  whose tools are `<server>__<tool>`; `slm mcp` serves the code index and
+  memory over stdio.
+- **Run costs**: every model call logs `model_usage` (time to first token,
+  prompt, cached and completion tokens) in the run log.
+
 ## Splitting into parallel units
 
 The harness — never the model — decides whether a task splits, from
@@ -421,8 +442,8 @@ reads `{"type":"answer","id":N,"answer":{"type":"yes"}}` lines on stdin.
 
 ## Extending: MCP
 
-Two directions, neither built yet, both without touching `engine`, `flow` or
-the UI:
+Both directions are built (see Extras); they touch neither `engine`, `flow`
+nor the UI:
 
 - **An MCP client as a tool provider.** A `tools::mcp::McpProvider` would start
   a server over stdio (e.g. `underdy-server mcp`), map `tools/list` to
