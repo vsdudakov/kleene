@@ -20,6 +20,9 @@ max_tokens = 8192
 [states.verify]
 step = "harness:check"
 
+[states.state]
+step = "harness:git_state"
+
 [states.mutants]
 step = "harness:mutants"
 
@@ -111,6 +114,12 @@ from = "work"
 when = "check.given & edits > 0 & !check.passes"
 to = "stuck"
 
+# An operation ends on the tree's state as git shows it, once.
+[[rules]]
+from = "work"
+when = "task.operation & !state.shown"
+to = "state"
+
 [[rules]]
 from = "work"
 to = "done"
@@ -162,3 +171,7 @@ from = "edit_now"
 to = "edit_now"
 note = "That did not change the file. Copy `old` exactly from the file as you saw it, or `write` a new file."
 require_tool = true
+
+[[rules]]
+from = "state"
+to = "work"

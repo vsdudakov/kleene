@@ -18,6 +18,7 @@ use crate::flow::Harness;
 use crate::process;
 use crate::tools::ToolView;
 use check::Severity;
+use std::time::Duration;
 
 /// One run of the check.
 #[derive(Clone, Debug)]
@@ -69,6 +70,14 @@ impl Engine<'_> {
                 Ok(())
             }
             Harness::Mutants => self.mutants(run),
+            Harness::GitState => {
+                self.git_state(run);
+                Ok(())
+            }
+            Harness::Audit => {
+                self.audit(run);
+                Ok(())
+            }
         }
     }
 
@@ -247,6 +256,62 @@ impl Engine<'_> {
         Ok(())
     }
 
+    /// After an operation: the tree's state as git sees it, so the model ends
+    /// on what is there rather than on what it meant to do.
+    fn git_state(&mut self, run: &mut Run<'_>) {
+        run.facts.set("state.shown");
+        let git = |args: &[&str]| {
+            process::run(process::program("git", args, &self.config.root), Duration::from_secs(30), self.interrupt)
+                .ok()
+                .filter(process::Output::success)
+                .map(|o| o.text.trim().to_string())
+        };
+        let Some(status) = git(&["status", "-sb", "--untracked-files=all"]) else { return };
+        let last = git(&["log", "-1", "--oneline", "--decorate"]).unwrap_or_default();
+        let apart = git(&["rev-list", "--left-right", "--count", "HEAD...@{u}"])
+            .map(|c| {
+                let (ahead, behind) = c.split_once(char::is_whitespace).unwrap_or(("?", "?"));
+                format!("\nAgainst its upstream: {} ahead, {} behind.", ahead.trim(), behind.trim())
+            })
+            .unwrap_or_default();
+        run.draft = Some(format!(
+            "The working tree now:\n```\n{status}\n```\nLast commit: {last}{apart}\nIf this is what the request asked for, say so in one line; otherwise go on."
+        ));
+        self.emit(run, Event::ToolFinished { title: "State".into(), ok: true, view: ToolView::Summary(last) });
+    }
+
+    /// A review's findings must cite files it was shown (the diff, the
+    /// context, what it fetched); "No findings" is a valid review.
+    fn audit(&mut self, run: &mut Run<'_>) {
+        let answer = run.conversation.last_answer().unwrap_or_default();
+        let shown: Vec<String> =
+            run.diff.iter().map(|f| f.path.clone()).chain(run.context.shown.iter().cloned()).collect();
+        let messages = run
+            .conversation
+            .messages()
+            .iter()
+            .map(|m| m["content"].as_str().unwrap_or_default())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let uncited = review::uncited(answer, &shown, &messages);
+        let line = if uncited.is_empty() {
+            "every finding cites code shown".to_string()
+        } else {
+            format!("not shown: {}", uncited.join(", "))
+        };
+        self.emit(
+            run,
+            Event::ToolFinished { title: "Audit".into(), ok: uncited.is_empty(), view: ToolView::Summary(line) },
+        );
+        if !uncited.is_empty() {
+            run.facts.set("review.uncited");
+            run.draft = Some(format!(
+                "These findings cite code you were not shown: {}. Keep only findings about code shown above (or ask for it with `Need:`), then write the review again.",
+                uncited.join(", ")
+            ));
+        }
+    }
+
     fn target(&mut self, run: &mut Run<'_>) {
         let named = context::mentions(&self.config.root, &run.task);
         let text = context::target_note(&named.paths, &run.context.shown, &named.names);
@@ -291,6 +356,7 @@ impl Engine<'_> {
 fn read_check(now: &CheckRun, run: &mut Run<'_>) {
     let before = run.check_before_edit.as_ref().or(run.last_check.as_ref());
     run.facts.checked(now.passes);
+    run.facts.set_if("check.broken", now.severity.broken);
     run.facts.count("checks", 1);
     if let Some(before) = before.filter(|_| !now.passes) {
         run.facts.set_if("check.worse", now.severity > before.severity);

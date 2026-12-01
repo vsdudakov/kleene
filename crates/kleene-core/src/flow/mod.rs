@@ -48,10 +48,16 @@ pub enum Harness {
     /// names; sets `mutants.ran`, and `mutant.survived` when the check
     /// still passes on one (the tests miss it).
     Mutants,
+    /// Shows the working tree's state after an operation (`git status`, the
+    /// last commit, how far from its upstream); sets `state.shown`.
+    GitState,
+    /// Checks that a review's findings cite files it was shown; sets
+    /// `review.uncited` and tells the model which do not.
+    Audit,
 }
 
 impl Harness {
-    const ALL: [(&'static str, Harness); 12] = [
+    const ALL: [(&'static str, Harness); 14] = [
         ("check", Harness::Check),
         ("gather", Harness::Gather),
         ("context", Harness::Context),
@@ -64,6 +70,8 @@ impl Harness {
         ("merge", Harness::Merge),
         ("target", Harness::Target),
         ("mutants", Harness::Mutants),
+        ("git_state", Harness::GitState),
+        ("audit", Harness::Audit),
     ];
 
     fn named(name: &str) -> Option<Harness> {

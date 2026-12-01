@@ -247,6 +247,22 @@ pub fn literal_usages(root: &std::path::Path, files: &[diff::FileDiff]) -> Vec<S
         .collect()
 }
 
+static CITED: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\*\*(?:bug|risk|nit)\*\*\s*`([^`:]+):\d+").expect("valid regex"));
+
+/// The files a review's findings cite that it was not shown: neither in
+/// `shown` (the diff and the context) nor anywhere in the conversation.
+pub fn uncited(answer: &str, shown: &[String], conversation: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for c in CITED.captures_iter(answer) {
+        let path = c[1].trim().trim_start_matches("./").to_string();
+        if !shown.contains(&path) && !conversation.contains(&format!("### {path}")) && !out.contains(&path) {
+            out.push(path);
+        }
+    }
+    out
+}
+
 /// Lines of a text search shown for one `Need:`.
 const MOST_MATCHES: usize = 20;
 
@@ -421,5 +437,13 @@ mod tests {
         // Code that only mentions a string is no table.
         let code = "diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1 +1 @@\n-x\n+    println!(\"hello there\");\n";
         assert!(literal_usages(tmp.path(), &diff::parse(code)).is_empty());
+    }
+
+    #[test]
+    fn a_finding_must_cite_code_the_review_was_shown() {
+        let answer = "- **bug** `src/a.rs:3` — wrong sign\n- **risk** `src/elsewhere.rs:9` — presumably breaks\n";
+        assert_eq!(uncited(answer, &["src/a.rs".into()], ""), ["src/elsewhere.rs"]);
+        assert!(uncited(answer, &["src/a.rs".into()], "### src/elsewhere.rs\n```").is_empty(), "fetched counts");
+        assert!(uncited("No findings.", &[], "").is_empty());
     }
 }

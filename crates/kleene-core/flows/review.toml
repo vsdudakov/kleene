@@ -27,6 +27,9 @@ read_only = true
 effort = "medium"
 max_tokens = 8192
 
+[states.audit]
+step = "harness:audit"
+
 [states.fetch]
 step = "harness:fetch_needs"
 
@@ -64,6 +67,16 @@ to = "fetch"
 
 [[rules]]
 from = "review"
+to = "audit"
+
+# Findings must cite code the review was shown; "No findings" is a review.
+[[rules]]
+from = "audit"
+when = "review.uncited & tries < 2"
+to = "review"
+
+[[rules]]
+from = "audit"
 to = "done"
 
 [[rules]]

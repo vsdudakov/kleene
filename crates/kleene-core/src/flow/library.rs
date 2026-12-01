@@ -19,6 +19,7 @@ const BUILT_IN_FRAGMENTS: &[(&str, &str)] = &[
     ("plan.md", include_str!("../../prompts/plan.md")),
     ("review.md", include_str!("../../prompts/review.md")),
     ("work-plan.md", include_str!("../../prompts/work-plan.md")),
+    ("reproduce.md", include_str!("../../prompts/reproduce.md")),
 ];
 
 pub struct Library {
@@ -126,7 +127,7 @@ mod tests {
         facts.checked(true);
         assert!(matches!(fix.next("check", &facts).unwrap().to, Target::Done));
         facts.set("task.asked");
-        assert_eq!(fix.next("check", &facts).unwrap().to, Target::State("gather".into()));
+        assert_eq!(fix.next("check", &facts).unwrap().to, Target::State("reproduce".into()));
     }
 
     #[test]
@@ -176,5 +177,52 @@ mod tests {
         assert!(prompt.contains("absent from the codebase"), "{prompt}");
         assert!(prompt.contains("text search"), "{prompt}");
         assert!(prompt.contains("cite the test's code"), "{prompt}");
+    }
+
+    #[test]
+    fn each_kind_of_work_has_its_completion_criterion() {
+        use crate::flow::{Target, facts::Facts};
+        let library = Library::new(Vec::new());
+        let state = |t: &Target| match t {
+            Target::State(s) => s.clone(),
+            Target::Done => "done".into(),
+            Target::Stuck => "stuck".into(),
+        };
+        // A behaviour the check does not show: first a test that fails for the right reason.
+        let fix = library.flow("fix", &tools()).unwrap();
+        let mut f = Facts::default();
+        f.checked(true);
+        f.set("task.asked");
+        assert_eq!(state(&fix.next("check", &f).unwrap().to), "reproduce");
+        let mut f = Facts::default();
+        f.set("task.asked");
+        f.checked(false);
+        assert_eq!(state(&fix.next("reproduced", &f).unwrap().to), "gather", "an assertion fails: on to the fix");
+        f.set("check.broken");
+        assert_eq!(state(&fix.next("reproduced", &f).unwrap().to), "reproduce", "a build error is no reproduction");
+        let mut f = Facts::default();
+        f.checked(true);
+        assert_eq!(
+            state(&fix.next("reproduced", &f).unwrap().to),
+            "reproduce",
+            "a test that passes reproduces nothing"
+        );
+        f.put("tries", 2);
+        assert_eq!(state(&fix.next("reproduced", &f).unwrap().to), "gather", "two tries, then on without one");
+        // An operation ends after the harness showed the tree's state.
+        let chat = library.flow("chat", &tools()).unwrap();
+        let mut f = Facts::default();
+        f.set("task.operation");
+        assert_eq!(state(&chat.next("work", &f).unwrap().to), "state");
+        f.set("state.shown");
+        assert_eq!(state(&chat.next("work", &f).unwrap().to), "done");
+        // A review's findings are audited: citing code not shown sends it back, once.
+        let review = library.flow("review", &tools()).unwrap();
+        assert_eq!(state(&review.next("review", &Facts::default()).unwrap().to), "audit");
+        let mut f = Facts::default();
+        f.set("review.uncited");
+        assert_eq!(state(&review.next("audit", &f).unwrap().to), "review");
+        f.put("tries", 2);
+        assert_eq!(state(&review.next("audit", &f).unwrap().to), "done");
     }
 }

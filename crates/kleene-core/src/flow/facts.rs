@@ -25,6 +25,9 @@ pub const FLAGS: &[&str] = &[
     "task.tests",
     "task.operation",
     "shell.tests_failed",
+    "check.broken",
+    "state.shown",
+    "review.uncited",
     "mutants.ran",
     "mutant.survived",
 ];
@@ -37,10 +40,11 @@ pub const COUNTERS: &[&str] = &["tries", "turns", "edits", "checks", "loops", "s
 pub const OUTCOME_PREFIX: &str = "model.outcome:";
 
 /// Flags that describe the last check and last until the next one.
-const LASTING: &[&str] = &["check.passes", "check.fails", "check.worse", "check.unchanged"];
+const LASTING: &[&str] = &["check.passes", "check.fails", "check.worse", "check.unchanged", "check.broken"];
 
 /// Flags set once, when a run starts, that hold to its end.
-const RUN_LONG: &[&str] = &["task.asked", "task.changes", "check.given", "task.tests", "mutants.ran", "task.operation"];
+const RUN_LONG: &[&str] =
+    &["task.asked", "task.changes", "check.given", "task.tests", "mutants.ran", "task.operation", "state.shown"];
 
 pub fn is_known(name: &str) -> bool {
     name == "true"

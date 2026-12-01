@@ -108,7 +108,10 @@ function in `text::style`.
    or Russian — or work the model itself starts with a `git`/build command)
    makes progress by commands, so a successful command that is not
    read-only counts like an edit, its nudge after six calls points to the
-   next command, and the shell is never taken away. Once something was changed,
+   next command, and the shell is never taken away. An operation ends on the
+   tree's state: when the model answers, `harness:git_state` shows `git
+   status`, the last commit and how far it is from its upstream, once, and
+   the model confirms or goes on. Once something was changed,
    six calls without another edit run the configured check (`verify`)
    instead, when one is given; without one they lead to the edit tools. After changes, when a check was
    given (`check.given`), `verify` runs it and a failure goes back to `work`;
@@ -129,7 +132,7 @@ function in `text::style`.
 The `fix` flow is the fix loop Kleene started from, as states:
 
 ```
-check ──passes──▶ done   (passes & task.asked ──▶ gather: a task the check does not show)
+check ──passes──▶ done   (passes & task.asked ──▶ reproduce: a task the check does not show)
   │fails
   ▼
 gather ─▶ edit ──edit.applied──▶ recheck ──passes──▶ summary ─▶ done
@@ -151,7 +154,11 @@ gather ─▶ edit ──edit.applied──▶ recheck ──passes──▶ sum
   `src/check.ts` through the tsconfig's `outDir`/`rootDir`, then its relative
   imports (TS/JS), `import`/`from` (Python), `mod`/`use crate::` (Rust), three
   levels deep. That covers a failure that names no source file
-  (`FAIL Tea: $12.5`). Files the task names come first; where neither the
+  (`FAIL Tea: $12.5`). A task whose check already passes first gets a test
+  that shows it (`reproduce`, `reproduce.md`): the check must then fail on an
+  assertion, not a build or import error (`check.broken`); a test that builds
+  wrong or passes is sent back, and after two tries the loop goes on without
+  one. Files the task names come first; where neither the
   task nor the output names one, the files its words point to
   (`harness/locate.rs`) are shown whole.
 - `edit` offers `edit`, `read`, `symbol`, `search`, `outline`. Edits to
@@ -188,7 +195,10 @@ translation's English is seen in use without a `Need:` round. The `review` state
 and any command that is not read-only, whatever the mode. The model reports
 findings ranked bug / risk / nit with `path:line`, a failure scenario and a
 fix, or "No findings", and ends with `Outcome: done`; the result's `answer`
-carries the review. When a finding depends on code not shown, the model
+carries the review. `harness:audit` then checks that every finding cites a
+file the review was shown (the diff, the context, what it fetched); one that
+does not is sent back once to drop it or ask for the code — "No findings" is a
+valid review. When a finding depends on code not shown, the model
 answers with `Need:` lines and `harness:fetch_needs` resolves each by kind:
 a path (with a line range) is read; a plain name goes to the code index and,
 when it defines nothing, to a text search; anything else (a quoted string, a

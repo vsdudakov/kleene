@@ -42,6 +42,17 @@ effort = "low"
 max_tokens = 4096
 samples = 4
 
+# A test that shows the problem, before any change to the code.
+[states.reproduce]
+step = "model"
+tools = ["write", "edit", "read", "symbol", "search", "outline"]
+prompt = "reproduce.md"
+effort = "medium"
+max_tokens = 4096
+
+[states.reproduced]
+step = "harness:check"
+
 [states.recheck]
 step = "harness:check"
 
@@ -56,7 +67,45 @@ step = "harness:summarize"
 [[rules]]
 from = "check"
 when = "check.passes & task.asked"
+to = "reproduce"
+
+# First a test that fails for the reason the task gives (an assertion, not a
+# build or import error); then the usual loop has a failure to fix. Without
+# one after two tries, the loop goes on from the source.
+[[rules]]
+from = "reproduce"
+when = "edit.applied"
+to = "reproduced"
+
+[[rules]]
+from = "reproduce"
+when = "model.called_tools & tries < 4"
+to = "reproduce"
+
+[[rules]]
+from = "reproduce"
 to = "gather"
+
+[[rules]]
+from = "reproduced"
+when = "check.fails & !check.broken"
+to = "gather"
+
+[[rules]]
+from = "reproduced"
+when = "tries >= 2"
+to = "gather"
+
+[[rules]]
+from = "reproduced"
+when = "check.broken"
+to = "reproduce"
+note = "The test does not build or import. Make it fail on an assertion instead."
+
+[[rules]]
+from = "reproduced"
+to = "reproduce"
+note = "The test passes now, so it does not show the problem. Make it fail for the reason the task describes."
 
 [[rules]]
 from = "check"
