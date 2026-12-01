@@ -32,6 +32,7 @@ pub fn config(choices: Choices) -> Config {
     let home = std::env::var_os("HOME").map_or_else(|| PathBuf::from("."), PathBuf::from);
     let root = choices.root;
     Config {
+        languages: std::sync::Arc::new(kleene_core::languages::Registry::default()),
         endpoint: Endpoint {
             base_url: variable("BASE_URL").unwrap_or_else(|| DEFAULT_BASE_URL.into()),
             model: variable("MODEL").unwrap_or_else(|| DEFAULT_MODEL.into()),

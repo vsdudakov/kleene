@@ -5,7 +5,7 @@ pub mod files;
 mod memory;
 mod shell;
 
-use super::{CallContext, Effect, Outcome, ToolProvider, ToolSpec};
+use super::{CallContext, Effect, Outcome, ToolProvider, ToolSpec, ToolView};
 use crate::budget::Budget;
 use crate::code_index::CodeIndex;
 use crate::config::Limits;
@@ -16,6 +16,7 @@ use std::sync::{Arc, Mutex};
 
 pub struct Builtin {
     root: PathBuf,
+    languages: Arc<crate::languages::Registry>,
     sandbox: Option<crate::sandbox::Sandbox>,
     protect: Vec<String>,
     limits: Limits,
@@ -33,7 +34,16 @@ impl Builtin {
         index: Arc<dyn CodeIndex>,
         memory: Arc<Mutex<MemoryStore>>,
     ) -> Builtin {
-        Builtin { root, sandbox: None, protect, limits, budget, index, memory }
+        Builtin {
+            root,
+            languages: Arc::new(crate::languages::Registry::default()),
+            sandbox: None,
+            protect,
+            limits,
+            budget,
+            index,
+            memory,
+        }
     }
 }
 
@@ -69,7 +79,7 @@ const PAGE: usize = 60;
 impl Builtin {
     /// `literals` and `matches`: the harness's own searches, paged.
     fn candidates(&self, name: &str, args: &Value) -> Outcome {
-        use crate::engine::harness::candidates;
+        use crate::project::candidates;
         let list = |key: &str| -> Vec<String> {
             args.get(key)
                 .and_then(Value::as_array)
@@ -80,7 +90,14 @@ impl Builtin {
         let (offset, limit) = (number("offset", 0), number("limit", PAGE).clamp(1, PAGE));
         let files = crate::code_index::project_files(&self.root);
         let found = if name == "literals" {
-            Ok(candidates::literals(&self.root, &files, &list("globs"), &list("exclude_calls"), 2))
+            Ok(candidates::literals_with(
+                &self.languages,
+                &self.root,
+                &files,
+                &list("globs"),
+                &list("exclude_calls"),
+                2,
+            ))
         } else {
             let pattern = args.get("pattern").and_then(Value::as_str).unwrap_or_default();
             let literal = args.get("literal").and_then(Value::as_bool).unwrap_or(false);
@@ -93,6 +110,12 @@ impl Builtin {
             ),
             Err(why) => Outcome::failed(format!("The pattern does not parse: {why}")),
         }
+    }
+
+    /// Use the same language services as the session's harness.
+    pub fn with_languages(mut self, languages: Arc<crate::languages::Registry>) -> Self {
+        self.languages = languages;
+        self
     }
 
     /// Runs the model's shell commands in `sandbox`.
@@ -226,6 +249,15 @@ impl ToolProvider for Builtin {
                 ),
             ),
             spec(
+                "propose_check",
+                "Check proposal",
+                Execute,
+                Some("command"),
+                "Propose one regression check. Prefer source (an existing project file) and code (a check in its runtime language). For Rust, code is fn main() using project::<public API>; the adapter links the built crate and runs it in a temporary directory. For Python provide imports and assertions; for TypeScript/JavaScript use JavaScript importing the actual build output. Alternatively give program and literal args. The original check runs first, then this executable, before and after the repair. Do not repeat the original build/check or wrap code in shell quotes. Assert the required behavior without modifying files. Available only before acceptance.",
+                serde_json::to_value(schemars::schema_for!(crate::languages::probe::Proposal))
+                    .expect("schema serializes"),
+            ),
+            spec(
                 "agent_result",
                 "Agent result",
                 Observe,
@@ -260,12 +292,25 @@ impl ToolProvider for Builtin {
         ]
     }
 
+    fn prepare(&self, name: &str, args: &Value) -> Option<Result<Value, String>> {
+        if name != "propose_check" {
+            return None;
+        }
+        Some(
+            serde_json::from_value(args.clone())
+                .map_err(|e| format!("Invalid check proposal: {e}"))
+                .and_then(|proposal| crate::languages::probe::prepare(&self.languages, &self.root, proposal))
+                .and_then(|command| serde_json::to_value(command).map_err(|e| e.to_string())),
+        )
+    }
+
     fn call(&mut self, name: &str, args: &Value, context: &mut CallContext) -> Option<Outcome> {
         let outcome = match name {
             "read" => self.read(args, context),
             "edit" => self.edit(args, context),
             "write" => self.write(args, context),
             "shell" => self.shell(args, context),
+            "propose_check" => propose_check(args, context),
             "symbol" | "usages" | "implementations" | "outline" | "search" => self.lookup(name, args),
             "memory_get" | "memory_set" | "memory_replace" => self.remember(name, args),
             "todo" => todo(args),
@@ -275,6 +320,27 @@ impl ToolProvider for Builtin {
         };
         Some(outcome)
     }
+}
+
+fn propose_check(args: &Value, context: &mut CallContext) -> Outcome {
+    if !context.allow_check_proposal {
+        return Outcome::refused("Check proposals are only accepted during reproduction, before the check is pinned.");
+    }
+    let proposal: crate::artifacts::ProposedCheck = match serde_json::from_value(args.clone()) {
+        Ok(value) => value,
+        Err(e) => return Outcome::failed(format!("Invalid check proposal: {e}")),
+    };
+    if let Err(why) = proposal.validate() {
+        return Outcome::failed(why);
+    }
+    if context.proposed_check.is_some() {
+        return Outcome::failed("One check proposal at a time; wait for its result.");
+    }
+    context.proposed_check = Some(proposal);
+    Outcome::done(
+        "Check proposed. The harness will run it; it is not yet accepted evidence.",
+        ToolView::Summary("Regression check proposed".into()),
+    )
 }
 
 /// `todo`: the model's task list, shown to the person and echoed back short.

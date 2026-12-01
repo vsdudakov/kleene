@@ -623,3 +623,184 @@ model's tools go through providers.
 
 - `handoff` steps stop the run as `stuck` and say a stronger model is needed;
   a provider for another model would plug in as another `Model`.
+
+## Subprocess catalogue and pipelines (approved design, staged implementation)
+
+The experiment tests whether narrow subprocesses improve this model on Kleene
+coding tasks. External results motivate the experiment, not its outcome. Compare
+against the existing `fix` on identical development tasks before proceeding.
+The Russian review record is `docs/design/subprocess-catalog-plan.md` (v4).
+
+### Evidence and ports
+
+A subprocess is a bounded state machine with named input ports and output
+contracts for each outcome. Subprocess completion is not task success. A completed
+verification may report failures. A review can succeed by finding bugs.
+
+Artifacts have an ID, producer, scope, trust, snapshot and dependencies. Model
+outputs are proposals. Only the harness publishes confirmed observations; this
+confirms their provenance, not every semantic claim made by a model. Mandatory
+ports bind explicit artifact IDs. A step returns its outcome and output bindings;
+the engine validates them before making them available to successors. There is
+no implicit lookup of the latest value by type during execution.
+
+A `CheckSpec` pins a command, tests, configuration and helper inputs, identifies
+the requirement and preserves its baseline. A `CheckRun` records the spec ID,
+code snapshot, environment, outcome and diagnostic evidence. Runs are immutable
+historical facts. Edits invalidate their applicability to current code, not their
+truth about old code. Code edits preserve the spec; edits to the spec require
+re-acceptance on the retained baseline. Successful repair compares the *same*
+specification's failing baseline and passing final run.
+
+Ports require current, baseline or explicitly named snapshots. Before execution,
+validate type, scope, provenance and snapshot applicability. After execution,
+validate outputs. A check whose input tree changes while it executes cannot
+confirm that tree. Unknown dependencies conservatively mean the whole input tree.
+Snapshots retain bytes and modes, including uncommitted inputs, and materialize
+only into an empty workspace. Ignored configuration can be an input; build outputs
+and logs are not. Environment/tool identities are separate. Unsupported input
+kinds must fail explicitly. Sensitive snapshots stay local with restricted access.
+
+Execution (completed/interrupted/could-not-start) and relevance
+(uncertain/diagnostic-observed/requirement-matched) are independent. Compilation
+failure is a target outcome for a build check, but can prevent a test check from
+running. A successful model-written test alone does not prove the requirement.
+
+### Catalogue and templates
+
+| Area | Subprocesses | Responsibility |
+|---|---|---|
+| Understand | intake, clarify, explore, localize | Requirements, uncertainty, evidence-backed code locations |
+| Checks | check-select, accept-check, reproduce, test-write | Propose, execute and accept a pinned check |
+| Change | fix, refactor, bulk-edit, env-repair, docs | Patches; narrow environment recipes; docs only when required |
+| Quality | verify, review, audit | Current checks, cited findings, exhaustive enumeration |
+| Delivery | commit | Task-owned patch, exact verified tree, recoverable intent |
+| Service | summarize, handoff, plan | Evidence-based output, transfer package, execution-free preview |
+
+General git operations, PRs, conflict resolution, persistent memory updates and
+broad API migrations remain deferred. Existing narrow git operations keep their
+current entry points but must obey authority and invalidate affected evidence.
+
+Initial templates:
+
+- Existing failure: accept-check → localize → fix → verify → summarize.
+- Missing reproducer: localize → reproduce → fix → verify → summarize.
+- Feature: intake → localize → test-write → fix → verify → optional docs →
+  affected verification → review → corrections → verification → summarize.
+- Refactor: localize → refactor → verify → review → summarize.
+- Tests: localize → test-write → verify → summarize, with mutation grading.
+- Audit/review/question: audit/review/explore → summarize.
+
+Loading checks required ports on every reachable path, outcome coverage, bounded
+cycles, branch merge rules and a task success predicate. Runtime checks enforce
+actual artifact bindings. Project templates can override versioned built-ins,
+but cannot expand authority; display their selected origin.
+
+Repair failures lower a hypothesis's priority, not permanently exclude its file.
+Verification routes regressions to repair, environment failures to known recipes,
+ambiguity to clarification and external blockers to needs-input. Review findings
+first get a reproducer. Without one, finding repair needs an explicit resolved /
+still-present / inconclusive reassessment with evidence; omission from a later
+review is not resolution. All paths share a nonrenewable task budget and a
+cross-subprocess no-progress counter. Duplicate evidence does not count as progress.
+
+Task success for changes requires every mandatory current check to pass and no
+unresolved blocking finding. Timeout, not-run and inconclusive are not success.
+Partial audits list omissions and are not successful exhaustive audits.
+
+### Isolation, effects and code boundaries
+
+Start with one changing branch. Later branches share an immutable base, use
+separate workspaces and build outputs, return patches and evidence, and merge
+serially followed by aggregate verification. Merge conflicts and partial results
+have explicit outcomes. ForEach need not create a model agent. Separate limits
+control model requests, builds and writes.
+
+One authority policy gates files, commands and remote operations. Auto mode is
+not publication consent. Previously granted publication permission remains valid.
+Commit intent records original HEAD, target ref, expected tree and task patch.
+Recovery checks parent, tree and ref; concurrent ref movement is a conflict.
+Construct the index from the task patch, reject overlapping foreign edits and
+verify the actual commit inputs when they differ from the checked workspace.
+
+Keep the existing engine. FlowSubprocess supplies the bounded TOML machine;
+TaskState owns evidence; RunContext supplies services. Introduce traits and wrappers when they clarify responsibility, reduce coupling
+or simplify extension, even with one implementation. LanguageAdapter is a facade over
+small language capabilities. Candidate policies, locators, checks, workspace,
+authority and event sinks remain separate responsibilities. No generic framework
+rewrite precedes the first paired measurement.
+
+### Delivery gates and evaluation
+
+A0 records audit results and a contemporaneous development baseline (at least
+three repetitions per task). P0 adds one sequential evidence-aware fix pipeline.
+P1 adds test writing and classified recovery; P2 isolates branches and bulk edits;
+P3 adds routing and the remaining initial templates; P4 adds recoverable commit;
+P5 evaluates the frozen system on held-out tasks and external baselines.
+
+P0 retains the following acceptance gates (on 2026-12-01 the user authorized P1–P5 implementation to proceed while P0 is improved): paired success difference estimate ≥ −2 pp,
+lower 95% task-bootstrap bound ≥ −5 pp, false-done rate no worse, total tokens of
+all runs per success ≤ 1.20× baseline, p50 ≤ 1.25× and p95 ≤ 1.40×, and all defined
+interruption scenarios correct. Failed tasks and timeouts remain in time/cost
+metrics. Replicates stay grouped by task; mismatched tasks/repetitions invalidate
+the gate. No successes means no accepted cost estimate. Held-out data never tunes
+these thresholds. Ablations and the original baseline accompany evaluation.
+
+Implementation status is tracked in TASKS.md. The design above is a delivery
+contract, not a claim that all catalogue entries already exist.
+
+### Current integration boundary
+
+The executable `fix-pipeline` is an opt-in sequential flow on the existing engine.
+Its accepted check, check runs and locations are published through
+`Checked<HarnessSubprocess<_>>`. `subprocess::machine::FlowSubprocess` provides the
+bounded, typed-port TOML machine; it is not yet the session's top-level dispatcher.
+This distinction matters: a compiling machine registry is not the complete task
+catalog or an agent planner.
+
+```mermaid
+flowchart TD
+  Session[Session and user interface] --> Engine[Existing flow engine]
+  Engine --> Model[Model requests]
+  Engine --> Tools[Tool execution and permission gate]
+  Engine --> Analysis[Project analysis]
+  Analysis --> Languages[LanguageAdapter registry]
+  Tools --> Languages
+  Engine --> Evidence[P0 evidence bridge]
+  Evidence --> Checked[Checked subprocess publication]
+  Checked --> State[TaskState and recoverable snapshots]
+  FSM[Bounded FlowSubprocess FSM] --> Checked
+```
+
+Concrete language adapters live in separate modules. Shared lexical scanning,
+import traversal and project metadata live below the engine. Adding an adapter
+through `Config.languages` affects source selection, literals, command-to-source
+mapping, diagnostics and the session's repository description. Unsupported
+capabilities retain their explicit empty/default behavior; build discovery for a
+language does not imply complete semantic support.
+
+When the initial check passes but the requested behavior is missing, reproduction
+may propose an additional command through `propose_check`. The proposal uses the
+command permission gate and does not itself create confirmed evidence. The
+harness runs the original check first, then the additional program with literal
+`args`, under the configured sandbox. No shell interpolates the additional
+arguments; the original obligation cannot disappear. A failing accepted check
+pins both commands and its protected inputs for subsequent repairs. A malformed
+reproducer is not pinned; a build/import failure may be relevant when the task
+explicitly asks to repair that build/import. This routing hint does not upgrade
+relevance to `RequirementMatched`.
+
+Contract registration rejects duplicate ports, malformed names and empty outcome
+sets. Harness outputs carry an explicit snapshot identity. The common publisher
+validates the entire output set before publishing it, preserving baseline and
+historical identities instead of relabelling them with the current snapshot.
+The reproduction role is an explicit flow field; prompt filenames do not select
+engine behavior. Model-call exhaustion still permits deterministic verification
+of the final allowed edit; the wall-clock deadline remains global.
+
+Source probes are prepared through `LanguageAdapter`: Python and JavaScript use
+literal runtime arguments; Rust compiles a probe against one unambiguous built
+library and runs it in a temporary directory. Preparation performs reads only;
+the permission gate sees the prepared executable plan before it can run. The
+original check remains mandatory. Compilation and execution share the deadline
+and sandbox. Unsupported or ambiguous build layouts require an explicit command.

@@ -6,6 +6,7 @@
 pub mod expr;
 pub mod facts;
 mod library;
+pub mod pipeline;
 
 pub use library::Library;
 
@@ -56,10 +57,12 @@ pub enum Harness {
     Audit,
     /// The audit's search, judged in parts; the findings kept by the harness.
     AuditCollect,
+    /// Renders the harness-owned findings without dropping entries.
+    AuditReport,
 }
 
 impl Harness {
-    const ALL: [(&'static str, Harness); 15] = [
+    const ALL: [(&'static str, Harness); 16] = [
         ("check", Harness::Check),
         ("gather", Harness::Gather),
         ("context", Harness::Context),
@@ -74,6 +77,7 @@ impl Harness {
         ("mutants", Harness::Mutants),
         ("git_state", Harness::GitState),
         ("audit", Harness::AuditCollect),
+        ("audit_report", Harness::AuditReport),
         ("audit_review", Harness::Audit),
     ];
 
@@ -82,8 +86,18 @@ impl Harness {
     }
 }
 
+/// Execution role is part of the typed flow, independent of prompt filenames.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelRole {
+    #[default]
+    Act,
+    Reproduce,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ModelStep {
+    pub role: ModelRole,
     pub tools: Vec<String>,
     /// A prompt fragment told once, the first time the state is entered.
     pub prompt: Option<String>,
@@ -143,6 +157,7 @@ pub enum ContextPart {
 
 #[derive(Clone, Debug)]
 pub struct Flow {
+    pub pipeline: Option<pipeline::Policy>,
     pub name: String,
     /// The fragment that opens the system prompt.
     pub system: String,
@@ -181,6 +196,7 @@ pub enum FlowError {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawFlow {
+    pipeline: Option<pipeline::Policy>,
     name: String,
     system: String,
     #[serde(default)]
@@ -195,6 +211,8 @@ struct RawFlow {
 #[serde(deny_unknown_fields)]
 struct RawState {
     step: String,
+    #[serde(default)]
+    role: ModelRole,
     #[serde(default)]
     tools: Vec<String>,
     prompt: Option<String>,
@@ -253,7 +271,15 @@ pub fn compile(name: &str, text: &str, known: &Known<'_>) -> Result<Flow, FlowEr
     if !problems.is_empty() {
         return Err(FlowError::Invalid { name: raw.name, problems });
     }
-    Ok(Flow { name: raw.name, system: raw.system, context, start: raw.start, states, rules })
+    let flow =
+        Flow { pipeline: raw.pipeline, name: raw.name, system: raw.system, context, start: raw.start, states, rules };
+    if let Some(policy) = &flow.pipeline {
+        let problems = policy.validate(&flow);
+        if !problems.is_empty() {
+            return Err(FlowError::Invalid { name: flow.name.clone(), problems });
+        }
+    }
+    Ok(flow)
 }
 
 fn states_of(raw: &RawFlow, known: &Known<'_>, problems: &mut Vec<String>) -> BTreeMap<String, Step> {
@@ -274,6 +300,9 @@ fn states_of(raw: &RawFlow, known: &Known<'_>, problems: &mut Vec<String>) -> BT
 }
 
 fn step_of(s: &RawState, known: &Known<'_>) -> Result<Step, String> {
+    if s.role != ModelRole::Act && s.step != "model" {
+        return Err("only a model step may declare a model role".into());
+    }
     if let Some(h) = s.step.strip_prefix("harness:") {
         return Harness::named(h).map(Step::Harness).ok_or_else(|| {
             let names: Vec<_> = Harness::ALL.iter().map(|(n, _)| *n).collect();
@@ -300,6 +329,7 @@ fn model_step(s: &RawState, known: &Known<'_>) -> Result<ModelStep, String> {
         return Err("`samples` is at least 1".into());
     }
     Ok(ModelStep {
+        role: s.role,
         tools: s.tools.clone(),
         prompt: s.prompt.clone(),
         effort: s.effort.as_deref().map(str::parse).transpose()?,

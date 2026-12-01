@@ -16,6 +16,8 @@ use std::time::Duration;
 #[derive(Clone, Debug, Default)]
 pub struct AgentRun {
     pub answer: String,
+    /// Explicit completion status when the runner provides one.
+    pub reported_done: Option<bool>,
     /// The agent stopped without finishing (stuck, refused, failed).
     pub gave_up: bool,
     pub timed_out: bool,

@@ -1,0 +1,546 @@
+//! The engine end to end with a scripted model: the fix flow and the chat flow.
+
+use kleene_core::budget::Budget;
+use kleene_core::code_index::{CodeIndex, Hit};
+use kleene_core::config::{Config, Endpoint, Limits, Mode};
+use kleene_core::events::{Answer, Event, Status};
+use kleene_core::memory::MemoryDirs;
+use kleene_core::model::{Delta, Effort, Model, ModelError, Reply, Request, ToolCall};
+use kleene_core::{Interrupt, Io, Session};
+use serde_json::json;
+use std::fs;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+
+struct Scripted {
+    replies: Mutex<Vec<Reply>>,
+    seen: Arc<Mutex<Vec<(usize, Effort)>>>,
+}
+
+impl Model for Scripted {
+    fn name(&self) -> &'static str {
+        "scripted"
+    }
+
+    fn complete(&self, request: &Request<'_>, _: &Interrupt, on: &mut dyn FnMut(&Delta)) -> Result<Reply, ModelError> {
+        self.seen.lock().unwrap().push((request.messages.len(), request.effort));
+        on(&Delta::Text("x".into()));
+        let mut replies = self.replies.lock().unwrap();
+        Ok(if replies.is_empty() {
+            Reply { content: "Nothing more.".into(), ..Reply::default() }
+        } else {
+            replies.remove(0)
+        })
+    }
+}
+
+struct NoIndex;
+
+impl CodeIndex for NoIndex {
+    fn symbol(&self, _: &str) -> Vec<Hit> {
+        Vec::new()
+    }
+    fn usages(&self, _: &str) -> Vec<Hit> {
+        Vec::new()
+    }
+    fn implementations(&self, _: &str) -> Vec<Hit> {
+        Vec::new()
+    }
+    fn outline(&self, _: &str) -> Vec<String> {
+        Vec::new()
+    }
+    fn search(&self, _: &str) -> Vec<Hit> {
+        Vec::new()
+    }
+}
+
+#[derive(Default)]
+struct Recorder {
+    events: Vec<Event>,
+}
+
+impl Io for Recorder {
+    fn emit(&mut self, event: Event) {
+        self.events.push(event);
+    }
+    fn answer(&mut self, _: u64) -> Answer {
+        Answer::Yes
+    }
+    fn mode(&mut self) -> Mode {
+        Mode::Ask
+    }
+}
+
+fn config(root: &Path, check: &str) -> Config {
+    Config {
+        root: root.to_path_buf(),
+        languages: std::sync::Arc::new(kleene_core::languages::Registry::default()),
+        endpoint: Endpoint { base_url: "http://127.0.0.1:9".into(), model: "scripted".into() },
+        effort: Effort::Medium,
+        budget: Budget::default(),
+        limits: Limits::default(),
+        memory: MemoryDirs::for_project(&root.join(".home"), root),
+        flow_dirs: Vec::new(),
+        runs_dir: Some(root.join(".kleene/runs")),
+        check: Some(check.into()),
+        protect: Vec::new(),
+        mode: Mode::Ask,
+        split: kleene_core::config::SplitConfig::default(),
+        instructions: Vec::new(),
+        sessions_dir: None,
+        settings_files: Vec::new(),
+        command_dirs: Vec::new(),
+        replay_reasoning: false,
+        web: false,
+        samples: Some(1),
+        sandbox: None,
+        max_agents: 4,
+        scratch_dir: Some(root.join("..").join(format!("{}-samples", root.file_name().unwrap().to_string_lossy()))),
+    }
+}
+
+fn call(id: &str, name: &str, args: &serde_json::Value) -> ToolCall {
+    ToolCall { id: id.into(), name: name.into(), arguments: args.to_string() }
+}
+
+type Seen = Arc<Mutex<Vec<(usize, Effort)>>>;
+
+fn session(root: &Path, check: &str, replies: Vec<Reply>) -> (Session, Seen) {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let model = Box::new(Scripted { replies: Mutex::new(replies), seen: Arc::clone(&seen) });
+    (Session::with_parts(config(root, check), model, Arc::new(NoIndex), Vec::new()), seen)
+}
+
+#[test]
+fn pipeline_repairs_with_a_historical_red_and_current_green_check() {
+    let tmp = tempfile::tempdir().unwrap();
+    fs::write(tmp.path().join("a.txt"), "broken").unwrap();
+    let edit = Reply {
+        tool_calls: vec![call("1", "edit", &json!({"path":"a.txt","old":"broken","new":"fixed"}))],
+        ..Reply::default()
+    };
+    let (mut session, _) = session(tmp.path(), "grep -q fixed a.txt || (echo 'FAIL a.txt'; exit 1)", vec![edit]);
+    let result = session.run("fix-pipeline", "Fix a.txt", &mut Recorder::default(), &Interrupt::default());
+    assert_eq!(result.status, Status::Done, "{result:?}");
+    let evidence: Vec<_> = fs::read_dir(tmp.path().join(".kleene/evidence")).unwrap().flatten().collect();
+    assert_eq!(evidence.len(), 1);
+    let text = fs::read_to_string(evidence[0].path()).unwrap();
+    assert!(text.contains("base_run"));
+    let journal: kleene_core::engine::pipeline::Evidence = serde_json::from_str(&text).unwrap();
+    let spec = journal
+        .state
+        .resolve(
+            &journal.ports,
+            "spec",
+            kleene_core::artifacts::Kind::CheckSpec,
+            kleene_core::artifacts::At::Historical,
+        )
+        .unwrap();
+    let kleene_core::artifacts::Artifact::CheckSpec(spec) = &spec.value else { panic!("wrong artifact") };
+    assert_eq!(journal.state.snapshot(&spec.base).unwrap().files["a.txt"].bytes, b"broken");
+}
+
+#[test]
+fn pipeline_cannot_weaken_the_test_it_created() {
+    let tmp = tempfile::tempdir().unwrap();
+    fs::write(tmp.path().join("a.txt"), "broken").unwrap();
+    let write = Reply {
+        tool_calls: vec![call(
+            "1",
+            "write",
+            &json!({"path":"test_a.py", "content":"from pathlib import Path\nassert Path('a.txt').read_text() == 'fixed'\n"}),
+        )],
+        ..Reply::default()
+    };
+    let weaken = Reply {
+        tool_calls: vec![call("2", "edit", &json!({"path":"test_a.py","old":"'fixed'","new":"'broken'"}))],
+        ..Reply::default()
+    };
+    let (mut session, _) = session(tmp.path(), "if test -f test_a.py; then python3 test_a.py; fi", vec![write, weaken]);
+    let result = session.run("fix-pipeline", "Fix a.txt", &mut Recorder::default(), &Interrupt::default());
+    assert_ne!(result.status, Status::Done, "{result:?}");
+    assert!(fs::read_to_string(tmp.path().join("test_a.py")).unwrap().contains("'fixed'"));
+}
+
+#[test]
+fn a_green_check_without_reproduction_cannot_finish_a_requested_change() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut session, _) = session(tmp.path(), "true", vec![]);
+    let result = session.run("fix-pipeline", "Add a missing feature", &mut Recorder::default(), &Interrupt::default());
+    assert_eq!(result.status, Status::Stuck, "{result:?}");
+}
+
+#[test]
+fn an_interrupted_check_cannot_publish_success() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut session, _) = session(tmp.path(), "sleep 3", vec![]);
+    let interrupt = Interrupt::default();
+    let cancel = interrupt.clone();
+    let thread = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        cancel.raise();
+    });
+    let result = session.run("fix-pipeline", "Fix it", &mut Recorder::default(), &interrupt);
+    thread.join().unwrap();
+    assert_eq!(result.status, Status::Cancelled);
+    assert!(!tmp.path().join(".kleene/evidence").exists());
+}
+
+#[test]
+fn an_audit_that_exhausted_its_budget_reports_partial_not_done() {
+    let tmp = tempfile::tempdir().unwrap();
+    fs::write(tmp.path().join("a.py"), "print('message')\n").unwrap();
+    let plan = Reply {
+        content: "Search: matches print\nGlobs: *.py\nJudge: is this a print call?".into(),
+        ..Reply::default()
+    };
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let model = Box::new(Scripted { replies: Mutex::new(vec![plan]), seen });
+    let mut config = config(tmp.path(), "true");
+    config.limits.audit_calls = 0;
+    let mut session = Session::with_parts(config, model, Arc::new(NoIndex), Vec::new());
+    let result = session.run("audit", "Find all print calls", &mut Recorder::default(), &Interrupt::default());
+    assert_eq!(result.status, Status::Stuck);
+    assert!(result.answer.contains("Partial audit"), "{result:?}");
+}
+
+#[test]
+fn reproduction_and_repair_use_the_same_accepted_test() {
+    let tmp = tempfile::tempdir().unwrap();
+    fs::write(tmp.path().join("a.txt"), "broken").unwrap();
+    let write = Reply {
+        tool_calls: vec![call(
+            "1",
+            "write",
+            &json!({"path":"test_a.py", "content":"from pathlib import Path\nassert Path('a.txt').read_text() == 'fixed'\n"}),
+        )],
+        ..Reply::default()
+    };
+    let repair = Reply {
+        tool_calls: vec![call("2", "edit", &json!({"path":"a.txt","old":"broken","new":"fixed"}))],
+        ..Reply::default()
+    };
+    let (mut session, _) = session(tmp.path(), "if test -f test_a.py; then python3 test_a.py; fi", vec![write, repair]);
+    let result = session.run("fix-pipeline", "Fix a.txt", &mut Recorder::default(), &Interrupt::default());
+    assert_eq!(result.status, Status::Done, "{result:?}");
+    assert_eq!(result.stats.model_calls, 2);
+}
+
+#[test]
+fn a_command_reproduces_without_writing_to_protected_tests() {
+    let tmp = tempfile::tempdir().unwrap();
+    fs::create_dir(tmp.path().join("tests")).unwrap();
+    fs::write(tmp.path().join("tests/original.sh"), "test -f value.txt\n").unwrap();
+    fs::write(tmp.path().join("value.txt"), "broken").unwrap();
+    let propose = Reply {
+        tool_calls: vec![call(
+            "1",
+            "propose_check",
+            &json!({"program":"sh", "args":["-c", "grep -q fixed value.txt || (echo 'assertion failed: expected fixed'; exit 1)"]}),
+        )],
+        ..Reply::default()
+    };
+    let repair = Reply {
+        tool_calls: vec![call("2", "edit", &json!({"path":"value.txt","old":"broken","new":"fixed"}))],
+        ..Reply::default()
+    };
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let model = Box::new(Scripted { replies: Mutex::new(vec![propose, repair]), seen });
+    let mut config = config(tmp.path(), "sh tests/original.sh");
+    config.protect = vec!["tests/*".into()];
+    let mut session = Session::with_parts(config, model, Arc::new(NoIndex), Vec::new());
+    let result = session.run("fix-pipeline", "Fix value.txt", &mut Recorder::default(), &Interrupt::default());
+    assert_eq!(result.status, Status::Done, "{result:?}");
+    assert_eq!(fs::read_to_string(tmp.path().join("tests/original.sh")).unwrap(), "test -f value.txt\n");
+    assert_eq!(fs::read_dir(tmp.path().join("tests")).unwrap().count(), 1);
+}
+
+#[test]
+fn a_proposed_check_cannot_replace_the_original_obligation() {
+    let tmp = tempfile::tempdir().unwrap();
+    fs::write(tmp.path().join("value.txt"), "keep broken").unwrap();
+    let propose = Reply {
+        tool_calls: vec![call(
+            "1",
+            "propose_check",
+            &json!({"program":"sh", "args":["-c", "grep -q fixed value.txt || (echo 'assertion failed'; exit 1)"]}),
+        )],
+        ..Reply::default()
+    };
+    let repair = Reply {
+        tool_calls: vec![call("2", "edit", &json!({"path":"value.txt","old":"keep broken","new":"fixed"}))],
+        ..Reply::default()
+    };
+    let (mut session, _) =
+        session(tmp.path(), "grep -q keep value.txt || (echo 'assertion failed: keep'; exit 1)", vec![propose, repair]);
+    let result = session.run(
+        "fix-pipeline",
+        "Fix value.txt while retaining keep",
+        &mut Recorder::default(),
+        &Interrupt::default(),
+    );
+    assert_ne!(result.status, Status::Done, "{result:?}");
+}
+
+#[test]
+fn a_broken_reproducer_is_not_pinned_and_can_be_replaced() {
+    let tmp = tempfile::tempdir().unwrap();
+    fs::write(tmp.path().join("value.txt"), "broken").unwrap();
+    let replies = vec![
+        Reply {
+            tool_calls: vec![call(
+                "1",
+                "propose_check",
+                &json!({"program":"sh", "args":["-c", "echo 'SyntaxError: invalid reproduction'; exit 1"]}),
+            )],
+            ..Reply::default()
+        },
+        Reply {
+            tool_calls: vec![call(
+                "2",
+                "propose_check",
+                &json!({"program":"sh", "args":["-c", "grep -q fixed value.txt || (echo 'assertion failed'; exit 1)"]}),
+            )],
+            ..Reply::default()
+        },
+        Reply {
+            tool_calls: vec![call("3", "edit", &json!({"path":"value.txt","old":"broken","new":"fixed"}))],
+            ..Reply::default()
+        },
+    ];
+    let (mut session, _) = session(tmp.path(), "test -f value.txt", replies);
+    let result = session.run("fix-pipeline", "Fix value.txt", &mut Recorder::default(), &Interrupt::default());
+    assert_eq!(result.status, Status::Done, "{result:?}");
+}
+
+#[test]
+fn a_check_that_changes_protected_inputs_is_refused_and_restored() {
+    let tmp = tempfile::tempdir().unwrap();
+    fs::write(tmp.path().join("original.txt"), "original").unwrap();
+    let propose = Reply {
+        tool_calls: vec![call(
+            "1",
+            "propose_check",
+            &json!({"program":"sh", "args":["-c", "echo tampered > original.txt; exit 1"]}),
+        )],
+        ..Reply::default()
+    };
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let model = Box::new(Scripted { replies: Mutex::new(vec![propose]), seen });
+    let mut config = config(tmp.path(), "true");
+    config.protect = vec!["original.txt".into()];
+    let mut session = Session::with_parts(config, model, Arc::new(NoIndex), Vec::new());
+    let result = session.run("fix-pipeline", "Fix original.txt", &mut Recorder::default(), &Interrupt::default());
+    assert_eq!(result.status, Status::Stuck);
+    assert!(result.reason.unwrap().contains("protected inputs"));
+    assert_eq!(fs::read_to_string(tmp.path().join("original.txt")).unwrap(), "original");
+}
+
+#[test]
+fn a_denied_check_proposal_does_not_execute() {
+    struct Deny;
+    impl Io for Deny {
+        fn emit(&mut self, _: Event) {}
+        fn answer(&mut self, _: u64) -> Answer {
+            Answer::No { say: None }
+        }
+        fn mode(&mut self) -> Mode {
+            Mode::Ask
+        }
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let propose = Reply {
+        tool_calls: vec![call(
+            "1",
+            "propose_check",
+            &json!({"program":"sh", "args":["-c", "touch forbidden.txt; exit 1"]}),
+        )],
+        ..Reply::default()
+    };
+    let (mut session, _) = session(tmp.path(), "true", vec![propose]);
+    let result = session.run("fix-pipeline", "Add missing behavior", &mut Deny, &Interrupt::default());
+    assert_ne!(result.status, Status::Done);
+    assert!(!tmp.path().join("forbidden.txt").exists());
+}
+
+#[test]
+fn regression_check_arguments_preserve_dollars_and_quotes() {
+    let tmp = tempfile::tempdir().unwrap();
+    fs::write(tmp.path().join("value.txt"), "broken").unwrap();
+    let code = "from pathlib import Path; assert Path('value.txt').read_text() == '$1.05'";
+    let propose = Reply {
+        tool_calls: vec![call("1", "propose_check", &json!({"program":"python3","args":["-c",code]}))],
+        ..Reply::default()
+    };
+    let repair = Reply {
+        tool_calls: vec![call("2", "edit", &json!({"path":"value.txt","old":"broken","new":"$1.05"}))],
+        ..Reply::default()
+    };
+    let (mut session, _) = session(tmp.path(), "test -f value.txt", vec![propose, repair]);
+    let result = session.run("fix-pipeline", "Fix the value", &mut Recorder::default(), &Interrupt::default());
+    assert_eq!(result.status, Status::Done, "{result:?}");
+}
+
+#[test]
+fn the_last_allowed_model_call_can_still_be_verified() {
+    let tmp = tempfile::tempdir().unwrap();
+    fs::write(tmp.path().join("value.txt"), "broken").unwrap();
+    let flows = tmp.path().join("flows");
+    fs::create_dir(&flows).unwrap();
+    let flow = include_str!("../flows/fix-pipeline.toml")
+        .replace("max_calls = 16", "max_calls = 1")
+        .replace("max_no_progress = 8", "max_no_progress = 1");
+    fs::write(flows.join("fix-pipeline.toml"), flow).unwrap();
+    let repair = Reply {
+        tool_calls: vec![call("1", "edit", &json!({"path":"value.txt","old":"broken","new":"fixed"}))],
+        ..Reply::default()
+    };
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let model = Box::new(Scripted { replies: Mutex::new(vec![repair]), seen });
+    let mut config = config(tmp.path(), "grep -q fixed value.txt || (echo 'assertion failed'; exit 1)");
+    config.flow_dirs = vec![flows];
+    let mut session = Session::with_parts(config, model, Arc::new(NoIndex), Vec::new());
+    let result = session.run("fix-pipeline", "Fix value.txt", &mut Recorder::default(), &Interrupt::default());
+    assert_eq!(result.status, Status::Done, "{result:?}");
+    assert_eq!(result.stats.model_calls, 1);
+}
+
+#[test]
+fn reproduction_uses_a_typed_role_and_forces_a_check_after_bounded_exploration() {
+    struct Watch {
+        inner: Scripted,
+        calls: Mutex<usize>,
+    }
+    impl Model for Watch {
+        fn name(&self) -> &'static str {
+            "watch"
+        }
+        fn complete(
+            &self,
+            request: &Request<'_>,
+            interrupt: &Interrupt,
+            on: &mut dyn FnMut(&Delta),
+        ) -> Result<Reply, ModelError> {
+            let mut calls = self.calls.lock().unwrap();
+            *calls += 1;
+            if *calls == 4 {
+                let tools = request.tools.as_array().unwrap();
+                assert_eq!(tools.len(), 1, "{tools:?}");
+                assert_eq!(tools[0]["function"]["name"], "propose_check");
+                assert!(request.require_tool);
+            }
+            if *calls == 5 {
+                assert!(request.messages.iter().all(|m| m["role"] == "system" || m["role"] == "user"));
+                let context =
+                    request.messages.iter().map(|m| m["content"].as_str().unwrap_or_default()).collect::<String>();
+                assert!(context.contains("accepted regression check"));
+                assert!(context.contains("assert Path('value.txt').read_text() == 'fixed'"));
+            }
+            if *calls == 6 {
+                let result =
+                    request.messages.iter().rev().find(|m| m["role"] == "tool").unwrap()["content"].as_str().unwrap();
+                assert!(result.contains("broken"), "{result}");
+                assert!(!result.contains("exact call before"));
+            }
+            self.inner.complete(request, interrupt, on)
+        }
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    for name in ["value.txt", "a.py", "b.py", "c.py"] {
+        fs::write(tmp.path().join(name), "broken").unwrap();
+    }
+    let mut replies: Vec<_> = ["a.py", "b.py", "c.py"]
+        .iter()
+        .enumerate()
+        .map(|(i, path)| Reply {
+            tool_calls: vec![call(&i.to_string(), "read", &json!({"path":path}))],
+            ..Reply::default()
+        })
+        .collect();
+    replies.push(Reply {
+        tool_calls: vec![call(
+            "check",
+            "propose_check",
+            &json!({"program":"python3", "args":["-c",
+            "from pathlib import Path; assert Path('value.txt').read_text() == 'fixed'"]}),
+        )],
+        ..Reply::default()
+    });
+    replies.push(Reply { tool_calls: vec![call("read-again", "read", &json!({"path":"a.py"}))], ..Reply::default() });
+    replies.push(Reply {
+        tool_calls: vec![call("repair", "edit", &json!({"path":"value.txt","old":"broken","new":"fixed"}))],
+        ..Reply::default()
+    });
+    let flows = tmp.path().join("flows");
+    fs::create_dir(&flows).unwrap();
+    // Behavior depends on the role, not on a particular prompt filename.
+    fs::write(
+        flows.join("fix-pipeline.toml"),
+        include_str!("../flows/fix-pipeline.toml").replace("prompt = \"reproduce-pipeline.md\"", ""),
+    )
+    .unwrap();
+    let model = Box::new(Watch {
+        inner: Scripted { replies: Mutex::new(replies), seen: Arc::new(Mutex::new(Vec::new())) },
+        calls: Mutex::new(0),
+    });
+    let mut cfg = config(tmp.path(), "test -f value.txt");
+    cfg.flow_dirs = vec![flows];
+    let mut session = Session::with_parts(cfg, model, Arc::new(NoIndex), Vec::new());
+    let result = session.run("fix-pipeline", "Fix value.txt", &mut Recorder::default(), &Interrupt::default());
+    assert_eq!(result.status, Status::Done, "{result:?}");
+    assert_eq!(result.stats.model_calls, 6);
+}
+
+#[test]
+fn a_node_module_lookup_failure_does_not_pin_a_broken_reproducer() {
+    let tmp = tempfile::tempdir().unwrap();
+    fs::write(tmp.path().join("value.txt"), "broken").unwrap();
+    let bad = Reply {
+        tool_calls: vec![call(
+            "bad",
+            "propose_check",
+            &json!({"program":"python3", "args":["-c",
+        "import sys; print(\"Error: Cannot find module './dist/wrong'\"); sys.exit(1)"]}),
+        )],
+        ..Reply::default()
+    };
+    let good = Reply {
+        tool_calls: vec![call(
+            "good",
+            "propose_check",
+            &json!({"program":"python3", "args":["-c",
+        "from pathlib import Path; assert Path('value.txt').read_text() == 'fixed'"]}),
+        )],
+        ..Reply::default()
+    };
+    let repair = Reply {
+        tool_calls: vec![call("repair", "edit", &json!({"path":"value.txt", "old":"broken", "new":"fixed"}))],
+        ..Reply::default()
+    };
+    let (mut session, _) = session(tmp.path(), "test -f value.txt", vec![bad, good, repair]);
+    let result = session.run("fix-pipeline", "Fix value.txt", &mut Recorder::default(), &Interrupt::default());
+    assert_eq!(result.status, Status::Done, "{result:?}");
+    assert_eq!(result.stats.model_calls, 3);
+}
+
+#[test]
+fn source_probe_runs_through_the_language_adapter_and_original_obligation() {
+    let tmp = tempfile::tempdir().unwrap();
+    fs::write(tmp.path().join("value.py"), "def value(): return 1\n").unwrap();
+    let probe = Reply {
+        tool_calls: vec![call(
+            "probe",
+            "propose_check",
+            &json!({"source":"value.py",
+        "code":"from value import value; assert value() == 2"}),
+        )],
+        ..Reply::default()
+    };
+    let repair = Reply {
+        tool_calls: vec![call("repair", "edit", &json!({"path":"value.py", "old":"return 1", "new":"return 2"}))],
+        ..Reply::default()
+    };
+    let (mut session, _) = session(tmp.path(), "test -f value.py", vec![probe, repair]);
+    let result = session.run("fix-pipeline", "Fix value()", &mut Recorder::default(), &Interrupt::default());
+    assert_eq!(result.status, Status::Done, "{result:?}");
+}

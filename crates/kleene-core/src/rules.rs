@@ -4,7 +4,7 @@
 //! `cmd:*` is a prefix, a pattern with `*` is a glob, anything else is exact.
 //! Deny wins over allow, and over every mode.
 
-use crate::tools::builtin::files::glob_match;
+use crate::workspace::paths::glob_match;
 use serde_json::{Value, json};
 use std::fs;
 use std::path::{Path, PathBuf};

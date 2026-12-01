@@ -83,6 +83,9 @@ pub struct RunRecord {
     pub agent: String,
     pub run: usize,
     pub passed: bool,
+    /// The agent explicitly declared successful completion; None for legacy/unknown runners.
+    #[serde(default)]
+    pub reported_done: Option<bool>,
     pub failure: Option<Failure>,
     pub wall_s: f64,
     pub model_s: f64,

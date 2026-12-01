@@ -1,5 +1,11 @@
 /target
 __pycache__/
 .slm/
-bench/results/logs/
+/bench/results/
 .kleene/
+
+.env
+.env.*
+!.env.example
+.DS_Store
+.worktrees/

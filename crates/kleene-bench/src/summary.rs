@@ -160,6 +160,7 @@ mod tests {
             agent: "a".into(),
             run: 1,
             passed,
+            reported_done: Some(passed),
             failure: (!passed).then_some(Failure::CheckFails),
             wall_s: wall,
             model_s: wall / 2.0,

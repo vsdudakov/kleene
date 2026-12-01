@@ -21,10 +21,7 @@ max_tokens = 1024
 step = "harness:audit"
 
 [states.report]
-step = "model"
-tools = []
-read_only = true
-max_tokens = 8192
+step = "harness:audit_report"
 
 [[rules]]
 from = "context"

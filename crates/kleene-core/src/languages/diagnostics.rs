@@ -5,27 +5,11 @@ use std::path::Path;
 
 /// The command that checks `path`, run in the project root.
 pub fn command_for(root: &Path, path: &str, has: &dyn Fn(&str) -> bool) -> Option<String> {
-    let ext = Path::new(path).extension()?.to_string_lossy().into_owned();
-    match ext.as_str() {
-        "rs" => {
-            let dir = nearest(root, path, "Cargo.toml")?;
-            let manifest = std::fs::read_to_string(root.join(&dir).join("Cargo.toml")).ok()?;
-            let name = manifest.parse::<toml::Table>().ok()?.get("package")?.get("name")?.as_str()?.to_string();
-            Some(format!("cargo check -q --message-format short -p {name}"))
-        }
-        "ts" | "tsx" => {
-            let dir = nearest(root, path, "tsconfig.json")?;
-            let project = if dir.is_empty() { ".".to_string() } else { dir };
-            Some(format!("npx tsc --noEmit -p {project}"))
-        }
-        "py" if has("ruff") => Some(format!("ruff check --output-format concise {path}")),
-        "py" => Some(format!("python3 -m py_compile {path}")),
-        _ => None,
-    }
+    crate::languages::Registry::default().for_path(path)?.diagnostics(root, path, has)
 }
 
 /// The directory (relative to the root) nearest above `path` that holds `file`.
-fn nearest(root: &Path, path: &str, file: &str) -> Option<String> {
+pub(crate) fn nearest(root: &Path, path: &str, file: &str) -> Option<String> {
     let mut dir = Path::new(path).parent();
     while let Some(d) = dir {
         if root.join(d).join(file).is_file() {

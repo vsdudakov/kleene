@@ -220,6 +220,16 @@ pub fn mentions(root: &Path, text: &str) -> Mentions {
 
 /// The context block for a message, and the files shown in it whole.
 pub fn attach(root: &Path, text: &str, index: &dyn CodeIndex, whole_lines: usize) -> (String, Vec<String>) {
+    attach_with(&crate::languages::Registry::default(), root, text, index, whole_lines)
+}
+
+pub fn attach_with(
+    languages: &crate::languages::Registry,
+    root: &Path,
+    text: &str,
+    index: &dyn CodeIndex,
+    whole_lines: usize,
+) -> (String, Vec<String>) {
     let m = mentions(root, text);
     let mut parts = Vec::new();
     let mut whole = Vec::new();
@@ -246,7 +256,7 @@ pub fn attach(root: &Path, text: &str, index: &dyn CodeIndex, whole_lines: usize
     }
     if m.paths.is_empty() && asks_for_change(text) && !asks_for_operation(text) {
         let files = crate::code_index::project_files(root);
-        let located = super::locate::locate(root, &files, text, LOCATED);
+        let located = super::locate::locate_with(languages, root, &files, text, LOCATED);
         if !located.is_empty() {
             let mut block = String::from("Files most related to the message (their symbols):");
             for path in &located {

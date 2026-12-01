@@ -13,6 +13,8 @@ use std::time::Duration;
 pub struct Config {
     /// The project the session works in.
     pub root: PathBuf,
+    /// Extensible code-language services, shared across subprocesses and tools.
+    pub languages: std::sync::Arc<crate::languages::Registry>,
     pub endpoint: Endpoint,
     /// The effort a model state uses when its flow names none.
     pub effort: Effort,

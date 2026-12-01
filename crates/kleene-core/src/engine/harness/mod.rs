@@ -1,17 +1,17 @@
 //! The harness steps: the work a flow gives to code instead of the model.
 
 pub mod audit;
-pub mod candidates;
-pub mod check;
-pub mod context;
-pub mod diagnostics;
-pub mod diff;
-pub mod gather;
-pub mod imports;
-pub mod locate;
-pub mod mutants;
+pub use crate::project::candidates;
+pub use crate::project::check;
+pub use crate::project::context;
+pub use crate::project::diagnostics;
+pub use crate::project::diff;
+pub use crate::project::gather;
+pub use crate::project::imports;
+pub use crate::project::locate;
+pub use crate::project::mutants;
 pub mod review;
-pub mod search;
+pub use crate::project::search;
 mod split;
 
 use super::{Engine, Run, Stop};
@@ -36,6 +36,11 @@ impl Engine<'_> {
             Harness::Check => self.check(run),
             Harness::Gather => {
                 self.gather(run);
+                if let Some(p) = &mut run.pipeline {
+                    let snapshot = crate::artifacts::snapshot::Snapshot::capture(&self.config.root)
+                        .map_err(|e| Stop::Stuck(e.to_string()))?;
+                    p.locations(snapshot, run.context.shown.clone())?;
+                }
                 Ok(())
             }
             Harness::Context => {
@@ -80,6 +85,13 @@ impl Engine<'_> {
                 self.audit_review(run);
                 Ok(())
             }
+            Harness::AuditReport => {
+                let text = run.audit_report.clone().unwrap_or_else(|| "Audit has no confirmed report.".into());
+                run.conversation
+                    .push_reply(&crate::model::Reply { content: text.clone(), ..crate::model::Reply::default() });
+                self.emit(run, Event::Answer { text });
+                Ok(())
+            }
             Harness::AuditCollect => {
                 self.audit(run);
                 Ok(())
@@ -91,27 +103,81 @@ impl Engine<'_> {
         if let Some(c) = &run.check {
             return Ok(c.clone());
         }
-        let found = check::detect(&self.config.root)
+        let found = self
+            .config
+            .languages
+            .detect_check(&self.config.root)
             .ok_or_else(|| Stop::Failed("No check found: name one with --check.".into()))?;
         run.check = Some(found.clone());
         Ok(found)
     }
 
     pub(super) fn check(&mut self, run: &mut Run<'_>) -> Result<(), Stop> {
+        if let Some(proposal) = run.context.proposed_check.take() {
+            let pipeline =
+                run.pipeline.as_ref().ok_or_else(|| Stop::Stuck("check proposal outside a pipeline".into()))?;
+            if pipeline.evidence.base_run.is_some() {
+                return Err(Stop::Stuck("accepted check cannot be replaced".into()));
+            }
+            run.additional_check = Some(proposal);
+        }
         let command = self.check_command(run)?;
-        let title = format!("Check({command})");
+        let label = run
+            .additional_check
+            .as_ref()
+            .map_or(command.clone(), |extra| format!("{command}; then {}", extra.display()));
+        let title = format!("Check({label})");
         self.emit(run, Event::ToolStarted { title: title.clone() });
-        let cmd = process::shell(&command, &self.config.root);
-        let out = process::run(cmd, self.config.limits.check_timeout, self.interrupt)
-            .map_err(|e| Stop::Failed(format!("could not run the check: {e}")))?;
+        let snapshot = if run.pipeline.is_some() {
+            Some(
+                crate::artifacts::snapshot::Snapshot::capture(&self.config.root)
+                    .map_err(|e| Stop::Stuck(e.to_string()))?,
+            )
+        } else {
+            None
+        };
+        let protected = self.protected_files();
+        let cmd = match &self.config.sandbox {
+            Some(sandbox) => sandbox.shell(&command, &self.config.root),
+            None => process::shell(&command, &self.config.root),
+        };
+        let result = process::run(cmd, self.config.limits.check_timeout, self.interrupt).and_then(|mut original| {
+            if original.success()
+                && let Some(extra) = &run.additional_check
+            {
+                let additional = extra.run(
+                    &self.config.root,
+                    self.config.sandbox.as_ref(),
+                    self.config.limits.check_timeout,
+                    self.interrupt,
+                )?;
+                original.text.push_str(&format!("\nAdditional check {}:\n{}", extra.display(), additional.text));
+                original.ended = additional.ended;
+            }
+            Ok(original)
+        });
+        let undone = self.undo_protected(&protected);
+        if !undone.is_empty() {
+            return Err(Stop::Stuck(format!("check changed protected inputs, restored: {}", undone.join(", "))));
+        }
+        let out = result.map_err(|e| Stop::Failed(format!("could not run the check: {e}")))?;
         if out.ended == process::Ended::Interrupted {
             return Err(Stop::Cancelled);
+        }
+        if let (Some(pipeline), Some(before)) = (&mut run.pipeline, snapshot) {
+            let after = crate::artifacts::snapshot::Snapshot::capture(&self.config.root)
+                .map_err(|e| Stop::Stuck(e.to_string()))?;
+            pipeline.check(&before, &after, &command, run.additional_check.as_ref(), &out, &run.task)?;
+            if pipeline.evidence.base_run.is_some() {
+                run.context.pinned = pipeline.spec()?.pins.keys().cloned().collect();
+            }
         }
         let passes = out.success();
         let now = CheckRun { severity: check::severity(&out.text, passes), output: out.text, passes };
         let line = check::summary(&now.output);
         self.emit(run, Event::ToolFinished { title, ok: passes, view: ToolView::Summary(line) });
         read_check(&now, run);
+        run.facts.set_if("check.accepted", run.pipeline.as_ref().is_some_and(|p| p.evidence.base_run.is_some()));
         if run.stats.model_calls > 0 {
             let verdict = self.verdict(&command, &now, run);
             run.conversation.tell(&verdict);
@@ -127,7 +193,7 @@ impl Engine<'_> {
             return format!("The check `{command}` passes.");
         }
         let mut text = format!("The check still fails:\n```\n{}\n```", check::digest(&now.output));
-        let unseen: Vec<String> = gather::named_files(&self.config.root, &now.output)
+        let unseen: Vec<String> = gather::named_files_with(&self.config.languages, &self.config.root, &now.output)
             .into_iter()
             .filter(|f| !run.context.shown.contains(f))
             .collect();
@@ -152,23 +218,37 @@ impl Engine<'_> {
     fn gather(&mut self, run: &mut Run<'_>) {
         let output = run.last_check.as_ref().map(|c| c.output.clone()).unwrap_or_default();
         let command = run.check.clone().unwrap_or_default();
+        let fresh = run.pipeline.as_mut().is_some_and(super::pipeline::Pipeline::begin_repair_context);
+        if fresh {
+            run.conversation.truncate(1);
+            run.conversation.shown.clear();
+            run.context.shown.clear();
+            // Results from the previous stage are no longer in the prompt.
+            // Keep task budgets/counters, but permit necessary reads again.
+            run.seen_calls.clear();
+            run.told.clear();
+        }
         self.emit(run, Event::ToolStarted { title: "Context".into() });
         let limits = &self.config.limits;
-        let g = gather::gather(
-            &self.config.root,
-            &run.task,
-            &output,
-            &command,
-            self.index,
-            limits.whole_file_lines,
-            self.source_chars(),
-        );
+        let g = gather::Gatherer {
+            root: &self.config.root,
+            index: self.index,
+            languages: &self.config.languages,
+            whole_lines: limits.whole_file_lines,
+            max_chars: self.source_chars(),
+        }
+        .gather(&run.task, &output, &command);
         for f in &g.files {
             run.context.saw(f);
         }
         let state = if run.last_check.as_ref().is_some_and(|c| c.passes) { "passes" } else { "fails" };
+        let project = self.config.languages.describe_project(&self.config.root).join("\n");
+        let accepted = run.pipeline.as_ref().and_then(|pipeline| pipeline.spec().ok())
+            .and_then(|spec| spec.additional.as_ref()).map(|extra| format!(
+                "\n\nThe harness also runs this accepted regression check (literal program arguments):\n{}\nRepair the implementation; keep the accepted check unchanged.",
+                serde_json::to_string(extra).unwrap_or_default())).unwrap_or_default();
         let message = format!(
-            "Task: {}\n\nThe check `{command}` {state}:\n```\n{}\n```\n\nSource:\n\n{}",
+            "Task: {}\n\nThe check `{command}` {state}:\n```\n{}\n```{accepted}\n\nProject:\n{project}\n\nSource:\n\n{}",
             run.task,
             check::digest(&output),
             g.source
@@ -180,7 +260,13 @@ impl Engine<'_> {
 
     fn context(&mut self, run: &mut Run<'_>) {
         let limits = &self.config.limits;
-        let (block, whole) = context::attach(&self.config.root, &run.task, self.index, limits.whole_file_lines);
+        let (block, whole) = context::attach_with(
+            &self.config.languages,
+            &self.config.root,
+            &run.task,
+            self.index,
+            limits.whole_file_lines,
+        );
         for f in &whole {
             run.context.saw(f);
         }
@@ -218,13 +304,16 @@ impl Engine<'_> {
             }) else {
                 continue;
             };
-            let Ok((path, full)) = crate::tools::builtin::files::contained(&self.config.root, &hit.path) else {
+            let Ok((path, full)) = crate::workspace::paths::contained(&self.config.root, &hit.path) else {
                 continue;
             };
             let Ok(text) = std::fs::read_to_string(&full) else { continue };
             let lines: Vec<&str> = text.lines().collect();
             let Some(span) = context::definition_span(&lines, hit.line) else { continue };
-            let Some(m) = mutants::mutant(&text, span) else { continue };
+            let Some(m) = self.config.languages.for_path(&path).and_then(|language| language.mutant(&text, span))
+            else {
+                continue;
+            };
             let args = serde_json::json!({"path": path, "old": text, "new": m.text});
             if !self.quietly_allowed_change("edit", &args, false, run) {
                 continue;

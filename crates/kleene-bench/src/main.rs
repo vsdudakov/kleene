@@ -2,6 +2,7 @@
 
 mod exec;
 mod paired;
+mod pipeline_gate;
 mod record;
 mod report;
 mod runners;
@@ -77,6 +78,14 @@ enum Action {
     Paired { a: PathBuf, b: PathBuf },
     /// Check that every task fails as given and passes with its reference solution.
     Validate { suite: String },
+    /// Apply all fixed P0 gates; missing interruption acceptance fails closed.
+    PipelineGate {
+        a: PathBuf,
+        b: PathBuf,
+        /// JSON report with passed=true and the exact required interruption cases.
+        #[arg(long)]
+        recovery: Option<PathBuf>,
+    },
     /// Compare results against the first: pass rates and times, flagged beyond the noise.
     Compare { results: Vec<PathBuf> },
     /// A report of results: markdown, or one HTML page with --html.
@@ -151,6 +160,39 @@ fn run(cli: Cli) -> Result<ExitCode> {
             std::fs::write(&out, text)?;
             println!("wrote {}", out.display());
             Ok(ExitCode::SUCCESS)
+        }
+        Action::PipelineGate { a, b, recovery } => {
+            let (ca, mut ra) = exec::read_records(&a)?;
+            let (cb, mut rb) = exec::read_records(&b)?;
+            let recovered_statuses =
+                pipeline_gate::recover_outcomes(&a, &mut ra) + pipeline_gate::recover_outcomes(&b, &mut rb);
+            if recovered_statuses > 0 {
+                println!("Recovered {recovered_statuses} explicit final statuses from saved run logs.");
+            }
+            if ca.suite != cb.suite
+                || ca.model != cb.model
+                || ca.endpoint != cb.endpoint
+                || ca.runs != cb.runs
+                || ca.concurrency != cb.concurrency
+            {
+                bail!("pipeline gate: benchmark conditions do not match");
+            }
+            let recovered = recovery
+                .as_ref()
+                .and_then(|p| std::fs::read(p).ok())
+                .and_then(|s| serde_json::from_slice::<serde_json::Value>(&s).ok())
+                .is_some_and(|r| {
+                    r["passed"] == true
+                        && ["before_publish", "after_publish", "stale_restart", "cancelled_check"]
+                            .iter()
+                            .all(|name| r["cases"][name] == true)
+                });
+            let failures = pipeline_gate::evaluate(&ra, &rb, recovered);
+            print!("{}", paired::markdown(&paired::paired(&ra, &rb, 10000, 1201)));
+            for failure in &failures {
+                println!("pipeline gate: {failure}");
+            }
+            Ok(if failures.is_empty() { ExitCode::SUCCESS } else { ExitCode::FAILURE })
         }
         Action::Gate { baseline, result, max_drop, max_slowdown } => {
             let number =

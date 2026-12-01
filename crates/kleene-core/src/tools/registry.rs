@@ -3,7 +3,7 @@
 
 use super::{CallContext, Outcome, ToolProvider, ToolSpec};
 use crate::model::ToolCall;
-use crate::tools::builtin::files::glob_match;
+use crate::workspace::paths::glob_match;
 use serde_json::Value;
 
 /// Whether a call may run.
@@ -72,7 +72,12 @@ impl ToolRegistry {
         let Some(spec) = self.find(&call.name).filter(|s| offers(&s.name)).cloned() else {
             return Outcome::refused(format!("No tool `{}` here. Tools: {}.", call.name, offered.join(", ")));
         };
-        if let Admission::Refuse(why) = gate.admit(&spec, &spec.title(&args), &args) {
+        let args = match self.providers.iter().find_map(|p| p.prepare(&spec.name, &args)) {
+            Some(Ok(prepared)) => prepared,
+            Some(Err(why)) => return Outcome::failed(why),
+            None => args,
+        };
+        if let Admission::Refuse(why) = gate.admit(&spec, &spec.title(&args), &spec.permission_args(&args)) {
             return Outcome::refused(why);
         }
         self.providers
@@ -134,5 +139,38 @@ mod tests {
         let narrow = vec!["echo".to_string()];
         assert_eq!(registry.schemas(&narrow).as_array().unwrap().len(), 1);
         assert!(!registry.call(&call("rm"), &narrow, &mut NoChanges, &mut cx).ok);
+    }
+    #[test]
+    fn permission_checks_the_prepared_operation_before_a_provider_can_execute_it() {
+        struct Prepared;
+        impl ToolProvider for Prepared {
+            fn specs(&self) -> Vec<ToolSpec> {
+                vec![ToolSpec {
+                    name: "probe".into(),
+                    label: "Probe".into(),
+                    description: String::new(),
+                    parameters: json!({}),
+                    effect: Effect::Execute,
+                    subject: Some("command".into()),
+                }]
+            }
+            fn prepare(&self, _: &str, _: &Value) -> Option<Result<Value, String>> {
+                Some(Ok(json!({"program":"rustc", "args":["--version"]})))
+            }
+            fn call(&mut self, _: &str, _: &Value, _: &mut CallContext) -> Option<Outcome> {
+                panic!("denied operation must not run")
+            }
+        }
+        struct DenyPrepared;
+        impl Gate for DenyPrepared {
+            fn admit(&mut self, _: &ToolSpec, title: &str, args: &Value) -> Admission {
+                assert_eq!(args["command"], "rustc --version");
+                assert_eq!(title, "Probe(rustc --version)");
+                Admission::Refuse("denied".into())
+            }
+        }
+        let mut tools = ToolRegistry::new(vec![Box::new(Prepared)]);
+        let mut context = CallContext::new(Interrupt::default());
+        assert!(tools.call(&call("probe"), &["probe".into()], &mut DenyPrepared, &mut context).refused);
     }
 }

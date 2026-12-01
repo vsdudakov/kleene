@@ -7,6 +7,7 @@
 //! The core reads no environment and knows no terminal.
 
 pub mod agents;
+pub mod artifacts;
 pub mod bench;
 pub mod budget;
 pub mod code_index;
@@ -19,17 +20,21 @@ pub mod flow;
 pub mod hooks;
 pub mod instructions;
 pub mod interrupt;
+pub mod languages;
 pub mod leases;
 pub mod mcp;
 pub mod memory;
 pub mod model;
 pub mod process;
+pub mod project;
 pub mod rules;
 pub mod sandbox;
 pub mod session;
 pub mod sessions;
 pub mod split;
+pub mod subprocess;
 pub mod tools;
+pub mod workspace;
 
 pub use config::{Config, Endpoint, Limits, Mode};
 pub use engine::Io;

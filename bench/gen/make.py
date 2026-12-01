@@ -184,6 +184,9 @@ def build(task_id, root, hidden):
             f.write(PLANT)
     with open(os.path.join(hidden, "grade.sh"), "w") as f:
         f.write(grade_script(task))
+    if task.get("expected"):
+        with open(os.path.join(hidden, "expected.txt"), "w") as f:
+            f.write("".join(p + "\n" for p in task["expected"]))
     if task.get("solution_sh"):
         with open(os.path.join(hidden, "solution.sh"), "w") as f:
             f.write(task["solution_sh"] + "\n")
@@ -200,7 +203,7 @@ def suites(out):
         for t in sorted((t for t in TASKS.values() if t["split"] == split), key=lambda t: t["id"]):
             review = t.get("review")
             # Writing tests and refactoring start from a passing check: they are asked as chat.
-            kind = "review" if review else "chat" if t["category"] in ("tests", "refactor", "operation") else "fix"
+            kind = "review" if review else "chat" if t["category"] in ("tests", "refactor", "operation", "audit") else "fix"
             protect = ["tests/*"] if not t.get("test_file") else ["src/*", "shop/*"]
             tags = [f"lang:{t['lang']}", f"category:{t['category']}", f"tier:{t['tier']}", f"size:{t['size']}", f"split:{split}"]
             lines += ["[[tasks]]", f'id = "{t["id"]}"', f'kind = "{kind}"', f'language = "{t["lang"]}"',
@@ -214,7 +217,10 @@ def suites(out):
                 lines.append("dirty = true")
             if t.get("edits") is False:
                 lines.append("edits = false")
-            if review:
+            if t.get("expected"):
+                lines += [f"check = {toml_str(CHECK[t['lang']])}", 'list = "{hidden}/expected.txt"', "edits = false",
+                          "protect = [" + ", ".join(toml_str(p) for p in protect) + "]"]
+            elif review:
                 lines += ['setup = "python3 -I {hidden}/plant.py"', f"review = {toml_str(review)}"]
             else:
                 lines += [f"check = {toml_str(CHECK[t['lang']])}", 'grade = "sh {hidden}/grade.sh"',

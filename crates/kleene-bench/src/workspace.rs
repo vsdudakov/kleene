@@ -119,7 +119,7 @@ pub fn list_score(expected: &str, dir: &Path, answer: &str) -> Option<(f64, f64)
     let said: std::collections::BTreeSet<String> =
         place.captures_iter(answer).map(|c| format!("{}:{}", &c[1], &c[2])).collect();
     let hits = said.intersection(&wanted).count() as f64;
-    let precision = if said.is_empty() { 0.0 } else { hits / said.len() as f64 };
+    let precision = if said.is_empty() { if wanted.is_empty() { 1.0 } else { 0.0 } } else { hits / said.len() as f64 };
     let recall = if wanted.is_empty() { 1.0 } else { hits / wanted.len() as f64 };
     Some((precision, recall))
 }
@@ -323,5 +323,17 @@ mod tests {
         let all = "src/a.ts:2, src/a.ts:5 and src/b.ts:1";
         assert_eq!(list_score(&expected, &dir, all), Some((1.0, 1.0)));
         assert_eq!(list_score("{hidden}/missing.txt", &dir, all), None);
+    }
+}
+
+#[cfg(test)]
+mod empty_list_tests {
+    #[test]
+    fn clean_audit_is_correct_only_without_reported_places() {
+        let tmp = tempfile::tempdir().unwrap();
+        let expected = tmp.path().join("expected.txt");
+        std::fs::write(&expected, "").unwrap();
+        assert_eq!(super::list_score(expected.to_str().unwrap(), tmp.path(), "No findings."), Some((1.0, 1.0)));
+        assert_eq!(super::list_score(expected.to_str().unwrap(), tmp.path(), "src/a.py:3"), Some((0.0, 1.0)));
     }
 }

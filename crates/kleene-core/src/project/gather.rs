@@ -8,14 +8,12 @@ use regex::Regex;
 use std::path::Path;
 use std::sync::LazyLock;
 
-const SOURCE: &[&str] = &[".rs", ".py", ".ts", ".tsx", ".js", ".jsx"];
 const DEFINITIONS: &[&str] = &["function", "method", "class", "struct", "interface", "type", "enum", "trait"];
 const MOST_NAMES: usize = 15;
 /// Files shown by their words alone, where nothing names one.
 const LOCATED: usize = 3;
 
-static PATH: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"([\w./-]+\.(?:rs|py|tsx?|jsx?))(?::(\d+))?").expect("valid regex"));
+static PATH: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"([\w./-]+\.\w+)(?::(\d+))?").expect("valid regex"));
 static CALL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b([A-Za-z_]\w{2,})\s*[(<]").expect("valid regex"));
 const SKIP: &[&str] = &[
     "assert",
@@ -53,14 +51,33 @@ pub struct Gathered {
 
 /// Files of the project that `output` names, in order.
 pub fn named_files(root: &Path, output: &str) -> Vec<String> {
-    let mut files: Vec<String> = Vec::new();
+    named_files_with(&crate::languages::Registry::default(), root, output)
+}
+
+pub fn named_files_with(languages: &crate::languages::Registry, root: &Path, output: &str) -> Vec<String> {
+    let mut files = Vec::new();
     for c in PATH.captures_iter(output) {
-        let path = c[1].trim_start_matches("./").to_string();
-        if root.join(&path).is_file() && !files.contains(&path) {
+        if let Some(path) = source_path(languages, root, &c[1])
+            && !files.contains(&path)
+        {
             files.push(path);
         }
     }
     files
+}
+
+/// Stack traces may use absolute paths or generated files. Keep only contained
+/// project sources, then ask the language adapter for their original source.
+fn source_path(languages: &crate::languages::Registry, root: &Path, file: &str) -> Option<String> {
+    let base = root.canonicalize().ok()?;
+    let full = root.join(file).canonicalize().ok()?;
+    let path = full.strip_prefix(&base).ok()?.to_str()?;
+    if path.split('/').any(|part| matches!(part, "node_modules" | ".git" | ".venv" | "target")) {
+        return None;
+    }
+    let source = languages.source_for_output(root, path).unwrap_or_else(|| path.into());
+    let (source, full) = crate::workspace::paths::contained(root, &source).ok()?;
+    (full.is_file() && languages.for_path(&source).is_some()).then_some(source)
 }
 
 /// Names a source text calls, most likely first.
@@ -85,98 +102,83 @@ pub fn gather(
     whole_lines: usize,
     max_chars: usize,
 ) -> Gathered {
-    let mut focus = Focus::default();
-    // What the task itself names comes first: a check that passes names nothing.
-    let asked = super::context::mentions(root, task);
-    for path in &asked.paths {
-        focus.add(path, None);
-    }
-    for c in PATH.captures_iter(output) {
-        let path = c[1].trim_start_matches("./").to_string();
-        if root.join(&path).is_file() {
-            let line = c.get(2).and_then(|l| l.as_str().parse::<usize>().ok());
-            focus.add(&path, line.map(|l| (l.saturating_sub(WINDOW), l + WINDOW)));
-        }
-    }
-    // Nothing names a place (a check that passes, a feature): the files whose
-    // words the task uses.
-    if focus.files.is_empty() {
-        let files = crate::code_index::project_files(root);
-        for path in super::locate::locate(root, &files, task, LOCATED) {
-            focus.add(&path, None);
-        }
-    }
-    let named: Vec<String> = focus.files.clone();
-    for failure in crate::split::failures(output) {
-        let name = failure.test.rsplit("::").next().unwrap_or(&failure.test).to_string();
-        for hit in index.symbol(&name).into_iter().filter(|h| named.contains(&h.path)) {
-            let line = hit.line as usize;
-            focus.add(&hit.path, Some((line.saturating_sub(2), line + BODY)));
-        }
-    }
-    // In a workspace, definitions come from the crates the failure is in, not every crate's namesakes.
-    let workspace = std::fs::read_to_string(root.join("Cargo.toml")).is_ok_and(|t| t.contains("[workspace]"));
-    let crates: Vec<String> = if workspace { with_path_dependencies(root, &named) } else { Vec::new() };
-    let mut names: Vec<String> = asked.names.clone();
-    for path in &named {
-        let text = std::fs::read_to_string(root.join(path)).unwrap_or_default();
-        for n in called_names(&focus.text_of(path, &text, whole_lines)) {
-            if !names.contains(&n) {
-                names.push(n);
-            }
-        }
-    }
-    for name in names.iter().take(MOST_NAMES) {
-        for hit in index.symbol(name) {
-            let is_definition = hit.kind.as_deref().is_some_and(|k| DEFINITIONS.contains(&k));
-            if !is_definition || !SOURCE.iter().any(|s| hit.path.ends_with(s)) {
-                continue;
-            }
-            let line = hit.line as usize;
-            let range = Some((line.saturating_sub(3), line + BODY));
-            if crates.is_empty() || crates.iter().any(|c| hit.path.starts_with(&format!("{c}/"))) {
-                focus.add(&hit.path, range);
-            }
-        }
-    }
-    for f in imports::entry_closure(root, check) {
-        focus.add(&f, None);
-    }
-    focus.render(root, whole_lines, max_chars)
+    Gatherer { root, index, languages: &crate::languages::Registry::default(), whole_lines, max_chars }
+        .gather(task, output, check)
 }
 
-/// The top directories of the failing files' crates, and of the crates
-/// they depend on by path (`underdy-shared = { path = "../shared" }`).
-fn with_path_dependencies(root: &Path, files: &[String]) -> Vec<String> {
-    let base = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
-    let mut crates: Vec<String> = Vec::new();
-    for top in files.iter().filter_map(|p| p.split('/').next()) {
-        if !crates.iter().any(|c| c == top) {
-            crates.push(top.to_string());
+/// Shared source-context construction; language behavior is supplied by registry.
+pub struct Gatherer<'a> {
+    pub root: &'a Path,
+    pub index: &'a dyn CodeIndex,
+    pub languages: &'a crate::languages::Registry,
+    pub whole_lines: usize,
+    pub max_chars: usize,
+}
+impl Gatherer<'_> {
+    pub fn gather(&self, task: &str, output: &str, check: &str) -> Gathered {
+        let Self { root, index, languages, whole_lines, max_chars } = *self;
+        let mut focus = Focus::default();
+        // What the task itself names comes first: a check that passes names nothing.
+        let asked = super::context::mentions(root, task);
+        for path in &asked.paths {
+            focus.add(path, None);
         }
-    }
-    let mut i = 0;
-    while i < crates.len() {
-        let manifest = std::fs::read_to_string(root.join(&crates[i]).join("Cargo.toml")).unwrap_or_default();
-        let table: toml::Table = manifest.parse().unwrap_or_default();
-        let paths: Vec<String> = ["dependencies", "dev-dependencies"]
-            .iter()
-            .filter_map(|s| table.get(*s).and_then(toml::Value::as_table))
-            .flat_map(|deps| {
-                deps.values().filter_map(|d| d.get("path").and_then(toml::Value::as_str).map(String::from))
-            })
-            .collect();
-        for path in paths {
-            let Ok(dir) = root.join(&crates[i]).join(path).canonicalize() else { continue };
-            let Some(top) = dir.strip_prefix(&base).ok().and_then(|r| r.components().next()) else { continue };
-            let top = top.as_os_str().to_string_lossy().into_owned();
-            if !crates.contains(&top) {
-                crates.push(top);
+        for c in PATH.captures_iter(output) {
+            if let Some(path) = source_path(languages, root, &c[1]) {
+                // Generated line numbers do not identify lines in the source.
+                let same_file = root.join(&path).canonicalize().ok() == root.join(&c[1]).canonicalize().ok();
+                let line = same_file.then(|| c.get(2).and_then(|l| l.as_str().parse::<usize>().ok())).flatten();
+                focus.add(&path, line.map(|l| (l.saturating_sub(WINDOW), l + WINDOW)));
             }
         }
-        i += 1;
+        // Nothing names a place (a check that passes, a feature): the files whose
+        // words the task uses.
+        if focus.files.is_empty() {
+            let files = crate::code_index::project_files(root);
+            for path in super::locate::locate_with(languages, root, &files, task, LOCATED) {
+                focus.add(&path, None);
+            }
+        }
+        for path in imports::closure_with(languages, root, focus.files.clone()) {
+            focus.add(&path, None);
+        }
+        let named: Vec<String> = focus.files.clone();
+        for failure in crate::split::failures(output) {
+            let name = failure.test.rsplit("::").next().unwrap_or(&failure.test).to_string();
+            for hit in index.symbol(&name).into_iter().filter(|h| named.contains(&h.path)) {
+                let line = hit.line as usize;
+                focus.add(&hit.path, Some((line.saturating_sub(2), line + BODY)));
+            }
+        }
+        // In a workspace, definitions come from the crates the failure is in, not every crate's namesakes.
+        let crates = languages.source_scope(root, &named);
+        let mut names: Vec<String> = asked.names.clone();
+        for path in &named {
+            let text = std::fs::read_to_string(root.join(path)).unwrap_or_default();
+            for n in called_names(&focus.text_of(path, &text, whole_lines)) {
+                if !names.contains(&n) {
+                    names.push(n);
+                }
+            }
+        }
+        for name in names.iter().take(MOST_NAMES) {
+            for hit in index.symbol(name) {
+                let is_definition = hit.kind.as_deref().is_some_and(|k| DEFINITIONS.contains(&k));
+                if !is_definition || source_path(languages, root, &hit.path).is_none() {
+                    continue;
+                }
+                let line = hit.line as usize;
+                let range = Some((line.saturating_sub(3), line + BODY));
+                if crates.is_empty() || crates.iter().any(|c| hit.path.starts_with(&format!("{c}/"))) {
+                    focus.add(&hit.path, range);
+                }
+            }
+        }
+        for f in imports::entry_closure_with(languages, root, check) {
+            focus.add(&f, None);
+        }
+        focus.render(root, whole_lines, max_chars)
     }
-    crates
 }
 
 /// How many lines around a line the output names are shown.
@@ -203,6 +205,9 @@ impl Focus {
 
     /// The 1-based ranges of a file to show, merged; the whole file when it is small.
     fn spans(&self, path: &str, total: usize, whole_lines: usize) -> Vec<(usize, usize)> {
+        if total == 0 {
+            return Vec::new();
+        }
         let mut ranges = self.ranges.get(path).cloned().unwrap_or_default();
         if total <= whole_lines || ranges.is_empty() {
             return vec![(1, total.min(whole_lines.max(1)))];
@@ -210,7 +215,10 @@ impl Focus {
         ranges.sort_unstable();
         let mut merged: Vec<(usize, usize)> = Vec::new();
         for (a, b) in ranges {
-            let (a, b) = (a.max(1), b.min(total));
+            let (a, b) = (a.max(1).min(total), b.min(total));
+            if a > b {
+                continue;
+            }
             match merged.last_mut() {
                 Some(last) if a <= last.1 + 1 => last.1 = last.1.max(b),
                 _ => merged.push((a, b)),
@@ -296,7 +304,15 @@ mod tests {
     impl CodeIndex for Index {
         fn symbol(&self, name: &str) -> Vec<Hit> {
             if name == "discounted" {
-                vec![Hit { path: "src/pricing.rs".into(), line: 2, kind: Some("function".into()), text: String::new() }]
+                vec![
+                    Hit { path: "src/pricing.rs".into(), line: 2, kind: Some("function".into()), text: String::new() },
+                    Hit {
+                        path: "node_modules/example/index.ts".into(),
+                        line: 1,
+                        kind: Some("function".into()),
+                        text: String::new(),
+                    },
+                ]
             } else {
                 Vec::new()
             }
@@ -321,6 +337,8 @@ mod tests {
         fs::create_dir(tmp.path().join("src")).unwrap();
         fs::write(tmp.path().join("src/cart.rs"), "fn total() { discounted(1, 2) }").unwrap();
         fs::write(tmp.path().join("src/pricing.rs"), "pub fn discounted(c: u64, p: u64) -> u64 { c }").unwrap();
+        fs::create_dir_all(tmp.path().join("node_modules/example")).unwrap();
+        fs::write(tmp.path().join("node_modules/example/index.ts"), "function discounted() {}").unwrap();
         let output = "thread 'x' panicked at src/cart.rs:16:9:\n left: 200";
         let g = gather(tmp.path(), "", output, "cargo test -q", &Index, 250, 40_000);
         assert_eq!(g.files, ["src/cart.rs", "src/pricing.rs"]);
@@ -340,7 +358,36 @@ mod tests {
         .unwrap();
         fs::create_dir_all(tmp.path().join("shared")).unwrap();
         fs::write(tmp.path().join("shared/Cargo.toml"), "[package]\nname = \"shared\"\n").unwrap();
-        assert_eq!(with_path_dependencies(tmp.path(), &["core/src/a.rs".into()]), ["core", "shared"]);
+        fs::write(tmp.path().join("Cargo.toml"), "[workspace]\nmembers = [\"core\", \"shared\"]\n").unwrap();
+        assert_eq!(
+            crate::languages::Registry::default().source_scope(tmp.path(), &["core/src/a.rs".into()]),
+            ["core", "shared"]
+        );
+    }
+
+    #[test]
+    fn root_integration_tests_do_not_hide_the_package_implementation() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::create_dir(tmp.path().join("src")).unwrap();
+        fs::create_dir(tmp.path().join("tests")).unwrap();
+        fs::write(tmp.path().join("Cargo.toml"), "[package]\nname=\"example\"\n[workspace]\n").unwrap();
+        fs::write(tmp.path().join("tests/pricing.rs"), "fn check() { discounted(1, 2); }").unwrap();
+        fs::write(
+            tmp.path().join("src/pricing.rs"),
+            "// Keep the original rounding behavior.\npub fn discounted(a: u64, b: u64) -> u64 { a - b }",
+        )
+        .unwrap();
+        let g = gather(
+            tmp.path(),
+            "Fix discounted(1, 2)",
+            "failed at tests/pricing.rs:1",
+            "cargo test -q",
+            &Index,
+            250,
+            40_000,
+        );
+        assert_eq!(g.files, ["tests/pricing.rs", "src/pricing.rs"]);
+        assert!(g.source.contains("Keep the original rounding behavior"));
     }
 
     #[test]
@@ -363,5 +410,40 @@ mod tests {
         let g = gather(tmp.path(), "", "FAIL Tea: $12.5", "python3 check.py", &Index, 250, 40_000);
         assert_eq!(g.files, ["check.py", "money.py"]);
         assert_eq!(called_names("total(x); Some(y); fmt::<T>()"), ["total"]);
+    }
+    #[test]
+    fn a_generated_stack_trace_leads_to_source_imports_without_vendor_or_external_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        for (path, text) in [
+            ("tsconfig.json", r#"{"compilerOptions":{"outDir":"dist","rootDir":"."}}"#),
+            ("dist/tests/case.test.js", "assert.equal(calculate(), 2);"),
+            ("tests/case.test.ts", "import { calculate } from '../src/calculation.js';"),
+            ("src/calculation.ts", "// The contract lives here.\nexport function calculate() { return 1; }"),
+            ("node_modules/dependency/index.js", "vendor implementation"),
+        ] {
+            let path = tmp.path().join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+        let outside = tempfile::tempdir().unwrap();
+        fs::write(outside.path().join("outside.py"), "external text").unwrap();
+        let output = format!(
+            "dist/tests/case.test.js:99\n{}:99\nnode_modules/dependency/index.js:1\n{}:1",
+            tmp.path().join("dist/tests/case.test.js").display(),
+            outside.path().join("outside.py").display()
+        );
+        let g = gather(tmp.path(), "", &output, "node --test 'dist/tests/*.js'", &Index, 250, 40000);
+        assert_eq!(g.files, ["tests/case.test.ts", "src/calculation.ts"]);
+        assert!(g.source.contains("The contract lives here"));
+        assert_eq!(named_files(tmp.path(), &output), ["tests/case.test.ts"]);
+    }
+
+    #[test]
+    fn empty_sources_and_stale_line_numbers_do_not_panic() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::write(tmp.path().join("empty.py"), "").unwrap();
+        fs::write(tmp.path().join("short.py"), "pass\npass\n").unwrap();
+        let g = gather(tmp.path(), "", "empty.py:1 short.py:999", "", &Index, 1, 40000);
+        assert!(g.files.contains(&"short.py".into()));
     }
 }

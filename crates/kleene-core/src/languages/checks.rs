@@ -9,15 +9,7 @@ const DIGEST_CHARS: usize = 4_000;
 
 /// The check a project's files suggest.
 pub fn detect(root: &Path) -> Option<String> {
-    if root.join("Cargo.toml").exists() {
-        return Some("cargo test -q".into());
-    }
-    if root.join("tsconfig.json").exists() {
-        return Some("npx tsc --noEmit".into());
-    }
-    let has_tests =
-        std::fs::read_dir(root).ok()?.flatten().any(|e| e.file_name().to_string_lossy().starts_with("test"));
-    (has_tests || root.join("pyproject.toml").exists()).then(|| "python3 -m pytest -q".into())
+    crate::languages::Registry::default().detect_check(root)
 }
 
 static SIGNAL: LazyLock<Regex> = LazyLock::new(|| {
@@ -65,7 +57,7 @@ pub fn summary(output: &str) -> String {
 
 static BROKEN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"error\[E\d+\]|error TS\d+|could not compile|SyntaxError|IndentationError|ImportError|ModuleNotFoundError|cannot find module",
+        r"(?i)error\[E\d+\]|error TS\d+|could not compile|SyntaxError|IndentationError|ImportError|ModuleNotFoundError|cannot find module|ERR_MODULE_NOT_FOUND",
     )
     .expect("valid regex")
 });
@@ -85,6 +77,17 @@ pub fn severity(output: &str, passes: bool) -> Severity {
         return Severity { broken: false, failures: 0 };
     }
     Severity { broken: BROKEN.is_match(output), failures: FAILING.find_iter(output).count().max(1) }
+}
+
+/// A build/import error can itself be the requested failure. This conservative
+/// routing hint is not a claim that a diagnostic proves the full requirement.
+pub fn requests_build_repair(task: &str) -> bool {
+    static REQUEST: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+        r"(?i)(importing[^.\n]*fails|does not (build|compile|type-check)|doesn't (build|compile)|broken (build|import)|ошибк[^.\n]*(сборк|импорт)|не (собирается|компилируется))"
+    ).expect("valid regex")
+    });
+    REQUEST.is_match(task)
 }
 
 /// Whether a command run through `shell` is a check whose result says how the work stands.
@@ -138,5 +141,13 @@ mod tests {
         assert!(is_check_command("cargo test -q"));
         assert!(is_check_command("npx tsc --noEmit"));
         assert!(!is_check_command("ls src"));
+    }
+    #[test]
+    fn node_missing_modules_are_execution_failures_regardless_of_capitalization() {
+        for message in ["Error: Cannot find module './dist/wrong'", "Error [ERR_MODULE_NOT_FOUND]: Cannot find package"]
+        {
+            assert!(severity(message, false).broken, "{message}");
+        }
+        assert!(!severity("AssertionError [ERR_ASSERTION]: expected 2, actual 1", false).broken);
     }
 }

@@ -66,6 +66,7 @@ impl Runner for OpenCode {
             Ok(out) => {
                 let (answer, metrics) = read_events(&out.text);
                 AgentRun {
+                    reported_done: None,
                     answer,
                     gave_up: !out.success(),
                     timed_out: out.ended == kleene_core::process::Ended::TimedOut,

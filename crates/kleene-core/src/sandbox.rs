@@ -27,6 +27,17 @@ impl Sandbox {
         )
     }
 
+    /// Execute literal arguments under the same sandbox as shell commands.
+    pub fn program(&self, program: &str, args: &[&str], root: &std::path::Path) -> Command {
+        if cfg!(target_os = "macos") {
+            let mut command = Command::new("sandbox-exec");
+            command.arg("-p").arg(self.profile()).arg(program).args(args).current_dir(root);
+            command
+        } else {
+            crate::process::program(program, args, root)
+        }
+    }
+
     /// `sh -c command` inside the sandbox, where the system has one.
     pub fn shell(&self, command: &str, root: &std::path::Path) -> Command {
         if cfg!(target_os = "macos") {

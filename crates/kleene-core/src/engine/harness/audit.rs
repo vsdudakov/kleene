@@ -93,6 +93,7 @@ pub fn chunks(root: &std::path::Path, found: &[Candidate], room: usize) -> Vec<S
 impl Engine<'_> {
     pub(crate) fn audit(&mut self, run: &mut Run<'_>) {
         let plan = plan_of(run.conversation.last_answer().unwrap_or_default());
+        run.audit_complete = Some(false);
         let mut files = crate::code_index::project_files(&self.config.root);
         if files.is_empty() {
             // Not a git repository: every file outside build folders.
@@ -106,6 +107,11 @@ impl Engine<'_> {
         } else {
             plan.globs.clone()
         };
+        let unreadable: Vec<_> = candidates::select(&files, &source)
+            .into_iter()
+            .filter(|p| std::fs::read_to_string(self.config.root.join(p)).is_err())
+            .cloned()
+            .collect();
         let found = if let Some(pattern) = &plan.pattern {
             candidates::matches(&self.config.root, &files, &source, pattern, false)
                 .or_else(|_| candidates::matches(&self.config.root, &files, &source, pattern, true))
@@ -116,7 +122,7 @@ impl Engine<'_> {
             } else {
                 plan.exclude_calls.clone()
             };
-            candidates::literals(&self.config.root, &files, &source, &excludes, 2)
+            candidates::literals_with(&self.config.languages, &self.config.root, &files, &source, &excludes, 2)
         };
         let total = found.len();
         let found: Vec<Candidate> = found.into_iter().take(MOST_CANDIDATES).collect();
@@ -126,7 +132,7 @@ impl Engine<'_> {
             if plan.judge.is_empty() { run.task.clone() } else { format!("{}\nFor each: {}", run.task, plan.judge) };
         let limits = self.config.limits;
         let (mut findings, mut calls, mut tokens, mut covered): (Vec<Finding>, u32, u64, usize) = (Vec::new(), 0, 0, 0);
-        let at_once = self.config.max_agents.max(1);
+        let at_once = self.config.max_agents.max(1).min(limits.audit_calls.max(1) as usize);
         for batch in parts.chunks(at_once) {
             if calls >= limits.audit_calls || tokens >= limits.audit_tokens || self.interrupt.is_raised() {
                 break;
@@ -135,7 +141,7 @@ impl Engine<'_> {
             let interrupt = self.interrupt;
             let answers: Vec<Option<(String, Usage, u64)>> = std::thread::scope(|scope| {
                 let jobs: Vec<_> = batch
-                    .iter()
+                    .iter().take(limits.audit_calls.saturating_sub(calls) as usize)
                     .map(|part| {
                         let messages = [
                             json!({"role": "system", "content": judge.trim()}),
@@ -146,6 +152,7 @@ impl Engine<'_> {
                             let started = Instant::now();
                             let request = Request { messages: &messages, tools: &tools, effort: crate::model::Effort::Low, max_tokens: 4096, require_tool: false };
                             let reply = model.complete(&request, interrupt, &mut |_| {}).ok()?;
+                            if reply.interrupted || reply.finish.as_deref() == Some("length") { return None; }
                             Some((reply.content, reply.usage.unwrap_or_default(), started.elapsed().as_millis() as u64))
                         })
                     })
@@ -170,7 +177,9 @@ impl Engine<'_> {
                     },
                 );
                 for f in findings_of(&content) {
-                    if !findings.iter().any(|g| g.path == f.path && g.line == f.line) {
+                    if found.iter().any(|c| c.path == f.path && c.line == f.line)
+                        && !findings.iter().any(|g| g.path == f.path && g.line == f.line)
+                    {
                         findings.push(f);
                     }
                 }
@@ -179,7 +188,32 @@ impl Engine<'_> {
             }
         }
         findings.sort_by(|a, b| a.path.cmp(&b.path).then(a.line.cmp(&b.line)));
-        run.draft = Some(report_draft(&findings, total, found.len(), covered, parts.len()));
+        run.audit_complete = Some(covered == parts.len() && found.len() == total && unreadable.is_empty());
+        let mut draft = report_draft(&findings, total, found.len(), covered, parts.len());
+        if !unreadable.is_empty() {
+            draft.push_str(&format!("\nUnreadable inputs (audit is partial): {}", unreadable.join(", ")));
+        }
+        if found.len() < total {
+            draft.push_str(&format!("\nCandidate limit omitted {} candidates; audit is partial.", total - found.len()));
+        }
+        run.draft = Some(draft);
+        let mut report = format!(
+            "{} audit: {} candidates, {covered}/{} parts covered, {} findings.\n",
+            if run.audit_complete == Some(true) { "Complete" } else { "Partial" },
+            total,
+            parts.len(),
+            findings.len()
+        );
+        for finding in &findings {
+            report.push_str(&format!("- {}:{} — {}\n", finding.path, finding.line, finding.what));
+        }
+        if !unreadable.is_empty() {
+            report.push_str(&format!("Unreadable inputs: {}\n", unreadable.join(", ")));
+        }
+        if found.len() < total {
+            report.push_str(&format!("{} candidates omitted by the limit.\n", total - found.len()));
+        }
+        run.audit_report = Some(report);
     }
 }
 

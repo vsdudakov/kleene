@@ -1,0 +1,394 @@
+//! P0: evidence around the existing fix engine, enabled by a versioned flow policy.
+use super::{Engine, Run, Stop};
+use crate::artifacts::snapshot::Snapshot;
+use crate::artifacts::{
+    Artifact, At, Bindings, CheckRun, CheckSpec, Execution, Kind, Relevance, RunOutcome, TaskState,
+};
+use crate::flow::Step;
+use crate::flow::pipeline::Policy;
+use crate::subprocess::{Port, SnapshotRequirement, publish_observation};
+use crate::workspace::paths::{PROTECTED_TESTS, glob_match};
+use serde::{Deserialize, Serialize};
+use std::{collections::BTreeSet, time::Instant};
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Evidence {
+    pub state: TaskState,
+    pub ports: Bindings,
+    pub base_run: Option<u64>,
+    pub spec: Option<u64>,
+    pub env: String,
+    pub require_red: bool,
+    #[serde(default)]
+    pub initial_command: Option<String>,
+    #[serde(default)]
+    pub protected: Vec<String>,
+}
+pub(crate) struct Pipeline {
+    pub evidence: Evidence,
+    pub policy: Policy,
+    pub started: Instant,
+    pub idle: usize,
+    model_role: Option<crate::flow::ModelRole>,
+    seen: BTreeSet<String>,
+}
+fn stuck(e: impl std::fmt::Display) -> Stop {
+    Stop::Stuck(e.to_string())
+}
+impl Pipeline {
+    pub fn new(policy: Policy, env: String, require_red: bool) -> Self {
+        Self {
+            evidence: Evidence {
+                state: TaskState::default(),
+                ports: Bindings::new(),
+                base_run: None,
+                spec: None,
+                env,
+                require_red,
+                initial_command: None,
+                protected: Vec::new(),
+            },
+            policy,
+            started: Instant::now(),
+            idle: 0,
+            model_role: None,
+            seen: BTreeSet::new(),
+        }
+    }
+    /// Start repair from durable evidence instead of carrying reproduction
+    /// instructions, searches and duplicated source through the whole task.
+    pub fn begin_repair_context(&mut self) -> bool {
+        if self.evidence.base_run.is_some() && self.model_role == Some(crate::flow::ModelRole::Reproduce) {
+            self.model_role = None;
+            true
+        } else {
+            false
+        }
+    }
+    pub fn spec(&self) -> Result<&CheckSpec, Stop> {
+        let record = self
+            .evidence
+            .state
+            .resolve(&self.evidence.ports, "spec", Kind::CheckSpec, At::Historical)
+            .map_err(stuck)?;
+        let Artifact::CheckSpec(s) = &record.value else { unreachable!() };
+        Ok(s)
+    }
+    pub fn pins_match(&self, snapshot: &Snapshot) -> Result<(), Stop> {
+        if self.evidence.base_run.is_some() {
+            for (path, entry) in &self.spec()?.pins {
+                if snapshot.files.get(path) != Some(entry) {
+                    return Err(stuck(format!("accepted check changed: {path}; explicit re-acceptance required")));
+                }
+            }
+        }
+        Ok(())
+    }
+    pub fn check(
+        &mut self,
+        before: &Snapshot,
+        after: &Snapshot,
+        command: &str,
+        additional: Option<&crate::process::probe::CheckCommand>,
+        output: &crate::process::Output,
+        task: &str,
+    ) -> Result<(), Stop> {
+        let initial = self.evidence.initial_command.is_none();
+        if initial {
+            self.evidence.initial_command = Some(command.into());
+        }
+        self.pins_match(after)?;
+        if before.id != after.id {
+            return Err(stuck("check changed its input snapshot; result is inconclusive"));
+        }
+        self.evidence.state.remember(before.clone());
+        if self.evidence.base_run.is_none() {
+            let pins = before
+                .files
+                .iter()
+                .filter(|(p, _)| is_check_input(p) || self.evidence.protected.iter().any(|g| glob_match(g, p)))
+                .map(|(p, e)| (p.clone(), e.clone()))
+                .collect();
+            let outputs = publish_observation(
+                &mut self.evidence.state,
+                before,
+                "accept-check",
+                &Bindings::new(),
+                vec![],
+                std::collections::BTreeMap::from([(
+                    "spec".into(),
+                    Artifact::CheckSpec(CheckSpec {
+                        command: command.into(),
+                        additional: additional.cloned(),
+                        base: before.id.clone(),
+                        pins,
+                        requirement: task.into(),
+                    }),
+                )]),
+            )
+            .map_err(stuck)?;
+            let spec = outputs["spec"];
+            self.evidence.spec = Some(spec);
+            self.evidence.ports.insert("spec".into(), spec);
+        }
+        let spec = self.evidence.spec.ok_or_else(|| stuck("missing accepted check"))?;
+        if command != self.spec()?.command || additional != self.spec()?.additional.as_ref() {
+            return Err(stuck("check command differs from accepted specification"));
+        }
+        let outcome = match output.ended {
+            crate::process::Ended::Exited(0) => RunOutcome::Passed,
+            crate::process::Ended::Exited(_) => RunOutcome::Failed,
+            crate::process::Ended::TimedOut => RunOutcome::Timeout,
+            _ => RunOutcome::Inconclusive,
+        };
+        let diagnostic = !output.text.trim().is_empty() && outcome == RunOutcome::Failed;
+        let inputs = Bindings::from([("spec".into(), spec)]);
+        let outputs = publish_observation(
+            &mut self.evidence.state,
+            before,
+            "verify",
+            &inputs,
+            vec![Port::new("spec", Kind::CheckSpec, SnapshotRequirement::Historical)],
+            std::collections::BTreeMap::from([(
+                "run".into(),
+                Artifact::CheckRun(CheckRun {
+                    spec,
+                    code: before.id.clone(),
+                    env: self.evidence.env.clone(),
+                    outcome,
+                    execution: if matches!(output.ended, crate::process::Ended::Exited(_)) {
+                        Execution::Completed
+                    } else {
+                        Execution::Interrupted
+                    },
+                    relevance: if diagnostic { Relevance::DiagnosticObserved } else { Relevance::Uncertain },
+                    excerpt: super::harness::check::digest(&output.text),
+                }),
+            )]),
+        )
+        .map_err(stuck)?;
+        let id = outputs["run"];
+        self.evidence.ports.extend(outputs);
+        let broken = crate::languages::checks::severity(&output.text, outcome == RunOutcome::Passed).broken;
+        let expected_build_failure = crate::languages::checks::requests_build_repair(task);
+        if self.evidence.base_run.is_none()
+            && outcome == RunOutcome::Failed
+            && (initial || !broken || expected_build_failure)
+        {
+            self.evidence.base_run = Some(id);
+        }
+        if self
+            .seen
+            .insert(format!("check:{outcome:?}:diagnostic={diagnostic}:accepted={}", self.evidence.base_run.is_some()))
+        {
+            self.idle = 0;
+        }
+        Ok(())
+    }
+    pub fn locations(&mut self, snapshot: Snapshot, files: Vec<String>) -> Result<(), Stop> {
+        let spec = self.evidence.spec.ok_or_else(|| stuck("localize needs accepted check"))?;
+        let files: Vec<_> = files.into_iter().filter(|f| snapshot.files.contains_key(f)).collect();
+        let inputs = Bindings::from([("spec".into(), spec)]);
+        let outputs = publish_observation(
+            &mut self.evidence.state,
+            &snapshot,
+            "localize",
+            &inputs,
+            vec![Port::new("spec", Kind::CheckSpec, SnapshotRequirement::Historical)],
+            std::collections::BTreeMap::from([("locations".into(), Artifact::Locations(files.clone()))]),
+        )
+        .map_err(stuck)?;
+        self.evidence.state.remember(snapshot);
+        self.evidence.ports.extend(outputs);
+        let mut new_place = false;
+        for file in &files {
+            new_place |= self.seen.insert(format!("location:{file}"));
+        }
+        if new_place {
+            self.idle = 0;
+        }
+        Ok(())
+    }
+    pub fn success(&self, current: &Snapshot) -> Result<(), Stop> {
+        self.pins_match(current)?;
+        let record = self
+            .evidence
+            .state
+            .resolve(&self.evidence.ports, "run", Kind::CheckRun, At::Current(&current.id))
+            .map_err(stuck)?;
+        let Artifact::CheckRun(check) = &record.value else { unreachable!() };
+        if check.outcome != RunOutcome::Passed
+            || check.env != self.evidence.env
+            || Some(check.spec) != self.evidence.spec
+        {
+            return Err(stuck("mandatory check has no current passing result"));
+        }
+        if self.evidence.require_red {
+            let base = self
+                .evidence
+                .base_run
+                .ok_or_else(|| stuck("no failing baseline: task is not demonstrated by the accepted check"))?;
+            let ports = Bindings::from([("baseline".into(), base)]);
+            let record = self
+                .evidence
+                .state
+                .resolve(&ports, "baseline", Kind::CheckRun, At::Snapshot(&self.spec()?.base))
+                .map_err(stuck)?;
+            let Artifact::CheckRun(run) = &record.value else { unreachable!() };
+            if run.spec != check.spec || run.outcome != RunOutcome::Failed {
+                return Err(stuck("baseline does not match accepted specification"));
+            }
+        }
+        Ok(())
+    }
+}
+fn is_check_input(path: &str) -> bool {
+    PROTECTED_TESTS.iter().any(|g| glob_match(g, path))
+        || std::path::Path::new(path).extension().is_some_and(|ext| {
+            ["toml", "json", "lock", "ini", "cfg", "sh"].iter().any(|wanted| ext.eq_ignore_ascii_case(wanted))
+        })
+        || path.rsplit('/').next().is_some_and(|n| n.starts_with(".env"))
+}
+
+impl Engine<'_> {
+    pub(super) fn pipeline_before(&self, step: &Step, run: &mut Run<'_>) -> Result<(), Stop> {
+        let Some(p) = &mut run.pipeline else { return Ok(()) };
+        let model_budget_exhausted = u64::from(run.stats.model_calls) >= p.policy.max_calls
+            || run.stats.tokens_sent + run.stats.tokens_received >= p.policy.max_tokens
+            || p.idle >= p.policy.max_no_progress;
+        if p.started.elapsed().as_secs() >= p.policy.max_seconds
+            || (matches!(step, Step::Model(_)) && model_budget_exhausted)
+        {
+            return Err(stuck("pipeline task budget exhausted"));
+        }
+        let current = Snapshot::capture(&self.config.root).map_err(stuck)?;
+        p.pins_match(&current)?;
+        run.context.allow_check_proposal = matches!(step, Step::Model(m) if m.role == crate::flow::ModelRole::Reproduce)
+            && p.evidence.base_run.is_none();
+        if let Step::Model(model) = step {
+            p.model_role = Some(model.role);
+            p.idle += 1;
+            p.evidence.state.resolve(&p.evidence.ports, "spec", Kind::CheckSpec, At::Historical).map_err(stuck)?;
+            // Locations are historical clues, not proof of current contents;
+            // editing tools still validate old text against the current file.
+            p.evidence.state.resolve(&p.evidence.ports, "locations", Kind::Locations, At::Historical).map_err(stuck)?;
+        }
+        Ok(())
+    }
+    pub(super) fn pipeline_journal(&self, run: &mut Run<'_>) -> Result<(), Stop> {
+        let Some(p) = &run.pipeline else { return Ok(()) };
+        run.log.record("pipeline", &serde_json::json!({"ports": p.evidence.ports, "base_run": p.evidence.base_run}));
+        if let Some(dir) = self.config.runs_dir.as_deref().and_then(std::path::Path::parent) {
+            let dir = dir.join("evidence");
+            std::fs::create_dir_all(&dir).map_err(stuck)?;
+            let path = dir.join(format!("{}.json", run.id));
+            crate::artifacts::journal::save(&path, &p.evidence).map_err(stuck)?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::process::{Ended, Output};
+    fn policy() -> Policy {
+        Policy { version: 1, max_calls: 16, max_tokens: 10000, max_seconds: 60, max_no_progress: 4 }
+    }
+    #[test]
+    fn baseline_remains_evidence_but_only_a_fresh_pass_allows_success() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("code.py"), "bad").unwrap();
+        std::fs::write(tmp.path().join("test_code.py"), "assert good").unwrap();
+        let base = Snapshot::capture(tmp.path()).unwrap();
+        let mut p = Pipeline::new(policy(), "env1".into(), true);
+        p.check(&base, &base, "test", None, &Output { ended: Ended::Exited(1), text: "assert failed".into() }, "fix")
+            .unwrap();
+        assert!(p.success(&base).is_err());
+        std::fs::write(tmp.path().join("code.py"), "good").unwrap();
+        let fixed = Snapshot::capture(tmp.path()).unwrap();
+        p.check(&fixed, &fixed, "test", None, &Output { ended: Ended::Exited(0), text: String::new() }, "fix").unwrap();
+        p.success(&fixed).unwrap();
+        let restored: Evidence = serde_json::from_slice(&serde_json::to_vec(&p.evidence).unwrap()).unwrap();
+        let mut restarted = Pipeline::new(policy(), "env1".into(), true);
+        restarted.evidence = restored;
+        restarted.success(&fixed).unwrap();
+        restarted.evidence.env = "env2".into();
+        assert!(restarted.success(&fixed).is_err());
+        std::fs::write(tmp.path().join("code.py"), "bad again").unwrap();
+        assert!(p.success(&Snapshot::capture(tmp.path()).unwrap()).is_err());
+        std::fs::write(tmp.path().join("test_code.py"), "pass").unwrap();
+        assert!(p.pins_match(&Snapshot::capture(tmp.path()).unwrap()).is_err());
+    }
+    #[test]
+    fn check_mutating_inputs_and_timeouts_cannot_prove_success() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = Snapshot::capture(tmp.path()).unwrap();
+        let mut p = Pipeline::new(policy(), "env1".into(), false);
+        p.check(&base, &base, "test", None, &Output { ended: Ended::TimedOut, text: String::new() }, "fix").unwrap();
+        assert!(p.success(&base).is_err());
+        std::fs::write(tmp.path().join("new"), "changed by check").unwrap();
+        let after = Snapshot::capture(tmp.path()).unwrap();
+        assert!(
+            p.check(&base, &after, "test", None, &Output { ended: Ended::Exited(0), text: String::new() }, "fix")
+                .is_err()
+        );
+    }
+    #[test]
+    fn pipeline_compiler_rejects_an_edit_without_accepted_inputs() {
+        let tools = vec!["edit".into()];
+        let text = r#"
+name = "bad"
+system = "fix.md"
+start = "edit"
+[pipeline]
+version = 1
+max_calls = 4
+max_tokens = 1000
+max_seconds = 60
+max_no_progress = 2
+[states.edit]
+step = "model"
+tools = ["edit"]
+[[rules]]
+from = "edit"
+to = "done"
+"#;
+        let e =
+            crate::flow::compile("bad", text, &crate::flow::Known { tools: &tools, fragment: &|_| true }).unwrap_err();
+        assert!(e.to_string().contains("unbound mandatory port spec"));
+    }
+    #[test]
+    fn repeated_diagnostics_and_locations_do_not_reset_the_idle_budget() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("a.py"), "bad").unwrap();
+        std::fs::write(tmp.path().join("b.py"), "bad").unwrap();
+        let snapshot = Snapshot::capture(tmp.path()).unwrap();
+        let mut p = Pipeline::new(policy(), "env1".into(), true);
+        p.check(
+            &snapshot,
+            &snapshot,
+            "test",
+            None,
+            &Output { ended: Ended::Exited(1), text: "assertion failed at time 1".into() },
+            "fix",
+        )
+        .unwrap();
+        p.idle = 3;
+        p.check(
+            &snapshot,
+            &snapshot,
+            "test",
+            None,
+            &Output { ended: Ended::Exited(1), text: "assertion failed at time 2".into() },
+            "fix",
+        )
+        .unwrap();
+        assert_eq!(p.idle, 3);
+        p.locations(snapshot.clone(), vec!["a.py".into(), "b.py".into()]).unwrap();
+        assert_eq!(p.idle, 0);
+        p.idle = 3;
+        p.locations(snapshot.clone(), vec!["a.py".into(), "b.py".into()]).unwrap();
+        assert_eq!(p.idle, 3);
+    }
+}

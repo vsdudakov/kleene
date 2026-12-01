@@ -74,6 +74,7 @@ impl Io for Recorder {
 fn config(root: &Path, check: &str) -> Config {
     Config {
         root: root.to_path_buf(),
+        languages: std::sync::Arc::new(kleene_core::languages::Registry::default()),
         endpoint: Endpoint { base_url: "http://127.0.0.1:9".into(), model: "scripted".into() },
         effort: Effort::Medium,
         budget: Budget::default(),
@@ -603,7 +604,7 @@ fn an_enumeration_request_runs_as_an_audit_whose_findings_stay_out_of_the_conver
     let result = session.run("chat", "Find all UI strings that are not translated", &mut io, &Interrupt::default());
     assert_eq!(result.flow, "audit", "{result:?}");
     assert_eq!(result.status, Status::Done, "{result:?}");
-    assert_eq!(result.answer, "2 untranslated strings, both in src/view.ts.");
+    assert!(result.answer.contains("src/view.ts:2") && result.answer.contains("src/view.ts:3"));
     let progress: Vec<String> = io
         .events
         .iter()
@@ -615,5 +616,5 @@ fn an_enumeration_request_runs_as_an_audit_whose_findings_stay_out_of_the_conver
     assert!(progress.iter().any(|t| t.contains("chunk 1/1 · 2 findings")), "{progress:?}");
     // The report call saw the findings list, built by the harness.
     let calls = seen.lock().unwrap().len();
-    assert_eq!(calls, 3, "plan, one chunk, report");
+    assert_eq!(calls, 2, "plan, one chunk; report rendered by the harness");
 }

@@ -64,6 +64,7 @@ impl InProcess {
         }
         Config {
             root: dir.to_path_buf(),
+            languages: std::sync::Arc::new(kleene_core::languages::Registry::default()),
             endpoint: endpoint(),
             effort: self.options.get("effort").and_then(|e| e.parse().ok()).unwrap_or(Effort::Medium),
             budget,
@@ -140,6 +141,7 @@ impl Runner for InProcess {
             Some(r) => AgentRun {
                 answer: format!("{}\n{}", r.answer, r.summary),
                 gave_up: r.status != Status::Done,
+                reported_done: Some(r.status == Status::Done),
                 timed_out,
                 crash: (r.status == Status::Failed).then(|| r.reason.clone().unwrap_or_default()),
                 metrics,
@@ -201,6 +203,7 @@ impl Runner for Process {
         AgentRun {
             answer: result.as_ref().map(|r| format!("{}\n{}", r.answer, r.summary)).unwrap_or_default(),
             gave_up: result.as_ref().is_none_or(|r| r.status != Status::Done),
+            reported_done: result.as_ref().map(|r| r.status == Status::Done),
             timed_out: out.ended == kleene_core::process::Ended::TimedOut,
             crash: result.is_none().then(|| format!("no result ({})", out.status())),
             metrics: Metrics::from_events(&events),

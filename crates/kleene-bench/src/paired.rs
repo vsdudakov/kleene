@@ -148,6 +148,7 @@ mod tests {
             agent: agent.into(),
             run: 1,
             passed,
+            reported_done: Some(passed),
             failure: (!passed).then_some(Failure::GradeFails),
             wall_s: wall,
             model_s: 0.0,

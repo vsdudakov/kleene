@@ -96,6 +96,7 @@ fn one(plan: &Plan<'_>, task: &Task, run: usize) -> RunRecord {
         agent,
         run,
         passed: false,
+        reported_done: None,
         failure: None,
         wall_s: 0.0,
         model_s: 0.0,
@@ -130,6 +131,7 @@ fn one(plan: &Plan<'_>, task: &Task, run: usize) -> RunRecord {
             .or((outcome.gave_up && task.kind != Kind::Review).then_some(Failure::Refused))
     };
     record.passed = record.failure.is_none();
+    record.reported_done = outcome.reported_done;
     record.model_s = outcome.metrics.model_ms as f64 / 1000.0;
     record.tool_s = (record.wall_s - record.model_s).max(0.0);
     let ttft: Vec<f64> = outcome.metrics.ttft_ms.iter().map(|t| *t as f64).collect();
@@ -241,6 +243,19 @@ fn check_task(task: &Task, dir: &Path, cache: &Path) -> Result<(), String> {
         } else {
             Err("no change to review".into())
         };
+    }
+    if let Some(list) = &task.pass.list {
+        // A list task: every expected place is a line of the copy.
+        let path = list.replace("{hidden}", &workspace::hidden(dir).to_string_lossy());
+        let expected = std::fs::read_to_string(&path).map_err(|e| format!("no expected list: {e}"))?;
+        for place in expected.lines().filter(|l| !l.trim().is_empty()) {
+            let (file, line) = place.rsplit_once(':').ok_or(format!("not path:line: {place}"))?;
+            let lines = std::fs::read_to_string(dir.join(file)).map_err(|_| format!("no file {file}"))?.lines().count();
+            if line.parse::<usize>().map_or(true, |n| n == 0 || n > lines) {
+                return Err(format!("no line {place}"));
+            }
+        }
+        return if expected.trim().is_empty() { Err("an empty expected list".into()) } else { Ok(()) };
     }
     let before = workspace::fingerprint(task, dir);
     if workspace::grade(task, dir) {

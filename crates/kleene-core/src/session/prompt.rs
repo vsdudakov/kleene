@@ -35,8 +35,13 @@ pub fn system_prompt(flow: &Flow, library: &Library, memory: &MemoryStore, stabl
 
 /// The project's shape from its manifests, then the top of the repository:
 /// directories with how many files they hold, then files.
+#[cfg(test)]
 pub fn repo_map(root: &Path) -> String {
-    let shape = super::shape::describe(root);
+    repo_map_with(&crate::languages::Registry::default(), root)
+}
+
+pub fn repo_map_with(languages: &crate::languages::Registry, root: &Path) -> String {
+    let shape = languages.describe_project(root);
     let listing = listing(root);
     let text = if shape.is_empty() { listing } else { format!("{}\n{listing}", shape.join("\n")) };
     let text = crate::budget::clip(&text, usize::MAX, MAP_CHARS, "`outline` and `search`");

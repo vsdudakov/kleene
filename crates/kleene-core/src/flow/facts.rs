@@ -5,6 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// Flags a step may set. `model.outcome:<word>` is open-ended.
 pub const FLAGS: &[&str] = &[
+    "check.proposed",
+    "check.accepted",
     "check.passes",
     "check.fails",
     "check.worse",

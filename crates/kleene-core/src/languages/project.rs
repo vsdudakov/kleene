@@ -3,7 +3,6 @@
 //! names, a package.json's name, workspaces and scripts, a pyproject's name
 //! and tests, and the check the harness would run.
 
-use crate::engine::harness::check;
 use serde_json::Value;
 use std::fs;
 use std::path::Path;
@@ -12,23 +11,16 @@ const MOST_MEMBERS: usize = 40;
 const MOST_SCRIPTS: usize = 12;
 const SCRIPT_CHARS: usize = 80;
 
-/// Lines describing the project; empty when no manifest says anything.
+/// Backward-compatible project description with the built-in adapters.
 pub fn describe(root: &Path) -> Vec<String> {
-    let mut lines = Vec::new();
-    lines.extend(cargo(root));
-    lines.extend(node(root));
-    lines.extend(python(root));
-    if let Some(c) = check::detect(root) {
-        lines.push(format!("Check: `{c}`"));
-    }
-    lines
+    crate::languages::Registry::default().describe_project(root)
 }
 
 fn read_toml(path: &Path) -> Option<toml::Table> {
     fs::read_to_string(path).ok()?.parse().ok()
 }
 
-fn cargo(root: &Path) -> Vec<String> {
+pub(super) fn cargo(root: &Path) -> Vec<String> {
     let Some(manifest) = read_toml(&root.join("Cargo.toml")) else { return Vec::new() };
     let mut lines = Vec::new();
     if let Some(name) = manifest.get("package").and_then(|p| p.get("name")).and_then(toml::Value::as_str) {
@@ -82,7 +74,7 @@ fn expand(root: &Path, pattern: &str) -> Vec<String> {
     dirs
 }
 
-fn node(root: &Path) -> Vec<String> {
+pub(super) fn node(root: &Path) -> Vec<String> {
     let Some(package) =
         fs::read_to_string(root.join("package.json")).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok())
     else {
@@ -91,6 +83,9 @@ fn node(root: &Path) -> Vec<String> {
     let mut lines = Vec::new();
     if let Some(name) = package["name"].as_str() {
         lines.push(format!("Node package: {name}"));
+    }
+    if let Some(kind) = package["type"].as_str() {
+        lines.push(format!("Node module type: {kind}"));
     }
     let workspaces = package["workspaces"].as_array().or_else(|| package["workspaces"]["packages"].as_array());
     if let Some(ws) = workspaces {
@@ -110,7 +105,23 @@ fn node(root: &Path) -> Vec<String> {
     lines
 }
 
-fn python(root: &Path) -> Vec<String> {
+/// Explicit compiler settings affect where a reproduction imports built code.
+pub(super) fn typescript(root: &Path) -> Vec<String> {
+    let Some(text) = fs::read_to_string(root.join("tsconfig.json")).ok() else { return Vec::new() };
+    let text = text.lines().filter(|line| !line.trim_start().starts_with("//")).collect::<Vec<_>>().join("\n");
+    let Ok(config) = serde_json::from_str::<Value>(&text) else { return Vec::new() };
+    let fields: Vec<_> = ["rootDir", "outDir", "module", "moduleResolution", "noEmit"]
+        .iter()
+        .filter_map(|key| config["compilerOptions"].get(key).map(|value| format!("{key}={value}")))
+        .collect();
+    if fields.is_empty() {
+        Vec::new()
+    } else {
+        vec![format!("TypeScript compiler (tsconfig.json): {}", fields.join(", "))]
+    }
+}
+
+pub(super) fn python(root: &Path) -> Vec<String> {
     let Some(project) = read_toml(&root.join("pyproject.toml")) else { return Vec::new() };
     let mut lines = Vec::new();
     let name = project
@@ -165,5 +176,20 @@ mod tests {
         assert!(lines.contains(&"npm scripts (`npm run <name>`): test: `vitest run`".to_string()));
         assert!(lines.contains(&"Python package: tool".to_string()));
         assert!(lines.iter().any(|l| l.starts_with("Tests: `python3 -m pytest -q`")));
+    }
+    #[test]
+    fn compiler_layout_is_reported_without_guessing_missing_settings() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::write(
+            tmp.path().join("tsconfig.json"),
+            r#"{"compilerOptions":{"rootDir":".","outDir":"dist","module":"commonjs"}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            typescript(tmp.path()),
+            ["TypeScript compiler (tsconfig.json): rootDir=\".\", outDir=\"dist\", module=\"commonjs\""]
+        );
+        fs::write(tmp.path().join("tsconfig.json"), "{}").unwrap();
+        assert!(typescript(tmp.path()).is_empty());
     }
 }

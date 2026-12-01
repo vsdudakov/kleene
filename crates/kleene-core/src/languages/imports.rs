@@ -8,21 +8,28 @@ use std::collections::VecDeque;
 use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
 
-const SOURCE: &[&str] = &["rs", "py", "ts", "tsx", "js", "jsx", "mjs", "cjs"];
 const DEPTH: usize = 3;
 const MOST_FILES: usize = 12;
 
 /// The entry files of `command` and everything they import, nearest first.
 pub fn entry_closure(root: &Path, command: &str) -> Vec<String> {
+    entry_closure_with(&crate::languages::Registry::default(), root, command)
+}
+pub fn entry_closure_with(languages: &crate::languages::Registry, root: &Path, command: &str) -> Vec<String> {
+    closure_with(languages, root, entry_files_with(languages, root, command))
+}
+
+/// Follow a bounded import closure from explicit source files as well as commands.
+pub fn closure_with(languages: &crate::languages::Registry, root: &Path, entries: Vec<String>) -> Vec<String> {
     let mut found: Vec<String> = Vec::new();
-    let mut queue: VecDeque<(String, usize)> = entry_files(root, command).into_iter().map(|f| (f, 0)).collect();
+    let mut queue: VecDeque<(String, usize)> = entries.into_iter().map(|f| (f, 0)).collect();
     while let Some((file, depth)) = queue.pop_front() {
         if found.contains(&file) || found.len() == MOST_FILES {
             continue;
         }
         if depth < DEPTH {
             let text = std::fs::read_to_string(root.join(&file)).unwrap_or_default();
-            queue.extend(imports_of(root, &file, &text).into_iter().map(|f| (f, depth + 1)));
+            queue.extend(imports_with(languages, root, &file, &text).into_iter().map(|f| (f, depth + 1)));
         }
         found.push(file);
     }
@@ -31,14 +38,18 @@ pub fn entry_closure(root: &Path, command: &str) -> Vec<String> {
 
 /// Source files a command names, mapped from a build's output to its source.
 pub fn entry_files(root: &Path, command: &str) -> Vec<String> {
+    entry_files_with(&crate::languages::Registry::default(), root, command)
+}
+pub fn entry_files_with(languages: &crate::languages::Registry, root: &Path, command: &str) -> Vec<String> {
     let words = command.split(|c: char| c.is_whitespace() || matches!(c, '&' | '|' | ';' | '(' | ')'));
     let mut files = Vec::new();
     for word in words.map(|w| w.trim_matches(['"', '\'']).trim_start_matches("./")) {
-        let is_source = Path::new(word).extension().is_some_and(|e| SOURCE.contains(&e.to_string_lossy().as_ref()));
+        let is_source = languages.for_path(word).is_some();
         if !is_source {
             continue;
         }
-        let file = from_build_output(root, word).or_else(|| root.join(word).is_file().then(|| word.to_string()));
+        let file =
+            languages.source_for_output(root, word).or_else(|| root.join(word).is_file().then(|| word.to_string()));
         if let Some(f) = file.filter(|f| !files.contains(f)) {
             files.push(f);
         }
@@ -47,7 +58,7 @@ pub fn entry_files(root: &Path, command: &str) -> Vec<String> {
 }
 
 /// `dist/check.js` → `src/check.ts`, by the tsconfig's `outDir` and `rootDir`.
-fn from_build_output(root: &Path, file: &str) -> Option<String> {
+pub(super) fn from_build_output(root: &Path, file: &str) -> Option<String> {
     let text = std::fs::read_to_string(root.join("tsconfig.json")).ok()?;
     let without_comments: String =
         text.lines().filter(|l| !l.trim_start().starts_with("//")).collect::<Vec<_>>().join("\n");
@@ -55,7 +66,7 @@ fn from_build_output(root: &Path, file: &str) -> Option<String> {
     let options = &config["compilerOptions"];
     let out_dir = options["outDir"].as_str()?.trim_start_matches("./").trim_end_matches('/');
     let root_dir = options["rootDir"].as_str().unwrap_or(".").trim_start_matches("./").trim_end_matches('/');
-    let inner = file.strip_prefix(out_dir)?.trim_start_matches('/');
+    let inner = file.strip_prefix(out_dir)?.strip_prefix('/')?;
     let stem = inner.rsplit_once('.').map_or(inner, |(s, _)| s);
     let base = if root_dir.is_empty() || root_dir == "." { String::new() } else { format!("{root_dir}/") };
     ["ts", "tsx", "mts", "js"].iter().map(|e| format!("{base}{stem}.{e}")).find(|c| root.join(c).is_file())
@@ -73,17 +84,11 @@ static RS_USE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\buse\s+crate::(\
 
 /// The project files `file` imports, as paths from the root that exist.
 pub fn imports_of(root: &Path, file: &str, text: &str) -> Vec<String> {
-    let dir = Path::new(file).parent().unwrap_or(Path::new(""));
-    let ext = Path::new(file).extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_default();
-    let candidates: Vec<Vec<PathBuf>> = match ext.as_str() {
-        "py" => python(dir, text),
-        "rs" => rust(file, text),
-        _ => text
-            .lines()
-            .flat_map(|l| JS_IMPORT.captures_iter(l).map(|c| c[1].to_string()).collect::<Vec<_>>())
-            .map(|spec| script(dir, &spec))
-            .collect(),
-    };
+    imports_with(&crate::languages::Registry::default(), root, file, text)
+}
+
+pub fn imports_with(languages: &crate::languages::Registry, root: &Path, file: &str, text: &str) -> Vec<String> {
+    let candidates = languages.for_path(file).map_or_else(Vec::new, |l| l.import_candidates(file, text));
     let mut found = Vec::new();
     for options in candidates {
         let hit = options.into_iter().map(|p| normal(&p)).find(|p| root.join(p).is_file());
@@ -92,6 +97,14 @@ pub fn imports_of(root: &Path, file: &str, text: &str) -> Vec<String> {
         }
     }
     found
+}
+
+pub(crate) fn scripts(file: &str, text: &str) -> Vec<Vec<PathBuf>> {
+    let dir = Path::new(file).parent().unwrap_or(Path::new(""));
+    text.lines()
+        .flat_map(|l| JS_IMPORT.captures_iter(l).map(|c| c[1].to_string()).collect::<Vec<_>>())
+        .map(|spec| script(dir, &spec))
+        .collect()
 }
 
 fn script(dir: &Path, spec: &str) -> Vec<PathBuf> {
@@ -103,7 +116,7 @@ fn script(dir: &Path, spec: &str) -> Vec<PathBuf> {
     out
 }
 
-fn python(dir: &Path, text: &str) -> Vec<Vec<PathBuf>> {
+pub(crate) fn python(dir: &Path, text: &str) -> Vec<Vec<PathBuf>> {
     PY_IMPORT
         .captures_iter(text)
         .filter_map(|c| c.get(1).or_else(|| c.get(2)).map(|m| m.as_str().to_string()))
@@ -119,7 +132,7 @@ fn python(dir: &Path, text: &str) -> Vec<Vec<PathBuf>> {
         .collect()
 }
 
-fn rust(file: &str, text: &str) -> Vec<Vec<PathBuf>> {
+pub(crate) fn rust(file: &str, text: &str) -> Vec<Vec<PathBuf>> {
     let path = Path::new(file);
     let dir = path.parent().unwrap_or(Path::new(""));
     let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();

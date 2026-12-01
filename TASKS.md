@@ -123,3 +123,62 @@ Taken without asking (the user approved deciding defaults); each can be changed.
 
 What fails: the model reads and searches until the turn limit (8) without editing; the commit subjects describe features, so the task is closer to "implement" than "fix". Samples help most (a passing answer among three). The toy bench stays at 9/9 (py 5.3 s, rust 4.4 s, ts 10.6 s) with samples only from the second call on.
 - **The fix flow asks three answers at once from its second call on** (`samples = 3` in `fix.toml`): on the Underdy bench this doubled passes (4/30 → 10/30); on the first call it would cost easy fixes 2× time for nothing (measured: toy bench 9.8–16.6 s vs 4.4–5.3 s), so the first call stays single.
+
+## Subprocess delivery (approved v4 plan)
+
+Scope: A0–P5, in order. Do not mark a milestone accepted without its evidence.
+Implementation worktree: `codex/subprocess-pipelines`. The baseline `fix` remains
+available; the candidate is `fix-pipeline`. See ARCHITECTURE.md and
+`docs/design/subprocess-catalog-plan.md` for the contracts and acceptance gates.
+
+- [x] Correct the plan: historical/current evidence, recoverable snapshots,
+  explicit output bindings, independent execution/relevance, partial audits,
+  explicit finding resolution and cost accounting across failed attempts.
+- [x] A0: audit development benchmark and contemporaneous fix baseline, ≥3 runs/task.
+- [ ] P0: sequential pipeline; typed immutable records and explicit ports;
+  accepted specs; snapshots; success gate; shared budgets; durable evidence.
+- [ ] P0 acceptance: paired development gates and interruption scenarios all pass.
+- [ ] P1: test-write, classified verification/recovery and finding repair.
+- [ ] P2: isolated branch workspaces/build output, deterministic ForEach,
+  then changing branches, bulk-edit and serial merge with aggregate verification.
+- [ ] P3: intake/router, plan preview, remaining templates, refactor, required docs,
+  narrow environment recipes; end-to-end development measurements and ablations.
+- [ ] P4: task-owned commit tree, intent journal, conflict-aware crash recovery;
+  common local/remote authority enforcement.
+- [ ] P5: frozen held-out comparison with original Kleene and OpenCode.
+
+P0 is experimental until every gate passes. Missing results are not a pass.
+On 2026-12-01 the user authorized continuing P1–P5 implementation without waiting
+for P0 acceptance; acceptance results must still be reported independently.
+
+Current implementation evidence (2026-12-01):
+
+- A0 audit: 9/9; `bench/results/20261201-1045-audit-dev-a0-r1.jsonl`.
+- First complete P0 pair: baseline 29/39, candidate 25/39. The quality and p95 gates **failed**.
+  Log-based status accounting finds five false done on each side; the initial
+  taxonomy-based calculation missed one baseline case with no edits. Report:
+  `bench/results/20261201-1047-pipeline-dev-p0-r1.paired.md`.
+- The implementation remains opt-in. No P1–P5 acceptance is claimed.
+- The follow-up candidate adds a permission-gated additional check command,
+  preserving the original mandatory check, and fixes root Cargo package
+  localization. The benchmark tasks, grading and protection masks are unchanged.
+- Language services are injected into gathering, BM25, literals, import traversal,
+  diagnostics and the session's project description. Each concrete adapter has
+  its own module. Java has build discovery only; Go/Kotlin/Ruby only lexical
+  source discovery until their adapters implement additional capabilities.
+- Common subprocess contracts and the bounded TOML FSM are implemented and
+  tested. The existing engine still drives top-level user tasks; the P0 bridge
+  publishes evidence through the checked subprocess protocol. Whole-task
+  planning, isolated changing agents and merging are not implemented by that bridge.
+
+- Follow-up P0 pair `p0-r2` was interrupted when the local model endpoint became
+  unavailable (29 baseline and 23 candidate runs logged). It is **not** an
+  acceptance result; see `bench/results/p0-r2-status.json`.
+- Latest local verification: 245 tests pass; workspace clippy with `-D warnings`
+  passes. Regression coverage includes literal check arguments, verification
+  after the last allowed model call, bounded reproduction, stable progress
+  accounting, generated-source mapping and baseline artifact publication.
+- The next candidate retains the same tasks and grading. Its additional checks
+  use literal program arguments; reproduction has an explicit model role and a
+  bounded decision step. Contract definitions are checked at registration;
+  historical outputs explicitly identify their retained snapshot.

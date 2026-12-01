@@ -90,7 +90,14 @@ impl Model for HttpModel {
         let body = self.body(request);
         let mut tries = 0;
         let response = loop {
-            match self.agent.post(&format!("{}/chat/completions", self.base_url)).send_json(&body).map_err(refusal) {
+            if interrupt.is_raised() {
+                return Ok(Reply { interrupted: true, ..Reply::default() });
+            }
+            let mut call = self.agent.post(&format!("{}/chat/completions", self.base_url));
+            if let Some(remaining) = interrupt.remaining() {
+                call = call.timeout(remaining);
+            }
+            match call.send_json(&body).map_err(refusal) {
                 // The endpoint may be behind a tunnel that reconnects: wait for it.
                 Err(ModelError::Unreachable(_)) if tries < UNREACHABLE_TRIES && !interrupt.is_raised() => {
                     tries += 1;

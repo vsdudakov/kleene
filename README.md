@@ -12,6 +12,17 @@ re-runs the check after every edit, undoes an edit that made things worse,
 splits independent failures into parallel units, and decides when to stop.
 The model gets one narrow job per call.
 
+## Development status
+
+The subprocess architecture is under active implementation. The opt-in
+`fix-pipeline` has typed artifact contracts, recoverable snapshots, checked
+execution and language adapters. It has not yet passed the comparative P0
+acceptance gates; the original `fix` remains available. P1–P5 (complete task
+pipelines, isolated changing agents, recoverable commits and final evaluation)
+are in progress. See [TASKS.md](TASKS.md) and [ARCHITECTURE.md](ARCHITECTURE.md).
+
+Local benchmark logs, snapshots and raw results are excluded from version control.
+
 ## Why the name
 
 `(k)*` — the Kleene star: zero or more repetitions. An agent is a loop of

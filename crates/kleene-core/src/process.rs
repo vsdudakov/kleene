@@ -1,6 +1,8 @@
 //! Running a program with a timeout and an interrupt: the one place that
 //! spawns processes (the check, `shell`, `ast-index`).
 
+pub mod probe;
+
 use crate::interrupt::Interrupt;
 use std::io::Read;
 use std::os::unix::process::CommandExt;
@@ -9,6 +11,34 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
+
+/// An executable with literal argv; model-authored code is never interpolated
+/// into a shell command. The display form is for permission prompts and logs.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProgramCommand {
+    pub program: String,
+    pub args: Vec<String>,
+}
+impl ProgramCommand {
+    pub fn display(&self) -> String {
+        fn quote(value: &str) -> String {
+            if !value.is_empty() && value.chars().all(|c| c.is_ascii_alphanumeric() || "_./-".contains(c)) {
+                value.into()
+            } else {
+                format!("'{}'", value.replace('\'', "'\\''"))
+            }
+        }
+        std::iter::once(&self.program).chain(&self.args).map(|s| quote(s)).collect::<Vec<_>>().join(" ")
+    }
+    pub fn build(&self, root: &Path, sandbox: Option<&crate::sandbox::Sandbox>) -> Command {
+        let args: Vec<_> = self.args.iter().map(String::as_str).collect();
+        match sandbox {
+            Some(sandbox) => sandbox.program(&self.program, &args, root),
+            None => program(&self.program, &args, root),
+        }
+    }
+}
 
 /// Output kept from one process; the rest is dropped.
 const KEPT_BYTES: usize = 4 << 20;

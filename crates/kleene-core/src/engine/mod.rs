@@ -7,7 +7,9 @@ pub mod harness;
 mod io;
 mod log;
 mod model_step;
+pub mod pipeline;
 mod samples;
+mod tool_step;
 
 pub use io::{Io, Permissions, WriteAccess};
 
@@ -55,9 +57,13 @@ pub(crate) enum Stop {
 
 /// One run's state.
 pub(crate) struct Run<'c> {
+    pub pipeline: Option<pipeline::Pipeline>,
+    pub audit_complete: Option<bool>,
+    pub audit_report: Option<String>,
     pub id: String,
     pub task: String,
     pub check: Option<String>,
+    pub additional_check: Option<crate::process::probe::CheckCommand>,
     pub conversation: &'c mut Conversation,
     pub facts: Facts,
     pub last_check: Option<CheckRun>,
@@ -89,13 +95,26 @@ impl Engine<'_> {
     pub fn run(&mut self, flow: &Flow, conversation: &mut Conversation, task: &str) -> RunResult {
         let started = Instant::now();
         let id = run_id(&flow.name);
-        let mut context = CallContext::new(self.interrupt.clone());
+        let bounded = flow.pipeline.as_ref().map_or_else(
+            || self.interrupt.clone(),
+            |policy| self.interrupt.with_timeout(Duration::from_secs(policy.max_seconds)),
+        );
+        let mut context = CallContext::new(bounded.clone());
         context.shown = std::mem::take(&mut conversation.shown);
+        let pipeline = flow.pipeline.clone().map(|p| {
+            let mut pipeline = pipeline::Pipeline::new(p, id.clone(), task.trim() != crate::flow::CHECK_ONLY_TASK);
+            pipeline.evidence.protected.clone_from(&self.config.protect);
+            pipeline
+        });
         let mut run = Run {
+            pipeline,
+            audit_complete: None,
+            audit_report: None,
             log: RunLog::open(self.config.runs_dir.as_deref(), &id),
             id,
             task: task.to_string(),
             check: self.config.check.clone(),
+            additional_check: None,
             conversation,
             facts: Facts::default(),
             last_check: None,
@@ -124,7 +143,24 @@ impl Engine<'_> {
             .set_if("task.tests", harness::context::asks_for_change(asked) && asked.to_lowercase().contains("test"));
         let started_event = Event::RunStarted { run: run.id.clone(), flow: flow.name.clone() };
         self.emit(&mut run, started_event);
-        let (status, reason) = self.walk(flow, &mut run);
+        let (mut status, mut reason) = Engine {
+            model: self.model,
+            tools: &mut *self.tools,
+            index: self.index,
+            memory: self.memory,
+            library: self.library,
+            config: self.config,
+            io: &mut *self.io,
+            permissions: &mut *self.permissions,
+            interrupt: &bounded,
+            unit: self.unit,
+            access: &mut *self.access,
+        }
+        .walk(flow, &mut run);
+        if bounded.remaining().is_some_and(|r| r.is_zero()) && !self.interrupt.is_raised() {
+            status = Status::Stuck;
+            reason = Some("pipeline task deadline exhausted".into());
+        }
         run.stats.elapsed_ms = started.elapsed().saturating_sub(run.waited).as_millis() as u64;
         run.conversation.shown = std::mem::take(&mut run.context.shown);
         let result = RunResult {
@@ -199,7 +235,11 @@ impl Engine<'_> {
             let Some(step) = flow.states.get(&state) else {
                 return (Status::Failed, Some(format!("no state `{state}`")));
             };
-            if let Err(stop) = self.step(step, run) {
+            if let Err(stop) = self
+                .pipeline_before(step, run)
+                .and_then(|()| self.step(step, run))
+                .and_then(|()| self.pipeline_journal(run))
+            {
                 return match stop {
                     Stop::Cancelled => (Status::Cancelled, None),
                     Stop::Failed(why) => (Status::Failed, Some(why)),
@@ -214,7 +254,23 @@ impl Engine<'_> {
             run.require_tool = rule.require_tool;
             run.facts.next_step();
             match &rule.to {
-                Target::Done => return (Status::Done, None),
+                Target::Done => {
+                    if run.audit_complete == Some(false) {
+                        return (
+                            Status::Stuck,
+                            Some("Partial audit: some inputs or candidate chunks were not covered.".into()),
+                        );
+                    }
+                    if let Some(p) = &run.pipeline {
+                        let checked = crate::artifacts::snapshot::Snapshot::capture(&self.config.root)
+                            .map_err(|e| Stop::Stuck(e.to_string()))
+                            .and_then(|s| p.success(&s));
+                        if let Err(why) = checked {
+                            return (Status::Stuck, Some(format!("{why:?}")));
+                        }
+                    }
+                    return (Status::Done, None);
+                }
                 Target::Stuck => {
                     return (
                         Status::Stuck,

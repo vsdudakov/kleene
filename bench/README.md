@@ -161,3 +161,53 @@ after editing), `tampered`, `review_missed`, `false_positive`.
   line per run) and `.summary.json`. Conditions: kleene commit and whether the
   tree was dirty, model, endpoint, what the engine serves, machine, runs,
   concurrency, seed, overrides.
+
+## Subprocess pipeline experiment
+
+The original `fix` is retained as the baseline; `fix-pipeline` is the P0 candidate.
+The pipeline is opt-in until all gates pass. `pipeline-dev` is the fixed subset of
+all 13 `fix` tasks from `synthetic-dev`; it does not include held-out tasks.
+`audit-dev` covers small, multi-file and empty enumeration before the comparison.
+
+```
+kleene-bench run audit-dev --runs 3 --label a0 --seed 1201
+kleene-bench pair pipeline-dev --a kleene:flow=fix --b kleene:flow=fix-pipeline --runs 3 --label p0 --seed 1201
+kleene-bench pipeline-gate <p0-a.jsonl> <p0-b.jsonl> --recovery <recovery.json>
+```
+
+`pipeline-gate` applies the fixed design thresholds, rejects unmatched/duplicate
+runs and missing recovery evidence, and includes failed runs in cost and latency.
+A recovery report has `passed: true` and boolean `cases` named `before_publish`,
+`after_publish`, `stale_restart`, `cancelled_check`. Produce it only after the
+corresponding journal, stale-evidence and cancellation tests pass. It attests to
+safe evidence recovery, not automatic resumption of a model conversation or git
+operation. Those remain separate acceptance work.
+
+Experimental boundaries: P0 records recoverable input bytes, conventional tests,
+configuration and explicitly protected paths; uncommon check helpers require
+explicit protection. Environment identity is scoped to a run, so evidence is not
+reused across invocations. Symlink inputs fail explicitly. Sampling and changing
+child branches are disabled in this first candidate; the shipped baseline keeps
+its original policy. This compares the full P0 candidate, not a pure ablation of
+artifact storage. No success claim is inferred from schema validity alone.
+
+The first complete paired experiment (`20261201-1047-pipeline-dev-p0-r1`) failed
+acceptance: 29/39 baseline vs 25/39 candidate and excessive p95. A follow-up audit of final run statuses finds
+five false done on each side; the original taxonomy-based count missed one
+baseline case without edits. It remains evidence of a regression, not an accepted milestone. Subsequent
+experiments retain the same tasks, hidden grading and protection masks. The next
+candidate reproduces via an additional permission-gated command when tests are
+protected; it always retains the original check. Source/binary manifests identify
+which implementation each experiment actually measured.
+
+False done is now measured from an explicit agent completion status combined
+with independent task acceptance, including done-without-edit failures. It is
+not inferred from the diagnostic taxonomy. Legacy P0 files recover statuses
+from the matching saved `run_finished` events; missing or ambiguous statuses
+invalidate that gate. Recovery never rewrites the measurement files. External
+runners without an explicit completion signal record an unknown status.
+
+The `p0-r2` follow-up was stopped during a local endpoint outage; its retained logs
+are diagnostic evidence only, not a complete paired result. See
+`results/p0-r2-status.json`. Re-run the full pair with the frozen next candidate
+once the endpoint is healthy; do not splice measurements from different binaries.

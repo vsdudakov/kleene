@@ -42,8 +42,21 @@ pub struct ToolSpec {
 }
 
 impl ToolSpec {
+    /// Canonical command text for gates; providers still receive the original argv.
+    pub fn permission_args(&self, args: &Value) -> Value {
+        let mut normalized = args.clone();
+        if self.effect == Effect::Execute
+            && args.get("command").is_none()
+            && let Ok(command) = serde_json::from_value::<crate::process::probe::CheckCommand>(args.clone())
+        {
+            normalized["command"] = command.display().into();
+        }
+        normalized
+    }
+
     /// `Label(subject)` for one call.
     pub fn title(&self, args: &Value) -> String {
+        let args = self.permission_args(args);
         let subject = self.subject.as_deref().and_then(|key| args.get(key)).map(|v| match v {
             Value::String(s) => s.lines().next().unwrap_or_default().to_string(),
             other => other.to_string(),
@@ -119,11 +132,23 @@ pub struct CallContext {
     /// Files this run created with `write`: its own, so they may be edited
     /// even where a test file could not be.
     pub created: Vec<String>,
+    /// Accepted check inputs cannot be changed by a repair step.
+    pub pinned: Vec<String>,
+    /// A reproduction stage may propose an additional command before acceptance.
+    pub allow_check_proposal: bool,
+    pub proposed_check: Option<crate::artifacts::ProposedCheck>,
 }
 
 impl CallContext {
     pub fn new(interrupt: Interrupt) -> CallContext {
-        CallContext { interrupt, shown: Vec::new(), created: Vec::new() }
+        CallContext {
+            interrupt,
+            shown: Vec::new(),
+            created: Vec::new(),
+            pinned: Vec::new(),
+            allow_check_proposal: false,
+            proposed_check: None,
+        }
     }
 
     pub fn saw(&mut self, path: &str) {
@@ -136,6 +161,12 @@ impl CallContext {
 /// A source of tools: the built-in ones now, an MCP server later.
 pub trait ToolProvider: Send {
     fn specs(&self) -> Vec<ToolSpec>;
+
+    /// Read-only preparation before admission. No command execution or writes;
+    /// the gate sees the exact normalized operation that will be invoked.
+    fn prepare(&self, _name: &str, _args: &Value) -> Option<Result<Value, String>> {
+        None
+    }
 
     /// Runs `name`; `None` when the provider has no such tool.
     fn call(&mut self, name: &str, args: &Value, context: &mut CallContext) -> Option<Outcome>;

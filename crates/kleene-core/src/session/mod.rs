@@ -4,7 +4,6 @@
 
 mod channel;
 pub mod prompt;
-mod shape;
 
 pub use channel::{Handle, spawn};
 
@@ -133,7 +132,7 @@ impl Session {
         );
         let mut startup = Vec::new();
         let mut providers: Vec<Box<dyn ToolProvider>> = vec![
-            Box::new(builtin.sandboxed(config.sandbox.clone())),
+            Box::new(builtin.with_languages(Arc::clone(&config.languages)).sandboxed(config.sandbox.clone())),
             Box::new(crate::tools::processes::Processes::new(config.root.clone())),
             Box::new(crate::tools::web::Web::new(config.web)),
         ];
@@ -264,7 +263,7 @@ impl Session {
             Err(_) => return failed(flow_name, "memory is unavailable", io),
         };
         let root = &self.config.root;
-        let repo_map = self.shared.repo_map.get_or_init(|| prompt::repo_map(root));
+        let repo_map = self.shared.repo_map.get_or_init(|| prompt::repo_map_with(&self.config.languages, root));
         let (files, chars) = (&self.config.instructions, self.config.budget.instructions_chars);
         let instructions = self.shared.instructions.get_or_init(|| crate::instructions::section(files, root, chars));
         let stable = prompt::Stable { repo_map, instructions };
@@ -342,7 +341,7 @@ impl Session {
         let flow = self.library.flow(CHAT, &self.tools.names()).ok()?;
         let memory = self.shared.memory.lock().ok()?.clone();
         let root = &self.config.root;
-        let repo_map = self.shared.repo_map.get_or_init(|| prompt::repo_map(root));
+        let repo_map = self.shared.repo_map.get_or_init(|| prompt::repo_map_with(&self.config.languages, root));
         let (files, chars) = (&self.config.instructions, self.config.budget.instructions_chars);
         let instructions = self.shared.instructions.get_or_init(|| crate::instructions::section(files, root, chars));
         Some(prompt::system_prompt(&flow, &self.library, &memory, &prompt::Stable { repo_map, instructions }))

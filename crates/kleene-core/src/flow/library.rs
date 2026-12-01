@@ -7,6 +7,7 @@ use std::path::PathBuf;
 
 const BUILT_IN_FLOWS: &[(&str, &str)] = &[
     ("fix", include_str!("../../flows/fix.toml")),
+    ("fix-pipeline", include_str!("../../flows/fix-pipeline.toml")),
     ("chat", include_str!("../../flows/chat.toml")),
     ("review", include_str!("../../flows/review.toml")),
     ("work", include_str!("../../flows/work.toml")),
@@ -21,6 +22,7 @@ const BUILT_IN_FRAGMENTS: &[(&str, &str)] = &[
     ("review.md", include_str!("../../prompts/review.md")),
     ("work-plan.md", include_str!("../../prompts/work-plan.md")),
     ("reproduce.md", include_str!("../../prompts/reproduce.md")),
+    ("reproduce-pipeline.md", include_str!("../../prompts/reproduce-pipeline.md")),
     ("audit-plan.md", include_str!("../../prompts/audit-plan.md")),
     ("audit-judge.md", include_str!("../../prompts/audit-judge.md")),
 ];
@@ -96,6 +98,7 @@ mod tests {
             "fetch",
             "start_agent",
             "agent_result",
+            "propose_check",
             "literals",
             "matches",
         ]

@@ -1,0 +1,32 @@
+# A0: development fixtures only; independent of held-out evaluation.
+name = "audit-dev"
+[[tasks]]
+id = "audit-small"
+kind = "chat"
+language = "python"
+generate = "python3 -I {suite_dir}/../gen/audit_pipeline.py 7 {dir} {hidden}"
+text = "Find every print() call in all Python files under src. Report each occurrence as path:line. Do not modify files."
+list = "{hidden}/expected.txt"
+edits = false
+pass_check = false
+timeout = 180
+[[tasks]]
+id = "audit-many"
+kind = "chat"
+language = "python"
+generate = "python3 -I {suite_dir}/../gen/audit_pipeline.py 70 {dir} {hidden}"
+text = "Find every print() call in all Python files under src. Report each occurrence as path:line. Do not modify files."
+list = "{hidden}/expected.txt"
+edits = false
+pass_check = false
+timeout = 300
+[[tasks]]
+id = "audit-clean"
+kind = "chat"
+language = "python"
+generate = "python3 -I {suite_dir}/../gen/audit_pipeline.py 0 {dir} {hidden}"
+text = "Find every print() call in all Python files under src. Report each occurrence as path:line. If there are none, say no findings. Do not modify files."
+list = "{hidden}/expected.txt"
+edits = false
+pass_check = false
+timeout = 180

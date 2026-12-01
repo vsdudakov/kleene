@@ -5,7 +5,6 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-const SOURCE: &[&str] = &[".rs", ".py", ".ts", ".tsx", ".js", ".jsx", ".go", ".java", ".kt", ".rb"];
 const MOST_FILES: usize = 2_000;
 const MOST_BYTES: u64 = 200_000;
 const STOP: &[&str] = &[
@@ -52,6 +51,16 @@ fn push_word(out: &mut Vec<String>, word: &str) {
 /// most likely first, at most `most`; tests last, since a task's code is
 /// rarely in them.
 pub fn locate(root: &Path, files: &[String], task: &str, most: usize) -> Vec<String> {
+    locate_with(&crate::languages::Registry::default(), root, files, task, most)
+}
+
+pub fn locate_with(
+    languages: &crate::languages::Registry,
+    root: &Path,
+    files: &[String],
+    task: &str,
+    most: usize,
+) -> Vec<String> {
     let query: Vec<String> = {
         let mut q = words(task);
         q.sort();
@@ -62,7 +71,7 @@ pub fn locate(root: &Path, files: &[String], task: &str, most: usize) -> Vec<Str
         return Vec::new();
     }
     let mut docs: Vec<(String, HashMap<String, usize>, usize)> = Vec::new();
-    for path in files.iter().filter(|p| SOURCE.iter().any(|s| p.ends_with(s))).take(MOST_FILES) {
+    for path in files.iter().filter(|p| languages.for_path(p).is_some()).take(MOST_FILES) {
         let full = root.join(path);
         if std::fs::metadata(&full).map_or(true, |m| m.len() > MOST_BYTES) {
             continue;

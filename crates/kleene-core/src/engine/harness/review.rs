@@ -285,7 +285,7 @@ pub fn resolve_need(
     let full = root.join(path.trim());
     if !path.trim().is_empty()
         && full.is_file()
-        && crate::tools::builtin::files::contained(root, path.trim()).is_ok()
+        && crate::workspace::paths::contained(root, path.trim()).is_ok()
         && let Ok(text) = std::fs::read_to_string(&full)
     {
         let lines: Vec<&str> = text.lines().collect();
