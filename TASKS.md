@@ -31,13 +31,13 @@ Every number so far comes from three toy projects of 2–3 files. These come aft
 
 ## Later
 
-- [ ] **Sandbox for commands.** Claude Code and Codex isolate commands at the OS level; slm has only its own permission gate, the main risk with code it did not write. macOS `sandbox-exec` profile / Linux namespaces (bubblewrap or landlock), writes limited to the project and temp, network off unless allowed.
-- [ ] **Hooks**: user commands before and after tool calls and at turn end (e.g. format after an edit), configured in settings, with their output shown and able to block a call.
-- [ ] **Custom commands and skills** from markdown files (`.slm/commands/*.md`, `~/.config/slm/commands/`), e.g. `/commit`, `/deploy`, with arguments; a skill may name its flow.
-- [ ] **MCP**: an `mcp` ToolProvider (stdio JSON-RPC client, e.g. `underdy-server mcp`) and `slm mcp` serving code_index and memory. The seam is in the core already.
-- [ ] **Web**: fetch a page as text and search, as tools the registry can offer, off by default.
-- [ ] **Background processes**: start a long-running command (a dev server), follow its output, stop it; output on request, not in every turn.
-- [ ] **Task list on screen**: the model's plan as a checklist it ticks off, shown above the input, kept by the harness rather than in the answer text.
+- [x] **Sandbox for commands** (`--sandbox`, macOS `sandbox-exec`; on other systems commands run as they are — Linux namespaces not done). Claude Code and Codex isolate commands at the OS level; slm has only its own permission gate, the main risk with code it did not write. macOS `sandbox-exec` profile / Linux namespaces (bubblewrap or landlock), writes limited to the project and temp, network off unless allowed.
+- [x] **Hooks**: user commands before and after tool calls and at turn end (e.g. format after an edit), configured in settings, with their output shown and able to block a call.
+- [x] **Custom commands and skills** from markdown files (`.slm/commands/*.md`, `~/.config/slm/commands/`), e.g. `/commit`, `/deploy`, with arguments; a skill may name its flow.
+- [x] **MCP** (client tested against a stub server and against `slm mcp`; not against `underdy-server mcp`, which needs a running Underdy): an `mcp` ToolProvider (stdio JSON-RPC client, e.g. `underdy-server mcp`) and `slm mcp` serving code_index and memory. The seam is in the core already.
+- [x] **Web** (`fetch` only, off unless `--web`; no search: there is no search API to call without a key): fetch a page as text and search, as tools the registry can offer, off by default.
+- [x] **Background processes**: start a long-running command (a dev server), follow its output, stop it; output on request, not in every turn.
+- [x] **Task list on screen**: the model's plan as a checklist it ticks off, shown above the input, kept by the harness rather than in the answer text.
 
 ## Seams to fill
 
@@ -75,3 +75,7 @@ Taken without asking (the user approved deciding defaults); each can be changed.
 - **"Don't ask again" for a command writes `Shell(<exact command>)`** to `.slm/settings.json`; edits keep the session-only "allow all edits" (no rule written).
 - **Diagnostics run only in model states that ask for them** (`diagnostics = true`: chat and work); the fix flow runs its own check after every edit anyway. Python uses `ruff` when installed, else `py_compile` (no pyright: not installed here). Time cap 90 s.
 - **Cache (measured on gr8, `model_usage` in run logs).** The system prompt and tools (~1,850 tokens) hit across sessions; a later call in a turn hits everything up to its previous prompt (e.g. 2,546 of 2,547), except the assistant message just generated (it is re-read once). TTFT: ~0.3–0.4 s cached vs ~0.75–1.1 s for ~2K uncached tokens. Two things break it: (1) **changing `reasoning_effort`** — the engine renders it after the system prompt, so a change re-reads the conversation (1,829-token prompt: 1,828 cached at the same effort, 1,536 after a change); the chat flow no longer drops to `low` after a passing check, and escalates to `high` only after a failure; (2) **replaying reasoning** with tool-calling replies (`--replay-reasoning`) made hits worse (2,240–2,432 of ~2,700 vs 2,546) — reasoning stays out of the history.
+- **Hooks are plain command lists** per event (`before_tool`, `after_edit`, `turn_end`) in the settings files, with `SLM_TOOL`, `SLM_TITLE`, `SLM_FILE` in their environment; no per-tool matchers (a hook can test `$SLM_TOOL` itself).
+- **MCP tools are offered in chat and work** through the pattern `*__*` in the flows' tool lists (flows may name tools by glob now); an MCP tool marked read-only needs no permission, any other asks like a command.
+- **The sandbox is opt-in** (`--sandbox`): writes allowed in the project, temp, `~/.cargo`, `~/.npm`, `~/.cache`, `~/Library/Caches`; network off unless `--web`. Harness checks are not sandboxed (they are the person's commands).
+- **A run whose thread panics ends as failed** (an `Agents` member whose channel closed), so a bench or a headless run never waits forever.
