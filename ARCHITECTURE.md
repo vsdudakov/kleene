@@ -408,7 +408,7 @@ outline and a hint to read a range; never more than `read_lines`), `edit`
 once), `write` (new files only), `shell` (timeout, interrupt, process group),
 `symbol`, `usages`, `implementations`, `outline`, `search` (ast-index),
 (a read-only shell command — every part of it, split on `&&`, `||`, `;`, `|` and line breaks,
-a known reader such as grep/rg/cat/head/tail/wc/ls/find/file/stat/tree, the
+a known reader such as grep/rg/cat/head/tail/wc/ls/find/file/stat/tree, `sed` without `-i`/`--in-place`/`-f` and with no `w`/`W`/`e` command or `s///w`/`e` flag, the
 reading `git` and `cargo metadata|tree` subcommands or `ast-index`, with no
 redirection into a file and no writing flag like `-exec`/`-delete`/`-o`, and
 no substitution anywhere it would run: `$(…)`, `${…}` and backticks inside

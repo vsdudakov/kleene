@@ -175,9 +175,120 @@ fn reads_only(words: &[String]) -> bool {
     }
     match program {
         "git" => git_reads_only(args),
+        "sed" => sed_reads_only(args),
         "cargo" => args.first().is_some_and(|a| CARGO_READERS.contains(&a.as_str())),
         p => READERS.contains(&p),
     }
+}
+
+/// `sed` that prints: no in-place flag (`-i…`, `--in-place`), no script
+/// file, and scripts with no `w`/`W`/`e` command and no `w`/`e` flag on `s`.
+fn sed_reads_only(args: &[String]) -> bool {
+    let mut scripts: Vec<&str> = Vec::new();
+    let mut named_script = false;
+    let mut rest = args.iter();
+    let mut first_free: Option<&str> = None;
+    while let Some(arg) = rest.next() {
+        if let Some(long) = arg.strip_prefix("--") {
+            if long.starts_with("in-place") || long.starts_with("file") {
+                return false;
+            }
+            if let Some(script) = long.strip_prefix("expression=") {
+                scripts.push(script);
+                named_script = true;
+            } else if long == "expression" {
+                let Some(script) = rest.next() else { return false };
+                scripts.push(script);
+                named_script = true;
+            }
+        } else if let Some(short) = arg.strip_prefix('-').filter(|s| !s.is_empty()) {
+            if short.contains(['i', 'f']) {
+                return false;
+            }
+            if let Some(at) = short.find('e') {
+                let attached = &short[at + 1..];
+                let script = if attached.is_empty() { rest.next().map(String::as_str) } else { Some(attached) };
+                let Some(script) = script else { return false };
+                scripts.push(script);
+                named_script = true;
+            }
+        } else if first_free.is_none() {
+            first_free = Some(arg);
+        }
+    }
+    if !named_script {
+        let Some(script) = first_free else { return false };
+        scripts.push(script);
+    }
+    scripts.iter().all(|s| sed_script_reads_only(s))
+}
+
+/// One `sed` script: every command is one that only prints or edits the
+/// stream. What cannot be read asks.
+fn sed_script_reads_only(script: &str) -> bool {
+    let chars: Vec<char> = script.chars().collect();
+    let mut i = 0;
+    // Up to and past the next unescaped `delim`; `None` when it never comes.
+    let past = |from: usize, delim: char| -> Option<usize> {
+        let mut j = from;
+        while j < chars.len() {
+            match chars[j] {
+                '\\' => j += 2,
+                c if c == delim => return Some(j + 1),
+                _ => j += 1,
+            }
+        }
+        None
+    };
+    let line_end = |from: usize| chars[from..].iter().position(|c| *c == '\n').map_or(chars.len(), |p| from + p);
+    while i < chars.len() {
+        let c = chars[i];
+        if c.is_whitespace() || matches!(c, ';' | '{' | '}' | '!' | ',' | '$' | '~') || c.is_ascii_digit() {
+            i += 1;
+            continue;
+        }
+        match c {
+            '/' => match past(i + 1, '/') {
+                Some(next) => i = next,
+                None => return false,
+            },
+            '\\' => {
+                let Some(&delim) = chars.get(i + 1) else { return false };
+                match past(i + 2, delim) {
+                    Some(next) => i = next,
+                    None => return false,
+                }
+            }
+            's' | 'y' => {
+                let Some(&delim) = chars.get(i + 1) else { return false };
+                let Some(middle) = past(i + 2, delim) else { return false };
+                let Some(end) = past(middle, delim) else { return false };
+                i = end;
+                if c == 's' {
+                    while i < chars.len() && (chars[i].is_ascii_alphanumeric()) {
+                        if matches!(chars[i], 'w' | 'W' | 'e') {
+                            return false;
+                        }
+                        i += 1;
+                    }
+                }
+            }
+            // Text or a file name to the end of the line (`r` only reads).
+            'a' | 'i' | 'c' | 'r' | 'R' => i = line_end(i),
+            ':' | 'b' | 't' | 'T' => {
+                i += 1;
+                while i < chars.len() && !matches!(chars[i], ';' | '\n' | '}') {
+                    i += 1;
+                }
+            }
+            'p' | 'P' | 'd' | 'D' | 'n' | 'N' | 'g' | 'G' | 'h' | 'H' | 'x' | 'l' | '=' | 'q' | 'Q' | 'z' | 'F' => {
+                i += 1;
+            }
+            // `w`, `W` (write a file), `e` (run a command), anything unknown.
+            _ => return false,
+        }
+    }
+    true
 }
 
 fn git_reads_only(args: &[String]) -> bool {
@@ -255,6 +366,35 @@ mod tests {
             "echo ok\ntouch marker",
             "echo ok\r\ntouch marker",
             "ls\rtouch marker",
+        ] {
+            assert!(!is_read_only(c), "{c}");
+        }
+    }
+
+    #[test]
+    fn sed_reads_unless_it_edits_in_place_writes_or_runs() {
+        for c in [
+            "grep -n x a | sed 's/x/y/g'",
+            "sed -n '1,20p' a.txt",
+            "sed -e 's/error/E/' -e '/^$/d' a",
+            "sed -E 's#a/b#c#2;p' a",
+            "sed -n '/start/,/end/p' a",
+        ] {
+            assert!(is_read_only(c), "{c}");
+        }
+        for c in [
+            "sed -i 's/x/y/' a",
+            "sed -i.bak 's/x/y/' a",
+            "sed -ni 's/x/y/p' a",
+            "sed --in-place 's/x/y/' a",
+            "sed -e 's/x/y/w out' a",
+            "sed 's/x/y/e' a",
+            "sed 'w out' a",
+            "sed -n '/x/w out' a",
+            "sed '1e date' a",
+            "sed -f script.sed a",
+            "sed --file=s a",
+            "sed 's/x/y",
         ] {
             assert!(!is_read_only(c), "{c}");
         }
