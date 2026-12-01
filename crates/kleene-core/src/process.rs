@@ -6,13 +6,17 @@ use std::io::Read;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
 /// Output kept from one process; the rest is dropped.
 const KEPT_BYTES: usize = 4 << 20;
 const POLL: Duration = Duration::from_millis(25);
+/// How long output may stay open after the process exited.
+const DRAIN_GRACE: Duration = Duration::from_millis(500);
+/// Between SIGTERM and SIGKILL.
+const TERM_GRACE: Duration = Duration::from_millis(100);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ended {
@@ -60,46 +64,81 @@ pub fn program(name: &str, args: &[&str], root: &Path) -> Command {
 }
 
 /// Runs `cmd` to its end, its timeout, or the interrupt, whichever is first.
-/// The process gets a group of its own so everything it started is stopped too.
+/// The process gets a group of its own so everything it started is stopped
+/// too. The deadline and the interrupt hold while its output is drained as
+/// well: once the process exits, what it left running (and holding the
+/// output) gets `DRAIN_GRACE` within the deadline, then its group is stopped
+/// (SIGTERM, then SIGKILL), and what was collected is returned.
 pub fn run(mut cmd: Command, timeout: Duration, interrupt: &Interrupt) -> std::io::Result<Output> {
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0);
     let mut child = cmd.spawn()?;
+    let group = child.id();
     let sink = Arc::new(Mutex::new(Vec::new()));
-    let readers: Vec<_> = [
+    let (done, finished) = mpsc::channel();
+    let mut open = 0;
+    for stream in [
         child.stdout.take().map(|s| Box::new(s) as Box<dyn Read + Send>),
         child.stderr.take().map(|s| Box::new(s) as Box<dyn Read + Send>),
     ]
     .into_iter()
     .flatten()
-    .map(|stream| collect(stream, Arc::clone(&sink)))
-    .collect();
+    {
+        collect(stream, Arc::clone(&sink), done.clone());
+        open += 1;
+    }
+    drop(done);
     let started = Instant::now();
-    let ended = loop {
-        if let Some(status) = child.try_wait()? {
-            break status.code().map_or(Ended::Signalled, Ended::Exited);
-        }
-        let stop = if interrupt.is_raised() {
+    let deadline = started + timeout;
+    let stop_reason = || {
+        if interrupt.is_raised() {
             Some(Ended::Interrupted)
-        } else if started.elapsed() > timeout {
+        } else if Instant::now() > deadline {
             Some(Ended::TimedOut)
         } else {
             None
-        };
-        if let Some(stop) = stop {
-            kill_group(child.id());
-            let _ = child.wait();
+        }
+    };
+    let mut ended = loop {
+        if let Some(status) = child.try_wait()? {
+            break status.code().map_or(Ended::Signalled, Ended::Exited);
+        }
+        if let Some(stop) = stop_reason() {
+            stop_group(group, &mut child);
             break stop;
         }
         thread::sleep(POLL);
     };
-    for reader in readers {
-        let _ = reader.join();
+    // Drain: the output closes when nothing holds it any more.
+    let grace = (Instant::now() + DRAIN_GRACE).min(deadline.max(Instant::now()));
+    while open > 0 {
+        match finished.recv_timeout(POLL) {
+            Ok(()) => open -= 1,
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+        }
+        if open > 0 && (Instant::now() > grace || interrupt.is_raised()) {
+            if interrupt.is_raised() {
+                ended = Ended::Interrupted;
+            }
+            stop_group(group, &mut child);
+            // The pipes close as the group goes; a holder outside the group
+            // (one that left it) is not waited for.
+            let last = Instant::now() + Duration::from_millis(200);
+            while open > 0 && Instant::now() < last {
+                if finished.recv_timeout(POLL).is_ok() {
+                    open -= 1;
+                }
+            }
+            break;
+        }
     }
+    // Whatever the command left in its group goes with it.
+    signal_group(group, "KILL");
     let bytes = sink.lock().map(|b| b.clone()).unwrap_or_default();
     Ok(Output { ended, text: String::from_utf8_lossy(&bytes).into_owned() })
 }
 
-fn collect(mut stream: Box<dyn Read + Send>, sink: Arc<Mutex<Vec<u8>>>) -> thread::JoinHandle<()> {
+fn collect(mut stream: Box<dyn Read + Send>, sink: Arc<Mutex<Vec<u8>>>, done: mpsc::Sender<()>) {
     thread::spawn(move || {
         let mut chunk = [0u8; 8192];
         while let Ok(n) = stream.read(&mut chunk) {
@@ -111,11 +150,28 @@ fn collect(mut stream: Box<dyn Read + Send>, sink: Arc<Mutex<Vec<u8>>>) -> threa
                 kept.extend_from_slice(&chunk[..n.min(room)]);
             }
         }
-    })
+        let _ = done.send(());
+    });
 }
 
-fn kill_group(pid: u32) {
-    let _ = Command::new("kill").args(["-9", &format!("-{pid}")]).stdout(Stdio::null()).stderr(Stdio::null()).status();
+/// SIGTERM to the group, then SIGKILL to what is left after `TERM_GRACE`;
+/// the process itself is reaped.
+fn stop_group(group: u32, child: &mut std::process::Child) {
+    signal_group(group, "TERM");
+    let until = Instant::now() + TERM_GRACE;
+    while Instant::now() < until && child.try_wait().ok().flatten().is_none() {
+        thread::sleep(Duration::from_millis(10));
+    }
+    signal_group(group, "KILL");
+    let _ = child.wait();
+}
+
+fn signal_group(group: u32, signal: &str) {
+    let _ = Command::new("kill")
+        .args([&format!("-{signal}"), "--", &format!("-{group}")])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
 }
 
 #[cfg(test)]
@@ -135,5 +191,49 @@ mod tests {
     fn stops_at_the_timeout() {
         let out = run(shell("sleep 5", Path::new(".")), Duration::from_millis(100), &Interrupt::default()).unwrap();
         assert_eq!(out.ended, Ended::TimedOut);
+    }
+
+    fn alive(pattern: &str) -> bool {
+        Command::new("pgrep").args(["-f", pattern]).stdout(Stdio::null()).status().is_ok_and(|s| s.success())
+    }
+
+    #[test]
+    fn a_child_left_holding_the_output_does_not_outlive_the_timeout() {
+        let started = Instant::now();
+        let out = run(shell("echo hi; sleep 7.31 &", Path::new(".")), Duration::from_millis(50), &Interrupt::default())
+            .unwrap();
+        assert!(started.elapsed() < Duration::from_millis(600), "took {:?}", started.elapsed());
+        assert!(out.text.contains("hi"));
+        thread::sleep(Duration::from_millis(100));
+        assert!(!alive("sleep 7.31"), "the child left behind was stopped");
+    }
+
+    #[test]
+    fn a_long_timeout_does_not_wait_for_a_child_left_behind() {
+        let started = Instant::now();
+        let out = run(shell("sleep 7.32 & echo done", Path::new(".")), Duration::from_secs(30), &Interrupt::default())
+            .unwrap();
+        assert!(started.elapsed() < Duration::from_secs(2), "took {:?}", started.elapsed());
+        assert_eq!(out.ended, Ended::Exited(0));
+        thread::sleep(Duration::from_millis(100));
+        assert!(!alive("sleep 7.32"));
+    }
+
+    #[test]
+    fn an_interrupt_while_output_streams_returns_at_once() {
+        let interrupt = Interrupt::default();
+        let raiser = interrupt.clone();
+        let t = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(150));
+            raiser.raise();
+        });
+        let started = Instant::now();
+        let out =
+            run(shell("while true; do echo x; sleep 0.01; done", Path::new(".")), Duration::from_secs(30), &interrupt)
+                .unwrap();
+        t.join().unwrap();
+        assert_eq!(out.ended, Ended::Interrupted);
+        assert!(started.elapsed() < Duration::from_secs(1), "took {:?}", started.elapsed());
+        assert!(out.text.contains('x'));
     }
 }
