@@ -78,8 +78,16 @@ to = "stuck"
 # without an edit end the run.
 [[rules]]
 from = "work"
-when = "task.changes & since_edit >= 12"
+when = "task.changes & !check.passes & since_edit >= 12"
 to = "stuck"
+
+# Once something was changed, six calls without another edit are taken as
+# checking the work: the configured check runs (instead of forcing an edit
+# the work may not need).
+[[rules]]
+from = "work"
+when = "model.called_tools & check.given & edits > 0 & checks < 3 & !check.passes & since_edit >= 6"
+to = "verify"
 
 [[rules]]
 from = "work"

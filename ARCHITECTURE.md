@@ -95,11 +95,13 @@ function in `text::style`.
    `done`; too many turns or loops → `stuck`. A message that asks for a
    change (it starts with a verb of changing: `task.changes`) climbs a
    ladder keyed on progress, not on repeated calls: four model calls without
-   an edit (six once something was edited) → `harness:target` names where
+   an edit → `harness:target` names where
    to edit (the files the message names, else the ones read last) and
    `edit_now` offers only `edit` and `write`, with the call required; an
    answer in words with nothing changed goes the same way; twelve calls
-   without an edit end the run as `stuck`. After changes, when a check was
+   without an edit end the run as `stuck`. Once something was changed,
+   six calls without another edit run the configured check (`verify`)
+   instead, when one is given; without one they lead to the edit tools. After changes, when a check was
    given (`check.given`), `verify` runs it and a failure goes back to `work`;
    a change forgets what the last check said, so the run ends `done` only
    with a check passed after its last change (else, after three checks,

@@ -143,6 +143,11 @@ mod tests {
         assert_eq!(chat.next("work", &facts).unwrap().to, Target::State("target".into()));
         facts.put("since_edit", 12);
         assert!(matches!(chat.next("work", &facts).unwrap().to, Target::Stuck));
+        // Something was changed and a check is given: a long streak runs it.
+        facts.put("since_edit", 6);
+        facts.count("edits", 1);
+        facts.set("check.given");
+        assert_eq!(chat.next("work", &facts).unwrap().to, Target::State("verify".into()));
         let fix = library.flow("fix", &tools()).unwrap();
         let mut facts = Facts::default();
         facts.set("model.called_tools");
