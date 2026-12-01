@@ -2,6 +2,7 @@
 //! and the fix harness call. [`http::HttpModel`] is the OpenAI-compatible one.
 
 pub mod http;
+pub mod repair;
 pub mod stream;
 
 use crate::interrupt::Interrupt;
@@ -91,10 +92,11 @@ pub struct ToolCall {
 }
 
 impl ToolCall {
-    /// The arguments as JSON; a small model's broken JSON reads as `{}`.
+    /// The arguments as JSON, mended where a small model broke them
+    /// ([`repair::json`]); what cannot be mended reads as `{}`.
     pub fn args(&self) -> Value {
         let text = if self.arguments.trim().is_empty() { "{}" } else { &self.arguments };
-        serde_json::from_str(text).unwrap_or_else(|_| json!({}))
+        repair::json(text).filter(Value::is_object).unwrap_or_else(|| json!({}))
     }
 }
 

@@ -115,16 +115,39 @@ impl Engine<'_> {
         budget
     }
 
+    /// One model call. A reply cut off by its token limit is asked again
+    /// once with twice the room, and tool calls written as text are taken
+    /// as calls; neither counts as a turn of its own.
     fn ask(&mut self, step: &ModelStep, run: &mut Run<'_>) -> Result<Reply, Stop> {
         let effort = run.effort.take().or(step.effort).unwrap_or(self.config.effort);
         let tools = self.tools.schemas(&step.tools);
-        let request = Request {
-            messages: run.conversation.messages(),
+        let messages = run.conversation.messages().to_vec();
+        let mut request = Request {
+            messages: &messages,
             tools: &tools,
             effort,
             max_tokens: step.max_tokens.unwrap_or(self.config.budget.answer_tokens as u32),
             require_tool: std::mem::take(&mut run.require_tool),
         };
+        let mut reply = self.ask_once(&request, run)?;
+        if reply.finish.as_deref() == Some("length") && !reply.interrupted {
+            request.max_tokens = (request.max_tokens * 2).min(MOST_ANSWER_TOKENS);
+            run.log.record("continued", &serde_json::json!({"max_tokens": request.max_tokens}));
+            reply = self.ask_once(&request, run)?;
+            run.facts.count("turns", -1);
+        }
+        if reply.tool_calls.is_empty() && !tools_of(&tools).is_empty() {
+            let rescued = crate::model::repair::rescue(&reply.content, &tools_of(&tools));
+            if !rescued.is_empty() {
+                run.log.record("rescued", &serde_json::json!({"calls": rescued.len()}));
+                reply.tool_calls = rescued;
+            }
+        }
+        Ok(reply)
+    }
+
+    fn ask_once(&mut self, request: &Request<'_>, run: &mut Run<'_>) -> Result<Reply, Stop> {
+        let effort = request.effort;
         run.log.write(&Event::ModelStarted { effort });
         self.io.emit(Event::ModelStarted { effort });
         let started = Instant::now();
@@ -133,7 +156,7 @@ impl Engine<'_> {
         let mut tokens = 0u64;
         let mut phase = Phase::Thinking;
         let io = &mut *self.io;
-        let answer = self.model.complete(&request, self.interrupt, &mut |delta| {
+        let answer = self.model.complete(request, self.interrupt, &mut |delta| {
             tokens += 1;
             first_token.get_or_insert_with(Instant::now);
             let now = match delta {
@@ -316,6 +339,14 @@ impl Engine<'_> {
         }
         Some(format!("`{command}` reports in {path}:\n{}", errors.join("\n")))
     }
+}
+
+/// The most tokens a reply cut off at its limit is given when asked again.
+const MOST_ANSWER_TOKENS: u32 = 16_384;
+
+/// The names in a list of tool schemas.
+fn tools_of(schemas: &Value) -> Vec<String> {
+    schemas.as_array().into_iter().flatten().filter_map(|t| t["function"]["name"].as_str().map(String::from)).collect()
 }
 
 /// A call's name and arguments, the same however the JSON was spaced.
