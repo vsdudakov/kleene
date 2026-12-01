@@ -56,6 +56,10 @@ Every number so far comes from three toy projects of 2–3 files. These come aft
 
 - [ ] Run `slm-core` as a model engine for an Underdy skill run: first as a process (`slm run --json`), then linked as a library; Underdy's tools through the MCP provider; the run's report ending with `Outcome:`.
 
+## Benchmarks
+
+- [x] **`slm-bench`**: runners for slm (in process, as a binary), OpenCode, Claude Code and Codex; suites in TOML; hidden grading; Wilson intervals, pass@k, comparisons beyond the noise, reports and a gate. The synthetic suites (45 tasks, dev and test splits) replace the bench of a real repository's history, which was removed at the user's request.
+
 ## Done
 
 - [x] **Automatic parallelism** (`7c1b7a5`, then "split only when one call cannot hold it"). Review groups of a large diff, fix clusters of failures with narrowed checks, planned work units (`/run work`); child agents with per-file write leases taken at the first change; the decision shown as one line. Measured on `bench/projects` (2 runs each, real model): with everything fitting one call, parallel units were slower — fix-two 3.9 s / 2 calls vs 3.3 s / 1 call sequential, review-big 18.5 s / 3 calls vs 14.3 s / 1 call — so the harness now splits only when the gathered context does not fit one call (see Decisions). All runs correct both ways.

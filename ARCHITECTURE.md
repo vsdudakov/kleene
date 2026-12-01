@@ -406,6 +406,21 @@ Nothing is written outside these two directories.
   kept in the stable prefix.
 - A message written in Russian gets `(Answer in Russian.)` next to it.
 
+## Benchmarks (`crates/slm-bench`)
+
+A crate of its own, depending on the core only to run slm in process. Agents
+are `Runner`s (`runners/`: slm in process with config overrides, slm as its
+release binary, OpenCode, Claude Code and Codex); suites are TOML
+(`bench/suites/`, `suite.rs`); a task's project comes from an archive, a git
+commit, or a generator (`bench/gen/make.py`) that also writes hidden grading
+files beside the copy. `workspace.rs` prepares a fresh copy per run and judges
+it from the copy (changes, fingerprints of protected files, hidden grading);
+`exec.rs` runs the plan (shuffled by seed, N at once when asked) and keeps
+records; `stats.rs` (Wilson, pass@k, quantiles, bootstrap), `summary.rs`
+(aggregates, comparisons, the gate) and `report.rs` (markdown and one HTML
+page) turn records into numbers. `bench/README.md` describes the suites and
+the method.
+
 ## Run log and bench
 
 Every event of a run is written with its time to
