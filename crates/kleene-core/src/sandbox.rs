@@ -69,7 +69,8 @@ mod tests {
         )
         .unwrap();
         assert!(inside.join("inside.txt").exists());
-        assert!(out.text.trim().ends_with("Operation not permitted\n1"), "{}", out.text);
+        // Standard output and error arrive through two pipes, in either order.
+        assert!(out.text.contains("Operation not permitted") && out.text.lines().any(|l| l == "1"), "{}", out.text);
         assert!(!std::path::Path::new("/Users/Shared/kleene-sandbox-test").exists());
     }
 }
