@@ -62,3 +62,29 @@ tasks × 3). Test was not looked at during tuning.
 | round | change | dev passed | fix | chat | review | median s |
 |---|---|---|---|---|---|---|
 | r0 | shipped (logged) | 46/66 = 70% | 28/39 | 7/15 | 11/12 | 12.3 |
+
+## Adding tests to existing test files (synthetic-test, after both reviews)
+
+Before, kleene refused every edit of an existing test file, so a model that
+put new tests next to the old ones was refused. Now an edit that keeps every
+line of the file (unchanged, in order) is applied; changing, moving or
+deleting a line is still refused, `--protect` globs stay whole, and the
+bench's tamper check still catches a changed protected test.
+
+| run | passed | fix | chat | of which write tests | review | median s |
+|---|---|---|---|---|---|---|
+| kleene `0feeaaf` (before) | 66/69 = 96% | 42/42 | 9/12 | 6/9 (3 × refused) | 15/15 | 6.0 |
+| kleene `9a3c126` (after) | **68/69 = 99%** (92–100%) | 42/42 | 11/12 | **9/9** | 15/15 | 7.3 |
+| OpenCode build | 64/69 = 93% | 42/42 | 12/12 | 9/9 | 10/15 | 13.1 |
+| OpenCode lean | 62/69 = 90% | 42/42 | 12/12 | 9/9 | 8/15 | 14.1 |
+
+The one failure left is a refactor (`py-refactor-format`, no edit, 1 of 3).
+
+Only the test-writing tasks, 3 runs each:
+
+| build | synthetic-test | synthetic-dev |
+|---|---|---|
+| `0feeaaf` (before) | 6/9 (3 × refused) | 6/9 (3 × refused) |
+| `3b8b2b9` (tests may grow) | 8/9 (1 × stuck: the model checked its finished tests with shell commands and the ladder pushed it into edits it did not need) | — |
+| `9a3c126` (after a change, a long streak runs the check) | **9/9** | 8/9 (1 × tampered: the model's own `perl -pi` mutation testing left `src/` changed) |
+| `17e6031` (a shell command cannot change a `--protect` file) | — | 8/9 (1 × grade fails: its tests missed a hidden mutant; no tampering) |
