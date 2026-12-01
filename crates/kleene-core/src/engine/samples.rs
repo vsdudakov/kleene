@@ -4,7 +4,8 @@
 
 use super::{Engine, Run};
 use crate::events::{Event, Tone};
-use crate::model::{Reply, Request};
+use crate::flow::ModelStep;
+use crate::model::{Reply, Request, ToolCall};
 use crate::process;
 use crate::tools::builtin::files::{apply_edit, apply_loosely};
 use serde_json::Value;
@@ -40,35 +41,94 @@ impl Engine<'_> {
         })
     }
 
-    /// The first answer whose edits apply and make the check pass, tried on the
-    /// files and put back each time; `None` when none does.
-    pub(super) fn passing(&mut self, replies: &[Reply], run: &mut Run<'_>) -> Option<usize> {
+    /// The first answer whose edits apply and make the check pass, each
+    /// tried in a copy of the project of its own, never in the project: an
+    /// answer is tried only when the gate would let every one of its edits
+    /// through without asking (mode, rules, a unit's files, protected
+    /// files), so nothing the person would have to allow is written or
+    /// checked before they do. The kept answer's edits then go through the
+    /// gate like any call. `None` when none passes, or there is no check or
+    /// no scratch directory.
+    pub(super) fn passing(&mut self, replies: &[Reply], step: &ModelStep, run: &mut Run<'_>) -> Option<usize> {
         let check = run.check.clone()?;
+        let scratch = self.config.scratch_dir.clone()?;
+        let mut kept = None;
         for (i, reply) in replies.iter().enumerate() {
-            let edits: Vec<Value> =
-                reply.tool_calls.iter().filter(|c| c.name == "edit").map(crate::model::ToolCall::args).collect();
-            if edits.is_empty() {
+            let calls: Vec<&ToolCall> = reply.tool_calls.iter().filter(|c| c.name == "edit").collect();
+            if calls.is_empty() || !calls.iter().all(|c| self.quietly_allowed(c, step, run)) {
                 continue;
             }
-            let before = try_edits(&self.config.root, &edits);
-            let passes = before.is_some()
-                && process::run(
-                    process::shell(&check, &self.config.root),
-                    self.config.limits.check_timeout,
-                    self.interrupt,
-                )
-                .is_ok_and(|o| o.success());
-            if let Some(before) = before {
-                restore(&self.config.root, &before);
-            }
+            let edits: Vec<Value> = calls.iter().map(|c| c.args()).collect();
+            let copy = scratch.join(format!("{}-{i}", run.id));
+            let passes = copy_project(&self.config.root, &copy).is_ok()
+                && try_edits(&copy, &edits).is_some()
+                && process::run(process::shell(&check, &copy), self.config.limits.check_timeout, self.interrupt)
+                    .is_ok_and(|o| o.success());
+            let _ = fs::remove_dir_all(&copy);
             if passes {
                 let text = format!("Answer {} of {} passes the check; it is kept.", i + 1, replies.len());
                 self.emit(run, Event::Note { tone: Tone::Info, text });
-                return Some(i);
+                kept = Some(i);
+                break;
             }
         }
-        None
+        let _ = fs::remove_dir(&scratch);
+        kept
     }
+}
+
+/// Build and dependency folders a copy links to instead of copying.
+const LINKED: &[&str] = &["target", "node_modules", ".venv", "venv"];
+
+/// The project's files (tracked and untracked, not ignored; every file
+/// outside `.git` where it is no git repository) copied to `to`, with the
+/// build and dependency folders linked.
+fn copy_project(root: &Path, to: &Path) -> std::io::Result<()> {
+    let _ = fs::remove_dir_all(to);
+    fs::create_dir_all(to)?;
+    let listed = process::run(
+        process::program("git", &["ls-files", "-co", "--exclude-standard", "-z"], root),
+        std::time::Duration::from_secs(30),
+        &crate::interrupt::Interrupt::default(),
+    );
+    let files: Vec<String> = match listed {
+        Ok(out) if out.success() => out.text.split('\0').filter(|f| !f.is_empty()).map(String::from).collect(),
+        _ => walk(root, root),
+    };
+    for file in files {
+        let (from, dest) = (root.join(&file), to.join(&file));
+        if !from.is_file() {
+            continue;
+        }
+        if let Some(parent) = dest.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::copy(&from, &dest)?;
+    }
+    #[cfg(unix)]
+    for name in LINKED {
+        let from = root.join(name);
+        if from.is_dir() && !to.join(name).exists() {
+            std::os::unix::fs::symlink(&from, to.join(name))?;
+        }
+    }
+    Ok(())
+}
+
+fn walk(root: &Path, dir: &Path) -> Vec<String> {
+    let mut files = Vec::new();
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().to_string();
+        if path.is_dir() {
+            if name != ".git" && name != ".kleene" && !LINKED.contains(&name.as_str()) {
+                files.extend(walk(root, &path));
+            }
+        } else if let Ok(relative) = path.strip_prefix(root) {
+            files.push(relative.to_string_lossy().to_string());
+        }
+    }
+    files
 }
 
 /// Where each extra answer is told to look first: the source files the run
@@ -157,5 +217,20 @@ mod tests {
         assert!(hints[1].as_deref().unwrap().contains("`src/a.py`"));
         assert!(hints[2].as_deref().unwrap().contains("`src/c.py`"));
         assert_eq!(hints[3], None);
+    }
+
+    #[test]
+    fn a_copy_holds_the_files_and_links_the_build_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("p");
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::create_dir_all(root.join("target/debug")).unwrap();
+        fs::write(root.join("src/a.rs"), "one").unwrap();
+        let copy = tmp.path().join("copy");
+        copy_project(&root, &copy).unwrap();
+        assert_eq!(fs::read_to_string(copy.join("src/a.rs")).unwrap(), "one");
+        assert!(fs::symlink_metadata(copy.join("target")).unwrap().file_type().is_symlink());
+        try_edits(&copy, &[json!({"path": "src/a.rs", "old": "one", "new": "1"})]).unwrap();
+        assert_eq!(fs::read_to_string(root.join("src/a.rs")).unwrap(), "one", "the project is untouched");
     }
 }

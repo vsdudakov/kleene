@@ -98,6 +98,7 @@ fn agents(root: &Path, cap: usize) -> (Agents, Arc<Gated>) {
         samples: Some(1),
         sandbox: None,
         max_agents: cap,
+        scratch_dir: None,
     };
     let model = Arc::new(Gated::default());
     let shared = Shared::from_parts(&config, model.clone(), Arc::new(NoIndex));

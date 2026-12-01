@@ -94,6 +94,7 @@ fn config(root: &Path, check: &str) -> Config {
         samples: Some(1),
         sandbox: None,
         max_agents: 4,
+        scratch_dir: Some(root.join("..").join(format!("{}-samples", root.file_name().unwrap().to_string_lossy()))),
     }
 }
 
@@ -214,4 +215,41 @@ fn rewind_restores_the_files_a_turn_changed_and_the_conversation() {
             |e| matches!(e, Event::Note { text, .. } if text.starts_with("Back to before turn 1: restored a.txt"))
         )
     );
+}
+
+/// Answers no to every question.
+#[derive(Default)]
+struct Denier;
+
+impl Io for Denier {
+    fn emit(&mut self, _: Event) {}
+    fn answer(&mut self, _: u64) -> Answer {
+        Answer::No { say: None }
+    }
+    fn mode(&mut self) -> Mode {
+        Mode::Ask
+    }
+}
+
+#[test]
+fn sampled_edits_the_person_did_not_allow_never_touch_the_project_nor_run_its_check() {
+    let tmp = tempfile::tempdir().unwrap();
+    fs::write(tmp.path().join("a.txt"), "state = broken\n").unwrap();
+    let edit = |id: &str| Reply {
+        tool_calls: vec![call(id, "edit", &json!({"path": "a.txt", "old": "broken", "new": "fixed"}))],
+        ..Reply::default()
+    };
+    // The check leaves a marker whenever it runs on the edited file.
+    let check = "grep -q fixed a.txt && touch marker; grep -q fixed a.txt";
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let replies = (1..=6).map(|i| edit(&i.to_string())).collect();
+    let model = Box::new(Scripted { replies: Mutex::new(replies), seen: Arc::clone(&seen) });
+    let mut config = config(tmp.path(), check);
+    config.samples = None;
+    let mut session = Session::with_parts(config, model, Arc::new(NoIndex), Vec::new());
+    let result = session.run("fix", "Fix it.", &mut Denier, &Interrupt::default());
+    assert_ne!(result.status, Status::Done);
+    assert!(seen.lock().unwrap().len() >= 2, "the fix flow got to its sampled calls");
+    assert_eq!(fs::read_to_string(tmp.path().join("a.txt")).unwrap(), "state = broken\n");
+    assert!(!tmp.path().join("marker").exists(), "a sampled edit was checked in the project");
 }

@@ -237,9 +237,14 @@ question marks it ⏸ and says so in the footer; it is answered in its view.
   whose tools are `<server>__<tool>`; `kleene mcp` serves the code index and
   memory over stdio.
 - **Samples** (`engine/samples.rs`): a model state's `samples = N` (or
-  `--samples N`) asks N answers at once from its second call on, tries each
-  answer's edits on the files and keeps the first that makes the check pass
-  (else the first that edits). Each extra answer is told to look first at a
+  `--samples N`) asks N answers at once from its second call on and keeps
+  the first whose edits make the check pass (else the first that edits). An
+  answer is tried only when the gate would let each of its edits through
+  without a question or a refusal (mode, rules, a unit's files, protected
+  files), and then in a copy of the project of its own (`Config.scratch_dir`;
+  the build and dependency folders linked), never in the project: nothing
+  the person has not allowed is written or checked. The kept answer's edits
+  then go through the gate like any call. Each extra answer is told to look first at a
   different file (what the run read, then what the task's words point to),
   so the answers differ in where they edit. A rule may set
   `require_tool = true` to make the next answer call a tool.

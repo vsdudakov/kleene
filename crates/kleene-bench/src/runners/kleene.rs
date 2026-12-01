@@ -83,6 +83,7 @@ impl InProcess {
             sandbox: None,
             samples: self.options.get("samples").and_then(|s| s.parse().ok()),
             max_agents: 4,
+            scratch_dir: Some(dir.with_extension("samples")),
             split: kleene_core::config::SplitConfig::default(),
         }
     }

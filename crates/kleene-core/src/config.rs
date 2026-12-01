@@ -43,6 +43,9 @@ pub struct Config {
     /// Answers asked at once for each edit call, the first that passes the
     /// check kept; `None` takes each flow state's own `samples`.
     pub samples: Option<u32>,
+    /// Where sampled answers are tried, each in a copy of the project of its
+    /// own; `None`: samples are not tried, the first that edits is kept.
+    pub scratch_dir: Option<PathBuf>,
     /// Whether the `fetch` tool may reach the web.
     pub web: bool,
     /// Send a tool-calling reply's reasoning back with it (measured: see TASKS.md).

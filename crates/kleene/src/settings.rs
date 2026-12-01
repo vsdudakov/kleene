@@ -54,6 +54,7 @@ pub fn config(choices: Choices) -> Config {
             Some(&home.join(".config/kleene/AGENTS.md")),
         ),
         max_agents: choices.max_agents,
+        scratch_dir: Some(std::env::temp_dir().join(format!("kleene-samples-{}", std::process::id()))),
         replay_reasoning: choices.replay_reasoning,
         web: choices.web,
         samples: choices.samples,

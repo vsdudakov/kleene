@@ -84,7 +84,7 @@ impl Engine<'_> {
         run.stats.model_calls += samples - 1;
         // The first that passes; else the first that edits at all; else the first.
         let edits = replies.iter().position(|r| r.tool_calls.iter().any(|c| c.name == "edit"));
-        match self.passing(&replies, run).or(edits) {
+        match self.passing(&replies, step, run).or(edits) {
             Some(i) => replies.swap_remove(i),
             None => replies.swap_remove(0),
         }
@@ -276,6 +276,41 @@ impl Engine<'_> {
         }
         self.emit(run, Event::ToolFinished { title, ok: outcome.ok, view: outcome.view });
         for_model
+    }
+
+    /// Whether the call would go ahead with no question and no refusal: the
+    /// state offers it, the gate lets it through silently, and a change
+    /// touches no protected file the run did not write itself.
+    pub(super) fn quietly_allowed(&mut self, call: &ToolCall, step: &ModelStep, run: &mut Run<'_>) -> bool {
+        let Some(spec) = self.tools.find(&call.name).cloned() else { return false };
+        if !tools_of(&self.tools.schemas(&step.tools)).contains(&call.name) {
+            return false;
+        }
+        let args = call.args();
+        if let Some(path) = args.get("path").and_then(Value::as_str) {
+            let path = path.trim_start_matches("./");
+            if spec.effect == Effect::Change
+                && crate::tools::builtin::files::is_protected(path, &self.config.protect)
+                && !run.context.created.iter().any(|c| c == path)
+            {
+                return false;
+            }
+        }
+        let log = &mut run.log;
+        let mut write = |e: &Event| log.write(e);
+        let mut asker = Asker {
+            io: &mut *self.io,
+            permissions: &mut *self.permissions,
+            next_id: &mut run.next_id,
+            waited: &mut run.waited,
+            read_only: step.read_only,
+            scope: self.unit,
+            access: &mut *self.access,
+            interrupt: self.interrupt,
+            root: &self.config.root,
+            log: &mut write,
+        };
+        asker.admits_silently(&spec, &args)
     }
 
     fn gated_call(&mut self, call: &ToolCall, step: &ModelStep, run: &mut Run<'_>) -> Outcome {

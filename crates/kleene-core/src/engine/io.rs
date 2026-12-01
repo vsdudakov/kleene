@@ -88,18 +88,33 @@ impl Asker<'_> {
     /// removes a question; it never lifts a restriction. Protected files and
     /// the sandbox are held by the tools themselves, after this.
     fn decide(&mut self, spec: &ToolSpec, title: &str, args: &Value) -> Admission {
+        if let Some(settled) = self.settled(spec, title, args) {
+            return settled;
+        }
+        self.ask(spec, title, args)
+    }
+
+    /// Whether the call goes ahead with no question: allowed by the mode, a
+    /// rule or a lasting yes, and lifted by no restriction. Sampled edits are
+    /// tried only when this holds for every one of them.
+    pub(super) fn admits_silently(&mut self, spec: &ToolSpec, args: &Value) -> bool {
+        self.settled(spec, "", args) == Some(Admission::Allow)
+    }
+
+    /// Steps 1–4 of the precedence; `None`: the person must be asked.
+    fn settled(&mut self, spec: &ToolSpec, title: &str, args: &Value) -> Option<Admission> {
         let command = args.get("command").and_then(Value::as_str).unwrap_or_default().trim().to_string();
         let subject = spec.subject.as_deref().and_then(|k| args.get(k)).and_then(Value::as_str).unwrap_or_default();
         let reads =
             spec.effect == Effect::Observe || (spec.effect == Effect::Execute && read_only::is_read_only(&command));
         if !reads {
             if self.read_only {
-                return Admission::Refuse("This step only reads: no edits, and only read-only commands.".into());
+                return Some(Admission::Refuse("This step only reads: no edits, and only read-only commands.".into()));
             }
             if self.io.mode() == Mode::Plan {
-                return Admission::Refuse(
+                return Some(Admission::Refuse(
                     "Plan mode: nothing may be changed and only read-only commands run. Answer with the plan.".into(),
-                );
+                ));
             }
         }
         if let Some(files) = self.scope
@@ -107,12 +122,12 @@ impl Asker<'_> {
         {
             let path = args.get("path").and_then(Value::as_str).unwrap_or_default().trim_start_matches("./");
             if !files.iter().any(|f| f == path) {
-                return Admission::Refuse(format!("This unit may only change {}.", files.join(", ")));
+                return Some(Admission::Refuse(format!("This unit may only change {}.", files.join(", "))));
             }
         }
         let rule = self.permissions.rules.decide(&spec.label, subject.trim());
         if rule == Some(false) {
-            return Admission::Refuse(format!("Denied by a permission rule: {title}."));
+            return Some(Admission::Refuse(format!("Denied by a permission rule: {title}.")));
         }
         let by_mode =
             reads || matches!((self.io.mode(), spec.effect), (Mode::Auto, _) | (Mode::AcceptEdits, Effect::Change));
@@ -122,9 +137,11 @@ impl Asker<'_> {
                 Effect::Execute => self.permissions.commands.contains(&command),
                 Effect::Observe => true,
             };
-        if by_mode || by_yes {
-            return Admission::Allow;
-        }
+        (by_mode || by_yes).then_some(Admission::Allow)
+    }
+
+    fn ask(&mut self, spec: &ToolSpec, title: &str, args: &Value) -> Admission {
+        let command = args.get("command").and_then(Value::as_str).unwrap_or_default().trim().to_string();
         *self.next_id += 1;
         let id = *self.next_id;
         let question = match spec.effect {
