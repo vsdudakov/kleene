@@ -73,6 +73,13 @@ Every number so far comes from three toy projects of 2–3 files. These come aft
 
 ## Done
 
+- [x] **Second review: four findings fixed and two requests**, each with a test that failed first:
+  - a sampled edit's path goes through the edit tool's own containment check (relative, no `..`, links resolved inside the copy), so a sample never writes outside its copy (`7596884`);
+  - a line break outside quotes splits a shell command like `;`, so `echo ok` then `touch marker` asks (`e8ddd50`);
+  - mutants run only in a copy of the project and only on files the gate lets the model edit without asking and no `--protect` glob holds (`cdcd7ac`; the test also showed a backticked name was dropped when a named path contained it, `ade6a28`);
+  - only the configured check, run word for word, sets `check.passes`/`check.fails` (`e5e4c59`);
+  - `sed` that only prints is read-only (`914a86a`);
+  - the model can ask for a background agent in chat with `start_agent` and read its result with `agent_result`, decided and started by the harness (`6dd54b5`).
 - [x] **Five review findings fixed**, each with a test that failed first: substitutions inside double quotes (`echo "$(touch x)"`), `${…}`, `$'…'`, heredocs and escapes no longer pass as read-only commands (`e3cc43c`); sampled edits are tried only where the gate allows them silently and in a copy of the project, never in it (`33b248e`); a saved allow rule no longer lifts plan mode, a read-only step or a unit's files — one precedence: restrictions, deny rules, mode, allow rules, question (`994775a`); a change forgets the last check, so chat and work end done only with a check after the last change (`24e5bc6`); a command's deadline and interrupt hold while its output drains, and what it left running is stopped (`f3085f8`).
 - [x] **Automatic parallelism** (`7c1b7a5`, then "split only when one call cannot hold it"). Review groups of a large diff, fix clusters of failures with narrowed checks, planned work units (`/run work`); child agents with per-file write leases taken at the first change; the decision shown as one line. Measured on `bench/projects` (2 runs each, real model): with everything fitting one call, parallel units were slower — fix-two 3.9 s / 2 calls vs 3.3 s / 1 call sequential, review-big 18.5 s / 3 calls vs 14.3 s / 1 call — so the harness now splits only when the gathered context does not fit one call (see Decisions). All runs correct both ways.
 
