@@ -117,6 +117,11 @@ impl Asker<'_> {
                 ));
             }
         }
+        if self.scope.is_some() && spec.effect == Effect::Execute && !reads {
+            return Some(Admission::Refuse(
+                "Isolated units use file tools; mutating shell commands cannot enforce their file scope.".into(),
+            ));
+        }
         if let Some(files) = self.scope
             && spec.effect == Effect::Change
         {

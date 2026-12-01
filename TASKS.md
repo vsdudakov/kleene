@@ -174,7 +174,7 @@ Current implementation evidence (2026-12-01):
 - Follow-up P0 pair `p0-r2` was interrupted when the local model endpoint became
   unavailable (29 baseline and 23 candidate runs logged). It is **not** an
   acceptance result; see `bench/results/p0-r2-status.json`.
-- Latest local verification: 258 tests pass; workspace clippy with `-D warnings`
+- Latest local verification: 267 tests pass; workspace clippy with `-D warnings`
   passes. Regression coverage includes literal check arguments, verification
   after the last allowed model call, bounded reproduction, stable progress
   accounting, generated-source mapping and baseline artifact publication.
@@ -194,3 +194,14 @@ P1 implementation started on `codex/p1-verified-subprocesses` (draft PR):
 - [x] Review finding reproduction/repair, bounded fallback, fresh re-review and retained checks.
 - [x] P1 test-writing development probe: 3/3 per side on one task; details in bench/REPORT.md.
 - [ ] Broad P1 quality acceptance (the one-task probe is insufficient).
+
+
+P2 implementation on `codex/p2-isolated-branches`, based on P1:
+
+- [x] Private branch workspaces/build output; baseline and file-scope enforcement.
+- [x] Permission-gated serial publication, conflict/partial outcomes, aggregate checks.
+- [x] Independent writer limit, cancellation propagation, retained branch evidence.
+- [x] Deterministic ForEach and bulk patch preparation API.
+- [x] End-to-end delegated-plan test; 267 tests and Clippy pass.
+- [x] One-vs-two-writer development probe: 3/3 on each side after the cache fix.
+- [ ] Broad parallel quality/performance acceptance; one dev task is insufficient.

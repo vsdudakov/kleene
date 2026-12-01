@@ -829,3 +829,28 @@ grader preserves implementation bytes and checks a boundary mutant. Deterministi
 integration tests cover parent obligation retention, stale verification, failed
 mutant launch, and a complete review/repair cycle. These checks establish execution
 invariants; they do not substitute for measured model quality.
+
+
+### P2 isolated units
+
+Delegated units carry the identity of their common input snapshot. A unit refuses
+a changed baseline, materializes its own scratch directory, and returns a scoped
+patch. The original tree stays unchanged until the parent publishes the patches.
+Build products are private; Node dependencies are copied privately with internal
+links retargeted. External dependency links and reusable Python virtual environments
+are not supported by this first isolation implementation. Missing tooling remains
+an environment failure, never a successful branch.
+
+The parent checks branch outcomes, scopes, baselines, overlapping paths and write
+permissions before publication. Conflicting patches are not partially applied.
+An I/O failure reports partial publication explicitly. Every successful merge runs
+the complete task check and the children’s retained specifications on the merged
+tree. Branch evidence and patches are retained locally under `.kleene/branch-evidence`.
+They are omitted from public JSON events. Cancelling a parent cancels its descendants.
+
+The model/agent limit and changing-branch limit are independent. The latter defaults
+to one, configurable with `--write-branches`; benchmark overrides use `writers=N`.
+`workspace::foreach` also supports bounded deterministic work without agents, and
+`workspace::bulk::prepare` creates checked per-file literal patches from cited findings.
+The routed CLI bulk-edit template belongs to P3. The legacy `work` flow can already
+plan, delegate isolated units, merge their patches and verify the combined result.

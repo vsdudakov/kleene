@@ -71,6 +71,7 @@ const OUTPUTS: &[&str] = &[
     "__pycache__",
     ".pytest_cache",
     ".mypy_cache",
+    ".ruff_cache",
 ];
 fn walk(root: &Path, dir: &Path, files: &mut BTreeMap<String, Entry>) -> io::Result<()> {
     for entry in fs::read_dir(dir)? {

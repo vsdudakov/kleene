@@ -102,3 +102,21 @@ This is a development probe on **one task**, not evidence of general improvement
 A bootstrap interval over one task is degenerate and is not used for acceptance.
 It does not replace the failed/incomplete P0 gates or the P5 held-out evaluation.
 Local records: `bench/results/20261201-1348-test-write-dev-p1-tests-{a,b}.jsonl`.
+
+
+## P2 isolated-writer development probe (2026-12-01)
+
+The first paired probe failed 0/3 on each side: Python diagnostics created
+`.ruff_cache`, which was incorrectly treated as an out-of-scope source edit.
+The parent correctly refused publication. A regression test now covers Python
+unit edits, and this generated cache is excluded from input snapshots.
+
+The same task, seed 102 and three runs were repeated after the fix. One writer and
+two writers both passed 3/3. Median latency was 28.8 s vs 19.9 s; p95 29.1 s vs
+25.0 s; tokens/success 43.7K vs 44.6K. The in-process runner now includes child
+usage; all six records were checked against parent and child usage logs. The first
+probe's token accounting was incomplete and must not be compared as task cost.
+
+This is one independent-pair development task, not broad quality or throughput
+acceptance. One changing branch remains the default. Records:
+`bench/results/20261201-1412-parallel-dev-p2-writers-r2-{a,b}.jsonl`.

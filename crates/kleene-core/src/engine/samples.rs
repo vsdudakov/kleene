@@ -127,46 +127,21 @@ impl Engine<'_> {
 /// Sampled answers checked at once, each in its own copy.
 const CHECKS_AT_ONCE: usize = 4;
 
-/// Build and dependency folders a copy links to instead of copying.
+/// Generated folders omitted by source discovery.
 const LINKED: &[&str] = &["target", "node_modules", ".venv", "venv"];
 
 /// The project's files (tracked and untracked, not ignored; every file
 /// outside `.git` where it is no git repository) copied to `to`, with the
-/// build and dependency folders linked.
+/// build outputs omitted and dependencies copied privately.
 pub(super) fn copy_project(root: &Path, to: &Path) -> std::io::Result<()> {
-    let _ = fs::remove_dir_all(to);
-    fs::create_dir_all(to)?;
-    let listed = process::run(
-        process::program("git", &["ls-files", "-co", "--exclude-standard", "-z"], root),
-        std::time::Duration::from_secs(30),
-        &crate::interrupt::Interrupt::default(),
-    );
-    let files: Vec<String> = match listed {
-        Ok(out) if out.success() => out.text.split('\0').filter(|f| !f.is_empty()).map(String::from).collect(),
-        _ => walk(root, root),
-    };
-    for file in files {
-        let (from, dest) = (root.join(&file), to.join(&file));
-        if !from.is_file() {
-            continue;
-        }
-        if let Some(parent) = dest.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        fs::copy(&from, &dest)?;
-        // `fs::copy` may keep the source's time (a clone on macOS); a build
-        // cache shared with other copies would then take the copy as built.
-        if let Ok(file) = fs::File::options().write(true).open(&dest) {
-            let _ = file.set_modified(std::time::SystemTime::now());
-        }
+    let snapshot = crate::artifacts::snapshot::Snapshot::capture(root)?;
+    if to.exists() {
+        fs::remove_dir_all(to)?;
     }
-    #[cfg(unix)]
-    for name in LINKED {
-        let from = root.join(name);
-        if from.is_dir() && !to.join(name).exists() {
-            std::os::unix::fs::symlink(&from, to.join(name))?;
-        }
-    }
+    snapshot.materialize(to)?;
+    crate::workspace::isolated::copy_dependencies(root, to)?;
+    fs::create_dir_all(to.join(".kleene"))?;
+    fs::write(to.join(".kleene/isolated"), b"1")?;
     Ok(())
 }
 
@@ -299,7 +274,7 @@ mod tests {
     }
 
     #[test]
-    fn a_copy_holds_the_files_and_links_the_build_folder() {
+    fn a_copy_holds_inputs_but_never_shares_build_output() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("p");
         fs::create_dir_all(root.join("src")).unwrap();
@@ -308,7 +283,7 @@ mod tests {
         let copy = tmp.path().join("copy");
         copy_project(&root, &copy).unwrap();
         assert_eq!(fs::read_to_string(copy.join("src/a.rs")).unwrap(), "one");
-        assert!(fs::symlink_metadata(copy.join("target")).unwrap().file_type().is_symlink());
+        assert!(!copy.join("target").exists());
         try_edits(&copy, &[json!({"path": "src/a.rs", "old": "one", "new": "1"})]).unwrap();
         assert_eq!(fs::read_to_string(root.join("src/a.rs")).unwrap(), "one", "the project is untouched");
     }

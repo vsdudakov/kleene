@@ -696,3 +696,135 @@ fn parent_verification_cannot_forget_an_earlier_obligation() {
         kleene_core::checks::batch::verify(&cfg, &[spec("first"), spec("second")], &Interrupt::default()).unwrap();
     assert!(report.require_success().is_err(), "the last passing check must not hide the first failure");
 }
+
+#[test]
+fn isolated_units_return_patches_and_never_write_the_parent_workspace() {
+    use kleene_core::artifacts::snapshot::Snapshot;
+    use kleene_core::split::Unit;
+    use kleene_core::workspace::ProjectTree;
+    let tmp = tempfile::tempdir().unwrap();
+    fs::write(tmp.path().join("a.txt"), "broken").unwrap();
+    fs::write(tmp.path().join("b.txt"), "broken").unwrap();
+    let base = Snapshot::capture(tmp.path()).unwrap();
+    let edit = |path| Reply {
+        tool_calls: vec![call("e", "edit", &json!({"path":path,"old":"broken","new":"fixed"}))],
+        ..Reply::default()
+    };
+    let (mut session, _) = session(tmp.path(), "false", vec![edit("a.txt"), edit("b.txt")]);
+    let mut patches = Vec::new();
+    for file in ["a.txt", "b.txt"] {
+        let unit = Unit {
+            baseline: Some(base.id.clone()),
+            name: file.into(),
+            flow: "fix-pipeline".into(),
+            task: format!("Fix {file}"),
+            files: vec![file.into()],
+            check: Some(format!("grep -q fixed {file} || (echo 'FAIL {file}'; exit 1)")),
+        };
+        let result = session.run_unit(&unit, &mut Recorder::default(), &Interrupt::default());
+        assert_eq!(result.status, Status::Done, "{result:?}");
+        assert_eq!(Snapshot::capture(tmp.path()).unwrap().id, base.id);
+        patches.push(result.patch.expect("isolated result"));
+    }
+    let tree = ProjectTree(tmp.path().into());
+    for patch in patches {
+        patch.apply(&tree).unwrap();
+    }
+    assert_eq!(fs::read_to_string(tmp.path().join("a.txt")).unwrap(), "fixed");
+    assert_eq!(fs::read_to_string(tmp.path().join("b.txt")).unwrap(), "fixed");
+}
+
+#[test]
+fn an_isolated_unit_rejects_a_changed_baseline_without_calling_the_model() {
+    use kleene_core::artifacts::snapshot::Snapshot;
+    let tmp = tempfile::tempdir().unwrap();
+    fs::write(tmp.path().join("a.txt"), "before").unwrap();
+    let base = Snapshot::capture(tmp.path()).unwrap();
+    fs::write(tmp.path().join("a.txt"), "user edit").unwrap();
+    let (mut session, calls) = session(tmp.path(), "true", vec![]);
+    let unit = kleene_core::split::Unit {
+        baseline: Some(base.id),
+        name: "a".into(),
+        flow: "fix-pipeline".into(),
+        task: "Fix a.txt".into(),
+        files: vec!["a.txt".into()],
+        check: None,
+    };
+    let result = session.run_unit(&unit, &mut Recorder::default(), &Interrupt::default());
+    assert_ne!(result.status, Status::Done);
+    assert!(calls.lock().unwrap().is_empty());
+    assert_eq!(fs::read_to_string(tmp.path().join("a.txt")).unwrap(), "user edit");
+}
+
+#[test]
+fn a_delegated_plan_merges_only_after_children_finish_and_checks_the_combined_tree() {
+    use kleene_core::{Shared, agents::Agents};
+    let tmp = tempfile::tempdir().unwrap();
+    fs::write(tmp.path().join("a.txt"), "old").unwrap();
+    fs::write(tmp.path().join("b.txt"), "old").unwrap();
+    let replies = vec![
+        Reply {
+            content:
+                r#"[{"goal":"Change a.txt to new","files":["a.txt"]},{"goal":"Change b.txt to new","files":["b.txt"]}]"#
+                    .into(),
+            ..Reply::default()
+        },
+        Reply {
+            tool_calls: vec![call("a", "edit", &json!({"path":"a.txt","old":"old","new":"new"}))],
+            ..Reply::default()
+        },
+        Reply { content: "Finished a.txt".into(), ..Reply::default() },
+        Reply {
+            tool_calls: vec![call("b", "edit", &json!({"path":"b.txt","old":"old","new":"new"}))],
+            ..Reply::default()
+        },
+        Reply { content: "Finished b.txt".into(), ..Reply::default() },
+    ];
+    let cfg = config(tmp.path(), "grep -q new a.txt && grep -q new b.txt");
+    let model = Arc::new(Scripted { replies: Mutex::new(replies), seen: Arc::new(Mutex::new(Vec::new())) });
+    let shared = Shared::from_parts(&cfg, model, Arc::new(NoIndex));
+    let mut agents = Agents::new(cfg, shared);
+    let root = agents.start("work", "Change a.txt and b.txt to new", None);
+    let mut children_finished = 0;
+    let result = agents
+        .wait(
+            root,
+            &mut |id, event| {
+                if id != root && matches!(event, Event::RunFinished { .. }) {
+                    children_finished += 1;
+                }
+            },
+            &mut |_| Answer::Yes,
+        )
+        .unwrap();
+    assert_eq!(children_finished, 2);
+    assert_eq!(result.status, Status::Done, "{result:?}");
+    assert_eq!(fs::read_to_string(tmp.path().join("a.txt")).unwrap(), "new");
+    assert_eq!(fs::read_to_string(tmp.path().join("b.txt")).unwrap(), "new");
+    assert_eq!(result.files_changed.len(), 2);
+}
+
+#[test]
+fn isolated_python_edits_do_not_publish_diagnostic_cache_as_source() {
+    use kleene_core::artifacts::snapshot::Snapshot;
+    let tmp = tempfile::tempdir().unwrap();
+    fs::write(tmp.path().join("value.py"), "def value():\n    return 1\n").unwrap();
+    let base = Snapshot::capture(tmp.path()).unwrap();
+    let edit = Reply {
+        tool_calls: vec![call("e", "edit", &json!({"path":"value.py","old":"return 1","new":"return 2"}))],
+        ..Reply::default()
+    };
+    let (mut session, _) =
+        session(tmp.path(), "true", vec![edit, Reply { content: "Done".into(), ..Reply::default() }]);
+    let unit = kleene_core::split::Unit {
+        baseline: Some(base.id),
+        name: "value".into(),
+        flow: "chat".into(),
+        task: "Change value.py to return 2".into(),
+        files: vec!["value.py".into()],
+        check: None,
+    };
+    let result = session.run_unit(&unit, &mut Recorder::default(), &Interrupt::default());
+    assert_eq!(result.status, Status::Done, "{result:?}");
+    assert_eq!(result.patch.unwrap().changes.keys().collect::<Vec<_>>(), vec!["value.py"]);
+}

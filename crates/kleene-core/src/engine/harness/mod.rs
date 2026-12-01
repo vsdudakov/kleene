@@ -68,10 +68,7 @@ impl Engine<'_> {
                 self.split(run);
                 Ok(())
             }
-            Harness::Merge => {
-                self.merge(run);
-                Ok(())
-            }
+            Harness::Merge => self.merge(run),
             Harness::Target => {
                 self.target(run);
                 Ok(())

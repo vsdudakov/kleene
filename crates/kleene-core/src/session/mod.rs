@@ -3,6 +3,7 @@
 //! [`spawn`] puts it on a thread driven by commands and answering with events.
 
 mod channel;
+mod isolated;
 pub mod prompt;
 mod review_repair;
 
@@ -233,7 +234,8 @@ impl Session {
     /// Runs one unit of a split: its flow on its task, with its own check,
     /// a lease on its files only, and edits refused outside them.
     pub fn run_unit(&mut self, unit: &Unit, io: &mut dyn Io, interrupt: &Interrupt) -> RunResult {
-        self.run_with(&unit.flow, &unit.task, Some(unit), io, interrupt)
+        interrupt.reset();
+        self.isolated_unit(unit, io, interrupt)
     }
 
     fn run_with(
@@ -568,6 +570,7 @@ fn ended(flow: &str, status: Status, why: &str, io: &mut dyn Io) -> RunResult {
         answer: String::new(),
         findings: None,
         checks: Vec::new(),
+        patch: None,
         files_changed: Vec::new(),
         before: std::collections::BTreeMap::new(),
         stats: Stats::default(),

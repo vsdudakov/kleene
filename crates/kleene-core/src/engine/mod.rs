@@ -184,6 +184,7 @@ impl Engine<'_> {
                 .and_then(|p| p.spec().ok().cloned())
                 .into_iter()
                 .collect(),
+            patch: None,
             files_changed: run.changes.changed(&self.config.root).into_iter().map(|(p, _, _)| p).collect(),
             before: run.changes.originals().clone(),
             stats: run.stats,

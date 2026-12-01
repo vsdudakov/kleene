@@ -68,6 +68,7 @@ impl Session {
             answer: String::new(),
             findings: None,
             checks: Vec::new(),
+            patch: None,
             files_changed: Vec::new(),
             stats: Stats::default(),
             before: BTreeMap::new(),
