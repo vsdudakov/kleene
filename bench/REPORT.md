@@ -276,3 +276,48 @@ At the user's explicit request, follow-up corrections are developed separately
 from these frozen executables. Replays of this now-inspected test set are
 regression diagnostics, not a new unseen-set acceptance result. The original
 result remains unchanged. External comparison and isolated timing remain pending.
+
+
+## Post-P5 reliability replay (2026-12-01)
+
+The user requested corrections after inspecting the failed P5 candidate. The
+original frozen P5 result is retained above. This replay uses the now-exposed
+23-task suite, three repetitions, seed 110, eight workers: it measures regression
+behavior, not a new held-out acceptance result. Protocol and sanitized records:
+`evaluations/p6-replay-protocol.json`, `evaluations/p6-replay-results.json`.
+
+| process agent | passed | false done / all runs | tokens/success including failures | calls |
+|---|---|---|---|---|
+| previous catalog dd027b4 | 61/69 | 1/69 | 7,579 | 186 |
+| corrected catalog 64db340 | 67/69 | 1/69 | 6,246 | 175 |
+
+Success difference: +8.7 pp, task-bootstrap 95% interval approximately
+[0.0, +20.3] pp (lower endpoint rounds to negative zero). Tokens/success fell
+17.6%. This small exposed dataset does not establish broad improvement or
+acceptance against main. The previous catalog's 61/69 here and 59/69 in P5
+are separate runs, not conflicting reports.
+
+Loaded p50 was 48.3 → 59.0 seconds, p95 221.8 → 197.3 seconds. This replay
+overlapped the external OpenCode quality job and local compilation. These
+numbers cannot support an isolated speedup claim.
+
+Corrections cover text tool-call `args`, provenance from range reads, reserved
+reporting/writing states, dedicated test-writing instructions, assertion evidence
+for generated reproductions, and language-specific mutation diagnostics. All
+three TypeScript test-writing repetitions now passed. A captured Node mutation
+went from survived to killed after the model added a boundary test; the harness
+recognized the throw inside that executed test and retained its diagnostic.
+
+Two corrected-candidate runs still failed: a Python discount edit rounded at the
+wrong stage but passed the visible test (false done), and a TypeScript feature
+probe was refused by the publication gate. The latter was a harness substring
+error: `gh ` matched the end of `struck-through old price` in literal probe text.
+Follow-up commit 51074c4 checks complete publisher words, with regression tests
+retaining publication denial for git/gh/curl/wget wrappers. That correction is
+not included in the 67/69 result; the original replay binary remains unchanged.
+
+Validation: 300 workspace tests and strict Clippy passed before the follow-up;
+the added authority regression and existing authority test passed afterwards,
+with strict workspace Clippy and a fresh optimized build. A passing visible
+check still cannot prove untested requirement details. No synthetic task-specific
+solution was inserted into the agent or grader.
