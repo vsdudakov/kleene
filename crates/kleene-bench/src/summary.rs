@@ -175,6 +175,8 @@ mod tests {
             files_changed: Vec::new(),
             diff_lines: 0,
             note: String::new(),
+            taxonomy: String::new(),
+            target_seen: None,
         }
     }
 

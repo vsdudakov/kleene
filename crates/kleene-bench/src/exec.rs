@@ -51,6 +51,38 @@ pub fn run(plan: &Plan<'_>, on_record: &(dyn Fn(&RunRecord) + Sync)) -> Vec<RunR
     records.into_inner().unwrap_or_default()
 }
 
+/// Runs several configurations on the same tasks in one session, their runs
+/// shuffled together (so a slow hour or a busy endpoint hits each alike);
+/// each configuration's records, in the order of `plans`.
+pub fn run_together(plans: &[Plan<'_>], seed: u64, on_record: &(dyn Fn(&RunRecord) + Sync)) -> Vec<Vec<RunRecord>> {
+    let mut order: Vec<(usize, usize, usize)> = Vec::new();
+    for (p, plan) in plans.iter().enumerate() {
+        for t in 0..plan.suite.tasks.len() {
+            order.extend((1..=plan.runs).map(|r| (p, t, r)));
+        }
+    }
+    Rng::new(seed).shuffle(&mut order);
+    let queue = Mutex::new(order);
+    let records: Vec<Mutex<Vec<RunRecord>>> = plans.iter().map(|_| Mutex::new(Vec::new())).collect();
+    let parallel = plans.first().map_or(1, |p| p.parallel.max(1));
+    std::thread::scope(|scope| {
+        for _ in 0..parallel {
+            scope.spawn(|| {
+                loop {
+                    let next = queue.lock().ok().and_then(|mut q| q.pop());
+                    let Some((p, t, r)) = next else { break };
+                    let record = one(&plans[p], &plans[p].suite.tasks[t], r);
+                    on_record(&record);
+                    if let Ok(mut all) = records[p].lock() {
+                        all.push(record);
+                    }
+                }
+            });
+        }
+    });
+    records.into_iter().map(|m| m.into_inner().unwrap_or_default()).collect()
+}
+
 fn one(plan: &Plan<'_>, task: &Task, run: usize) -> RunRecord {
     let agent = plan.runner.name();
     let dir = workspace::run_dir(&plan.scratch, &task.id, &agent, run);
@@ -73,6 +105,8 @@ fn one(plan: &Plan<'_>, task: &Task, run: usize) -> RunRecord {
         files_changed: Vec::new(),
         diff_lines: 0,
         note: String::new(),
+        taxonomy: String::new(),
+        target_seen: None,
     };
     if let Err(e) = workspace::prepare(task, &dir, &plan.cache) {
         record.failure = Some(Failure::Crash);
@@ -102,12 +136,56 @@ fn one(plan: &Plan<'_>, task: &Task, run: usize) -> RunRecord {
     record.metrics = outcome.metrics;
     record.files_changed = files;
     record.diff_lines = lines;
+    let (seen, invalid) = trace(&dir, &targets(&workspace::hidden(&dir).join("solution")));
+    record.target_seen = seen;
+    record.taxonomy = crate::paired::taxonomy(record.failure, outcome.gave_up, seen, invalid).to_string();
     if let Some(logs) = &plan.logs {
         keep_logs(&dir, &logs.join(format!("{}-run{run}", task.id)), record.passed);
     }
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(workspace::hidden(&dir));
     record
+}
+
+/// The files a reference solution changes, relative to it.
+fn targets(solution: &Path) -> Vec<String> {
+    fn walk(root: &Path, dir: &Path, out: &mut Vec<String>) {
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(root, &path, out);
+            } else if let Ok(rel) = path.strip_prefix(root) {
+                out.push(rel.to_string_lossy().to_string());
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(solution, solution, &mut out);
+    out
+}
+
+/// From the agent's run logs: whether any target file entered its context
+/// (`None` without logs or targets), and how many tool calls were invalid
+/// (a tool not offered, a path outside, an `old` that does not occur).
+fn trace(dir: &Path, targets: &[String]) -> (Option<bool>, usize) {
+    let logs: String = std::fs::read_dir(dir.join(".kleene").join("runs"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| std::fs::read_to_string(e.path()).ok())
+        .collect();
+    if logs.is_empty() {
+        return (None, 0);
+    }
+    let invalid = logs
+        .lines()
+        .filter(|l| {
+            l.contains("\"ok\":false")
+                && ["No tool", "not a path inside", "occurs 0 times", "Give "].iter().any(|m| l.contains(m))
+        })
+        .count();
+    let seen = (!targets.is_empty()).then(|| targets.iter().any(|t| logs.contains(t.as_str())));
+    (seen, invalid)
 }
 
 /// Copies the agent's run logs (`.kleene/runs/*.jsonl`) and, when the hidden

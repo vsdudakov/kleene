@@ -1,6 +1,7 @@
 //! `kleene-bench`: benchmarks of coding agents on suites of tasks, for quality and speed.
 
 mod exec;
+mod paired;
 mod record;
 mod report;
 mod runners;
@@ -50,6 +51,30 @@ enum Action {
         #[arg(long, default_value = "bench/results")]
         out: PathBuf,
     },
+    /// Run two configurations on the same tasks in one session, their runs
+    /// shuffled together, and compare them task by task.
+    Pair {
+        suite: String,
+        /// The baseline.
+        #[arg(long)]
+        a: String,
+        /// The candidate.
+        #[arg(long)]
+        b: String,
+        #[arg(long, default_value_t = 3)]
+        runs: usize,
+        #[arg(long, default_value = "pair")]
+        label: String,
+        #[arg(long)]
+        seed: Option<u64>,
+        #[arg(long)]
+        only: Option<String>,
+        #[arg(long, default_value = "bench/results")]
+        out: PathBuf,
+    },
+    /// Compare two results task by task (bootstrap over tasks), with times,
+    /// tokens per success and the failure taxonomy.
+    Paired { a: PathBuf, b: PathBuf },
     /// Check that every task fails as given and passes with its reference solution.
     Validate { suite: String },
     /// Compare results against the first: pass rates and times, flagged beyond the noise.
@@ -104,6 +129,15 @@ fn run(cli: Cli) -> Result<ExitCode> {
     match cli.command {
         Action::Run { suite, agent, runs, label, parallel, seed, only, out } => {
             run_suite(&suite, &agent, runs, &label, parallel, seed, only.as_deref(), &out)
+        }
+        Action::Pair { suite, a, b, runs, label, seed, only, out } => {
+            run_pair(&suite, [&a, &b], runs, &label, seed, only.as_deref(), &out)
+        }
+        Action::Paired { a, b } => {
+            let (_, first) = exec::read_records(&a)?;
+            let (_, second) = exec::read_records(&b)?;
+            print!("{}", paired::markdown(&paired::paired(&first, &second, 4000, 1)));
+            Ok(ExitCode::SUCCESS)
         }
         Action::Validate { suite } => validate(&suite),
         Action::Compare { results } => {
@@ -247,6 +281,88 @@ fn run_suite(
         file.display()
     );
     Ok(ExitCode::SUCCESS)
+}
+
+/// Two configurations on the same tasks in one session, compared task by task.
+fn run_pair(
+    name: &str,
+    agents: [&str; 2],
+    runs: usize,
+    label: &str,
+    seed: Option<u64>,
+    only: Option<&str>,
+    out: &Path,
+) -> Result<ExitCode> {
+    let mut suite = suite::load(&suite_path(name), &env)?;
+    if let Some(only) = only {
+        suite.tasks.retain(|t| t.id.contains(only));
+    }
+    let binary = kleene_repo().join("target/release/kleene");
+    let runners = [runners::parse(agents[0], &binary)?, runners::parse(agents[1], &binary)?];
+    for r in &runners {
+        if let Err(why) = r.available() {
+            anyhow::bail!("{} cannot run: {why}", r.name());
+        }
+    }
+    let cache = build_cache(&suite.name);
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    let seed = seed.unwrap_or(now.as_secs() ^ u64::from(now.subsec_nanos()));
+    let scratch = std::env::temp_dir().join(format!("kleene-bench-{}", std::process::id()));
+    let labels = [format!("{label}-a"), format!("{label}-b")];
+    let plans: Vec<exec::Plan<'_>> = runners
+        .iter()
+        .zip(&labels)
+        .map(|(runner, l)| exec::Plan {
+            suite: &suite,
+            runner: runner.as_ref(),
+            runs,
+            parallel: 1,
+            seed,
+            scratch: scratch.join(l),
+            cache: cache.clone(),
+            logs: Some(out.join("logs").join(format!("{}-{}-{l}", stamp(now.as_secs()), suite.name))),
+        })
+        .collect();
+    println!(
+        "{} · {} vs {} · {} tasks × {runs} · seed {seed}",
+        suite.name,
+        runners[0].name(),
+        runners[1].name(),
+        suite.tasks.len()
+    );
+    let records = exec::run_together(&plans, seed, &|r| {
+        let verdict = if r.passed { "pass".to_string() } else { format!("FAIL {}", r.taxonomy) };
+        println!(
+            "  {:<22} {:<14} run {}: {verdict:<20} {:>6.1}s  {} calls",
+            r.agent, r.task, r.run, r.wall_s, r.metrics.model_calls
+        );
+    });
+    let _ = std::fs::remove_dir_all(&scratch);
+    let mut files = Vec::new();
+    for ((runner, l), recs) in runners.iter().zip(&labels).zip(&records) {
+        let conditions = conditions(&suite.name, l, runner.as_ref(), runs, 1, seed, now.as_secs());
+        let file = out.join(format!("{}-{}-{l}.jsonl", stamp(now.as_secs()), suite.name));
+        exec::write_records(&file, &conditions, recs)?;
+        let s = summary::summarize(&conditions, recs);
+        std::fs::write(file.with_extension("summary.json"), serde_json::to_string_pretty(&s)?)?;
+        files.push(file);
+    }
+    let text = paired::markdown(&paired::paired(&records[0], &records[1], 4000, seed));
+    let report = out.join(format!("{}-{}-{label}.paired.md", stamp(now.as_secs()), suite.name));
+    std::fs::write(&report, &text)?;
+    print!("{text}");
+    println!("→ {}, {}, {}", files[0].display(), files[1].display(), report.display());
+    Ok(ExitCode::SUCCESS)
+}
+
+/// The suite's shared build cache, named in the process's settings before
+/// any thread starts (every check and agent of the suite uses it).
+fn build_cache(suite: &str) -> PathBuf {
+    let cache = PathBuf::from(suite::expand("${KLEENE_BENCH_CACHE:-~/.cache/kleene-bench}", Path::new("."), &env));
+    let target = cache.join(format!("target-{suite}"));
+    // SAFETY: called before any thread starts.
+    unsafe { std::env::set_var("CARGO_TARGET_DIR", &target) };
+    cache
 }
 
 fn git(args: &[&str]) -> String {

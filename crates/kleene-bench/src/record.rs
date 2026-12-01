@@ -90,6 +90,13 @@ pub struct RunRecord {
     pub files_changed: Vec<String>,
     pub diff_lines: usize,
     pub note: String,
+    /// What a failure comes to (`paired::taxonomy`); `pass` for a pass.
+    #[serde(default)]
+    pub taxonomy: String,
+    /// Whether the files the reference solution changes ever entered the
+    /// agent's context (from its run log); `None` where that is not known.
+    #[serde(default)]
+    pub target_seen: Option<bool>,
 }
 
 /// Under what a benchmark ran.

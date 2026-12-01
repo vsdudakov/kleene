@@ -96,6 +96,22 @@ failing check each, and the same projects with a planted bug to review. Kept
 for continuity with earlier numbers; their checks are visible (no hidden
 grading).
 
+## Comparing two configurations
+
+`kleene-bench pair <suite> --a <baseline> --b <candidate> --runs 3` runs both
+on the same tasks in one session, their runs shuffled together so a busy
+endpoint or a slow hour hits both alike, and writes both results and a paired
+comparison: success rates task by task with a 95% interval from a bootstrap
+over tasks (each task's runs kept together), p50/p95 time, tokens per success
+(every model call, sampled answers too) and the failure taxonomy.
+`kleene-bench paired <a.jsonl> <b.jsonl>` compares two existing results the
+same way. Every run is filed under one of: `harness_error`, `timeout`,
+`no_edit`, `invalid_call` (no edit, and tool calls that were refused as
+malformed or not offered), `not_localized` (the files the reference changes
+never entered the agent's context, from its run log), `wrong_check` (it ended
+believing its check, the hidden grading failed), `wrong_edit` (it gave up
+after editing), `tampered`, `review_missed`, `false_positive`.
+
 ## Method
 
 - A fresh copy per run, committed at its start so the run's changes are
