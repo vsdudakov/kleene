@@ -135,6 +135,7 @@ impl Engine<'_> {
             run.log.record("continued", &serde_json::json!({"max_tokens": request.max_tokens}));
             reply = self.ask_once(&request, run)?;
             run.facts.count("turns", -1);
+            run.facts.count("since_edit", -1);
         }
         if reply.tool_calls.is_empty() && !tools_of(&tools).is_empty() {
             let rescued = crate::model::repair::rescue(&reply.content, &tools_of(&tools));
@@ -182,6 +183,7 @@ impl Engine<'_> {
         );
         run.stats.model_calls += 1;
         run.facts.count("turns", 1);
+        run.facts.count("since_edit", 1);
         let usage = reply.usage.unwrap_or_default();
         let ttft = first_token.map_or(0, |t| t.duration_since(started).as_millis() as u64);
         let cost = Event::ModelUsage {
@@ -299,6 +301,7 @@ fn read_outcome(spec: Option<(Effect, &str)>, args: &Value, outcome: &Outcome, r
             run.seen_calls.clear();
             run.facts.set("edit.applied");
             run.facts.count("edits", 1);
+            run.facts.put("since_edit", 0);
         }
         Some((Effect::Change, _)) => run.facts.set("edit.refused"),
         Some((Effect::Execute, "shell")) => {

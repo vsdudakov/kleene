@@ -25,7 +25,9 @@ pub const FLAGS: &[&str] = &[
 ];
 
 /// Counters the engine keeps for a run.
-pub const COUNTERS: &[&str] = &["tries", "turns", "edits", "checks", "loops", "stalls"];
+/// `since_edit`: model calls since the last edit that applied (or since the
+/// start): it catches reading that never ends even when no call repeats.
+pub const COUNTERS: &[&str] = &["tries", "turns", "edits", "checks", "loops", "stalls", "since_edit"];
 
 pub const OUTCOME_PREFIX: &str = "model.outcome:";
 
