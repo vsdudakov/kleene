@@ -11,6 +11,8 @@ use std::sync::LazyLock;
 const SOURCE: &[&str] = &[".rs", ".py", ".ts", ".tsx", ".js", ".jsx"];
 const DEFINITIONS: &[&str] = &["function", "method", "class", "struct", "interface", "type", "enum", "trait"];
 const MOST_NAMES: usize = 15;
+/// Definitions from other crates of a workspace, after the failing crates' own.
+const MOST_ELSEWHERE: usize = 6;
 
 static PATH: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"([\w./-]+\.(?:rs|py|tsx?|jsx?))(?::(\d+))?").expect("valid regex"));
@@ -111,15 +113,25 @@ pub fn gather(
             }
         }
     }
+    // Definitions from the failing crates first, then from the crates they use.
+    let mut elsewhere = Vec::new();
     for name in names.iter().take(MOST_NAMES) {
         for hit in index.symbol(name) {
             let is_definition = hit.kind.as_deref().is_some_and(|k| DEFINITIONS.contains(&k));
-            let same_crate = crates.is_empty() || crates.iter().any(|c| hit.path.starts_with(&format!("{c}/")));
-            if is_definition && same_crate && SOURCE.iter().any(|s| hit.path.ends_with(s)) {
-                let line = hit.line as usize;
-                focus.add(&hit.path, Some((line.saturating_sub(3), line + BODY)));
+            if !is_definition || !SOURCE.iter().any(|s| hit.path.ends_with(s)) {
+                continue;
+            }
+            let line = hit.line as usize;
+            let range = Some((line.saturating_sub(3), line + BODY));
+            if crates.is_empty() || crates.iter().any(|c| hit.path.starts_with(&format!("{c}/"))) {
+                focus.add(&hit.path, range);
+            } else {
+                elsewhere.push((hit.path, range));
             }
         }
+    }
+    for (path, range) in elsewhere.into_iter().take(MOST_ELSEWHERE) {
+        focus.add(&path, range);
     }
     for f in imports::entry_closure(root, check) {
         focus.add(&f, None);
