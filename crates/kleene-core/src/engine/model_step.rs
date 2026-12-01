@@ -77,7 +77,10 @@ impl Engine<'_> {
             require_tool: false,
         };
         let mut replies = vec![first];
-        replies.extend(self.more_answers(&request, samples - 1));
+        let files = crate::code_index::project_files(&self.config.root);
+        let located = super::harness::locate::locate(&self.config.root, &files, &run.task, samples as usize);
+        let hints = super::samples::hints(&run.context.shown, &located, (samples - 1) as usize);
+        replies.extend(self.more_answers(&request, &hints));
         run.stats.model_calls += samples - 1;
         // The first that passes; else the first that edits at all; else the first.
         let edits = replies.iter().position(|r| r.tool_calls.iter().any(|c| c.name == "edit"));

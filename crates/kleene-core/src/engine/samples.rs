@@ -6,18 +6,35 @@ use super::{Engine, Run};
 use crate::events::{Event, Tone};
 use crate::model::{Reply, Request};
 use crate::process;
-use crate::tools::builtin::files::apply_edit;
+use crate::tools::builtin::files::{apply_edit, apply_loosely};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
 impl Engine<'_> {
-    /// `n` more answers to the request, asked at once; their order kept.
-    pub(super) fn more_answers(&self, request: &Request<'_>, n: u32) -> Vec<Reply> {
+    /// More answers to the request, asked at once, one per hint: a hint is
+    /// a place to look first, told after the conversation, so the answers
+    /// differ in where they edit (`None`: the request as it is). Order kept.
+    pub(super) fn more_answers(&self, request: &Request<'_>, hints: &[Option<String>]) -> Vec<Reply> {
+        let variants: Vec<Vec<Value>> = hints
+            .iter()
+            .map(|hint| {
+                let mut messages = request.messages.to_vec();
+                if let Some(hint) = hint {
+                    messages.push(serde_json::json!({"role": "user", "content": hint}));
+                }
+                messages
+            })
+            .collect();
+        let (model, interrupt) = (self.model, self.interrupt);
         std::thread::scope(|scope| {
-            let asks: Vec<_> = (0..n)
-                .map(|_| scope.spawn(|| self.model.complete(request, self.interrupt, &mut |_| {}).ok()))
+            let asks: Vec<_> = variants
+                .iter()
+                .map(|messages| {
+                    let varied = Request { messages, ..*request };
+                    scope.spawn(move || model.complete(&varied, interrupt, &mut |_| {}).ok())
+                })
                 .collect();
             asks.into_iter().filter_map(|a| a.join().ok().flatten()).collect()
         })
@@ -54,6 +71,19 @@ impl Engine<'_> {
     }
 }
 
+/// Where each extra answer is told to look first: the source files the run
+/// has seen and those the task's words point to, tests left out, one each
+/// in turn; `None` for an answer when there are fewer places than answers.
+pub(super) fn hints(seen: &[String], located: &[String], n: usize) -> Vec<Option<String>> {
+    let mut places: Vec<&String> = Vec::new();
+    for p in seen.iter().rev().chain(located) {
+        if !p.contains("test") && !places.contains(&p) {
+            places.push(p);
+        }
+    }
+    (0..n).map(|i| places.get(i).map(|p| format!("Look first at `{p}`: the change is most likely there."))).collect()
+}
+
 /// Applies the edits straight to the files; the files as they were, or
 /// `None` (with nothing left changed) when one does not apply.
 fn try_edits(root: &Path, edits: &[Value]) -> Option<BTreeMap<String, String>> {
@@ -62,7 +92,10 @@ fn try_edits(root: &Path, edits: &[Value]) -> Option<BTreeMap<String, String>> {
         let path = args["path"].as_str().unwrap_or_default().trim_start_matches("./").to_string();
         let full = root.join(&path);
         let text = fs::read_to_string(&full).ok();
-        let applied = text.as_deref().and_then(|t| apply_edit(t, args["old"].as_str()?, args["new"].as_str()?).ok());
+        let applied = text.as_deref().and_then(|t| {
+            let (old, new) = (args["old"].as_str()?, args["new"].as_str()?);
+            apply_edit(t, old, new).ok().or_else(|| apply_loosely(t, old, new))
+        });
         let (Some(text), Some(applied)) = (text, applied) else {
             restore(root, &before);
             return None;
@@ -114,5 +147,15 @@ mod tests {
             "one two",
             "a failed try leaves nothing changed"
         );
+    }
+
+    #[test]
+    fn each_extra_answer_is_sent_to_another_place() {
+        let seen = vec!["tests/a_test.py".to_string(), "src/a.py".to_string(), "src/b.py".to_string()];
+        let hints = hints(&seen, &["src/c.py".into(), "src/a.py".into()], 4);
+        assert!(hints[0].as_deref().unwrap().contains("`src/b.py`"));
+        assert!(hints[1].as_deref().unwrap().contains("`src/a.py`"));
+        assert!(hints[2].as_deref().unwrap().contains("`src/c.py`"));
+        assert_eq!(hints[3], None);
     }
 }
