@@ -105,6 +105,8 @@ pub struct Rule {
     pub effort: Option<Effort>,
     /// Told to the model before the next model call.
     pub note: Option<String>,
+    /// The next model call must call a tool.
+    pub require_tool: bool,
 }
 
 /// What the session puts in a flow's system prompt besides its fragment.
@@ -193,6 +195,8 @@ struct RawRule {
     to: String,
     effort: Option<String>,
     note: Option<String>,
+    #[serde(default)]
+    require_tool: bool,
 }
 
 fn always() -> String {
@@ -307,7 +311,14 @@ fn rules_of(raw: &RawFlow, problems: &mut Vec<String>) -> Vec<Rule> {
             }
         };
         match expr::parse(&r.when) {
-            Ok(when) => rules.push(Rule { from: r.from.clone(), when, to, effort, note: r.note.clone() }),
+            Ok(when) => rules.push(Rule {
+                from: r.from.clone(),
+                when,
+                to,
+                effort,
+                note: r.note.clone(),
+                require_tool: r.require_tool,
+            }),
             Err(why) => problems.push(format!("{at}: {why}")),
         }
     }

@@ -95,6 +95,7 @@ when = "model.called_tools & turns >= 4 & edits == 0"
 to = "edit"
 effort = "high"
 note = "You have read enough. Make the edit now with what you have seen; the check will tell you if it is wrong."
+require_tool = true
 
 [[rules]]
 from = "edit"
@@ -105,6 +106,7 @@ to = "edit"
 from = "edit"
 to = "edit"
 note = "The check still fails. Make the edits that fix it."
+require_tool = true
 
 [[rules]]
 from = "recheck"

@@ -57,6 +57,8 @@ pub struct Request<'a> {
     pub tools: &'a Value,
     pub effort: Effort,
     pub max_tokens: u32,
+    /// The answer must call a tool (`tool_choice: "required"`).
+    pub require_tool: bool,
 }
 
 #[derive(Debug, thiserror::Error)]

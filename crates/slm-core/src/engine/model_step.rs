@@ -73,6 +73,7 @@ impl Engine<'_> {
             tools: &tools,
             effort,
             max_tokens: step.max_tokens.unwrap_or(self.config.budget.answer_tokens as u32),
+            require_tool: false,
         };
         let mut replies = vec![first];
         replies.extend(self.more_answers(&request, samples - 1));
@@ -121,6 +122,7 @@ impl Engine<'_> {
             tools: &tools,
             effort,
             max_tokens: step.max_tokens.unwrap_or(self.config.budget.answer_tokens as u32),
+            require_tool: std::mem::take(&mut run.require_tool),
         };
         run.log.write(&Event::ModelStarted { effort });
         self.io.emit(Event::ModelStarted { effort });

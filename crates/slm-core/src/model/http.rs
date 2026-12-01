@@ -48,6 +48,9 @@ impl HttpModel {
         });
         if request.tools.as_array().is_some_and(|t| !t.is_empty()) {
             body["tools"] = request.tools.clone();
+            if request.require_tool {
+                body["tool_choice"] = Value::String("required".into());
+            }
         }
         body
     }

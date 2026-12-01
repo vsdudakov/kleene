@@ -67,6 +67,8 @@ pub(crate) struct Run<'c> {
     pub told: BTreeSet<String>,
     pub note: Option<String>,
     pub effort: Option<Effort>,
+    /// The next model call must call a tool (a rule said so).
+    pub require_tool: bool,
     pub stats: Stats,
     pub summary: Option<String>,
     pub context: CallContext,
@@ -103,6 +105,7 @@ impl Engine<'_> {
             told: BTreeSet::new(),
             note: None,
             effort: None,
+            require_tool: false,
             stats: Stats::default(),
             summary: None,
             context,
@@ -162,6 +165,7 @@ impl Engine<'_> {
             };
             run.note.clone_from(&rule.note);
             run.effort = rule.effort;
+            run.require_tool = rule.require_tool;
             run.facts.next_step();
             match &rule.to {
                 Target::Done => return (Status::Done, None),
