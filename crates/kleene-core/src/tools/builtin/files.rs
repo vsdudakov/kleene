@@ -186,7 +186,8 @@ impl Builtin {
         if full.exists() {
             return Outcome::failed(format!("{path} exists; change it with `edit`."));
         }
-        if is_protected(&path, &self.protect) {
+        // A new file changes no test that exists: only the named globs hold.
+        if self.protect.iter().any(|g| glob_match(g, &path)) {
             return Outcome::failed(format!("Refused: {path} is protected."));
         }
         let content = arg(args, "content");
@@ -218,7 +219,7 @@ mod tests {
         )));
         let b = Builtin::new(
             tmp.path().to_path_buf(),
-            Vec::new(),
+            vec!["src/*".into()],
             crate::config::Limits::default(),
             crate::budget::Budget::default(),
             index,
@@ -228,6 +229,9 @@ mod tests {
         let out = b.read(&serde_json::json!({"path": "a.txt", "start": 3, "end": 1}), &mut cx);
         assert!(!out.ok && out.for_model.contains("before"));
         assert!(b.read(&serde_json::json!({"path": "a.txt", "start": 2, "end": 3}), &mut cx).ok);
+        // A new test file may be written (it weakens no test); a named glob still holds.
+        assert!(b.write(&serde_json::json!({"path": "tests/more.test.ts", "content": "x"}), &mut cx).ok);
+        assert!(!b.write(&serde_json::json!({"path": "src/new.ts", "content": "x"}), &mut cx).ok);
     }
 
     struct NoIndex;
