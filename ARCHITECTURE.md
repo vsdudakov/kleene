@@ -146,7 +146,9 @@ gather ─▶ edit ──edit.applied──▶ recheck ──passes──▶ sum
   task nor the output names one, the files its words point to
   (`harness/locate.rs`) are shown whole.
 - `edit` offers `edit`, `read`, `symbol`, `search`, `outline`. Edits to
-  `--protect` globs are refused. An existing test file may only grow: an
+  `--protect` globs are refused, and a shell command that is not read-only
+  cannot go around that: the files the globs hold are put back after it
+  (and files it created there removed), and the model is told. An existing test file may only grow: an
   edit is applied when every line of the file before is still there,
   unchanged and in order, in the file after (new tests, imports, cases);
   one that changes, moves or deletes a line is refused ("you may add tests

@@ -115,7 +115,7 @@ pub(super) fn copy_project(root: &Path, to: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-fn walk(root: &Path, dir: &Path) -> Vec<String> {
+pub(super) fn walk(root: &Path, dir: &Path) -> Vec<String> {
     let mut files = Vec::new();
     for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
         let path = entry.path();

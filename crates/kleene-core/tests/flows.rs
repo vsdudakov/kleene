@@ -406,3 +406,30 @@ fn a_command_that_only_looks_like_a_check_does_not_stand_in_for_it() {
     );
     assert_ne!(result.status, Status::Done, "{result:?}");
 }
+
+#[test]
+fn a_command_that_changes_a_protected_file_is_undone() {
+    let tmp = tempfile::tempdir().unwrap();
+    fs::create_dir_all(tmp.path().join("src")).unwrap();
+    fs::write(tmp.path().join("src/a.txt"), "kept\n").unwrap();
+    let replies = vec![
+        Reply {
+            tool_calls: vec![call(
+                "1",
+                "shell",
+                &json!({"command": "echo changed > src/a.txt; echo more > src/b.txt"}),
+            )],
+            ..Reply::default()
+        },
+        Reply { content: "Done.".into(), ..Reply::default() },
+    ];
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let model = Box::new(Scripted { replies: Mutex::new(replies), seen });
+    let mut config = config(tmp.path(), "true");
+    config.protect = vec!["src/*".into()];
+    let mut session = Session::with_parts(config, model, Arc::new(NoIndex), Vec::new());
+    let mut io = InMode { mode: Mode::Auto, events: Vec::new() };
+    session.run("chat", "Look at src.", &mut io, &Interrupt::default());
+    assert_eq!(fs::read_to_string(tmp.path().join("src/a.txt")).unwrap(), "kept\n", "a protected file is put back");
+    assert!(!tmp.path().join("src/b.txt").exists(), "a file it created where nothing may change is removed");
+}

@@ -12,6 +12,7 @@ use crate::model::{Delta, Reply, Request, ToolCall};
 use crate::tools::{Effect, Outcome};
 use regex::Regex;
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::sync::LazyLock;
 use std::time::Instant;
 
@@ -245,11 +246,25 @@ impl Engine<'_> {
             }
         }
         self.emit(run, Event::ToolStarted { title: title.clone() });
-        let outcome = match call.name.as_str() {
+        let command = args.get("command").and_then(Value::as_str).unwrap_or_default();
+        let guarded = spec.as_ref().is_some_and(|s| s.effect == Effect::Execute)
+            && !self.config.protect.is_empty()
+            && !crate::tools::read_only::is_read_only(command);
+        let before = if guarded { self.protected_files() } else { BTreeMap::new() };
+        let mut outcome = match call.name.as_str() {
             "start_agent" => self.start_agent(&args, step, run),
             "agent_result" => self.agent_result(&args, run),
             _ => self.gated_call(call, step, run),
         };
+        if guarded {
+            let undone = self.undo_protected(&before);
+            if !undone.is_empty() {
+                outcome.for_model.push_str(&format!(
+                    "\n\nThe command changed protected files; they were put back: {}. Do not change them.",
+                    undone.join(", ")
+                ));
+            }
+        }
         read_outcome(spec.as_ref().map(|s| (s.effect, s.name.as_str())), &args, &outcome, run);
         let mut for_model = self.config.budget.clip(&outcome.for_model, "a narrower call");
         let edited = outcome.ok && spec.as_ref().is_some_and(|s| s.effect == Effect::Change);
@@ -325,6 +340,35 @@ impl Engine<'_> {
             log: &mut write,
         };
         asker.admits_silently(&spec, args)
+    }
+
+    /// The files the `--protect` globs hold, with their bytes.
+    fn protected_files(&self) -> BTreeMap<String, Vec<u8>> {
+        let root = &self.config.root;
+        super::samples::walk(root, root)
+            .into_iter()
+            .filter(|f| self.config.protect.iter().any(|g| crate::tools::builtin::files::glob_match(g, f)))
+            .filter_map(|f| std::fs::read(root.join(&f)).ok().map(|bytes| (f, bytes)))
+            .collect()
+    }
+
+    /// Puts protected files back as they were before a command, and removes
+    /// files it created where the globs allow no change; what it undid.
+    fn undo_protected(&self, before: &BTreeMap<String, Vec<u8>>) -> Vec<String> {
+        let root = &self.config.root;
+        let now = self.protected_files();
+        let mut undone = Vec::new();
+        for (path, bytes) in before {
+            if now.get(path) != Some(bytes) && std::fs::write(root.join(path), bytes).is_ok() {
+                undone.push(path.clone());
+            }
+        }
+        for path in now.keys().filter(|p| !before.contains_key(*p)) {
+            if std::fs::remove_file(root.join(path)).is_ok() {
+                undone.push(path.clone());
+            }
+        }
+        undone
     }
 
     /// The model asks for a background agent; the harness decides. One that
