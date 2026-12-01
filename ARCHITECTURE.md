@@ -361,7 +361,7 @@ compared with `< <= > >= == !=`; a bare counter is true above zero.
 
 | fact | set by | lasts |
 |---|---|---|
-| `check.passes`, `check.fails` | `harness:check`; a check-like command through `shell` | until the next check or the next change (an applied edit or write, a command that is not read-only) |
+| `check.passes`, `check.fails` | `harness:check`; the configured check run word for word through `shell` (a check-like command only where none is configured) | until the next check or the next change (an applied edit or write, a command that is not read-only) |
 | `check.worse` | `harness:check`: worse than before the last edit | until the next check or change |
 | `check.unchanged` | `harness:check`: the same failing output again | until the next check or change |
 | `edit.applied`, `edit.refused` | a model step's `edit`/`write` | the step |
@@ -370,6 +370,7 @@ compared with `< <= > >= == !=`; a bare counter is true above zero.
 | `loop.detected` | a model step repeated an identical call | the step |
 | `person.answered`, `person.declined` | a person step | the step |
 | `diff.empty` | `harness:gather_diff`: nothing to review | the step |
+| `shell.tests_failed` | a check-like `shell` command that is not the configured check failed | the step |
 | `task.asked` | the run's task is more than "Make the check pass." | the run |
 | `task.changes`, `task.tests` | the task starts with a verb of changing; and names tests | the run |
 | `check.given` | a check command was given | the run |

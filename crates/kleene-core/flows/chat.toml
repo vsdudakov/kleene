@@ -67,7 +67,7 @@ note = "You already made that exact call; its result is above. Do something else
 # prompt's tail: changing it re-reads the conversation, so it changes rarely.
 [[rules]]
 from = "work"
-when = "model.called_tools & check.fails"
+when = "model.called_tools & (check.fails | shell.tests_failed)"
 to = "work"
 effort = "high"
 

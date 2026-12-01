@@ -357,13 +357,25 @@ fn read_outcome(spec: Option<(Effect, &str)>, args: &Value, outcome: &Outcome, r
         }
         Some((Effect::Change, _)) => run.facts.set("edit.refused"),
         Some((Effect::Execute, "shell")) => {
-            let command = args.get("command").and_then(Value::as_str).unwrap_or_default();
-            if super::harness::check::is_check_command(command) {
+            let command = args.get("command").and_then(Value::as_str).unwrap_or_default().trim();
+            // Only the check itself says whether the check passes: the
+            // configured one run word for word, or — where none is
+            // configured — a command that looks like one.
+            let is_the_check = match run.check.as_deref() {
+                Some(check) => command == check.trim(),
+                None => super::harness::check::is_check_command(command),
+            };
+            if is_the_check {
                 run.facts.checked(outcome.ok);
                 run.facts.count("checks", 1);
-            } else if !crate::tools::read_only::is_read_only(command) {
-                // It may have changed files: the last check no longer holds.
-                run.facts.changed();
+            } else {
+                if !outcome.ok && super::harness::check::is_check_command(command) {
+                    run.facts.set("shell.tests_failed");
+                }
+                if !crate::tools::read_only::is_read_only(command) {
+                    // It may have changed files: the last check no longer holds.
+                    run.facts.changed();
+                }
             }
         }
         _ => {}

@@ -384,3 +384,25 @@ fn mutants_never_touch_a_protected_file_nor_run_the_check_in_the_project() {
     assert_eq!(fs::read_to_string(tmp.path().join("src/lib.py")).unwrap(), "def double(x):\n    return x + x\n");
     assert!(!tmp.path().join("mutant-checked").exists(), "a mutant was checked in the project");
 }
+
+#[test]
+fn a_command_that_only_looks_like_a_check_does_not_stand_in_for_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    fs::write(tmp.path().join("a.txt"), "good\n").unwrap();
+    let replies = vec![
+        Reply {
+            tool_calls: vec![call("1", "edit", &json!({"path": "a.txt", "old": "good", "new": "bad"}))],
+            ..Reply::default()
+        },
+        Reply { tool_calls: vec![call("2", "shell", &json!({"command": "echo test"}))], ..Reply::default() },
+        Reply { content: "Changed it.".into(), ..Reply::default() },
+    ];
+    let (mut session, _) = session(tmp.path(), "grep -q good a.txt", replies);
+    let mut io = Recorder::default();
+    let result = session.run("chat", "Change a.txt to say bad.", &mut io, &Interrupt::default());
+    assert!(
+        io.events.iter().any(|e| matches!(e, Event::ToolFinished { title, .. } if title.starts_with("Check("))),
+        "the configured check ran"
+    );
+    assert_ne!(result.status, Status::Done, "{result:?}");
+}

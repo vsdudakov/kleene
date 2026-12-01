@@ -23,6 +23,7 @@ pub const FLAGS: &[&str] = &[
     "task.changes",
     "check.given",
     "task.tests",
+    "shell.tests_failed",
     "mutants.ran",
     "mutant.survived",
 ];
