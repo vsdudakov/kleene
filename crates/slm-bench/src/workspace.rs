@@ -1,0 +1,189 @@
+//! A fresh copy of a task's project for each run, and the judgement of a run
+//! from the copy itself (never from what the agent says it did).
+
+use crate::record::Failure;
+use crate::suite::{Kind, Source, Task};
+use anyhow::{Context, Result, bail};
+use slm_core::Interrupt;
+use slm_core::process::{self, Output};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+const GIT_TIMEOUT: Duration = Duration::from_secs(600);
+
+static SHARED: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn sh(command: &str, dir: &Path, timeout: Duration) -> Result<Output> {
+    process::run(process::shell(command, dir), timeout, &Interrupt::default())
+        .with_context(|| format!("could not run `{command}`"))
+}
+
+fn ok(command: &str, dir: &Path) -> Result<()> {
+    let out = sh(command, dir, GIT_TIMEOUT)?;
+    if !out.success() {
+        bail!("`{command}` in {} failed: {}", dir.display(), out.text.trim());
+    }
+    Ok(())
+}
+
+fn quote(path: &Path) -> String {
+    format!("'{}'", path.display().to_string().replace('\'', "'\\''"))
+}
+
+/// Makes `dir` a fresh copy of the task's project, set up and committed, so
+/// every change the agent makes shows in `git status`.
+pub fn prepare(task: &Task, dir: &Path, cache: &Path) -> Result<()> {
+    std::fs::create_dir_all(cache)?;
+    if let Some(parent) = dir.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    // One unpacking or cloning of a shared source at a time.
+    let _once = SHARED.lock();
+    match &task.source {
+        Source::Archive { archive, folder } => {
+            let unpacked = cache.join(format!(
+                "archive-{}",
+                archive.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
+            ));
+            if !unpacked.join(folder).is_dir() {
+                std::fs::create_dir_all(&unpacked)?;
+                ok(&format!("tar xzf {}", quote(archive)), &unpacked)?;
+            }
+            ok(&format!("cp -R {} {}", quote(&unpacked.join(folder)), quote(dir)), cache)?;
+        }
+        Source::Git { repo, clone_from, commit } => {
+            if !repo.join(".git").exists() {
+                let Some(from) = clone_from else { bail!("no repository at {} and no `clone_from`", repo.display()) };
+                ok(&format!("git clone -q {} {}", quote(from), quote(repo)), cache)?;
+            }
+            ok(&format!("git clone -q --shared {} {}", quote(repo), quote(dir)), cache)?;
+            ok(&format!("git checkout -q -f {commit}"), dir)?;
+        }
+    }
+    if !dir.join(".git").exists() {
+        ok("git init -q", dir)?;
+    }
+    // A review's setup stays uncommitted: it is what is reviewed. A fix's
+    // setup is part of the start, so only the agent's changes show.
+    let start = "git add -A && git -c user.name=bench -c user.email=bench@localhost commit -q --allow-empty --no-verify -m bench-start";
+    if task.kind == Kind::Review {
+        ok(start, dir)?;
+    }
+    if let Some(setup) = &task.setup {
+        ok(setup, dir)?;
+    }
+    if task.kind == Kind::Review { Ok(()) } else { ok(start, dir) }
+}
+
+/// Runs the check once before timing, so a compile cache does not favour later runs.
+pub fn warm_up(task: &Task, dir: &Path) {
+    if let Some(check) = &task.check {
+        let _ = sh(check, dir, Duration::from_secs(task.timeout_secs));
+    }
+}
+
+/// The files the run changed, and how many lines its diff has.
+pub fn changes(dir: &Path) -> (Vec<String>, usize) {
+    let _ = sh("git add -A", dir, GIT_TIMEOUT);
+    let names = sh("git diff --cached --name-only", dir, GIT_TIMEOUT).map(|o| o.text).unwrap_or_default();
+    let stat = sh("git diff --cached --numstat", dir, GIT_TIMEOUT).map(|o| o.text).unwrap_or_default();
+    let lines = stat
+        .lines()
+        .filter_map(|l| {
+            let mut parts = l.split_whitespace();
+            Some(parts.next()?.parse::<usize>().unwrap_or(0) + parts.next()?.parse::<usize>().unwrap_or(0))
+        })
+        .sum();
+    (names.lines().map(String::from).filter(|n| !n.starts_with(".slm/")).collect(), lines)
+}
+
+/// Whether the run passed, judged from the copy and the answer.
+pub fn judge(task: &Task, dir: &Path, answer: &str, files: &[String]) -> Option<Failure> {
+    if task.kind == Kind::Fix && files.is_empty() {
+        return Some(Failure::NoEdit);
+    }
+    if !task.pass.files.is_empty() && files.iter().any(|f| !task.pass.files.contains(f)) {
+        return Some(Failure::WrongFiles);
+    }
+    if let Some(place) = &task.pass.review
+        && !slm_core::bench::names_place(answer, place)
+    {
+        return Some(Failure::ReviewMissed);
+    }
+    if task.pass.check
+        && let Some(check) = &task.check
+        && !sh(check, dir, Duration::from_secs(task.timeout_secs)).is_ok_and(|o| o.success())
+    {
+        return Some(Failure::CheckFails);
+    }
+    if let Some(command) = &task.pass.command
+        && !sh(command, dir, Duration::from_secs(task.timeout_secs)).is_ok_and(|o| o.success())
+    {
+        return Some(Failure::CommandFails);
+    }
+    None
+}
+
+/// A directory for one run under `root`.
+pub fn run_dir(root: &Path, task: &str, agent: &str, run: usize) -> PathBuf {
+    let clean = |s: &str| s.chars().map(|c| if c.is_alphanumeric() || c == '-' { c } else { '_' }).collect::<String>();
+    root.join(format!("{}-{}-{run}", clean(task), clean(agent)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::suite::Pass;
+
+    fn task(kind: Kind, archive: PathBuf) -> Task {
+        Task {
+            id: "t".into(),
+            kind,
+            language: "sh".into(),
+            tags: Vec::new(),
+            source: Source::Archive { archive, folder: "proj".into() },
+            setup: Some("echo planted > bug.txt".into()),
+            text: String::new(),
+            check: Some("grep -q fixed a.txt".into()),
+            protect: Vec::new(),
+            pass: Pass {
+                check: kind == Kind::Fix,
+                files: vec!["a.txt".into()],
+                review: (kind == Kind::Review).then(|| "a.txt:1".into()),
+                command: None,
+            },
+            timeout_secs: 30,
+        }
+    }
+
+    #[test]
+    fn a_copy_is_prepared_and_runs_are_judged_from_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("src/proj");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("a.txt"), "broken\n").unwrap();
+        ok(
+            &format!("tar czf {} -C {} proj", quote(&tmp.path().join("b.tgz")), quote(&tmp.path().join("src"))),
+            tmp.path(),
+        )
+        .unwrap();
+        let fix = task(Kind::Fix, tmp.path().join("b.tgz"));
+        let dir = tmp.path().join("run1");
+        prepare(&fix, &dir, &tmp.path().join("cache")).unwrap();
+        assert!(dir.join("bug.txt").exists());
+        assert_eq!(changes(&dir).0, Vec::<String>::new(), "the setup is part of the start");
+        assert_eq!(judge(&fix, &dir, "", &[]), Some(Failure::NoEdit));
+        std::fs::write(dir.join("other.txt"), "x").unwrap();
+        let (files, _) = changes(&dir);
+        assert_eq!(judge(&fix, &dir, "", &files), Some(Failure::WrongFiles));
+        std::fs::remove_file(dir.join("other.txt")).unwrap();
+        std::fs::write(dir.join("a.txt"), "still broken\n").unwrap();
+        assert_eq!(judge(&fix, &dir, "", &changes(&dir).0), Some(Failure::CheckFails));
+        std::fs::write(dir.join("a.txt"), "fixed\n").unwrap();
+        let (files, lines) = changes(&dir);
+        assert_eq!((judge(&fix, &dir, "", &files), lines), (None, 2));
+        let review = task(Kind::Review, tmp.path().join("b.tgz"));
+        assert_eq!(judge(&review, &dir, "bug at a.txt:9", &[]), Some(Failure::ReviewMissed));
+        assert_eq!(judge(&review, &dir, "- **bug** `a.txt:2`", &[]), None);
+    }
+}
