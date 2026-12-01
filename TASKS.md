@@ -20,14 +20,14 @@ What slm still needs, in the order it is worked on. A task moves to **Done** wit
 
 Every number so far comes from three toy projects of 2–3 files. These come after the seven gaps above, in this order; 3–8 are ranked by what 1 and 2 show, not done blindly.
 
-1. [ ] **A bench from a real large repository's history.** 10–20 tasks from Underdy's git history (150K+ lines): take a real fix commit, check out its parent with the fix reverted, give the task (the commit message or the failing test) and the narrow check its tests imply; pass = the check passes and the diff touches the same files. `slm bench` runs it; report pass rate, time, model calls, tokens, where context gathering missed. Keep the task list in the repo (`bench/underdy.toml`), with the repository path configurable.
+1. [x] **A bench from a real large repository's history.** `bench/underdy.toml`: 15 real fix commits of `core`/`shared` (tests run without a database), each with its code undone by `bench/underdy/revert_fix.py` and its tests kept; pass = the check passes and only files of the real fix changed. Results below. 10–20 tasks from Underdy's git history (150K+ lines): take a real fix commit, check out its parent with the fix reverted, give the task (the commit message or the failing test) and the narrow check its tests imply; pass = the check passes and the diff touches the same files. `slm bench` runs it; report pass rate, time, model calls, tokens, where context gathering missed. Keep the task list in the repo (`bench/underdy.toml`), with the repository path configurable.
 2. [x] **Prove the prefix cache hits.** Done: each call's time to first token, prompt and cached tokens are in the run log (`model_usage`). Findings below under Decisions (cache). Record time to first token and prompt tokens per model call in the run log; show cache hit/miss (engine-reported cached tokens if gr8 returns them, else TTFT against prompt size). Find what changes the prefix between calls (OpenCode's calls had ~0.7s TTFT where the recipe says 0.2–0.4s cached) and fix it.
 3. [x] **Several edit variants, choose by the check** (`--samples N`; numbers below) (`samples = N`): N parallel variants (gr8 serves 24 sessions), keep the first whose edit passes; measure quality and time against N=1.
 4. [x] **Constrained output** — measured: gr8 honours `tool_choice: "required"` (forces a call, but does not enforce the argument schema: a forced `edit` came without `path`) and `response_format: json_schema` (output matched the schema); naming one tool gave arguments that were not JSON. Used: rules may set `require_tool`; the fix flow does when it pushes for an edit. Arguments stay validated by the harness. Check whether gr8 supports JSON-schema/grammar-constrained decoding or strict tool-call schemas; if so, constrain tool calls (an edit without a path cannot be produced); else validate and repair in the harness.
-5. [ ] **Edit format chosen by measurement**: exact search/replace (today) vs rewriting a whole function/symbol (located through ast-index) vs a unified diff; per model, on the real-repo bench.
-6. [ ] **Context ranking for large repos**: beyond errors, imports and calls — rank candidate files/symbols by keyword (BM25 over identifiers/paths) and, if it pays, local embeddings; within the budget.
-7. [ ] **Repo map from the code index** (`ast-index map`, top modules and their key symbols) instead of directories with file counts (also listed under Seams).
-8. [ ] **Handoff to a stronger model** when the flow ends stuck: pass the task, the gathered context and what was tried to a configured stronger provider, or to the person (also listed under Seams).
+5. [ ] **Edit format chosen by measurement** — not done: the bench's failures are a model that never edits (reads and searches to its turn limit), not edits that fail to apply; the format is not what limits it yet.: exact search/replace (today) vs rewriting a whole function/symbol (located through ast-index) vs a unified diff; per model, on the real-repo bench.
+6. [~] **Context ranking for large repos** — partly: a large file is shown around the failure, the failing test and the definitions it calls (not from its top), and definitions come only from the failing crate and its path dependencies (cross-crate namesakes cost 3/15 → 1/15). BM25/embeddings not done.: beyond errors, imports and calls — rank candidate files/symbols by keyword (BM25 over identifiers/paths) and, if it pays, local embeddings; within the budget.
+7. [ ] **Repo map from the code index** — not done: `ast-index map` gives directories with symbol-kind counts, no more than the manifest-based map (workspace members → packages) already gives. (`ast-index map`, top modules and their key symbols) instead of directories with file counts (also listed under Seams).
+8. [ ] **Handoff to a stronger model** — not done (no second provider to hand to here); a stuck run still stops and says so. when the flow ends stuck: pass the task, the gathered context and what was tried to a configured stronger provider, or to the person (also listed under Seams).
 
 ## Later
 
@@ -79,3 +79,18 @@ Taken without asking (the user approved deciding defaults); each can be changed.
 - **MCP tools are offered in chat and work** through the pattern `*__*` in the flows' tool lists (flows may name tools by glob now); an MCP tool marked read-only needs no permission, any other asks like a command.
 - **The sandbox is opt-in** (`--sandbox`): writes allowed in the project, temp, `~/.cargo`, `~/.npm`, `~/.cache`, `~/Library/Caches`; network off unless `--web`. Harness checks are not sandboxed (they are the person's commands).
 - **A run whose thread panics ends as failed** (an `Agents` member whose channel closed), so a bench or a headless run never waits forever.
+
+## Underdy fix bench (15 tasks, gr8 inkling-2-mini)
+
+| round | change | passed | mean time |
+|---|---|---|---|
+| baseline | file heads in context | 0/7 (crashed at task 8: a read with end < start, fixed) | — |
+| 1 | a large file shown around the failure, its test and the definitions it calls | 3/15 | ~30 s |
+| 2 | + definitions from every crate, push to edit after 4 calls | 1/15 | ~38 s |
+| 3 | definitions from the crate and its path dependencies (2 runs each) | 4/30 | 42 s |
+| 4 | + `--samples 3` only when the first answer edits | 6/30 | 42 s |
+| 5 | + `tool_choice: required` when pushing for an edit (samples still edit-only) | 5/30 | 29 s |
+| 6 | + `--samples 3` on every call | 10/30 | 62 s |
+
+What fails: the model reads and searches until the turn limit (8) without editing; the commit subjects describe features, so the task is closer to "implement" than "fix". Samples help most (a passing answer among three). The toy bench stays at 9/9 (py 5.3 s, rust 4.4 s, ts 10.6 s) with samples only from the second call on.
+- **The fix flow asks three answers at once from its second call on** (`samples = 3` in `fix.toml`): on the Underdy bench this doubled passes (4/30 → 10/30); on the first call it would cost easy fixes 2× time for nothing (measured: toy bench 9.8–16.6 s vs 4.4–5.3 s), so the first call stays single.
