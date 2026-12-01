@@ -154,6 +154,11 @@ pub(super) fn copy_project(root: &Path, to: &Path) -> std::io::Result<()> {
             fs::create_dir_all(parent)?;
         }
         fs::copy(&from, &dest)?;
+        // `fs::copy` may keep the source's time (a clone on macOS); a build
+        // cache shared with other copies would then take the copy as built.
+        if let Ok(file) = fs::File::options().write(true).open(&dest) {
+            let _ = file.set_modified(std::time::SystemTime::now());
+        }
     }
     #[cfg(unix)]
     for name in LINKED {
@@ -324,5 +329,38 @@ mod tests {
             assert!(try_edits(&copy, &[json!({"path": "link/outside.txt", "old": "one", "new": "1"})]).is_none());
         }
         assert_eq!(fs::read_to_string(tmp.path().join("outside.txt")).unwrap(), "one");
+    }
+
+    #[test]
+    fn a_file_changed_in_a_copy_at_a_reused_path_is_rebuilt() {
+        let has_cargo = std::process::Command::new("cargo").arg("--version").output().is_ok_and(|o| o.status.success());
+        if !has_cargo {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let (one, two, copy, target) =
+            (tmp.path().join("one"), tmp.path().join("two"), tmp.path().join("copy"), tmp.path().join("target"));
+        for (dir, word) in [(&one, "first"), (&two, "second")] {
+            fs::create_dir_all(dir.join("src")).unwrap();
+            fs::write(dir.join("Cargo.toml"), "[package]\nname = \"probe\"\nversion = \"0.1.0\"\nedition = \"2021\"\n")
+                .unwrap();
+            fs::write(dir.join("src/main.rs"), format!("fn main() {{ println!(\"{word}\"); }}\n")).unwrap();
+        }
+        // The second version is older on disk than the first build will be.
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        fs::File::options().write(true).open(two.join("src/main.rs")).unwrap().set_modified(old).unwrap();
+        let run = |dir: &Path| {
+            let out = std::process::Command::new("cargo")
+                .args(["run", "-q"])
+                .current_dir(dir)
+                .env("CARGO_TARGET_DIR", &target)
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        copy_project(&one, &copy).unwrap();
+        assert_eq!(run(&copy), "first");
+        copy_project(&two, &copy).unwrap();
+        assert_eq!(run(&copy), "second", "the copy's change is built, whatever the source's time");
     }
 }
