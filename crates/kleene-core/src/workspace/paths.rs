@@ -63,5 +63,7 @@ pub fn glob_match(pattern: &str, text: &str) -> bool {
 }
 
 pub fn is_protected(path: &str, globs: &[String]) -> bool {
-    PROTECTED_TESTS.iter().any(|g| glob_match(g, path)) || globs.iter().any(|g| glob_match(g, path))
+    crate::authority::control_path(path)
+        || PROTECTED_TESTS.iter().any(|g| glob_match(g, path))
+        || globs.iter().any(|g| glob_match(g, path))
 }

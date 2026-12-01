@@ -156,6 +156,7 @@ impl Builtin {
         if last < first {
             return Outcome::failed(format!("`end` ({last}) is before `start` ({first})."));
         }
+        context.saw(&path);
         let body = lines[first - 1..last].join("\n");
         let more =
             if last < lines.len() { format!("\n… lines {first}–{last} of {}", lines.len()) } else { String::new() };
@@ -190,7 +191,15 @@ impl Builtin {
             Ok(found) => found,
             Err(why) => return Outcome::failed(why),
         };
-        if context.tests_only && !self.languages.for_path(&path).is_some_and(|l| l.is_test_file(&path)) {
+        if crate::authority::control_path(&path) {
+            return Outcome::refused("Agent control files are writable only through the host.");
+        }
+        if context.file_policy == crate::tools::FilePolicy::Documentation && !is_documentation(&path) {
+            return Outcome::refused("Documentation subprocess may only change documentation files.");
+        }
+        if context.file_policy == crate::tools::FilePolicy::NewTests
+            && !self.languages.for_path(&path).is_some_and(|l| l.is_test_file(&path))
+        {
             return Outcome::refused(
                 "This subprocess may write only test modules, not implementation or shared fixtures.",
             );
@@ -205,7 +214,7 @@ impl Builtin {
                 "{path} belongs to an accepted check; explicit re-acceptance is required."
             ));
         }
-        if context.tests_only && !context.created.contains(&path) {
+        if context.file_policy == crate::tools::FilePolicy::NewTests && !context.created.contains(&path) {
             return Outcome::refused("Keep existing tests unchanged; write a separate new test module.");
         }
         let own = context.created.contains(&path);
@@ -249,7 +258,15 @@ impl Builtin {
         if full.exists() {
             return Outcome::failed(format!("{path} exists; change it with `edit`."));
         }
-        if context.tests_only && !self.languages.for_path(&path).is_some_and(|l| l.is_test_file(&path)) {
+        if crate::authority::control_path(&path) {
+            return Outcome::refused("Agent control files are writable only through the host.");
+        }
+        if context.file_policy == crate::tools::FilePolicy::Documentation && !is_documentation(&path) {
+            return Outcome::refused("Documentation subprocess may only change documentation files.");
+        }
+        if context.file_policy == crate::tools::FilePolicy::NewTests
+            && !self.languages.for_path(&path).is_some_and(|l| l.is_test_file(&path))
+        {
             return Outcome::refused(
                 "This subprocess may write only test modules, not implementation or shared fixtures.",
             );
@@ -275,6 +292,15 @@ impl Builtin {
 
 fn lines_of(text: &str) -> Vec<String> {
     text.lines().map(String::from).collect()
+}
+
+fn is_documentation(path: &str) -> bool {
+    let path = std::path::Path::new(path);
+    let name = path.file_name().and_then(|s| s.to_str()).unwrap_or_default().to_ascii_lowercase();
+    let stem = name.split('.').next().unwrap_or_default();
+    (["readme", "changelog", "contributing", "license", "architecture"].contains(&stem)
+        && path.extension().is_none_or(|e| e.eq_ignore_ascii_case("txt")))
+        || path.extension().is_some_and(|e| e.eq_ignore_ascii_case("md") || e.eq_ignore_ascii_case("rst"))
 }
 
 #[cfg(test)]

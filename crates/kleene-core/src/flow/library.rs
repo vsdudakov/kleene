@@ -6,6 +6,8 @@ use std::fs;
 use std::path::PathBuf;
 
 const BUILT_IN_FLOWS: &[(&str, &str)] = &[
+    ("refactor", include_str!("../../flows/refactor.toml")),
+    ("docs", include_str!("../../flows/docs.toml")),
     ("fix", include_str!("../../flows/fix.toml")),
     ("fix-pipeline", include_str!("../../flows/fix-pipeline.toml")),
     ("fix-finding", include_str!("../../flows/fix-finding.toml")),
@@ -19,6 +21,7 @@ const BUILT_IN_FLOWS: &[(&str, &str)] = &[
 ];
 
 const BUILT_IN_FRAGMENTS: &[(&str, &str)] = &[
+    ("docs.md", include_str!("../../prompts/docs.md")),
     ("fix.md", include_str!("../../prompts/fix.md")),
     ("chat.md", include_str!("../../prompts/chat.md")),
     ("plan.md", include_str!("../../prompts/plan.md")),

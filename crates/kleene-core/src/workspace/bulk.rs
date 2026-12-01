@@ -15,7 +15,7 @@ pub fn prepare(
     interrupt: &Interrupt,
     check: impl Fn(&ScratchCopy) -> Result<(), String> + Sync,
 ) -> Result<Vec<Patch>, String> {
-    if findings.snapshot != base.id || from.is_empty() {
+    if findings.snapshot != base.id || from.is_empty() || from.contains('\n') || to.contains('\n') {
         return Err("Stale findings or empty replacement".into());
     }
     let mut files: BTreeMap<String, Vec<usize>> = BTreeMap::new();
@@ -25,7 +25,7 @@ pub fn prepare(
         let text = std::str::from_utf8(&source.bytes).map_err(|e| e.to_string())?;
         if p.line == 0
             || text.lines().nth(p.line - 1) != Some(finding.source.as_str())
-            || finding.source.matches(from).count() != 1
+            || !finding.source.contains(from)
         {
             return Err(format!("Finding is not an unambiguous replacement: {}:{}", p.path, p.line));
         }
@@ -38,7 +38,7 @@ pub fn prepare(
         let updated: String = source
             .split_inclusive('\n')
             .enumerate()
-            .map(|(index, line)| if lines.contains(&(index + 1)) { line.replacen(from, to, 1) } else { line.into() })
+            .map(|(index, line)| if lines.contains(&(index + 1)) { line.replace(from, to) } else { line.into() })
             .collect();
         std::fs::write(copy.root().join(path), updated).map_err(|e| e.to_string())?;
         check(&copy)?;

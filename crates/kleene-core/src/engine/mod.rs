@@ -4,7 +4,7 @@
 
 mod changes;
 pub mod harness;
-mod io;
+pub(crate) mod io;
 mod log;
 mod model_step;
 pub mod pipeline;
@@ -299,6 +299,9 @@ impl Engine<'_> {
             Step::Harness(h) => self.harness(*h, run),
             Step::Model(m) => {
                 run.context.allow_findings = m.role == crate::flow::ModelRole::Review;
+                if m.role == crate::flow::ModelRole::Docs {
+                    run.context.file_policy = crate::tools::FilePolicy::Documentation;
+                }
                 self.model_step(m, run)
             }
             Step::Person { ask } => {

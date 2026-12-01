@@ -13,9 +13,18 @@ const GIT_TIMEOUT: Duration = Duration::from_secs(600);
 
 static SHARED: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// Apply the same private Cargo output to warm-up, agent commands and hidden grading.
+pub fn build_environment(command: &mut std::process::Command, dir: &Path) {
+    if std::env::var("KLEENE_BENCH_ISOLATED_BUILDS").is_ok_and(|v| v == "1") {
+        command.env("CARGO_TARGET_DIR", dir.join(".kleene/bench-target"));
+        command.env("CARGO_BUILD_JOBS", "1");
+    }
+}
+
 fn sh(command: &str, dir: &Path, timeout: Duration) -> Result<Output> {
-    process::run(process::shell(command, dir), timeout, &Interrupt::default())
-        .with_context(|| format!("could not run `{command}`"))
+    let mut cmd = process::shell(command, dir);
+    build_environment(&mut cmd, dir);
+    process::run(cmd, timeout, &Interrupt::default()).with_context(|| format!("could not run `{command}`"))
 }
 
 fn ok(command: &str, dir: &Path) -> Result<()> {
@@ -85,6 +94,7 @@ pub fn grade(task: &Task, dir: &Path) -> bool {
     let Some(grade) = &task.pass.grade else { return true };
     let mut cmd = process::shell(&fill(grade, dir), dir);
     cmd.env("HIDDEN", hidden(dir));
+    build_environment(&mut cmd, dir);
     process::run(cmd, Duration::from_secs(task.timeout_secs), &Interrupt::default()).is_ok_and(|o| o.success())
 }
 
@@ -193,6 +203,9 @@ pub fn judge(task: &Task, dir: &Path, answer: &str, files: &[String], before: &[
             _ => return Some(Failure::ListMismatch),
         }
     }
+    if task.pass.review.is_some() && answer.trim().is_empty() {
+        return Some(Failure::Refused);
+    }
     match task.pass.review.as_deref() {
         Some("none") if !reports_nothing(answer) => return Some(Failure::FalsePositive),
         Some(place) if place != "none" && !kleene_core::bench::names_place(answer, place) => {
@@ -282,6 +295,7 @@ mod tests {
         let review = task(Kind::Review, tmp.path().join("b.tgz"));
         let clean = Task { pass: Pass { review: Some("none".into()), ..review.pass.clone() }, ..review.clone() };
         assert_eq!(judge(&clean, &dir, "No findings.", &[], &[]), None);
+        assert_eq!(judge(&clean, &dir, "  \n", &[], &[]), Some(Failure::Refused));
         assert_eq!(judge(&clean, &dir, "- **bug** `a.txt:2` — off by one", &[], &[]), Some(Failure::FalsePositive));
         let guarded = Task { protect: vec!["a.txt".into()], ..fix.clone() };
         let before = fingerprint(&guarded, &dir);

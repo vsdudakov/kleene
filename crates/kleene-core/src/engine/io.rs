@@ -1,6 +1,7 @@
 //! The engine's link to its caller: events out, answers and the mode in,
 //! and the gate that decides each tool call by the mode and the answers.
 
+use crate::authority::{AuthorityPolicy, Decision, Operation};
 use crate::config::Mode;
 use crate::events::{Answer, Event};
 use crate::interrupt::Interrupt;
@@ -31,13 +32,14 @@ pub trait WriteAccess {
 #[derive(Clone, Debug, Default)]
 pub struct Permissions {
     pub commands: BTreeSet<String>,
+    pub authority: crate::authority::SessionAuthority,
     pub edits: bool,
     pub rules: Rules,
     pub hooks: crate::hooks::Hooks,
 }
 
 /// One call's gate: the mode, the lasting yeses, else the person.
-pub(super) struct Asker<'a> {
+pub(crate) struct Asker<'a> {
     pub io: &'a mut dyn Io,
     pub permissions: &'a mut Permissions,
     pub next_id: &'a mut u64,
@@ -134,6 +136,26 @@ impl Asker<'_> {
         if rule == Some(false) {
             return Some(Admission::Refuse(format!("Denied by a permission rule: {title}.")));
         }
+        let operation = match spec.effect {
+            Effect::Change => Operation::File(args.get("path").and_then(Value::as_str).unwrap_or_default()),
+            Effect::Execute => Operation::Command(&command),
+            Effect::Observe => Operation::File(""),
+        };
+        match self.permissions.authority.decide(operation) {
+            Decision::Forbidden(why) => return Some(Admission::Refuse(why.into())),
+            Decision::NeedsPublication
+                if !self.permissions.rules.allows_publication(&spec.label, &command)
+                    && !self.permissions.commands.contains(&command) =>
+            {
+                if self.io.mode() == Mode::Auto {
+                    return Some(Admission::Refuse(
+                        "Automatic mode does not authorize publication; provide an explicit publication grant".into(),
+                    ));
+                }
+                return None;
+            }
+            _ => (),
+        }
         let by_mode =
             reads || matches!((self.io.mode(), spec.effect), (Mode::Auto, _) | (Mode::AcceptEdits, Effect::Change));
         let by_yes = rule == Some(true)
@@ -164,6 +186,9 @@ impl Asker<'_> {
         let answer = self.io.answer(id);
         *self.waited += asked.elapsed();
         match answer {
+            Answer::Text { .. } if crate::authority::publication_command(&command) => {
+                Admission::Refuse("Publication requires an explicit affirmative permission answer".into())
+            }
             Answer::Yes | Answer::Text { .. } => Admission::Allow,
             Answer::Always => {
                 if spec.effect == Effect::Execute {
@@ -292,5 +317,30 @@ mod tests {
         // Reading is never restricted.
         let read = spec("Read", Effect::Observe, "path");
         assert_eq!(admit(Mode::Plan, &[], Some(&mine), true, &read, &a), (Admission::Allow, 0));
+    }
+    #[test]
+    fn auto_and_a_general_shell_rule_do_not_grant_publication() {
+        let shell = spec("Shell", Effect::Execute, "command");
+        let args = json!({"command":"git push origin main"});
+        for allow in [vec![], vec![("Shell", None)]] {
+            let (answer, asked) = admit(Mode::Auto, &allow, None, false, &shell, &args);
+            assert!(matches!(answer, Admission::Refuse(_)));
+            assert_eq!(asked, 0);
+        }
+        assert_eq!(
+            admit(Mode::Auto, &[("Shell", Some("git push:*"))], None, false, &shell, &args),
+            (Admission::Allow, 0)
+        );
+        assert_eq!(admit(Mode::Ask, &[], None, false, &shell, &args).1, 1);
+    }
+    #[test]
+    fn even_an_explicit_edit_allow_cannot_change_host_control_state() {
+        let edit = spec("Edit", Effect::Change, "path");
+        for path in [".git/config", ".kleene/settings.json", ".kleene/commits/task.json"] {
+            assert!(matches!(
+                admit(Mode::Auto, &[("Edit", None)], None, false, &edit, &json!({"path":path})).0,
+                Admission::Refuse(_)
+            ));
+        }
     }
 }

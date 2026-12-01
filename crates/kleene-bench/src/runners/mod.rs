@@ -31,6 +31,10 @@ pub trait Runner: Send + Sync {
     fn name(&self) -> String;
     /// Whether it can run here; why not, otherwise.
     fn available(&self) -> Result<(), String>;
+    /// Can assign each run a private build environment without process-global changes.
+    fn isolated_process(&self) -> bool {
+        false
+    }
     /// Settings it changes from its defaults, for the record.
     fn overrides(&self) -> BTreeMap<String, String> {
         BTreeMap::new()
@@ -44,6 +48,14 @@ pub fn prompt(task: &Task) -> String {
         (Kind::Fix, Some(check)) => format!("{}\nThe check to make pass: `{check}`. Do not change tests.", task.text),
         (Kind::Chat, Some(check)) => format!("{}\nThe tests run with `{check}`.", task.text),
         _ => task.text.clone(),
+    }
+}
+
+/// Preserve CLI diagnostics, including failures before an engine creates a log.
+fn keep_output(dir: &Path, name: &str, output: &str) {
+    let logs = dir.join(".kleene/runs");
+    if std::fs::create_dir_all(&logs).is_ok() {
+        let _ = std::fs::write(logs.join(format!("{name}-events.jsonl")), output);
     }
 }
 
@@ -78,6 +90,11 @@ mod tests {
         assert_eq!(parse("opencode:lean", bin).unwrap().name(), "opencode:lean");
         assert!(parse("opencode", bin).is_err());
         assert!(parse("kleene:color=red", bin).is_err());
+        assert!(parse("kleene:binary=/tmp/old", bin).is_err());
+        assert_eq!(
+            parse("kleene-process:binary=/tmp/old,flow=task", bin).unwrap().name(),
+            "kleene-process:binary=/tmp/old,flow=task"
+        );
         assert!(parse("gpt", bin).is_err());
     }
 }

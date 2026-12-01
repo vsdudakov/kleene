@@ -8,11 +8,13 @@
 
 pub mod agents;
 pub mod artifacts;
+pub mod authority;
 pub mod bench;
 pub mod budget;
 pub mod checks;
 pub mod code_index;
 pub mod commands;
+pub mod commit;
 pub mod config;
 pub mod conversation;
 pub mod engine;
@@ -26,6 +28,7 @@ pub mod leases;
 pub mod mcp;
 pub mod memory;
 pub mod model;
+pub mod planning;
 pub mod process;
 pub mod project;
 pub mod rules;
