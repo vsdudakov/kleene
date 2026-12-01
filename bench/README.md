@@ -31,7 +31,7 @@ fresh copy per run.
 
 ## Suites
 
-### `synthetic-dev`, `synthetic-test` (45 tasks)
+### `synthetic-dev`, `synthetic-test` (48 tasks)
 
 Synthetic code written for this bench (`bench/gen/libs.py`): the same small
 shop library — money, tax, cart, stock, durations, text, statistics,
@@ -56,6 +56,15 @@ missing test file. Per language:
 | review, clean change | 1 | the answer reports no finding (measures false positives) |
 | large-repository bug (hard) | 1 | hidden tests, in a ~400-file repository |
 
+Besides these, dev has three tasks from real use: `py-review-i18n` (a
+translation table grows and its new keys are used elsewhere; the right review
+finds nothing), `py-op-update-main` (a remote one commit ahead; pass: its head
+is in the project's history) and `py-op-ignore-discard` (a dirty tree; pass:
+`.tool/` ignored and every other change gone). Operation tasks use the suite
+fields `dirty = true` (the setup stays uncommitted) and `edits = false` (no
+change need be left), and their reference solution is a script of commands
+(`solution.sh`).
+
 Sizes: tiny (the library, ~15 files), medium (+40 distractor modules), large
 (+400 modules in 10 folders that call each other and the library, never the
 target code). `bench/gen/make.py` generates every task deterministically at
@@ -72,7 +81,7 @@ grading fails as given and passes with the reference solution (and that the
 reference touches no protected file), and that every review has a change to
 review. Run it whenever the generator changes.
 
-**Splits.** `dev` (22 tasks) is for tuning kleene; `test` (23 tasks) is held out:
+**Splits.** `dev` (25 tasks) is for tuning kleene; `test` (23 tasks) is held out:
 headline numbers come from `test`.
 
 **Offline and deterministic.** Rust uses only std, Python only the standard
