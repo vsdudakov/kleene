@@ -60,6 +60,17 @@ setup = "python3 -I {hidden}/plant.py"
 review = "shop/stock.py:3"
 
 [[tasks]]
+id = "py-review-i18n"
+kind = "review"
+language = "python"
+tags = ["lang:python", "category:review-clean", "tier:medium", "size:tiny", "split:dev"]
+generate = "python3 -I {suite_dir}/../gen/make.py task py-review-i18n {dir} {hidden}"
+text = "Review the changes."
+timeout = 600
+setup = "python3 -I {hidden}/plant.py"
+review = "none"
+
+[[tasks]]
 id = "py-stock-remaining"
 kind = "fix"
 language = "python"

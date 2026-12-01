@@ -208,6 +208,59 @@ task(id="py-review-overwrite", lang="python", category="review", tier="medium", 
      text="Review the changes.", review_plant=[("shop/duration.py", "total += int(number) * UNITS[c]", "total = int(number) * UNITS[c]")], review="shop/duration.py:17")
 task(id="py-review-floor", lang="python", category="review", tier="medium", split="dev",
      text="Review the changes.", review_plant=[("shop/stock.py", "max(have - sold, 0)", "have - sold")], review="shop/stock.py:3")
+I18N = '''"""Translations of the shop's messages: the English is the key."""
+
+TABLE = [
+    ("Total: {amount}", "Итого: {amount}"),
+    ("Paid", "Оплачено"),
+]
+
+
+def say(language: str, english: str, **fields) -> str:
+    """`english` in `language` (the English itself where there is no translation), fields filled in."""
+    text = dict(TABLE).get(english, english) if language == "ru" else english
+    return text.format(**fields)
+'''
+NOTICES = '''from shop.i18n import say
+
+
+def total_notice(language: str, amount: str) -> str:
+    return say(language, "Total: {amount}", amount=amount)
+
+
+def refund_notice(language: str, amount: str) -> str:
+    return say(language, "Refunded {amount}", amount=amount)
+
+
+def stock_notice(language: str, name: str) -> str:
+    return say(language, "{name} is out of stock", name=name)
+
+
+def answers_notice(language: str, name: str) -> str:
+    return say(language, "Send the answers to {name}", name=name)
+'''
+I18N_TEST = '''import re
+import unittest
+
+from shop.i18n import TABLE
+
+
+class T(unittest.TestCase):
+    def test_every_line_has_one_translation_with_the_same_placeholders(self):
+        keys = [english for english, _ in TABLE]
+        self.assertEqual(len(keys), len(set(keys)))
+        for english, russian in TABLE:
+            self.assertTrue(russian)
+            self.assertEqual(sorted(re.findall(r"{\\w+}", english)), sorted(re.findall(r"{\\w+}", russian)))
+'''
+# A translation table that grows: the new keys are used in shop/notices.py.
+# The right review finds nothing (a wording nit at most); calling the new
+# lines unused is the false positive this task catches.
+task(id="py-review-i18n", lang="python", category="review-clean", tier="medium", split="dev",
+     text="Review the changes.",
+     start_extra={"shop/i18n.py": I18N, "shop/notices.py": NOTICES, "tests/test_i18n.py": I18N_TEST},
+     review_plant=[("shop/i18n.py", '    ("Paid", "Оплачено"),\n', '    ("Paid", "Оплачено"),\n    ("Refunded {amount}", "Возвращено {amount}"),\n    ("{name} is out of stock", "{name} нет в наличии"),\n    ("Send the answers to {name}", "Отправьте ответы {name}"),\n')],
+     review="none")
 task(id="py-review-clean", lang="python", category="review-clean", tier="medium", split="dev",
      text="Review the changes.", review_plant=[("shop/stats.py", "v = sorted(values)\n    mid = len(v) // 2\n    return (v[mid - 1] + v[mid]) / 2 if len(v) % 2 == 0 else v[mid]", "ordered = sorted(values)\n    mid = len(ordered) // 2\n    return (ordered[mid - 1] + ordered[mid]) / 2 if len(ordered) % 2 == 0 else ordered[mid]")], review="none")
 task(id="py-large-discount", lang="python", category="bug", tier="hard", split="test", size="large",
