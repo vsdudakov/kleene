@@ -813,7 +813,11 @@ Language adapters identify test module names. This conservative first version do
 not yet implement safe append to existing test files. Acceptance requires the
 original check to pass, at least one harness-generated mutant, the configured
 mutation score, and no inconclusive mutant executions. Compile errors, timeouts
-and launcher failures do not count as killed mutants.
+and launcher failures do not count as killed mutants. Language adapters classify
+executed-test failures: Node can report a throw inside a named test body before
+its assertion returns. That may kill a mutant after the original tests passed,
+but does not establish an assertion-based reproduction or requirement relevance.
+Mutant diagnostics and outcomes are retained in the run journal.
 
 `review-findings` returns structured, snapshot-bound findings with harness-checked
 code citations. A citation establishes provenance, not correctness. `review-fix`
@@ -823,6 +827,17 @@ use the bounded `fix-finding` stage; the parent still requires a fresh review an
 all checks, and explicitly reports uncertain requirement relevance. Child task
 completion events are scoped to the parent, so a child cannot prematurely complete
 an agent in the UI. New untracked source files participate in review.
+Range reads register file provenance just like whole-file reads. Review reserves
+a bounded reporting state after inspection, offering only `report_findings`;
+invalid or uncited findings still fail. Text tool-call normalization accepts
+`arguments`, `parameters`, or `args` only for offered tools and executes them
+through the existing schema, provenance and permission checks.
+
+`test-write` uses its own system instructions and moves from bounded inspection
+to a write-only decision state. The harness owns execution and mutation checks;
+the model is not instructed to call unavailable shell or memory tools. Generated
+behavior reproductions require assertion diagnostics before production repair;
+unclassified runtime errors remain rejected proposals.
 
 The dedicated test-writing development fixture is `test-write-dev`; its independent
 grader preserves implementation bytes and checks a boundary mutant. Deterministic
@@ -917,3 +932,70 @@ The `task` catalog currently composes sequential subprocesses. The existing
 `work` flow separately plans and delegates independent implementation units
 through P2's isolated agents. Automatic decomposition of every feature request
 into multiple catalog pipelines is not claimed by this first router.
+
+
+The task planner separates essential user decisions (`uncertainties`) from
+repository facts to inspect (`investigations`). Intake asks for the former;
+implementation receives the latter as investigation questions alongside the
+unchanged original requirement. Not seeing code or test results at planning time
+is not, by itself, a reason to ask the user. English routing keywords match words,
+not substrings such as `fix` inside `prefix`. Invalid planner proposals receive at most
+one schema-repair request; both attempts count against the task budget and in
+reported usage. A second invalid proposal stops before implementation. Requests
+to reuse code with the same behavior route to refactoring, whose initial behavior
+checks may already pass.
+
+
+
+### P4 task-owned commits and authority
+
+`task-commit` runs the same task catalog and then the contract-checked `commit`
+subprocess. Ordinary `task` and project template overrides cannot authorize this
+extra operation. The commit stage holds the workspace lease and respects commit
+deny rules. Its message is the first line of the request; embedding applications
+can pass an explicit message to `commit::Committer`.
+
+The commit service builds a private index from the original HEAD and applies
+only the task patch. Pre-existing changes to any owned file, including staged
+changes, are rejected. Other staged and unstaged files stay untouched. The exact
+prospective commit tree is materialized privately and every retained check is
+executed there; a pass that depended on unrelated working-tree edits cannot be
+transferred. A small secret preflight rejects recognizable private keys and AWS
+access keys; this is not an exhaustive secret scanner.
+
+Before publication, `.kleene/commits/<task>.json` records the original HEAD, target
+branch, expected tree, patch digest, check specifications and index entries.
+The commit object ID is durably recorded before a compare-and-swap reference
+update. `recover-commit <task>` inspects actual parent/tree/reference state,
+rechecks unpublished trees, and reconciles only owned index entries. A moved
+reference, changed owned file/index entry or foreign index lock produces an
+explicit conflict. Recovery never removes a foreign lock or repeats a published
+commit. Index replacement compares the original index bytes under Git's lock;
+unrelated staged entries are retained.
+
+Tests inject interruption after intent save, object save, reference publication,
+and index reconciliation. Each resumes to one published commit. These tests cover
+those boundaries, not arbitrary whole-task FSM resume or every possible crash
+inside Git/filesystem operations. A stale lock left by a process killed during
+index writing requires explicit resolution; recovery refuses to delete it.
+
+This implementation uses Git plumbing and does not run porcelain commit hooks.
+Required validations must be included in the task check set. Existing repository
+Git identity configuration is used; unborn repositories and detached HEADs are
+rejected. The existing snapshot limitations for source symlinks/submodules also
+apply to commit verification.
+
+`authority::AuthorityPolicy` supplies common decisions for file, command and
+publication operations. Local-only and explicitly granted session policies share
+the same control-file protection. File tools cannot rewrite `.git`, `.kleene` or
+legacy `.slm` control state. Recognized publication commands require a distinct
+grant: `auto` and broad `Shell` allow rules do not grant publication. A specific
+publication command rule, affirmative permission answer or the embedding API
+`Session::grant_publication` can do so; deny rules still win. Project flows cannot
+call that API. No push/PR implementation is added in this milestone.
+
+Shell classification is conservative detection of known publishers, not a proof
+of arbitrary program behavior. Opaque subprocess effects still depend on the
+configured OS sandbox; Linux currently has no equivalent enforced sandbox in this
+repository. This policy interface must also be used by future typed remote/MCP
+operations, rather than treating successful local execution as publication consent.

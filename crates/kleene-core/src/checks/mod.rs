@@ -106,6 +106,29 @@ pub fn assertion_failed(text: &str) -> bool {
 mod tests {
     use super::*;
     #[test]
+    fn node_test_body_errors_kill_mutants_but_do_not_prove_reproduction_assertions() {
+        use crate::languages::LanguageAdapter;
+        let mutation_failed = |text: &str| crate::languages::TypeScript.mutation_failed(text);
+        let spec = "✖ failing tests:\ntest at tests/value.test.js:2:1\n✖ parses boundary\n  Error: unexpected input\n    at TestContext.<anonymous> (tests/value.test.js:2:50)\n    at Test.run (node:internal/test_runner/test:1402:25)";
+        let tap = "not ok 1 - parses boundary\n  failureType: 'testCodeFailure'\n  error: 'unexpected input'\n  stack: |-\n    TestContext.<anonymous> (tests/value.test.js:2:50)\n    Test.run (node:internal/test_runner/test:1402:25)";
+        for text in [spec, tap] {
+            assert!(mutation_failed(text));
+            assert!(crate::languages::JavaScript.mutation_failed(text));
+            assert!(!crate::languages::Rust.mutation_failed(text));
+            assert!(!assertion_failed(text));
+        }
+        for diagnostic in ["SyntaxError: unexpected token", "Error [ERR_MODULE_NOT_FOUND]", "code: 'ERR_TEST_FAILURE'"]
+        {
+            assert!(!mutation_failed(&format!("{spec}\n{diagnostic}")));
+        }
+        assert!(!mutation_failed("Error: unexpected input"));
+        assert!(!mutation_failed(
+            "not ok 1 - tests/value.test.js\nfailureType: 'testCodeFailure'\nexitCode: 1\ncode: 'ERR_TEST_FAILURE'"
+        ));
+        assert!(mutation_failed("AssertionError [ERR_ASSERTION]: expected 5, got 6"));
+    }
+
+    #[test]
     fn execution_failure_never_becomes_a_regression_or_success() {
         for ended in [Ended::TimedOut, Ended::Interrupted, Ended::Signalled] {
             let result = assess(&Output { ended, text: "all tests passed".into() });

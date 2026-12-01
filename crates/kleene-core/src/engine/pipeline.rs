@@ -186,7 +186,9 @@ impl Pipeline {
             && self.evidence.base_run.is_none()
             && assessment.failure == Some(crate::checks::FailureClass::Regression)
             && outcome == RunOutcome::Failed
-            && (initial || !broken || expected_build_failure)
+            && (initial
+                || (!broken && crate::checks::assertion_failed(&output.text))
+                || (broken && expected_build_failure))
         {
             self.evidence.base_run = Some(id);
         }
@@ -371,6 +373,36 @@ mod tests {
             max_no_progress: 4,
         }
     }
+    #[test]
+    fn generated_probe_runtime_errors_do_not_pin_a_false_reproduction() {
+        let tmp = tempfile::tempdir().unwrap();
+        let snapshot = Snapshot::capture(tmp.path()).unwrap();
+        let mut p = Pipeline::new(policy(), "env".into(), true);
+        let check = |p: &mut Pipeline, code, text: &str| {
+            p.check(
+                &snapshot,
+                &snapshot,
+                "check",
+                None,
+                &Output { ended: Ended::Exited(code), text: text.into() },
+                "Add a feature",
+            )
+            .unwrap();
+        };
+        check(&mut p, 0, "tests passed");
+        for diagnostic in [
+            "ReferenceError: require is not defined in ES module scope",
+            "Error [ERR_AMBIGUOUS_MODULE_SYNTAX]: Cannot determine intended module format",
+            "TypeError: Cannot read properties of undefined",
+            "Traceback: RuntimeError: probe is broken",
+        ] {
+            check(&mut p, 1, diagnostic);
+            assert!(p.evidence.base_run.is_none(), "{diagnostic}");
+        }
+        check(&mut p, 1, "AssertionError [ERR_ASSERTION]: expected 5, got 4");
+        assert!(p.evidence.base_run.is_some());
+    }
+
     #[test]
     fn baseline_remains_evidence_but_only_a_fresh_pass_allows_success() {
         let tmp = tempfile::tempdir().unwrap();
