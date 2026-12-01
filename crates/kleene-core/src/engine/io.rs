@@ -80,13 +80,27 @@ impl Gate for Asker<'_> {
 }
 
 impl Asker<'_> {
+    /// One precedence, first match wins: (1) restrictions — a read-only
+    /// step, plan mode, a unit's files — refuse whatever else says yes;
+    /// (2) a deny rule refuses; (3) what the mode lets through (reading,
+    /// auto, accept-edits for changes, a read-only command); (4) an allow
+    /// rule or a lasting yes; (5) the person is asked. An allow rule only
+    /// removes a question; it never lifts a restriction. Protected files and
+    /// the sandbox are held by the tools themselves, after this.
     fn decide(&mut self, spec: &ToolSpec, title: &str, args: &Value) -> Admission {
         let command = args.get("command").and_then(Value::as_str).unwrap_or_default().trim().to_string();
         let subject = spec.subject.as_deref().and_then(|k| args.get(k)).and_then(Value::as_str).unwrap_or_default();
-        match self.permissions.rules.decide(&spec.label, subject.trim()) {
-            Some(false) => return Admission::Refuse(format!("Denied by a permission rule: {title}.")),
-            Some(true) if !self.read_only || spec.effect == Effect::Observe => return Admission::Allow,
-            _ => {}
+        let reads =
+            spec.effect == Effect::Observe || (spec.effect == Effect::Execute && read_only::is_read_only(&command));
+        if !reads {
+            if self.read_only {
+                return Admission::Refuse("This step only reads: no edits, and only read-only commands.".into());
+            }
+            if self.io.mode() == Mode::Plan {
+                return Admission::Refuse(
+                    "Plan mode: nothing may be changed and only read-only commands run. Answer with the plan.".into(),
+                );
+            }
         }
         if let Some(files) = self.scope
             && spec.effect == Effect::Change
@@ -96,24 +110,19 @@ impl Asker<'_> {
                 return Admission::Refuse(format!("This unit may only change {}.", files.join(", ")));
             }
         }
-        if self.read_only {
-            let reads =
-                spec.effect == Effect::Observe || (spec.effect == Effect::Execute && read_only::is_read_only(&command));
-            return if reads {
-                Admission::Allow
-            } else {
-                Admission::Refuse("This step only reads: no edits, and only read-only commands.".into())
-            };
+        let rule = self.permissions.rules.decide(&spec.label, subject.trim());
+        if rule == Some(false) {
+            return Admission::Refuse(format!("Denied by a permission rule: {title}."));
         }
-        let allowed = match (self.io.mode(), spec.effect) {
-            (_, Effect::Observe) | (Mode::Auto, _) | (Mode::AcceptEdits, Effect::Change) => true,
-            (Mode::Plan, Effect::Change) => {
-                return Admission::Refuse("Plan mode: nothing may be changed. Answer with the plan.".into());
-            }
-            (_, Effect::Change) => self.permissions.edits,
-            (_, Effect::Execute) => read_only::is_read_only(&command) || self.permissions.commands.contains(&command),
-        };
-        if allowed {
+        let by_mode =
+            reads || matches!((self.io.mode(), spec.effect), (Mode::Auto, _) | (Mode::AcceptEdits, Effect::Change));
+        let by_yes = rule == Some(true)
+            || match spec.effect {
+                Effect::Change => self.permissions.edits,
+                Effect::Execute => self.permissions.commands.contains(&command),
+                Effect::Observe => true,
+            };
+        if by_mode || by_yes {
             return Admission::Allow;
         }
         *self.next_id += 1;
@@ -162,4 +171,104 @@ fn preview(args: &Value) -> Option<ToolView> {
     let path = args.get("path").and_then(Value::as_str).unwrap_or_default().to_string();
     let added = text("new").or_else(|| text("content"))?;
     Some(ToolView::Diff(Diff { path, first_line: 0, removed: text("old").unwrap_or_default(), added }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    struct FakeIo {
+        mode: Mode,
+        asked: usize,
+    }
+
+    impl Io for FakeIo {
+        fn emit(&mut self, event: Event) {
+            if matches!(event, Event::PermissionAsked { .. }) {
+                self.asked += 1;
+            }
+        }
+        fn answer(&mut self, _: u64) -> Answer {
+            Answer::No { say: None }
+        }
+        fn mode(&mut self) -> Mode {
+            self.mode
+        }
+    }
+
+    struct Free;
+
+    impl WriteAccess for Free {
+        fn ensure(&mut self, _: &mut dyn Io, _: &Interrupt) -> bool {
+            true
+        }
+    }
+
+    fn spec(label: &str, effect: Effect, subject: &str) -> ToolSpec {
+        ToolSpec {
+            name: label.to_lowercase(),
+            label: label.into(),
+            description: String::new(),
+            parameters: json!({}),
+            effect,
+            subject: Some(subject.into()),
+        }
+    }
+
+    /// The gate's answer for one call, with these allow rules.
+    fn admit(
+        mode: Mode,
+        allow: &[(&str, Option<&str>)],
+        scope: Option<&[String]>,
+        read_only: bool,
+        spec: &ToolSpec,
+        args: &Value,
+    ) -> (Admission, usize) {
+        let mut io = FakeIo { mode, asked: 0 };
+        let rules = Rules {
+            allow: allow.iter().map(|(t, p)| Rule { tool: (*t).into(), pattern: p.map(String::from) }).collect(),
+            ..Rules::default()
+        };
+        let mut permissions = Permissions { rules, ..Permissions::default() };
+        let (mut next_id, mut waited, mut access, interrupt) = (0, Duration::ZERO, Free, Interrupt::default());
+        let mut log = |_: &Event| {};
+        let mut asker = Asker {
+            io: &mut io,
+            permissions: &mut permissions,
+            next_id: &mut next_id,
+            waited: &mut waited,
+            read_only,
+            scope,
+            access: &mut access,
+            interrupt: &interrupt,
+            root: std::path::Path::new("."),
+            log: &mut log,
+        };
+        let admission = asker.admit(spec, "t", args);
+        (admission, io.asked)
+    }
+
+    #[test]
+    fn an_allow_rule_never_lifts_plan_mode_a_unit_s_scope_or_a_read_only_step() {
+        let edit = spec("Edit", Effect::Change, "path");
+        let shell = spec("Shell", Effect::Execute, "command");
+        let a = json!({"path": "src/a.rs"});
+        let allow_edit = [("Edit", None)];
+        assert!(matches!(admit(Mode::Plan, &allow_edit, None, false, &edit, &a).0, Admission::Refuse(_)));
+        let mine = vec!["src/b.rs".to_string()];
+        assert!(matches!(admit(Mode::Auto, &allow_edit, Some(&mine), false, &edit, &a).0, Admission::Refuse(_)));
+        assert!(matches!(admit(Mode::Ask, &allow_edit, None, true, &edit, &a).0, Admission::Refuse(_)));
+        let touch = json!({"command": "touch x"});
+        let allow_shell = [("Shell", None)];
+        assert!(matches!(admit(Mode::Plan, &allow_shell, None, false, &shell, &touch).0, Admission::Refuse(_)));
+        assert!(matches!(admit(Mode::Ask, &allow_shell, None, true, &shell, &touch).0, Admission::Refuse(_)));
+        // Where nothing restricts it, the rule removes the question.
+        assert_eq!(admit(Mode::Ask, &allow_edit, None, false, &edit, &a), (Admission::Allow, 0));
+        assert_eq!(admit(Mode::Ask, &allow_shell, None, false, &shell, &touch), (Admission::Allow, 0));
+        assert_eq!(admit(Mode::Ask, &[], None, false, &shell, &touch).1, 1, "no rule: it asks");
+        // Reading is never restricted.
+        let read = spec("Read", Effect::Observe, "path");
+        assert_eq!(admit(Mode::Plan, &[], Some(&mine), true, &read, &a), (Admission::Allow, 0));
+    }
 }

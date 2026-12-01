@@ -379,10 +379,14 @@ A run also stops at `Limits.max_transitions` state changes whatever the rules sa
 `Effect`, the argument shown in the title) and runs a call by name.
 `ToolRegistry` merges providers, returns the schemas a state offers, and runs a
 call: a tool outside the state's offer is refused, then the `Gate` decides
-(`Observe` never asks; `Change` asks unless accept-edits/auto or "allow all
-edits"; `Execute` asks unless the command is read-only, the mode is auto, or
-the same command was allowed always; plan mode refuses changes), then the
-provider runs it. The modes, cycled by Shift+Tab: ask → accept edits → auto
+in one precedence, the first that applies winning: (1) restrictions — a
+read-only step or plan mode refuses every change and every command that is
+not read-only, a unit refuses changes outside its files; (2) a deny rule
+refuses; (3) the mode lets through reading, read-only commands, everything in
+auto and changes in accept-edits; (4) an allow rule, "allow all edits" or a
+command allowed always lets it through; (5) the person is asked. An allow
+rule only removes a question, never a restriction; protected files and the
+sandbox are held by the tools after the gate. Then the provider runs it. The modes, cycled by Shift+Tab: ask → accept edits → auto
 (nothing asks) → plan; `--auto` starts in auto. Time spent waiting for an
 answer is left out of the run's elapsed time. Permissions live in the
 registry's gate, never inside tools.
