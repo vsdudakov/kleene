@@ -167,6 +167,13 @@ fn check_task(task: &Task, dir: &Path, cache: &Path) -> Result<(), String> {
     let copy = format!("cp -R '{}/.' '{}'", solution.display(), dir.display());
     kleene_core::process::run(kleene_core::process::shell(&copy, dir), Duration::from_secs(60), &quiet)
         .map_err(|e| e.to_string())?;
+    // Work done by commands has its reference as commands too.
+    let commands = workspace::hidden(dir).join("solution.sh");
+    if commands.is_file() {
+        let run = format!("sh '{}'", commands.display());
+        kleene_core::process::run(kleene_core::process::shell(&run, dir), Duration::from_secs(60), &quiet)
+            .map_err(|e| e.to_string())?;
+    }
     if !workspace::grade(task, dir) {
         return Err("fails its grading with the reference solution".into());
     }

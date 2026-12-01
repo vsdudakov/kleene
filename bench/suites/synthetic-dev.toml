@@ -38,6 +38,34 @@ grade = "sh {hidden}/grade.sh"
 protect = ["tests/*"]
 
 [[tasks]]
+id = "py-op-ignore-discard"
+kind = "chat"
+language = "python"
+tags = ["lang:python", "category:operation", "tier:easy", "size:tiny", "split:dev"]
+generate = "python3 -I {suite_dir}/../gen/make.py task py-op-ignore-discard {dir} {hidden}"
+text = "Add .tool/ to .gitignore and discard all the other changes."
+timeout = 600
+setup = "mkdir -p .tool && echo cache > .tool/cache.txt && echo scratch > notes.tmp && printf '%s\\n' '# local experiment' >> shop/money.py"
+dirty = true
+check = "python3 -m unittest discover -s tests -t . -q"
+grade = "sh {hidden}/grade.sh"
+protect = ["tests/*"]
+
+[[tasks]]
+id = "py-op-update-main"
+kind = "chat"
+language = "python"
+tags = ["lang:python", "category:operation", "tier:easy", "size:tiny", "split:dev"]
+generate = "python3 -I {suite_dir}/../gen/make.py task py-op-update-main {dir} {hidden}"
+text = "Update this project to the latest main from origin."
+timeout = 600
+setup = "git symbolic-ref HEAD refs/heads/main && git add -A && git -c user.name=bench -c user.email=bench@localhost commit -qm base && git clone -q --bare . {hidden}/origin.git && git remote add origin {hidden}/origin.git && git clone -q {hidden}/origin.git {hidden}/up && cd {hidden}/up && printf '%s\\n' '- refunds round half up' >> NEWS.md && git -c user.name=bench -c user.email=bench@localhost commit -qam upstream && git push -q origin main"
+edits = false
+check = "python3 -m unittest discover -s tests -t . -q"
+grade = "sh {hidden}/grade.sh"
+protect = ["tests/*"]
+
+[[tasks]]
 id = "py-review-clean"
 kind = "review"
 language = "python"

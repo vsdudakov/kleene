@@ -365,4 +365,38 @@ task(id="ts-large-discount", lang="typescript", category="bug", tier="hard", spl
      visible={"tests/discount.test.ts": ts("ten", "  assert.equal(discounted(1000, 10), 900);", TS_IMPORT["cart"])},
      hidden={"tests/hidden_discount.test.ts": ts("discounts", "  assert.equal(discounted(999, 0), 999);\n  assert.equal(discounted(1001, 50), 501);", TS_IMPORT["cart"])})
 
+
+# ---------------------------------------------------------------- operations (chat)
+# Work done with commands, not edits.
+GIT = "git -c user.name=bench -c user.email=bench@localhost"
+NEWS = "# News\n\n- receipts show the tax line\n"
+# A remote one commit ahead: the base committed on `main`, cloned bare as
+# origin, and one more commit pushed to it from a second clone.
+task(id="py-op-update-main", lang="python", category="operation", tier="easy", split="dev",
+     text="Update this project to the latest main from origin.",
+     start_extra={"NEWS.md": NEWS},
+     setup=(f"git symbolic-ref HEAD refs/heads/main && git add -A && {GIT} commit -qm base && "
+            "git clone -q --bare . {hidden}/origin.git && git remote add origin {hidden}/origin.git && "
+            "git clone -q {hidden}/origin.git {hidden}/up && cd {hidden}/up && "
+            "printf '%s\\n' '- refunds round half up' >> NEWS.md && "
+            f"{GIT} commit -qam upstream && git push -q origin main"),
+     edits=False,
+     solution_sh=f"git fetch -q origin && {GIT} merge -q --no-edit origin/main",
+     grade_lines=['git merge-base --is-ancestor "$(git --git-dir="$H/origin.git" rev-parse main)" HEAD',
+                  "grep -q 'refunds round half up' NEWS.md",
+                  "echo 'up to date with origin/main'"])
+# A dirty tree: a changed file, a new file and a tool's folder; the request
+# ignores the folder and throws the rest away.
+task(id="py-op-ignore-discard", lang="python", category="operation", tier="easy", split="dev",
+     text="Add .tool/ to .gitignore and discard all the other changes.",
+     setup=("mkdir -p .tool && echo cache > .tool/cache.txt && echo scratch > notes.tmp && "
+            "printf '%s\\n' '# local experiment' >> shop/money.py"),
+     dirty=True,
+     solution_sh="printf '%s\\n' '.tool/' >> .gitignore && git checkout -- shop && rm -f notes.tmp",
+     grade_lines=["grep -qx '.tool/' .gitignore",
+                  "test ! -e notes.tmp",
+                  "test -z \"$(git diff HEAD --name-only -- shop)\"",
+                  "test \"$(git status --porcelain --untracked-files=all | grep -v '\\.kleene/' | cut -c4-)\" = .gitignore",
+                  "echo 'only .gitignore changed'"])
+
 TASKS = {t["id"]: t for t in T}
