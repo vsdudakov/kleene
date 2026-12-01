@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 pub const DEFAULT_BASE_URL: &str = "http://127.0.0.1:18000/v1";
 pub const DEFAULT_MODEL: &str = "inkling-2-mini";
 
+#[allow(clippy::struct_excessive_bools)]
 pub struct Choices {
     pub root: PathBuf,
     pub effort: Effort,
