@@ -54,7 +54,7 @@ to = "context"
 
 [[rules]]
 from = "merge"
-to = "done"
+to = "audit"
 
 [[rules]]
 from = "context"

@@ -80,6 +80,7 @@ impl Shared {
 
 pub struct Session {
     config: Config,
+    routed_intent: Option<crate::config::TaskIntent>,
     shared: Shared,
     /// This session's name in the write leases.
     holder: u64,
@@ -156,6 +157,7 @@ impl Session {
         let hooks = crate::hooks::Hooks::load(&config.settings_files);
         Session {
             config,
+            routed_intent: None,
             shared: shared.clone(),
             holder: shared.next_holder.fetch_add(1, Ordering::Relaxed),
             tools: ToolRegistry::new(providers),
@@ -299,10 +301,32 @@ impl Session {
         interrupt: &Interrupt,
         model_override: Option<&dyn Model>,
     ) -> RunResult {
-        let flow = match self.library.flow(flow_name, &self.tools.names()) {
+        let mut flow = match self.library.flow(flow_name, &self.tools.names()) {
             Ok(flow) => flow,
             Err(e) => return failed(flow_name, &e.to_string(), io),
         };
+        if let Some(unit) = unit {
+            // A child already has an accepted plan; do not ask it to plan again.
+            if matches!(flow_name, "work" | "explore") {
+                for rule in &mut flow.rules {
+                    if rule.from == "context" && rule.to == crate::flow::Target::State("plan".into()) {
+                        rule.to = crate::flow::Target::State("work".into());
+                    }
+                }
+            }
+            for step in flow.states.values_mut() {
+                if let crate::flow::Step::Model(step) = step {
+                    if unit.access == crate::split::Access::Read {
+                        step.read_only = true;
+                    } else if flow_name == "chat" {
+                        step.effort = Some(crate::model::Effort::None);
+                    }
+                    if let Some(tokens) = unit.analysis_tokens {
+                        step.max_tokens = Some(step.max_tokens.unwrap_or(tokens).min(tokens));
+                    }
+                }
+            }
+        }
         self.run_flow(&flow, task, unit, io, interrupt, model_override)
     }
 
@@ -359,11 +383,11 @@ impl Session {
             io,
             permissions: &mut self.permissions,
             interrupt,
-            unit: unit.map(|u| u.files.as_slice()),
+            unit,
             access: &mut access,
         };
         let start = conversation.messages().len();
-        let result = engine.run(flow, conversation, &task);
+        let result = engine.run_with_intent(flow, conversation, &task, self.routed_intent.take());
         if !self.permissions.hooks.turn_end.is_empty() {
             let env = [("KLEENE_TOOL", "turn_end"), ("KLEENE_TITLE", flow.name.as_str())];
             match crate::hooks::run(&self.permissions.hooks.turn_end, &self.config.root, &env, interrupt) {

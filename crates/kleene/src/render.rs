@@ -30,6 +30,15 @@ pub fn event(event: &Event, options: Options) -> Vec<Line> {
         Event::Note { tone, text } => note(*tone, text),
         Event::PersonAsked { question, .. } => answer(question),
         Event::RunFinished { result } => finished(result),
+        Event::Delegated { units, .. } => {
+            let hint = if options.interactive { " (↓ to manage)" } else { "" };
+            let mut lines =
+                vec![Line::styled(format!("⏺ {} background agents launched{hint}", units.len()), style::bold())];
+            lines.extend(units.iter().map(|u| Line::plain(format!("  {}", u.name))));
+            lines.push(Line::default());
+            lines
+        }
+        Event::UnitsWaiting { count } => note(Tone::Info, &format!("Waiting for {count} background agents to finish")),
         _ => Vec::new(),
     }
 }

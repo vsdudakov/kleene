@@ -22,7 +22,10 @@ Source paths must be contained and lines must exist. The excerpt must match
 actual source shown in the diff or the named file's context. Generated prefixes
 such as `17 |` are presentation and may be removed; the code still matches exactly,
 apart from surrounding whitespace. A citation may point inside its excerpt at
-the defective line. Invented code and ambiguous unanchored excerpts are rejected.
+the defective line. Invented code and ambiguous unanchored excerpts are rejected. A finding must
+anchor inside its assigned diff. A longer exact excerpt is checked in full
+before being shortened around the cited line; shortening cannot hide invented
+code.
 
 Evidence fetches and report repair are bounded. Missing evidence or a repeatedly
 invalid report ends incomplete, with a reason. An empty accepted report says

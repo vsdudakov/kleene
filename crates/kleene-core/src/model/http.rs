@@ -113,6 +113,7 @@ fn read_stream(
     let mut sse = Sse::default();
     let mut acc = Accumulator::default();
     let mut line = String::new();
+    let mut ended = false;
     loop {
         if interrupt.is_raised() {
             acc.reply.interrupted = true;
@@ -129,12 +130,21 @@ fn read_stream(
                 }
                 acc.chunk(&chunk).iter().for_each(&mut *on);
             }
-            Some(SseItem::Done) => break,
+            Some(SseItem::Done) => {
+                ended = true;
+                break;
+            }
             None if read == 0 => break,
             None => {}
         }
     }
-    Ok(acc.finish())
+    let reply = acc.finish();
+    if !reply.interrupted && !ended && reply.finish.is_none() {
+        return Err(ModelError::Stream(
+            "connection ended before the model completed its response; partial tool calls were discarded".into(),
+        ));
+    }
+    Ok(reply)
 }
 
 fn refusal(error: ureq::Error) -> ModelError {
@@ -150,6 +160,15 @@ fn refusal(error: ureq::Error) -> ModelError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_eof_without_completion_cannot_execute_a_partial_tool_call() {
+        let partial = "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"name\":\"edit\",\"arguments\":\"{}\"}}]}}]}\n\n";
+        assert!(read_stream(std::io::Cursor::new(partial), &Interrupt::default(), &mut |_| {}).is_err());
+        let finished =
+            format!("{partial}data: {{\"choices\":[{{\"delta\":{{}},\"finish_reason\":\"tool_calls\"}}]}}\n\n");
+        assert!(read_stream(std::io::Cursor::new(finished), &Interrupt::default(), &mut |_| {}).is_ok());
+    }
 
     #[test]
     fn an_unreachable_endpoint_reports_the_address_without_retrying() {

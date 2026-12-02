@@ -12,9 +12,16 @@ Routing by words such as "review" cannot reliably distinguish a new review from
 ## Decision
 
 Ordinary messages use a model classifier with a closed `choose_flow` schema:
-`chat`, `work`, `explore`, `review`, `audit`, or `fix`, plus an allowed project.
+`chat`, `work`, `explore`, `review`, `audit`, or `fix`, plus an allowed project
+and a semantic intent (`change`, `operation`, or `read`).
 It receives the original request and recent conversation. The engine validates
 the selection and permits one bounded repair of an invalid response.
+
+Only the current project and neighboring projects literally named in the request
+are eligible. This limits scope; workflow meaning still comes from the model.
+The intent controls progress requirements, so text explaining how to run tests
+cannot turn a code change into an operation that needs no edit. Incompatible
+flow/intent pairs are rejected.
 
 The classifier has no execution tools and uses `none` effort. Explicit commands
 and `--flow` bypass it. Automatic `chat` answers from conversation without tools;

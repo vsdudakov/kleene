@@ -71,9 +71,7 @@ impl Session {
             Ok(patch)
         }) {
             Ok(patch) => {
-                if matches!(unit.flow.as_str(), "review" | "review-findings" | "audit" | "explore")
-                    && !patch.changes.is_empty()
-                {
+                if unit.access == crate::split::Access::Read && !patch.changes.is_empty() {
                     result.status = Status::Stuck;
                     result.reason = Some("Read-only branch changed its input tree".into());
                 } else {

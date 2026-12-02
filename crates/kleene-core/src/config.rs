@@ -98,6 +98,15 @@ impl Default for Limits {
     }
 }
 
+/// The classifier's semantic task type; verification text does not change it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskIntent {
+    Change,
+    Operation,
+    Read,
+}
+
 /// What may happen without asking.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

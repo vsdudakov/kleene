@@ -36,6 +36,11 @@ impl Engine<'_> {
             && !self.config.protect.is_empty()
             && !crate::tools::read_only::is_read_only(command);
         let before = if guarded { self.protected_files() } else { BTreeMap::new() };
+        let observes_shell = call.name == "shell"
+            && !crate::tools::read_only::is_read_only(command)
+            && run.check.as_deref().is_none_or(|check| command.trim() != check.trim());
+        let source_before =
+            observes_shell.then(|| crate::artifacts::snapshot::Snapshot::capture(&self.config.root).ok()).flatten();
         let mut outcome = match call.name.as_str() {
             "start_agent" => self.start_agent(&args, step, run),
             "agent_result" => self.agent_result(&args, run),
@@ -77,6 +82,32 @@ impl Engine<'_> {
             run.facts.set("check.proposed");
         }
         read_outcome(spec.as_ref().map(|s| (s.effect, s.name.as_str())), &args, &outcome, run);
+        // A shell write is progress only when source bytes actually changed.
+        // Capture after protected files are restored. Even a failed command may
+        // have made a partial change; it invalidates the previous verification.
+        if let Some(before) = source_before
+            && let Ok(after) = crate::artifacts::snapshot::Snapshot::capture(&self.config.root)
+        {
+            let patch = crate::workspace::Patch::between(&before, &after);
+            if !patch.changes.is_empty() {
+                for (path, change) in &patch.changes {
+                    let prior = match &change.before {
+                        Some(entry) => match String::from_utf8(entry.bytes.clone()) {
+                            Ok(text) => Some(text),
+                            Err(_) => continue,
+                        },
+                        None => None,
+                    };
+                    run.changes.record_before(path, prior);
+                    run.conversation.forget_reads_of(path);
+                }
+                run.seen_calls.clear();
+                run.facts.set("edit.applied");
+                run.facts.changed();
+                run.facts.count("edits", 1);
+                run.facts.put("since_edit", 0);
+            }
+        }
         let mut for_model = self.config.budget.clip(&outcome.for_model, "a narrower call");
         let edited = outcome.ok && spec.as_ref().is_some_and(|s| s.effect == Effect::Change);
         if edited && let Some(path) = args.get("path").and_then(Value::as_str) {
@@ -144,7 +175,7 @@ impl Engine<'_> {
             next_id: &mut run.next_id,
             waited: &mut run.waited,
             read_only,
-            scope: self.unit,
+            scope: self.unit.map(|u| u.files.as_slice()),
             access: &mut *self.access,
             interrupt: self.interrupt,
             root: &self.config.root,
@@ -173,7 +204,7 @@ impl Engine<'_> {
                 next_id: &mut run.next_id,
                 waited: &mut run.waited,
                 read_only: false,
-                scope: self.unit,
+                scope: self.unit.map(|u| u.files.as_slice()),
                 access: &mut *self.access,
                 interrupt: self.interrupt,
                 root: &self.config.root,
@@ -253,7 +284,7 @@ impl Engine<'_> {
                 next_id: &mut run.next_id,
                 waited: &mut run.waited,
                 read_only: step.read_only,
-                scope: self.unit,
+                scope: self.unit.map(|u| u.files.as_slice()),
                 access: &mut *self.access,
                 interrupt: self.interrupt,
                 root: &self.config.root,
@@ -302,7 +333,7 @@ impl Engine<'_> {
             next_id: &mut run.next_id,
             waited: &mut run.waited,
             read_only: step.read_only,
-            scope: self.unit,
+            scope: self.unit.map(|u| u.files.as_slice()),
             access: &mut *self.access,
             interrupt: self.interrupt,
             root: &self.config.root,

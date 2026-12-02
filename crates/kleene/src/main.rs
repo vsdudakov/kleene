@@ -11,11 +11,11 @@ mod ui;
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
-use headless::{JsonLines, Printer};
+use headless::Printer;
 use kleene_core::Io;
 use kleene_core::events::Status;
 use kleene_core::model::Effort;
-use kleene_core::{Interrupt, Mode, Session, bench};
+use kleene_core::{Mode, bench};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -191,12 +191,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Some(Action::Run { flow, json, check, protect, task }) => {
             let config = settings::config(choices(check, protect, asked));
             let result = if json {
-                Session::new(config, Vec::new()).run(
-                    &flow,
-                    &task,
-                    &mut JsonLines { mode: asked },
-                    &Interrupt::default(),
-                )
+                headless::run_json(config, &flow, &task)
             } else {
                 let result = headless::run(config, &flow, &task);
                 println!("{}", result.report());

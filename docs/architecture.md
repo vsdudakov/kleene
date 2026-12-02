@@ -119,6 +119,40 @@ patch validation; the combined result must pass the parent check. Small or
 dependent tasks stay sequential. See the implementation reference for leases,
 permissions, isolation, and merge conditions.
 
+## Shared decomposition and execution
+
+```mermaid
+flowchart TD
+    Input[Task, original diff, relevant source] --> Graph[Bounded symbols and dependency graph]
+    Graph --> Proposal[Model proposes semantic goals and file scopes]
+    Proposal --> Validate[Engine checks coverage, scopes and dependencies]
+    Validate -->|overlap, cycle or uncertain writers| Combine[Combine into one unit]
+    Validate -->|independent units| Agents[Background agents on isolated snapshots]
+    Combine --> Agents
+    Agents --> Results[All results and usage collected]
+    Agents -. while running .-> Parent[Parent gathers boundary context]
+    Results --> Complete{Every branch completed?}
+    Complete -->|no| Incomplete[Incomplete with branch reasons]
+    Complete -->|yes, review| Review[Parent challenges candidates against source]
+    Complete -->|yes, changes| Check[Validate patches and run combined checks]
+    Complete -->|yes, investigation| Reconcile[Parent verifies and reconciles reports]
+    Parent --> Review
+```
+
+The shared graph and scope validator serve `review`, `work`, `fix`, and `explore`.
+Read-only branches may share context. Dependent writers are combined, so no writer
+consumes a stale sibling snapshot. The symbol graph is bounded and approximate:
+unresolved calls conservatively prevent parallel writers. Semantic goals still
+come from the model; directory layout alone does not determine the split.
+
+Review estimates the relevant context as well as diff size. Branches retain the
+original changed hunks and share the analysis allowance rather than each taking
+a full-task allowance. The parent gathers cross-file evidence while workers run
+and checks their candidates before publishing. JSON, terminal and benchmarks all
+use the agents supervisor; nested JSON events carry the child ID and cannot be
+mistaken for the root result. See [ADR 0005](adr/0005-workflows-share-dependency-planning.md)
+for acceptance gates and limitations.
+
 ## Review: analysis is not the published report
 
 ```mermaid
@@ -143,9 +177,11 @@ flowchart TD
 The analysis call sees the diff, changed definitions, callers, and selected
 related code. It uses `max` and up to 16,384 output tokens. If its response is
 empty or truncated, one bounded recovery call can request a concise draft with
-`none`; that draft is still private. The recovery request carries bounded,
-untrusted notes from the interrupted analysis, using the freed output allowance
-for context, so it can finish the same review instead of starting over.
+`none` with up to 8,192 output tokens; that draft is still private. Parallel
+review branches inherit the same 16,384-token analysis limit, rather than dividing
+one answer allowance among all workers. The recovery request carries bounded,
+untrusted notes from the interrupted analysis, bounded by the remaining context
+allowance, so it can finish the same review instead of starting over.
 
 The report stage receives source evidence and the draft in a separate envelope.
 Its instruction is to challenge candidates, discard self-refuted claims, and
@@ -234,6 +270,20 @@ are explicit and are not automatic classifier choices.
 | `task-plan` | Preview the chosen template |
 | `task-commit` | Execute, verify, and publish a task-owned commit |
 | `recover-commit` | Recover a recorded interrupted commit |
+
+## Local index and command changes
+
+The default AST index cache lives in `.kleene/index-cache` inside the project.
+Isolated branches always use their own cache, including when the parent has a
+custom database path. This keeps unrelated temporary projects from contending
+for the shared cache-layout lock. Explicit cache settings remain available for
+the primary project.
+
+A command that can write source is observed before and after execution. Actual
+source changes count as editing progress and invalidate the previous check,
+including partial changes left by a failed command. Commands that only print
+scratch results do not reset the progress limit. A shell command's claim that
+tests passed does not replace the configured verification step.
 
 ## Reasoning, budgets, and UI
 

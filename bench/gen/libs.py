@@ -43,7 +43,7 @@ pub fn total(lines: &[Line]) -> i64 {
     lines.iter().map(|l| l.price * i64::from(l.qty)).sum()
 }
 
-/// `total` with `percent` off, rounded down.
+/// Subtract the percentage discount rounded down to whole cents from `total`.
 pub fn discounted(total: i64, percent: u32) -> i64 {
     total - total * i64::from(percent) / 100
 }
@@ -204,7 +204,7 @@ def total(lines) -> int:
 
 
 def discounted(total_cents: int, percent: int) -> int:
-    """total with percent off, rounded down."""
+    """Subtract the percentage discount rounded down to whole cents from total."""
     return total_cents - total_cents * percent // 100
 ''',
     "shop/stock.py": '''def remaining(have: int, sold: int) -> int:
@@ -342,7 +342,7 @@ export function total(lines: Line[]): number {
   return lines.reduce((sum, l) => sum + l.price * l.qty, 0);
 }
 
-/** `total` with `percent` off, rounded down. */
+/** Subtract the percentage discount rounded down to whole cents from `total`. */
 export function discounted(total: number, percent: number): number {
   return total - Math.floor((total * percent) / 100);
 }

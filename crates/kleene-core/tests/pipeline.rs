@@ -720,6 +720,7 @@ fn isolated_units_return_patches_and_never_write_the_parent_workspace() {
             task: format!("Fix {file}"),
             files: vec![file.into()],
             check: Some(format!("grep -q fixed {file} || (echo 'FAIL {file}'; exit 1)")),
+            ..Default::default()
         };
         let result = session.run_unit(&unit, &mut Recorder::default(), &Interrupt::default());
         assert_eq!(result.status, Status::Done, "{result:?}");
@@ -732,6 +733,71 @@ fn isolated_units_return_patches_and_never_write_the_parent_workspace() {
     }
     assert_eq!(fs::read_to_string(tmp.path().join("a.txt")).unwrap(), "fixed");
     assert_eq!(fs::read_to_string(tmp.path().join("b.txt")).unwrap(), "fixed");
+}
+
+#[test]
+fn review_unit_keeps_original_diff_in_a_copy_without_git_history() {
+    struct ReviewInput(u32);
+    impl Model for ReviewInput {
+        fn name(&self) -> &'static str {
+            "review-input"
+        }
+        fn complete(
+            &self,
+            request: &Request<'_>,
+            _: &Interrupt,
+            _: &mut dyn FnMut(&Delta),
+        ) -> Result<Reply, ModelError> {
+            let input = request.messages.iter().filter_map(|m| m["content"].as_str()).collect::<Vec<_>>().join("\n");
+            assert!(input.contains("-old") && input.contains("+new"), "original diff must survive: {input}");
+            assert!(!input.contains("+unrelated legacy source"), "scratch Git must not invent additions");
+            assert!(input.contains("1 | unrelated legacy source"), "shared source context must be supplied");
+            if request.tools.as_array().is_some_and(|v| !v.is_empty()) {
+                Ok(Reply {
+                    tool_calls: vec![call("r", "review_report", &json!({"findings":[],"needs":[]}))],
+                    ..Reply::default()
+                })
+            } else {
+                assert_eq!(request.max_tokens, self.0);
+                Ok(Reply { content: "No findings.\nOutcome: done".into(), ..Reply::default() })
+            }
+        }
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    fs::write(tmp.path().join("a.txt"), "new\n").unwrap();
+    fs::write(tmp.path().join("b.txt"), "unrelated legacy source\n").unwrap();
+    let base = kleene_core::artifacts::snapshot::Snapshot::capture(tmp.path()).unwrap();
+    let input = kleene_core::project::diff::parse(
+        "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old\n+new\n",
+    );
+    let mut cfg = config(tmp.path(), "true");
+    cfg.check = None;
+    let mut session = Session::with_parts(cfg.clone(), Box::new(ReviewInput(4096)), Arc::new(NoIndex), vec![]);
+    let unit = kleene_core::split::Unit {
+        name: "review input".into(),
+        flow: "review".into(),
+        task: "Review changes".into(),
+        files: vec!["a.txt".into()],
+        access: kleene_core::split::Access::Read,
+        baseline: Some(base.id.clone()),
+        review_input: Some(input),
+        review_context: kleene_core::project::diff::parse(
+            "diff --git a/b.txt b/b.txt\n--- a/b.txt\n+++ b/b.txt\n@@ -1 +1 @@\n-old contract\n+unrelated legacy source\n",
+        ),
+        analysis_tokens: Some(4096),
+        ..Default::default()
+    };
+    let result = session.run_unit(&unit, &mut Recorder::default(), &Interrupt::default());
+    assert_eq!(result.status, Status::Done, "{result:?}");
+    assert!(result.patch.unwrap().changes.is_empty());
+    // Ordinary review branches inherit the full flow allowance, even when
+    // their scratch copy has no Git history. Explicit per-unit caps still work.
+    let unit = kleene_core::split::Unit { analysis_tokens: None, ..unit };
+    let mut session = Session::with_parts(cfg, Box::new(ReviewInput(16384)), Arc::new(NoIndex), vec![]);
+    let result = session.run_unit(&unit, &mut Recorder::default(), &Interrupt::default());
+    assert_eq!(result.status, Status::Done, "{result:?}");
+    assert!(result.patch.unwrap().changes.is_empty());
+    assert_eq!(kleene_core::artifacts::snapshot::Snapshot::capture(tmp.path()).unwrap().id, base.id);
 }
 
 #[test]
@@ -749,6 +815,7 @@ fn an_isolated_unit_rejects_a_changed_baseline_without_calling_the_model() {
         task: "Fix a.txt".into(),
         files: vec!["a.txt".into()],
         check: None,
+        ..Default::default()
     };
     let result = session.run_unit(&unit, &mut Recorder::default(), &Interrupt::default());
     assert_ne!(result.status, Status::Done);
@@ -805,6 +872,56 @@ fn a_delegated_plan_merges_only_after_children_finish_and_checks_the_combined_tr
 }
 
 #[test]
+fn an_incomplete_child_prevents_publication_of_successful_sibling_changes() {
+    struct OneFailure;
+    impl Model for OneFailure {
+        fn name(&self) -> &'static str {
+            "one-failure"
+        }
+        fn complete(
+            &self,
+            request: &Request<'_>,
+            _: &Interrupt,
+            _: &mut dyn FnMut(&Delta),
+        ) -> Result<Reply, ModelError> {
+            let text = request.messages.iter().filter_map(|m| m["content"].as_str()).collect::<Vec<_>>().join("\n");
+            if text.contains("Assigned files: b.txt") {
+                return Err(ModelError::Unreachable("branch test failure".into()));
+            }
+            if text.contains("Assigned files: a.txt") {
+                return Ok(if request.messages.iter().any(|m| m["role"] == "tool") {
+                    Reply { content: "Updated a.txt".into(), ..Reply::default() }
+                } else {
+                    Reply {
+                        tool_calls: vec![call("a", "edit", &json!({"path":"a.txt","old":"old","new":"new"}))],
+                        ..Reply::default()
+                    }
+                });
+            }
+            Ok(Reply {
+                content: r#"[{"goal":"Update a.txt","files":["a.txt"]},{"goal":"Update b.txt","files":["b.txt"]}]"#
+                    .into(),
+                ..Reply::default()
+            })
+        }
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    for path in ["a.txt", "b.txt"] {
+        fs::write(tmp.path().join(path), "old").unwrap();
+    }
+    let cfg = config(tmp.path(), "grep -q new a.txt && grep -q new b.txt");
+    let shared = kleene_core::Shared::from_parts(&cfg, Arc::new(OneFailure), Arc::new(NoIndex));
+    let mut agents = kleene_core::agents::Agents::new(cfg, shared);
+    let root = agents.start("work", "Update both files", None);
+    let result = agents.wait(root, &mut |_, _| {}, &mut |_| Answer::Yes).unwrap();
+    assert_eq!(result.status, Status::Stuck, "{result:?}");
+    assert!(result.reason.unwrap().contains("branch test failure"));
+    for path in ["a.txt", "b.txt"] {
+        assert_eq!(fs::read_to_string(tmp.path().join(path)).unwrap(), "old");
+    }
+}
+
+#[test]
 fn isolated_python_edits_do_not_publish_diagnostic_cache_as_source() {
     use kleene_core::artifacts::snapshot::Snapshot;
     let tmp = tempfile::tempdir().unwrap();
@@ -823,6 +940,7 @@ fn isolated_python_edits_do_not_publish_diagnostic_cache_as_source() {
         task: "Change value.py to return 2".into(),
         files: vec!["value.py".into()],
         check: None,
+        ..Default::default()
     };
     let result = session.run_unit(&unit, &mut Recorder::default(), &Interrupt::default());
     assert_eq!(result.status, Status::Done, "{result:?}");

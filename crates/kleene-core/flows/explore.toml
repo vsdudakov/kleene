@@ -15,8 +15,39 @@ tools = ["read", "symbol", "usages", "implementations", "outline", "search", "sh
 read_only = true
 max_tokens = 8192
 
+[states.plan]
+step = "model"
+tools = []
+read_only = true
+prompt = "explore-plan.md"
+effort = "medium"
+max_tokens = 2048
+
+[states.split]
+step = "harness:split"
+
+[states.merge]
+step = "harness:merge"
+
 [[rules]]
 from = "context"
+to = "plan"
+
+[[rules]]
+from = "plan"
+to = "split"
+
+[[rules]]
+from = "split"
+when = "split.ran"
+to = "merge"
+
+[[rules]]
+from = "split"
+to = "work"
+
+[[rules]]
+from = "merge"
 to = "work"
 
 [[rules]]

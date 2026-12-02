@@ -50,6 +50,37 @@ pub struct JsonLines {
     pub mode: Mode,
 }
 
+/// JSON uses the same supervisor. Nested events are tagged so a child's
+/// answer or completion cannot be mistaken for the parent's final result.
+pub fn run_json(config: kleene_core::Config, flow: &str, task: &str) -> kleene_core::RunResult {
+    let mode = config.mode;
+    let shared = kleene_core::Shared::new(&config);
+    let mut agents = kleene_core::agents::Agents::new(config, shared);
+    let root = agents.start(flow, task, None);
+    let mut output = JsonLines { mode };
+    let mut input = JsonLines { mode };
+    agents
+        .wait(
+            root,
+            &mut |id, event| {
+                if id == root {
+                    output.emit(event.clone());
+                } else {
+                    let line = serde_json::json!({"type":"agent_event", "agent":id, "parent":root, "event":event});
+                    let mut out = io::stdout().lock();
+                    let _ = writeln!(out, "{line}");
+                    let _ = out.flush();
+                }
+            },
+            &mut |event| match event {
+                Event::PermissionAsked { .. } if mode == Mode::Auto => Answer::Yes,
+                Event::PermissionAsked { id, .. } | Event::PersonAsked { id, .. } => input.answer(*id),
+                _ => Answer::No { say: None },
+            },
+        )
+        .expect("supervised run always has a terminal result")
+}
+
 impl Io for JsonLines {
     fn emit(&mut self, event: Event) {
         if let Ok(line) = serde_json::to_string(&event) {

@@ -149,3 +149,32 @@ fn a_cancelled_classifier_makes_no_model_call() {
     );
     assert_eq!(stats.model_calls, 0);
 }
+
+#[test]
+fn unrelated_neighboring_projects_are_not_classifier_choices() {
+    let root = Path::new("/project");
+    let projects =
+        BTreeMap::from([("current".into(), root.to_path_buf()), ("neighbor".into(), PathBuf::from("/neighbor"))]);
+    let model = Scripted {
+        replies: Mutex::new(VecDeque::from([selection("fix", "neighbor"), selection("fix", "current")])),
+        requests: Mutex::default(),
+    };
+    let result = choose(
+        &model,
+        "Исправь расчёт скидки",
+        root,
+        &projects,
+        &[],
+        &mut Recorder::default(),
+        &Interrupt::default(),
+        &mut Stats::default(),
+    )
+    .unwrap();
+    assert_eq!(result.project, "current");
+    assert_eq!(
+        model.requests.lock().unwrap()[0].1[0]["function"]["parameters"]["properties"]["project"]["enum"],
+        json!(["current"])
+    );
+    assert!(mentioned_project("проверь ~/Projects/neighbor", "neighbor"));
+    assert!(!mentioned_project("neighboring code", "neighbor"));
+}

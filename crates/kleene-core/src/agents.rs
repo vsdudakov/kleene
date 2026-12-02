@@ -76,6 +76,7 @@ pub struct Agents {
     queue: VecDeque<AgentId>,
     next_id: AgentId,
     delegations: Vec<Delegation>,
+    pending: Vec<(AgentId, Event)>,
 }
 
 /// Units a run handed out, and the run waiting for them.
@@ -97,7 +98,16 @@ pub fn name_of(flow: &str, task: &str) -> String {
 impl Agents {
     pub fn new(config: Config, shared: Shared) -> Agents {
         let cap = config.max_agents.max(1);
-        Agents { config, shared, cap, members: Vec::new(), queue: VecDeque::new(), next_id: 1, delegations: Vec::new() }
+        Agents {
+            config,
+            shared,
+            cap,
+            members: Vec::new(),
+            queue: VecDeque::new(),
+            next_id: 1,
+            delegations: Vec::new(),
+            pending: Vec::new(),
+        }
     }
 
     /// A new agent with a session of its own, idle until it is given a run.
@@ -146,7 +156,8 @@ impl Agents {
 
     fn enqueue(&mut self, id: AgentId, command: Command) {
         let Some(agent) = self.find_mut(id) else { return };
-        agent.isolated_writer = matches!(&command, Command::StartUnit { unit } if !matches!(unit.flow.as_str(), "review" | "review-findings" | "audit" | "explore"));
+        agent.isolated_writer =
+            matches!(&command, Command::StartUnit { unit } if unit.access == crate::split::Access::Write);
         agent.start = Some(command);
         agent.info.status = AgentStatus::Queued;
         self.queue.push_back(id);
@@ -171,6 +182,12 @@ impl Agents {
             if a.info.status == AgentStatus::Queued {
                 a.start = None;
                 a.info.status = AgentStatus::Cancelled;
+                let mut result = crashed(&a.info.name);
+                result.status = Status::Cancelled;
+                result.reason = Some("Cancelled while queued".into());
+                let event = Event::RunFinished { result };
+                a.transcript.push(event.clone());
+                self.pending.push((id, event));
             } else {
                 a.handle.cancel();
             }
@@ -180,7 +197,7 @@ impl Agents {
     /// Takes in what every agent said since the last call, tagged with its
     /// id, and starts queued runs where places freed up.
     pub fn poll(&mut self) -> Vec<(AgentId, Event)> {
-        let mut out = Vec::new();
+        let mut out = std::mem::take(&mut self.pending);
         for agent in &mut self.members {
             loop {
                 let event = match agent.handle.events.try_recv() {
@@ -213,10 +230,8 @@ impl Agents {
                 _ => {}
             }
         }
-        if !out.is_empty() {
-            self.answer_delegations();
-            self.start_queued();
-        }
+        self.answer_delegations();
+        self.start_queued();
         out
     }
 
@@ -368,7 +383,7 @@ fn crashed(name: &str) -> RunResult {
 /// Auto allows everything; accept-edits allows edits; anything else is refused.
 pub fn headless_answer(mode: Mode, event: &Event) -> Answer {
     let allowed = match (mode, event) {
-        (Mode::Auto, _) => true,
+        (Mode::Auto, Event::PermissionAsked { .. }) => true,
         (Mode::AcceptEdits, Event::PermissionAsked { effect, .. }) => *effect == Effect::Change,
         _ => false,
     };
@@ -380,7 +395,7 @@ fn track(info: &mut AgentInfo, event: &Event) {
     match event {
         Event::PermissionAsked { .. } | Event::PersonAsked { .. } => info.status = AgentStatus::WaitingForYou,
         Event::Waiting { .. } => info.status = AgentStatus::WaitingForLease,
-        Event::Delegated { .. } => info.status = AgentStatus::WaitingForUnits,
+        Event::Delegated { .. } | Event::UnitsWaiting { .. } => info.status = AgentStatus::WaitingForUnits,
         Event::RunFinished { result } => {
             info.status = match result.status {
                 Status::Done => AgentStatus::Done,

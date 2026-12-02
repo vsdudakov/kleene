@@ -281,6 +281,15 @@ impl Engine<'_> {
         if !block.is_empty() {
             message.push_str(&format!("\n\n{block}"));
         }
+        if self.unit.is_none() && self.config.split.enabled && whole.len() >= 3 {
+            let graph = crate::split::graph::Graph::build(&self.config.root, &whole, &[], self.index);
+            let encoded = serde_json::to_string(&graph).unwrap_or_default();
+            if encoded.len() <= self.source_chars() / 2 {
+                message.push_str(&format!(
+                    "\n\nCode graph for planning (bounded evidence, not proof of independence):\n{encoded}"
+                ));
+            }
+        }
         if let Some(language) = context::language(&run.task) {
             message.push_str(&format!("\n\n(Answer in {language}.)"));
         }

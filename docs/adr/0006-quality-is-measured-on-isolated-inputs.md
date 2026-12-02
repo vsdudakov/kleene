@@ -38,3 +38,12 @@ trial. Quality failures, infrastructure failures, and rejected reports remain
 distinct evidence. One successful run is not a stability estimate. Sequential
 latency and latency under concurrent load are different measurements; report
 them separately and never claim a speedup from incomparable conditions.
+
+## Fixture correction, 2026-12-02
+
+The synthetic discount example described the final price as rounded down, while
+its unchanged implementation and hidden assertions round the discount amount
+before subtracting it. Clarify that public contract in the generated source for
+all three languages. Preserve the hidden inputs, assertions, and earlier failed
+runs. Runs using the clarified fixture must be identified separately; they are
+not directly comparable to runs with the ambiguous comment.

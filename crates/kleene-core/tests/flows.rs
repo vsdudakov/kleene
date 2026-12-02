@@ -238,7 +238,7 @@ fn an_exhausted_review_asks_for_a_final_answer_without_doubling_reasoning() {
     assert!(result.answer.contains("No confirmed findings."));
     let seen = seen.lock().unwrap();
     assert_eq!((seen[0].effort, seen[0].max_tokens), (Effort::Max, 16384));
-    assert_eq!((seen[1].effort, seen[1].max_tokens), (Effort::None, 4096));
+    assert_eq!((seen[1].effort, seen[1].max_tokens), (Effort::None, 8192));
     let notes = seen[1].messages.last().unwrap()["content"].as_str().unwrap();
     let notes: serde_json::Value = serde_json::from_str(notes).unwrap();
     assert_eq!(notes["analysis_notes"], "still thinking");
@@ -273,6 +273,25 @@ fn empty_or_truncated_reviews_never_pass_the_audit() {
             !io.events.iter().any(|e| matches!(e, Event::ToolFinished { title, ok: true, .. } if title == "Audit"))
         );
     }
+}
+
+#[test]
+fn an_outcome_only_draft_gets_one_recovery_and_still_requires_a_validated_report() {
+    let (_tmp, mut session, seen) = review_session(vec![
+        Reply {
+            content: "Outcome: done".into(),
+            reasoning: "The changed function preserves behavior.".into(),
+            ..Reply::default()
+        },
+        Reply { content: "No findings.\nOutcome: done".into(), ..Reply::default() },
+        report(json!([]), json!([])),
+    ]);
+    let mut io = Recorder::default();
+    let result = session.run("review", "Review changes", &mut io, &Interrupt::default());
+    assert_eq!(result.status, Status::Done, "{result:?}");
+    assert_eq!(result.stats.model_calls, 3);
+    assert_eq!(seen.lock().unwrap()[1].effort, Effort::None);
+    assert_eq!(io.events.iter().filter(|e| matches!(e, Event::Answer { .. })).count(), 1);
 }
 
 #[test]
@@ -429,6 +448,29 @@ fn a_source_checked_finding_is_rendered_once_without_the_draft() {
     assert!(result.answer.contains("Scenario:") && result.answer.contains("Fix:"));
     assert!(!result.answer.contains("Unstructured"));
     assert_eq!(io.events.iter().filter(|e| matches!(e, Event::Answer { .. })).count(), 1);
+}
+
+#[test]
+fn review_preserves_supported_candidates_while_fetching_other_evidence() {
+    let finding = json!({"path":"price.rs","line":1,"problem":"Wrong price","scenario":"A purchase uses 12 instead of 10","fix":"Restore 10","evidence":"pub fn price() -> u32 { 12 }"});
+    let (_tmp, mut session, seen) = review_session(vec![
+        Reply { content: "Price candidate and a helper to check.".into(), ..Reply::default() },
+        report(json!([finding.clone()]), json!(["price.rs:1-1 (price helper)"])),
+        Reply { content: "The price candidate is confirmed.".into(), ..Reply::default() },
+        report(json!([finding]), json!([])),
+    ]);
+    let mut io = Recorder::default();
+    let result = session.run("review", "Review changes", &mut io, &Interrupt::default());
+    assert_eq!(result.status, Status::Done, "{result:?}");
+    assert_eq!(result.stats.model_calls, 4, "evidence requests are not schema errors");
+    assert_eq!(
+        io.events.iter().filter(|e| matches!(e, Event::Answer { .. })).count(),
+        1,
+        "partial candidates stay private"
+    );
+    let seen = seen.lock().unwrap();
+    assert!(seen[2].messages.iter().any(|m| m["content"].as_str().is_some_and(|s| s.contains("Wrong price"))));
+    assert!(result.answer.contains("Wrong price"));
 }
 
 #[test]
@@ -987,4 +1029,127 @@ fn an_explicit_audit_keeps_its_findings_out_of_the_chat_conversation() {
     // The report call saw the findings list, built by the harness.
     let calls = seen.lock().unwrap().len();
     assert_eq!(calls, 2, "plan, one chunk; report rendered by the harness");
+}
+
+#[test]
+fn shell_source_changes_count_as_progress_and_require_an_independent_check() {
+    for suffix in ["", "; exit 1"] {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::write(tmp.path().join("state.txt"), "broken\n").unwrap();
+        let (mut session, seen) = session(
+            tmp.path(),
+            "grep -q fixed state.txt",
+            vec![
+                Reply { content: r#"[{"goal":"Implement state","files":["state.txt"]}]"#.into(), ..Reply::default() },
+                Reply {
+                    tool_calls: vec![call(
+                        "shell-write",
+                        "shell",
+                        &json!({"command":format!("printf 'fixed\\n' > state.txt{suffix}")}),
+                    )],
+                    ..Reply::default()
+                },
+                Reply { content: "Implemented.".into(), ..Reply::default() },
+            ],
+        );
+        let mut io = Recorder::default();
+        let result = session.run("work", "Implement state.txt", &mut io, &Interrupt::default());
+        assert_eq!(result.status, Status::Done, "{result:?}");
+        assert_eq!(result.files_changed, ["state.txt"]);
+        assert_eq!(seen.lock().unwrap().len(), 3, "no forced re-edit after a real shell write");
+        assert!(io.events.iter().any(|e| matches!(e, Event::StateEntered { state } if state == "verify")));
+    }
+}
+
+#[test]
+fn classified_changes_cannot_finish_with_a_plan_when_the_request_mentions_running_tests() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut session, _) = session(
+        tmp.path(),
+        "test -f test_duration.py",
+        vec![
+            Reply {
+                tool_calls: vec![call(
+                    "route",
+                    "choose_flow",
+                    &json!({"flow":"work","project":"current","intent":"change"}),
+                )],
+                ..Reply::default()
+            },
+            Reply { content: r#"[{"goal":"Write tests","files":["test_duration.py"]}]"#.into(), ..Reply::default() },
+            Reply { content: "Plan: write tests then run them.".into(), ..Reply::default() },
+            Reply {
+                tool_calls: vec![call(
+                    "write",
+                    "write",
+                    &json!({"path":"test_duration.py","content":"def test_duration(): pass\n"}),
+                )],
+                ..Reply::default()
+            },
+            Reply { content: "Tests added.".into(), ..Reply::default() },
+        ],
+    );
+    let result = session.run(
+        "auto",
+        "Write tests. The tests run with python unittest.",
+        &mut Recorder::default(),
+        &Interrupt::default(),
+    );
+    assert_eq!(result.status, Status::Done, "{result:?}");
+    assert_eq!(result.files_changed, ["test_duration.py"]);
+    assert!(tmp.path().join("test_duration.py").is_file());
+}
+
+#[test]
+fn a_correct_review_candidate_with_a_citation_outside_the_diff_is_repaired() {
+    let bad = json!({"path":"price.rs","line":1,"problem":"Wrong price","scenario":"Returns 12 instead of 10","fix":"Restore 10","evidence":"// unchanged heading"});
+    let good = json!({"path":"price.rs","line":12,"problem":"Wrong price","scenario":"Returns 12 instead of 10","fix":"Restore 10","evidence":"pub fn price() -> u32 { 12 }"});
+    let (tmp, mut session, seen) = review_session(vec![
+        Reply { content: "Wrong price at price.rs:12.".into(), ..Reply::default() },
+        report(json!([bad]), json!([])),
+        report(json!([good]), json!([])),
+    ]);
+    let prefix = format!("// unchanged heading\n{}", "// spacer\n".repeat(10));
+    fs::write(tmp.path().join("price.rs"), format!("{prefix}pub fn price() -> u32 {{ 10 }}\n")).unwrap();
+    for args in [
+        vec!["add", "price.rs"],
+        vec![
+            "-c",
+            "user.name=test",
+            "-c",
+            "user.email=test@example.test",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "base",
+        ],
+    ] {
+        assert!(std::process::Command::new("git").args(args).current_dir(tmp.path()).status().unwrap().success());
+    }
+    fs::write(tmp.path().join("price.rs"), format!("{prefix}pub fn price() -> u32 {{ 12 }}\n")).unwrap();
+    let result = session.run("review", "Review changes", &mut Recorder::default(), &Interrupt::default());
+    assert_eq!(result.status, Status::Done, "{result:?}");
+    assert!(result.answer.contains("`price.rs:12`"));
+    assert!(
+        seen.lock().unwrap()[2]
+            .messages
+            .iter()
+            .any(|m| m["content"].as_str().is_some_and(|s| s.contains("outside the assigned diff")))
+    );
+}
+
+#[test]
+fn a_longer_exact_source_excerpt_is_accepted_without_another_model_call() {
+    let source = format!("{}pub fn price() -> u32 {{ 12 }}\n", "// context\n".repeat(9));
+    let finding = json!({"path":"price.rs","line":10,"problem":"Wrong price","scenario":"Returns 12 instead of 10","fix":"Restore 10","evidence":source});
+    let (tmp, mut session, _) = review_session(vec![
+        Reply { content: "Wrong price.".into(), ..Reply::default() },
+        report(json!([finding]), json!([])),
+    ]);
+    fs::write(tmp.path().join("price.rs"), &source).unwrap();
+    let result = session.run("review", "Review changes", &mut Recorder::default(), &Interrupt::default());
+    assert_eq!(result.status, Status::Done, "{result:?}");
+    assert_eq!(result.stats.model_calls, 2);
+    assert!(result.answer.contains("`price.rs:10`"));
 }

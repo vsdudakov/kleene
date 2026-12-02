@@ -224,7 +224,20 @@ impl Runner for Process {
         // Retain the root task's planning/acceptance failures as well as child logs.
         // A task can stop before any legacy engine run creates its own journal.
         super::keep_output(dir, "process", &out.text);
-        let events: Vec<Event> = out.text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+        let events: Vec<Event> = out
+            .text
+            .lines()
+            .filter_map(|line| {
+                let value: serde_json::Value = serde_json::from_str(line).ok()?;
+                if value["type"] == "agent_event" {
+                    let event: Event = serde_json::from_value(value["event"].clone()).ok()?;
+                    // Child usage counts; only the root can finish the task.
+                    (!matches!(event, Event::RunFinished { .. })).then_some(event)
+                } else {
+                    serde_json::from_value(value).ok()
+                }
+            })
+            .collect();
         let result = events.iter().rev().find_map(|e| match e {
             Event::RunFinished { result } => Some(result.clone()),
             _ => None,

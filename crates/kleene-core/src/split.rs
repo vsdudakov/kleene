@@ -9,9 +9,33 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::sync::LazyLock;
 
+pub mod graph;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Access {
+    Read,
+    #[default]
+    Write,
+}
+
 /// One unit of work for a child agent.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Unit {
+    #[serde(default)]
+    pub access: Access,
+    /// Context may overlap; only `files` grants a write lease.
+    #[serde(default)]
+    pub read_files: Vec<String>,
+    /// Original review input, independent of the scratch copy's Git metadata.
+    #[serde(default)]
+    pub review_input: Option<Vec<crate::project::diff::FileDiff>>,
+    /// Shared source context for the semantic goal, without granting review ownership.
+    #[serde(default)]
+    pub review_context: Vec<crate::project::diff::FileDiff>,
+    /// Optional per-call cap; absent means inherit the flow's configured allowance.
+    #[serde(default)]
+    pub analysis_tokens: Option<u32>,
     #[serde(default)]
     pub baseline: Option<String>,
     pub name: String,
@@ -157,6 +181,8 @@ pub struct Proposed {
     pub goal: String,
     #[serde(default)]
     pub files: Vec<String>,
+    #[serde(default)]
+    pub depends_on: Vec<usize>,
 }
 
 /// The units of a planning answer: the first JSON array in it.
@@ -186,7 +212,7 @@ pub fn independent(units: &[Proposed], related_files: impl Fn(&str, &str) -> boo
             let mut files: Vec<String> = g.iter().flat_map(|i| units[*i].files.clone()).collect();
             files.sort();
             files.dedup();
-            Proposed { goal, files }
+            Proposed { goal, files, depends_on: Vec::new() }
         })
         .collect()
 }
@@ -289,8 +315,10 @@ mod tests {
         );
         assert_eq!(merged[0].goal, "a; c");
         assert!(proposed("no plan").is_empty());
-        let unknown =
-            vec![Proposed { goal: "x".into(), files: vec![] }, Proposed { goal: "y".into(), files: vec!["a".into()] }];
+        let unknown = vec![
+            Proposed { goal: "x".into(), files: vec![], depends_on: vec![] },
+            Proposed { goal: "y".into(), files: vec!["a".into()], depends_on: vec![] },
+        ];
         assert_eq!(independent(&unknown, |_, _| false).len(), 1, "a unit that names no files cannot be checked");
     }
 

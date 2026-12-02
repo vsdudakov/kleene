@@ -43,7 +43,7 @@ pub struct Engine<'a> {
     pub interrupt: &'a Interrupt,
     /// The files of the unit this run is, when it is one: it changes only
     /// these and never splits again.
-    pub unit: Option<&'a [String]>,
+    pub unit: Option<&'a crate::split::Unit>,
     pub access: &'a mut dyn WriteAccess,
 }
 
@@ -57,9 +57,11 @@ pub(crate) enum Stop {
 
 /// One run's state.
 pub(crate) struct Run<'c> {
+    pub read_only: bool,
     /// Review drafts are private until the final report passes the harness.
     pub reviewing: bool,
     pub review_report: Option<String>,
+    pub review_candidates: Vec<String>,
     pub pipeline: Option<pipeline::Pipeline>,
     pub audit_complete: Option<bool>,
     pub audit_report: Option<String>,
@@ -89,6 +91,8 @@ pub(crate) struct Run<'c> {
     pub draft: Option<String>,
     /// The changes under review, as shown to the model.
     pub diff: Vec<harness::diff::FileDiff>,
+    /// Complete immutable input, including hunks omitted from a single prompt.
+    pub all_diff: Vec<harness::diff::FileDiff>,
     /// What the units of a split came to.
     pub children: Vec<(crate::split::Unit, RunResult)>,
 }
@@ -96,6 +100,17 @@ pub(crate) struct Run<'c> {
 impl Engine<'_> {
     /// Runs `flow` on `task`, appending to `conversation`.
     pub fn run(&mut self, flow: &Flow, conversation: &mut Conversation, task: &str) -> RunResult {
+        self.run_with_intent(flow, conversation, task, None)
+    }
+
+    /// Automatic routing supplies intent separately from the original request.
+    pub fn run_with_intent(
+        &mut self,
+        flow: &Flow,
+        conversation: &mut Conversation,
+        task: &str,
+        intent: Option<crate::config::TaskIntent>,
+    ) -> RunResult {
         let started = Instant::now();
         let id = run_id(&flow.name);
         let bounded = flow.pipeline.as_ref().map_or_else(
@@ -110,8 +125,14 @@ impl Engine<'_> {
             pipeline
         });
         let mut run = Run {
+            read_only: flow
+                .states
+                .values()
+                .filter_map(|s| if let Step::Model(m) = s { Some(m) } else { None })
+                .all(|m| m.read_only),
             reviewing: flow.states.values().any(|s| matches!(s, Step::Harness(crate::flow::Harness::Audit))),
             review_report: None,
+            review_candidates: Vec::new(),
             pipeline,
             audit_complete: None,
             audit_report: None,
@@ -137,15 +158,23 @@ impl Engine<'_> {
             waited: Duration::ZERO,
             draft: None,
             diff: Vec::new(),
+            all_diff: Vec::new(),
             children: Vec::new(),
         };
         let asked = task.trim();
         run.facts.set_if("task.asked", !asked.is_empty() && asked != crate::flow::CHECK_ONLY_TASK);
-        run.facts.set_if("task.changes", harness::context::asks_for_change(asked));
+        let changes = intent.map_or_else(
+            || harness::context::asks_for_change(asked),
+            |intent| intent == crate::config::TaskIntent::Change,
+        );
+        let operation = intent.map_or_else(
+            || harness::context::asks_for_operation(asked),
+            |intent| intent == crate::config::TaskIntent::Operation,
+        );
+        run.facts.set_if("task.changes", changes);
         run.facts.set_if("check.given", run.check.is_some());
-        run.facts.set_if("task.operation", harness::context::asks_for_operation(asked));
-        run.facts
-            .set_if("task.tests", harness::context::asks_for_change(asked) && asked.to_lowercase().contains("test"));
+        run.facts.set_if("task.operation", operation);
+        run.facts.set_if("task.tests", changes && asked.to_lowercase().contains("test"));
         let started_event = Event::RunStarted { run: run.id.clone(), flow: flow.name.clone() };
         self.emit(&mut run, started_event);
         let (mut status, mut reason) = Engine {
@@ -349,6 +378,20 @@ impl Engine<'_> {
 }
 
 fn run_id(flow: &str) -> String {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
-    format!("{}-{:03}-{flow}", now.as_secs(), now.subsec_millis())
+    let sequence = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!("{}-{:03}-{}-{sequence}-{flow}", now.as_secs(), now.subsec_millis(), std::process::id())
+}
+
+#[cfg(test)]
+mod id_tests {
+    #[test]
+    fn simultaneous_runs_have_distinct_journals_and_evidence_directories() {
+        let ids = std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..64).map(|_| scope.spawn(|| super::run_id("review"))).collect();
+            handles.into_iter().map(|h| h.join().unwrap()).collect::<std::collections::BTreeSet<_>>()
+        });
+        assert_eq!(ids.len(), 64);
+    }
 }

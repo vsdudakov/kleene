@@ -62,7 +62,8 @@ to = "merge"
 [[rules]]
 from = "split"
 to = "work"
-note = "Now do the task."
+note = "The planning stage is over. Execute the task now using the available tools; do not return another plan."
+require_tool = true
 
 [[rules]]
 from = "merge"

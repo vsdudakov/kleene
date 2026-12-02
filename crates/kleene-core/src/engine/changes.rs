@@ -25,8 +25,13 @@ impl Changes {
     /// Keeps `path` as it is now, before an edit may change it.
     pub fn keep(&mut self, root: &Path, path: &str) {
         let now = fs::read_to_string(root.join(path)).ok();
-        self.originals.entry(path.to_string()).or_insert_with(|| now.clone());
-        self.checkpoint.entry(path.to_string()).or_insert(now);
+        self.record_before(path, now);
+    }
+
+    /// A command changed a file: retain its observed pre-command contents.
+    pub fn record_before(&mut self, path: &str, before: Option<String>) {
+        self.originals.entry(path.to_string()).or_insert_with(|| before.clone());
+        self.checkpoint.entry(path.to_string()).or_insert(before);
     }
 
     /// Puts the files of the last checkpoint back; returns which.

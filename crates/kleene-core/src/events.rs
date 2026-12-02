@@ -81,6 +81,9 @@ pub enum Event {
         id: u64,
         units: Vec<crate::split::Unit>,
     },
+    UnitsWaiting {
+        count: usize,
+    },
     /// The model asked for a background agent: the harness starts (or
     /// queues) it and answers [`Answer::Text`] with its id under this id, or
     /// [`Answer::No`] with why not.

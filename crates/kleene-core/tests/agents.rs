@@ -171,7 +171,23 @@ fn cancelling_a_queued_run_takes_it_out_of_the_queue() {
     model.open();
     let mut events = Vec::new();
     until(&mut agents, &mut events, |ag| status(ag, a) == AgentStatus::Done);
-    assert!(agents.transcript(b).is_empty());
+    assert_eq!(agents.last_result(b).unwrap().status, kleene_core::Status::Cancelled);
+    assert!(!agents.transcript(b).iter().any(|e| matches!(e, Event::RunStarted { .. })));
+    assert!(events.iter().any(|(id, e)| *id == b && matches!(e, Event::RunFinished { .. })));
+}
+
+#[test]
+fn cancelling_a_parent_reaches_queued_children_and_returns_terminal_results() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut agents, _model) = agents(tmp.path(), 1);
+    let root = agents.start("chat", "parent", None);
+    let child = agents.start("chat", "child", Some(root));
+    assert_eq!(status(&agents, child), AgentStatus::Queued);
+    agents.cancel(root);
+    let mut events = Vec::new();
+    until(&mut agents, &mut events, |ag| ag.last_result(root).is_some());
+    assert_eq!(agents.last_result(root).unwrap().status, kleene_core::Status::Cancelled);
+    assert_eq!(agents.last_result(child).unwrap().status, kleene_core::Status::Cancelled);
 }
 
 /// Asks for an agent, then for its result, then answers.

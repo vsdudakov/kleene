@@ -17,9 +17,10 @@ would duplicate these rules and could disagree about cancellation or ownership.
 
 ## Decision
 
-Introduce a common dependency planner and executor, with flow-specific ways to
-describe work and accept its result. This is the target design, not a description
-of capabilities already implemented.
+Use a common dependency planner and executor, with flow-specific ways to describe
+work and accept its result. The model proposes semantic responsibilities; code
+validates the proposal against a bounded source graph and explicit access scopes.
+The graph supplies evidence and constraints, not the meaning of the task.
 
 1. Build a graph from the files and symbols a task touches, their dependencies,
    callers, and shared contracts. Preserve edge provenance and uncertainty.
@@ -28,6 +29,10 @@ of capabilities already implemented.
 2. A work unit declares its goal, flow, immutable input baseline, read context,
    write scope, dependencies, acceptance checks, and resource allowance. The
    planner validates these declarations before execution.
+   Review requests one closed-schema proposal containing at most four goals,
+   files and dependencies. Work and exploration provide their semantic plans to
+   the same validator. The engine checks coverage, resolves scopes, adds shared
+   context, and combines dependent units; it never executes a model plan verbatim.
 3. Read-only units may overlap in context. Give each review branch its actual
    portion of the original diff and the contracts crossing its boundary.
    A copied working tree must not turn every existing file into a new addition.
@@ -35,15 +40,38 @@ of capabilities already implemented.
    cycles are combined or ordered; independent units may run concurrently.
    A dependent writer must see accepted predecessor changes, not a stale sibling
    snapshot. Unknown coupling falls back to a conservative plan.
-5. Apply one shared concurrency and resource policy. Split output allowances
-   according to work size rather than multiplying a full-task budget by the
-   worker count. Cancellation reaches every child; usage and waiting are counted.
+5. Apply one shared concurrency policy. Each branch inherits its flow's bounded
+   output allowance so it can complete its own analysis. Cancellation reaches
+   every child; total usage and waiting are counted.
 6. Each flow owns final acceptance. Review reconciles candidates, checks boundaries,
    and removes duplicates. Changing flows verify the combined result before
    publishing it. An unfinished child cannot silently disappear from a successful
    parent result.
 7. The terminal, ordinary headless commands, JSON mode, and benchmark use the same
    executor. Transport choice must not silently disable parallel execution.
+
+## Implementation and acceptance
+
+The first implementation supports review, work, fix and explore. Dependencies
+between writers are combined, including cycles; there is no scheduler that runs
+a dependent writer against an earlier sibling's patch. Unresolved symbol links
+keep writers together. Read-only units can share source. This conservative policy
+avoids treating missing index edges as proof of independence.
+
+Review branches carry parsed original hunks independently of private Git
+metadata. Large semantic groups are refined by changed functions into at most
+eight units, queued under the shared concurrency cap. Each inherits the review
+flow's `max` analysis allowance (16,384 tokens by default), followed by at most
+one 8,192-token finalization attempt at `none` effort if needed. An earlier shared
+pool limited eight branches to 4,096 tokens each and repeatedly cut off valid
+analysis. The larger per-branch allowance increases worst-case total cost; it
+is a ceiling, not a requirement to consume all tokens.
+While they run, the parent gathers context for final report validation. A failed
+or cancelled branch prevents successful parent completion. The JSON transport
+wraps child events with agent IDs and reserves the outer completion for the root;
+the benchmark includes child usage in task cost.
+
+The proposal remains open until the model-backed quality gates below pass.
 
 The current starting points are [split units](../../crates/kleene-core/src/split.rs),
 [split/merge harness](../../crates/kleene-core/src/engine/harness/split.rs),

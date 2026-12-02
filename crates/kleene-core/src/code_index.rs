@@ -85,7 +85,7 @@ impl AstIndex {
 
     fn ask(&self, args: &[&str]) -> Option<String> {
         self.wait_ready();
-        let cmd = process::program("ast-index", args, &self.root);
+        let cmd = index_command(&self.root, args);
         let out = process::run(cmd, LOOKUP_TIMEOUT, &Interrupt::default()).ok()?;
         out.success().then_some(out.text)
     }
@@ -95,16 +95,30 @@ impl AstIndex {
     }
 }
 
+/// Keep ephemeral projects off the user's shared cache-layout lease. The same
+/// project reuses its cache for builds and lookups; isolated copies own theirs.
+fn index_command(root: &Path, args: &[&str]) -> std::process::Command {
+    let mut command = process::program("ast-index", args, root);
+    let isolated = root.join(".kleene/isolated").is_file();
+    if isolated || std::env::var_os("AST_INDEX_CACHE_DIR").is_none() {
+        command.env("AST_INDEX_CACHE_DIR", root.join(".kleene/index-cache"));
+    }
+    if isolated {
+        command.env_remove("AST_INDEX_DB_PATH");
+    }
+    command
+}
+
 /// `ast-index update`, and `rebuild` when it says there is no index yet.
 fn update_or_rebuild(root: &Path) {
     let quiet = Interrupt::default();
-    let update = process::run(process::program("ast-index", &["update"], root), BUILD_TIMEOUT, &quiet);
+    let update = process::run(index_command(root, &["update"]), BUILD_TIMEOUT, &quiet);
     let missing = match &update {
         Ok(out) => !out.success() || out.text.to_lowercase().contains("not found"),
         Err(_) => return,
     };
     if missing {
-        let _ = process::run(process::program("ast-index", &["rebuild"], root), BUILD_TIMEOUT, &quiet);
+        let _ = process::run(index_command(root, &["rebuild"]), BUILD_TIMEOUT, &quiet);
     }
 }
 

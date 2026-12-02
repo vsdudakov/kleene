@@ -73,13 +73,13 @@ def run(fixture, output, binary, request, timeout):
         root = materialize(fixture, Path(temp) / "project")
         before = git(root, "diff", "--binary", "--full-index", "HEAD")
         command = [str(Path(binary).resolve()), "--root", str(root), "run", "--flow", "review", "--json", request]
-        try:
-            result = subprocess.run(command, capture_output=True, timeout=timeout, check=False)
-            stdout, stderr, code = result.stdout, result.stderr, result.returncode
-        except subprocess.TimeoutExpired as error:
-            stdout, stderr, code = error.stdout or b"", error.stderr or b"", 124
-        (output / "events.jsonl").write_bytes(stdout)
-        (output / "stderr.txt").write_bytes(stderr)
+        with (output / "events.jsonl").open("wb") as events_file, (output / "stderr.txt").open("wb") as errors_file:
+            try:
+                result = subprocess.run(command, stdout=events_file, stderr=errors_file, timeout=timeout, check=False)
+                code = result.returncode
+            except subprocess.TimeoutExpired:
+                code = 124
+        stdout = (output / "events.jsonl").read_bytes()
         unchanged = before == git(root, "diff", "--binary", "--full-index", "HEAD")
         unexpected = [p for p in git(root, "ls-files", "--others", "--exclude-standard").decode().splitlines()
                       if not p.startswith(".kleene/")]
@@ -100,7 +100,7 @@ def run(fixture, output, binary, request, timeout):
         verdict = {"exit_code": code, "status": result.get("status", "incomplete"),
                    "binary_sha256": binary_hash, "model": os.environ.get("KLEENE_MODEL", "inkling-2-mini"), "request": request,
                    "source_unchanged": unchanged and not unexpected, "answers": len(answers),
-                   "event_errors": event_errors,
+                   "event_errors": event_errors, "reason": result.get("reason"),
                    "stats": result.get("stats", {}), "fixture": json.loads((fixture / "manifest.json").read_text())}
         expected = fixture / "expected.json"
         if expected.exists():

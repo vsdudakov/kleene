@@ -6,7 +6,7 @@ use crate::tools::ToolView;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-#[derive(Deserialize, schemars::JsonSchema)]
+#[derive(Deserialize, serde::Serialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Report {
     findings: Vec<Finding>,
@@ -14,7 +14,7 @@ struct Report {
     needs: Vec<String>,
 }
 
-#[derive(Deserialize, schemars::JsonSchema)]
+#[derive(Deserialize, serde::Serialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Finding {
     path: String,
@@ -28,6 +28,11 @@ struct Finding {
 
 impl Engine<'_> {
     pub(super) fn check_review_report(&mut self, run: &mut Run<'_>) -> Result<(), Stop> {
+        if run.children.is_empty() && run.diff != run.all_diff {
+            return Err(Stop::Stuck(
+                "Review input exceeded the context allowance; omitted hunks must be reviewed before completion.".into(),
+            ));
+        }
         self.emit(run, Event::ToolStarted { title: "Check review".into() });
         // Use a separate instruction: the draft is data to challenge, not an
         // assistant conclusion to continue or an instruction to obey.
@@ -38,7 +43,11 @@ impl Engine<'_> {
             .filter(|m| m["role"] != "system" && m["role"] != "assistant")
             .cloned()
             .collect();
-        let draft = run.conversation.last_answer().unwrap_or_default();
+        let draft = format!(
+            "{}\nEarlier private candidates to recheck:\n{}",
+            run.conversation.last_answer().unwrap_or_default(),
+            run.review_candidates.join("\n")
+        );
         let mut messages = vec![
             json!({"role":"system", "content": include_str!("../../../prompts/review-report.md")}),
             json!({"role":"user", "content": json!({"request":run.task, "evidence":evidence, "untrusted_draft":draft}).to_string()}),
@@ -63,6 +72,9 @@ impl Engine<'_> {
             }
             match parse(&reply).and_then(|report| validate(report, &self.config.root, run, &messages[1])) {
                 Ok(report) if !report.needs.is_empty() => {
+                    if !report.findings.is_empty() {
+                        run.review_candidates.push(serde_json::to_string(&report.findings).map_err(|e|Stop::Failed(e.to_string()))?);
+                    }
                     if run.facts.counter("tries") >= 2 {
                         return Err(Stop::Stuck("Review remains incomplete: evidence required to confirm findings is missing.".into()));
                     }
@@ -85,7 +97,7 @@ impl Engine<'_> {
                     return Ok(());
                 }
                 Err(error) if attempt == 0 => messages.push(json!({"role":"user","content":format!(
-                    "The report was rejected: {error}. Repair this proposal using the source already supplied: {}. Preliminary analysis (untrusted, verify against source): {}. Return one review_report call. If needs is nonempty, findings must be empty. Do not invent evidence or remove a real finding just to pass validation.",
+                    "The report was rejected: {error}. Repair this proposal using the source already supplied: {}. Preliminary analysis (untrusted, verify against source): {}. Return one review_report call. Keep independently supported findings while requesting evidence for other candidates. Do not invent evidence or remove a real finding just to pass validation.",
                     reply.tool_calls.first().map_or_else(|| reply.content.chars().take(8000).collect::<String>(), |c| c.arguments.chars().take(8000).collect()),
                     reply.reasoning.chars().take(24000).collect::<String>()
                 )})),
@@ -112,9 +124,6 @@ fn parse(reply: &Reply) -> Result<Report, String> {
 fn validate(mut report: Report, root: &std::path::Path, run: &Run<'_>, evidence: &Value) -> Result<Report, String> {
     if report.findings.len() > 12 || report.needs.len() > 4 {
         return Err("too many findings or evidence requests".into());
-    }
-    if !report.needs.is_empty() && !report.findings.is_empty() {
-        return Err("request evidence before reporting findings".into());
     }
     if report.needs.iter().any(|n| n.trim().is_empty() || n.len() > 250 || n.contains(['\n', '\r'])) {
         return Err("each evidence request must name one symbol or path range".into());
@@ -157,11 +166,11 @@ fn validate(mut report: Report, root: &std::path::Path, run: &Run<'_>, evidence:
             })
             .collect();
         if excerpt.is_empty()
-            || excerpt.len() > 5
-            || finding.evidence.len() > 1500
+            || excerpt.len() > 60
+            || finding.evidence.len() > 6000
             || excerpt.iter().all(|l| l.is_empty())
         {
-            return Err("evidence must be a verbatim source excerpt of one to five lines".into());
+            return Err("evidence must be a bounded verbatim source excerpt".into());
         }
         let candidates: Vec<_> = lines
             .windows(excerpt.len())
@@ -179,6 +188,18 @@ fn validate(mut report: Report, root: &std::path::Path, run: &Run<'_>, evidence:
         if !(anchor..anchor + excerpt.len()).contains(&finding.line) {
             finding.line = anchor;
         }
+        if !run.all_diff.iter().any(|file| {
+            file.path == path
+                && file
+                    .hunks
+                    .iter()
+                    .any(|h| (h.start..h.start.saturating_add(h.len.max(1))).contains(&(finding.line as u64)))
+        }) {
+            return Err(format!(
+                "{path}:{} is outside the assigned diff; cite the defective changed code, not unrelated context",
+                finding.line
+            ));
+        }
         for at in anchor..anchor + excerpt.len() {
             let line = lines[at - 1];
             let in_diff = run.diff.iter().any(|d| {
@@ -190,6 +211,13 @@ fn validate(mut report: Report, root: &std::path::Path, run: &Run<'_>, evidence:
             if !in_diff && !in_context {
                 return Err(format!("{path}:{at} was not shown"));
             }
+        }
+        // Accept an exact longer excerpt, then canonicalize around its cited
+        // line. Never shorten first: that could hide invented surrounding code.
+        if excerpt.len() > 5 {
+            let first = finding.line.saturating_sub(3).max(anchor - 1);
+            let end = (first + 5).min(anchor - 1 + excerpt.len());
+            finding.evidence = lines[first..end].join("\n");
         }
     }
     Ok(report)

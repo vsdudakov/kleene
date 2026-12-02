@@ -67,7 +67,13 @@ pub fn spawn(mut session: Session) -> Handle {
     let worker_interrupt = interrupt.clone();
     let thread = thread::spawn(move || {
         let mode = session.config().mode;
-        let mut io = ChannelIo { events: event_tx, commands: command_rx, queued: VecDeque::new(), mode };
+        let mut io = ChannelIo {
+            events: event_tx,
+            commands: command_rx,
+            queued: VecDeque::new(),
+            mode,
+            interrupt: worker_interrupt.clone(),
+        };
         while let Some(command) = io.next_command() {
             match command {
                 Command::Shutdown => break,
@@ -84,6 +90,7 @@ pub fn spawn(mut session: Session) -> Handle {
 }
 
 struct ChannelIo {
+    interrupt: Interrupt,
     events: Sender<Event>,
     commands: Receiver<Command>,
     queued: VecDeque<Command>,
@@ -99,7 +106,9 @@ impl ChannelIo {
     fn take(&mut self, command: Command) {
         match command {
             Command::SetMode { mode } => self.mode = mode,
-            Command::Cancel => {}
+            // A queued cancellation may arrive before Session resets the flag
+            // for a new run. Reapply it when commands are drained by that run.
+            Command::Cancel => self.interrupt.raise(),
             other => self.queued.push_back(other),
         }
     }

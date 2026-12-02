@@ -11,10 +11,13 @@ pub fn save<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
     let parent = path.parent().ok_or_else(|| io::Error::other("checkpoint requires a parent directory"))?;
     fs::create_dir_all(parent)?;
     let temp = path.with_extension("tmp");
-    let mut file = fs::OpenOptions::new().create(true).truncate(true).write(true).mode(0o600).open(&temp)?;
-    serde_json::to_writer(&mut file, value)?;
-    file.flush()?;
-    file.sync_all()?;
+    let file = fs::OpenOptions::new().create(true).truncate(true).write(true).mode(0o600).open(&temp)?;
+    // Snapshot bytes serialize as many tiny JSON writes. Buffer them before
+    // touching the filesystem; retain the same flush/fsync/rename durability.
+    let mut buffered = io::BufWriter::with_capacity(64 * 1024, file);
+    serde_json::to_writer(&mut buffered, value)?;
+    buffered.flush()?;
+    buffered.get_ref().sync_all()?;
     fs::rename(temp, path)?;
     fs::File::open(parent)?.sync_all()?;
     Ok(())

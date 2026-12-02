@@ -4,7 +4,7 @@
 use regex::Regex;
 use std::sync::LazyLock;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct FileDiff {
     pub path: String,
     /// The `diff --git` header lines up to the first hunk.
@@ -12,7 +12,7 @@ pub struct FileDiff {
     pub hunks: Vec<Hunk>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Hunk {
     /// The new file's first line and line count (`@@ -a,b +start,len @@`).
     pub start: u64,
@@ -142,6 +142,31 @@ pub fn outline_symbols(outline: &[String]) -> Vec<Symbol> {
 pub fn changed(symbols: &[Symbol], hunks: &[Hunk]) -> Vec<Symbol> {
     let mut out: Vec<Symbol> = Vec::new();
     for h in hunks {
+        let mut line = h.start;
+        let mut edited = std::collections::BTreeSet::new();
+        for text in h.text.lines().filter(|text| !text.starts_with("@@")) {
+            match text.as_bytes().first() {
+                Some(b'+') => {
+                    edited.insert(line);
+                    line += 1;
+                }
+                Some(b'-') => {
+                    edited.insert(line);
+                }
+                Some(b' ') => line += 1,
+                _ => {}
+            }
+        }
+        if !edited.is_empty() {
+            for line in edited {
+                if let Some(symbol) = symbols.iter().filter(|s| s.line <= line).max_by_key(|s| s.line)
+                    && !out.contains(symbol)
+                {
+                    out.push(symbol.clone());
+                }
+            }
+            continue;
+        }
         let end = h.start + h.len.max(1);
         let enclosing = symbols.iter().filter(|s| s.line <= h.start).max_by_key(|s| s.line);
         let inside = symbols.iter().filter(|s| s.line > h.start && s.line < end);
@@ -182,6 +207,15 @@ mod tests {
         assert!(shown[0].hunks[0].text.contains("skip(1)"));
         assert_eq!(left, ["src/cart.rs (1 of 2 hunks, 3 lines)", "README.md (1 of 1 hunks, 3 lines)"]);
         assert_eq!(select(&files, 10_000).1.len(), 0);
+    }
+
+    #[test]
+    fn unchanged_neighbor_functions_in_hunk_context_do_not_expand_review_scope() {
+        let symbols = vec![Symbol { line: 1, name: "unrelated".into() }, Symbol { line: 5, name: "changed".into() }];
+        let files = parse(
+            "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1,7 +1,7 @@\n fn unrelated() {\n     1;\n }\n \n fn changed() {\n-    old();\n+    new();\n }\n",
+        );
+        assert_eq!(changed(&symbols, &files[0].hunks), [symbols[1].clone()]);
     }
 
     #[test]

@@ -265,7 +265,7 @@ impl App {
             let lines = render::event(e, self.options());
             self.print(&lines)?;
         } else {
-            self.notify(id, e);
+            self.notify(id, e)?;
         }
         let free = self.ui.get(&id).is_some_and(|u| u.busy.is_none());
         if free && let Some(next) = self.ui.get_mut(&id).filter(|u| !u.queued.is_empty()).map(|u| u.queued.remove(0)) {
@@ -275,17 +275,27 @@ impl App {
     }
 
     /// One line about what a background agent did that needs a look.
-    fn notify(&mut self, id: AgentId, e: &Event) {
+    fn notify(&mut self, id: AgentId, e: &Event) -> Result<()> {
         let name = self.name(id);
         match e {
             Event::PermissionAsked { .. } | Event::PersonAsked { .. } => {
                 self.flash(&format!("agent {name} needs you — ↓ to answer"));
             }
             Event::RunFinished { result } => {
+                let text = format!(
+                    "Agent \"{name}\" {} · {:.1}s — ↓ to inspect",
+                    result.status.word(),
+                    result.stats.elapsed_ms as f64 / 1000.0
+                );
+                self.print(&render::event(
+                    &Event::Note { tone: kleene_core::events::Tone::Info, text },
+                    self.options(),
+                ))?;
                 self.flash(&format!("agent {name}: {} — ↓ to see it", result.status.word()));
             }
             _ => {}
         }
+        Ok(())
     }
 
     fn on_key(&mut self, key: KeyEvent) -> Result<()> {
@@ -709,6 +719,11 @@ fn track(ui: &mut AgentUi, e: &Event) {
         Event::ToolStarted { title } => {
             if let Some(b) = &mut ui.busy {
                 b.tool = Some(title.clone());
+            }
+        }
+        Event::UnitsWaiting { count } => {
+            if let Some(b) = &mut ui.busy {
+                b.tool = Some(format!("Waiting for {count} background agents"));
             }
         }
         Event::ToolFinished { view, .. } => {

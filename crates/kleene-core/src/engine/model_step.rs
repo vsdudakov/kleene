@@ -182,10 +182,14 @@ impl Engine<'_> {
         };
         let mut reply = self.ask_once(&request, run)?;
         let truncated = reply.finish.as_deref() == Some("length");
-        let empty = reply.content.trim().is_empty() && reply.tool_calls.is_empty();
+        let marker_only = run.reviewing
+            && !reply.content.trim().is_empty()
+            && reply.content.lines().all(|line| line.trim().is_empty() || line.trim().starts_with("Outcome:"));
+        let empty = (reply.content.trim().is_empty() || marker_only) && reply.tool_calls.is_empty();
         if (truncated || empty) && !reply.interrupted && !self.interrupt.is_raised() {
             let mut recovery_messages = messages.clone();
             if step.tools.is_empty() || empty {
+                let final_tokens = request.max_tokens.min(if run.reviewing { 8192 } else { 4096 });
                 self.emit(run, Event::Note {
                     tone: Tone::Warning,
                     text: "Model did not finish its answer. Asking once for a concise result without further reasoning.".into(),
@@ -197,8 +201,11 @@ impl Engine<'_> {
                     // fresh none-effort pass would otherwise discard all of it.
                     // Trade the unused output allowance for bounded notes, not
                     // more context or another deep reasoning pass.
-                    let allowance = request.max_tokens.saturating_sub(request.max_tokens.min(4096));
-                    let limit = (allowance as usize * 3).saturating_sub(512);
+                    let source_tokens =
+                        crate::budget::estimate_tokens(&serde_json::to_string(&recovery_messages).unwrap_or_default());
+                    let allowance =
+                        self.config.budget.context_tokens.saturating_sub(source_tokens + final_tokens as usize + 512);
+                    let limit = allowance.min(8000) * 3;
                     let notes: String = reply.reasoning.chars().take(limit).collect();
                     if !notes.is_empty() {
                         recovery_messages.push(serde_json::json!({"role":"user", "content":serde_json::json!({
@@ -210,7 +217,7 @@ impl Engine<'_> {
                 }
                 request.messages = &recovery_messages;
                 request.effort = Effort::None;
-                request.max_tokens = request.max_tokens.min(4096);
+                request.max_tokens = final_tokens;
             } else {
                 self.emit(
                     run,

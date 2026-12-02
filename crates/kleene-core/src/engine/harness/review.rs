@@ -48,55 +48,61 @@ impl Engine<'_> {
             self.check(run)?;
         }
         self.emit(run, Event::ToolStarted { title: "Diff".into() });
-        let uncommitted = self.git(&["diff", "-U5", "HEAD"]).unwrap_or_default();
-        let (what, text) = if uncommitted.trim().is_empty() {
-            let base = named_base(&run.task).unwrap_or_else(|| self.default_branch());
-            let range = format!("{base}...HEAD");
-            let text = self.git(&["diff", "-U5", &range]).unwrap_or_default();
-            (format!("the branch against {base}"), text)
+        let (what, mut files) = if let Some(input) = self.unit.and_then(|u| u.review_input.as_ref()) {
+            ("the original assigned changes".to_string(), input.clone())
         } else {
-            ("the uncommitted changes".to_string(), uncommitted)
-        };
-        let mut files = diff::parse(&text);
-        // A new module is absent from git diff until staged; review it as an
-        // addition without staging or changing the user's index.
-        if let Some(untracked) = self.git(&["ls-files", "--others", "--exclude-standard", "-z"]) {
-            for path in untracked.split('\0').filter(|p| !p.is_empty()) {
-                if crate::artifacts::snapshot::generated_path(path) || files.iter().any(|f| f.path == path) {
-                    continue;
+            let uncommitted = self.git(&["diff", "-U5", "HEAD"]).unwrap_or_default();
+            let (what, text) = if uncommitted.trim().is_empty() {
+                let base = named_base(&run.task).unwrap_or_else(|| self.default_branch());
+                let range = format!("{base}...HEAD");
+                let text = self.git(&["diff", "-U5", &range]).unwrap_or_default();
+                (format!("the branch against {base}"), text)
+            } else {
+                ("the uncommitted changes".to_string(), uncommitted)
+            };
+            let mut files = diff::parse(&text);
+            // A new module is absent from git diff until staged; review it as an
+            // addition without staging or changing the user's index.
+            if let Some(untracked) = self.git(&["ls-files", "--others", "--exclude-standard", "-z"]) {
+                for path in untracked.split('\0').filter(|p| !p.is_empty()) {
+                    if crate::artifacts::snapshot::generated_path(path) || files.iter().any(|f| f.path == path) {
+                        continue;
+                    }
+                    let Ok((_, full)) = crate::workspace::paths::contained(&self.config.root, path) else {
+                        continue;
+                    };
+                    let Ok(meta) = std::fs::metadata(&full) else {
+                        continue;
+                    };
+                    if !meta.is_file() || meta.len() > self.config.limits.max_file_bytes {
+                        continue;
+                    }
+                    let Ok(source) = std::fs::read_to_string(full) else {
+                        continue;
+                    };
+                    let lines = source.lines().count() as u64;
+                    files.push(diff::FileDiff {
+                        path: path.into(),
+                        header: format!("diff --git a/{path} b/{path}\nnew file\n"),
+                        hunks: vec![diff::Hunk {
+                            start: 1,
+                            len: lines,
+                            text: format!(
+                                "@@ -0,0 +1,{lines} @@\n{}",
+                                source.lines().fold(String::new(), |mut out, line| {
+                                    out.push('+');
+                                    out.push_str(line);
+                                    out.push('\n');
+                                    out
+                                })
+                            ),
+                        }],
+                    });
                 }
-                let Ok((_, full)) = crate::workspace::paths::contained(&self.config.root, path) else {
-                    continue;
-                };
-                let Ok(meta) = std::fs::metadata(&full) else {
-                    continue;
-                };
-                if !meta.is_file() || meta.len() > self.config.limits.max_file_bytes {
-                    continue;
-                }
-                let Ok(source) = std::fs::read_to_string(full) else {
-                    continue;
-                };
-                let lines = source.lines().count() as u64;
-                files.push(diff::FileDiff {
-                    path: path.into(),
-                    header: format!("diff --git a/{path} b/{path}\nnew file\n"),
-                    hunks: vec![diff::Hunk {
-                        start: 1,
-                        len: lines,
-                        text: format!(
-                            "@@ -0,0 +1,{lines} @@\n{}",
-                            source.lines().fold(String::new(), |mut out, line| {
-                                out.push('+');
-                                out.push_str(line);
-                                out.push('\n');
-                                out
-                            })
-                        ),
-                    }],
-                });
             }
-        }
+
+            (what, files)
+        };
 
         if let Some(only) = only_files(&run.task) {
             files.retain(|f| only.contains(&f.path));
@@ -108,6 +114,7 @@ impl Engine<'_> {
             run.summary = Some(format!("No changes to review in {what}."));
             return Ok(());
         }
+        run.all_diff.clone_from(&files);
         let (shown, left_out) = diff::select(&files, self.source_chars());
         let (added, removed) = diff::counts(&files);
         let mut message = format!(
@@ -139,12 +146,69 @@ impl Engine<'_> {
     pub(super) fn gather_context(&mut self, run: &mut Run<'_>) {
         self.emit(run, Event::ToolStarted { title: "Context".into() });
         let mut pack = Pack { parts: Vec::new(), room: self.source_chars() / 2 };
+        // Shared contracts remain available after function-level partitioning.
+        // Only run.diff is the branch's review scope; these hunks supply context.
+        let mut context_diff = run.diff.clone();
+        if let Some(unit) = self.unit {
+            for file in &unit.review_context {
+                let mut shared = file.clone();
+                shared.hunks.retain(|h| !run.diff.iter().any(|own| own.path == file.path && own.hunks.contains(h)));
+                if !shared.hunks.is_empty() {
+                    context_diff.push(shared);
+                }
+            }
+        }
         let mut touched = Vec::new();
-        for file in &run.diff {
-            let symbols = diff::outline_symbols(&self.index.outline(&file.path));
-            let changed = diff::changed(&symbols, &file.hunks);
+        let mut outlines = std::collections::BTreeMap::new();
+        for file in &context_diff {
+            let symbols = outlines
+                .entry(file.path.clone())
+                .or_insert_with(|| diff::outline_symbols(&self.index.outline(&file.path)));
+            let changed = diff::changed(symbols, &file.hunks);
             self.add_file(&mut pack, &file.path, &changed);
             touched.extend(changed.into_iter().take(MOST_SYMBOLS).map(|s| (file.path.clone(), s)));
+        }
+        // Resolve local helpers from the outline we already have. Repeated
+        // global lookups for standard-library methods cost seconds per name
+        // and can return unrelated same-spelled symbols in a large repository.
+        let mut definitions = std::collections::BTreeSet::new();
+        let mut external = std::collections::BTreeSet::new();
+        for file in &context_diff {
+            let rendered = diff::render(std::slice::from_ref(file));
+            for name in diff::called_in_added(std::slice::from_ref(file)).into_iter().take(32) {
+                if touched.iter().any(|(p, s)| p == &file.path && s.name == name) {
+                    continue;
+                }
+                let local: Vec<_> = outlines[&file.path].iter().filter(|s| s.name == name).collect();
+                if local.is_empty() {
+                    if !rendered.contains(&format!(".{name}(")) {
+                        external.insert(name);
+                    }
+                    continue;
+                }
+                for symbol in local.into_iter().take(2) {
+                    if definitions.len() >= MOST_CALLEES {
+                        break;
+                    }
+                    if definitions.insert((file.path.clone(), symbol.line))
+                        && let Some(part) = numbered_definition(&self.config.root, &file.path, symbol.line, self.index)
+                    {
+                        pack.add(part);
+                    }
+                }
+            }
+        }
+        for name in external.into_iter().take(MOST_CALLEES) {
+            if definitions.len() >= MOST_CALLEES {
+                break;
+            }
+            let hits = self.index.symbol(&name);
+            if let [hit] = hits.as_slice()
+                && definitions.insert((hit.path.clone(), hit.line))
+                && let Some(part) = numbered_definition(&self.config.root, &hit.path, hit.line, self.index)
+            {
+                pack.add(part);
+            }
         }
         for (path, s) in &touched {
             let callers: Vec<String> = self
@@ -159,21 +223,13 @@ impl Engine<'_> {
                 pack.add(format!("Where `{}` is used:\n{}", s.name, callers.join("\n")));
             }
         }
-        let shown: Vec<String> = run.diff.iter().map(|f| f.path.clone()).collect();
-        for name in diff::called_in_added(&run.diff).into_iter().take(MOST_CALLEES) {
-            for hit in self.index.symbol(&name).into_iter().filter(|h| !shown.contains(&h.path)).take(1) {
-                if let Some(part) = numbered_definition(&self.config.root, &hit.path, hit.line) {
-                    pack.add(part);
-                }
-            }
-        }
         for part in literal_usages(&self.config.root, &run.diff) {
             pack.add(part);
         }
         let names: Vec<&str> = touched.iter().map(|(_, s)| s.name.as_str()).collect();
         if !pack.parts.is_empty() {
             let block = format!(
-                "\n\nThe code the changes touch, as it is now (lines numbered). This is everything the review needs; \
+                "\n\nThe code the changes touch, as it is now (lines numbered). This context is bounded, not exhaustive; \
                  look things up only if a finding depends on code not shown.\n\n{}",
                 pack.parts.join("\n\n")
             );
@@ -193,7 +249,7 @@ impl Engine<'_> {
         }
         pack.add(format!("### {path} outline\n{}", self.index.outline(path).join("\n")));
         for s in changed {
-            if let Some(part) = numbered_definition(&self.config.root, path, s.line) {
+            if let Some(part) = numbered_definition(&self.config.root, path, s.line, self.index) {
                 pack.add(part);
             }
         }
@@ -210,6 +266,12 @@ impl Engine<'_> {
         }
         run.draft =
             Some(format!("Here is what you asked for:\n\n{}\n\nNow write the review.", pack.parts.join("\n\n")));
+        if !run.review_candidates.is_empty() {
+            run.draft.as_mut().expect("fetch draft").push_str(&format!(
+                "\n\nEarlier private candidates, still to verify against source:\n{}",
+                run.review_candidates.join("\n")
+            ));
+        }
         let view = ToolView::Summary(format!("{} fetched", needs.len()));
         self.emit(run, Event::ToolFinished { title: "Fetch".into(), ok: true, view });
     }
@@ -322,7 +384,22 @@ pub fn resolve_need(
     read_lines: usize,
 ) -> String {
     let need = need.trim().trim_matches('`');
-    let (path, range) = need.split_once(':').map_or((need, None), |(p, r)| (p, Some(r)));
+    // Small models often append an explanation after a valid path/range.
+    // Parse the location, not the explanation; otherwise a requested 495-518
+    // silently becomes the first 200 lines and the same evidence is requested again.
+    let location = need
+        .split(" (`")
+        .next()
+        .unwrap_or(need)
+        .split(" (")
+        .next()
+        .unwrap_or(need)
+        .split(" with ")
+        .next()
+        .unwrap_or(need)
+        .trim()
+        .trim_matches('`');
+    let (path, range) = location.split_once(':').map_or((location, None), |(p, r)| (p, Some(r)));
     let full = root.join(path.trim());
     if !path.trim().is_empty()
         && full.is_file()
@@ -330,21 +407,56 @@ pub fn resolve_need(
         && let Ok(text) = std::fs::read_to_string(&full)
     {
         let lines: Vec<&str> = text.lines().collect();
+        if let Some(name) = range.and_then(|r| r.split_whitespace().next()).filter(|name| IDENTIFIER.is_match(name)) {
+            let outline = index.outline(path);
+            let definitions: Vec<_> = diff::outline_symbols(&outline)
+                .into_iter()
+                .filter(|symbol| symbol.name == name || symbol.name == name.rsplit("::").next().unwrap_or(name))
+                .filter_map(|symbol| numbered_definition(root, path, symbol.line, index))
+                .collect();
+            return if definitions.is_empty() {
+                format!("No symbol `{name}` in {path}. Outline:\n{}", outline.join("\n"))
+            } else {
+                definitions.join("\n\n")
+            };
+        }
         let (from, to) = range
             .and_then(|r| {
                 let (a, b) = r.split_once('-').unwrap_or((r, r));
                 Some((a.trim().parse::<usize>().ok()?.saturating_sub(1), b.trim().parse::<usize>().ok()?))
             })
             .unwrap_or((0, lines.len()));
-        let to = to.min(lines.len()).min(from + read_lines);
-        return format!("### {path}\n```\n{}\n```", numbered(&lines, from, to));
+        let to = to.min(lines.len()).min(from.saturating_add(read_lines));
+        if from >= lines.len() {
+            return format!(
+                "{path} has {} lines; the requested range starts beyond it. Outline:\n{}",
+                lines.len(),
+                index.outline(path).join("\n")
+            );
+        }
+        let more = if to < lines.len() && range.is_none() {
+            format!(
+                "\nShowing lines {}-{to} of {}. Request an exact symbol or range for the rest.\nOutline:\n{}",
+                from + 1,
+                lines.len(),
+                index.outline(path).join("\n")
+            )
+        } else {
+            String::new()
+        };
+        return format!("### {path}\n```\n{}\n```{more}", numbered(&lines, from, to));
     }
     let literal = need.trim_matches(|c| c == '"' || c == '\'');
     let mut said = String::new();
-    if IDENTIFIER.is_match(need) {
-        let name = need.rsplit("::").next().unwrap_or(need);
-        let parts: Vec<String> =
-            index.symbol(name).iter().take(2).filter_map(|h| numbered_definition(root, &h.path, h.line)).collect();
+    let symbol = location.split_whitespace().next().unwrap_or(location).trim_matches('`');
+    if !need.starts_with(['"', '\'']) && IDENTIFIER.is_match(symbol) {
+        let name = symbol.rsplit("::").next().unwrap_or(symbol);
+        let parts: Vec<String> = index
+            .symbol(name)
+            .iter()
+            .take(2)
+            .filter_map(|h| numbered_definition(root, &h.path, h.line, index))
+            .collect();
         if !parts.is_empty() {
             return parts.join("\n\n");
         }
@@ -380,18 +492,58 @@ fn numbered(lines: &[&str], from: usize, to: usize) -> String {
     (from..to.min(lines.len())).map(|i| format!("{:>width$} | {}", i + 1, lines[i])).collect::<Vec<_>>().join("\n")
 }
 
-fn numbered_definition(root: &std::path::Path, path: &str, line: u64) -> Option<String> {
+fn numbered_definition(
+    root: &std::path::Path,
+    path: &str,
+    line: u64,
+    index: &dyn crate::code_index::CodeIndex,
+) -> Option<String> {
     let text = std::fs::read_to_string(root.join(path)).ok()?;
     let lines: Vec<&str> = text.lines().collect();
-    let (first, end) = context::definition_span(&lines, line)?;
-    Some(format!("### {path}:{line}\n```\n{}\n```", numbered(&lines, first, end)))
+    let (first, _) = context::definition_span(&lines, line)?;
+    let at = usize::try_from(line).ok()?.checked_sub(1)?;
+    let indent = |text: &str| text.len() - text.trim_start().len();
+    let boundary = diff::outline_symbols(&index.outline(path))
+        .iter()
+        .filter_map(|symbol| usize::try_from(symbol.line).ok()?.checked_sub(1))
+        .filter(|next| *next > at && *next < lines.len() && indent(lines[*next]) <= indent(lines[at]))
+        .min()
+        .unwrap_or(lines.len());
+    let end = boundary.min(at.saturating_add(200));
+    let continuation = if end < boundary {
+        format!("\nContext truncated at line {end}; continue with Need: {path}:{}-{}", end + 1, boundary.min(end + 200))
+    } else {
+        String::new()
+    };
+    Some(format!("### {path}:{line}\n```\n{}\n```{continuation}", numbered(&lines, first, end)))
 }
 
 static NEED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)^\s*Need:\s*(.+?)\s*$").expect("valid regex"));
 
 /// What a reply asks the harness to fetch: its `Need:` lines.
 pub fn needs_of(answer: &str) -> Vec<String> {
-    NEED.captures_iter(answer).map(|c| c[1].trim_matches('`').to_string()).take(MOST_NEEDS).collect()
+    let separated = answer.replace("Need:", "\nNeed:");
+    NEED.captures_iter(&separated)
+        .flat_map(|c| {
+            let text = c[1].trim();
+            if text.starts_with(['"', '\'']) {
+                return vec![text.to_string()];
+            }
+            let mut depth = 0_u32;
+            text.split(|ch| {
+                match ch {
+                    '(' => depth += 1,
+                    ')' => depth = depth.saturating_sub(1),
+                    _ => {}
+                }
+                ch == ',' && depth == 0
+            })
+            .map(|part| part.trim().trim_matches('`').to_string())
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+        })
+        .take(MOST_NEEDS)
+        .collect()
 }
 
 #[cfg(test)]
@@ -449,6 +601,58 @@ mod tests {
         // Absent only once both searches came up empty, and said so exactly.
         let said = resolve_need(tmp.path(), "\"Nowhere at all\"", &NoSymbols, 200);
         assert!(said.contains("no match for this exact text in tracked files"), "{said}");
+    }
+
+    #[test]
+    fn a_needed_range_accepts_explanation_and_reports_truncation() {
+        use std::fmt::Write as _;
+        let tmp = tempfile::tempdir().unwrap();
+        let mut source = String::new();
+        for n in 1..=500 {
+            writeln!(source, "source line {n}").unwrap();
+        }
+        std::fs::write(tmp.path().join("module.rs"), source).unwrap();
+        for need in [
+            "module.rs:495-498 (helper implementation)",
+            "module.rs:495-498 (`helper`)",
+            "`module.rs:495-498` (`helper`)",
+        ] {
+            let text = resolve_need(tmp.path(), need, &NoSymbols, 200);
+            assert!(text.contains("495 | source line 495") && text.contains("498 | source line 498"), "{text}");
+            assert!(!text.contains("source line 1\n"), "must not silently fetch the beginning");
+        }
+        assert!(resolve_need(tmp.path(), "module.rs", &NoSymbols, 200).contains("of 500"));
+        assert!(resolve_need(tmp.path(), "module.rs:900-999", &NoSymbols, 200).contains("beyond"));
+    }
+
+    #[test]
+    fn evidence_requests_accept_qualified_symbols_and_do_not_substitute_file_starts() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("module.rs"), "// unrelated header\nfn target() {}\n").unwrap();
+        let text = resolve_need(tmp.path(), "module.rs:target", &NoSymbols, 200);
+        assert!(text.contains("No symbol `target`"));
+        assert!(!text.contains("unrelated header"));
+        let text = resolve_need(tmp.path(), "Config::load_own signature and environment semantics", &NoSymbols, 200);
+        assert!(text.contains("No symbol named `load_own`"));
+        assert_eq!(needs_of("Need: module.rs:20-40Need: other.rs:1-5"), ["module.rs:20-40", "other.rs:1-5"]);
+        assert_eq!(
+            needs_of("Need: module.rs:20-40 (caller, callee), other.rs:1-5"),
+            ["module.rs:20-40 (caller, callee)", "other.rs:1-5"]
+        );
+        assert_eq!(needs_of("Need: \"Send a, b\""), ["\"Send a, b\""]);
+    }
+
+    #[test]
+    fn review_definitions_extend_past_thirty_lines_and_disclose_their_limit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let source = format!("fn long() {{\n{}    tail();\n}}\n", "    body();\n".repeat(70));
+        std::fs::write(tmp.path().join("long.rs"), source).unwrap();
+        assert!(numbered_definition(tmp.path(), "long.rs", 1, &NoSymbols).unwrap().contains("tail();"));
+        std::fs::write(tmp.path().join("long.rs"), format!("fn long() {{\n{}}}\n", "    body();\n".repeat(300)))
+            .unwrap();
+        let context = numbered_definition(tmp.path(), "long.rs", 1, &NoSymbols).unwrap();
+        assert!(context.contains("Context truncated at line 200"));
+        assert!(context.contains("Need: long.rs:201-302"));
     }
 
     #[test]
