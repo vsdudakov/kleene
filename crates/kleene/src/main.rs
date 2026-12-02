@@ -103,6 +103,9 @@ enum Action {
         json: bool,
         #[arg(long)]
         check: Option<String>,
+        /// Files no edit or command may change (repeatable glob).
+        #[arg(long)]
+        protect: Vec<String>,
         task: String,
     },
     /// Run a flow on every task folder of a bench directory, several times.
@@ -185,8 +188,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let result = headless::run(config, "review", &review_task(base.as_deref()));
             Ok(exit(result.status))
         }
-        Some(Action::Run { flow, json, check, task }) => {
-            let config = settings::config(choices(check, Vec::new(), asked));
+        Some(Action::Run { flow, json, check, protect, task }) => {
+            let config = settings::config(choices(check, protect, asked));
             let result = if json {
                 Session::new(config, Vec::new()).run(
                     &flow,
@@ -275,4 +278,29 @@ fn run_bench(
         println!("{name:<12} {:>6} {mean:>7.1}s  {}", format!("{passed}/{total}"), calls.join(","));
     }
     Ok(if all_passed { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+}
+
+#[cfg(test)]
+mod argument_tests {
+    use super::{Action, Cli, Parser};
+
+    #[test]
+    fn headless_runs_accept_multiple_protected_globs() {
+        let cli = Cli::try_parse_from([
+            "kleene",
+            "run",
+            "--flow",
+            "work",
+            "--protect",
+            "tests/*",
+            "--protect",
+            "schema/*",
+            "Implement a feature",
+        ])
+        .unwrap();
+        let Some(Action::Run { protect, .. }) = cli.command else {
+            panic!("expected run");
+        };
+        assert_eq!(protect, ["tests/*", "schema/*"]);
+    }
 }

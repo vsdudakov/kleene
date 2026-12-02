@@ -210,6 +210,9 @@ impl Runner for Process {
         if let Some(check) = &task.check {
             args.extend(["--check".into(), check.clone()]);
         }
+        for glob in &task.protect {
+            args.extend(["--protect".into(), glob.clone()]);
+        }
         args.push(prompt(task));
         let refs: Vec<&str> = args.iter().map(String::as_str).collect();
         let mut cmd = kleene_core::process::program(&self.binary.to_string_lossy(), &refs, dir);

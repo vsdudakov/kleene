@@ -353,6 +353,7 @@ fn review_reporting_requires_real_shown_lines_and_complete_findings() {
     for bad in [
         json!({"path":"price.rs","line":999,"problem":"Wrong price","scenario":"Purchase","fix":"Change price","evidence":"pub fn price() -> u32 { 12 }"}),
         json!({"path":"price.rs","line":1,"problem":"Wrong price","scenario":"Purchase","fix":"Change price","evidence":"invented code"}),
+        json!({"path":"price.rs","line":1,"problem":"Wrong price","scenario":"Purchase","fix":"Change price","evidence":"1 | invented code"}),
         json!({"path":"price.rs","line":1,"problem":"Wrong price","scenario":"","fix":"Change price","evidence":"pub fn price() -> u32 { 12 }"}),
     ] {
         let (_tmp, mut session, _) = review_session(vec![
@@ -428,6 +429,56 @@ fn a_source_checked_finding_is_rendered_once_without_the_draft() {
     assert!(result.answer.contains("Scenario:") && result.answer.contains("Fix:"));
     assert!(!result.answer.contains("Unstructured"));
     assert_eq!(io.events.iter().filter(|e| matches!(e, Event::Answer { .. })).count(), 1);
+}
+
+#[test]
+fn review_accepts_numbered_context_and_keeps_the_citation_inside_the_excerpt() {
+    for evidence in [
+        "1 | // Price for one item\n2 | pub fn price() -> u32 {\n3 |     12 | 0\n4 | }",
+        "// Price for one item\npub fn price() -> u32 {\n    12 | 0\n}",
+    ] {
+        let finding = json!({"path":"price.rs","line":3,"problem":"Wrong price","scenario":"A purchase uses 12 instead of 10","fix":"Restore 10","evidence":evidence});
+        let (tmp, mut session, _) = review_session(vec![
+            Reply { content: "Price regression.".into(), ..Reply::default() },
+            report(json!([finding]), json!([])),
+        ]);
+        fs::write(tmp.path().join("price.rs"), "// Price for one item\npub fn price() -> u32 {\n    12 | 0\n}\n")
+            .unwrap();
+        let result = session.run("review", "Review changes", &mut Recorder::default(), &Interrupt::default());
+        assert_eq!(result.status, Status::Done, "{result:?}");
+        assert!(result.answer.contains("`price.rs:3`"), "the citation stays on the defective line");
+        assert_eq!(result.stats.model_calls, 2, "no model repair for generated line-number formatting");
+    }
+}
+
+#[test]
+fn successful_scratch_commands_do_not_reset_a_coding_tasks_progress_ladder() {
+    let tmp = tempfile::tempdir().unwrap();
+    fs::write(tmp.path().join("state.txt"), "broken\n").unwrap();
+    let mut replies =
+        vec![Reply { content: r#"[{"goal":"Implement state","files":["state.txt"]}]"#.into(), ..Reply::default() }];
+    for n in 1..=3 {
+        replies.push(Reply {
+            tool_calls: vec![call(&n.to_string(), "shell", &json!({"command":format!("python3 -c 'print({n})'")}))],
+            ..Reply::default()
+        });
+    }
+    replies.push(Reply {
+        tool_calls: vec![call("edit", "edit", &json!({"path":"state.txt","old":"broken","new":"fixed"}))],
+        ..Reply::default()
+    });
+    replies.push(Reply { content: "Implemented.".into(), ..Reply::default() });
+    let (mut session, seen) = session(tmp.path(), "grep -q fixed state.txt", replies);
+    let result =
+        session.run("work", "Implement the state in state.txt", &mut Recorder::default(), &Interrupt::default());
+    assert_eq!(result.status, Status::Done, "{result:?}");
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 6);
+    assert!(seen[4].tools.to_string().contains("\"edit\""));
+    assert!(
+        !seen[4].tools.to_string().contains("\"shell\""),
+        "the ladder forces a file change after bounded exploration"
+    );
 }
 
 #[test]

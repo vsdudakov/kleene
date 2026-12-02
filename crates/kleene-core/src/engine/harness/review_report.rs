@@ -146,7 +146,16 @@ fn validate(mut report: Report, root: &std::path::Path, run: &Run<'_>, evidence:
         if finding.line > lines.len() {
             return Err("cited line does not exist".into());
         }
-        let excerpt: Vec<_> = finding.evidence.trim().lines().map(str::trim).collect();
+        let excerpt: Vec<_> = finding
+            .evidence
+            .trim()
+            .lines()
+            .map(|line| {
+                let raw = line.trim();
+                // A literal expression such as `12 | 0` is source too.
+                if lines.iter().any(|source| source.trim() == raw) { raw } else { source_line(raw) }
+            })
+            .collect();
         if excerpt.is_empty()
             || excerpt.len() > 5
             || finding.evidence.len() > 1500
@@ -160,13 +169,17 @@ fn validate(mut report: Report, root: &std::path::Path, run: &Run<'_>, evidence:
             .filter(|(_, ls)| ls.iter().map(|l| l.trim()).eq(excerpt.iter().copied()))
             .map(|(i, _)| i + 1)
             .collect();
-        if !candidates.contains(&finding.line) {
-            let [line] = candidates.as_slice() else {
-                return Err(format!("{}:{} evidence is missing or ambiguous in source", path, finding.line));
-            };
-            finding.line = *line;
+        let anchor = candidates
+            .iter()
+            .copied()
+            .find(|start| (*start..*start + excerpt.len()).contains(&finding.line))
+            .or_else(|| (candidates.len() == 1).then(|| candidates[0]))
+            .ok_or_else(|| format!("{}:{} evidence is missing or ambiguous in source", path, finding.line))?;
+        // The citation may point inside the excerpt, at the defective line.
+        if !(anchor..anchor + excerpt.len()).contains(&finding.line) {
+            finding.line = anchor;
         }
-        for at in finding.line..finding.line + excerpt.len() {
+        for at in anchor..anchor + excerpt.len() {
             let line = lines[at - 1];
             let in_diff = run.diff.iter().any(|d| {
                 d.path == path
@@ -180,6 +193,17 @@ fn validate(mut report: Report, root: &std::path::Path, run: &Run<'_>, evidence:
         }
     }
     Ok(report)
+}
+
+fn source_line(line: &str) -> &str {
+    let line = line.trim();
+    // The model sees `17 | source` in gathered context. Those numbers are
+    // presentation, not part of the file. The remaining code must still
+    // match actual, shown source; no fuzzy or semantic matching is used.
+    match line.split_once(" | ") {
+        Some((number, source)) if number.parse::<usize>().is_ok() => source.trim(),
+        _ => line,
+    }
 }
 
 fn shown_in_file(source: &str, path: &str, numbered: &str) -> bool {
