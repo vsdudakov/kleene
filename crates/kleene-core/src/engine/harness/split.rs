@@ -1,11 +1,10 @@
 //! The split and merge steps: independent units handed to child agents
 //! when it pays, and their results put together.
 
-use super::{diff, gather};
+use super::gather;
 use crate::engine::{Engine, Run, Stop};
 use crate::events::{Answer, Event, Status, Tone};
-use crate::model::{Effort, Reply, Request};
-use crate::split::graph::{Graph, Plan, Proposal};
+use crate::split::graph::{Graph, Proposal};
 use crate::split::{self, Access, Decision, Unit};
 use serde_json::json;
 use std::collections::BTreeSet;
@@ -15,13 +14,11 @@ impl Engine<'_> {
         if self.unit.is_some() || !self.config.split.enabled {
             return;
         }
-        let units = if !run.diff.is_empty() {
-            self.review_units(run)
-        } else if run.last_check.as_ref().is_some_and(|c| !c.passes) {
-            self.fix_units(run)
-        } else {
-            self.plan_units(run)
-        };
+        if run.no_source.is_some() {
+            return self.say(run, "Kept sequential: the pull request's source is not checked out here.");
+        }
+        let units =
+            if run.last_check.as_ref().is_some_and(|c| !c.passes) { self.fix_units(run) } else { self.plan_units(run) };
         let mut units = match units {
             Ok(units) => units,
             Err(why) => return self.say(run, &format!("Kept sequential: {why}.")),
@@ -39,11 +36,6 @@ impl Engine<'_> {
         run.next_id += 1;
         let id = run.next_id;
         self.emit(run, Event::Delegated { id, units: units.clone() });
-        // The supervisor starts workers while the parent gathers the boundary
-        // evidence it will use for final acceptance.
-        if run.reviewing {
-            self.gather_context(run);
-        }
         self.emit(run, Event::UnitsWaiting { count: units.len() });
         match self.io.answer(id) {
             Answer::Results { results } if results.len() == units.len() => {
@@ -62,116 +54,6 @@ impl Engine<'_> {
 
     fn say(&mut self, run: &mut Run<'_>, text: &str) {
         self.emit(run, Event::Note { tone: Tone::Info, text: text.to_string() });
-    }
-
-    /// Ask for semantic goals using bounded graph evidence, then validate
-    /// coverage and access in code. Graph edges are context, not file partitions.
-    fn review_units(&mut self, run: &mut Run<'_>) -> Result<Vec<Unit>, String> {
-        let paths: Vec<String> = run.all_diff.iter().map(|f| f.path.clone()).collect();
-        if paths.len() < 3 {
-            return Err("fewer than three changed files".into());
-        }
-        let context_cost: usize = paths
-            .iter()
-            .map(|p| std::fs::metadata(self.config.root.join(p)).map_or(0, |m| m.len().min(12_000) as usize))
-            .sum();
-        let (added, removed) = diff::counts(&run.all_diff);
-        if added + removed < self.config.split.review_lines && context_cost < self.source_chars() / 2 {
-            return Err("the diff and relevant context fit one review".into());
-        }
-        let graph = Graph::build(&self.config.root, &paths, &run.all_diff, self.index);
-        let excerpts: Vec<_> = run
-            .all_diff
-            .iter()
-            .map(|f| {
-                json!({"path":f.path,
-            "change":diff::render(std::slice::from_ref(f)).chars().take(2400).collect::<String>()})
-            })
-            .collect();
-        let messages = vec![
-            json!({"role":"system", "content":include_str!("../../../prompts/decompose.md")}),
-            json!({"role":"user", "content":json!({"request":run.task,"flow":"review", "graph":graph,"changes":excerpts}).to_string()}),
-        ];
-        let tools = json!([{"type":"function", "function":{"name":"propose_units", "description":"Propose semantic branches; the engine validates coverage, dependencies and access.", "parameters":schemars::schema_for!(Plan)}}]);
-        let reply = self
-            .ask_once(
-                &Request {
-                    messages: &messages,
-                    tools: &tools,
-                    effort: Effort::Medium,
-                    max_tokens: 2048,
-                    require_tool: true,
-                },
-                run,
-            )
-            .map_err(|e| format!("planner failed: {e:?}"))?;
-        if reply.interrupted || reply.finish.as_deref() == Some("length") {
-            return Err("planner did not finish".into());
-        }
-        let [call] = reply.tool_calls.as_slice() else {
-            return Err("planner did not propose one structured plan".into());
-        };
-        if call.name != "propose_units" {
-            return Err("unexpected planning tool".into());
-        }
-        let plan: Plan = serde_json::from_str(&call.arguments).map_err(|e| format!("invalid plan: {e}"))?;
-        let mut units = graph.validate(&plan.units, Access::Read, "review", &paths)?;
-        for unit in &mut units {
-            unit.review_input = Some(run.all_diff.iter().filter(|f| unit.files.contains(&f.path)).cloned().collect());
-            unit.review_context = run.all_diff.iter().filter(|f| unit.read_files.contains(&f.path)).cloned().collect();
-        }
-        // Keep the atomic function/hunk groups the graph has already found.
-        // Repacking them into eight large bins defeats the decomposition and
-        // repeats the whole semantic group's context in every worker.
-        let mut refined = Vec::new();
-        for unit in units {
-            for (input, _) in crate::split::graph::review_parts(
-                &self.config.root,
-                unit.review_input.as_deref().unwrap_or_default(),
-                self.index,
-            ) {
-                let mut branch = unit.clone();
-                branch.files = input.iter().map(|f| f.path.clone()).collect::<BTreeSet<_>>().into_iter().collect();
-                branch.review_context = crate::split::graph::review_dependencies(&input, &run.all_diff, self.index);
-                branch.read_files =
-                    branch.review_context.iter().map(|f| f.path.clone()).collect::<BTreeSet<_>>().into_iter().collect();
-                branch.review_input = Some(input);
-                branch.analysis_effort = Some(Effort::Low);
-                refined.push(branch);
-            }
-        }
-        if refined.len() > 64 {
-            return Err("more than 64 atomic review units; a narrower review is needed".into());
-        }
-        let mut units = refined;
-        // Each branch still has to finish a complete analysis. Inherit its
-        // flow's configured output budget; dividing it by the number of workers
-        // starves complex branches and causes repeated truncated responses.
-        for unit in &mut units {
-            unit.analysis_tokens = None;
-            let focus: Vec<_> = unit
-                .review_input
-                .iter()
-                .flatten()
-                .flat_map(|f| {
-                    let symbols = diff::outline_symbols(&self.index.outline(&f.path));
-                    diff::changed(&symbols, &f.hunks)
-                        .into_iter()
-                        .map(|s| format!("{}:{} {}", f.path, s.line, s.name))
-                        .collect::<Vec<_>>()
-                })
-                .collect();
-            let scope = if focus.is_empty() { unit.files.join(", ") } else { focus.join(", ") };
-            unit.name = format!("Review {scope}");
-            unit.task = format!(
-                "Overall request: {}\nYour sole responsibility is the assigned original hunks in: {scope}. \
-                 Review concrete regressions in this part only. Trace its local failure paths and pre-existing states. \
-                 Direct dependency context is supporting evidence, not additional review scope. \
-                 Request an exact helper symbol or path:line-range only when a concrete candidate depends on missing evidence.",
-                run.task,
-            );
-        }
-        Ok(units)
     }
 
     /// Failing tests clustered by the code they point at.
@@ -308,20 +190,6 @@ impl Engine<'_> {
                     .collect::<Vec<_>>()
                     .join("; ")
             )));
-        }
-        if run.children.iter().all(|(u, _)| u.flow == "review") {
-            // Parent checks the combined candidates against the original diff
-            // and cross-file context. Child conclusions never become evidence.
-            if let Some(draft) = run.draft.take() {
-                run.conversation.push_user(&draft);
-            }
-            let answers: Vec<String> =
-                run.children.iter().map(|(u, r)| {
-                    let shared = r.findings.as_ref().map_or_else(String::new, |f| format!("\nUnverified candidates about shared original changes, forwarded for parent verification (not accepted child findings):\n{}", serde_json::to_string(f).unwrap_or_default()));
-                    format!("Branch: {}\n{}{shared}", u.name, r.answer)
-                }).collect();
-            run.conversation.push_reply(&Reply { content: answers.join("\n\n"), ..Reply::default() });
-            return Ok(());
         }
         if run.children.iter().all(|(u, _)| u.access == Access::Read) {
             let results: Vec<_> = run.children.iter().map(|(u, r)| json!({"goal":u.task,"report":r.answer})).collect();

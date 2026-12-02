@@ -76,6 +76,16 @@ ask = "The check cannot run with this environment. Restore the missing tool or c
 step = "person"
 ask = "The check timed out or an external dependency failed. Restore access or adjust the task, then confirm to retry."
 
+# The same, after a fix was made: the retry re-checks the fix rather than
+# starting over (which would try to reproduce a bug already fixed).
+[states.recheck_environment_input]
+step = "person"
+ask = "The check cannot run with this environment. Restore the missing tool or configuration shown above, then confirm to retry."
+
+[states.recheck_external_input]
+step = "person"
+ask = "The check timed out or an external dependency failed. Restore access or adjust the task, then confirm to retry."
+
 # A task the check does not show (a bug no test catches, a feature) is
 # localized first, then given a regression check before code changes.
 [[rules]]
@@ -106,7 +116,7 @@ to = "stuck"
 [[rules]]
 from = "recheck"
 when = "check.environment"
-to = "environment_input"
+to = "recheck_environment_input"
 
 [[rules]]
 from = "recheck"
@@ -116,7 +126,7 @@ to = "stuck"
 [[rules]]
 from = "recheck"
 when = "check.external | check.inconclusive"
-to = "external_input"
+to = "recheck_external_input"
 
 [[rules]]
 from = "reproduced"
@@ -157,6 +167,24 @@ from = "external_input"
 to = "check"
 
 [[rules]]
+from = "recheck_environment_input"
+when = "person.declined"
+to = "stuck"
+
+[[rules]]
+from = "recheck_environment_input"
+to = "recheck"
+
+[[rules]]
+from = "recheck_external_input"
+when = "person.declined"
+to = "stuck"
+
+[[rules]]
+from = "recheck_external_input"
+to = "recheck"
+
+[[rules]]
 from = "check"
 when = "check.passes & task.asked"
 to = "gather"
@@ -183,7 +211,7 @@ to = "reproduced"
 
 [[rules]]
 from = "reproduce_only"
-when = "tries < 2"
+when = "streak < 2"
 to = "reproduce_only"
 note = "Provide the check as program and literal args; this step only proposes a check."
 require_tool = true
@@ -330,7 +358,7 @@ to = "recheck"
 
 [[rules]]
 from = "edit_only"
-when = "turns >= 8 | tries >= 3"
+when = "turns >= 8 | streak >= 3"
 to = "stuck"
 
 [[rules]]

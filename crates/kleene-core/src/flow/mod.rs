@@ -38,8 +38,6 @@ pub enum Harness {
     GatherDiff,
     /// Adds the definitions and callers of what the changes touch.
     GatherContext,
-    /// Fetches what the model's `Need:` lines ask for.
-    FetchNeeds,
     /// Splits the task into independent units run by child agents, when it pays.
     Split,
     /// Puts the units' results together.
@@ -47,6 +45,9 @@ pub enum Harness {
     /// Tells the model where to make its change now: the files the task
     /// names, else the source files it has read.
     Target,
+    /// Reviews a large change a file at a time, a few files at once, and
+    /// leaves the candidates as one draft for the audit.
+    ReviewFiles,
     /// Runs the check against one small mistake in each function the task
     /// names; sets `mutants.ran`, and `mutant.survived` when the check
     /// still passes on one (the tests miss it).
@@ -54,8 +55,8 @@ pub enum Harness {
     /// Shows the working tree's state after an operation (`git status`, the
     /// last commit, how far from its upstream); sets `state.shown`.
     GitState,
-    /// Checks that a review's findings cite files it was shown; sets
-    /// `review.uncited` and tells the model which do not.
+    /// Checks that a review's findings cite code it was shown, and tells
+    /// the model which do not; sets `review.reported` once the report passes.
     Audit,
     /// The audit's search, judged in parts; the findings kept by the harness.
     AuditCollect,
@@ -73,10 +74,10 @@ impl Harness {
         ("summarize", Harness::Summarize),
         ("gather_diff", Harness::GatherDiff),
         ("gather_context", Harness::GatherContext),
-        ("fetch_needs", Harness::FetchNeeds),
         ("split", Harness::Split),
         ("merge", Harness::Merge),
         ("target", Harness::Target),
+        ("review_files", Harness::ReviewFiles),
         ("mutants", Harness::Mutants),
         ("git_state", Harness::GitState),
         ("audit", Harness::AuditCollect),

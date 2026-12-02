@@ -60,8 +60,10 @@ pub(crate) struct Run<'c> {
     pub read_only: bool,
     /// Review drafts are private until the final report passes the harness.
     pub reviewing: bool,
+    /// Why a reviewed pull request's source is not this checkout, if it is not:
+    /// then no local context is gathered.
+    pub no_source: Option<String>,
     pub review_report: Option<String>,
-    pub review_candidates: Vec<String>,
     pub pipeline: Option<pipeline::Pipeline>,
     pub audit_complete: Option<bool>,
     pub audit_report: Option<String>,
@@ -131,8 +133,8 @@ impl Engine<'_> {
                 .filter_map(|s| if let Step::Model(m) = s { Some(m) } else { None })
                 .all(|m| m.read_only),
             reviewing: flow.states.values().any(|s| matches!(s, Step::Harness(crate::flow::Harness::Audit))),
+            no_source: None,
             review_report: None,
-            review_candidates: Vec::new(),
             pipeline,
             audit_complete: None,
             audit_report: None,
@@ -271,6 +273,8 @@ impl Engine<'_> {
     fn walk(&mut self, flow: &Flow, run: &mut Run<'_>) -> (Status, Option<String>) {
         let mut state = flow.start.clone();
         let mut visits: BTreeMap<String, i64> = BTreeMap::new();
+        let mut last = String::new();
+        let mut streak = 0;
         for _ in 0..self.config.limits.max_transitions {
             if self.interrupt.is_raised() {
                 return (Status::Cancelled, None);
@@ -278,6 +282,9 @@ impl Engine<'_> {
             let tries = visits.entry(state.clone()).or_default();
             *tries += 1;
             run.facts.put("tries", *tries);
+            streak = if last == state { streak + 1 } else { 1 };
+            last.clone_from(&state);
+            run.facts.put("streak", streak);
             self.emit(run, Event::StateEntered { state: state.clone() });
             let Some(step) = flow.states.get(&state) else {
                 return (Status::Failed, Some(format!("no state `{state}`")));

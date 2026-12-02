@@ -1,5 +1,6 @@
 # A conversation turn: the harness attaches what the message names, then the
-# model works with every tool, one call per visit, until it answers in words.
+# model works with every tool until it answers in words. After changes the
+# project's check runs; done needs it to pass after the last change.
 name = "chat"
 system = "chat.md"
 context = ["instructions", "repo_map", "memory"]   # memory last: what the model reads right before the conversation
@@ -16,7 +17,6 @@ tools = ["read", "edit", "write", "shell", "symbol", "usages", "implementations"
 diagnostics = true
 max_tokens = 8192
 
-# After the model's changes, the project's check runs when one was given.
 [states.verify]
 step = "harness:check"
 
@@ -26,15 +26,11 @@ step = "harness:git_state"
 [states.mutants]
 step = "harness:mutants"
 
-# The edit the ladder forces: only the tools that change files.
-[states.target]
-step = "harness:target"
-
-[states.edit_now]
+# The safety limit: the model says what it did and what remains, without tools.
+[states.wrap]
 step = "model"
-tools = ["edit", "write"]
-diagnostics = true
-max_tokens = 8192
+tools = []
+max_tokens = 4096
 
 [[rules]]
 from = "context"
@@ -42,39 +38,9 @@ to = "work"
 
 [[rules]]
 from = "work"
-when = "turns >= 30 | loops >= 3"
-to = "stuck"
-
-# The ladder, keyed on progress (calls since the last edit), not on
-# repeated calls, so reading that alternates between files is caught too:
-# after four reads without an edit (six once something was edited) the
-# harness names where to edit and offers only the edit tools; twelve calls
-# without an edit end the run.
-[[rules]]
-from = "work"
-when = "task.changes & !task.operation & !check.passes & since_edit >= 12"
-to = "stuck"
-
-# Once something was changed, six calls without another edit are taken as
-# checking the work: the configured check runs (instead of forcing an edit
-# the work may not need).
-[[rules]]
-from = "work"
-when = "model.called_tools & check.given & edits > 0 & checks < 3 & !check.passes & since_edit >= 6"
-to = "verify"
-
-[[rules]]
-from = "work"
-when = "model.called_tools & task.changes & !task.operation & !check.passes & (since_edit >= 6 | (edits == 0 & since_edit >= 4))"
-to = "target"
-
-# An operation (git, a build, a run) makes progress by commands, not edits:
-# its nudge points to the next command and never takes the shell away.
-[[rules]]
-from = "work"
-when = "model.called_tools & task.operation & since_edit >= 6"
-to = "work"
-note = "You have looked enough. Run the next command the request needs, or answer if it is done."
+when = "turns >= 50 | loops >= 3"
+to = "wrap"
+note = "Stop here. Say what you did and what remains."
 
 [[rules]]
 from = "work"
@@ -82,8 +48,14 @@ when = "loop.detected"
 to = "work"
 note = "You already made that exact call; its result is above. Do something else."
 
-# A failing check makes the next call think harder. Effort is part of the
-# prompt's tail: changing it re-reads the conversation, so it changes rarely.
+# A failed command or check makes the next call think harder.
+[[rules]]
+from = "work"
+when = "model.called_tools & tool.failed"
+to = "work"
+effort = "high"
+note = "The previous step failed. Diagnose the concrete failure, correct the plan if needed, then continue."
+
 [[rules]]
 from = "work"
 when = "model.called_tools & (check.fails | shell.tests_failed)"
@@ -99,19 +71,20 @@ to = "work"
 [[rules]]
 from = "work"
 when = "task.changes & !task.operation & edits == 0 & turns < 24"
-to = "target"
+to = "work"
+note = "You described the change but did not make it. Make it now with edit or write."
+require_tool = true
 
-# Changes made: the check runs, and a failure goes back to the model.
+# Changes made and not checked since: the check runs.
 [[rules]]
 from = "work"
-when = "check.given & edits > 0 & checks < 3 & !check.passes"
+when = "check.given & edits > 0 & !check.passes & !check.fails"
 to = "verify"
 
-# Done needs a check after the last change: changes the check never passed
-# after end stuck, not done.
+# Done needs a check that passed after the last change.
 [[rules]]
 from = "work"
-when = "check.given & edits > 0 & !check.passes"
+when = "check.given & edits > 0 & check.fails"
 to = "stuck"
 
 # An operation ends on the tree's state as git shows it, once.
@@ -137,6 +110,12 @@ when = "check.passes"
 to = "done"
 
 [[rules]]
+from = "verify"
+to = "work"
+effort = "high"
+note = "The check fails (output above). Fix it, or say why it cannot pass."
+
+[[rules]]
 from = "mutants"
 when = "mutant.survived"
 to = "work"
@@ -147,31 +126,9 @@ from = "mutants"
 to = "done"
 
 [[rules]]
-from = "verify"
-to = "work"
-effort = "high"
-
-[[rules]]
-from = "target"
-to = "edit_now"
-require_tool = true
-
-[[rules]]
-from = "edit_now"
-when = "edit.applied"
-to = "work"
-
-[[rules]]
-from = "edit_now"
-when = "tries >= 3"
-to = "work"
-
-[[rules]]
-from = "edit_now"
-to = "edit_now"
-note = "That did not change the file. Copy `old` exactly from the file as you saw it, or `write` a new file."
-require_tool = true
-
-[[rules]]
 from = "state"
 to = "work"
+
+[[rules]]
+from = "wrap"
+to = "stuck"

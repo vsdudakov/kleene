@@ -50,8 +50,8 @@ struct Cli {
     /// Never split a task into parallel units.
     #[arg(long, global = true)]
     no_split: bool,
-    /// How many agents run at once.
-    #[arg(long, global = true, default_value_t = 4)]
+    /// How many agents run at once (the local server serves 24 streams).
+    #[arg(long, global = true, default_value_t = 24)]
     agents: usize,
     /// Isolated changing branches at once (independent of model/agent concurrency).
     #[arg(long, default_value_t = 1)]

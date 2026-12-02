@@ -24,6 +24,7 @@ pub const FLAGS: &[&str] = &[
     "person.answered",
     "person.declined",
     "diff.empty",
+    "diff.large",
     "model.needs",
     "split.ran",
     "task.asked",
@@ -41,10 +42,13 @@ pub const FLAGS: &[&str] = &[
 ];
 
 /// Counters the engine keeps for a run.
+/// `tries`: visits to the current state in the whole run.
+/// `streak`: visits to it in a row, so a retry limit holds for each attempt.
 /// `since_edit`: model calls since the last edit that applied (or since the
 /// start): it catches reading that never ends even when no call repeats.
 pub const COUNTERS: &[&str] = &[
     "tries",
+    "streak",
     "turns",
     "edits",
     "checks",

@@ -27,18 +27,6 @@ pub struct Unit {
     /// Context may overlap; only `files` grants a write lease.
     #[serde(default)]
     pub read_files: Vec<String>,
-    /// Original review input, independent of the scratch copy's Git metadata.
-    #[serde(default)]
-    pub review_input: Option<Vec<crate::project::diff::FileDiff>>,
-    /// Shared source context for the semantic goal, without granting review ownership.
-    #[serde(default)]
-    pub review_context: Vec<crate::project::diff::FileDiff>,
-    /// Optional per-call cap; absent means inherit the flow's configured allowance.
-    #[serde(default)]
-    pub analysis_tokens: Option<u32>,
-    /// Reasoning policy for this bounded unit; the parent retains its own policy.
-    #[serde(default)]
-    pub analysis_effort: Option<crate::model::Effort>,
     #[serde(default)]
     pub baseline: Option<String>,
     pub name: String,
@@ -48,6 +36,10 @@ pub struct Unit {
     pub files: Vec<String>,
     /// A narrower check for this unit, where one is known.
     pub check: Option<String>,
+    /// Where a review unit reads: the checkout its parent reviews (a pull
+    /// request's temporary worktree, say); the session's root when absent.
+    #[serde(default)]
+    pub root: Option<std::path::PathBuf>,
 }
 
 /// When splitting pays: settings of [`decide`].

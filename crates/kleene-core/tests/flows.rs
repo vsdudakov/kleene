@@ -301,8 +301,37 @@ fn an_outcome_marker_or_unresolved_evidence_is_not_a_review_report() {
         let (_tmp, mut session, _) = review_session(replies);
         let result = session.run("review", "Review the changes", &mut Recorder::default(), &Interrupt::default());
         assert_eq!(result.status, Status::Stuck, "{text}: {result:?}");
-        assert!(result.stats.model_calls <= 3);
+        // At most one more call once lookups are used up, told to write the review.
+        assert!(result.stats.model_calls <= 6, "{text}: {} calls", result.stats.model_calls);
     }
+}
+
+#[test]
+fn a_review_answers_at_once_when_the_diff_is_enough() {
+    let (_tmp, mut session, seen) = review_session(vec![
+        Reply { content: "No findings.\nOutcome: done".into(), ..Reply::default() },
+        report(json!([]), json!([])),
+    ]);
+    let result = session.run("review", "Review the changes", &mut Recorder::default(), &Interrupt::default());
+    assert_eq!(result.status, Status::Done, "{result:?}");
+    assert_eq!(result.stats.model_calls, 2, "the fast path: one review call and the report");
+    assert!(seen.lock().unwrap()[0].tools.as_array().unwrap().is_empty());
+}
+
+#[test]
+fn a_review_that_asks_for_code_reads_it_with_its_tools() {
+    let (_tmp, mut session, seen) = review_session(vec![
+        Reply { content: "Need: price.rs".into(), ..Reply::default() },
+        Reply { tool_calls: vec![call("1", "read", &json!({"path": "price.rs"}))], ..Reply::default() },
+        Reply { content: "No findings.\nOutcome: done".into(), ..Reply::default() },
+        report(json!([]), json!([])),
+    ]);
+    let result = session.run("review", "Review the changes", &mut Recorder::default(), &Interrupt::default());
+    assert_eq!(result.status, Status::Done, "{result:?}");
+    let seen = seen.lock().unwrap();
+    assert!(json!(seen[1].messages).to_string().contains("Read the code you need"));
+    assert!(seen[1].tools.to_string().contains("\"read\""), "asking for code opens the read tools");
+    assert!(json!(seen[2].messages).to_string().contains("pub fn price()"), "what it read is in front of it");
 }
 
 #[test]
@@ -368,7 +397,7 @@ fn a_retracted_draft_is_not_published_or_saved_as_the_final_review() {
 }
 
 #[test]
-fn review_reporting_requires_real_shown_lines_and_complete_findings() {
+fn findings_without_real_lines_or_complete_fields_are_never_published() {
     for bad in [
         json!({"path":"price.rs","line":999,"problem":"Wrong price","scenario":"Purchase","fix":"Change price","evidence":"pub fn price() -> u32 { 12 }"}),
         json!({"path":"price.rs","line":1,"problem":"Wrong price","scenario":"Purchase","fix":"Change price","evidence":"invented code"}),
@@ -385,31 +414,26 @@ fn review_reporting_requires_real_shown_lines_and_complete_findings() {
         ]);
         let mut io = Recorder::default();
         let result = session.run("review", "review changes", &mut io, &Interrupt::default());
-        assert_eq!(result.status, Status::Stuck);
-        assert!(result.answer.is_empty() && result.summary.is_empty());
-        assert!(!io.events.iter().any(|e| matches!(e, Event::Answer { .. })));
+        // A citation that does not hold is never published: the finding is dropped, the review still ends.
+        assert_eq!(result.status, Status::Done, "{bad}: {result:?}");
+        assert!(!result.answer.contains("Wrong price"), "{bad}: {}", result.answer);
+        assert!(result.answer.contains("No confirmed findings."), "{bad}: {}", result.answer);
         assert_eq!(result.stats.model_calls, 3, "one report-repair attempt only");
     }
 }
 
 #[test]
-fn review_fetches_missing_evidence_before_publishing_a_report() {
-    let (_tmp, mut session, seen) = review_session(vec![
+fn evidence_still_missing_is_published_as_not_verified() {
+    let (_tmp, mut session, _) = review_session(vec![
         Reply { content: "Possible error; helper contract unknown.".into(), ..Reply::default() },
         report(json!([]), json!(["price.rs:1-1"])),
-        Reply { content: "No findings after seeing the helper.".into(), ..Reply::default() },
-        report(json!([]), json!([])),
     ]);
     let mut io = Recorder::default();
     let result = session.run("review", "review changes", &mut io, &Interrupt::default());
     assert_eq!(result.status, Status::Done, "{result:?}");
-    assert_eq!(result.stats.model_calls, 4);
-    assert!(io.events.iter().any(|e| matches!(e,Event::ToolStarted{title} if title.starts_with("Fetch("))));
+    assert_eq!(result.stats.model_calls, 2);
+    assert!(result.answer.contains("Not verified") && result.answer.contains("price.rs:1-1"), "{}", result.answer);
     assert_eq!(io.events.iter().filter(|e| matches!(e, Event::Answer { .. })).count(), 1);
-    assert_eq!(
-        seen.lock().unwrap().iter().map(|r| r.effort).collect::<Vec<_>>(),
-        [Effort::Max, Effort::Low, Effort::Max, Effort::Low]
-    );
 }
 
 #[test]
@@ -454,26 +478,16 @@ fn a_source_checked_finding_is_rendered_once_without_the_draft() {
 }
 
 #[test]
-fn review_preserves_supported_candidates_while_fetching_other_evidence() {
+fn a_supported_finding_is_published_beside_what_is_not_verified() {
     let finding = json!({"path":"price.rs","line":1,"problem":"Wrong price","scenario":"A purchase uses 12 instead of 10","fix":"Restore 10","evidence":"pub fn price() -> u32 { 12 }"});
-    let (_tmp, mut session, seen) = review_session(vec![
+    let (_tmp, mut session, _) = review_session(vec![
         Reply { content: "Price candidate and a helper to check.".into(), ..Reply::default() },
-        report(json!([finding.clone()]), json!(["price.rs:1-1 (price helper)"])),
-        Reply { content: "The price candidate is confirmed.".into(), ..Reply::default() },
-        report(json!([finding]), json!([])),
+        report(json!([finding]), json!(["price.rs:1-1 (price helper)"])),
     ]);
-    let mut io = Recorder::default();
-    let result = session.run("review", "Review changes", &mut io, &Interrupt::default());
+    let result = session.run("review", "Review changes", &mut Recorder::default(), &Interrupt::default());
     assert_eq!(result.status, Status::Done, "{result:?}");
-    assert_eq!(result.stats.model_calls, 4, "evidence requests are not schema errors");
-    assert_eq!(
-        io.events.iter().filter(|e| matches!(e, Event::Answer { .. })).count(),
-        1,
-        "partial candidates stay private"
-    );
-    let seen = seen.lock().unwrap();
-    assert!(seen[2].messages.iter().any(|m| m["content"].as_str().is_some_and(|s| s.contains("Wrong price"))));
-    assert!(result.answer.contains("Wrong price"));
+    assert_eq!(result.stats.model_calls, 2);
+    assert!(result.answer.contains("Wrong price") && result.answer.contains("Not verified"), "{}", result.answer);
 }
 
 #[test]
@@ -497,7 +511,7 @@ fn review_accepts_numbered_context_and_keeps_the_citation_inside_the_excerpt() {
 }
 
 #[test]
-fn successful_scratch_commands_do_not_reset_a_coding_tasks_progress_ladder() {
+fn a_coding_task_keeps_all_its_tools_while_it_explores() {
     let tmp = tempfile::tempdir().unwrap();
     fs::write(tmp.path().join("state.txt"), "broken\n").unwrap();
     let mut replies =
@@ -520,10 +534,7 @@ fn successful_scratch_commands_do_not_reset_a_coding_tasks_progress_ladder() {
     let seen = seen.lock().unwrap();
     assert_eq!(seen.len(), 6);
     assert!(seen[4].tools.to_string().contains("\"edit\""));
-    assert!(
-        !seen[4].tools.to_string().contains("\"shell\""),
-        "the ladder forces a file change after bounded exploration"
-    );
+    assert!(seen[4].tools.to_string().contains("\"shell\""), "exploring never takes the shell away");
 }
 
 #[test]
@@ -586,7 +597,7 @@ fn a_repeated_call_is_a_loop_and_the_fix_flow_gives_up() {
     let (mut session, _) = session(tmp.path(), "false", (0..8).map(|_| read()).collect());
     let result = session.run("fix", "Fix it.", &mut Recorder::default(), &Interrupt::default());
     assert_eq!(result.status, Status::Stuck);
-    assert!(result.stats.model_calls <= 4, "{result:?}");
+    assert!(result.stats.model_calls <= 6, "{result:?}");
 }
 
 #[test]
@@ -1158,73 +1169,6 @@ fn a_longer_exact_source_excerpt_is_accepted_without_another_model_call() {
 }
 
 #[test]
-fn an_oversized_requested_file_returns_evidence_and_a_truncation_notice() {
-    let (tmp, mut session, seen) = review_session(vec![
-        Reply { content: "Need: helper.rs".into(), ..Reply::default() },
-        Reply { content: "No findings.\nOutcome: done".into(), ..Reply::default() },
-        report(json!([]), json!([])),
-    ]);
-    // Existing, unchanged source: this must not inflate the review's own diff.
-    fs::write(
-        tmp.path().join("helper.rs"),
-        format!("fn requested_helper() {{\n{}\n}}\n", "    // long line of source evidence\n".repeat(4000)),
-    )
-    .unwrap();
-    for args in [
-        vec!["add", "helper.rs"],
-        vec![
-            "-c",
-            "user.name=Test",
-            "-c",
-            "user.email=test@example.invalid",
-            "-c",
-            "commit.gpgsign=false",
-            "commit",
-            "-qm",
-            "helper",
-        ],
-    ] {
-        assert!(std::process::Command::new("git").args(args).current_dir(tmp.path()).status().unwrap().success());
-    }
-    // Request a range with long lines so even the first bounded read exceeds
-    // the context pack; it used to disappear entirely.
-    fs::write(tmp.path().join("helper.rs"), format!("fn requested_helper() {{\n{}\n}}\n", "x".repeat(100_000)))
-        .unwrap();
-    assert!(
-        std::process::Command::new("git")
-            .args(["add", "helper.rs"])
-            .current_dir(tmp.path())
-            .status()
-            .unwrap()
-            .success()
-    );
-    assert!(
-        std::process::Command::new("git")
-            .args([
-                "-c",
-                "user.name=Test",
-                "-c",
-                "user.email=test@example.invalid",
-                "-c",
-                "commit.gpgsign=false",
-                "commit",
-                "-qm",
-                "long evidence"
-            ])
-            .current_dir(tmp.path())
-            .status()
-            .unwrap()
-            .success()
-    );
-    let result = session.run("review", "Review changes", &mut Recorder::default(), &Interrupt::default());
-    assert_eq!(result.status, Status::Done, "{result:?}");
-    let seen = seen.lock().unwrap();
-    let fetched = seen[1].messages.last().unwrap()["content"].as_str().unwrap();
-    assert!(fetched.contains("requested_helper"), "requested evidence must not vanish");
-    assert!(fetched.contains("Evidence truncated"), "partial evidence must be explicit");
-}
-
-#[test]
 fn report_validation_cannot_invent_a_candidate_after_a_completed_empty_draft() {
     let (_tmp, mut session, seen) = review_session(vec![
         Reply { content: "No findings.\nOutcome: done".into(), ..Reply::default() },
@@ -1266,7 +1210,7 @@ fn a_report_can_reference_source_lines_without_copying_quoted_code_into_json() {
 #[test]
 fn a_longer_source_range_is_checked_before_its_citation_is_shortened() {
     // A real reviewer may cite the whole conditional, rather than five lines.
-    for (end, expected) in [(14, Status::Done), (61, Status::Stuck)] {
+    for (end, kept) in [(14, true), (61, false)] {
         let proposal = json!([{"path":"price.rs","line":8,"problem":"Wrong price","scenario":"Purchase","fix":"Change price","evidence":{"start":1,"end":end}}]);
         let (tmp, mut session, _) = review_session(vec![
             Reply { content: "bug price.rs:8 incorrect price".into(), ..Reply::default() },
@@ -1280,10 +1224,46 @@ fn a_longer_source_range_is_checked_before_its_citation_is_shortened() {
         }
         fs::write(tmp.path().join("price.rs"), source).unwrap();
         let result = session.run("review", "Review changes", &mut Recorder::default(), &Interrupt::default());
-        assert_eq!(result.status, expected, "{result:?}");
-        if expected == Status::Done {
-            assert!(result.answer.contains("`price.rs:8`"));
+        assert_eq!(result.status, Status::Done, "{result:?}");
+        assert_eq!(result.answer.contains("`price.rs:8`"), kept, "{}", result.answer);
+        if kept {
             assert_eq!(result.stats.model_calls, 2);
         }
     }
+}
+
+#[test]
+fn a_large_change_is_reviewed_a_file_at_a_time() {
+    let tmp = tempfile::tempdir().unwrap();
+    let git = |args: &[&str]| {
+        assert!(std::process::Command::new("git").args(args).current_dir(tmp.path()).status().unwrap().success());
+    };
+    git(&["init", "-q"]);
+    let names = ["a.rs", "b.rs", "c.rs", "d.rs"];
+    for name in names {
+        fs::write(tmp.path().join(name), "pub fn f() -> u32 { 1 }\n").unwrap();
+    }
+    git(&["add", "."]);
+    git(&["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "base"]);
+    for name in names {
+        fs::write(tmp.path().join(name), "pub fn f() -> u32 { 2 }\n").unwrap();
+    }
+    let mut replies: Vec<Reply> =
+        names.iter().map(|_| Reply { content: "No findings.\nOutcome: done".into(), ..Reply::default() }).collect();
+    replies.push(report(json!([]), json!([])));
+    let (mut session, seen) = session(tmp.path(), "true", replies);
+    let result = session.run("review", "Review the changes", &mut Recorder::default(), &Interrupt::default());
+    assert_eq!(result.status, Status::Done, "{result:?}");
+    assert_eq!(result.stats.model_calls, 5, "one review per file, then the report");
+    let seen = seen.lock().unwrap();
+    for name in names {
+        let focused = seen[..4]
+            .iter()
+            .filter(|r| {
+                r.messages.last().unwrap()["content"].as_str().unwrap().contains(&format!("review only `{name}`"))
+            })
+            .count();
+        assert_eq!(focused, 1, "{name} has its own review");
+    }
+    assert!(seen[..4].iter().all(|r| r.tools.as_array().unwrap().is_empty()));
 }

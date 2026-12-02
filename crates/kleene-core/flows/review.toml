@@ -1,7 +1,10 @@
-# A review: the harness gathers the changes (uncommitted, else the branch
-# against its base) and everything they touch; the model reads it and answers
-# in one call. When a finding depends on code not shown, the model writes
-# `Need:` lines and the harness fetches them (at most two rounds).
+# A review: the harness gathers the changes (a GitHub pull request the task
+# links, else uncommitted, else the branch against its base) and the code they
+# touch. A change of more than three files is reviewed a file at a time.
+# The model answers from that in one call when it is enough (fast); when
+# it asks for more code, it gets read tools for as long as it needs. The
+# harness checks each finding's citation against the source and publishes
+# what holds.
 name = "review"
 system = "review.md"
 context = ["instructions", "repo_map", "memory"]
@@ -10,12 +13,6 @@ start = "diff"
 [states.diff]
 step = "harness:gather_diff"
 
-[states.split]
-step = "harness:split"
-
-[states.merge]
-step = "harness:merge"
-
 [states.context]
 step = "harness:gather_context"
 
@@ -23,18 +20,35 @@ step = "harness:gather_context"
 step = "model"
 tools = []
 read_only = true
-# Unsplit analysis; bounded child parts use low without reducing the token cap.
-# The harness separately validates and renders the final report.
 effort = "max"
 max_tokens = 32768
-# Preserve room for source evidence as well as the larger answer.
+budget = 65536
+
+# A large change: each file reviewed on its own, by an agent of its own
+# (shown under the input), all at once; without agents, one call per file.
+[states.files]
+step = "harness:review_files"
+
+# More code was asked for: the model reads it itself.
+[states.read]
+step = "model"
+tools = ["read", "search", "symbol", "usages", "implementations", "outline"]
+read_only = true
+effort = "high"
+max_tokens = 32768
+budget = 65536
+
+# Reading went on too long: the review is written from what was read.
+[states.write]
+step = "model"
+tools = []
+read_only = true
+effort = "high"
+max_tokens = 16384
 budget = 65536
 
 [states.audit]
 step = "harness:audit_review"
-
-[states.fetch]
-step = "harness:fetch_needs"
 
 [[rules]]
 from = "diff"
@@ -43,40 +57,67 @@ to = "done"
 
 [[rules]]
 from = "diff"
-to = "split"
-
-# Accepted semantic goals are refined into function/hunk groups, then merged.
-[[rules]]
-from = "split"
-when = "split.ran"
-to = "merge"
-
-[[rules]]
-from = "split"
 to = "context"
 
 [[rules]]
-from = "merge"
-to = "audit"
+from = "context"
+when = "diff.large"
+to = "files"
 
 [[rules]]
 from = "context"
 to = "review"
 
+# Each file was reviewed by an agent of its own and checked there.
+[[rules]]
+from = "files"
+when = "review.reported"
+to = "done"
+
+[[rules]]
+from = "files"
+to = "audit"
+
 [[rules]]
 from = "review"
-when = "model.needs & tries < 3"
-to = "fetch"
+when = "model.needs"
+to = "read"
+note = "Read the code you need with your tools (read, search, symbol, usages), then write the review."
 
 [[rules]]
 from = "review"
 to = "audit"
 
-# The private draft is checked before any answer is published.
 [[rules]]
-from = "audit"
-when = "model.needs & tries < 2"
-to = "fetch"
+from = "read"
+when = "loop.detected & loops < 3"
+to = "read"
+note = "You already made that exact call; its result is above. Read something else or write the review."
+
+[[rules]]
+from = "read"
+when = "model.called_tools & turns < 30 & loops < 3"
+to = "read"
+
+[[rules]]
+from = "read"
+when = "model.needs & !model.called_tools & turns < 30"
+to = "read"
+note = "Read that code yourself with your tools, then write the review."
+
+[[rules]]
+from = "read"
+when = "model.called_tools"
+to = "write"
+note = "Stop reading now. Write the review from the code you have seen."
+
+[[rules]]
+from = "read"
+to = "audit"
+
+[[rules]]
+from = "write"
+to = "audit"
 
 [[rules]]
 from = "audit"
@@ -86,7 +127,3 @@ to = "done"
 [[rules]]
 from = "audit"
 to = "stuck"
-
-[[rules]]
-from = "fetch"
-to = "review"

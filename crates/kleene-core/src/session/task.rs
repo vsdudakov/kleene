@@ -281,12 +281,6 @@ impl Host<'_> {
                 .map_err(Error)?
                 .require_success()
                 .map_err(Error)?;
-            if matches!(task.kind, TaskKind::Feature | TaskKind::Refactor | TaskKind::Bulk) {
-                let findings = receipt.findings.as_ref().ok_or_else(|| Error("Missing final review".into()))?;
-                if findings.snapshot != current.id || findings.bugs().next().is_some() {
-                    return Err(Error("Final review is stale or has unresolved bugs".into()));
-                }
-            }
         }
         self.result.files_changed = patch.changes.keys().cloned().collect();
         self.result.patch = Some(patch);
@@ -404,7 +398,6 @@ impl Executor for Host<'_> {
                     | Operation::Tests
                     | Operation::Docs
                     | Operation::Bulk
-                    | Operation::ReviewRepair
                     | Operation::Environment
                     | Operation::Commit
             )
@@ -499,19 +492,6 @@ impl Executor for Host<'_> {
                 .map_err(|e| Error(e.to_string()))?;
                 true
             }
-            Operation::ReviewRepair => {
-                self.result.checks.clone_from(&receipt.required);
-                let answer =
-                    self.session.review_loop(&task.instructions(), self.io, self.interrupt, self.model, self.result);
-                receipt.required.clone_from(&self.result.checks);
-                receipt.findings.clone_from(&self.result.findings);
-                if let Err(reason) = answer {
-                    self.result.reason = Some(reason);
-                    false
-                } else {
-                    true
-                }
-            }
             Operation::Commit => {
                 if self.result.flow != "task-commit" {
                     return Err(Error("Commit requires the explicit task-commit entry point".into()));
@@ -552,7 +532,7 @@ impl Executor for Host<'_> {
                     Operation::Refactor => "refactor",
                     Operation::Tests => "test-write",
                     Operation::Docs => "docs",
-                    Operation::Review => "review-findings",
+                    Operation::Review => "review",
                     Operation::Audit => "audit",
                     Operation::Explore => "explore",
                     _ => return Err(Error("Unsupported process dispatch".into())),

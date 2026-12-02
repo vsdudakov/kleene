@@ -8,7 +8,6 @@ use kleene_core::memory::MemoryDirs;
 use kleene_core::model::{Delta, Effort, Model, ModelError, Reply, Request, ToolCall};
 use kleene_core::{Interrupt, Io, Session};
 use serde_json::json;
-use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -757,74 +756,6 @@ fn isolated_units_return_patches_and_never_write_the_parent_workspace() {
 }
 
 #[test]
-fn review_unit_keeps_original_diff_in_a_copy_without_git_history() {
-    struct ReviewInput(u32, Effort);
-    impl Model for ReviewInput {
-        fn name(&self) -> &'static str {
-            "review-input"
-        }
-        fn complete(
-            &self,
-            request: &Request<'_>,
-            interrupt: &Interrupt,
-            _: &mut dyn FnMut(&Delta),
-        ) -> Result<Reply, ModelError> {
-            assert!(interrupt.remaining().unwrap() > std::time::Duration::from_secs(3500));
-            let input = request.messages.iter().filter_map(|m| m["content"].as_str()).collect::<Vec<_>>().join("\n");
-            assert!(input.contains("-old") && input.contains("+new"), "original diff must survive: {input}");
-            assert!(!input.contains("+unrelated legacy source"), "scratch Git must not invent additions");
-            assert!(input.contains("1 | unrelated legacy source"), "shared source context must be supplied");
-            if request.tools.as_array().is_some_and(|v| !v.is_empty()) {
-                Ok(Reply {
-                    tool_calls: vec![call("r", "review_report", &json!({"findings":[],"needs":[]}))],
-                    ..Reply::default()
-                })
-            } else {
-                assert_eq!(request.max_tokens, self.0);
-                assert_eq!(request.effort, self.1);
-                Ok(Reply { content: "No findings.\nOutcome: done".into(), ..Reply::default() })
-            }
-        }
-    }
-    let tmp = tempfile::tempdir().unwrap();
-    fs::write(tmp.path().join("a.txt"), "new\n").unwrap();
-    fs::write(tmp.path().join("b.txt"), "unrelated legacy source\n").unwrap();
-    let base = kleene_core::artifacts::snapshot::Snapshot::capture(tmp.path()).unwrap();
-    let input = kleene_core::project::diff::parse(
-        "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old\n+new\n",
-    );
-    let mut cfg = config(tmp.path(), "true");
-    cfg.check = None;
-    let mut session =
-        Session::with_parts(cfg.clone(), Box::new(ReviewInput(4096, Effort::Max)), Arc::new(NoIndex), vec![]);
-    let unit = kleene_core::split::Unit {
-        name: "review input".into(),
-        flow: "review".into(),
-        task: "Review changes".into(),
-        files: vec!["a.txt".into()],
-        access: kleene_core::split::Access::Read,
-        baseline: Some(base.id.clone()),
-        review_input: Some(input),
-        review_context: kleene_core::project::diff::parse(
-            "diff --git a/b.txt b/b.txt\n--- a/b.txt\n+++ b/b.txt\n@@ -1 +1 @@\n-old contract\n+unrelated legacy source\n",
-        ),
-        analysis_tokens: Some(4096),
-        ..Default::default()
-    };
-    let result = session.run_unit(&unit, &mut Recorder::default(), &Interrupt::default());
-    assert_eq!(result.status, Status::Done, "{result:?}");
-    assert!(result.patch.unwrap().changes.is_empty());
-    // Ordinary review branches inherit the full flow allowance, even when
-    // their scratch copy has no Git history. Explicit per-unit caps still work.
-    let unit = kleene_core::split::Unit { analysis_tokens: None, analysis_effort: Some(Effort::Medium), ..unit };
-    let mut session = Session::with_parts(cfg, Box::new(ReviewInput(32768, Effort::Medium)), Arc::new(NoIndex), vec![]);
-    let result = session.run_unit(&unit, &mut Recorder::default(), &Interrupt::default());
-    assert_eq!(result.status, Status::Done, "{result:?}");
-    assert!(result.patch.unwrap().changes.is_empty());
-    assert_eq!(kleene_core::artifacts::snapshot::Snapshot::capture(tmp.path()).unwrap().id, base.id);
-}
-
-#[test]
 fn an_expired_review_branch_reports_its_time_allowance_without_claiming_completion() {
     let tmp = tempfile::tempdir().unwrap();
     fs::write(tmp.path().join("a.txt"), "unchanged\n").unwrap();
@@ -1111,7 +1042,7 @@ fn task_bulk_replaces_all_cited_occurrences_and_verifies_the_combined_result() {
     assert_eq!(result.status, Status::Done, "{result:?}");
     assert_eq!(fs::read_to_string(tmp.path().join("a.txt")).unwrap(), "new new\n");
     assert_eq!(fs::read_to_string(tmp.path().join("b.txt")).unwrap(), "new\n");
-    assert!(result.findings.unwrap().entries.is_empty());
+    assert!(result.findings.is_none(), "no review runs after a task; its checks accept it");
 }
 
 #[test]
@@ -1641,140 +1572,4 @@ fn test_writer_moves_from_bounded_inspection_to_writing_with_its_own_instruction
     assert_eq!(result.status, Status::Done, "{result:?}");
     assert_eq!(result.stats.model_calls, 4);
     assert_eq!(fs::read_to_string(tmp.path().join("value.py")).unwrap(), original);
-}
-
-#[test]
-fn semantic_review_plan_keeps_all_function_parts_instead_of_repacking_eight_bins() {
-    struct Functions;
-    impl CodeIndex for Functions {
-        fn symbol(&self, _: &str) -> Vec<Hit> {
-            vec![]
-        }
-        fn usages(&self, _: &str) -> Vec<Hit> {
-            vec![]
-        }
-        fn implementations(&self, _: &str) -> Vec<Hit> {
-            vec![]
-        }
-        fn search(&self, _: &str) -> Vec<Hit> {
-            vec![]
-        }
-        fn outline(&self, _: &str) -> Vec<String> {
-            ["alpha", "beta", "gamma", "delta"]
-                .iter()
-                .enumerate()
-                .map(|(i, name)| format!(":{} {name} [function]", i * 20 + 1))
-                .collect()
-        }
-    }
-    struct Capture {
-        units: Vec<kleene_core::split::Unit>,
-        interrupt: Interrupt,
-    }
-    impl Io for Capture {
-        fn emit(&mut self, event: Event) {
-            if let Event::Delegated { units, .. } = event {
-                self.units = units;
-                self.interrupt.raise();
-            }
-        }
-        fn answer(&mut self, _: u64) -> Answer {
-            Answer::No { say: None }
-        }
-        fn mode(&mut self) -> Mode {
-            Mode::Ask
-        }
-    }
-    let tmp = tempfile::tempdir().unwrap();
-    repository(tmp.path());
-    let paths = ["a.rs", "b.rs", "c.rs"];
-    let mut source = String::new();
-    for name in ["alpha", "beta", "gamma", "delta"] {
-        write!(source, "fn {name}() {{\n let value = 1;\n}}\n{}", "\n".repeat(17)).unwrap();
-    }
-    for path in paths {
-        fs::write(tmp.path().join(path), &source).unwrap();
-    }
-    git_test(tmp.path(), &["add", "."]);
-    git_test(tmp.path(), &["commit", "-qm", "functions"]);
-    for path in paths {
-        fs::write(tmp.path().join(path), source.replace("value = 1", "value = 2")).unwrap();
-    }
-    let original = kleene_core::project::diff::parse(&git_test(tmp.path(), &["diff", "-U5", "HEAD"]));
-    assert_eq!(original.iter().map(|f| f.hunks.len()).sum::<usize>(), 12);
-    let mut cfg = config(tmp.path(), "true");
-    cfg.check = None;
-    cfg.split.review_lines = 0;
-    let model = Scripted {
-        replies: Mutex::new(vec![Reply {
-            tool_calls: vec![call(
-                "p",
-                "propose_units",
-                &json!({"units":[{"goal":"Review value changes", "files":paths}]}),
-            )],
-            ..Reply::default()
-        }]),
-        seen: Arc::new(Mutex::new(vec![])),
-    };
-    let mut session = Session::with_parts(cfg, Box::new(model), Arc::new(Functions), vec![]);
-    let interrupt = Interrupt::default();
-    let mut io = Capture { units: vec![], interrupt: interrupt.clone() };
-    session.run("review", "Review changes", &mut io, &interrupt);
-    assert_eq!(io.units.len(), 12);
-    let actual: Vec<_> = io
-        .units
-        .iter()
-        .flat_map(|u| u.review_input.as_ref().unwrap())
-        .flat_map(|f| f.hunks.iter().map(|h| (f.path.clone(), h.clone())))
-        .collect();
-    let expected: Vec<_> = original.iter().flat_map(|f| f.hunks.iter().map(|h| (f.path.clone(), h.clone()))).collect();
-    assert_eq!(actual, expected);
-    assert!(io.units.iter().all(|u| u.analysis_effort == Some(Effort::Low) && u.analysis_tokens.is_none()));
-}
-
-#[test]
-fn a_candidate_in_a_shared_original_hunk_is_forwarded_to_the_parent_without_becoming_a_child_finding() {
-    let tmp = tempfile::tempdir().unwrap();
-    fs::write(tmp.path().join("a.rs"), "own_change();\n").unwrap();
-    fs::write(tmp.path().join("b.rs"), "shared_change();\n").unwrap();
-    let input = |path: &str, text: &str| {
-        kleene_core::project::diff::parse(&format!(
-            "diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -1 +1 @@\n-old();\n+{text}\n"
-        ))
-    };
-    let mut cfg = config(tmp.path(), "true");
-    cfg.check = None;
-    let model = Scripted {
-        replies: Mutex::new(vec![
-            Reply { content: "bug b.rs:1 candidate in shared helper\nOutcome: done".into(), ..Reply::default() },
-            Reply {
-                tool_calls: vec![call(
-                    "r",
-                    "review_report",
-                    &json!({"findings":[{"path":"b.rs","line":1,"problem":"Shared candidate","scenario":"A concrete input","fix":"Check helper","evidence":{"start":1,"end":1}}],"needs":[]}),
-                )],
-                ..Reply::default()
-            },
-        ]),
-        seen: Arc::new(Mutex::new(vec![])),
-    };
-    let mut session = Session::with_parts(cfg, Box::new(model), Arc::new(NoIndex), vec![]);
-    let unit = kleene_core::split::Unit {
-        name: "own".into(),
-        flow: "review".into(),
-        task: "Review a.rs".into(),
-        files: vec!["a.rs".into()],
-        access: kleene_core::split::Access::Read,
-        review_input: Some(input("a.rs", "own_change();")),
-        review_context: input("b.rs", "shared_change();"),
-        ..Default::default()
-    };
-    let result = session.run_unit(&unit, &mut Recorder::default(), &Interrupt::default());
-    assert_eq!(result.status, Status::Done, "{result:?}");
-    assert_eq!(result.answer, "No confirmed findings.\n\nOutcome: done");
-    let forwarded = result.findings.unwrap();
-    assert_eq!(forwarded.entries.len(), 1);
-    assert_eq!(forwarded.entries[0].proposal.path, "b.rs");
-    assert_eq!(forwarded.entries[0].source, "shared_change();");
-    assert!(forwarded.entries[0].proposal.message.contains("Shared candidate"));
 }

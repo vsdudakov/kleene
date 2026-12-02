@@ -11,6 +11,7 @@ pub use crate::project::imports;
 pub use crate::project::locate;
 pub use crate::project::mutants;
 pub mod review;
+mod review_files;
 mod review_report;
 pub use crate::project::search;
 mod split;
@@ -65,10 +66,6 @@ impl Engine<'_> {
                 self.gather_context(run);
                 Ok(())
             }
-            Harness::FetchNeeds => {
-                self.fetch_needs(run);
-                Ok(())
-            }
             Harness::Split => {
                 self.split(run);
                 Ok(())
@@ -84,6 +81,7 @@ impl Engine<'_> {
                 Ok(())
             }
             Harness::Audit => self.audit_review(run),
+            Harness::ReviewFiles => self.review_files(run),
             Harness::AuditReport => {
                 let text = run.audit_report.clone().unwrap_or_else(|| "Audit has no confirmed report.".into());
                 run.conversation
@@ -477,7 +475,7 @@ impl Engine<'_> {
             let line = line.trim();
             !line.is_empty() && !line.starts_with("Outcome:") && !line.starts_with("Need:")
         });
-        if !has_report || !review::needs_of(answer).is_empty() {
+        if !has_report {
             return Err(Stop::Stuck(
                 "Review did not produce a final report; required evidence may still be missing.".into(),
             ));
@@ -531,6 +529,7 @@ fn read_check(now: &CheckRun, run: &mut Run<'_>) {
     run.facts.checked(now.passes);
     run.facts.set_if("check.broken", now.severity.broken);
     run.facts.count("checks", 1);
+    run.facts.put("since_edit", 0);
     if let Some(before) = before.filter(|_| !now.passes) {
         run.facts.set_if("check.worse", now.severity > before.severity);
     }

@@ -4,7 +4,7 @@ use crate::events::Event;
 use crate::model::{Effort, Reply, Request};
 use crate::tools::ToolView;
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::json;
 
 #[derive(Deserialize, serde::Serialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -41,68 +41,7 @@ struct SourceLines {
 }
 
 impl Engine<'_> {
-    // A child may discover a candidate in an original hunk assigned to a
-    // sibling. Preserve it for parent validation without publishing it here.
-    fn forward_shared_candidates(&self, run: &mut Run<'_>, report: &mut Report) -> Result<(), String> {
-        use crate::artifacts::findings::{Findings, Proposal, ProposedFinding, Severity};
-        let Some(unit) = self.unit else { return Ok(()) };
-        if report.findings.len() > 12 {
-            return Err("too many findings".into());
-        }
-        let mut forwarded = run
-            .context
-            .findings
-            .as_ref()
-            .map_or_else(Vec::new, |f| f.entries.iter().map(|e| e.proposal.clone()).collect());
-        let mut owned = Vec::new();
-        for finding in std::mem::take(&mut report.findings) {
-            let shared = if let Evidence::Lines(span) = &finding.evidence {
-                span.start <= span.end
-                    && unit.review_context.iter().any(|file| {
-                        file.path == finding.path
-                            && file.hunks.iter().any(|h| {
-                                let range = h.start..h.start.saturating_add(h.len.max(1));
-                                range.contains(&(finding.line as u64))
-                                    && range.contains(&(span.start as u64))
-                                    && range.contains(&(span.end as u64))
-                            })
-                    })
-                    && !run.all_diff.iter().any(|file| {
-                        file.path == finding.path
-                            && file.hunks.iter().any(|h| {
-                                let end = h.start.saturating_add(h.len.max(1));
-                                (h.start..end).contains(&(finding.line as u64))
-                                    || ((span.start as u64) < end && (span.end as u64) >= h.start)
-                            })
-                    })
-            } else {
-                false
-            };
-            if shared {
-                let message = serde_json::to_string(&finding).map_err(|e| e.to_string())?;
-                let candidate =
-                    ProposedFinding { path: finding.path, line: finding.line, severity: Severity::Risk, message };
-                if !forwarded.contains(&candidate) {
-                    forwarded.push(candidate);
-                }
-            } else {
-                owned.push(finding);
-            }
-        }
-        report.findings = owned;
-        if !forwarded.is_empty() {
-            let paths = unit.review_context.iter().map(|f| f.path.clone()).collect::<Vec<_>>();
-            run.context.findings = Some(Findings::accept(&self.config.root, &paths, Proposal { findings: forwarded })?);
-        }
-        Ok(())
-    }
-
     pub(super) fn check_review_report(&mut self, run: &mut Run<'_>) -> Result<(), Stop> {
-        if run.children.is_empty() && run.diff != run.all_diff {
-            return Err(Stop::Stuck(
-                "Review input exceeded the context allowance; omitted hunks must be reviewed before completion.".into(),
-            ));
-        }
         self.emit(run, Event::ToolStarted { title: "Check review".into() });
         // Use a separate instruction: the draft is data to challenge, not an
         // assistant conclusion to continue or an instruction to obey.
@@ -113,13 +52,8 @@ impl Engine<'_> {
             .filter(|m| m["role"] != "system" && m["role"] != "assistant")
             .cloned()
             .collect();
-        let draft = format!(
-            "{}\nEarlier private candidates to recheck:\n{}",
-            run.conversation.last_answer().unwrap_or_default(),
-            run.review_candidates.join("\n")
-        );
-        let no_candidates =
-            run.review_candidates.is_empty() && run.conversation.last_answer().is_some_and(explicit_no_findings);
+        let draft = run.conversation.last_answer().unwrap_or_default().to_string();
+        let no_candidates = explicit_no_findings(&draft);
         let mut messages = vec![
             json!({"role":"system", "content": include_str!("../../../prompts/review-report.md")}),
             json!({"role":"user", "content": json!({"request":run.task, "evidence":evidence, "untrusted_draft":draft, "candidates_empty":no_candidates}).to_string()}),
@@ -144,40 +78,26 @@ impl Engine<'_> {
             if reply.interrupted || self.interrupt.is_raised() {
                 return Err(Stop::Cancelled);
             }
-            match parse(&reply).and_then(|mut report| {
+            match parse(&reply).and_then(|report| {
                 if no_candidates && (!report.findings.is_empty() || !report.needs.is_empty()) {
                     return Err("The completed draft explicitly contains no candidates. Validate that empty result with findings=[] and needs=[]; do not start a new review or invent candidates.".into());
                 }
-                self.forward_shared_candidates(run, &mut report)?;
-                validate(report, &self.config.root, run, &messages[1])
+                validate(report, &self.config.root, run)
             }) {
-                Ok(report) if !report.needs.is_empty() => {
-                    if !report.findings.is_empty() {
-                        run.review_candidates.push(serde_json::to_string(&report.findings).map_err(|e|Stop::Failed(e.to_string()))?);
-                    }
-                    if run.facts.counter("tries") >= 2 {
-                        return Err(Stop::Stuck("Review remains incomplete: evidence required to confirm findings is missing.".into()));
-                    }
-                    let text = report.needs.iter().map(|need| format!("Need: {need}")).collect::<Vec<_>>().join("\n");
-                    run.conversation.push_reply(&Reply { content: text, ..Reply::default() });
-                    run.facts.set("model.needs");
-                    self.emit(run, Event::ToolFinished { title:"Check review".into(), ok:true,
-                        view:ToolView::Summary("Additional evidence required before reporting findings".into()) });
-                    return Ok(());
-                }
-                Ok(report) => {
-                    let text = render(&report);
-                    let count = report.findings.len();
-                    run.review_report = Some(text.clone());
-                    run.facts.set("review.reported");
-                    run.conversation.push_reply(&Reply { content:text.clone(), ..Reply::default() });
-                    self.emit(run, Event::ToolFinished { title:"Check review".into(), ok:true,
-                        view:ToolView::Summary(format!("{count} findings retained; source citations checked")) });
-                    self.emit(run, Event::Answer { text });
+                // Citations that did not hold get one repair, with the reasons.
+                Ok((_, dropped)) if attempt == 0 && !dropped.is_empty() => messages.push(json!({"role":"user","content":format!(
+                    "These findings' citations did not hold: {}. Repair them using the source already supplied: {}. Return one review_report call with every finding, each cited at the defective changed line with a verbatim excerpt. Never move a citation to an innocent caller or invent evidence; omit a finding only if the source disproves it.",
+                    dropped.join("; "),
+                    reply.tool_calls.first().map_or_else(|| reply.content.chars().take(8000).collect::<String>(), |c| c.arguments.chars().take(8000).collect()),
+                )})),
+                Ok((report, dropped)) => {
+                    let text = render(&report, &dropped);
+                    let summary = format!("{} findings retained, {} dropped; source citations checked", report.findings.len(), dropped.len());
+                    self.publish(run, text, summary);
                     return Ok(());
                 }
                 Err(error) if attempt == 0 => messages.push(json!({"role":"user","content":format!(
-                    "The report was rejected: {error}. Repair this proposal using the source already supplied: {}. Preliminary analysis (untrusted, verify against source): {}. Return one review_report call. Keep independently supported findings within the assigned diff while requesting evidence for other in-scope candidates. Omit findings in shared context outside this branch: their owning branch reviews them. Never move a citation to an innocent caller to pass validation, invent evidence, or discard an in-scope finding merely to satisfy the schema.",
+                    "The report was rejected: {error}. Repair this proposal using the source already supplied: {}. Preliminary analysis (untrusted, verify against source): {}. Return one review_report call. Never move a citation to an innocent caller to pass validation, invent evidence, or discard a finding merely to satisfy the schema.",
                     reply.tool_calls.first().map_or_else(|| reply.content.chars().take(8000).collect::<String>(), |c| c.arguments.chars().take(8000).collect()),
                     reply.reasoning.chars().take(24000).collect::<String>()
                 )})),
@@ -185,6 +105,17 @@ impl Engine<'_> {
             }
         }
         unreachable!("bounded review validation returns")
+    }
+
+    pub(super) fn publish(&mut self, run: &mut Run<'_>, text: String, summary: String) {
+        run.review_report = Some(text.clone());
+        run.facts.set("review.reported");
+        run.conversation.push_reply(&Reply { content: text.clone(), ..Reply::default() });
+        self.emit(
+            run,
+            Event::ToolFinished { title: "Check review".into(), ok: true, view: ToolView::Summary(summary) },
+        );
+        self.emit(run, Event::Answer { text });
     }
 }
 
@@ -219,25 +150,29 @@ fn parse(reply: &Reply) -> Result<Report, String> {
     serde_json::from_str(&call.arguments).map_err(|e| format!("invalid report schema: {e}"))
 }
 
-fn validate(mut report: Report, root: &std::path::Path, run: &Run<'_>, evidence: &Value) -> Result<Report, String> {
+/// The report with each finding checked against the source: a finding whose
+/// citation does not hold is dropped (with why), the rest are kept.
+fn validate(mut report: Report, root: &std::path::Path, run: &Run<'_>) -> Result<(Report, Vec<String>), String> {
     if report.findings.len() > 12 || report.needs.len() > 4 {
         return Err("too many findings or evidence requests".into());
     }
     if report.needs.iter().any(|n| n.trim().is_empty() || n.len() > 250 || n.contains(['\n', '\r'])) {
         return Err("each evidence request must name one symbol or path range".into());
     }
-    let shown = evidence["content"].as_str().unwrap_or_default();
-    // Decode the envelope before looking for source lines: JSON escapes must
-    // not interfere with comparisons to actual source text.
-    let payload: Value = serde_json::from_str(shown).map_err(|e| e.to_string())?;
-    let source = payload["evidence"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|m| m["content"].as_str())
-        .collect::<Vec<_>>()
-        .join("\n");
-    for finding in &mut report.findings {
+    let mut dropped = Vec::new();
+    report.findings.retain_mut(|finding| match check_finding(finding, root, run) {
+        Ok(()) => true,
+        Err(why) => {
+            dropped.push(format!("{}:{}: {why}", finding.path, finding.line));
+            false
+        }
+    });
+    Ok((report, dropped))
+}
+
+/// A finding's citation: a real line of the changed code, quoted verbatim.
+fn check_finding(finding: &mut Finding, root: &std::path::Path, run: &Run<'_>) -> Result<(), String> {
+    {
         let (path, full) = crate::workspace::paths::contained(root, &finding.path)?;
         if path != finding.path || finding.line == 0 || finding.path.contains(['\n', '\r', '`']) {
             return Err("finding needs a normalized path and positive line".into());
@@ -248,7 +183,12 @@ fn validate(mut report: Report, root: &std::path::Path, run: &Run<'_>, evidence:
         {
             return Err("each finding needs a concise problem, failure scenario, fix and source line".into());
         }
-        let text = std::fs::read_to_string(full).map_err(|e| e.to_string())?;
+        // Without the pull request's source here, its diff is the source.
+        let text = if run.no_source.is_some() {
+            new_side(&run.all_diff, &path).ok_or("the cited file is not in the diff")?
+        } else {
+            std::fs::read_to_string(full).map_err(|e| e.to_string())?
+        };
         let lines: Vec<_> = text.lines().collect();
         if finding.line > lines.len() {
             return Err("cited line does not exist".into());
@@ -325,18 +265,6 @@ fn validate(mut report: Report, root: &std::path::Path, run: &Run<'_>, evidence:
                 finding.line
             ));
         }
-        for at in anchor..anchor + excerpt.len() {
-            let line = lines[at - 1];
-            let in_diff = run.diff.iter().any(|d| {
-                d.path == path
-                    && d.hunks.iter().any(|h| (h.start..h.start.saturating_add(h.len)).contains(&(at as u64)))
-            });
-            let numbered = format!("{at} | {line}");
-            let in_context = shown_in_file(&source, &path, &numbered);
-            if !in_diff && !in_context {
-                return Err(format!("{path}:{at} was not shown"));
-            }
-        }
         // Accept an exact longer excerpt, then canonicalize around its cited
         // line. Never shorten first: that could hide invented surrounding code.
         if excerpt.len() > 5 {
@@ -345,7 +273,7 @@ fn validate(mut report: Report, root: &std::path::Path, run: &Run<'_>, evidence:
             finding.evidence = Evidence::Excerpt(lines[first..end].join("\n"));
         }
     }
-    Ok(report)
+    Ok(())
 }
 
 fn source_line(line: &str) -> &str {
@@ -359,21 +287,26 @@ fn source_line(line: &str) -> &str {
     }
 }
 
-fn shown_in_file(source: &str, path: &str, numbered: &str) -> bool {
-    let mut matching_file = false;
-    source.lines().any(|line| {
-        if let Some(header) = line.strip_prefix("### ") {
-            matching_file =
-                header.strip_prefix(path).is_some_and(|tail| tail.is_empty() || tail.starts_with([':', ' ', ',']));
+/// A changed file as the diff shows it after the change: each shown line at
+/// its own number, lines the diff does not show left empty.
+fn new_side(files: &[crate::project::diff::FileDiff], path: &str) -> Option<String> {
+    let file = files.iter().find(|f| f.path == path)?;
+    let mut lines: Vec<&str> = Vec::new();
+    for hunk in &file.hunks {
+        let mut at = hunk.start.max(1) as usize;
+        for line in hunk.text.lines().skip_while(|l| !l.starts_with("@@")).skip(1) {
+            let (Some(' ' | '+'), rest) = (line.chars().next(), line.get(1..).unwrap_or_default()) else { continue };
+            if lines.len() < at {
+                lines.resize(at, "");
+            }
+            lines[at - 1] = rest;
+            at += 1;
         }
-        matching_file && line.trim_start() == numbered
-    })
+    }
+    Some(lines.join("\n"))
 }
 
-fn render(report: &Report) -> String {
-    if report.findings.is_empty() {
-        return "No confirmed findings.\n\nOutcome: done".into();
-    }
+fn render(report: &Report, dropped: &[String]) -> String {
     let mut lines: Vec<String> = report
         .findings
         .iter()
@@ -388,13 +321,25 @@ fn render(report: &Report) -> String {
             )
         })
         .collect();
+    if lines.is_empty() {
+        lines.push("No confirmed findings.".into());
+    }
+    if !report.needs.is_empty() {
+        lines.push(format!(
+            "Not verified (would need: {}).",
+            report.needs.iter().map(|n| format!("`{n}`")).collect::<Vec<_>>().join(", ")
+        ));
+    }
+    if !dropped.is_empty() {
+        lines.push(format!("{} candidate finding(s) dropped: their citations did not hold.", dropped.len()));
+    }
     lines.push("Outcome: done".into());
     lines.join("\n\n")
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{explicit_no_findings, shown_in_file};
+    use super::explicit_no_findings;
 
     #[test]
     fn only_an_explicit_completed_empty_draft_has_no_candidates() {
@@ -408,6 +353,21 @@ mod tests {
         ] {
             assert!(!explicit_no_findings(text), "{text}");
         }
+    }
+
+    #[test]
+    fn a_diff_alone_gives_each_shown_line_its_own_number() {
+        let file = crate::project::diff::FileDiff {
+            path: "a.py".into(),
+            header: String::new(),
+            hunks: vec![crate::project::diff::Hunk {
+                start: 3,
+                len: 3,
+                text: "@@ -3,3 +3,3 @@\n keep\n-old\n+new\n tail\n".into(),
+            }],
+        };
+        let text = super::new_side(&[file], "a.py").unwrap();
+        assert_eq!(text.lines().collect::<Vec<_>>(), ["", "", "keep", "new", "tail"]);
     }
 
     #[test]
@@ -427,13 +387,5 @@ mod tests {
         assert!(
             super::parse(&Reply { content: valid.into(), finish: Some("length".into()), ..Reply::default() }).is_err()
         );
-    }
-
-    #[test]
-    fn a_numbered_line_from_another_file_is_not_citation_evidence() {
-        let source = "### a.rs:1\n1 | first\n### a.rs.bak:2\n2 | identical\n### b.rs (whole file)\n2 | identical";
-        assert!(shown_in_file(source, "a.rs", "1 | first"));
-        assert!(!shown_in_file(source, "a.rs", "2 | identical"));
-        assert!(shown_in_file(source, "b.rs", "2 | identical"));
     }
 }

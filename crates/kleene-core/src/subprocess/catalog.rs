@@ -19,7 +19,6 @@ pub fn registry() -> Result<Registry, Error> {
         Operation::Docs,
         Operation::Verify,
         Operation::Review,
-        Operation::ReviewRepair,
         Operation::Audit,
         Operation::Explore,
         Operation::Environment,
@@ -30,13 +29,13 @@ pub fn registry() -> Result<Registry, Error> {
 }
 pub fn stages(kind: TaskKind) -> &'static [Operation] {
     use Operation::{
-        Audit, Bulk, Docs, Environment, Explore, Implement, Intake, Plan, Refactor, Review, ReviewRepair, Tests, Verify,
+        Audit, Bulk, Docs, Environment, Explore, Implement, Intake, Plan, Refactor, Review, Tests, Verify,
     };
     match kind {
         TaskKind::Bug => &[Intake, Implement, Verify],
-        TaskKind::Bulk => &[Intake, Bulk, Verify, ReviewRepair, Verify],
-        TaskKind::Feature => &[Intake, Implement, Verify, Docs, Verify, ReviewRepair, Verify],
-        TaskKind::Refactor => &[Intake, Refactor, Verify, ReviewRepair, Verify],
+        TaskKind::Bulk => &[Intake, Bulk, Verify],
+        TaskKind::Feature => &[Intake, Implement, Verify, Docs, Verify],
+        TaskKind::Refactor => &[Intake, Refactor, Verify],
         TaskKind::Tests => &[Intake, Tests, Verify],
         TaskKind::Review => &[Intake, Review],
         TaskKind::Audit => &[Intake, Audit],

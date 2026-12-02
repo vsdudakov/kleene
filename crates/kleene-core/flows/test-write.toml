@@ -68,7 +68,7 @@ when = "edit.applied"
 to = "verify"
 [[rules]]
 from = "write_only"
-when = "tries >= 2 | turns >= 12"
+when = "streak >= 2 | turns >= 12"
 to = "stuck"
 [[rules]]
 from = "write_only"

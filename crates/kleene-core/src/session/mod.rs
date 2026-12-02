@@ -5,6 +5,7 @@
 mod channel;
 mod isolated;
 pub mod prompt;
+mod pull;
 mod review_repair;
 mod routing;
 mod task;
@@ -301,6 +302,13 @@ impl Session {
         interrupt: &Interrupt,
         model_override: Option<&dyn Model>,
     ) -> RunResult {
+        if flow_name == "review"
+            && unit.is_none()
+            && model_override.is_none()
+            && let Some(result) = self.review_pull_elsewhere(task, io, interrupt)
+        {
+            return result;
+        }
         let mut flow = match self.library.flow(flow_name, &self.tools.names()) {
             Ok(flow) => flow,
             Err(e) => return failed(flow_name, &e.to_string(), io),
@@ -320,12 +328,6 @@ impl Session {
                         step.read_only = true;
                     } else if flow_name == "chat" {
                         step.effort = Some(crate::model::Effort::None);
-                    }
-                    if let Some(effort) = unit.analysis_effort {
-                        step.effort = Some(effort);
-                    }
-                    if let Some(tokens) = unit.analysis_tokens {
-                        step.max_tokens = Some(step.max_tokens.unwrap_or(tokens).min(tokens));
                     }
                 }
             }

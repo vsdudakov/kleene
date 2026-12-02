@@ -228,7 +228,7 @@ to = "recheck"
 
 [[rules]]
 from = "edit_only"
-when = "turns >= 8 | tries >= 3"
+when = "turns >= 8 | streak >= 3"
 to = "stuck"
 
 [[rules]]

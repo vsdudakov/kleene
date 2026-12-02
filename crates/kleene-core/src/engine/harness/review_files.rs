@@ -1,0 +1,256 @@
+//! A large change reviewed a file at a time: each changed file gets its own
+//! short review (its diff and the code it touches), a few at once; the
+//! candidates are put together into one draft that the audit then checks.
+use super::diff;
+use super::review::needs_of;
+use crate::engine::{Engine, Run, Stop};
+use crate::events::{Answer, Event, Status};
+use crate::model::{Effort, Reply, Request};
+use crate::split::{Access, Unit};
+use crate::tools::ToolView;
+use serde_json::{Value, json};
+
+/// File reviews run at once: the local server serves many streams in parallel.
+const AT_ONCE: usize = 24;
+
+impl Engine<'_> {
+    pub(super) fn review_files(&mut self, run: &mut Run<'_>) -> Result<(), Stop> {
+        if self.unit.is_none() && run.no_source.is_none() && self.config.split.enabled && self.review_agents(run) {
+            return Ok(());
+        }
+        let files: Vec<diff::FileDiff> = run.diff.iter().filter(|f| !f.hunks.is_empty()).cloned().collect();
+        let names: Vec<&str> = files.iter().map(|f| f.path.as_str()).collect();
+        let system =
+            run.conversation.messages().first().cloned().unwrap_or_else(|| json!({"role":"system","content":""}));
+        let room = self.source_chars();
+        let prompts: Vec<Vec<Value>> = files
+            .iter()
+            .enumerate()
+            .map(|(i, file)| {
+                let others: Vec<&str> = names.iter().copied().filter(|n| *n != file.path).collect();
+                let (context, _) = self.context_of(std::slice::from_ref(file), room / 2);
+                let text = format!(
+                    "Task: {}\n\nThis change touches {} files; review only `{}` here (part {} of {}). The other changed files, reviewed separately: {}.\n\n```diff\n{}```{}",
+                    run.task,
+                    files.len(),
+                    file.path,
+                    i + 1,
+                    files.len(),
+                    others.join(", "),
+                    diff::render(std::slice::from_ref(file)),
+                    context.unwrap_or_default()
+                );
+                vec![system.clone(), json!({"role":"user","content":text})]
+            })
+            .collect();
+        let no_tools = json!([]);
+        let no_tools = &no_tools;
+        for path in &names {
+            self.emit(run, Event::ToolStarted { title: format!("Review({path})") });
+        }
+        let model = self.model;
+        let interrupt = self.interrupt;
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let mut found: Vec<Option<String>> = vec![None; prompts.len()];
+        let mut failed = None;
+        std::thread::scope(|scope| {
+            let (done, results) = std::sync::mpsc::channel();
+            // A pool, not batches: a file that takes long holds up no other.
+            for _ in 0..AT_ONCE.min(prompts.len()) {
+                let done = done.clone();
+                let (prompts, next) = (&prompts, &next);
+                scope.spawn(move || {
+                    loop {
+                        let i = next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        if i >= prompts.len() || interrupt.is_raised() {
+                            break;
+                        }
+                        let started = std::time::Instant::now();
+                        let request = Request {
+                            messages: &prompts[i],
+                            tools: no_tools,
+                            effort: Effort::High,
+                            max_tokens: 32768,
+                            require_tool: false,
+                        };
+                        let reply = model.complete(&request, interrupt, &mut |_| {});
+                        if done.send((i, reply, started.elapsed())).is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+            drop(done);
+            for (i, reply, took) in results {
+                let reply = match reply {
+                    Ok(reply) => reply,
+                    Err(e) => {
+                        failed.get_or_insert(e.to_string());
+                        continue;
+                    }
+                };
+                self.count_reply(run, &reply, took);
+                let candidates = candidates_of(&reply.content);
+                let summary = match candidates.matches("**").count() / 2 {
+                    0 => "no candidates".to_string(),
+                    n => format!("{n} candidate(s)"),
+                };
+                let title = format!("Review({})", names[i]);
+                self.emit(run, Event::ToolFinished { title, ok: true, view: ToolView::Summary(summary) });
+                found[i] = Some(candidates);
+            }
+        });
+        if interrupt.is_raised() {
+            return Err(Stop::Cancelled);
+        }
+        if let Some(error) = failed {
+            return Err(Stop::Failed(error));
+        }
+        let drafts: Vec<String> = found.into_iter().flatten().filter(|c| !c.is_empty()).collect();
+        let draft = if drafts.is_empty() {
+            "No findings.\nOutcome: done".to_string()
+        } else {
+            format!("{}\n\nOutcome: done", drafts.join("\n\n"))
+        };
+        run.conversation.push_reply(&Reply { content: draft, ..Reply::default() });
+        Ok(())
+    }
+
+    /// One agent per changed file, each a whole review of its file (it reads
+    /// more code if it needs, and checks its own citations); their reports
+    /// put together are the review. `false` when no agents can run them.
+    fn review_agents(&mut self, run: &mut Run<'_>) -> bool {
+        let units: Vec<Unit> = run
+            .diff
+            .iter()
+            .filter(|f| !f.hunks.is_empty())
+            .map(|f| Unit {
+                access: Access::Read,
+                name: format!("review: {}", f.path),
+                flow: "review".into(),
+                task: format!("{}\nFiles: {}", run.task, f.path),
+                files: vec![f.path.clone()],
+                root: Some(self.config.root.clone()),
+                ..Unit::default()
+            })
+            .collect();
+        run.next_id += 1;
+        let id = run.next_id;
+        self.emit(run, Event::Delegated { id, units: units.clone() });
+        self.emit(run, Event::UnitsWaiting { count: units.len() });
+        let Answer::Results { results } = self.io.answer(id) else { return false };
+        if results.len() != units.len() {
+            return false;
+        }
+        let mut reports = Vec::new();
+        let mut unfinished = Vec::new();
+        for (unit, r) in units.iter().zip(&results) {
+            run.stats.model_calls += r.stats.model_calls;
+            run.stats.tool_calls += r.stats.tool_calls;
+            run.stats.tokens_sent += r.stats.tokens_sent;
+            run.stats.tokens_received += r.stats.tokens_received;
+            if r.status == Status::Done {
+                reports.push(r.answer.clone());
+            } else {
+                unfinished.push(format!("{} ({})", unit.files[0], r.reason.as_deref().unwrap_or("did not finish")));
+            }
+        }
+        let mut text = merged_report(&reports);
+        if !unfinished.is_empty() {
+            text.push_str(&format!("\n\nNot reviewed: {}.", unfinished.join("; ")));
+        }
+        let summary = format!("{} of {} files reviewed", reports.len(), units.len());
+        self.publish(run, text, summary);
+        true
+    }
+
+    fn count_reply(&mut self, run: &mut Run<'_>, reply: &Reply, took: std::time::Duration) {
+        run.log.record(
+            "reply",
+            &json!({"finish": reply.finish, "content": reply.content, "reasoning_chars": reply.reasoning.len()}),
+        );
+        run.stats.model_calls += 1;
+        run.facts.count("turns", 1);
+        let usage = reply.usage.unwrap_or_default();
+        run.stats.tokens_sent += usage.prompt;
+        run.stats.tokens_received += usage.completion;
+        if !reply.reasoning.trim().is_empty() {
+            self.emit(run, Event::Thought { text: reply.reasoning.trim().to_string(), seconds: took.as_secs_f64() });
+        }
+    }
+}
+
+/// The files' checked reports as one: findings in order of severity, one per
+/// place, and every "not verified" note.
+fn merged_report(reports: &[String]) -> String {
+    let note = |l: &str| l.starts_with("Not verified") || l.contains("candidate finding(s) dropped");
+    let mut notes: Vec<&str> = Vec::new();
+    let mut findings = Vec::new();
+    for report in reports {
+        let mut kept = Vec::new();
+        for line in report.lines() {
+            if note(line.trim()) {
+                notes.push(line.trim());
+            } else if line.trim() != "No confirmed findings." {
+                kept.push(line);
+            }
+        }
+        findings.push(kept.join("\n"));
+    }
+    let merged = crate::split::merge_reviews(&findings);
+    let head = if merged == "No findings." {
+        "No confirmed findings.".to_string()
+    } else {
+        merged.replace("\n- **", "\n\n- **")
+    };
+    notes.dedup();
+    let mut parts = vec![head];
+    parts.extend(notes.into_iter().map(String::from));
+    parts.push("Outcome: done".into());
+    parts.join("\n\n")
+}
+
+/// A file review's candidate findings: its answer without the outcome, the
+/// requests for more code, or a plain "no findings".
+fn candidates_of(answer: &str) -> String {
+    let needs = needs_of(answer);
+    let kept: Vec<&str> = answer
+        .lines()
+        .filter(|l| {
+            let t = l.trim();
+            !t.starts_with("Outcome:") && !t.starts_with("Need:")
+        })
+        .collect();
+    let text = kept.join("\n").trim().to_string();
+    let none = text.is_empty() || text.trim_end_matches('.').eq_ignore_ascii_case("no findings");
+    match (none, needs.is_empty()) {
+        (true, _) => String::new(),
+        (false, true) => text,
+        (false, false) => format!("{text}\n(Not verified, would need: {})", needs.join(", ")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::candidates_of;
+
+    #[test]
+    fn file_reports_merge_into_one_with_their_notes() {
+        let a = "- **bug** `a.rs:3` — wrong sign.\n  Scenario: x\n  Fix: y\n\nNot verified (would need: `f`).\n\nOutcome: done";
+        let b = "No confirmed findings.\n\nOutcome: done";
+        let merged = super::merged_report(&[a.into(), b.into()]);
+        assert_eq!(
+            merged,
+            "- **bug** `a.rs:3` — wrong sign.\n  Scenario: x\n  Fix: y\n\nNot verified (would need: `f`).\n\nOutcome: done"
+        );
+        assert_eq!(super::merged_report(&[b.into(), b.into()]), "No confirmed findings.\n\nOutcome: done");
+    }
+
+    #[test]
+    fn a_file_review_keeps_its_findings_and_drops_the_rest() {
+        assert_eq!(candidates_of("No findings.\nOutcome: done"), "");
+        assert_eq!(candidates_of("Need: foo"), "");
+        let found = candidates_of("- **bug** `a.rs:3` — wrong sign.\nOutcome: done");
+        assert_eq!(found, "- **bug** `a.rs:3` — wrong sign.");
+    }
+}

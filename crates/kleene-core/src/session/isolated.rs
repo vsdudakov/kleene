@@ -22,6 +22,9 @@ impl Io for ChildIo<'_> {
 }
 impl Session {
     pub(super) fn isolated_unit(&mut self, unit: &Unit, io: &mut dyn Io, interrupt: &Interrupt) -> RunResult {
+        if unit.flow == "review" && unit.access == crate::split::Access::Read {
+            return self.review_unit(unit, io, interrupt);
+        }
         let prepared = (|| -> Result<_, String> {
             let base = Snapshot::capture(&self.config.root).map_err(|e| e.to_string())?;
             if unit.baseline.as_ref().is_some_and(|expected| expected != &base.id) {
@@ -113,6 +116,39 @@ impl Session {
         result
     }
 }
+impl Session {
+    /// A review of part of a change: read-only, so it reads the checkout in
+    /// place (no copy) and returns its checked report.
+    fn review_unit(&mut self, unit: &Unit, io: &mut dyn Io, interrupt: &Interrupt) -> RunResult {
+        let mut config = self.config.clone();
+        if let Some(root) = &unit.root {
+            config.root.clone_from(root);
+        }
+        config.sessions_dir = None;
+        let index = if config.root == self.config.root {
+            std::sync::Arc::clone(&self.shared.index)
+        } else {
+            std::sync::Arc::new(crate::code_index::AstIndex::prepare(&config.root))
+        };
+        let shared = Shared::from_parts(&config, self.shared.model(), index);
+        let mut child = Session::with_shared(config, &shared, Vec::new());
+        child.permissions = self.permissions.clone();
+        let timeout = self.config.limits.review_branch_timeout;
+        let bounded = interrupt.with_timeout(timeout);
+        let mut result = child.run_primitive(&unit.flow, &unit.task, Some(unit), &mut ChildIo(io), &bounded, None);
+        if result.status != Status::Done
+            && bounded.remaining().is_some_and(|left| left < Duration::from_secs(1))
+            && !interrupt.is_raised()
+        {
+            result.status = Status::Stuck;
+            result.reason =
+                Some(format!("Branch exceeded its {}-second time allowance; task incomplete", timeout.as_secs()));
+        }
+        io.emit(Event::RunFinished { result: result.clone() });
+        result
+    }
+}
+
 fn archive_evidence(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
     std::fs::create_dir_all(to)?;
     for file in std::fs::read_dir(from)? {

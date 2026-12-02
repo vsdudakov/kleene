@@ -150,25 +150,36 @@ mod tests {
     }
 
     #[test]
-    fn reading_without_an_edit_climbs_the_ladder_to_the_edit_tools() {
+    fn work_keeps_its_tools_and_ends_only_on_a_passing_check() {
         use crate::flow::{Target, facts::Facts};
-        let library = Library::new(Vec::new());
-        let chat = library.flow("chat", &tools()).unwrap();
+        let chat = Library::new(Vec::new()).flow("chat", &tools()).unwrap();
         let mut facts = Facts::default();
         facts.set("task.changes");
         facts.set("model.called_tools");
-        facts.put("since_edit", 3);
-        assert_eq!(chat.next("work", &facts).unwrap().to, Target::State("work".into()));
-        facts.put("since_edit", 4);
-        assert_eq!(chat.next("work", &facts).unwrap().to, Target::State("target".into()));
-        facts.put("since_edit", 12);
-        assert!(matches!(chat.next("work", &facts).unwrap().to, Target::Stuck));
-        // Something was changed and a check is given: a long streak runs it.
-        facts.put("since_edit", 6);
-        facts.count("edits", 1);
+        facts.put("since_edit", 20);
+        assert_eq!(chat.next("work", &facts).unwrap().to, Target::State("work".into()), "reading is not cut short");
+        facts.put("turns", 50);
+        assert_eq!(
+            chat.next("work", &facts).unwrap().to,
+            Target::State("wrap".into()),
+            "the safety limit asks for a summary"
+        );
+        // Answered after a change: the check runs, once per change.
+        let mut facts = Facts::default();
         facts.set("check.given");
+        facts.count("edits", 1);
         assert_eq!(chat.next("work", &facts).unwrap().to, Target::State("verify".into()));
-        let fix = library.flow("fix", &tools()).unwrap();
+        facts.checked(false);
+        assert!(matches!(chat.next("work", &facts).unwrap().to, Target::Stuck), "a failing check is not done");
+        // A change only described in words is pushed back with the tools.
+        let mut facts = Facts::default();
+        facts.set("task.changes");
+        let rule = chat.next("work", &facts).unwrap();
+        assert_eq!(rule.to, Target::State("work".into()));
+        assert!(rule.require_tool);
+        // The fix flow keeps its ladder: a small model that keeps reading is
+        // told where to edit and offered only `edit` (the bench needs it).
+        let fix = Library::new(Vec::new()).flow("fix", &tools()).unwrap();
         let mut facts = Facts::default();
         facts.set("model.called_tools");
         facts.put("since_edit", 3);
@@ -235,16 +246,19 @@ mod tests {
         assert_eq!(state(&chat.next("work", &f).unwrap().to), "state");
         f.set("state.shown");
         assert_eq!(state(&chat.next("work", &f).unwrap().to), "done");
-        // Only a validated report finishes a review; missing evidence gets fetched.
+        // A review reads with its tools, then only a checked report finishes it.
         let review = library.flow("review", &tools()).unwrap();
         assert_eq!(state(&review.next("review", &Facts::default()).unwrap().to), "audit");
         let mut f = Facts::default();
-        assert_eq!(state(&review.next("audit", &f).unwrap().to), "stuck");
         f.set("model.needs");
-        assert_eq!(state(&review.next("audit", &f).unwrap().to), "fetch");
-        f.put("tries", 2);
+        assert_eq!(state(&review.next("review", &f).unwrap().to), "read", "asking for code opens the read tools");
+        let mut f = Facts::default();
+        f.set("model.called_tools");
+        assert_eq!(state(&review.next("read", &f).unwrap().to), "read");
+        f.put("turns", 30);
+        assert_eq!(state(&review.next("read", &f).unwrap().to), "write", "reading is bounded, the review is not lost");
+        let mut f = Facts::default();
         assert_eq!(state(&review.next("audit", &f).unwrap().to), "stuck");
-        f.next_step();
         f.set("review.reported");
         assert_eq!(state(&review.next("audit", &f).unwrap().to), "done");
     }
