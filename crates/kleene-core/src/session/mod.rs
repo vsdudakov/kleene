@@ -332,6 +332,9 @@ impl Session {
                 }
             }
         }
+        if flow_name == "review" && unit.is_some() {
+            focus_file_review(&mut flow);
+        }
         self.run_flow(&flow, task, unit, io, interrupt, model_override)
     }
 
@@ -649,4 +652,34 @@ fn ended(flow: &str, status: Status, why: &str, io: &mut dyn Io) -> RunResult {
     };
     io.emit(Event::RunFinished { result: result.clone() });
     result
+}
+
+/// Reasoning tokens a file review may spend on one answer: the local server
+/// shares its speed among all agents, so a file's review thinks briefly.
+const FILE_REVIEW_TOKENS: u32 = 8192;
+/// Model calls after which a file's review stops reading and writes.
+const FILE_REVIEW_TURNS: u32 = 10;
+
+/// One file's review, an agent among many: it thinks at medium effort, and
+/// stops reading after a few calls to write what it found.
+fn focus_file_review(flow: &mut crate::flow::Flow) {
+    for step in flow.states.values_mut() {
+        if let crate::flow::Step::Model(step) = step {
+            step.effort = Some(crate::model::Effort::Medium);
+            step.max_tokens = Some(step.max_tokens.map_or(FILE_REVIEW_TOKENS, |t| t.min(FILE_REVIEW_TOKENS)));
+        }
+    }
+    let when = crate::flow::expr::parse(&format!("model.called_tools & turns >= {FILE_REVIEW_TURNS}"))
+        .expect("a valid condition");
+    flow.rules.insert(
+        0,
+        crate::flow::Rule {
+            from: "read".into(),
+            when,
+            to: crate::flow::Target::State("write".into()),
+            effort: None,
+            note: Some("Stop reading now. Write the review of this file from the code you have seen.".into()),
+            require_tool: false,
+        },
+    );
 }

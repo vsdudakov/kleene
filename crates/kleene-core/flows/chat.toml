@@ -62,6 +62,14 @@ when = "model.called_tools & (check.fails | shell.tests_failed)"
 to = "work"
 effort = "high"
 
+# Searching on without changing anything: decide (a small model can grep
+# for fifty calls on a task that asks for a change).
+[[rules]]
+from = "work"
+when = "model.called_tools & task.changes & edits == 0 & (since_edit == 15 | since_edit == 30)"
+to = "work"
+note = "You have looked around for a while without changing anything. You know enough to start: make the first change the task asks for now, then continue; or, if something blocks you, say what it is."
+
 [[rules]]
 from = "work"
 when = "model.called_tools"

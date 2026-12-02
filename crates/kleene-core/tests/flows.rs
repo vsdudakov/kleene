@@ -1267,3 +1267,24 @@ fn a_large_change_is_reviewed_a_file_at_a_time() {
     }
     assert!(seen[..4].iter().all(|r| r.tools.as_array().unwrap().is_empty()));
 }
+
+#[test]
+fn a_tool_call_written_as_text_runs_and_is_not_shown_as_an_answer() {
+    let (_tmp, mut session, seen) = review_session(vec![
+        Reply { content: r#"{"name":"read","args":{"path":"price.rs"}}"#.into(), ..Reply::default() },
+        Reply { content: "It returns 12.".into(), ..Reply::default() },
+    ]);
+    let mut io = Recorder::default();
+    let result = session.run("chat", "What does price return?", &mut io, &Interrupt::default());
+    assert_eq!(result.status, Status::Done, "{result:?}");
+    let answers: Vec<_> = io
+        .events
+        .iter()
+        .filter_map(|e| match e {
+            Event::Answer { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(answers, ["It returns 12."]);
+    assert!(json!(seen.lock().unwrap()[1].messages).to_string().contains("pub fn price()"));
+}

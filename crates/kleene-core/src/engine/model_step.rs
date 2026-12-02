@@ -181,6 +181,7 @@ impl Engine<'_> {
             require_tool: std::mem::take(&mut run.require_tool),
         };
         let mut reply = self.ask_once(&request, run)?;
+        let answer_tokens = request.max_tokens;
         let truncated = reply.finish.as_deref() == Some("length");
         let marker_only = run.reviewing
             && !reply.content.trim().is_empty()
@@ -241,6 +242,32 @@ impl Engine<'_> {
             if !rescued.is_empty() {
                 run.log.record("rescued", &serde_json::json!({"calls": rescued.len()}));
                 reply.tool_calls = rescued;
+                // The text was the calls themselves: it is not an answer to show.
+                reply.content.clear();
+            }
+        }
+        // A step without tools answered with a tool call written as text: it
+        // has no tools to call, so it is asked once for its answer in words.
+        if step.tools.is_empty()
+            && !run.reviewing
+            && !reply.interrupted
+            && !crate::model::repair::rescue(&reply.content, &self.tools.names()).is_empty()
+        {
+            let mut retry = messages.clone();
+            retry.push(serde_json::json!({"role": "user", "content":
+                "You have no tools in this step and none will run. Answer now in plain words, from what you have already seen."}));
+            let plain = Request {
+                messages: &retry,
+                tools: &tools,
+                effort: Effort::None,
+                max_tokens: answer_tokens,
+                require_tool: false,
+            };
+            reply = self.ask_once(&plain, run)?;
+            run.facts.count("turns", -1);
+            run.facts.count("since_edit", -1);
+            if !crate::model::repair::rescue(&reply.content, &self.tools.names()).is_empty() {
+                reply.content.clear();
             }
         }
         Ok(reply)

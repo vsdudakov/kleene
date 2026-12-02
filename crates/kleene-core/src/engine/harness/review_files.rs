@@ -120,10 +120,13 @@ impl Engine<'_> {
     /// more code if it needs, and checks its own citations); their reports
     /// put together are the review. `false` when no agents can run them.
     fn review_agents(&mut self, run: &mut Run<'_>) -> bool {
-        let units: Vec<Unit> = run
-            .diff
+        let (docs, code): (Vec<_>, Vec<_>) =
+            run.diff.iter().filter(|f| !f.hunks.is_empty()).cloned().partition(|f| is_prose(&f.path));
+        if code.is_empty() {
+            return false;
+        }
+        let units: Vec<Unit> = code
             .iter()
-            .filter(|f| !f.hunks.is_empty())
             .map(|f| Unit {
                 access: Access::Read,
                 name: format!("review: {}", f.path),
@@ -156,8 +159,20 @@ impl Engine<'_> {
             }
         }
         let mut text = merged_report(&reports);
+        if !docs.is_empty() {
+            let names: Vec<&str> = docs.iter().map(|f| f.path.as_str()).collect();
+            text = text.replacen(
+                "\n\nOutcome: done",
+                &format!("\n\nDocumentation not reviewed: {}.\n\nOutcome: done", names.join(", ")),
+                1,
+            );
+        }
         if !unfinished.is_empty() {
-            text.push_str(&format!("\n\nNot reviewed: {}.", unfinished.join("; ")));
+            text = text.replacen(
+                "\n\nOutcome: done",
+                &format!("\n\nNot reviewed: {}.\n\nOutcome: done", unfinished.join("; ")),
+                1,
+            );
         }
         let summary = format!("{} of {} files reviewed", reports.len(), units.len());
         self.publish(run, text, summary);
@@ -178,6 +193,12 @@ impl Engine<'_> {
             self.emit(run, Event::Thought { text: reply.reasoning.trim().to_string(), seconds: took.as_secs_f64() });
         }
     }
+}
+
+/// Prose (documentation, notes): reviewed for code defects, it only costs time.
+fn is_prose(path: &str) -> bool {
+    let lower = path.to_lowercase();
+    [".md", ".mdx", ".rst", ".txt", ".adoc"].iter().any(|e| lower.ends_with(e))
 }
 
 /// The files' checked reports as one: findings in order of severity, one per
