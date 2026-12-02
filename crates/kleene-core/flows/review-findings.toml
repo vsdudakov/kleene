@@ -12,15 +12,15 @@ role = "review"
 tools = ["read", "symbol", "search", "outline", "report_findings"]
 prompt = "review-findings.md"
 read_only = true
-effort = "medium"
-max_tokens = 4096
+effort = "max"
+max_tokens = 16384
 [states.report]
 step = "model"
 role = "review"
 tools = ["report_findings"]
 prompt = "review-findings.md"
 read_only = true
-effort = "medium"
+effort = "none"
 max_tokens = 4096
 [[rules]]
 from = "diff"

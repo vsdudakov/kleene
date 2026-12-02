@@ -57,6 +57,7 @@ jobs:
           node-version: '24'
           package-manager-cache: false
       - run: cargo test --locked --workspace
+      - run: python3 -m unittest discover -s bench -p test_review_replay.py
   workflows:
     name: Workflow lint
     runs-on: ubuntu-24.04

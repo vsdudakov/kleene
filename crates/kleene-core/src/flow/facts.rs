@@ -18,6 +18,7 @@ pub const FLAGS: &[&str] = &[
     "edit.applied",
     "edit.refused",
     "model.called_tools",
+    "tool.failed",
     "model.answered",
     "loop.detected",
     "person.answered",

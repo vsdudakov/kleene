@@ -50,6 +50,9 @@ impl Engine<'_> {
                 ));
             }
         }
+        if !outcome.ok {
+            run.facts.set("tool.failed");
+        }
         if call.name == "report_findings" && outcome.ok && run.context.findings.is_some() {
             run.facts.set("review.reported");
             if let Some(findings) = &run.context.findings {

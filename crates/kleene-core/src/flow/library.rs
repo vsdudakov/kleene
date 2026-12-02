@@ -234,13 +234,17 @@ mod tests {
         assert_eq!(state(&chat.next("work", &f).unwrap().to), "state");
         f.set("state.shown");
         assert_eq!(state(&chat.next("work", &f).unwrap().to), "done");
-        // A review's findings are audited: citing code not shown sends it back, once.
+        // Only a validated report finishes a review; missing evidence gets fetched.
         let review = library.flow("review", &tools()).unwrap();
         assert_eq!(state(&review.next("review", &Facts::default()).unwrap().to), "audit");
         let mut f = Facts::default();
-        f.set("review.uncited");
-        assert_eq!(state(&review.next("audit", &f).unwrap().to), "review");
+        assert_eq!(state(&review.next("audit", &f).unwrap().to), "stuck");
+        f.set("model.needs");
+        assert_eq!(state(&review.next("audit", &f).unwrap().to), "fetch");
         f.put("tries", 2);
+        assert_eq!(state(&review.next("audit", &f).unwrap().to), "stuck");
+        f.next_step();
+        f.set("review.reported");
         assert_eq!(state(&review.next("audit", &f).unwrap().to), "done");
     }
 }

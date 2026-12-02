@@ -57,6 +57,9 @@ pub(crate) enum Stop {
 
 /// One run's state.
 pub(crate) struct Run<'c> {
+    /// Review drafts are private until the final report passes the harness.
+    pub reviewing: bool,
+    pub review_report: Option<String>,
     pub pipeline: Option<pipeline::Pipeline>,
     pub audit_complete: Option<bool>,
     pub audit_report: Option<String>,
@@ -107,6 +110,8 @@ impl Engine<'_> {
             pipeline
         });
         let mut run = Run {
+            reviewing: flow.states.values().any(|s| matches!(s, Step::Harness(crate::flow::Harness::Audit))),
+            review_report: None,
             pipeline,
             audit_complete: None,
             audit_report: None,
@@ -169,7 +174,9 @@ impl Engine<'_> {
             status,
             reason,
             summary: run.summary.clone().unwrap_or_default(),
-            answer: if run.stats.model_calls > 0 {
+            answer: if run.reviewing {
+                run.review_report.clone().unwrap_or_default()
+            } else if run.stats.model_calls > 0 {
                 run.conversation.last_answer().unwrap_or_default().trim().to_string()
             } else {
                 String::new()

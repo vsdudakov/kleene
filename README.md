@@ -1,106 +1,206 @@
 # Kleene
 
-Kleene is a terminal coding agent for small local models. It talks to an
-OpenAI-compatible endpoint (Inkling 2 Mini by default) and looks and works
-like Claude Code: a chat, tools, permissions, background agents, sessions,
-memory, slash commands, MCP.
+[![CI](https://github.com/vsdudakov/kleene/actions/workflows/ci.yml/badge.svg)](https://github.com/vsdudakov/kleene/actions/workflows/ci.yml)
+[![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 
-What makes it work with a small model is the harness. A run is a **flow** —
-states and rules in TOML — and the harness does what a small model is slow or
-unreliable at: it runs the check, gathers the code a failure points at,
-re-runs the check after every edit, undoes an edit that made things worse,
-splits independent failures into parallel units, and decides when to stop.
-The model gets one narrow job per call.
+A terminal coding agent and embeddable Rust workflow engine for local language models.
 
-## Development status
+Kleene connects to an OpenAI-compatible model server. Explicit workflows gather
+code, propose changes, run checks, review findings, and decide when work is
+complete. The model proposes actions; the engine controls tools, permissions,
+verification, and stopping conditions.
 
-The subprocess architecture is under active implementation. The opt-in
-`fix-pipeline` has typed artifact contracts, recoverable snapshots, checked
-execution and language adapters. It has not yet passed the comparative P0
-acceptance gates; the original `fix` remains available. The subprocess catalog
-is the accepted target architecture; its speed and cost are being improved on
-development tasks before final evaluation. The `task` flow routes requests through a typed
-subprocess FSM; `task-plan` previews its template. Optional per-subprocess adapters
-have an extension interface and use local implementations by default; external
-Codex/Claude CLI adapters are not included yet. See [TASKS.md](TASKS.md) and [ARCHITECTURE.md](ARCHITECTURE.md).
+**Status:** early development, version 0.1. Model weights and inference servers
+are not bundled. Typed task and repair pipelines are experimental and have not
+passed the project's comparative benchmark acceptance gates. See [TASKS.md](TASKS.md).
 
-Local benchmark logs, snapshots and raw results are excluded from version control.
+[Quick start](#quick-start) · [Workflows](#workflows) ·
+[Architecture and flow diagrams](docs/architecture.md) ·
+[Contributing](CONTRIBUTING.md) · [Benchmarks](bench/README.md)
 
-## Why the name
+## Features
 
-`(k)*` — the Kleene star: zero or more repetitions. An agent is a loop of
-small steps repeated until the check passes, and the flows it runs are state
-machines, Kleene's subject. The k with a star is the logo in the header.
+- Interactive terminal, headless commands, and JSON events.
+- Model-based workflow selection from the original request and recent conversation.
+- Code navigation, edits, shell commands, checks, and MCP tools.
+- Review reports separated from private drafts and checked against source citations.
+- Reasoning effort chosen per stage and displayed live in the terminal.
+- Sessions, project memory, permissions, background agents, and isolated work units.
+- An embeddable core with replaceable models, tools, indexes, and event consumers.
 
-## Running it
+## Quick start
 
-```sh
-cargo build --release
-export KLEENE_BASE_URL=http://127.0.0.1:18000/v1   # default
-export KLEENE_MODEL=inkling-2-mini                 # default
-target/release/kleene                     # the chat, in the current directory
-target/release/kleene fix --check "cargo test -q" "the tea price is wrong"
-target/release/kleene review              # review the uncommitted changes
-target/release/kleene run --flow work --json "add a --verbose flag"
-target/release/kleene run --flow task-plan "Fix the tax calculation"
-target/release/kleene run --flow task --check "cargo test -q" "Fix the tax calculation"
-target/release/kleene run --flow task-commit --check "cargo test -q" "Fix the tax calculation"
-target/release/kleene run --flow recover-commit "task-ID-from-the-interrupted-run"
-target/release/kleene --help
-```
-
-`SLM_BASE_URL` and `SLM_MODEL` are still read when the new names are not set.
-Kleene keeps its memory, run logs and sessions in `<project>/.kleene/` (add it
-to `.gitignore`) and its own settings in `~/.config/kleene/`; folders left by
-`slm`, its earlier name, are moved there on the first start.
-
-The terminal checks the model connection at startup without blocking input.
-If the server or SSH tunnel is unavailable, it shows the endpoint and an error;
-completion requests fail without silently retrying for ten minutes. Reconnect
-the server or tunnel, then retry the request (`/model` checks the connection again).
-
-Large pasted text is displayed as `[Pasted text · N lines]` in the input and
-submitted message; the model receives the full text. Ctrl+P expands pasted text
-for editing. Escape closes completions without erasing the draft, and Ctrl+R
-shows the latest reasoning and toggles full reasoning for subsequent replies.
-
-Ordinary messages and `kleene run` use `auto`: a short model call selects one of
-`chat`, `work`, `explore`, `review`, `audit`, or `fix` from a closed schema. The
-classifier receives the original request in any language and recent conversation
-for follow-ups. Its choice is validated before execution; an invalid answer gets
-one format-repair attempt, then a clear error. The selected flow and classification
-usage are shown. Explicit slash commands and `--flow` bypass classification.
-
-Questions about a previous result use the saved conversation. An automatically
-selected `chat` turn has no tools and cannot restart a review or edit files.
-Repeating a review requires a request to do so. If a model exhausts its output
-budget without a complete answer, Kleene makes one recovery attempt without
-further reasoning. A still-empty or cut-off response stops as incomplete; it is
-never reported as a successful review.
-
-The working project is the directory shown in the header. If classification names
-another known sibling repository, Kleene asks you to select that root instead of
-silently reviewing the wrong project. To review another repository directly:
+Requirements: Git, [Rust via rustup](https://rustup.rs/), and an OpenAI-compatible
+server with streaming chat completions and tool calling. Rustup uses the toolchain
+pinned in [rust-toolchain.toml](rust-toolchain.toml). CI runs on Linux and macOS.
 
 ```sh
-kleene --root ~/Projects/underdy review
+git clone https://github.com/vsdudakov/kleene.git
+cd kleene
+cargo install --path crates/kleene --locked
+
+export KLEENE_BASE_URL=http://127.0.0.1:18000/v1
+export KLEENE_MODEL=inkling-2-mini
+
+cd /path/to/your/project
+kleene
 ```
 
-## Continuous integration
+These endpoint and model values are also the defaults. For a remote server,
+establish its SSH tunnel first. The terminal checks connectivity and displays
+an error when the endpoint is unavailable.
 
-The Rust toolchain is pinned in `rust-toolchain.toml` for reproducible lint results.
-PRs and pushes to main run formatting, Clippy, workspace tests on Linux and
-macOS, workflow lint, and benchmark fixture validation without a model.
-The manual **Bench** workflow also runs model measurements and paired comparisons;
-see [benchmark CI setup](bench/README.md#github-actions).
+To update, run in the Kleene checkout, then restart open Kleene sessions:
 
-## History
+```sh
+git pull --ff-only origin main
+cargo install --path crates/kleene --locked --force
+```
 
-Kleene began as `slm`, after a Python prototype of its fix loop (now removed).
+## Usage
 
-## In this repository
+```sh
+kleene                                       # interactive, current project
+kleene --root /path/to/project review         # uncommitted changes, else branch diff
+kleene fix --check 'cargo test -q' 'Fix the tax calculation'
+kleene run 'Explain how authentication works' # automatic workflow selection
+kleene run --flow work 'Add a --verbose flag'
+kleene run --flow review --json 'Review these changes'
+kleene run --flow task-plan 'Fix the tax calculation'
+kleene --help
+```
 
-- `crates/kleene-core` — the engine: flows, tools, model client, memory, agents; no terminal, no environment.
-- `crates/kleene` — the `kleene` binary: CLI, terminal UI, headless and JSON output.
-- `crates/kleene-bench` — `kleene-bench`, benchmarks of coding agents on synthetic suites with hidden grading (`bench/README.md`).
-- `ARCHITECTURE.md` — how it is built; `TASKS.md` — what is done, what is next, and the decisions.
+Ordinary messages use `auto`. The model selects from a closed workflow schema;
+Kleene validates the choice before execution. This is not keyword routing.
+Explicit `/review`, `kleene review`, and `--flow` bypass selection. Questions
+about a previous result are answered from conversation without tools.
+
+### Terminal controls
+
+| Control | Action |
+| --- | --- |
+| `/help`, `?` | Commands and shortcuts |
+| Shift+Tab | Change permission mode |
+| Ctrl+R | Show latest reasoning; toggle expanded reasoning |
+| Ctrl+P | Expand a collapsed paste for editing |
+| Escape | Dismiss completion or interrupt the run |
+| `/resume`, `/rewind` | Resume a session or inspect previous turns |
+| `/effort max` | Set default effort; flow stages may override it |
+| `/model` | List models and check connectivity |
+
+Large pastes appear as `[Pasted text · N lines]`; the model receives the full text.
+The footer shows the actual effort of the agent being viewed and returns to the
+configured default when its run ends.
+
+## Workflows
+
+| Automatic choice | Purpose |
+| --- | --- |
+| `chat` | Answer or clarify from conversation; no tools in automatic mode |
+| `work` | Plan and implement a task, then verify changes |
+| `explore` | Investigate code without editing |
+| `review` | Review changes and publish a checked report |
+| `audit` | Enumerate and assess occurrences across the repository |
+| `fix` | Repair a failing check or a described bug |
+
+Explicit flows also include `review-findings`, `review-fix`, `fix-pipeline`,
+`fix-finding`, `test-write`, `refactor`, `docs`, `task`, `task-plan`, `task-commit`,
+and `recover-commit`. Explicit `chat` retains tools. See the
+[flow catalog](docs/architecture.md#flow-catalog) for the differences.
+
+```mermaid
+flowchart LR
+    Input[User request] --> Auto{Automatic?}
+    Auto -->|yes| Classifier[Model selects flow]
+    Auto -->|explicit command| Flow[Workflow engine]
+    Classifier --> Validate[Validate selection]
+    Validate --> Flow
+    Flow --> Model[Model proposes answer or action]
+    Model --> Gate[Permissions and validation]
+    Gate --> Tools[Tools and checks]
+    Tools --> Flow
+    Flow --> Result[Done, incomplete, failed, or interrupted]
+```
+
+## Configuration
+
+| Setting | Location or value |
+| --- | --- |
+| Endpoint | `KLEENE_BASE_URL` |
+| Model | `KLEENE_MODEL` |
+| User settings | `~/.config/kleene/settings.json` |
+| Project settings | `<project>/.kleene/settings.json` |
+| Custom flows | `<project>/.kleene/flows/`, then `~/.config/kleene/flows/` |
+| Project state | `<project>/.kleene/`: logs, sessions, memory, snapshots |
+
+Add `.kleene/` to your project's `.gitignore`. Requests and relevant repository
+context go to the endpoint you configure. `SLM_BASE_URL` and `SLM_MODEL` remain
+fallback names when the new variables are unset.
+
+The effort names `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, and `max`
+are passed directly as `reasoning_effort`. Model-server support varies; Kleene
+does not silently replace a rejected level.
+
+| Stage | Default effort |
+| --- | --- |
+| Workflow selection, conversational answer | `none` |
+| Work plan | `medium` |
+| Execution of a work plan | `none` |
+| Diagnosis after a failed work check/action | `high` |
+| Review analysis | `max` |
+| Verification of review findings | `high`; schema repair uses `none` |
+| Initial fix attempt | `low`; failed check escalates to `high` |
+
+Effort and output-token limits are separate. Truncated or empty answers cannot
+complete a task. One recovery attempt may request a concise draft; a review
+draft must still pass the report stage before becoming visible.
+
+## Rust library
+
+The core is in [`crates/kleene-core`](crates/kleene-core). To embed a local checkout:
+
+```toml
+[dependencies]
+kleene-core = { path = "../kleene/crates/kleene-core" }
+```
+
+```rust
+use kleene_core::{Config, Interrupt, Io, RunResult, Session};
+
+fn review(config: Config, io: &mut dyn Io) -> RunResult {
+    let mut session = Session::new(config, Vec::new());
+    session.run("review", "Review the changes", io, &Interrupt::default())
+}
+```
+
+The host supplies `Config` and handles `Io` events and permission requests.
+`Session::with_parts` accepts a custom model, index, and tool providers.
+See the [architecture guide](docs/architecture.md) and
+[embedding reference](ARCHITECTURE.md#embedding).
+
+## Development
+
+```sh
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+```
+
+Workspace tests use scripted models and need no inference server. Model-backed
+benchmarks are separate; see [bench/README.md](bench/README.md).
+Contribution and validation guidance is in [CONTRIBUTING.md](CONTRIBUTING.md).
+
+| Directory | Responsibility |
+| --- | --- |
+| `crates/kleene` | CLI, terminal, headless and JSON output |
+| `crates/kleene-core` | Sessions, flows, model client, tools and verification |
+| `crates/kleene-bench` | Benchmark runner and evaluation |
+| `docs/` | Architecture guide and research notes |
+| `bench/` | Benchmark suites and tooling |
+
+## License
+
+Licensed under the [Apache License, Version 2.0](LICENSE).
+
+The name comes from the Kleene star: small steps repeated until a stopping
+condition is met. The project was previously named `slm`.

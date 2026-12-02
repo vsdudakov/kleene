@@ -11,6 +11,7 @@ pub use crate::project::imports;
 pub use crate::project::locate;
 pub use crate::project::mutants;
 pub mod review;
+mod review_report;
 pub use crate::project::search;
 mod split;
 
@@ -472,36 +473,7 @@ impl Engine<'_> {
                 "Review did not produce a final report; required evidence may still be missing.".into(),
             ));
         }
-        let shown: Vec<String> =
-            run.diff.iter().map(|f| f.path.clone()).chain(run.context.shown.iter().cloned()).collect();
-        let messages = run
-            .conversation
-            .messages()
-            .iter()
-            .map(|m| m["content"].as_str().unwrap_or_default())
-            .collect::<Vec<_>>()
-            .join("\n");
-        let uncited = review::uncited(answer, &shown, &messages);
-        let line = if uncited.is_empty() {
-            "every finding cites code shown".to_string()
-        } else {
-            format!("not shown: {}", uncited.join(", "))
-        };
-        self.emit(
-            run,
-            Event::ToolFinished { title: "Audit".into(), ok: uncited.is_empty(), view: ToolView::Summary(line) },
-        );
-        if !uncited.is_empty() {
-            if run.facts.counter("tries") >= 2 {
-                return Err(Stop::Stuck("Review still cites code that was not shown after one repair attempt.".into()));
-            }
-            run.facts.set("review.uncited");
-            run.draft = Some(format!(
-                "These findings cite code you were not shown: {}. Keep only findings about code shown above (or ask for it with `Need:`), then write the review again.",
-                uncited.join(", ")
-            ));
-        }
-        Ok(())
+        self.check_review_report(run)
     }
 
     fn target(&mut self, run: &mut Run<'_>) {

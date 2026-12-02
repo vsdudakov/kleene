@@ -5,6 +5,8 @@ members = ["crates/kleene-core", "crates/kleene", "crates/kleene-bench"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
+license = "Apache-2.0"
+repository = "https://github.com/vsdudakov/kleene"
 
 [workspace.lints.clippy]
 pedantic = { level = "warn", priority = -1 }

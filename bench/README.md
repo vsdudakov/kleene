@@ -124,6 +124,48 @@ copy has the time it was made, and the build cache a suite's copies share
 never takes a copy's changed file as already built. kleene's own copies (for
 sampled answers and mutants) are given fresh times the same way.
 
+## Replaying a real uncommitted review
+
+Use Python 3.12+ to freeze a local repository's tracked changes. The source
+repository is read only. Store fixtures privately: they contain its source.
+
+```sh
+python3 bench/review_replay.py freeze /path/to/project .kleene/review-fixtures/case-1
+python3 bench/review_replay.py run .kleene/review-fixtures/case-1 \
+  .kleene/review-results/case-1-run-1 --binary target/release/kleene \
+  --request 'Review the changes'
+```
+
+The fixture stores the base archive, exact binary diff, commit ID, and SHA-256
+checksums. Each run creates a fresh temporary checkout and verifies that the
+replayed diff is byte-identical. It keeps JSON events, the final report, usage,
+and a result record. A timeout, missing final answer, unfinished run, or changed
+source fails the run. Existing fixture and output directories are never replaced.
+Only tracked changes relative to HEAD are captured; untracked files are excluded.
+
+To make a repeatable quality check, add `expected.json` beside `manifest.json`:
+
+```json
+{
+  "required": [
+    {"id": "known-regression", "path": "src/example.rs", "line_min": 40, "line_max": 44}
+  ],
+  "forbidden": [
+    {"id": "known-false-positive", "path": "src/other.rs", "line_min": 10, "line_max": 14}
+  ]
+}
+```
+
+Choose expectations from independently inspected code or executable reproductions.
+Location checks detect missed findings and known false positives; they do not
+prove the correctness of the report's prose. Keep reproductions and review notes
+beside the fixture, outside the checkout shown to the model. Do not commit private
+fixture archives, patches, or reports to the public repository.
+
+```sh
+python3 -m unittest discover -s bench -p test_review_replay.py
+```
+
 ## Comparing two configurations
 
 `kleene-bench pair <suite> --a <baseline> --b <candidate> --runs 3` runs both

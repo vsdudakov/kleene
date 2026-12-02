@@ -26,7 +26,7 @@ struct Cli {
     /// The project to work in.
     #[arg(long, global = true)]
     root: Option<PathBuf>,
-    /// Reasoning effort where a flow names none: none, low, medium, high.
+    /// Default reasoning effort: none, minimal, low, medium, high, xhigh, max. Flows may choose per stage.
     #[arg(long, global = true, default_value = "medium")]
     effort: Effort,
     /// The model's context per request, in tokens.

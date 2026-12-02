@@ -1,5 +1,9 @@
 # Architecture
 
+Start with the [architecture guide and flow diagrams](docs/architecture.md) for
+the current request lifecycle, workflow catalog, reasoning policy, and completion
+boundaries. This document contains the lower-level implementation reference.
+
 `kleene` is a coding agent for small local models (Inkling 2 Mini on an
 OpenAI-compatible endpoint). The harness does what a small model is slow or
 unreliable at — running the check, finding the code, gathering context,
@@ -72,9 +76,11 @@ kept) with a right margin of two, continuations hanging under their marker
 The accent is ultramarine (#4166F5 in truecolor, else 256-colour 63), one
 function in `text::style`.
 
-## One chat turn
+## An explicit chat turn
 
-1. The UI echoes `> text` and sends `Command::Start { flow: "chat", task }`.
+1. An explicit `chat` command sends `Command::Start { flow: "chat", task }`.
+   Ordinary UI messages use `auto`: model classification precedes execution.
+   Automatically selected chat is a tool-free answer from conversation.
 2. The session's thread (`session::spawn`) runs the `chat` flow on the
    session's conversation (created once, so its system prompt — `chat.md`, the
    repo map and the memory blocks — stays byte-identical for the prefix cache).
@@ -182,8 +188,8 @@ gather ─▶ edit ──edit.applied──▶ recheck ──passes──▶ sum
 
 ## Audits: "find all", "list every", "check everywhere"
 
-A chat or work message that asks to enumerate (`context::asks_for_audit`,
-English and Russian) runs the `audit` flow, read-only. The model only says
+The automatic classifier can choose `audit` for enumeration requests in any
+language. Explicit `audit` bypasses classification. The model only says
 how to search (`audit-plan.md`: `Search: literals` or `Search: matches
 <regex>`, the globs, the calls whose strings are already handled, the
 question for each candidate); `harness:audit` runs that search over the
@@ -210,13 +216,16 @@ starts with a string (`("Send …", "…"),`, `"key": …`), a key in a
 configuration file — have their key searched as exact text and where it is
 used shown (or that the search found nothing outside the file), so a new
 translation's English is seen in use without a `Need:` round. The `review` state is `read_only`: the gate refuses edits
-and any command that is not read-only, whatever the mode. The model reports
-findings ranked bug / risk / nit with `path:line`, a failure scenario and a
-fix, or "No findings", and ends with `Outcome: done`; the result's `answer`
-carries the review. `harness:audit` then checks that every finding cites a
-file the review was shown (the diff, the context, what it fetched); one that
-does not is sent back once to drop it or ask for the code — "No findings" is a
-valid review. When a finding depends on code not shown, the model
+and any command that is not read-only, whatever the mode. Analysis uses `max`
+and produces a private draft. `harness:audit_review` then asks for a structured
+report with `none`, challenging candidates against the source and discarding
+retracted or unsupported claims. The harness checks each retained source line,
+its visibility in context, and the required problem/scenario/fix fields. One
+invalid report may be repaired. Only the accepted report becomes `Answer` and
+the run's final `answer`; an unaccepted draft is never published as a result.
+An empty accepted report says "No confirmed findings". These checks validate
+citations and report structure, not a proof that the model found every defect.
+When a finding depends on code not shown, the model
 answers with `Need:` lines and `harness:fetch_needs` resolves each by kind:
 a path (with a line range) is read; a plain name goes to the code index and,
 when it defines nothing, to a text search; anything else (a quoted string, a
@@ -401,7 +410,7 @@ step = "harness:check"       # harness:check|gather|context|rollback|summarize|g
 step = "model"
 tools = ["edit", "read", "symbol", "search"]   # what the registry offers here
 prompt = "edit-tips.md"      # optional fragment, told once on first entry
-effort = "medium"            # none|low|medium|high; else Config.effort
+effort = "medium"            # none|minimal|low|medium|high|xhigh|max; else Config.effort
 max_tokens = 4096
 budget = 24000               # context tokens for this state's requests
 samples = 1                  # answers at once from the second call on; the first whose edits pass the check is kept

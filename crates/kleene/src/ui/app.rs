@@ -29,6 +29,7 @@ const MOST_SUGGESTIONS: usize = 8;
 /// What the UI keeps per agent.
 #[derive(Default)]
 struct AgentUi {
+    effort: Option<Effort>,
     busy: Option<Busy>,
     permission: Option<Permission>,
     person: Option<(u64, String)>,
@@ -205,7 +206,7 @@ impl App {
             permission: here.and_then(|u| u.permission.as_ref()),
             person: here.and_then(|u| u.person.as_ref()).map(|(_, q)| q.as_str()),
             mode: self.mode,
-            effort: self.effort,
+            effort: here.and_then(|u| u.effort).unwrap_or(self.effort),
             help: self.help,
             popup: self.popup.unwrap_or_default(),
             flash: self.flash.as_ref().map(|(f, _)| f.as_str()),
@@ -691,7 +692,8 @@ fn track(ui: &mut AgentUi, e: &Event) {
             ui.tasks.clear();
             ui.busy.get_or_insert_with(Busy::new);
         }
-        Event::ModelStarted { .. } => {
+        Event::ModelStarted { effort } => {
+            ui.effort = Some(*effort);
             if let Some(b) = &mut ui.busy {
                 b.earlier_tokens += b.tokens;
                 b.tokens = 0;
@@ -737,6 +739,7 @@ fn track(ui: &mut AgentUi, e: &Event) {
             ui.person = Some((*id, question.clone()));
         }
         Event::RunFinished { .. } => {
+            ui.effort = None;
             ui.busy = None;
             ui.permission = None;
             ui.person = None;
@@ -790,6 +793,38 @@ mod tests {
         assert!(!app.popup_open());
         app.on_key(KeyEvent::new(KeyCode::Char('l'), KeyModifiers::NONE)).unwrap();
         assert!(app.popup_open());
+    }
+
+    #[test]
+    fn footer_follows_the_visible_agents_actual_effort_and_restores_the_default() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = app(tmp.path());
+        let other = app.agents.add("other", None);
+        track(app.ui.entry(app.main).or_default(), &Event::ModelStarted { effort: Effort::Max });
+        track(app.ui.entry(other).or_default(), &Event::ModelStarted { effort: Effort::Low });
+        assert_eq!(app.view().effort, Effort::Max);
+        app.view = other;
+        assert_eq!(app.view().effort, Effort::Low);
+        app.view = app.main;
+        track(app.here(), &Event::ModelStarted { effort: Effort::None });
+        assert_eq!(app.view().effort, Effort::None);
+        let result = kleene_core::RunResult {
+            run: "test".into(),
+            flow: "review".into(),
+            status: kleene_core::Status::Done,
+            reason: None,
+            summary: String::new(),
+            answer: String::new(),
+            findings: None,
+            checks: Vec::new(),
+            patch: None,
+            files_changed: Vec::new(),
+            stats: kleene_core::events::Stats::default(),
+            before: std::collections::BTreeMap::default(),
+        };
+        track(app.here(), &Event::RunFinished { result });
+        assert_eq!(app.view().effort, Effort::Medium);
+        assert_eq!(app.ui[&other].effort, Some(Effort::Low));
     }
 
     #[test]

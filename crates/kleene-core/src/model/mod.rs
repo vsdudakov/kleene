@@ -18,18 +18,24 @@ use std::str::FromStr;
 #[serde(rename_all = "lowercase")]
 pub enum Effort {
     None,
+    Minimal,
     Low,
     Medium,
     High,
+    Xhigh,
+    Max,
 }
 
 impl Effort {
     pub fn as_str(self) -> &'static str {
         match self {
             Effort::None => "none",
+            Effort::Minimal => "minimal",
             Effort::Low => "low",
             Effort::Medium => "medium",
             Effort::High => "high",
+            Effort::Xhigh => "xhigh",
+            Effort::Max => "max",
         }
     }
 }
@@ -46,10 +52,13 @@ impl FromStr for Effort {
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s.trim().to_lowercase().as_str() {
             "none" => Ok(Effort::None),
+            "minimal" => Ok(Effort::Minimal),
             "low" => Ok(Effort::Low),
             "medium" => Ok(Effort::Medium),
             "high" => Ok(Effort::High),
-            other => Err(format!("unknown effort `{other}`: none, low, medium or high")),
+            "xhigh" => Ok(Effort::Xhigh),
+            "max" => Ok(Effort::Max),
+            other => Err(format!("unknown effort `{other}`: none, minimal, low, medium, high, xhigh or max")),
         }
     }
 }
@@ -156,7 +165,12 @@ mod tests {
     #[test]
     fn effort_reads_its_names() {
         assert_eq!("High".parse::<Effort>(), Ok(Effort::High));
-        assert!("max".parse::<Effort>().is_err());
-        assert!(Effort::None < Effort::Low && Effort::Medium < Effort::High);
+        for name in ["none", "minimal", "low", "medium", "high", "xhigh", "max"] {
+            let effort = name.parse::<Effort>().unwrap();
+            assert_eq!(effort.as_str(), name);
+            assert_eq!(serde_json::to_value(effort).unwrap(), name);
+        }
+        assert!("unknown".parse::<Effort>().is_err());
+        assert!(Effort::None < Effort::Minimal && Effort::Medium < Effort::High && Effort::Xhigh < Effort::Max);
     }
 }

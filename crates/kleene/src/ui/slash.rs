@@ -22,7 +22,11 @@ pub const COMMANDS: &[Slash] = &[
     Slash { name: "/clear", args: "", about: "start a new conversation" },
     Slash { name: "/resume", args: "[id]", about: "list kept conversations, or continue one" },
     Slash { name: "/rewind", args: "[n] [code|chat]", about: "go back to before a turn (esc esc lists them)" },
-    Slash { name: "/effort", args: "<none|low|medium|high>", about: "how hard the model thinks" },
+    Slash {
+        name: "/effort",
+        args: "<none|minimal|low|medium|high|xhigh|max>",
+        about: "default effort; flows choose per stage",
+    },
     Slash { name: "/model", args: "[name]", about: "show the models, or switch" },
     Slash { name: "/memory", args: "", about: "show the memory blocks" },
     Slash { name: "/permissions", args: "", about: "show the saved allow and deny rules" },
@@ -124,7 +128,8 @@ mod tests {
             Some(Parsed::Core(Command::Start { flow: "fix".into(), task: "the tea price".into() }))
         );
         assert_eq!(parse("/effort high"), Some(Parsed::Core(Command::SetEffort { effort: Effort::High })));
-        assert!(matches!(parse("/effort max"), Some(Parsed::Usage(_))));
+        assert_eq!(parse("/effort max"), Some(Parsed::Core(Command::SetEffort { effort: Effort::Max })));
+        assert!(matches!(parse("/effort unknown"), Some(Parsed::Usage(_))));
         assert_eq!(parse("/model"), Some(Parsed::Core(Command::ListModels)));
         assert_eq!(
             parse("/review main"),

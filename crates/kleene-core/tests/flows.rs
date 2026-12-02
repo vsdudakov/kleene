@@ -115,6 +115,12 @@ fn call(id: &str, name: &str, args: &serde_json::Value) -> ToolCall {
     ToolCall { id: id.into(), name: name.into(), arguments: args.to_string() }
 }
 
+fn report(findings: serde_json::Value, needs: serde_json::Value) -> Reply {
+    let args =
+        serde_json::Value::Object(serde_json::Map::from_iter([("findings".into(), findings), ("needs".into(), needs)]));
+    Reply { tool_calls: vec![call("report", "review_report", &args)], ..Reply::default() }
+}
+
 type Seen = Arc<Mutex<Vec<RecordedRequest>>>;
 
 fn session(root: &Path, check: &str, replies: Vec<Reply>) -> (Session, Seen) {
@@ -154,6 +160,7 @@ fn a_plain_review_request_uses_the_diff_harness_and_keeps_the_report_for_followu
                 ..Reply::default()
             },
             Reply { content: "No findings.".into(), ..Reply::default() },
+            report(json!([]), json!([])),
             Reply {
                 tool_calls: vec![call("followup", "choose_flow", &json!({"flow": "chat", "project": "current"}))],
                 ..Reply::default()
@@ -165,19 +172,21 @@ fn a_plain_review_request_uses_the_diff_harness_and_keeps_the_report_for_followu
     let result = session.run("auto", "please review underdy changes", &mut io, &Interrupt::default());
     assert_eq!(result.flow, "review");
     assert_eq!(result.status, Status::Done, "{result:?}");
-    assert_eq!(result.stats.model_calls, 2, "one classification and one review");
-    assert!(io.events.iter().any(|e| matches!(e, Event::RunFinished { result } if result.stats.model_calls == 2)));
+    assert_eq!(result.stats.model_calls, 3, "classification, analysis and validated report");
+    assert!(io.events.iter().any(|e| matches!(e, Event::RunFinished { result } if result.stats.model_calls == 3)));
     assert!(io.events.iter().any(|e| matches!(e, Event::ToolFinished { title, .. } if title.starts_with("Diff("))));
     assert!(!io.events.iter().any(|e| matches!(e, Event::ToolStarted { title } if title.starts_with("Shell("))));
     io.events.clear();
     let followup = session.run("auto", "так и", &mut io, &Interrupt::default());
     assert_eq!(followup.status, Status::Done, "{followup:?}");
     let seen = seen.lock().unwrap();
-    assert_eq!(seen.len(), 4, "classification and one answer, without repeating the review");
-    assert!(seen[3].messages.iter().any(|m| m["content"].as_str().is_some_and(|s| s.contains("No findings."))));
-    assert!(seen[3].messages.iter().any(|m| m["role"] == "user" && m["content"] == "так и"));
-    assert!(seen[3].tools.as_array().unwrap().is_empty());
-    assert_eq!(seen[3].effort, Effort::None);
+    assert_eq!(seen.len(), 5, "classification and one answer, without repeating the review");
+    assert!(
+        seen[4].messages.iter().any(|m| m["content"].as_str().is_some_and(|s| s.contains("No confirmed findings.")))
+    );
+    assert!(seen[4].messages.iter().any(|m| m["role"] == "user" && m["content"] == "так и"));
+    assert!(seen[4].tools.as_array().unwrap().is_empty());
+    assert_eq!(seen[4].effort, Effort::None);
     assert!(!io.events.iter().any(|e| matches!(e, Event::ToolStarted { title } if title != "Choose workflow")));
 }
 
@@ -220,16 +229,30 @@ fn an_exhausted_review_asks_for_a_final_answer_without_doubling_reasoning() {
     let (_tmp, mut session, seen) = review_session(vec![
         reasoning_only(),
         Reply { content: "No findings.\nOutcome: done".into(), finish: Some("stop".into()), ..Reply::default() },
+        report(json!([]), json!([])),
     ]);
     let mut io = Recorder::default();
     let result = session.run("review", "Review the changes", &mut io, &Interrupt::default());
     assert_eq!(result.status, Status::Done, "{result:?}");
-    assert_eq!(result.stats.model_calls, 2);
-    assert!(result.answer.contains("No findings."));
+    assert_eq!(result.stats.model_calls, 3);
+    assert!(result.answer.contains("No confirmed findings."));
     let seen = seen.lock().unwrap();
-    assert_eq!((seen[0].effort, seen[0].max_tokens), (Effort::Medium, 8192));
+    assert_eq!((seen[0].effort, seen[0].max_tokens), (Effort::Max, 16384));
     assert_eq!((seen[1].effort, seen[1].max_tokens), (Effort::None, 4096));
-    assert!(io.events.iter().any(|e| matches!(e, Event::Answer { text } if text.contains("No findings."))));
+    let notes = seen[1].messages.last().unwrap()["content"].as_str().unwrap();
+    let notes: serde_json::Value = serde_json::from_str(notes).unwrap();
+    assert_eq!(notes["analysis_notes"], "still thinking");
+    assert_eq!(notes["notes_truncated"], false);
+    assert!(!json!(seen[2].messages).to_string().contains("still thinking"), "notes stay out of report history");
+    let answers: Vec<_> = io
+        .events
+        .iter()
+        .filter_map(|e| match e {
+            Event::Answer { text } => Some(text),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(answers, [&result.answer], "only the accepted report is published");
     assert!(io.events.iter().any(|e| matches!(e, Event::Note { tone: kleene_core::events::Tone::Warning, .. })));
 }
 
@@ -308,6 +331,103 @@ fn a_repeatedly_truncated_tool_call_cannot_change_files() {
     assert_eq!(result.status, Status::Stuck);
     assert_eq!(result.stats.model_calls, 2);
     assert!(!tmp.path().join("should-not-exist").exists());
+}
+
+#[test]
+fn a_retracted_draft_is_not_published_or_saved_as_the_final_review() {
+    let draft = "bug `price.rs:1` indexes out of bounds. Wait, the index is safe. Not a bug.\nSummary: false alarm";
+    let (_tmp, mut session, _) =
+        review_session(vec![Reply { content: draft.into(), ..Reply::default() }, report(json!([]), json!([]))]);
+    let mut io = Recorder::default();
+    let result = session.run("review", "review changes", &mut io, &Interrupt::default());
+    assert_eq!(result.status, Status::Done);
+    assert_eq!(result.answer, "No confirmed findings.\n\nOutcome: done");
+    assert!(result.summary.is_empty());
+    assert!(!result.report().contains("false alarm"));
+    assert_eq!(io.events.iter().filter(|e| matches!(e, Event::Answer { .. })).count(), 1);
+    assert!(!io.events.iter().any(|e| matches!(e, Event::Answer {text} if text.contains("Not a bug"))));
+}
+
+#[test]
+fn review_reporting_requires_real_shown_lines_and_complete_findings() {
+    for bad in [
+        json!({"path":"price.rs","line":999,"problem":"Wrong price","scenario":"Purchase","fix":"Change price","evidence":"pub fn price() -> u32 { 12 }"}),
+        json!({"path":"price.rs","line":1,"problem":"Wrong price","scenario":"Purchase","fix":"Change price","evidence":"invented code"}),
+        json!({"path":"price.rs","line":1,"problem":"Wrong price","scenario":"","fix":"Change price","evidence":"pub fn price() -> u32 { 12 }"}),
+    ] {
+        let (_tmp, mut session, _) = review_session(vec![
+            Reply { content: "candidate price bug".into(), ..Reply::default() },
+            report(json!([bad.clone()]), json!([])),
+            report(json!([bad]), json!([])),
+        ]);
+        let mut io = Recorder::default();
+        let result = session.run("review", "review changes", &mut io, &Interrupt::default());
+        assert_eq!(result.status, Status::Stuck);
+        assert!(result.answer.is_empty() && result.summary.is_empty());
+        assert!(!io.events.iter().any(|e| matches!(e, Event::Answer { .. })));
+        assert_eq!(result.stats.model_calls, 3, "one report-repair attempt only");
+    }
+}
+
+#[test]
+fn review_fetches_missing_evidence_before_publishing_a_report() {
+    let (_tmp, mut session, seen) = review_session(vec![
+        Reply { content: "Possible error; helper contract unknown.".into(), ..Reply::default() },
+        report(json!([]), json!(["price.rs:1-1"])),
+        Reply { content: "No findings after seeing the helper.".into(), ..Reply::default() },
+        report(json!([]), json!([])),
+    ]);
+    let mut io = Recorder::default();
+    let result = session.run("review", "review changes", &mut io, &Interrupt::default());
+    assert_eq!(result.status, Status::Done, "{result:?}");
+    assert_eq!(result.stats.model_calls, 4);
+    assert!(io.events.iter().any(|e| matches!(e,Event::ToolStarted{title} if title.starts_with("Fetch("))));
+    assert_eq!(io.events.iter().filter(|e| matches!(e, Event::Answer { .. })).count(), 1);
+    assert_eq!(
+        seen.lock().unwrap().iter().map(|r| r.effort).collect::<Vec<_>>(),
+        [Effort::Max, Effort::High, Effort::Max, Effort::High]
+    );
+}
+
+#[test]
+fn work_uses_medium_to_plan_none_to_execute_and_high_after_a_failed_check() {
+    let tmp = tempfile::tempdir().unwrap();
+    fs::write(tmp.path().join("state.txt"), "broken\n").unwrap();
+    let replies = vec![
+        Reply { content: r#"[{"goal":"Fix state","files":["state.txt"]}]"#.into(), ..Reply::default() },
+        Reply {
+            tool_calls: vec![call("test", "shell", &json!({"command":"printf 'FAILED test_state\\n'; exit 1"}))],
+            ..Reply::default()
+        },
+        Reply {
+            tool_calls: vec![call("fix", "edit", &json!({"path":"state.txt","old":"broken","new":"fixed"}))],
+            ..Reply::default()
+        },
+        Reply { content: "State fixed.".into(), ..Reply::default() },
+    ];
+    let (mut session, seen) = session(tmp.path(), "grep -q fixed state.txt", replies);
+    let result = session.run("work", "Fix the state file", &mut Recorder::default(), &Interrupt::default());
+    assert_eq!(result.status, Status::Done, "{result:?}");
+    assert_eq!(
+        seen.lock().unwrap().iter().map(|r| r.effort).collect::<Vec<_>>(),
+        [Effort::Medium, Effort::None, Effort::High, Effort::None]
+    );
+}
+
+#[test]
+fn a_source_checked_finding_is_rendered_once_without_the_draft() {
+    let finding = json!({"path":"price.rs","line":1,"problem":"Wrong price","scenario":"A purchase uses 12 instead of 10","fix":"Restore the intended price","evidence":"pub fn price() -> u32 { 12 }"});
+    let (_tmp, mut session, _) = review_session(vec![
+        Reply { content: "Unstructured candidate; ignore this draft.".into(), ..Reply::default() },
+        report(json!([finding]), json!([])),
+    ]);
+    let mut io = Recorder::default();
+    let result = session.run("review", "review changes", &mut io, &Interrupt::default());
+    assert_eq!(result.status, Status::Done, "{result:?}");
+    assert!(result.answer.contains("**bug** `price.rs:1`"));
+    assert!(result.answer.contains("Scenario:") && result.answer.contains("Fix:"));
+    assert!(!result.answer.contains("Unstructured"));
+    assert_eq!(io.events.iter().filter(|e| matches!(e, Event::Answer { .. })).count(), 1);
 }
 
 #[test]

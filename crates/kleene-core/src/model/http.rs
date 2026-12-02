@@ -214,6 +214,21 @@ mod tests {
     }
 
     #[test]
+    fn all_named_efforts_reach_the_server_without_translation() {
+        let model = HttpModel::new("http://unused/v1", "inkling-2-mini");
+        for name in ["none", "minimal", "low", "medium", "high", "xhigh", "max"] {
+            let body = model.body(&Request {
+                messages: &[],
+                tools: &serde_json::json!([]),
+                effort: name.parse().unwrap(),
+                max_tokens: 100,
+                require_tool: false,
+            });
+            assert_eq!(body["reasoning_effort"], name);
+        }
+    }
+
+    #[test]
     fn the_profile_shapes_the_request_and_defaults_to_today_s() {
         let tools = serde_json::json!([{"type": "function", "function": {"name": "edit"}}]);
         let messages = [serde_json::json!({"role": "user", "content": "x"})];

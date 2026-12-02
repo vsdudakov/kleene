@@ -215,6 +215,7 @@ impl Engine<'_> {
         if run.children.iter().all(|(u, _)| u.flow == "review") {
             let answers: Vec<String> = run.children.iter().map(|(_, r)| r.answer.clone()).collect();
             let merged = split::merge_reviews(&answers);
+            run.review_report = Some(merged.clone());
             run.summary = Some(merged.clone());
             self.emit(run, Event::Answer { text: format!("{merged}\n\nOutcome: done") });
             return Ok(());

@@ -23,9 +23,9 @@ step = "harness:gather_context"
 step = "model"
 tools = []
 read_only = true
-# medium found every seeded bug in one call; high found them too, twice as slowly
-effort = "medium"
-max_tokens = 8192
+# Deep analysis; the harness separately validates and renders the final report.
+effort = "max"
+max_tokens = 16384
 
 [states.audit]
 step = "harness:audit_review"
@@ -69,15 +69,20 @@ to = "fetch"
 from = "review"
 to = "audit"
 
-# Findings must cite code the review was shown; "No findings" is a review.
+# The private draft is checked before any answer is published.
 [[rules]]
 from = "audit"
-when = "review.uncited & tries < 2"
-to = "review"
+when = "model.needs & tries < 2"
+to = "fetch"
 
 [[rules]]
 from = "audit"
+when = "review.reported"
 to = "done"
+
+[[rules]]
+from = "audit"
+to = "stuck"
 
 [[rules]]
 from = "fetch"

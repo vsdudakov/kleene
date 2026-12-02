@@ -25,6 +25,7 @@ step = "harness:merge"
 
 [states.work]
 step = "model"
+effort = "none"
 tools = ["read", "edit", "write", "shell", "symbol", "usages", "implementations", "outline", "search", "literals", "matches",
          "memory_get", "memory_set", "memory_replace", "todo",
          "process_start", "process_output", "process_stop", "fetch", "*__*"]
@@ -40,6 +41,7 @@ step = "harness:target"
 
 [states.edit_now]
 step = "model"
+effort = "none"
 tools = ["edit", "write"]
 diagnostics = true
 max_tokens = 8192
@@ -101,6 +103,13 @@ from = "work"
 when = "model.called_tools & task.operation & since_edit >= 6"
 to = "work"
 note = "You have looked enough. Run the next command the request needs, or answer if it is done."
+
+[[rules]]
+from = "work"
+when = "model.called_tools & (tool.failed | loop.detected)"
+to = "work"
+effort = "high"
+note = "The previous step failed. Diagnose the concrete failure, correct the plan if needed, then continue."
 
 [[rules]]
 from = "work"
