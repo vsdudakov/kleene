@@ -3,6 +3,7 @@
 Start with the [architecture guide and flow diagrams](docs/architecture.md) for
 the current request lifecycle, workflow catalog, reasoning policy, and completion
 boundaries. This document contains the lower-level implementation reference.
+The reasons behind the mechanisms are recorded in [architecture decisions](docs/adr/README.md).
 
 `kleene` is a coding agent for small local models (Inkling 2 Mini on an
 OpenAI-compatible endpoint). The harness does what a small model is slow or

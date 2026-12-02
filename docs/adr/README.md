@@ -1,0 +1,35 @@
+# Architecture decisions
+
+An ADR records one decision, why it was made, and what follows from it. The
+[architecture guide](../architecture.md) describes how the mechanisms work now;
+these records explain the choices behind them.
+
+| ADR | Decision | Status |
+| --- | --- | --- |
+| [0001](0001-the-engine-owns-workflow-execution.md) | The engine owns workflow execution | accepted |
+| [0002](0002-the-model-selects-the-workflow.md) | The model selects the workflow | accepted |
+| [0003](0003-reasoning-effort-belongs-to-the-stage.md) | Reasoning effort belongs to the stage | accepted |
+| [0004](0004-review-drafts-are-not-final-reports.md) | Review drafts are not final reports | accepted |
+| [0005](0005-workflows-share-dependency-planning.md) | Workflows share dependency planning | proposed |
+| [0006](0006-quality-is-measured-on-isolated-inputs.md) | Quality is measured on isolated inputs | accepted |
+
+## Maintaining these records
+
+Use `NNNN-short-name.md`, the next unused number, and the [template](template.md).
+Keep `Status` and `Date` at the top, then `Context`, `Decision`, and `Consequences`,
+as in Underdy's ADRs. Dates are ISO dates. A retrospective record says so.
+
+Read the relevant ADR before changing a mechanism. Update it in the same commit
+as the code and its tests. A clarification or compatible extension is a dated
+addendum. A replacement gets a new record; mark the old one
+`Status: superseded by NNNN` and link both records. Keep this index current.
+
+Use `proposed` while a design still has unresolved details or is not implemented,
+`accepted` for the implemented decision, `rejected` for a proposal deliberately
+not adopted, and `superseded by NNNN` for a replaced decision. State remaining
+limitations explicitly. A proposal or a green scripted test is not evidence of
+working model behavior.
+
+Keep operational instructions in the README and contributing guide, detailed
+reference in the architecture guide, and private source and measurements in
+`.kleene/`. Link relevant implementation and tests from each ADR.

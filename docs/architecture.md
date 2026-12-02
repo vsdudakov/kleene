@@ -7,6 +7,8 @@ proposal is allowed, executes tools, records evidence, and chooses the next stat
 This guide describes the current implementation. The
 [implementation reference](../ARCHITECTURE.md) covers lower-level details and the
 [roadmap](../TASKS.md) records experimental acceptance gates.
+The [ADRs](adr/README.md) record decisions and their consequences; proposals are
+marked separately from the current implementation.
 
 ## Components
 

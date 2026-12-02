@@ -1,0 +1,43 @@
+# 0004: Review drafts are not final reports
+
+Status: accepted
+Date: 2026-12-02
+
+## Context
+
+Raw reviews included abandoned hypotheses, self-corrections, and claims whose
+helper contracts had not been inspected. A citation alone did not make a claim
+true. Another failure spent the entire output allowance on reasoning and then
+reported completion with no answer.
+
+## Decision
+
+The ordinary `review` flow keeps analysis drafts private. A separate model step
+returns structured findings or exact evidence requests. A finding includes a
+path, line, defect, concrete failing scenario, fix, and source excerpt. The
+harness validates and renders the accepted report; the raw draft does not become
+the public answer or the result used by follow-ups.
+
+Source paths must be contained and lines must exist. The excerpt must match
+actual source shown in the diff or the named file's context. Generated prefixes
+such as `17 |` are presentation and may be removed; the code still matches exactly,
+apart from surrounding whitespace. A citation may point inside its excerpt at
+the defective line. Invented code and ambiguous unanchored excerpts are rejected.
+
+Evidence fetches and report repair are bounded. Missing evidence or a repeatedly
+invalid report ends incomplete, with a reason. An empty accepted report says
+"No confirmed findings". The separately typed `review-findings` pipeline retains
+its own artifact and verification contract.
+
+Implementation: [review flow](../../crates/kleene-core/flows/review.toml),
+[report validation](../../crates/kleene-core/src/engine/harness/review_report.rs),
+[regression tests](../../crates/kleene-core/tests/flows.rs).
+
+## Consequences
+
+Schema and citation checks are deterministic; the judgment that a defect exists
+still belongs to the model. Valid syntax does not establish correctness, and
+rejecting a bad report does not mean the review task succeeded. Complex reviews
+can still fail to finish after repeated evidence requests. A formatting mismatch
+must be tested separately from a missed defect so it is not misdiagnosed as a
+model-quality failure.

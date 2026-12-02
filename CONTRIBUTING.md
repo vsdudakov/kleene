@@ -29,6 +29,11 @@ pull request. Add regression coverage for changes to execution, permissions,
 completion conditions, or protocol handling. Update architecture documentation
 and workflow diagrams when transitions or responsibility boundaries change.
 
+Read the relevant [architecture decisions](docs/adr/README.md) before changing a
+mechanism. Record a new decision or a dated addendum in `docs/adr` in the same
+commit as its implementation and tests. Proposed capabilities must remain marked
+as proposed until implemented and verified.
+
 Keep model decisions separate from execution authority. The engine validates
 proposals, applies tool permissions, accounts for usage, respects cancellation,
 and preserves an honest incomplete/failed result. A model's claim of success is

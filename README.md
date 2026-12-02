@@ -16,6 +16,7 @@ passed the project's comparative benchmark acceptance gates. See [TASKS.md](TASK
 
 [Quick start](#quick-start) · [Workflows](#workflows) ·
 [Architecture and flow diagrams](docs/architecture.md) ·
+[Architecture decisions](docs/adr/README.md) ·
 [Contributing](CONTRIBUTING.md) · [Benchmarks](bench/README.md)
 
 ## Features
