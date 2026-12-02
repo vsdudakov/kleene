@@ -14,7 +14,14 @@ use std::sync::{Arc, Mutex};
 
 struct Scripted {
     replies: Mutex<Vec<Reply>>,
-    seen: Arc<Mutex<Vec<(usize, Effort)>>>,
+    seen: Seen,
+}
+
+struct RecordedRequest {
+    messages: Vec<serde_json::Value>,
+    effort: Effort,
+    tools: serde_json::Value,
+    max_tokens: u32,
 }
 
 impl Model for Scripted {
@@ -23,7 +30,12 @@ impl Model for Scripted {
     }
 
     fn complete(&self, request: &Request<'_>, _: &Interrupt, on: &mut dyn FnMut(&Delta)) -> Result<Reply, ModelError> {
-        self.seen.lock().unwrap().push((request.messages.len(), request.effort));
+        self.seen.lock().unwrap().push(RecordedRequest {
+            messages: request.messages.to_vec(),
+            effort: request.effort,
+            tools: request.tools.clone(),
+            max_tokens: request.max_tokens,
+        });
         on(&Delta::Text("x".into()));
         let mut replies = self.replies.lock().unwrap();
         Ok(if replies.is_empty() {
@@ -103,7 +115,7 @@ fn call(id: &str, name: &str, args: &serde_json::Value) -> ToolCall {
     ToolCall { id: id.into(), name: name.into(), arguments: args.to_string() }
 }
 
-type Seen = Arc<Mutex<Vec<(usize, Effort)>>>;
+type Seen = Arc<Mutex<Vec<RecordedRequest>>>;
 
 fn session(root: &Path, check: &str, replies: Vec<Reply>) -> (Session, Seen) {
     let seen = Arc::new(Mutex::new(Vec::new()));
@@ -142,6 +154,10 @@ fn a_plain_review_request_uses_the_diff_harness_and_keeps_the_report_for_followu
                 ..Reply::default()
             },
             Reply { content: "No findings.".into(), ..Reply::default() },
+            Reply {
+                tool_calls: vec![call("followup", "choose_flow", &json!({"flow": "chat", "project": "current"}))],
+                ..Reply::default()
+            },
             Reply { content: "The review reported no findings.".into(), ..Reply::default() },
         ],
     );
@@ -153,15 +169,22 @@ fn a_plain_review_request_uses_the_diff_harness_and_keeps_the_report_for_followu
     assert!(io.events.iter().any(|e| matches!(e, Event::RunFinished { result } if result.stats.model_calls == 2)));
     assert!(io.events.iter().any(|e| matches!(e, Event::ToolFinished { title, .. } if title.starts_with("Diff("))));
     assert!(!io.events.iter().any(|e| matches!(e, Event::ToolStarted { title } if title.starts_with("Shell("))));
-    let followup = session.run("chat", "What did the review find?", &mut io, &Interrupt::default());
+    io.events.clear();
+    let followup = session.run("auto", "так и", &mut io, &Interrupt::default());
     assert_eq!(followup.status, Status::Done, "{followup:?}");
-    assert!(seen.lock().unwrap()[2].0 >= 4, "the review's request and answer remain in the conversation");
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 4, "classification and one answer, without repeating the review");
+    assert!(seen[3].messages.iter().any(|m| m["content"].as_str().is_some_and(|s| s.contains("No findings."))));
+    assert!(seen[3].messages.iter().any(|m| m["role"] == "user" && m["content"] == "так и"));
+    assert!(seen[3].tools.as_array().unwrap().is_empty());
+    assert_eq!(seen[3].effort, Effort::None);
+    assert!(!io.events.iter().any(|e| matches!(e, Event::ToolStarted { title } if title != "Choose workflow")));
 }
 
 #[test]
 fn automatic_routing_uses_the_models_choice_instead_of_request_keywords() {
     let tmp = tempfile::tempdir().unwrap();
-    let (mut session, _) = session(
+    let (mut session, seen) = session(
         tmp.path(),
         "true",
         vec![
@@ -177,6 +200,114 @@ fn automatic_routing_uses_the_models_choice_instead_of_request_keywords() {
     assert_eq!(result.flow, "chat");
     assert_eq!(result.stats.model_calls, 2);
     assert!(!io.events.iter().any(|e| matches!(e, Event::ToolStarted { title } if title == "Diff")));
+    assert!(seen.lock().unwrap()[1].messages.iter().any(|m| m["content"] == "please review changes"));
+}
+
+fn review_session(replies: Vec<Reply>) -> (tempfile::TempDir, Session, Seen) {
+    let tmp = tempfile::tempdir().unwrap();
+    assert!(std::process::Command::new("git").args(["init", "-q"]).current_dir(tmp.path()).status().unwrap().success());
+    fs::write(tmp.path().join("price.rs"), "pub fn price() -> u32 { 12 }\n").unwrap();
+    let (session, seen) = session(tmp.path(), "true", replies);
+    (tmp, session, seen)
+}
+
+fn reasoning_only() -> Reply {
+    Reply { finish: Some("length".into()), reasoning: "still thinking".into(), ..Reply::default() }
+}
+
+#[test]
+fn an_exhausted_review_asks_for_a_final_answer_without_doubling_reasoning() {
+    let (_tmp, mut session, seen) = review_session(vec![
+        reasoning_only(),
+        Reply { content: "No findings.\nOutcome: done".into(), finish: Some("stop".into()), ..Reply::default() },
+    ]);
+    let mut io = Recorder::default();
+    let result = session.run("review", "Review the changes", &mut io, &Interrupt::default());
+    assert_eq!(result.status, Status::Done, "{result:?}");
+    assert_eq!(result.stats.model_calls, 2);
+    assert!(result.answer.contains("No findings."));
+    let seen = seen.lock().unwrap();
+    assert_eq!((seen[0].effort, seen[0].max_tokens), (Effort::Medium, 8192));
+    assert_eq!((seen[1].effort, seen[1].max_tokens), (Effort::None, 4096));
+    assert!(io.events.iter().any(|e| matches!(e, Event::Answer { text } if text.contains("No findings."))));
+    assert!(io.events.iter().any(|e| matches!(e, Event::Note { tone: kleene_core::events::Tone::Warning, .. })));
+}
+
+#[test]
+fn empty_or_truncated_reviews_never_pass_the_audit() {
+    for final_reply in [
+        reasoning_only(),
+        Reply::default(),
+        Reply { content: "No findings.".into(), finish: Some("length".into()), ..Reply::default() },
+    ] {
+        let (_tmp, mut session, _) = review_session(vec![reasoning_only(), final_reply]);
+        let mut io = Recorder::default();
+        let result = session.run("review", "Review the changes", &mut io, &Interrupt::default());
+        assert_eq!(result.status, Status::Stuck, "{result:?}");
+        assert_eq!(result.stats.model_calls, 2);
+        assert!(result.reason.as_deref().unwrap().contains("incomplete"));
+        assert!(
+            !io.events.iter().any(|e| matches!(e, Event::ToolFinished { title, ok: true, .. } if title == "Audit"))
+        );
+    }
+}
+
+#[test]
+fn an_outcome_marker_or_unresolved_evidence_is_not_a_review_report() {
+    for text in ["Outcome: done", "Need: missing.rs", "**bug** `missing.rs:1` Missing evidence.\nOutcome: done"] {
+        let replies = vec![Reply { content: text.into(), ..Reply::default() }; 3];
+        let (_tmp, mut session, _) = review_session(replies);
+        let result = session.run("review", "Review the changes", &mut Recorder::default(), &Interrupt::default());
+        assert_eq!(result.status, Status::Stuck, "{text}: {result:?}");
+        assert!(result.stats.model_calls <= 3);
+    }
+}
+
+#[test]
+fn a_followup_to_a_failed_review_gets_the_failure_in_history_and_cannot_run_tools() {
+    let (tmp, mut session, seen) = review_session(vec![
+        Reply {
+            tool_calls: vec![call("route", "choose_flow", &json!({"flow": "review", "project": "current"}))],
+            ..Reply::default()
+        },
+        reasoning_only(),
+        reasoning_only(),
+        Reply {
+            tool_calls: vec![call("route", "choose_flow", &json!({"flow": "chat", "project": "current"}))],
+            ..Reply::default()
+        },
+        Reply {
+            tool_calls: vec![call("unexpected", "write", &json!({"path": "should-not-exist", "content": "bad"}))],
+            ..Reply::default()
+        },
+    ]);
+    let mut io = Recorder::default();
+    let first = session.run("auto", "review changes", &mut io, &Interrupt::default());
+    assert_eq!(first.status, Status::Stuck);
+    io.events.clear();
+    let followup = session.run("auto", "так и", &mut io, &Interrupt::default());
+    assert_eq!(followup.status, Status::Stuck);
+    assert_eq!(followup.stats.model_calls, 2);
+    let seen = seen.lock().unwrap();
+    assert!(seen[4].messages.iter().any(|m| m["content"].as_str().is_some_and(|s| s.contains("Outcome: stuck"))));
+    assert!(seen[4].tools.as_array().unwrap().is_empty());
+    assert!(!io.events.iter().any(|e| matches!(e, Event::ToolStarted { title } if title != "Choose workflow")));
+    assert!(!tmp.path().join("should-not-exist").exists());
+}
+
+#[test]
+fn a_repeatedly_truncated_tool_call_cannot_change_files() {
+    let tmp = tempfile::tempdir().unwrap();
+    let reply = Reply {
+        finish: Some("length".into()),
+        tool_calls: vec![call("bad", "write", &json!({"path": "should-not-exist", "content": "bad"}))],
+        ..Reply::default()
+    };
+    let (mut session, _) = session(tmp.path(), "true", vec![reply.clone(), reply]);
+    let result = session.run("chat", "write a file", &mut Recorder::default(), &Interrupt::default());
+    assert_eq!(result.status, Status::Stuck);
+    assert_eq!(result.stats.model_calls, 2);
+    assert!(!tmp.path().join("should-not-exist").exists());
 }
 
 #[test]
@@ -226,7 +357,7 @@ fn an_edit_that_breaks_the_build_is_rolled_back_and_effort_rises() {
     let result = session.run("fix", "Fix it.", &mut io, &Interrupt::default());
     assert_eq!(result.status, Status::Done, "{result:?}");
     assert!(io.events.iter().any(|e| matches!(e, Event::ToolFinished { title, .. } if title == "Rollback")));
-    let efforts: Vec<Effort> = seen.lock().unwrap().iter().map(|(_, e)| *e).collect();
+    let efforts: Vec<Effort> = seen.lock().unwrap().iter().map(|r| r.effort).collect();
     assert_eq!(efforts, [Effort::Low, Effort::High]);
 }
 
@@ -255,7 +386,7 @@ fn the_chat_flow_keeps_its_conversation_between_messages() {
     assert_eq!(first.status, Status::Done);
     assert_eq!(first.stats.model_calls, 2);
     session.run("chat", "And now?", &mut io, &Interrupt::default());
-    let sizes: Vec<usize> = seen.lock().unwrap().iter().map(|(n, _)| *n).collect();
+    let sizes: Vec<usize> = seen.lock().unwrap().iter().map(|r| r.messages.len()).collect();
     assert_eq!(sizes, [2, 4, 6], "system + messages grow by appending only");
     assert!(io.events.iter().any(|e| matches!(e, Event::Answer { text } if text == "It says hello.")));
 }

@@ -303,8 +303,20 @@ impl Session {
             Ok(flow) => flow,
             Err(e) => return failed(flow_name, &e.to_string(), io),
         };
+        self.run_flow(&flow, task, unit, io, interrupt, model_override)
+    }
+
+    fn run_flow(
+        &mut self,
+        flow: &crate::flow::Flow,
+        task: &str,
+        unit: Option<&Unit>,
+        io: &mut dyn Io,
+        interrupt: &Interrupt,
+        model_override: Option<&dyn Model>,
+    ) -> RunResult {
         let mut task = task.to_string();
-        if flow_name == CHAT && !self.told.is_empty() {
+        if flow.name == CHAT && !self.told.is_empty() {
             task = format!("{}\n\n{task}", std::mem::take(&mut self.told).join("\n\n"));
         }
         if io.mode() == Mode::Plan {
@@ -312,7 +324,7 @@ impl Session {
         }
         let memory = match self.shared.memory.lock() {
             Ok(memory) => memory.clone(),
-            Err(_) => return failed(flow_name, "memory is unavailable", io),
+            Err(_) => return failed(&flow.name, "memory is unavailable", io),
         };
         let root = &self.config.root;
         let repo_map = self.shared.repo_map.get_or_init(|| prompt::repo_map_with(&self.config.languages, root));
@@ -330,7 +342,7 @@ impl Session {
         if let Some(check) = unit.and_then(|u| u.check.clone()) {
             config.check = Some(check);
         }
-        let system = prompt::system_prompt(&flow, &self.library, &memory, &stable);
+        let system = prompt::system_prompt(flow, &self.library, &memory, &stable);
         let mut own = None;
         let conversation = if flow.name == CHAT {
             self.chat.get_or_insert_with(|| Conversation::new(&system))
@@ -351,7 +363,7 @@ impl Session {
             access: &mut access,
         };
         let start = conversation.messages().len();
-        let result = engine.run(&flow, conversation, &task);
+        let result = engine.run(flow, conversation, &task);
         if !self.permissions.hooks.turn_end.is_empty() {
             let env = [("KLEENE_TOOL", "turn_end"), ("KLEENE_TITLE", flow.name.as_str())];
             match crate::hooks::run(&self.permissions.hooks.turn_end, &self.config.root, &env, interrupt) {

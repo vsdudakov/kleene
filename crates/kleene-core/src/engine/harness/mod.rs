@@ -33,6 +33,10 @@ pub(crate) struct CheckRun {
 impl Engine<'_> {
     pub(super) fn harness(&mut self, step: Harness, run: &mut Run<'_>) -> Result<(), Stop> {
         match step {
+            Harness::Message => {
+                run.conversation.push_user(&run.task);
+                Ok(())
+            }
             Harness::Check => self.check(run),
             Harness::Gather => {
                 self.gather(run);
@@ -78,10 +82,7 @@ impl Engine<'_> {
                 self.git_state(run);
                 Ok(())
             }
-            Harness::Audit => {
-                self.audit_review(run);
-                Ok(())
-            }
+            Harness::Audit => self.audit_review(run),
             Harness::AuditReport => {
                 let text = run.audit_report.clone().unwrap_or_else(|| "Audit has no confirmed report.".into());
                 run.conversation
@@ -460,8 +461,17 @@ impl Engine<'_> {
 
     /// A review's findings must cite files it was shown (the diff, the
     /// context, what it fetched); "No findings" is a valid review.
-    fn audit_review(&mut self, run: &mut Run<'_>) {
+    fn audit_review(&mut self, run: &mut Run<'_>) -> Result<(), Stop> {
         let answer = run.conversation.last_answer().unwrap_or_default();
+        let has_report = answer.lines().any(|line| {
+            let line = line.trim();
+            !line.is_empty() && !line.starts_with("Outcome:") && !line.starts_with("Need:")
+        });
+        if !has_report || !review::needs_of(answer).is_empty() {
+            return Err(Stop::Stuck(
+                "Review did not produce a final report; required evidence may still be missing.".into(),
+            ));
+        }
         let shown: Vec<String> =
             run.diff.iter().map(|f| f.path.clone()).chain(run.context.shown.iter().cloned()).collect();
         let messages = run
@@ -482,12 +492,16 @@ impl Engine<'_> {
             Event::ToolFinished { title: "Audit".into(), ok: uncited.is_empty(), view: ToolView::Summary(line) },
         );
         if !uncited.is_empty() {
+            if run.facts.counter("tries") >= 2 {
+                return Err(Stop::Stuck("Review still cites code that was not shown after one repair attempt.".into()));
+            }
             run.facts.set("review.uncited");
             run.draft = Some(format!(
                 "These findings cite code you were not shown: {}. Keep only findings about code shown above (or ask for it with `Need:`), then write the review again.",
                 uncited.join(", ")
             ));
         }
+        Ok(())
     }
 
     fn target(&mut self, run: &mut Run<'_>) {

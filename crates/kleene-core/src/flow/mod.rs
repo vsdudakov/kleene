@@ -22,6 +22,8 @@ use std::collections::{BTreeMap, BTreeSet};
 /// The harness steps: code, no model.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Harness {
+    /// Adds the latest user message without fetching repository context.
+    Message,
     /// Runs the check; sets `check.*`.
     Check,
     /// Puts the failing output and the source it points at in front of the model.
@@ -62,10 +64,11 @@ pub enum Harness {
 }
 
 impl Harness {
-    const ALL: [(&'static str, Harness); 16] = [
+    const ALL: [(&'static str, Harness); 17] = [
         ("check", Harness::Check),
         ("gather", Harness::Gather),
         ("context", Harness::Context),
+        ("message", Harness::Message),
         ("rollback", Harness::Rollback),
         ("summarize", Harness::Summarize),
         ("gather_diff", Harness::GatherDiff),

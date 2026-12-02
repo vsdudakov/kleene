@@ -71,6 +71,13 @@ for follow-ups. Its choice is validated before execution; an invalid answer gets
 one format-repair attempt, then a clear error. The selected flow and classification
 usage are shown. Explicit slash commands and `--flow` bypass classification.
 
+Questions about a previous result use the saved conversation. An automatically
+selected `chat` turn has no tools and cannot restart a review or edit files.
+Repeating a review requires a request to do so. If a model exhausts its output
+budget without a complete answer, Kleene makes one recovery attempt without
+further reasoning. A still-empty or cut-off response stops as incomplete; it is
+never reported as a successful review.
+
 The working project is the directory shown in the header. If classification names
 another known sibling repository, Kleene asks you to select that root instead of
 silently reviewing the wrong project. To review another repository directly:

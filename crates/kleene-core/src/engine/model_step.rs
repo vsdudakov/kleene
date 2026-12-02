@@ -4,10 +4,10 @@
 
 use super::{Engine, Run, Stop};
 use crate::budget::Budget;
-use crate::events::{Event, Phase};
+use crate::events::{Event, Phase, Tone};
 use crate::flow::ModelStep;
 use crate::flow::facts::OUTCOME_PREFIX;
-use crate::model::{Delta, Reply, Request};
+use crate::model::{Delta, Effort, Reply, Request};
 use crate::tools::Effect;
 use regex::Regex;
 use serde_json::Value;
@@ -31,6 +31,23 @@ impl Engine<'_> {
         let retrying = run.facts.flag("check.fails") && run.facts.counter("edits") > 0;
         if run.pipeline.is_none() && samples > 1 && retrying && run.check.is_some() && !reply.interrupted {
             reply = self.best_of(step, run, reply, samples);
+        }
+        // Never execute incomplete calls, or let a reasoning-only response
+        // satisfy a flow's completion rule. Preserve partial prose for the user.
+        let invalid = if reply.finish.as_deref() == Some("length") {
+            Some("Model response reached its token limit; the task is incomplete.")
+        } else if reply.content.trim().is_empty() && reply.tool_calls.is_empty() {
+            Some("Model returned no answer after one recovery attempt; the task is incomplete.")
+        } else if step.tools.is_empty() && !reply.tool_calls.is_empty() {
+            Some("Model requested tools in an answer-only step; the task is incomplete.")
+        } else {
+            None
+        };
+        if let Some(reason) = invalid {
+            reply.tool_calls.clear();
+            self.read_reply(&reply, run);
+            run.conversation.push_reply(&reply);
+            return Err(if reply.interrupted { Stop::Cancelled } else { Stop::Stuck(reason.into()) });
         }
         self.read_reply(&reply, run);
         if self.config.replay_reasoning && !reply.tool_calls.is_empty() {
@@ -150,9 +167,8 @@ impl Engine<'_> {
         budget
     }
 
-    /// One model call. A reply cut off by its token limit is asked again
-    /// once with twice the room, and tool calls written as text are taken
-    /// as calls; neither counts as a turn of its own.
+    /// Recover once from an incomplete response. Reasoning-only answers
+    /// need finalization, not a fresh, even longer reasoning pass.
     fn ask(&mut self, step: &ModelStep, run: &mut Run<'_>) -> Result<Reply, Stop> {
         let effort = run.effort.take().or(step.effort).unwrap_or(self.config.effort);
         let tools = self.tools.schemas(&step.tools);
@@ -165,14 +181,39 @@ impl Engine<'_> {
             require_tool: std::mem::take(&mut run.require_tool),
         };
         let mut reply = self.ask_once(&request, run)?;
-        if reply.finish.as_deref() == Some("length") && !reply.interrupted {
-            request.max_tokens = (request.max_tokens * 2).min(MOST_ANSWER_TOKENS);
-            run.log.record("continued", &serde_json::json!({"max_tokens": request.max_tokens}));
+        let truncated = reply.finish.as_deref() == Some("length");
+        let empty = reply.content.trim().is_empty() && reply.tool_calls.is_empty();
+        if (truncated || empty) && !reply.interrupted && !self.interrupt.is_raised() {
+            let mut recovery_messages = messages.clone();
+            if step.tools.is_empty() || empty {
+                self.emit(run, Event::Note {
+                    tone: Tone::Warning,
+                    text: "Model did not finish its answer. Asking once for a concise result without further reasoning.".into(),
+                });
+                recovery_messages.push(serde_json::json!({"role": "user", "content":
+                    "The previous attempt did not produce a complete answer. For this response, stop extended analysis and give a concise final answer from the evidence already supplied. State any limitations explicitly; do not claim the task is done without a result."}));
+                request.messages = &recovery_messages;
+                request.effort = Effort::None;
+                request.max_tokens = request.max_tokens.min(4096);
+            } else {
+                self.emit(
+                    run,
+                    Event::Note {
+                        tone: Tone::Warning,
+                        text: "Model response was cut off. Retrying once with more output space.".into(),
+                    },
+                );
+                request.max_tokens = request.max_tokens.saturating_mul(2).min(MOST_ANSWER_TOKENS);
+            }
+            run.log.record(
+                "continued",
+                &serde_json::json!({"max_tokens": request.max_tokens, "effort": request.effort.as_str()}),
+            );
             reply = self.ask_once(&request, run)?;
             run.facts.count("turns", -1);
             run.facts.count("since_edit", -1);
         }
-        if reply.tool_calls.is_empty() && !tools_of(&tools).is_empty() {
+        if reply.finish.as_deref() != Some("length") && reply.tool_calls.is_empty() && !tools_of(&tools).is_empty() {
             let rescued = crate::model::repair::rescue(&reply.content, &tools_of(&tools));
             if !rescued.is_empty() {
                 run.log.record("rescued", &serde_json::json!({"calls": rescued.len()}));

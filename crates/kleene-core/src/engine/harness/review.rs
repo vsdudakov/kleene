@@ -289,7 +289,7 @@ pub fn literal_usages(root: &std::path::Path, files: &[diff::FileDiff]) -> Vec<S
 }
 
 static CITED: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\*\*(?:bug|risk|nit)\*\*\s*`([^`:]+):\d+").expect("valid regex"));
+    LazyLock::new(|| Regex::new(r"\b(?:bug|risk|nit)(?:\*\*)?\s*`([^`:]+):\d+").expect("valid regex"));
 
 /// The files a review's findings cite that it was not shown: neither in
 /// `shown` (the diff and the context) nor anywhere in the conversation.
@@ -486,5 +486,7 @@ mod tests {
         assert_eq!(uncited(answer, &["src/a.rs".into()], ""), ["src/elsewhere.rs"]);
         assert!(uncited(answer, &["src/a.rs".into()], "### src/elsewhere.rs\n```").is_empty(), "fetched counts");
         assert!(uncited("No findings.", &[], "").is_empty());
+        assert_eq!(uncited("bug `missing.rs:1` Wrong sign.", &[], ""), ["missing.rs"]);
+        assert_eq!(uncited("1. risk `missing.rs:1` Wrong sign.", &[], ""), ["missing.rs"]);
     }
 }
