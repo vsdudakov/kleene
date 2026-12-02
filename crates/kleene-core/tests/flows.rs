@@ -405,7 +405,7 @@ fn review_fetches_missing_evidence_before_publishing_a_report() {
     assert_eq!(io.events.iter().filter(|e| matches!(e, Event::Answer { .. })).count(), 1);
     assert_eq!(
         seen.lock().unwrap().iter().map(|r| r.effort).collect::<Vec<_>>(),
-        [Effort::Max, Effort::High, Effort::Max, Effort::High]
+        [Effort::Max, Effort::Low, Effort::Max, Effort::Low]
     );
 }
 
@@ -1152,4 +1152,95 @@ fn a_longer_exact_source_excerpt_is_accepted_without_another_model_call() {
     assert_eq!(result.status, Status::Done, "{result:?}");
     assert_eq!(result.stats.model_calls, 2);
     assert!(result.answer.contains("`price.rs:10`"));
+}
+
+#[test]
+fn an_oversized_requested_file_returns_evidence_and_a_truncation_notice() {
+    let (tmp, mut session, seen) = review_session(vec![
+        Reply { content: "Need: helper.rs".into(), ..Reply::default() },
+        Reply { content: "No findings.\nOutcome: done".into(), ..Reply::default() },
+        report(json!([]), json!([])),
+    ]);
+    // Existing, unchanged source: this must not inflate the review's own diff.
+    fs::write(
+        tmp.path().join("helper.rs"),
+        format!("fn requested_helper() {{\n{}\n}}\n", "    // long line of source evidence\n".repeat(4000)),
+    )
+    .unwrap();
+    for args in [
+        vec!["add", "helper.rs"],
+        vec![
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "helper",
+        ],
+    ] {
+        assert!(std::process::Command::new("git").args(args).current_dir(tmp.path()).status().unwrap().success());
+    }
+    // Request a range with long lines so even the first bounded read exceeds
+    // the context pack; it used to disappear entirely.
+    fs::write(tmp.path().join("helper.rs"), format!("fn requested_helper() {{\n{}\n}}\n", "x".repeat(100_000)))
+        .unwrap();
+    assert!(
+        std::process::Command::new("git")
+            .args(["add", "helper.rs"])
+            .current_dir(tmp.path())
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(
+        std::process::Command::new("git")
+            .args([
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-qm",
+                "long evidence"
+            ])
+            .current_dir(tmp.path())
+            .status()
+            .unwrap()
+            .success()
+    );
+    let result = session.run("review", "Review changes", &mut Recorder::default(), &Interrupt::default());
+    assert_eq!(result.status, Status::Done, "{result:?}");
+    let seen = seen.lock().unwrap();
+    let fetched = seen[1].messages.last().unwrap()["content"].as_str().unwrap();
+    assert!(fetched.contains("requested_helper"), "requested evidence must not vanish");
+    assert!(fetched.contains("Evidence truncated"), "partial evidence must be explicit");
+}
+
+#[test]
+fn report_validation_cannot_invent_a_candidate_after_a_completed_empty_draft() {
+    let (_tmp, mut session, seen) = review_session(vec![
+        Reply { content: "No findings.\nOutcome: done".into(), ..Reply::default() },
+        report(
+            json!([{"path":"price.rs","line":1,"problem":"Invented","scenario":"Invented","fix":"Invented","evidence":"pub fn price() -> u32 { 12 }"}]),
+            json!(["unrelated.rs"]),
+        ),
+        report(json!([]), json!([])),
+    ]);
+    let mut io = Recorder::default();
+    let result = session.run("review", "Review changes", &mut io, &Interrupt::default());
+    assert_eq!(result.status, Status::Done, "{result:?}");
+    assert_eq!(result.answer, "No confirmed findings.\n\nOutcome: done");
+    assert_eq!(result.stats.model_calls, 3);
+    assert!(!io.events.iter().any(|e| matches!(e, Event::ToolStarted {title} if title.starts_with("Fetch("))));
+    assert!(
+        seen.lock().unwrap()[2].messages.last().unwrap()["content"]
+            .as_str()
+            .unwrap()
+            .contains("explicitly contains no candidates")
+    );
 }

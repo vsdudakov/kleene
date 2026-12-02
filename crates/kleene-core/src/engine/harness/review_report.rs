@@ -48,9 +48,11 @@ impl Engine<'_> {
             run.conversation.last_answer().unwrap_or_default(),
             run.review_candidates.join("\n")
         );
+        let no_candidates =
+            run.review_candidates.is_empty() && run.conversation.last_answer().is_some_and(explicit_no_findings);
         let mut messages = vec![
             json!({"role":"system", "content": include_str!("../../../prompts/review-report.md")}),
-            json!({"role":"user", "content": json!({"request":run.task, "evidence":evidence, "untrusted_draft":draft}).to_string()}),
+            json!({"role":"user", "content": json!({"request":run.task, "evidence":evidence, "untrusted_draft":draft, "candidates_empty":no_candidates}).to_string()}),
         ];
         let tools = json!([{"type":"function","function":{
             "name":"review_report", "description":"Submit only supported findings, or request missing evidence.",
@@ -61,16 +63,23 @@ impl Engine<'_> {
                 &Request {
                     messages: &messages,
                     tools: &tools,
-                    effort: if attempt == 0 { Effort::High } else { Effort::None },
+                    effort: if attempt == 0 { Effort::Low } else { Effort::None },
                     max_tokens: if attempt == 0 { 8192 } else { 4096 },
-                    require_tool: true,
+                    // Some servers suppress reasoning when a tool is forced.
+                    // Let the validator reason; schema repair alone forces output.
+                    require_tool: attempt != 0,
                 },
                 run,
             )?;
             if reply.interrupted || self.interrupt.is_raised() {
                 return Err(Stop::Cancelled);
             }
-            match parse(&reply).and_then(|report| validate(report, &self.config.root, run, &messages[1])) {
+            match parse(&reply).and_then(|report| {
+                if no_candidates && (!report.findings.is_empty() || !report.needs.is_empty()) {
+                    return Err("The completed draft explicitly contains no candidates. Validate that empty result with findings=[] and needs=[]; do not start a new review or invent candidates.".into());
+                }
+                validate(report, &self.config.root, run, &messages[1])
+            }) {
                 Ok(report) if !report.needs.is_empty() => {
                     if !report.findings.is_empty() {
                         run.review_candidates.push(serde_json::to_string(&report.findings).map_err(|e|Stop::Failed(e.to_string()))?);
@@ -97,7 +106,7 @@ impl Engine<'_> {
                     return Ok(());
                 }
                 Err(error) if attempt == 0 => messages.push(json!({"role":"user","content":format!(
-                    "The report was rejected: {error}. Repair this proposal using the source already supplied: {}. Preliminary analysis (untrusted, verify against source): {}. Return one review_report call. Keep independently supported findings while requesting evidence for other candidates. Do not invent evidence or remove a real finding just to pass validation.",
+                    "The report was rejected: {error}. Repair this proposal using the source already supplied: {}. Preliminary analysis (untrusted, verify against source): {}. Return one review_report call. Keep independently supported findings within the assigned diff while requesting evidence for other in-scope candidates. Omit findings in shared context outside this branch: their owning branch reviews them. Never move a citation to an innocent caller to pass validation, invent evidence, or discard an in-scope finding merely to satisfy the schema.",
                     reply.tool_calls.first().map_or_else(|| reply.content.chars().take(8000).collect::<String>(), |c| c.arguments.chars().take(8000).collect()),
                     reply.reasoning.chars().take(24000).collect::<String>()
                 )})),
@@ -108,9 +117,27 @@ impl Engine<'_> {
     }
 }
 
+fn explicit_no_findings(text: &str) -> bool {
+    text.split_whitespace().collect::<Vec<_>>() == ["No", "findings.", "Outcome:", "done"]
+}
+
 fn parse(reply: &Reply) -> Result<Report, String> {
     if reply.finish.as_deref() == Some("length") {
         return Err("report reached the output limit".into());
+    }
+    if reply.tool_calls.is_empty() {
+        // Some compatible servers return the automatic tool proposal as JSON
+        // text. It is still untrusted report data, checked by the same schema,
+        // scope and source rules; no tool is executed from this envelope.
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Envelope {
+            name: String,
+            args: Report,
+        }
+        let envelope: Envelope = serde_json::from_str(reply.content.trim())
+            .map_err(|_| "expected one review_report call or exact JSON proposal".to_string())?;
+        return if envelope.name == "review_report" { Ok(envelope.args) } else { Err("unexpected tool".into()) };
     }
     let [call] = reply.tool_calls.as_slice() else {
         return Err("expected one review_report call".into());
@@ -269,7 +296,40 @@ fn render(report: &Report) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::shown_in_file;
+    use super::{explicit_no_findings, shown_in_file};
+
+    #[test]
+    fn only_an_explicit_completed_empty_draft_has_no_candidates() {
+        assert!(explicit_no_findings("No findings.\n\nOutcome: done"));
+        for text in [
+            "",
+            "Outcome: done",
+            "No findings.",
+            "No findings. Need: helper",
+            "No findings.\nOutcome: done\nBut check a.rs:1",
+        ] {
+            assert!(!explicit_no_findings(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn automatic_json_reports_use_the_same_closed_schema_and_completion_requirement() {
+        use crate::model::Reply;
+        let valid = r#"{"name":"review_report","args":{"findings":[],"needs":[]}}"#;
+        assert!(super::parse(&Reply { content: valid.into(), ..Reply::default() }).is_ok());
+        for content in [
+            r#"{"name":"shell","args":{"findings":[],"needs":[]}}"#,
+            r#"{"name":"review_report","args":{"findings":[],"needs":[],"extra":true}}"#,
+            r#"{"name":"review_report","args":{"findings":[]}}"#,
+            r#"{"name":"review_report","args":{"findings":[],"needs":[]},"extra":true}"#,
+            "No findings.",
+        ] {
+            assert!(super::parse(&Reply { content: content.into(), ..Reply::default() }).is_err());
+        }
+        assert!(
+            super::parse(&Reply { content: valid.into(), finish: Some("length".into()), ..Reply::default() }).is_err()
+        );
+    }
 
     #[test]
     fn a_numbered_line_from_another_file_is_not_citation_evidence() {

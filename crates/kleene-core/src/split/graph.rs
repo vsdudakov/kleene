@@ -184,6 +184,34 @@ pub fn review_parts(root: &Path, input: &[diff::FileDiff], index: &dyn CodeIndex
     parts
 }
 
+/// Changed definitions matching calls in this part. These are read-only
+/// context candidates, not proof of a resolved call: unchanged same-named
+/// methods elsewhere must not hide a changed contract at the review boundary.
+pub fn review_dependencies(
+    input: &[diff::FileDiff],
+    all: &[diff::FileDiff],
+    index: &dyn CodeIndex,
+) -> Vec<diff::FileDiff> {
+    let names = diff::called_in_added(input);
+    let mut kept = Vec::new();
+    for file in all {
+        let symbols = diff::outline_symbols(&index.outline(&file.path));
+        let hunks: Vec<_> = file
+            .hunks
+            .iter()
+            .filter(|hunk| {
+                !input.iter().any(|own| own.path == file.path && own.hunks.contains(hunk))
+                    && diff::changed(&symbols, std::slice::from_ref(*hunk)).iter().any(|s| names.contains(&s.name))
+            })
+            .cloned()
+            .collect();
+        if !hunks.is_empty() {
+            kept.push(diff::FileDiff { path: file.path.clone(), header: file.header.clone(), hunks });
+        }
+    }
+    kept
+}
+
 #[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Proposal {
@@ -235,6 +263,50 @@ mod tests {
         let recovered: Vec<_> =
             parts.into_iter().flat_map(|(files, _)| files.into_iter().flat_map(|f| f.hunks)).collect();
         assert_eq!(recovered, input[0].hunks);
+    }
+    #[test]
+    fn review_context_keeps_changed_contracts_despite_unrelated_namesakes() {
+        struct Helpers;
+        impl CodeIndex for Helpers {
+            fn symbol(&self, name: &str) -> Vec<crate::code_index::Hit> {
+                let hit = |path: &str, line| crate::code_index::Hit {
+                    path: path.into(),
+                    line,
+                    kind: Some("function".into()),
+                    text: name.into(),
+                };
+                match name {
+                    "helper" => vec![hit("a.rs", 10)],
+                    "ambiguous" => vec![hit("a.rs", 20), hit("other.rs", 1)],
+                    _ => panic!("unnecessary global lookup: {name}"),
+                }
+            }
+            fn outline(&self, _: &str) -> Vec<String> {
+                vec![
+                    ":1 a [function]".into(),
+                    ":10 helper [function]".into(),
+                    ":20 ambiguous [function]".into(),
+                    ":30 unrelated [function]".into(),
+                ]
+            }
+            fn usages(&self, _: &str) -> Vec<crate::code_index::Hit> {
+                vec![]
+            }
+            fn implementations(&self, _: &str) -> Vec<crate::code_index::Hit> {
+                vec![]
+            }
+            fn search(&self, _: &str) -> Vec<crate::code_index::Hit> {
+                vec![]
+            }
+        }
+        let all = diff::parse(
+            "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -2 +2 @@\n-old();\n+helper(); ambiguous(); std_call();\n@@ -11 +11 @@\n-old();\n+fixed();\n@@ -21 +21 @@\n-old();\n+fixed();\n@@ -31 +31 @@\n-old();\n+fixed();\n",
+        );
+        let mut own = all[0].clone();
+        own.hunks.truncate(1);
+        let context = review_dependencies(&[own], &all, &Helpers);
+        assert_eq!(context.len(), 1);
+        assert_eq!(context[0].hunks, all[0].hunks[1..3]);
     }
     fn graph() -> Graph {
         Graph {

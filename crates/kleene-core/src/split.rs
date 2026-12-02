@@ -36,6 +36,9 @@ pub struct Unit {
     /// Optional per-call cap; absent means inherit the flow's configured allowance.
     #[serde(default)]
     pub analysis_tokens: Option<u32>,
+    /// Reasoning policy for this bounded unit; the parent retains its own policy.
+    #[serde(default)]
+    pub analysis_effort: Option<crate::model::Effort>,
     #[serde(default)]
     pub baseline: Option<String>,
     pub name: String,

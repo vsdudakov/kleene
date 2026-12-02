@@ -150,6 +150,9 @@ impl Engine<'_> {
         // Only run.diff is the branch's review scope; these hunks supply context.
         let mut context_diff = run.diff.clone();
         if let Some(unit) = self.unit {
+            if !unit.review_context.is_empty() {
+                pack.add("Changed helper candidates matched by call name follow. Same-named methods can be ambiguous; inspect their signatures and callers rather than assuming a resolved edge.".into());
+            }
             for file in &unit.review_context {
                 let mut shared = file.clone();
                 shared.hunks.retain(|h| !run.diff.iter().any(|own| own.path == file.path && own.hunks.contains(h)));
@@ -243,11 +246,14 @@ impl Engine<'_> {
     fn add_file(&self, pack: &mut Pack, path: &str, changed: &[diff::Symbol]) {
         let Ok(text) = std::fs::read_to_string(self.config.root.join(path)) else { return };
         let lines: Vec<&str> = text.lines().collect();
-        if lines.len() <= self.config.limits.whole_file_lines {
+        let focused = self.unit.is_some_and(|unit| unit.review_input.is_some());
+        if lines.len() <= self.config.limits.whole_file_lines && (!focused || changed.is_empty()) {
             pack.add(format!("### {path} (whole file)\n```\n{}\n```", numbered(&lines, 0, lines.len())));
             return;
         }
-        pack.add(format!("### {path} outline\n{}", self.index.outline(path).join("\n")));
+        if !focused {
+            pack.add(format!("### {path} outline\n{}", self.index.outline(path).join("\n")));
+        }
         for s in changed {
             if let Some(part) = numbered_definition(&self.config.root, path, s.line, self.index) {
                 pack.add(part);
@@ -262,7 +268,21 @@ impl Engine<'_> {
         self.emit(run, Event::ToolStarted { title: format!("Fetch({})", needs.join(", ")) });
         let mut pack = Pack { parts: Vec::new(), room: self.source_chars() / 2 };
         for need in &needs {
-            pack.add(self.fetch(need));
+            let evidence = self.fetch(need);
+            let note = "\n```\nEvidence truncated to fit the context allowance. Request an exact symbol or smaller line range.\n";
+            if evidence.len() > pack.room && pack.room > note.len() {
+                let mut end = pack.room - note.len();
+                while !evidence.is_char_boundary(end) {
+                    end -= 1;
+                }
+                pack.add(format!("{}{note}", &evidence[..end]));
+            } else if evidence.len() > pack.room {
+                pack.parts.push(format!(
+                    "Evidence for `{need}` did not fit. Request it alone with an exact symbol or smaller line range."
+                ));
+            } else {
+                pack.add(evidence);
+            }
         }
         run.draft =
             Some(format!("Here is what you asked for:\n\n{}\n\nNow write the review.", pack.parts.join("\n\n")));
@@ -401,6 +421,12 @@ pub fn resolve_need(
         .trim_matches('`');
     let (path, range) = location.split_once(':').map_or((location, None), |(p, r)| (p, Some(r)));
     let full = root.join(path.trim());
+    if !full.is_file()
+        && path.contains('.')
+        && let Some(name) = range.and_then(|r| r.split_whitespace().next()).filter(|name| IDENTIFIER.is_match(name))
+    {
+        return format!("No file `{path}`. Lookup by symbol instead:\n{}", resolve_need(root, name, index, read_lines));
+    }
     if !path.trim().is_empty()
         && full.is_file()
         && crate::workspace::paths::contained(root, path.trim()).is_ok()
@@ -415,7 +441,8 @@ pub fn resolve_need(
                 .filter_map(|symbol| numbered_definition(root, path, symbol.line, index))
                 .collect();
             return if definitions.is_empty() {
-                format!("No symbol `{name}` in {path}. Outline:\n{}", outline.join("\n"))
+                let resolved = resolve_need(root, name, index, read_lines);
+                format!("No symbol `{name}` in {path}. Lookup by symbol instead:\n{resolved}")
             } else {
                 definitions.join("\n\n")
             };
@@ -536,7 +563,7 @@ pub fn needs_of(answer: &str) -> Vec<String> {
                     ')' => depth = depth.saturating_sub(1),
                     _ => {}
                 }
-                ch == ',' && depth == 0
+                matches!(ch, ',' | ';') && depth == 0
             })
             .map(|part| part.trim().trim_matches('`').to_string())
             .filter(|part| !part.is_empty())
@@ -642,6 +669,42 @@ mod tests {
         assert_eq!(needs_of("Need: \"Send a, b\""), ["\"Send a, b\""]);
     }
 
+    #[test]
+    fn a_symbol_in_a_guessed_wrong_file_is_resolved_in_its_actual_file() {
+        struct Located;
+        impl crate::code_index::CodeIndex for Located {
+            fn symbol(&self, name: &str) -> Vec<crate::code_index::Hit> {
+                assert_eq!(name, "requested_helper");
+                vec![crate::code_index::Hit {
+                    path: "actual.rs".into(),
+                    line: 1,
+                    kind: Some("function".into()),
+                    text: "fn requested_helper() {}".into(),
+                }]
+            }
+            fn outline(&self, path: &str) -> Vec<String> {
+                if path == "actual.rs" { vec![":1 requested_helper [function]".into()] } else { vec![] }
+            }
+            fn usages(&self, _: &str) -> Vec<crate::code_index::Hit> {
+                vec![]
+            }
+            fn implementations(&self, _: &str) -> Vec<crate::code_index::Hit> {
+                vec![]
+            }
+            fn search(&self, _: &str) -> Vec<crate::code_index::Hit> {
+                vec![]
+            }
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("actual.rs"), "fn requested_helper() {}\n").unwrap();
+        std::fs::write(tmp.path().join("wrong.rs"), "// unrelated header\n").unwrap();
+        for request in ["wrong.rs:requested_helper", "missing.rs:requested_helper"] {
+            let text = resolve_need(tmp.path(), request, &Located, 200);
+            assert!(text.contains("actual.rs:1") && text.contains("fn requested_helper()"), "{text}");
+            assert!(!text.contains("unrelated header"));
+        }
+        assert_eq!(needs_of("Need: first_helper; second_helper"), ["first_helper", "second_helper"]);
+    }
     #[test]
     fn review_definitions_extend_past_thirty_lines_and_disclose_their_limit() {
         let tmp = tempfile::tempdir().unwrap();

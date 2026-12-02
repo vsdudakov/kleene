@@ -148,8 +148,8 @@ does not silently replace a rejected level.
 | Work plan | `medium` |
 | Execution of a work plan | `none` |
 | Diagnosis after a failed work check/action | `high` |
-| Review analysis | `max` |
-| Verification of review findings | `high`; schema repair uses `none` |
+| Review analysis | `max`; bounded parallel parts use `low` |
+| Verification of review findings | `low` with reasoning allowed; schema repair uses `none` |
 | Initial fix attempt | `low`; failed check escalates to `high` |
 
 Effort and output-token limits are separate. Truncated or empty answers cannot

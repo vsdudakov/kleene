@@ -120,50 +120,30 @@ impl Engine<'_> {
             unit.review_input = Some(run.all_diff.iter().filter(|f| unit.files.contains(&f.path)).cloned().collect());
             unit.review_context = run.all_diff.iter().filter(|f| unit.read_files.contains(&f.path)).cloned().collect();
         }
-        // A semantic goal may still cover several independent functions in a
-        // single large file. Compile it into bounded read-only branches; keep
-        // each original hunk exactly, and retain the parent goal on every part.
-        while units.len() < 8 {
-            let candidate = units
-                .iter()
-                .enumerate()
-                .filter_map(|(i, u)| {
-                    let parts = crate::split::graph::review_parts(
-                        &self.config.root,
-                        u.review_input.as_deref().unwrap_or_default(),
-                        self.index,
-                    );
-                    (parts.len() > 1).then_some((i, parts.iter().map(|p| p.1).sum::<usize>(), parts))
-                })
-                .max_by_key(|(_, cost, _)| *cost);
-            let Some((at, cost, parts)) = candidate else { break };
-            if cost < 8_000 {
-                break;
-            }
-            let unit = units.remove(at);
-            let mut bins = [Vec::new(), Vec::new()];
-            let mut weights = [0, 0];
-            let mut parts = parts;
-            parts.sort_by_key(|p| std::cmp::Reverse(p.1));
-            for (input, cost) in parts {
-                let bin = usize::from(weights[1] < weights[0]);
-                weights[bin] += cost;
-                bins[bin].extend(input);
-            }
-            for (n, input) in bins.into_iter().enumerate() {
-                let files = input
-                    .iter()
-                    .map(|f: &diff::FileDiff| f.path.clone())
-                    .collect::<BTreeSet<_>>()
-                    .into_iter()
-                    .collect();
+        // Keep the atomic function/hunk groups the graph has already found.
+        // Repacking them into eight large bins defeats the decomposition and
+        // repeats the whole semantic group's context in every worker.
+        let mut refined = Vec::new();
+        for unit in units {
+            for (input, _) in crate::split::graph::review_parts(
+                &self.config.root,
+                unit.review_input.as_deref().unwrap_or_default(),
+                self.index,
+            ) {
                 let mut branch = unit.clone();
-                branch.files = files;
-                branch.name = format!("{} · part {}", unit.name, n + 1);
+                branch.files = input.iter().map(|f| f.path.clone()).collect::<BTreeSet<_>>().into_iter().collect();
+                branch.review_context = crate::split::graph::review_dependencies(&input, &run.all_diff, self.index);
+                branch.read_files =
+                    branch.review_context.iter().map(|f| f.path.clone()).collect::<BTreeSet<_>>().into_iter().collect();
                 branch.review_input = Some(input);
-                units.push(branch);
+                branch.analysis_effort = Some(Effort::Low);
+                refined.push(branch);
             }
         }
+        if refined.len() > 64 {
+            return Err("more than 64 atomic review units; a narrower review is needed".into());
+        }
+        let mut units = refined;
         // Each branch still has to finish a complete analysis. Inherit its
         // flow's configured output budget; dividing it by the number of workers
         // starves complex branches and causes repeated truncated responses.
@@ -181,12 +161,14 @@ impl Engine<'_> {
                         .collect::<Vec<_>>()
                 })
                 .collect();
+            let scope = if focus.is_empty() { unit.files.join(", ") } else { focus.join(", ") };
+            unit.name = format!("Review {scope}");
             unit.task = format!(
-                "Overall request: {}\n\nParent goal (background only; other branches cover its remaining responsibilities): {}\nYOUR BRANCH'S SOLE RESPONSIBILITY: review the assigned hunks in these changed functions: {}.\nShared context, not additional review scope: {}.\nThe original assigned hunks define your scope. Do not try to complete the entire parent goal. Trace the local failure paths and pre-existing states of your own changes first. Cite only defects introduced by your assigned hunks; siblings own the other changes. Request a helper only to resolve a concrete candidate in your scope, using one exact symbol or path:line-range per Need line.",
+                "Overall request: {}\nYour sole responsibility is the assigned original hunks in: {scope}. \
+                 Review concrete regressions in this part only. Trace its local failure paths and pre-existing states. \
+                 Direct dependency context is supporting evidence, not additional review scope. \
+                 Request an exact helper symbol or path:line-range only when a concrete candidate depends on missing evidence.",
                 run.task,
-                unit.task,
-                if focus.is_empty() { unit.files.join(", ") } else { focus.join(", ") },
-                unit.read_files.join(", ")
             );
         }
         Ok(units)

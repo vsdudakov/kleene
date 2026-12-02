@@ -23,7 +23,8 @@ step = "harness:gather_context"
 step = "model"
 tools = []
 read_only = true
-# Deep analysis; the harness separately validates and renders the final report.
+# Unsplit analysis; bounded child parts use low without reducing the token cap.
+# The harness separately validates and renders the final report.
 effort = "max"
 max_tokens = 32768
 # Preserve room for source evidence as well as the larger answer.
@@ -44,7 +45,7 @@ to = "done"
 from = "diff"
 to = "split"
 
-# A large diff is reviewed by groups of files in parallel, then merged.
+# Accepted semantic goals are refined into function/hunk groups, then merged.
 [[rules]]
 from = "split"
 when = "split.ran"

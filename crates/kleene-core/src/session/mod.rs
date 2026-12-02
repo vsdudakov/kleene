@@ -321,6 +321,9 @@ impl Session {
                     } else if flow_name == "chat" {
                         step.effort = Some(crate::model::Effort::None);
                     }
+                    if let Some(effort) = unit.analysis_effort {
+                        step.effort = Some(effort);
+                    }
                     if let Some(tokens) = unit.analysis_tokens {
                         step.max_tokens = Some(step.max_tokens.unwrap_or(tokens).min(tokens));
                     }
