@@ -204,7 +204,7 @@ impl Engine<'_> {
                     let source_tokens =
                         crate::budget::estimate_tokens(&serde_json::to_string(&recovery_messages).unwrap_or_default());
                     let allowance =
-                        self.config.budget.context_tokens.saturating_sub(source_tokens + final_tokens as usize + 512);
+                        self.budget(step).context_tokens.saturating_sub(source_tokens + final_tokens as usize + 512);
                     let limit = allowance.min(8000) * 3;
                     let notes: String = reply.reasoning.chars().take(limit).collect();
                     if !notes.is_empty() {

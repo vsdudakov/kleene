@@ -69,6 +69,8 @@ pub struct Endpoint {
 pub struct Limits {
     pub shell_timeout: Duration,
     pub check_timeout: Duration,
+    /// Wall-clock allowance for an isolated review, including context and finalization.
+    pub review_branch_timeout: Duration,
     /// Files up to this many lines are read whole; longer ones by outline and range.
     pub whole_file_lines: usize,
     /// The most lines one `read` returns.
@@ -88,6 +90,7 @@ impl Default for Limits {
         Limits {
             shell_timeout: Duration::from_secs(120),
             check_timeout: Duration::from_mins(15),
+            review_branch_timeout: Duration::from_mins(60),
             whole_file_lines: 250,
             read_lines: 200,
             max_file_bytes: 1 << 20,

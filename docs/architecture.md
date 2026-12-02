@@ -175,11 +175,12 @@ flowchart TD
 ```
 
 The analysis call sees the diff, changed definitions, callers, and selected
-related code. It uses `max` and up to 16,384 output tokens. If its response is
+related code. It uses `max`, a 65,536-token total context allowance and up to 32,768 output tokens. If its response is
 empty or truncated, one bounded recovery call can request a concise draft with
 `none` with up to 8,192 output tokens; that draft is still private. Parallel
-review branches inherit the same 16,384-token analysis limit, rather than dividing
-one answer allowance among all workers. The recovery request carries bounded,
+review branches inherit the same 32,768-token analysis limit, rather than dividing
+one answer allowance among all workers. An isolated review has up to 60 minutes
+for its whole run, subject to earlier parent cancellation or deadlines. The recovery request carries bounded,
 untrusted notes from the interrupted analysis, bounded by the remaining context
 allowance, so it can finish the same review instead of starting over.
 

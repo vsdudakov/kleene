@@ -745,9 +745,10 @@ fn review_unit_keeps_original_diff_in_a_copy_without_git_history() {
         fn complete(
             &self,
             request: &Request<'_>,
-            _: &Interrupt,
+            interrupt: &Interrupt,
             _: &mut dyn FnMut(&Delta),
         ) -> Result<Reply, ModelError> {
+            assert!(interrupt.remaining().unwrap() > std::time::Duration::from_secs(3500));
             let input = request.messages.iter().filter_map(|m| m["content"].as_str()).collect::<Vec<_>>().join("\n");
             assert!(input.contains("-old") && input.contains("+new"), "original diff must survive: {input}");
             assert!(!input.contains("+unrelated legacy source"), "scratch Git must not invent additions");
@@ -793,11 +794,38 @@ fn review_unit_keeps_original_diff_in_a_copy_without_git_history() {
     // Ordinary review branches inherit the full flow allowance, even when
     // their scratch copy has no Git history. Explicit per-unit caps still work.
     let unit = kleene_core::split::Unit { analysis_tokens: None, ..unit };
-    let mut session = Session::with_parts(cfg, Box::new(ReviewInput(16384)), Arc::new(NoIndex), vec![]);
+    let mut session = Session::with_parts(cfg, Box::new(ReviewInput(32768)), Arc::new(NoIndex), vec![]);
     let result = session.run_unit(&unit, &mut Recorder::default(), &Interrupt::default());
     assert_eq!(result.status, Status::Done, "{result:?}");
     assert!(result.patch.unwrap().changes.is_empty());
     assert_eq!(kleene_core::artifacts::snapshot::Snapshot::capture(tmp.path()).unwrap().id, base.id);
+}
+
+#[test]
+fn an_expired_review_branch_reports_its_time_allowance_without_claiming_completion() {
+    let tmp = tempfile::tempdir().unwrap();
+    fs::write(tmp.path().join("a.txt"), "unchanged\n").unwrap();
+    let mut cfg = config(tmp.path(), "true");
+    cfg.check = None;
+    cfg.limits.review_branch_timeout = std::time::Duration::ZERO;
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let model = Scripted { replies: Mutex::new(Vec::new()), seen: Arc::clone(&seen) };
+    let mut session = Session::with_parts(cfg, Box::new(model), Arc::new(NoIndex), vec![]);
+    let unit = kleene_core::split::Unit {
+        flow: "review".into(),
+        task: "Review changes".into(),
+        name: "expired review".into(),
+        files: vec!["a.txt".into()],
+        access: kleene_core::split::Access::Read,
+        ..Default::default()
+    };
+    let parent = Interrupt::default();
+    let result = session.run_unit(&unit, &mut Recorder::default(), &parent);
+    assert_eq!(result.status, Status::Stuck, "{result:?}");
+    assert!(result.reason.unwrap().contains("0-second time allowance"));
+    assert!(seen.lock().unwrap().is_empty());
+    assert!(!parent.is_raised());
+    assert_eq!(fs::read_to_string(tmp.path().join("a.txt")).unwrap(), "unchanged\n");
 }
 
 #[test]

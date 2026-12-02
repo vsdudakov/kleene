@@ -237,7 +237,7 @@ fn an_exhausted_review_asks_for_a_final_answer_without_doubling_reasoning() {
     assert_eq!(result.stats.model_calls, 3);
     assert!(result.answer.contains("No confirmed findings."));
     let seen = seen.lock().unwrap();
-    assert_eq!((seen[0].effort, seen[0].max_tokens), (Effort::Max, 16384));
+    assert_eq!((seen[0].effort, seen[0].max_tokens), (Effort::Max, 32768));
     assert_eq!((seen[1].effort, seen[1].max_tokens), (Effort::None, 8192));
     let notes = seen[1].messages.last().unwrap()["content"].as_str().unwrap();
     let notes: serde_json::Value = serde_json::from_str(notes).unwrap();

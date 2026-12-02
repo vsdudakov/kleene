@@ -25,7 +25,9 @@ tools = []
 read_only = true
 # Deep analysis; the harness separately validates and renders the final report.
 effort = "max"
-max_tokens = 16384
+max_tokens = 32768
+# Preserve room for source evidence as well as the larger answer.
+budget = 65536
 
 [states.audit]
 step = "harness:audit_review"

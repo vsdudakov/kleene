@@ -64,8 +64,20 @@ impl Session {
             Ok(parts) => parts,
             Err(message) => return super::failed(&unit.flow, &message, io),
         };
-        let bounded = interrupt.with_timeout(Duration::from_secs(600));
+        let timeout =
+            if unit.flow == "review" { self.config.limits.review_branch_timeout } else { Duration::from_secs(600) };
+        let bounded = interrupt.with_timeout(timeout);
         let mut result = child.run_primitive(&unit.flow, &unit.task, Some(unit), &mut ChildIo(io), &bounded, None);
+        // HTTP deadline rounding can return a timeout just before the shared
+        // clock expires. Report the branch limit, not a misleading broken stream.
+        if result.status != Status::Done
+            && bounded.remaining().is_some_and(|left| left < Duration::from_secs(1))
+            && !interrupt.is_raised()
+        {
+            result.status = Status::Stuck;
+            result.reason =
+                Some(format!("Branch exceeded its {}-second time allowance; task incomplete", timeout.as_secs()));
+        }
         match copy.patch().map_err(|e| e.to_string()).and_then(|patch| {
             patch.require_scope(&unit.files)?;
             Ok(patch)

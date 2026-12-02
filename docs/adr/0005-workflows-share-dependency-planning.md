@@ -61,11 +61,15 @@ avoids treating missing index edges as proof of independence.
 Review branches carry parsed original hunks independently of private Git
 metadata. Large semantic groups are refined by changed functions into at most
 eight units, queued under the shared concurrency cap. Each inherits the review
-flow's `max` analysis allowance (16,384 tokens by default), followed by at most
+flow's `max` analysis allowance (32,768 output tokens within a 65,536-token context), followed by at most
 one 8,192-token finalization attempt at `none` effort if needed. An earlier shared
 pool limited eight branches to 4,096 tokens each and repeatedly cut off valid
 analysis. The larger per-branch allowance increases worst-case total cost; it
-is a ceiling, not a requirement to consume all tokens.
+is a ceiling, not a requirement to consume all tokens. Review branches have a
+60-minute wall-clock allowance for analysis, evidence retrieval and finalization;
+parent cancellation or an earlier parent deadline still takes precedence. Other
+isolated flows retain their ten-minute limit. Expiry is reported as incomplete,
+not as a model connection failure.
 While they run, the parent gathers context for final report validation. A failed
 or cancelled branch prevents successful parent completion. The JSON transport
 wraps child events with agent IDs and reserves the outer completion for the root;
