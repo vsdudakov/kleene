@@ -338,6 +338,26 @@ fn a_check_that_changes_protected_inputs_is_refused_and_restored() {
 }
 
 #[test]
+fn checking_protected_python_source_keeps_bytecode_out_of_the_protected_tree() {
+    let tmp = tempfile::tempdir().unwrap();
+    fs::create_dir(tmp.path().join("shop")).unwrap();
+    fs::write(tmp.path().join("shop/__init__.py"), "").unwrap();
+    fs::write(tmp.path().join("shop/duration.py"), "ANSWER = 42\n").unwrap();
+    let mut cfg = config(tmp.path(), "python3 -c 'import shop.duration; assert shop.duration.ANSWER == 42'");
+    cfg.protect = vec!["shop/**".into()];
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let model = Scripted { replies: Mutex::new(Vec::new()), seen: Arc::clone(&seen) };
+    let mut session = Session::with_parts(cfg, Box::new(model), Arc::new(NoIndex), vec![]);
+    let result =
+        session.run("fix", kleene_core::flow::CHECK_ONLY_TASK, &mut Recorder::default(), &Interrupt::default());
+    assert_eq!(result.status, Status::Done, "{result:?}");
+    assert!(seen.lock().unwrap().is_empty());
+    assert_eq!(fs::read_to_string(tmp.path().join("shop/duration.py")).unwrap(), "ANSWER = 42\n");
+    assert!(!tmp.path().join("shop/__pycache__").exists());
+    assert!(tmp.path().join(".kleene/pycache").is_dir());
+}
+
+#[test]
 fn a_denied_check_proposal_does_not_execute() {
     struct Deny;
     impl Io for Deny {

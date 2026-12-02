@@ -96,9 +96,11 @@ pub fn program(name: &str, args: &[&str], root: &Path) -> Command {
 }
 
 pub(crate) fn isolate_outputs(cmd: &mut Command, root: &Path) {
+    // Imports are read-only with respect to project inputs. Keep bytecode out
+    // of protected source directories in primary sessions as well as workers.
+    cmd.env("PYTHONPYCACHEPREFIX", root.join(".kleene/pycache"));
     if root.join(".kleene/isolated").is_file() {
         cmd.env("CARGO_TARGET_DIR", root.join("target"));
-        cmd.env("PYTHONPYCACHEPREFIX", root.join(".kleene/pycache"));
         cmd.env("TMPDIR", root.join(".kleene"));
     }
 }
