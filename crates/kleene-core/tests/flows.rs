@@ -1262,3 +1262,28 @@ fn a_report_can_reference_source_lines_without_copying_quoted_code_into_json() {
     assert_eq!(result.status, Status::Done, "{result:?}");
     assert!(result.answer.contains("`price.rs:1`"));
 }
+
+#[test]
+fn a_longer_source_range_is_checked_before_its_citation_is_shortened() {
+    // A real reviewer may cite the whole conditional, rather than five lines.
+    for (end, expected) in [(14, Status::Done), (61, Status::Stuck)] {
+        let proposal = json!([{"path":"price.rs","line":8,"problem":"Wrong price","scenario":"Purchase","fix":"Change price","evidence":{"start":1,"end":end}}]);
+        let (tmp, mut session, _) = review_session(vec![
+            Reply { content: "bug price.rs:8 incorrect price".into(), ..Reply::default() },
+            report(proposal.clone(), json!([])),
+            report(proposal, json!([])),
+        ]);
+        let mut source = String::new();
+        for n in 1..=61 {
+            use std::fmt::Write as _;
+            writeln!(source, "// source line {n}").unwrap();
+        }
+        fs::write(tmp.path().join("price.rs"), source).unwrap();
+        let result = session.run("review", "Review changes", &mut Recorder::default(), &Interrupt::default());
+        assert_eq!(result.status, expected, "{result:?}");
+        if expected == Status::Done {
+            assert!(result.answer.contains("`price.rs:8`"));
+            assert_eq!(result.stats.model_calls, 2);
+        }
+    }
+}

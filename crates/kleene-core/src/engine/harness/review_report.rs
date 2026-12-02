@@ -274,11 +274,12 @@ fn validate(mut report: Report, root: &std::path::Path, run: &Run<'_>, evidence:
                 if span.start == 0
                     || span.end < span.start
                     || span.end > lines.len()
-                    || span.end - span.start >= 5
+                    || span.end - span.start >= 60
                     || !(span.start..=span.end).contains(&finding.line)
                 {
                     return Err(
-                        "evidence range must contain the cited line and cover one to five existing source lines".into(),
+                        "evidence range must contain the cited line and cover one to sixty existing source lines"
+                            .into(),
                     );
                 }
                 lines[span.start - 1..span.end].join("\n")

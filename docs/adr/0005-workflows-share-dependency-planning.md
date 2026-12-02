@@ -83,8 +83,11 @@ The report validator reasons at `low` with automatic tool selection; forcing a
 tool call can suppress reasoning on compatible servers. A separate `none`
 attempt repairs only the schema when needed. An explicitly empty, completed
 draft cannot acquire invented candidates during report formatting.
-Findings can identify one to five source lines by range; the engine copies the
-actual source instead of requiring the model to quote and escape it in JSON.
+Findings preferably identify one to five source lines by range; the engine copies
+the actual source instead of requiring the model to quote and escape it in JSON.
+It also accepts ranges up to 60 lines, matching quoted excerpts: every line must
+exist and have been shown, and only then is the citation shortened. Formatting a
+longer valid conditional must not discard an otherwise supported finding.
 A child that identifies a candidate in a shared original hunk forwards it as
 unverified evidence to the parent. It does not publish that candidate as its own
 finding, drop it, or repeatedly retry merely because a sibling owns the hunk.
