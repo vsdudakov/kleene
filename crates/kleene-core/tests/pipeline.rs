@@ -1731,3 +1731,50 @@ fn semantic_review_plan_keeps_all_function_parts_instead_of_repacking_eight_bins
     assert_eq!(actual, expected);
     assert!(io.units.iter().all(|u| u.analysis_effort == Some(Effort::Low) && u.analysis_tokens.is_none()));
 }
+
+#[test]
+fn a_candidate_in_a_shared_original_hunk_is_forwarded_to_the_parent_without_becoming_a_child_finding() {
+    let tmp = tempfile::tempdir().unwrap();
+    fs::write(tmp.path().join("a.rs"), "own_change();\n").unwrap();
+    fs::write(tmp.path().join("b.rs"), "shared_change();\n").unwrap();
+    let input = |path: &str, text: &str| {
+        kleene_core::project::diff::parse(&format!(
+            "diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -1 +1 @@\n-old();\n+{text}\n"
+        ))
+    };
+    let mut cfg = config(tmp.path(), "true");
+    cfg.check = None;
+    let model = Scripted {
+        replies: Mutex::new(vec![
+            Reply { content: "bug b.rs:1 candidate in shared helper\nOutcome: done".into(), ..Reply::default() },
+            Reply {
+                tool_calls: vec![call(
+                    "r",
+                    "review_report",
+                    &json!({"findings":[{"path":"b.rs","line":1,"problem":"Shared candidate","scenario":"A concrete input","fix":"Check helper","evidence":{"start":1,"end":1}}],"needs":[]}),
+                )],
+                ..Reply::default()
+            },
+        ]),
+        seen: Arc::new(Mutex::new(vec![])),
+    };
+    let mut session = Session::with_parts(cfg, Box::new(model), Arc::new(NoIndex), vec![]);
+    let unit = kleene_core::split::Unit {
+        name: "own".into(),
+        flow: "review".into(),
+        task: "Review a.rs".into(),
+        files: vec!["a.rs".into()],
+        access: kleene_core::split::Access::Read,
+        review_input: Some(input("a.rs", "own_change();")),
+        review_context: input("b.rs", "shared_change();"),
+        ..Default::default()
+    };
+    let result = session.run_unit(&unit, &mut Recorder::default(), &Interrupt::default());
+    assert_eq!(result.status, Status::Done, "{result:?}");
+    assert_eq!(result.answer, "No confirmed findings.\n\nOutcome: done");
+    let forwarded = result.findings.unwrap();
+    assert_eq!(forwarded.entries.len(), 1);
+    assert_eq!(forwarded.entries[0].proposal.path, "b.rs");
+    assert_eq!(forwarded.entries[0].source, "shared_change();");
+    assert!(forwarded.entries[0].proposal.message.contains("Shared candidate"));
+}

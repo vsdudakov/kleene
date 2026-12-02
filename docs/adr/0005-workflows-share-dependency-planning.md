@@ -83,6 +83,14 @@ The report validator reasons at `low` with automatic tool selection; forcing a
 tool call can suppress reasoning on compatible servers. A separate `none`
 attempt repairs only the schema when needed. An explicitly empty, completed
 draft cannot acquire invented candidates during report formatting.
+Findings can identify one to five source lines by range; the engine copies the
+actual source instead of requiring the model to quote and escape it in JSON.
+A child that identifies a candidate in a shared original hunk forwards it as
+unverified evidence to the parent. It does not publish that candidate as its own
+finding, drop it, or repeatedly retry merely because a sibling owns the hunk.
+The parent must verify these candidates along with the child reports against
+the full original diff. Code outside both the assigned and shared original hunks
+still fails the scope check.
 While branches run, the parent gathers context for final report validation. A failed
 or cancelled branch prevents successful parent completion. The JSON transport
 wraps child events with agent IDs and reserves the outer completion for the root;

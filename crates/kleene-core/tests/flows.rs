@@ -374,6 +374,9 @@ fn review_reporting_requires_real_shown_lines_and_complete_findings() {
         json!({"path":"price.rs","line":1,"problem":"Wrong price","scenario":"Purchase","fix":"Change price","evidence":"invented code"}),
         json!({"path":"price.rs","line":1,"problem":"Wrong price","scenario":"Purchase","fix":"Change price","evidence":"1 | invented code"}),
         json!({"path":"price.rs","line":1,"problem":"Wrong price","scenario":"","fix":"Change price","evidence":"pub fn price() -> u32 { 12 }"}),
+        json!({"path":"price.rs","line":1,"problem":"Wrong price","scenario":"Purchase","fix":"Change price","evidence":{"start":0,"end":1}}),
+        json!({"path":"price.rs","line":1,"problem":"Wrong price","scenario":"Purchase","fix":"Change price","evidence":{"start":1,"end":6}}),
+        json!({"path":"price.rs","line":1,"problem":"Wrong price","scenario":"Purchase","fix":"Change price","evidence":{"start":2,"end":2}}),
     ] {
         let (_tmp, mut session, _) = review_session(vec![
             Reply { content: "candidate price bug".into(), ..Reply::default() },
@@ -1243,4 +1246,19 @@ fn report_validation_cannot_invent_a_candidate_after_a_completed_empty_draft() {
             .unwrap()
             .contains("explicitly contains no candidates")
     );
+}
+
+#[test]
+fn a_report_can_reference_source_lines_without_copying_quoted_code_into_json() {
+    let (tmp, mut session, _) = review_session(vec![
+        Reply { content: "bug price.rs:1 incorrect value".into(), ..Reply::default() },
+        report(
+            json!([{"path":"price.rs","line":1,"problem":"Wrong price","scenario":"Purchase","fix":"Change price","evidence":{"start":1,"end":1}}]),
+            json!([]),
+        ),
+    ]);
+    fs::write(tmp.path().join("price.rs"), r#"pub fn price() -> u32 { 12 } // "quoted" \path"#).unwrap();
+    let result = session.run("review", "Review changes", &mut Recorder::default(), &Interrupt::default());
+    assert_eq!(result.status, Status::Done, "{result:?}");
+    assert!(result.answer.contains("`price.rs:1`"));
 }

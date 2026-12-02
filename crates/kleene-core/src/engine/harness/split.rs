@@ -316,7 +316,10 @@ impl Engine<'_> {
                 run.conversation.push_user(&draft);
             }
             let answers: Vec<String> =
-                run.children.iter().map(|(u, r)| format!("Branch: {}\n{}", u.name, r.answer)).collect();
+                run.children.iter().map(|(u, r)| {
+                    let shared = r.findings.as_ref().map_or_else(String::new, |f| format!("\nUnverified candidates about shared original changes, forwarded for parent verification (not accepted child findings):\n{}", serde_json::to_string(f).unwrap_or_default()));
+                    format!("Branch: {}\n{}{shared}", u.name, r.answer)
+                }).collect();
             run.conversation.push_reply(&Reply { content: answers.join("\n\n"), ..Reply::default() });
             return Ok(());
         }

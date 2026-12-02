@@ -22,11 +22,81 @@ struct Finding {
     problem: String,
     scenario: String,
     fix: String,
-    /// Verbatim source at `line`, checked by the harness, not a model assertion.
-    evidence: String,
+    /// Prefer a bounded line range: the harness copies and checks the source.
+    evidence: Evidence,
+}
+
+#[derive(Deserialize, serde::Serialize, schemars::JsonSchema)]
+#[serde(untagged)]
+enum Evidence {
+    Lines(SourceLines),
+    Excerpt(String),
+}
+
+#[derive(Deserialize, serde::Serialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct SourceLines {
+    start: usize,
+    end: usize,
 }
 
 impl Engine<'_> {
+    // A child may discover a candidate in an original hunk assigned to a
+    // sibling. Preserve it for parent validation without publishing it here.
+    fn forward_shared_candidates(&self, run: &mut Run<'_>, report: &mut Report) -> Result<(), String> {
+        use crate::artifacts::findings::{Findings, Proposal, ProposedFinding, Severity};
+        let Some(unit) = self.unit else { return Ok(()) };
+        if report.findings.len() > 12 {
+            return Err("too many findings".into());
+        }
+        let mut forwarded = run
+            .context
+            .findings
+            .as_ref()
+            .map_or_else(Vec::new, |f| f.entries.iter().map(|e| e.proposal.clone()).collect());
+        let mut owned = Vec::new();
+        for finding in std::mem::take(&mut report.findings) {
+            let shared = if let Evidence::Lines(span) = &finding.evidence {
+                span.start <= span.end
+                    && unit.review_context.iter().any(|file| {
+                        file.path == finding.path
+                            && file.hunks.iter().any(|h| {
+                                let range = h.start..h.start.saturating_add(h.len.max(1));
+                                range.contains(&(finding.line as u64))
+                                    && range.contains(&(span.start as u64))
+                                    && range.contains(&(span.end as u64))
+                            })
+                    })
+                    && !run.all_diff.iter().any(|file| {
+                        file.path == finding.path
+                            && file.hunks.iter().any(|h| {
+                                let end = h.start.saturating_add(h.len.max(1));
+                                (h.start..end).contains(&(finding.line as u64))
+                                    || ((span.start as u64) < end && (span.end as u64) >= h.start)
+                            })
+                    })
+            } else {
+                false
+            };
+            if shared {
+                let message = serde_json::to_string(&finding).map_err(|e| e.to_string())?;
+                let candidate =
+                    ProposedFinding { path: finding.path, line: finding.line, severity: Severity::Risk, message };
+                if !forwarded.contains(&candidate) {
+                    forwarded.push(candidate);
+                }
+            } else {
+                owned.push(finding);
+            }
+        }
+        report.findings = owned;
+        if !forwarded.is_empty() {
+            let paths = unit.review_context.iter().map(|f| f.path.clone()).collect::<Vec<_>>();
+            run.context.findings = Some(Findings::accept(&self.config.root, &paths, Proposal { findings: forwarded })?);
+        }
+        Ok(())
+    }
+
     pub(super) fn check_review_report(&mut self, run: &mut Run<'_>) -> Result<(), Stop> {
         if run.children.is_empty() && run.diff != run.all_diff {
             return Err(Stop::Stuck(
@@ -74,10 +144,11 @@ impl Engine<'_> {
             if reply.interrupted || self.interrupt.is_raised() {
                 return Err(Stop::Cancelled);
             }
-            match parse(&reply).and_then(|report| {
+            match parse(&reply).and_then(|mut report| {
                 if no_candidates && (!report.findings.is_empty() || !report.needs.is_empty()) {
                     return Err("The completed draft explicitly contains no candidates. Validate that empty result with findings=[] and needs=[]; do not start a new review or invent candidates.".into());
                 }
+                self.forward_shared_candidates(run, &mut report)?;
                 validate(report, &self.config.root, run, &messages[1])
             }) {
                 Ok(report) if !report.needs.is_empty() => {
@@ -182,8 +253,38 @@ fn validate(mut report: Report, root: &std::path::Path, run: &Run<'_>, evidence:
         if finding.line > lines.len() {
             return Err("cited line does not exist".into());
         }
-        let excerpt: Vec<_> = finding
-            .evidence
+        if let Evidence::Lines(span) = &finding.evidence
+            && !run.all_diff.iter().any(|file| {
+                file.path == path
+                    && file.hunks.iter().any(|h| {
+                        let end = h.start.saturating_add(h.len.max(1));
+                        (h.start..end).contains(&(finding.line as u64))
+                            || ((span.start as u64) < end && (span.end as u64) >= h.start)
+                    })
+            })
+        {
+            return Err(format!(
+                "{path}:{} and its evidence are outside this branch's assigned diff. Omit this sibling's candidate from this branch; do not move it to an innocent caller.",
+                finding.line
+            ));
+        }
+        let evidence = match &finding.evidence {
+            Evidence::Excerpt(text) => text.clone(),
+            Evidence::Lines(span) => {
+                if span.start == 0
+                    || span.end < span.start
+                    || span.end > lines.len()
+                    || span.end - span.start >= 5
+                    || !(span.start..=span.end).contains(&finding.line)
+                {
+                    return Err(
+                        "evidence range must contain the cited line and cover one to five existing source lines".into(),
+                    );
+                }
+                lines[span.start - 1..span.end].join("\n")
+            }
+        };
+        let excerpt: Vec<_> = evidence
             .trim()
             .lines()
             .map(|line| {
@@ -192,11 +293,7 @@ fn validate(mut report: Report, root: &std::path::Path, run: &Run<'_>, evidence:
                 if lines.iter().any(|source| source.trim() == raw) { raw } else { source_line(raw) }
             })
             .collect();
-        if excerpt.is_empty()
-            || excerpt.len() > 60
-            || finding.evidence.len() > 6000
-            || excerpt.iter().all(|l| l.is_empty())
-        {
+        if excerpt.is_empty() || excerpt.len() > 60 || evidence.len() > 6000 || excerpt.iter().all(|l| l.is_empty()) {
             return Err("evidence must be a bounded verbatim source excerpt".into());
         }
         let candidates: Vec<_> = lines
@@ -244,7 +341,7 @@ fn validate(mut report: Report, root: &std::path::Path, run: &Run<'_>, evidence:
         if excerpt.len() > 5 {
             let first = finding.line.saturating_sub(3).max(anchor - 1);
             let end = (first + 5).min(anchor - 1 + excerpt.len());
-            finding.evidence = lines[first..end].join("\n");
+            finding.evidence = Evidence::Excerpt(lines[first..end].join("\n"));
         }
     }
     Ok(report)
