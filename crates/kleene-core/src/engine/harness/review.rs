@@ -298,13 +298,21 @@ impl Engine<'_> {
             pack.add(part);
         }
         let names = touched.iter().map(|(_, s)| s.name.clone()).collect();
-        let block = (!pack.parts.is_empty()).then(|| {
+        let mut block = (!pack.parts.is_empty()).then(|| {
             format!(
                 "\n\nThe code the changes touch, as it is now (lines numbered). This context is bounded, not exhaustive; \
                  look things up only if a finding depends on code not shown.\n\n{}",
                 pack.parts.join("\n\n")
             )
         });
+        let asked = questions(context_diff);
+        if !asked.is_empty() {
+            let list = asked.iter().map(|q| format!("- {q}")).collect::<Vec<_>>().join("\n");
+            block.get_or_insert_with(String::new).push_str(&format!(
+                "\n\nWhat these changes do calls for these questions; answer each against the code before you conclude \
+                 (a finding only where the answer shows a real failure):\n{list}"
+            ));
+        }
         (block, names)
     }
 
@@ -323,6 +331,38 @@ impl Engine<'_> {
             }
         }
     }
+}
+
+/// What the changed lines do, by pattern, and the question each calls for.
+/// A small model reviews a change better when told where defects of its
+/// kind usually hide than when left to wander.
+const QUESTIONS: &[(&str, &str)] = &[
+    (
+        r"\b(rename|symlink|remove_file|remove_dir(_all)?|create_dir(_all)?|hard_link|copy|unlink|rmtree|os\.replace|shutil\.move|fs\.(rename|unlink|rm|symlink|mkdir|writeFile))\b",
+        "Several file system steps: if a later step fails after an earlier one succeeded, what state is left on disk, and does the caller get a result that matches it? Is an existing path (a file, a directory, a symlink to somewhere else) trusted without checking what it is or where it points?",
+    ),
+    (
+        r"(\.ok\(\)|let _ =|unwrap_or_default\(\)|except\s*(Exception)?\s*:\s*pass|catch\s*(\(\w*\))?\s*\{\s*\})",
+        "An error is dropped here: when that call fails, what does the code do next, and is that what the caller needs?",
+    ),
+    (
+        r"\b(transaction|commit|rollback|BEGIN|lock|Mutex|RwLock|async|await|spawn|thread)\b",
+        "State shared over time: what happens if this runs twice, concurrently, or stops half way?",
+    ),
+];
+
+/// The questions the diff's changed lines call for, each once.
+fn questions(files: &[diff::FileDiff]) -> Vec<&'static str> {
+    static PATTERNS: std::sync::LazyLock<Vec<(regex::Regex, &'static str)>> = std::sync::LazyLock::new(|| {
+        QUESTIONS.iter().map(|(p, q)| (regex::Regex::new(p).expect("valid regex"), *q)).collect()
+    });
+    let changed: Vec<&str> = files
+        .iter()
+        .flat_map(|f| f.hunks.iter())
+        .flat_map(|h| h.text.lines())
+        .filter(|l| (l.starts_with('+') || l.starts_with('-')) && !l.starts_with("+++") && !l.starts_with("---"))
+        .collect();
+    PATTERNS.iter().filter(|(re, _)| changed.iter().any(|l| re.is_match(l))).map(|(_, q)| *q).collect()
 }
 
 /// More changed files than this are reviewed one file at a time.
@@ -491,6 +531,19 @@ pub fn needs_of(answer: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn changed_file_steps_call_for_the_partial_failure_question() {
+        let hunk = |text: &str| diff::FileDiff {
+            path: "a.rs".into(),
+            header: String::new(),
+            hunks: vec![diff::Hunk { start: 1, len: 1, text: text.into() }],
+        };
+        let asked = questions(&[hunk("@@ -1 +1 @@\n+    std::fs::rename(&kept, &moved)?;\n")]);
+        assert_eq!(asked.len(), 1);
+        assert!(asked[0].contains("later step fails"));
+        assert!(questions(&[hunk("@@ -1 +1 @@\n     std::fs::rename(&a, &b)?;\n+    total += 1;\n")]).is_empty());
+    }
 
     #[test]
     fn a_task_may_name_its_base() {
