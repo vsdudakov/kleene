@@ -155,11 +155,10 @@ impl Builtin {
             (Ok(start), Ok(end), Ok(count)) => (start, end, count),
             (Err(why), _, _) | (_, Err(why), _) | (_, _, Err(why)) => return Outcome::failed(why),
         };
-        if end.is_some() && count.is_some() {
-            return Outcome::failed(
-                "Use `start` with either `count` (number of lines) or `end` (inclusive last line), not both.",
-            );
-        }
+        // `count` explicitly describes a length and takes precedence when a
+        // provider redundantly supplies both forms. Report the chosen range.
+        let both = end.is_some() && count.is_some();
+        let end = end.filter(|_| count.is_none());
         if start.is_none() && end.is_none() && count.is_none() {
             if lines.len() <= self.limits.whole_file_lines {
                 let shown = visible_lines(&text, self.budget, 0);
@@ -189,12 +188,16 @@ impl Builtin {
         context.saw(&path);
         let body = lines[first - 1..last].join("\n");
         let summary = format!("Read lines {first}–{last} of {}", lines.len());
-        let note = recovered_count.map_or_else(String::new, |count| format!(
-            "`end` ({count}) was before `start` ({first}), so it was interpreted as a line count. Use `count` for the number of lines; `end` is the inclusive last line number.\n"
-        ));
+        let note = if both {
+            "Both `end` and `count` were supplied; `count` determines the range and `end` is ignored.\n".into()
+        } else {
+            recovered_count.map_or_else(String::new, |count| format!(
+                "`end` ({count}) was before `start` ({first}), so it was interpreted as a line count. Use `count` for the number of lines; `end` is the inclusive last line number.\n"
+            ))
+        };
         let view = if recovered_count.is_some() { format!("{summary} (used end as count)") } else { summary.clone() };
         let rendered = format!("{summary}\n{note}{body}");
-        let shown = visible_lines(&rendered, self.budget, 1 + usize::from(recovered_count.is_some()));
+        let shown = visible_lines(&rendered, self.budget, 1 + usize::from(!note.is_empty()));
         context.new_source =
             (shown > 0).then(|| context.source_coverage.observe(&path, &text, first, first + shown - 1));
         Outcome::done(rendered, ToolView::Summary(view))
@@ -503,6 +506,10 @@ mod tests {
             (serde_json::json!({"start":330,"end":120}), 330, 449, true),
             (serde_json::json!({"start":190,"count":80}), 190, 269, false),
             (serde_json::json!({"start":190,"end":269}), 190, 269, false),
+            (serde_json::json!({"start":190,"end":345,"count":80}), 190, 269, false),
+            (serde_json::json!({"start":190,"end":80,"count":50}), 190, 239, false),
+            (serde_json::json!({"start":"190","end":"345","count":"80"}), 190, 269, false),
+            (serde_json::json!({"end":3,"count":2}), 1, 2, false),
             (serde_json::json!({"start":"330","end":"120"}), 330, 449, true),
             (serde_json::json!({"start":"190","count":"80"}), 190, 269, false),
             (serde_json::json!({"start":190,"end":190}), 190, 190, false),
@@ -519,6 +526,10 @@ mod tests {
             let body = out.for_model.lines().filter(|line| line.starts_with("source line ")).collect::<Vec<_>>();
             let expected = (first..=last).map(|n| format!("source line {n}")).collect::<Vec<_>>();
             assert_eq!(body, expected, "{args}");
+            assert_eq!(
+                out.for_model.contains("`count` determines the range"),
+                args.get("end").is_some() && args.get("count").is_some()
+            );
             assert_eq!(cx.shown, ["team.rs"]);
         }
         assert_eq!(fs::read_to_string(tmp.path().join("team.rs")).unwrap(), source);
@@ -540,6 +551,8 @@ mod tests {
             (serde_json::json!({"start":18,"end":100}), "18\n19\n20"),
             (serde_json::json!({"start":18,"count":usize::MAX}), "18\n19\n20"),
             (serde_json::json!({"start":18,"end":usize::MAX}), "18\n19\n20"),
+            (serde_json::json!({"start":10,"end":11,"count":100}), "10\n11\n12\n13"),
+            (serde_json::json!({"start":18,"end":1,"count":usize::MAX}), "18\n19\n20"),
         ] {
             let mut args = range;
             args["path"] = serde_json::json!("a.txt");
@@ -552,7 +565,7 @@ mod tests {
     }
 
     #[test]
-    fn invalid_or_ambiguous_read_arguments_do_not_mark_the_file_as_seen() {
+    fn invalid_read_arguments_do_not_mark_the_file_as_seen() {
         let tmp = tempfile::tempdir().unwrap();
         fs::write(tmp.path().join("a.txt"), "a\nb\nc\n").unwrap();
         let b = tester(tmp.path(), vec![]);
@@ -565,8 +578,6 @@ mod tests {
             serde_json::json!({"end":1.5}),
             serde_json::json!({"start":4}),
             serde_json::json!({"start":usize::MAX}),
-            serde_json::json!({"count":2,"end":3}),
-            serde_json::json!({"start":3,"count":2,"end":1}),
         ] {
             let mut args = range;
             args["path"] = serde_json::json!("a.txt");

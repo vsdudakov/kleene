@@ -175,7 +175,7 @@ impl ToolProvider for Builtin {
                     &json!({
                         "path": s,
                         "start": {"type": "integer", "minimum": 1, "description": "First line number (1-based, inclusive); defaults to 1."},
-                        "count": {"type": "integer", "minimum": 1, "description": "Number of lines to read from start, capped by the read limit. Do not combine with end."},
+                        "count": {"type": "integer", "minimum": 1, "description": "Number of lines to read from start, capped by the read limit. If both count and end are supplied, count takes precedence."},
                         "end": {"type": "integer", "minimum": 1, "description": "Inclusive last line number, not a count; must be >= start. Prefer count; do not combine with count."}
                     }),
                     &["path"],
