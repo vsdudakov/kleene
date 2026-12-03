@@ -34,6 +34,10 @@ pub struct Graph {
     pub unresolved: BTreeSet<String>,
 }
 
+/// Units one plan may hold: a change repeated over many files runs as many
+/// agents (the local server serves 24 streams).
+const MOST_UNITS: usize = 12;
+
 impl Graph {
     pub fn build(root: &Path, paths: &[String], changes: &[diff::FileDiff], index: &dyn CodeIndex) -> Self {
         let mut graph = Self::default();
@@ -92,9 +96,9 @@ impl Graph {
             .collect()
     }
 
-    /// Read branches may overlap. Writers with shared context, declared
-    /// dependencies, or cycles are combined, so none consumes a stale sibling.
-    /// Missing symbol resolution prevents a claim of independent writers.
+    /// Read branches may overlap. Writers where one changes what the other
+    /// depends on, or with declared dependencies, are combined, so none
+    /// consumes a stale sibling.
     pub fn validate(
         &self,
         proposals: &[Proposal],
@@ -102,8 +106,8 @@ impl Graph {
         flow: &str,
         required: &[String],
     ) -> Result<Vec<Unit>, String> {
-        if proposals.is_empty() || proposals.len() > 4 {
-            return Err("plan must contain one to four units".into());
+        if proposals.is_empty() || proposals.len() > MOST_UNITS {
+            return Err(format!("plan must contain one to {MOST_UNITS} units"));
         }
         let known: BTreeSet<_> = self.nodes.iter().map(|n| n.path.as_str()).collect();
         let mut covered = BTreeSet::new();
@@ -125,10 +129,17 @@ impl Graph {
             return Err("plan omitted input files".into());
         }
         let contexts: Vec<_> = proposals.iter().map(|p| self.context(&p.files)).collect();
+        // Writers are combined when one changes a file the other depends on
+        // (or writes the same file): then one would read the other's stale
+        // state. Shared third-party context (a common module both only use)
+        // does not join them; overlapping patches and the whole-task check
+        // after the merge are the guard against what the graph misses.
+        let writes = |i: usize| proposals[i].files.iter().cloned().collect::<BTreeSet<_>>();
         let joined = groups(proposals.len(), |a, b| {
             proposals[a].depends_on.contains(&b)
                 || proposals[b].depends_on.contains(&a)
-                || (access == Access::Write && (!self.unresolved.is_empty() || !contexts[a].is_disjoint(&contexts[b])))
+                || (access == Access::Write
+                    && (!contexts[a].is_disjoint(&writes(b)) || !contexts[b].is_disjoint(&writes(a))))
         });
         Ok(joined
             .into_iter()
@@ -192,13 +203,20 @@ mod tests {
         ["a", "b"].map(|p| Proposal { goal: format!("Check {p}"), files: vec![p.into()], depends_on: vec![] }).into()
     }
     #[test]
-    fn shared_reads_stay_parallel_but_shared_contract_writers_join() {
+    fn writers_that_only_share_a_common_module_stay_parallel() {
         let g = graph();
         let p = proposals();
         let read = g.validate(&p, Access::Read, "review", &[]).unwrap();
         assert_eq!(read.len(), 2);
         assert!(read.iter().all(|u| u.read_files.contains(&"common".into())));
-        assert_eq!(g.validate(&p, Access::Write, "work", &[]).unwrap().len(), 1);
+        assert_eq!(g.validate(&p, Access::Write, "work", &[]).unwrap().len(), 2);
+        let mut p = p;
+        p[1].files = vec!["common".into()];
+        assert_eq!(
+            g.validate(&p, Access::Write, "work", &[]).unwrap().len(),
+            1,
+            "changing what the other uses joins them"
+        );
     }
     #[test]
     fn missing_edges_cycles_overlaps_and_invalid_scopes_are_conservative() {
@@ -207,7 +225,11 @@ mod tests {
         let mut p = proposals();
         assert_eq!(g.validate(&p, Access::Write, "work", &[]).unwrap().len(), 2);
         g.unresolved.insert("dynamic".into());
-        assert_eq!(g.validate(&p, Access::Write, "work", &[]).unwrap().len(), 1);
+        assert_eq!(
+            g.validate(&p, Access::Write, "work", &[]).unwrap().len(),
+            2,
+            "an unresolved name alone joins nothing"
+        );
         g.unresolved.clear();
         p[0].depends_on = vec![1];
         p[1].depends_on = vec![0];

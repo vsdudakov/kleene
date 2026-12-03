@@ -10,12 +10,22 @@ start = "context"
 [states.context]
 step = "harness:context"
 
+# The model looks first (read-only), then names the units and their files:
+# a plan made blind names no files, and nothing can be split.
 [states.plan]
 step = "model"
-tools = []
+tools = ["search", "literals", "matches", "outline", "read", "symbol", "usages"]
+read_only = true
 prompt = "work-plan.md"
 effort = "medium"
-max_tokens = 2048
+max_tokens = 4096
+
+# Looked long enough: the plan, from what was found.
+[states.plan_now]
+step = "model"
+tools = []
+effort = "medium"
+max_tokens = 4096
 
 [states.split]
 step = "harness:split"
@@ -47,6 +57,21 @@ to = "plan"
 
 [[rules]]
 from = "plan"
+when = "model.called_tools & turns < 12 & loops < 3"
+to = "plan"
+
+[[rules]]
+from = "plan"
+when = "model.called_tools"
+to = "plan_now"
+note = "Stop looking now. Answer with the plan: the JSON list of units and the files each changes, and nothing else."
+
+[[rules]]
+from = "plan"
+to = "split"
+
+[[rules]]
+from = "plan_now"
 to = "split"
 
 [[rules]]

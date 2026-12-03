@@ -1,4 +1,5 @@
-Before doing anything, plan. Split the task into units of work that could be done independently, each with the files it will change. Answer with a JSON list and nothing else:
+Before doing anything, plan. First look where the work is: search and read with your tools (only to find the files; do not solve the task yet). Then split the task into units of work that can be done independently, each with the files it will change, and answer with a JSON list and nothing else:
 [{"goal": "what this unit does", "files": ["path/to/file", "another/file"]}]
-Name real files (from the repository map or the context) or the symbols to change. If the task is one piece of work, answer with a list of one unit.
-Use at most four units. Where a code graph is supplied, use its dependencies as evidence; missing edges do not prove independence. You may add "depends_on": [0] to a later unit when it needs the result of unit zero. The engine combines dependent or overlapping writers before execution. Goals describe behavior to implement, not a directory-based partition.
+Name real files you found. If the task is one piece of work, answer with a list of one unit.
+When the same kind of change is needed in many files (translate the strings of each screen, rename a call everywhere), make one unit per file or per small group of files that belong together, up to twelve units, so they run in parallel. Give each unit the files it changes and nothing a sibling also changes: a file two units would change goes to one of them.
+Where a code graph is supplied, use its dependencies as evidence; missing edges do not prove independence. You may add "depends_on": [0] to a later unit when it needs the result of unit zero. Goals describe behavior to implement, not a directory-based partition.

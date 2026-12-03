@@ -53,8 +53,8 @@ struct Cli {
     /// How many agents run at once (the local server serves 24 streams).
     #[arg(long, global = true, default_value_t = 24)]
     agents: usize,
-    /// Isolated changing branches at once (independent of model/agent concurrency).
-    #[arg(long, default_value_t = 1)]
+    /// Isolated changing branches at once (each in its own copy, merged and checked after).
+    #[arg(long, default_value_t = 4)]
     write_branches: usize,
     /// Continue the most recent conversation.
     #[arg(short = 'c', long = "continue")]
