@@ -153,10 +153,16 @@ fn a_second_writing_run_waits_for_the_write_lease() {
     until(&mut agents, &mut events, edited);
     let b = agents.start("fix", "fix two", None);
     until(&mut agents, &mut events, |ag| status(ag, b) == AgentStatus::WaitingForLease);
+    // A review only reads: it goes on past the write lease (with nothing
+    // changed, to the model that finds what to review).
     let r = agents.start("review", "Review the changes.", None);
-    until(&mut agents, &mut events, |ag| status(ag, r) == AgentStatus::Done);
+    let reviewing =
+        |ag: &Agents| ag.transcript(r).iter().any(|e| matches!(e, Event::StateEntered { state } if state == "scope"));
+    until(&mut agents, &mut events, reviewing);
     model.open();
-    until(&mut agents, &mut events, |ag| !status(ag, a).is_active() && !status(ag, b).is_active());
+    until(&mut agents, &mut events, |ag| {
+        !status(ag, a).is_active() && !status(ag, b).is_active() && status(ag, r) == AgentStatus::Done
+    });
     assert!(agents.transcript(b).iter().any(|e| matches!(e, Event::Waiting { .. })));
 }
 

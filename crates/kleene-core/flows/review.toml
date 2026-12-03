@@ -13,6 +13,28 @@ start = "diff"
 [states.diff]
 step = "harness:gather_diff"
 
+# Nothing changed: the review is of the code the request names. The model
+# explores to find it (read-only), then lists its files; the harness puts
+# them in front of the review whole. A request about changes lists none.
+[states.scope]
+step = "model"
+tools = ["search", "symbol", "usages", "outline", "read"]
+read_only = true
+prompt = "review-scope.md"
+effort = "medium"
+max_tokens = 4096
+
+# Looked long enough: the list, from what was found.
+[states.scope_now]
+step = "model"
+tools = []
+read_only = true
+effort = "medium"
+max_tokens = 4096
+
+[states.scope_files]
+step = "harness:gather_scope"
+
 [states.context]
 step = "harness:gather_context"
 
@@ -53,7 +75,35 @@ step = "harness:audit_review"
 [[rules]]
 from = "diff"
 when = "diff.empty"
+to = "scope"
+
+[[rules]]
+from = "scope"
+when = "model.called_tools & turns < 10 & loops < 3"
+to = "scope"
+
+[[rules]]
+from = "scope"
+when = "model.called_tools"
+to = "scope_now"
+note = "Stop looking now. Answer with the JSON list of the files to review and nothing else."
+
+[[rules]]
+from = "scope"
+to = "scope_files"
+
+[[rules]]
+from = "scope_now"
+to = "scope_files"
+
+[[rules]]
+from = "scope_files"
+when = "diff.empty"
 to = "done"
+
+[[rules]]
+from = "scope_files"
+to = "context"
 
 [[rules]]
 from = "diff"

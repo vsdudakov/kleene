@@ -62,6 +62,10 @@ impl Engine<'_> {
                 Ok(())
             }
             Harness::GatherDiff => self.gather_diff(run),
+            Harness::GatherScope => {
+                self.gather_scope(run);
+                Ok(())
+            }
             Harness::GatherContext => {
                 self.gather_context(run);
                 Ok(())

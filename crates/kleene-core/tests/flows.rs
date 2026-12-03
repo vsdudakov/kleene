@@ -308,6 +308,63 @@ fn an_outcome_marker_or_unresolved_evidence_is_not_a_review_report() {
     }
 }
 
+/// A repository with everything committed: nothing changed to review.
+fn committed_session(replies: Vec<Reply>) -> (tempfile::TempDir, Session, Seen) {
+    let tmp = tempfile::tempdir().unwrap();
+    fs::write(tmp.path().join("setup.rs"), "pub fn export_setup() -> String { String::new() }\n").unwrap();
+    fs::write(tmp.path().join("other.rs"), "pub fn other() {}\n").unwrap();
+    for args in [
+        vec!["init", "-q"],
+        vec!["add", "."],
+        vec![
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.test",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "init",
+        ],
+    ] {
+        assert!(std::process::Command::new("git").args(args).current_dir(tmp.path()).status().unwrap().success());
+    }
+    let (session, seen) = session(tmp.path(), "true", replies);
+    (tmp, session, seen)
+}
+
+#[test]
+fn a_review_of_named_code_explores_to_find_it_and_reviews_its_files_whole() {
+    let (_tmp, mut session, seen) = committed_session(vec![
+        Reply { tool_calls: vec![call("s", "search", &json!({"query":"export_setup"}))], ..Reply::default() },
+        Reply { content: r#"["setup.rs"]"#.into(), ..Reply::default() },
+        Reply { content: "No findings.\nOutcome: done".into(), ..Reply::default() },
+        report(json!([]), json!([])),
+    ]);
+    let mut io = Recorder::default();
+    let result = session.run("review", "проревьюй процесс export/import", &mut io, &Interrupt::default());
+    assert_eq!(result.status, Status::Done, "{result:?}");
+    assert!(
+        io.events.iter().any(|e| matches!(e, Event::ToolFinished { title, view, .. }
+            if title == "Scope" && format!("{view:?}").contains("setup.rs") && !format!("{view:?}").contains("other.rs"))),
+        "the files the model found are what is reviewed"
+    );
+    let seen = seen.lock().unwrap();
+    assert!(!seen[0].tools.as_array().unwrap().is_empty(), "it explores with tools first");
+    let review = json!(seen[2].messages).to_string();
+    assert!(review.contains("+pub fn export_setup()") && !review.contains("+pub fn other()"), "{review}");
+}
+
+#[test]
+fn a_review_of_changes_with_nothing_changed_ends_without_reviewing() {
+    let (_tmp, mut session, seen) = committed_session(vec![Reply { content: "[]".into(), ..Reply::default() }]);
+    let result = session.run("review", "Review the changes", &mut Recorder::default(), &Interrupt::default());
+    assert_eq!(result.status, Status::Done, "{result:?}");
+    assert_eq!(seen.lock().unwrap().len(), 1, "one call finds there is nothing to review");
+    assert!(result.summary.contains("No changes to review"), "{result:?}");
+}
+
 #[test]
 fn a_review_answers_at_once_when_the_diff_is_enough() {
     let (_tmp, mut session, seen) = review_session(vec![

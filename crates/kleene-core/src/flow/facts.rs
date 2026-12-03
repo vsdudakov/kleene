@@ -105,6 +105,10 @@ impl Facts {
         self.flags.insert(name.to_string());
     }
 
+    pub fn unset(&mut self, name: &str) {
+        self.flags.remove(name);
+    }
+
     pub fn set_if(&mut self, name: &str, on: bool) {
         if on {
             self.set(name);

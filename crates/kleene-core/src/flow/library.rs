@@ -33,6 +33,7 @@ const BUILT_IN_FRAGMENTS: &[(&str, &str)] = &[
     ("reproduce-pipeline.md", include_str!("../../prompts/reproduce-pipeline.md")),
     ("test-write.md", include_str!("../../prompts/test-write.md")),
     ("review-findings.md", include_str!("../../prompts/review-findings.md")),
+    ("review-scope.md", include_str!("../../prompts/review-scope.md")),
     ("audit-plan.md", include_str!("../../prompts/audit-plan.md")),
     ("audit-judge.md", include_str!("../../prompts/audit-judge.md")),
 ];

@@ -17,7 +17,7 @@ const SYSTEM: &str = "You classify requests into existing coding-agent workflows
 chat: ordinary conversation, clarification, or a short answer without repository investigation.\n\
 work: implement features, change code, perform repository operations, or complete a multi-step task.\n\
 explore: investigate or explain existing code without editing it.\n\
-review: review the current uncommitted changes or branch diff and report bugs; do not fix them.\n\
+review: look for bugs and report them, without fixing: in the current uncommitted changes or branch diff, or in a part of the existing code the request names (a feature, a flow, a module).\n\
 audit: systematically enumerate all occurrences or findings across the repository.\n\
 fix: repair a bug or failing check, including fixing findings from a previous review.\n\
 Features and refactoring belong to work. A supplied test command describes how to verify the result; it does not by itself establish a bug or failing check and is not a reason to select fix.\n\

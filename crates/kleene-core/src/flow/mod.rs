@@ -36,6 +36,10 @@ pub enum Harness {
     Summarize,
     /// Puts the changes to review (uncommitted, else the branch) in front of the model.
     GatherDiff,
+    /// Puts the code a review request names (the files the model found)
+    /// in front of the model as a whole-file change; sets `diff.empty`
+    /// when it names none.
+    GatherScope,
     /// Adds the definitions and callers of what the changes touch.
     GatherContext,
     /// Splits the task into independent units run by child agents, when it pays.
@@ -65,7 +69,7 @@ pub enum Harness {
 }
 
 impl Harness {
-    const ALL: [(&'static str, Harness); 17] = [
+    const ALL: [(&'static str, Harness); 18] = [
         ("check", Harness::Check),
         ("gather", Harness::Gather),
         ("context", Harness::Context),
@@ -73,6 +77,7 @@ impl Harness {
         ("rollback", Harness::Rollback),
         ("summarize", Harness::Summarize),
         ("gather_diff", Harness::GatherDiff),
+        ("gather_scope", Harness::GatherScope),
         ("gather_context", Harness::GatherContext),
         ("split", Harness::Split),
         ("merge", Harness::Merge),

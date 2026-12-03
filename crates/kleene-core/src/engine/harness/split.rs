@@ -195,7 +195,7 @@ impl Engine<'_> {
     /// The files a plan scope names: a file, the source files under a
     /// directory (a plan made before looking names directories), or the file
     /// defining a symbol.
-    fn resolve(&self, name: &str) -> Vec<String> {
+    pub(super) fn resolve(&self, name: &str) -> Vec<String> {
         let root = &self.config.root;
         let path = name.trim().trim_start_matches("./").trim_end_matches('/');
         if crate::workspace::paths::contained(root, path).is_ok() {

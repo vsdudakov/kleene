@@ -140,24 +140,7 @@ impl Engine<'_> {
                     let Ok(source) = std::fs::read_to_string(full) else {
                         continue;
                     };
-                    let lines = source.lines().count() as u64;
-                    files.push(diff::FileDiff {
-                        path: path.into(),
-                        header: format!("diff --git a/{path} b/{path}\nnew file\n"),
-                        hunks: vec![diff::Hunk {
-                            start: 1,
-                            len: lines,
-                            text: format!(
-                                "@@ -0,0 +1,{lines} @@\n{}",
-                                source.lines().fold(String::new(), |mut out, line| {
-                                    out.push('+');
-                                    out.push_str(line);
-                                    out.push('\n');
-                                    out
-                                })
-                            ),
-                        }],
-                    });
+                    files.push(whole_file(path, &source));
                 }
             }
 
@@ -168,12 +151,57 @@ impl Engine<'_> {
             files.retain(|f| only.contains(&f.path));
         }
         if files.iter().all(|f| f.hunks.is_empty()) {
+            // Nothing changed: the review may be of code the request names
+            // (the `scope` states find it), else there is nothing to review.
             run.facts.set("diff.empty");
-            let view = ToolView::Summary(format!("nothing to review in {what}"));
+            let view = ToolView::Summary(format!("nothing changed in {what}"));
             self.emit(run, Event::ToolFinished { title: "Diff".into(), ok: true, view });
             run.summary = Some(format!("No changes to review in {what}."));
             return Ok(());
         }
+        self.present(run, &what, &files);
+        Ok(())
+    }
+
+    /// The files of the code the request names (the model's list), each
+    /// put in front of the review as a whole file.
+    pub(super) fn gather_scope(&mut self, run: &mut Run<'_>) {
+        self.emit(run, Event::ToolStarted { title: "Scope".into() });
+        run.facts.unset("diff.empty");
+        let named = scope_names(run.conversation.last_answer().unwrap_or_default());
+        let mut paths = std::collections::BTreeSet::new();
+        for name in &named {
+            paths.extend(self.resolve(name));
+        }
+        let mut files = Vec::new();
+        for path in paths {
+            if files.len() >= MOST_SCOPE_FILES || crate::artifacts::snapshot::generated_path(&path) {
+                continue;
+            }
+            let full = self.config.root.join(&path);
+            let small = std::fs::metadata(&full).is_ok_and(|m| m.len() <= self.config.limits.max_file_bytes);
+            if let Some(source) = small.then(|| std::fs::read_to_string(&full).ok()).flatten() {
+                files.push(whole_file(&path, &source));
+            }
+        }
+        if files.is_empty() {
+            run.facts.set("diff.empty");
+            let view = ToolView::Summary("the request names no code to review".into());
+            self.emit(run, Event::ToolFinished { title: "Scope".into(), ok: true, view });
+            run.summary.get_or_insert_with(|| "Nothing to review.".into());
+            return;
+        }
+        run.summary = None;
+        let what = format!("the code the request names ({} files)", files.len());
+        let names: Vec<_> = files.iter().map(|f| f.path.clone()).collect();
+        let view = ToolView::Summary(names.join(", "));
+        self.emit(run, Event::ToolFinished { title: "Scope".into(), ok: true, view });
+        self.present(run, &what, &files);
+    }
+
+    /// Puts `files` in front of the review as the change to review.
+    fn present(&mut self, run: &mut Run<'_>, what: &str, files: &[diff::FileDiff]) {
+        let files = files.to_vec();
         run.all_diff.clone_from(&files);
         let (shown, left_out) = diff::select(&files, self.source_chars());
         let (added, removed) = diff::counts(&files);
@@ -200,7 +228,6 @@ impl Engine<'_> {
         }
         run.diff = shown;
         run.draft = Some(message);
-        Ok(())
     }
 
     pub(super) fn gather_context(&mut self, run: &mut Run<'_>) {
@@ -526,6 +553,57 @@ pub fn needs_of(answer: &str) -> Vec<String> {
         })
         .take(MOST_NEEDS)
         .collect()
+}
+
+/// Files a review of named code covers at most: one agent each.
+const MOST_SCOPE_FILES: usize = 12;
+
+/// A file as a change that adds all of it.
+fn whole_file(path: &str, source: &str) -> diff::FileDiff {
+    let lines = source.lines().count() as u64;
+    diff::FileDiff {
+        path: path.into(),
+        header: format!("diff --git a/{path} b/{path}\nnew file\n"),
+        hunks: vec![diff::Hunk {
+            start: 1,
+            len: lines,
+            text: format!(
+                "@@ -0,0 +1,{lines} @@\n{}",
+                source.lines().fold(String::new(), |mut out, line| {
+                    out.push('+');
+                    out.push_str(line);
+                    out.push('\n');
+                    out
+                })
+            ),
+        }],
+    }
+}
+
+/// The paths a scope answer lists: a JSON list of paths, or of objects with
+/// a `path` or `files`.
+fn scope_names(answer: &str) -> Vec<String> {
+    let (Some(start), Some(end)) = (answer.find('['), answer.rfind(']')) else { return Vec::new() };
+    if end < start {
+        return Vec::new();
+    }
+    let Some(serde_json::Value::Array(items)) = crate::model::repair::json(&answer[start..=end]) else {
+        return Vec::new();
+    };
+    let mut names = Vec::new();
+    for item in items {
+        match item {
+            serde_json::Value::String(s) => names.push(s),
+            serde_json::Value::Object(o) => {
+                names.extend(o.get("path").and_then(|p| p.as_str()).map(String::from));
+                for f in o.get("files").and_then(|f| f.as_array()).into_iter().flatten() {
+                    names.extend(f.as_str().map(String::from));
+                }
+            }
+            _ => {}
+        }
+    }
+    names
 }
 
 #[cfg(test)]
