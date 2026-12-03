@@ -142,6 +142,12 @@ impl Session {
         flow.states = BTreeMap::from([(
             "reply".into(),
             Step::Model(ModelStep {
+                contract: Some(crate::flow::StageContract {
+                    inputs: "The latest question and recorded conversation results.".into(),
+                    action: "Answer from the conversation; do not restart completed or unfinished workflows.".into(),
+                    outputs: "A concise answer in the user's language, with limitations if the record is incomplete."
+                        .into(),
+                }),
                 role: ModelRole::Act,
                 tools: Vec::new(),
                 prompt: Some("reply.md".into()),

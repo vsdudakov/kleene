@@ -15,6 +15,7 @@ pub struct Observation {
 }
 #[derive(Default)]
 pub struct Investigation {
+    pub experiments: bool,
     pub steps: Vec<String>,
     pub observations: Vec<Observation>,
     pub covered: BTreeSet<usize>,
@@ -79,6 +80,9 @@ pub fn assess(args: &serde_json::Value, context: &mut CallContext) -> Outcome {
         Err(e) => return Outcome::failed(format!("Invalid assessment: {e}")),
     };
     let state = &mut context.investigation;
+    if matches!(report.outcome, Decision::Experiment) && !state.experiments {
+        return Outcome::failed("This workflow has no experiment state; choose continue, done or blocked.");
+    }
     if state.steps.is_empty() || report.conclusion.trim().is_empty() {
         return Outcome::failed("An accepted plan and an explicit conclusion are required.");
     }
@@ -160,6 +164,18 @@ mod tests {
     fn evidence(step: usize, id: &str, quote: &str) -> serde_json::Value {
         json!({"step":step,"call_id":id,"quote":quote,"interpretation":"Observed postcondition"})
     }
+    #[test]
+    fn an_unavailable_transition_does_not_consume_evidence() {
+        let mut cx = context();
+        cx.investigation.observations.push(observation("read", "git__status", Effect::Observe, true, "head abc"));
+        let proposal = json!({"outcome":"experiment", "conclusion":"Hypothesis", "evidence":[evidence(0,"read","abc")], "next":"Test it"});
+        assert!(!assess(&proposal, &mut cx).ok);
+        assert_eq!(cx.investigation.assessed, 0);
+        assert!(cx.investigation.covered.is_empty());
+        cx.investigation.experiments = true;
+        assert!(assess(&proposal, &mut cx).ok);
+    }
+
     #[test]
     fn completion_requires_real_quotes_and_coverage_of_every_step() {
         let mut context = context();

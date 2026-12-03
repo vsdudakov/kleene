@@ -16,6 +16,7 @@ step = "harness:gather"
 
 [states.edit]
 step = "model"
+contract = { inputs = "Bug description, failing check output, accepted reproduction and current source.", action = "Fix the demonstrated cause with a minimal edit. Read exact source only where necessary. Keep accepted checks and protected files unchanged.", outputs = "An edit tool call; if the cause cannot be fixed with available evidence, explain the blocker. The host runs verification." }
 tools = ["edit", "read", "symbol", "search", "outline"]
 effort = "low"
 max_tokens = 4096
@@ -28,6 +29,7 @@ step = "harness:target"
 
 [states.edit_only]
 step = "model"
+contract = { inputs = "Localized failing behavior and source excerpts already supplied.", action = "Apply the targeted repair now.", outputs = "An edit tool call with an exact old/new replacement; no search, plan or unverified success claim." }
 tools = ["edit"]
 effort = "low"
 max_tokens = 4096
@@ -36,6 +38,7 @@ samples = 1
 # A test that shows the problem, before any change to the code.
 [states.reproduce]
 step = "model"
+contract = { inputs = "Bug description, current passing checks, source locations and project language.", action = "Create a discriminating reproduction before modifying implementation. Use the project language and existing APIs.", outputs = "A propose_check call with source/code or program/args, or an allowed new regression test. A syntax error or missing dependency is not a reproduction." }
 role = "reproduce"
 tools = ["propose_check", "write", "edit", "read", "symbol", "search", "outline"]
 prompt = "reproduce.md"
@@ -45,6 +48,7 @@ max_tokens = 4096
 # After a bounded exploration, make one narrow check decision.
 [states.reproduce_only]
 step = "model"
+contract = { inputs = "Bug description and source inspected during reproduction.", action = "Submit the concrete reproduction using the supplied schema.", outputs = "Exactly one propose_check call. Do not modify implementation or claim the bug is fixed." }
 role = "reproduce"
 tools = ["propose_check"]
 prompt = "reproduce.md"

@@ -117,8 +117,9 @@ impl Engine<'_> {
     fn best_of(&mut self, step: &ModelStep, run: &mut Run<'_>, first: Reply, samples: u32) -> Reply {
         let effort = step.effort.unwrap_or(self.config.effort);
         let tools = self.tools.schemas(&step.tools);
+        let messages = Self::step_messages(step, run, &tools);
         let request = Request {
-            messages: run.conversation.messages(),
+            messages: &messages,
             tools: &tools,
             effort,
             max_tokens: step.max_tokens.unwrap_or(self.config.budget.answer_tokens as u32),
@@ -183,7 +184,43 @@ impl Engine<'_> {
             run.conversation.tell(&note);
         }
         run.conversation.stub_old_searches(KEPT_SEARCHES);
-        run.conversation.compact(&self.budget(step));
+        let mut budget = self.budget(step);
+        let tools = self.tools.schemas(&step.tools);
+        budget.context_tokens = budget
+            .context_tokens
+            .saturating_sub(crate::budget::estimate_tokens(&Self::step_instruction(step, run, &tools)));
+        run.conversation.compact(&budget);
+    }
+
+    /// Request-local instructions: the current contract never accumulates stale
+    /// stage directives in conversation history, and survives history compaction.
+    fn step_instruction(step: &ModelStep, run: &Run<'_>, tools: &Value) -> String {
+        let mut instruction = format!("Current workflow step: {}\n", run.stage);
+        if let Some(contract) = &step.contract {
+            instruction.push_str(&format!(
+                "Inputs: {}\nAction: {}\nRequired output: {}\n",
+                contract.inputs, contract.action, contract.outputs
+            ));
+        }
+        let names = tools_of(tools);
+        if names.is_empty() {
+            instruction.push_str(
+                "No tools are available in this step. Return the required output, not a tool-call envelope.\n",
+            );
+        } else {
+            instruction.push_str(&format!("Available tools: {}. Use only these tool schemas.\n", names.join(", ")));
+        }
+        if step.read_only {
+            instruction.push_str("This step is read-only; do not change project or service state.\n");
+        }
+        instruction.push_str("Perform only this step. Earlier step instructions describe completed stages. The host validates your output and chooses the next transition; do not skip ahead or claim the whole workflow completed. Missing data and failed calls are not successful evidence.");
+        instruction
+    }
+
+    fn step_messages(step: &ModelStep, run: &Run<'_>, tools: &Value) -> Vec<Value> {
+        let mut messages = run.conversation.messages().to_vec();
+        messages.push(serde_json::json!({"role":"user", "content":Self::step_instruction(step, run, tools)}));
+        messages
     }
 
     fn budget(&self, step: &ModelStep) -> Budget {
@@ -202,7 +239,7 @@ impl Engine<'_> {
     fn ask(&mut self, step: &ModelStep, run: &mut Run<'_>) -> Result<Reply, Stop> {
         let effort = run.effort.take().or(step.effort).unwrap_or(self.config.effort);
         let tools = self.tools.schemas(&step.tools);
-        let messages = run.conversation.messages().to_vec();
+        let messages = Self::step_messages(step, run, &tools);
         let mut request = Request {
             messages: &messages,
             tools: &tools,
@@ -360,7 +397,8 @@ impl Engine<'_> {
                 io.emit(Event::ModelProgress { phase, tokens });
             }
         });
-        let reply = answer.map_err(|e| Stop::Failed(e.to_string()))?;
+        let reply = answer
+            .map_err(|e| if self.interrupt.is_raised() { Stop::Cancelled } else { Stop::Failed(e.to_string()) })?;
         let calls: Vec<Value> =
             reply.tool_calls.iter().map(|c| serde_json::json!({"name": c.name, "arguments": c.arguments})).collect();
         run.log.record(

@@ -279,7 +279,14 @@ impl Model for Slow {
     ) -> Result<Reply, ModelError> {
         let text = serde_json::Value::Array(request.messages.to_vec()).to_string();
         self.seen.lock().unwrap().push(text);
-        let last = request.messages.iter().rev().find(|m| m["role"] == "user").map(|m| m["content"].to_string());
+        let last = request
+            .messages
+            .iter()
+            .rev()
+            .find(|m| {
+                m["role"] == "user" && !m["content"].as_str().is_some_and(|s| s.starts_with("Current workflow step:"))
+            })
+            .map(|m| m["content"].to_string());
         if last.unwrap_or_default().contains("slow") {
             let mut open = self.gate.open.lock().unwrap();
             while !*open && !interrupt.is_raised() {

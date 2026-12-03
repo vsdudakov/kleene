@@ -116,6 +116,82 @@ mod tests {
     }
 
     #[test]
+    fn all_builtin_states_cover_guard_boundaries_without_shadowed_rules() {
+        use crate::flow::{
+            expr::Expr,
+            facts::{COUNTERS, Facts},
+        };
+        use std::collections::{BTreeMap, BTreeSet};
+        fn domains(expr: &Expr, values: &mut BTreeMap<String, BTreeSet<i64>>) {
+            match expr {
+                Expr::Fact(name) if name != "true" => {
+                    values.entry(name.clone()).or_default().extend([0, 1]);
+                }
+                Expr::Compare(name, _, n) => {
+                    let entry = values.entry(name.clone()).or_default();
+                    entry.insert(0);
+                    entry.extend([n.saturating_sub(1), *n, n.saturating_add(1)].into_iter().filter(|n| *n >= 0));
+                }
+                Expr::And(a, b) | Expr::Or(a, b) => {
+                    domains(a, values);
+                    domains(b, values);
+                }
+                Expr::Not(e) => domains(e, values),
+                Expr::Fact(_) => (),
+            }
+        }
+        fn visit(at: usize, domains: &[(String, BTreeSet<i64>)], facts: &Facts, check: &mut dyn FnMut(&Facts)) {
+            if at == domains.len() {
+                check(facts);
+                return;
+            }
+            let (name, values) = &domains[at];
+            for value in values {
+                let mut next = facts.clone();
+                if COUNTERS.contains(&name.as_str()) {
+                    next.put(name, *value);
+                } else if *value != 0 {
+                    next.set(name);
+                }
+                visit(at + 1, domains, &next, check);
+            }
+        }
+        let library = Library::new(Vec::new());
+        for (name, _) in BUILT_IN_FLOWS {
+            let flow = library.flow(name, &tools()).unwrap();
+            for state in flow.states.keys() {
+                let rules: Vec<_> = flow.rules.iter().filter(|r| &r.from == state).collect();
+                let mut values = BTreeMap::new();
+                for rule in &rules {
+                    domains(&rule.when, &mut values);
+                }
+                let mut reached = BTreeSet::new();
+                visit(0, &values.into_iter().collect::<Vec<_>>(), &Facts::default(), &mut |facts| {
+                    let selected =
+                        flow.next(state, facts).unwrap_or_else(|| panic!("{name}/{state}: uncovered facts {facts:?}"));
+                    reached.insert(rules.iter().position(|rule| std::ptr::eq(*rule, selected)).unwrap());
+                });
+                assert_eq!(reached.len(), rules.len(), "{name}/{state}: shadowed rule; reached {reached:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn every_model_state_has_an_input_action_output_contract() {
+        for (name, _) in BUILT_IN_FLOWS {
+            let flow = Library::new(Vec::new()).flow(name, &tools()).unwrap();
+            for (state, step) in &flow.states {
+                if let super::super::Step::Model(step) = step {
+                    let contract = step.contract.as_ref().unwrap_or_else(|| panic!("{name}/{state}: missing contract"));
+                    assert!(
+                        [&contract.inputs, &contract.action, &contract.outputs].iter().all(|s| !s.trim().is_empty())
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn the_built_in_flows_compile() {
         let library = Library::new(Vec::new());
         for name in library.flow_names() {

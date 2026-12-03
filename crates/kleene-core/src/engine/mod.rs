@@ -57,6 +57,7 @@ pub(crate) enum Stop {
 
 /// One run's state.
 pub(crate) struct Run<'c> {
+    pub stage: String,
     pub read_only: bool,
     /// Review drafts are private until the final report passes the harness.
     pub reviewing: bool,
@@ -115,6 +116,8 @@ impl Engine<'_> {
         let id = run_id(&flow.name);
         let bounded = self.interrupt.clone();
         let mut context = CallContext::new(bounded.clone());
+        context.investigation.experiments =
+            flow.states.values().any(|s| matches!(s, Step::Model(m) if m.tools.iter().any(|t| t == "experiment")));
         context.shown = std::mem::take(&mut conversation.shown);
         let pipeline = flow.pipeline.clone().map(|p| {
             let mut pipeline = pipeline::Pipeline::new(p, id.clone(), task.trim() != crate::flow::CHECK_ONLY_TASK);
@@ -122,6 +125,7 @@ impl Engine<'_> {
             pipeline
         });
         let mut run = Run {
+            stage: String::new(),
             read_only: flow
                 .states
                 .values()
@@ -279,6 +283,7 @@ impl Engine<'_> {
             last.clone_from(&state);
             run.facts.put("streak", streak);
             self.emit(run, Event::StateEntered { state: state.clone() });
+            run.stage = format!("{}/{}", flow.name, state);
             let Some(step) = flow.states.get(&state) else {
                 return (Status::Failed, Some(format!("no state `{state}`")));
             };
@@ -296,6 +301,9 @@ impl Engine<'_> {
             let Some(rule) = flow.next(&state, &run.facts) else {
                 return (Status::Stuck, Some(format!("no rule from `{state}` holds")));
             };
+            if self.interrupt.is_raised() {
+                return (Status::Cancelled, None);
+            }
             run.note.clone_from(&rule.note);
             run.effort = rule.effort;
             run.require_tool = rule.require_tool;

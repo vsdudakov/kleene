@@ -6,24 +6,28 @@ start = "context"
 step = "harness:context"
 [states.plan]
 step = "model"
+contract = { inputs = "Investigation question and schemas of any configured clients.", action = "Define verifiable investigation steps and discriminating questions before acting.", outputs = "list_clients if needed, then plan_work with a question and nonempty steps." }
 tools = ["list_clients", "plan_work"]
 read_only = true
 effort = "medium"
 max_tokens = 4096
 [states.inspect]
 step = "model"
+contract = { inputs = "Accepted plan, covered steps, latest hypothesis and observed source/client results.", action = "Obtain the next missing observation using read-only tools. Do not publish code changes or perform service mutations.", outputs = "Actual inspection tool calls. Conclusions belong to the subsequent assess step." }
 tools = ["read", "search", "symbol", "usages", "implementations", "outline", "shell", "*__*"]
 read_only = true
 effort = "high"
 max_tokens = 8192
 [states.assess]
 step = "model"
+contract = { inputs = "Accepted plan and actual observation call IDs, output text and experiment exit status.", action = "Evaluate evidence, distinguish infrastructure errors from reproduction, and choose the next discriminating question.", outputs = "Exactly one assess_result call: continue, experiment, done or blocked. Cite exact observed quotes and step indices. Done needs evidence for every step; continue/experiment needs a next question." }
 tools = ["assess_result"]
 read_only = true
 effort = "high"
 max_tokens = 8192
 [states.experiment]
 step = "model"
+contract = { inputs = "Current hypothesis and a proposed discriminating experiment.", action = "Run one focused probe in the isolated experiment workspace.", outputs = "An experiment tool call using the actual project language or literal program/args. Do not edit the product workspace or claim the hypothesis proved before observing the result." }
 tools = ["experiment"]
 effort = "high"
 max_tokens = 8192

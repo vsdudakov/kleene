@@ -8,6 +8,7 @@ step = "harness:gather_diff"
 step = "harness:gather_context"
 [states.review]
 step = "model"
+contract = { inputs = "Feature/bug requirement, current patch, original source and verification evidence.", action = "Inspect the final change for concrete defects. Read dependencies when a finding requires them.", outputs = "Read-only calls followed by report_findings. Each finding needs a real path, line, severity and message; use an empty findings list only when supported by the inspection." }
 role = "review"
 tools = ["read", "symbol", "search", "outline", "report_findings"]
 prompt = "self-review.md"
@@ -16,6 +17,7 @@ effort = "max"
 max_tokens = 16384
 [states.report]
 step = "model"
+contract = { inputs = "Source and findings already inspected during self-review.", action = "Submit the structured findings without further exploration.", outputs = "Exactly one report_findings call. Report concrete bugs and distinguish risks; do not replace the required artifact with prose." }
 role = "review"
 tools = ["report_findings"]
 prompt = "self-review.md"

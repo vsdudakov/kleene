@@ -936,7 +936,7 @@ fn the_chat_flow_keeps_its_conversation_between_messages() {
     assert_eq!(first.stats.model_calls, 2);
     session.run("chat", "And now?", &mut io, &Interrupt::default());
     let sizes: Vec<usize> = seen.lock().unwrap().iter().map(|r| r.messages.len()).collect();
-    assert_eq!(sizes, [2, 4, 6], "system + messages grow by appending only");
+    assert_eq!(sizes, [3, 5, 7], "history grows by appending; exactly one request-local step contract is added");
     assert!(io.events.iter().any(|e| matches!(e, Event::Answer { text } if text == "It says hello.")));
 }
 
@@ -1678,4 +1678,71 @@ fn scope_discovery_hands_off_after_overlapping_reads_stop_adding_evidence() {
     assert_eq!(result.status, Status::Done, "{result:?}");
     assert_eq!(result.stats.model_calls, 9);
     assert!(io.events.iter().any(|e| matches!(e, Event::StateEntered { state } if state == "scope_now")));
+}
+
+#[test]
+fn evidence_requested_during_forced_writing_returns_to_tools() {
+    let mut replies = vec![Reply { content: "Need: price.rs".into(), ..Reply::default() }];
+    for i in 0..4 {
+        replies.push(Reply {
+            tool_calls: vec![call(&format!("read-{i}"), "read", &json!({"path":"price.rs"}))],
+            ..Reply::default()
+        });
+    }
+    replies.extend([
+        Reply { content: "Need: price.rs:1-1".into(), ..Reply::default() },
+        Reply {
+            tool_calls: vec![call("range", "read", &json!({"path":"price.rs","start":1,"count":1}))],
+            ..Reply::default()
+        },
+        Reply { content: "No findings.\nOutcome: done".into(), ..Reply::default() },
+        report(json!([]), json!([])),
+    ]);
+    let (_tmp, mut session, seen) = review_session(replies);
+    let mut io = Recorder::default();
+    let result = session.run("review", "Review changes", &mut io, &Interrupt::default());
+    assert_eq!(result.status, Status::Done, "{result:?}");
+    let seen = seen.lock().unwrap();
+    for (index, state) in [(5, "review/write"), (6, "review/read")] {
+        let messages = &seen[index].messages;
+        let instruction = messages.last().unwrap()["content"].as_str().unwrap();
+        assert!(instruction.starts_with(&format!("Current workflow step: {state}")), "{instruction}");
+        for field in ["Inputs:", "Action:", "Required output:"] {
+            assert!(instruction.contains(field));
+        }
+        assert_eq!(
+            messages
+                .iter()
+                .filter(|m| m["content"].as_str().is_some_and(|s| s.starts_with("Current workflow step:")))
+                .count(),
+            1,
+            "old step contracts must not accumulate"
+        );
+    }
+    assert!(seen[5].tools.as_array().unwrap().is_empty(), "writing has no tools");
+    assert!(seen[6].tools.as_array().unwrap().iter().any(|t| t["function"]["name"] == "read"));
+    assert_eq!(io.events.iter().filter(|e| matches!(e, Event::Answer { .. })).count(), 1);
+}
+
+#[test]
+fn a_cancelled_model_transport_is_cancelled_not_failed() {
+    struct Cancel;
+    impl Model for Cancel {
+        fn name(&self) -> &'static str {
+            "cancel"
+        }
+        fn complete(
+            &self,
+            _: &Request<'_>,
+            interrupt: &Interrupt,
+            _: &mut dyn FnMut(&Delta),
+        ) -> Result<Reply, ModelError> {
+            interrupt.raise();
+            Err(ModelError::Stream("connection interrupted".into()))
+        }
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let mut session = Session::with_parts(config(tmp.path(), "true"), Box::new(Cancel), Arc::new(NoIndex), vec![]);
+    let result = session.run("chat", "Explain this", &mut Recorder::default(), &Interrupt::default());
+    assert_eq!(result.status, Status::Cancelled);
 }

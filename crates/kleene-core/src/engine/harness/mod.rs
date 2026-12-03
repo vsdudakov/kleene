@@ -460,6 +460,20 @@ impl Engine<'_> {
     /// context, what it fetched); "No findings" is a valid review.
     fn audit_review(&mut self, run: &mut Run<'_>) -> Result<(), Stop> {
         let answer = run.conversation.last_answer().unwrap_or_default();
+        let needs = review::needs_of(answer);
+        if !needs.is_empty() {
+            let mut fresh = false;
+            for need in &needs {
+                fresh |= run.told.insert(format!("review fetch: {need}"));
+            }
+            if !fresh {
+                return Err(Stop::Stuck(format!("Review evidence remains unresolved: {}", needs.join(", "))));
+            }
+            run.facts.put("loops", 0);
+            run.facts.set("model.needs");
+            run.conversation.push_user("Fetch the requested definitions with read-only tools. If a whole-file read returned only an outline, use start and count to read the actual source. Do not repeat an unchanged search.");
+            return Ok(());
+        }
         let has_report = answer.lines().any(|line| {
             let line = line.trim();
             !line.is_empty() && !line.starts_with("Outcome:") && !line.starts_with("Need:")

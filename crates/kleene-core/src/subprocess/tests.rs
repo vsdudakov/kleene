@@ -200,3 +200,67 @@ fn baseline_outputs_keep_their_snapshot_and_invalid_outputs_publish_nothing() {
     assert!(bad.run(&mut ctx, &Bindings::new()).is_err());
     assert_eq!(serde_json::to_value(&ctx.state).unwrap(), before);
 }
+
+#[test]
+fn a_closed_cycle_is_rejected_even_with_a_runtime_budget() {
+    let text = MACHINE
+        .replace("done = \"end:done\"", "done = \"locate\"")
+        .replace("stuck = \"end:stuck\"", "stuck = \"locate\"");
+    let error = machine::FlowSubprocess::compile(&text, registry()).err().expect("closed cycle");
+    assert!(error.to_string().contains("terminal outcome"), "{error}");
+}
+
+#[test]
+fn cancellation_during_the_terminal_subprocess_cannot_return_done() {
+    struct Cancel {
+        contract: Contract,
+    }
+    impl Subprocess for Cancel {
+        fn name(&self) -> &'static str {
+            "cancel"
+        }
+        fn contract(&self) -> &Contract {
+            &self.contract
+        }
+        fn run(&self, ctx: &mut Context<'_>, _: &Bindings) -> Result<StepResult, Error> {
+            ctx.interrupt.raise();
+            Ok(StepResult { outcome: "done".into(), outputs: Bindings::new() })
+        }
+    }
+    let mut registry = Registry::default();
+    registry
+        .register(Arc::new(Cancel {
+            contract: Contract { inputs: vec![], outcomes: BTreeMap::from([("done".into(), vec![])]) },
+        }))
+        .unwrap();
+    let machine = machine::FlowSubprocess::compile(
+        r#"
+name = "terminal-cancel"
+start = "work"
+[contract]
+inputs = []
+[contract.outcomes]
+done = []
+[states.work]
+process = "cancel"
+[states.work.on]
+done = "end:done"
+[returns.done]
+"#,
+        registry,
+    )
+    .unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let mut state = TaskState::default();
+    let mut budget = 2;
+    let interrupt = crate::Interrupt::default();
+    let mut ctx = Context {
+        executor: None,
+        state: &mut state,
+        current: Snapshot::capture(tmp.path()).unwrap(),
+        base: None,
+        remaining_steps: &mut budget,
+        interrupt: &interrupt,
+    };
+    assert!(machine.run(&mut ctx, &Bindings::new()).unwrap_err().to_string().contains("interrupted"));
+}

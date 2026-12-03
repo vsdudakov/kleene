@@ -95,7 +95,8 @@ impl Engine<'_> {
                     let summary = format!("{} findings retained, {} dropped; source citations checked", report.findings.len(), dropped.len());
                     if !report.needs.is_empty() {
                         run.review_report = Some(text.clone());
-                        let fresh = report.needs.iter().any(|need| run.told.insert(format!("review evidence: {need}")));
+                        let mut fresh = false;
+                        for need in &report.needs { fresh |= run.told.insert(format!("review evidence: {need}")); }
                         self.emit(run, Event::ToolFinished { title: "Check review".into(), ok: false,
                             view: ToolView::Summary(format!("Missing evidence: {}", report.needs.join(", "))) });
                         if !fresh {

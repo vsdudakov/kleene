@@ -37,6 +37,19 @@ checks/tools retain timeouts. Discovery progresses by new paths; overlapping
 reads of unchanged lines are not new evidence. Stalled discovery transitions to
 scope finalization instead of continuing the review inside discovery.
 
+Each model state declares a contract with inputs, action and required outputs.
+The engine adds the current contract and actual available tools to each request,
+including retries and sampled candidates, without persisting obsolete stage
+instructions in history. Schemas, permission gates and transition rules enforce
+execution; a prompt contract alone does not validate semantic correctness.
+
+Flow rules have explicit priority: the first matching rule wins. Boundary tests
+cover every built-in state's guard predicates, including counter thresholds, and
+reject uncovered combinations or permanently shadowed rules. Typed subprocess
+machines require exactly one edge per declared outcome, valid artifacts on every
+incoming path and a path to termination from every state. Cancellation is checked
+again after a subprocess returns, before accepting its output as completion.
+
 ## Consequences
 
 The runtime catalog and prompts correspond to actual execution paths. Adding a

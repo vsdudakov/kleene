@@ -96,6 +96,22 @@ impl FlowSubprocess {
                 }
             }
         }
+        // A bounded runtime still must not accept a statically closed cycle.
+        let mut terminating = BTreeSet::new();
+        loop {
+            let before = terminating.len();
+            for (name, node) in &t.states {
+                if node.on.values().any(|target| target.starts_with("end:") || terminating.contains(target)) {
+                    terminating.insert(name.clone());
+                }
+            }
+            if terminating.len() == before {
+                break;
+            }
+        }
+        if let Some(name) = t.states.keys().find(|name| !terminating.contains(*name)) {
+            return Err(Error(format!("state {name} has no path to a terminal outcome")));
+        }
         loop {
             let mut changed = false;
             for (name, node) in &t.states {
@@ -190,6 +206,9 @@ impl Subprocess for FlowSubprocess {
             let inputs = bind(&node.inputs, &pool)?;
             process.contract().validate_inputs(ctx, &inputs)?;
             let result = process.run(ctx, &inputs)?;
+            if ctx.interrupt.is_raised() {
+                return Err(Error("interrupted".into()));
+            }
             process.contract().validate_result(ctx, &result)?;
             pool.retain(|wire, _| !wire.starts_with(&format!("{state}.")) && !wire.starts_with("current."));
             pool.extend(

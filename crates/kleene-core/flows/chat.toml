@@ -11,6 +11,7 @@ step = "harness:context"
 
 [states.work]
 step = "model"
+contract = { inputs = "User request, conversation, project context and observed tool results.", action = "Answer the request or carry out its authorized work with the offered tools. Diagnose failures before retrying.", outputs = "Tool calls while work remains; otherwise a concise factual answer with any unresolved blocker." }
 tools = ["read", "edit", "write", "shell", "symbol", "usages", "implementations", "outline", "search", "literals", "matches",
          "memory_get", "memory_set", "memory_replace", "todo",
          "process_start", "process_output", "process_stop", "fetch", "start_agent", "agent_result", "*__*"]
@@ -29,6 +30,7 @@ step = "harness:mutants"
 # The safety limit: the model says what it did and what remains, without tools.
 [states.wrap]
 step = "model"
+contract = { inputs = "Work performed, actual tool results and the reason progress stopped.", action = "Summarize the unfinished work without executing anything else.", outputs = "A concise partial result and concrete blocker; do not claim completion." }
 tools = []
 max_tokens = 4096
 

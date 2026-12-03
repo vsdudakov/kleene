@@ -6,18 +6,21 @@ start = "context"
 step = "harness:context"
 [states.plan]
 step = "model"
+contract = { inputs = "Exact user request, authorization scope and configured MCP tool schemas.", action = "Record the preconditions, requested operation and independently observable postconditions.", outputs = "list_clients if needed, then plan_work with question and nonempty verifiable steps." }
 tools = ["list_clients", "plan_work"]
 read_only = true
 effort = "medium"
 max_tokens = 4096
 [states.inspect]
 step = "model"
+contract = { inputs = "Accepted plan, observed service state and the next unanswered postcondition.", action = "Use configured MCP tools for the next operation or read. After a failed mutation, read actual state before another write. Respect the requested scope.", outputs = "MCP tool calls only. Preserve actual IDs/revisions and fetch remaining pages where required; leave conclusions to assess." }
 tools = ["*__*"]
 read_only = false
 effort = "high"
 max_tokens = 8192
 [states.assess]
 step = "model"
+contract = { inputs = "Accepted plan, actual MCP observation call IDs, quotes and mutation outcomes.", action = "Determine what is established and what remains unverified.", outputs = "Exactly one assess_result call: continue, done or blocked. Cite actual call IDs/quotes. Done requires evidence for every step and an independent MCP read after the last mutation; experiment is unavailable." }
 tools = ["assess_result"]
 read_only = true
 effort = "high"

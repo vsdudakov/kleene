@@ -14,6 +14,7 @@ step = "harness:context"
 # a plan made blind names no files, and nothing can be split.
 [states.plan]
 step = "model"
+contract = { inputs = "Feature requirements, project context, discovered files and any dependency graph.", action = "Locate the code to change and plan coherent units; do not implement yet.", outputs = "Read-only discovery calls, then a JSON array of {goal, files, depends_on?}. Preserve dependencies; use one unit when the work cannot be separated." }
 tools = ["search", "literals", "matches", "outline", "read", "symbol", "usages"]
 read_only = true
 prompt = "implement-plan.md"
@@ -23,6 +24,7 @@ max_tokens = 4096
 # Looked long enough: the plan, from what was found.
 [states.plan_now]
 step = "model"
+contract = { inputs = "Requirements and the files/dependencies already discovered.", action = "Finalize the implementation plan without more exploration.", outputs = "Only a JSON array of {goal, files, depends_on?}; no implementation or completion claim." }
 tools = []
 effort = "medium"
 max_tokens = 4096
@@ -35,6 +37,7 @@ step = "harness:merge"
 
 [states.work]
 step = "model"
+contract = { inputs = "Requirements, accepted plan, current source and latest check/tool output.", action = "Implement the current unit. Correct failed operations using their actual results; do not produce another plan.", outputs = "Edit/write/execution calls while work remains, then a concise description of the actual changes and limitations. The host verifies and self-reviews separately." }
 effort = "none"
 tools = ["read", "edit", "write", "shell", "symbol", "usages", "implementations", "outline", "search", "literals", "matches",
          "memory_get", "memory_set", "memory_replace", "todo",
@@ -48,6 +51,7 @@ step = "harness:check"
 # The safety limit: the model says what it did and what remains, without tools.
 [states.wrap]
 step = "model"
+contract = { inputs = "Actual changes, checks and the reason work stopped.", action = "Describe the partial implementation and what remains.", outputs = "A concise partial result with blocker; do not claim successful completion." }
 tools = []
 max_tokens = 4096
 

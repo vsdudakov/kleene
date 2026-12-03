@@ -102,6 +102,7 @@ pub enum ModelRole {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ModelStep {
+    pub contract: Option<StageContract>,
     pub role: ModelRole,
     pub tools: Vec<String>,
     /// A prompt fragment told once, the first time the state is entered.
@@ -116,6 +117,15 @@ pub struct ModelStep {
     pub read_only: bool,
     /// After each edit, the edited file's fastest check; its errors join the result.
     pub diagnostics: bool,
+}
+
+/// The model's job at one state; the host still owns transitions and validation.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StageContract {
+    pub inputs: String,
+    pub action: String,
+    pub outputs: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -216,6 +226,7 @@ struct RawFlow {
 #[serde(deny_unknown_fields)]
 struct RawState {
     step: String,
+    contract: Option<StageContract>,
     #[serde(default)]
     role: ModelRole,
     #[serde(default)]
@@ -305,6 +316,14 @@ fn states_of(raw: &RawFlow, known: &Known<'_>, problems: &mut Vec<String>) -> BT
 }
 
 fn step_of(s: &RawState, known: &Known<'_>) -> Result<Step, String> {
+    if let Some(contract) = &s.contract {
+        if s.step != "model" {
+            return Err("only model steps accept a model contract".into());
+        }
+        if [&contract.inputs, &contract.action, &contract.outputs].iter().any(|s| s.trim().is_empty()) {
+            return Err("a model contract needs nonempty inputs, action and outputs".into());
+        }
+    }
     if s.role != ModelRole::Act && s.step != "model" {
         return Err("only a model step may declare a model role".into());
     }
@@ -334,6 +353,7 @@ fn model_step(s: &RawState, known: &Known<'_>) -> Result<ModelStep, String> {
         return Err("`samples` is at least 1".into());
     }
     Ok(ModelStep {
+        contract: s.contract.clone(),
         role: s.role,
         tools: s.tools.clone(),
         prompt: s.prompt.clone(),
@@ -491,6 +511,24 @@ mod tests {
         match check(text) {
             Err(FlowError::Invalid { problems, .. }) => problems.join("\n"),
             other => panic!("expected problems, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn incomplete_model_contracts_are_rejected_before_execution() {
+        for field in ["inputs", "action", "outputs"] {
+            let mut contract = serde_json::json!({"inputs":"source", "action":"inspect", "outputs":"report"});
+            contract[field] = serde_json::json!(" ");
+            let text = GOOD.replace(
+                "step = \"model\"",
+                &format!(
+                    "step = \"model\"\ncontract = {{ inputs = {:?}, action = {:?}, outputs = {:?} }}",
+                    contract["inputs"].as_str().unwrap(),
+                    contract["action"].as_str().unwrap(),
+                    contract["outputs"].as_str().unwrap()
+                ),
+            );
+            assert!(problems(&text).contains("nonempty inputs, action and outputs"));
         }
     }
 
