@@ -358,6 +358,21 @@ fn a_review_of_named_code_explores_to_find_it_and_reviews_its_files_whole() {
 }
 
 #[test]
+fn a_review_whose_explorer_gives_no_list_reviews_the_files_it_opened() {
+    let (_tmp, mut session, seen) = committed_session(vec![
+        Reply { tool_calls: vec![call("o", "outline", &json!({"path":"setup.rs"}))], ..Reply::default() },
+        Reply { content: "The export lives in setup.rs, I should look further.".into(), ..Reply::default() },
+        Reply { content: "No findings.\nOutcome: done".into(), ..Reply::default() },
+        report(json!([]), json!([])),
+    ]);
+    let mut io = Recorder::default();
+    let result = session.run("review", "review the export logic", &mut io, &Interrupt::default());
+    assert_eq!(result.status, Status::Done, "{result:?}");
+    let review = json!(seen.lock().unwrap()[2].messages).to_string();
+    assert!(review.contains("+pub fn export_setup()") && !review.contains("+pub fn other()"), "{review}");
+}
+
+#[test]
 fn a_review_of_changes_with_nothing_changed_ends_without_reviewing() {
     let (_tmp, mut session, seen) = committed_session(vec![Reply { content: "[]".into(), ..Reply::default() }]);
     let result = session.run("review", "Review the changes", &mut Recorder::default(), &Interrupt::default());

@@ -170,7 +170,12 @@ impl Engine<'_> {
     pub(super) fn gather_scope(&mut self, run: &mut Run<'_>) {
         self.emit(run, Event::ToolStarted { title: "Scope".into() });
         run.facts.unset("diff.empty");
-        let named = scope_names(run.conversation.last_answer().unwrap_or_default());
+        let mut named = scope_names(run.conversation.last_answer().unwrap_or_default());
+        if named.is_empty() {
+            // No list (a small model may keep searching in words): the files
+            // it opened while it looked are the code it found.
+            named = opened_files(run.conversation.messages());
+        }
         let mut paths = std::collections::BTreeSet::new();
         for name in &named {
             paths.extend(self.resolve(name));
@@ -580,6 +585,22 @@ fn whole_file(path: &str, source: &str) -> diff::FileDiff {
             ),
         }],
     }
+}
+
+/// The files a conversation's `read` and `outline` calls opened, in order.
+fn opened_files(messages: &[serde_json::Value]) -> Vec<String> {
+    let mut paths: Vec<String> = Vec::new();
+    for call in messages.iter().filter_map(|m| m["tool_calls"].as_array()).flatten() {
+        if !matches!(call["function"]["name"].as_str(), Some("read" | "outline")) {
+            continue;
+        }
+        let args: serde_json::Value =
+            serde_json::from_str(call["function"]["arguments"].as_str().unwrap_or("{}")).unwrap_or_default();
+        if let Some(path) = args["path"].as_str().filter(|p| !paths.iter().any(|x| x == p)) {
+            paths.push(path.to_string());
+        }
+    }
+    paths
 }
 
 /// The paths a scope answer lists: a JSON list of paths, or of objects with

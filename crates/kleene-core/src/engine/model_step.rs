@@ -274,10 +274,12 @@ impl Engine<'_> {
         }
         // A step without tools answered with a tool call written as text: it
         // has no tools to call, so it is asked once for its answer in words.
+        // A review's report written as text is an answer (its audit reads it).
+        let callable: Vec<String> =
+            self.tools.names().into_iter().filter(|n| !(run.reviewing && n == "review_report")).collect();
         if step.tools.is_empty()
-            && !run.reviewing
             && !reply.interrupted
-            && crate::model::repair::looks_like_call(&reply.content, &self.tools.names())
+            && crate::model::repair::looks_like_call(&reply.content, &callable)
         {
             let mut retry = messages.clone();
             retry.push(serde_json::json!({"role": "user", "content":
