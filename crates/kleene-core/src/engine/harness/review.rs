@@ -157,6 +157,8 @@ impl Engine<'_> {
             let view = ToolView::Summary(format!("nothing changed in {what}"));
             self.emit(run, Event::ToolFinished { title: "Diff".into(), ok: true, view });
             run.summary = Some(format!("No changes to review in {what}."));
+            // The request goes before the model that finds what it names.
+            run.draft = Some(format!("The request: {}", run.task));
             return Ok(());
         }
         self.present(run, &what, &files);

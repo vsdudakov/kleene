@@ -352,6 +352,7 @@ fn a_review_of_named_code_explores_to_find_it_and_reviews_its_files_whole() {
     );
     let seen = seen.lock().unwrap();
     assert!(!seen[0].tools.as_array().unwrap().is_empty(), "it explores with tools first");
+    assert!(json!(seen[0].messages).to_string().contains("проревьюй процесс export/import"), "it sees the request");
     let review = json!(seen[2].messages).to_string();
     assert!(review.contains("+pub fn export_setup()") && !review.contains("+pub fn other()"), "{review}");
 }
