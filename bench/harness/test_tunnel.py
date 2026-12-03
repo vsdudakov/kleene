@@ -21,6 +21,8 @@ class TunnelTests(unittest.TestCase):
                 tunnel.check()
         args = popen.call_args.args[0]
         self.assertIn("ExitOnForwardFailure=yes", args)
+        self.assertIn("ControlMaster=no", args)
+        self.assertIn("ControlPath=none", args)
         self.assertIn("ServerAliveInterval=15", args)
         self.assertIn("127.0.0.1:18000:127.0.0.1:8000", args)
         child.terminate.assert_called_once()
