@@ -37,41 +37,22 @@ step = "harness:gather_scope"
 [states.context]
 step = "harness:gather_context"
 
-[states.review]
+[states.collect_context]
+step = "harness:collect_review_context"
+
+[states.analyze]
 step = "model"
-contract = { inputs = "Assigned diff or existing-code scope, dependency source and numbered context.", action = "Analyze concrete failure scenarios in the assigned scope. Context files explain dependencies; they do not expand the assigned finding scope.", outputs = "A concise draft of source-supported findings, or No findings. If a candidate needs unseen code, return Need: path:start-end or Need: symbol for that specific premise." }
+contract = { inputs = "Assigned diff, source excerpts with revision and line ranges, and resolved or deferred evidence requests.", action = "Analyze concrete failure scenarios using the supplied source. Previously resolved requests point to source already in this context. Do not restart discovery.", outputs = 'A concise supported draft or No findings. For a missing premise emit up to four lines: Need: {"path":"src/file.rs","start":1,"end":40,"reason":"the precise premise to verify"}. Use symbol instead of path when the location is unknown. Do not call tools.' }
 tools = []
 read_only = true
-effort = "max"
-max_tokens = 32768
+effort = "high"
+max_tokens = 8192
 budget = 65536
 
-# A large change: each file reviewed on its own, by an agent of its own
-# (shown under the input), all at once; without agents, one call per file.
 [states.files]
 step = "harness:review_files"
 
-# More code was asked for: the model reads it itself.
-[states.read]
-step = "model"
-contract = { inputs = "Candidate findings, exact missing-evidence requests, previously observed source and dependency context.", action = "Fetch the missing definitions using the offered tools. An outline is not source: use read with start/count. Resolve the specific candidate instead of restarting broad discovery.", outputs = "Read-only tool calls until the premise is resolved, then an updated draft. If evidence cannot be obtained, return its exact Need: request and do not claim completion." }
-tools = ["read", "search", "symbol", "usages", "implementations", "outline"]
-read_only = true
-effort = "high"
-max_tokens = 32768
-budget = 65536
-
-# Reading went on too long: the review is written from what was read.
-[states.write]
-step = "model"
-contract = { inputs = "Source already inspected, candidate findings and unresolved premises.", action = "Write a concise draft from available evidence without calling tools.", outputs = "Supported findings or No findings; if required evidence is still missing, return exact Need: requests so the host can reopen reading." }
-tools = []
-read_only = true
-effort = "high"
-max_tokens = 16384
-budget = 65536
-
-[states.audit]
+[states.validate]
 step = "harness:audit_review"
 
 [[rules]]
@@ -122,14 +103,16 @@ to = "files"
 
 [[rules]]
 from = "context"
-to = "review"
+to = "collect_context"
 
-# Each file was reviewed by an agent of its own and checked there.
+[[rules]]
+from = "collect_context"
+to = "analyze"
+
 [[rules]]
 from = "files"
 when = "model.needs"
-to = "read"
-note = "Read the dependencies requested by the file review, then finish its candidates."
+to = "collect_context"
 
 [[rules]]
 from = "files"
@@ -138,60 +121,27 @@ to = "done"
 
 [[rules]]
 from = "files"
-to = "audit"
+to = "validate"
 
 [[rules]]
-from = "review"
+from = "analyze"
 when = "model.needs"
-to = "read"
-note = "Read the code you need with your tools (read, search, symbol, usages), then write the review."
+to = "collect_context"
 
 [[rules]]
-from = "review"
-to = "audit"
+from = "analyze"
+to = "validate"
 
 [[rules]]
-from = "read"
-when = "loop.detected & loops < 3"
-to = "read"
-note = "You already made that exact call; its result is above. Read something else or write the review."
-
-[[rules]]
-from = "read"
-when = "model.called_tools & loops < 3"
-to = "read"
-
-[[rules]]
-from = "read"
-when = "model.needs & !model.called_tools"
-to = "read"
-note = "Read that code yourself with your tools, then write the review."
-
-[[rules]]
-from = "read"
-when = "model.called_tools"
-to = "write"
-note = "Stop reading now. Write the review from the code you have seen."
-
-[[rules]]
-from = "read"
-to = "audit"
-
-[[rules]]
-from = "write"
-to = "audit"
-
-[[rules]]
-from = "audit"
+from = "validate"
 when = "model.needs"
-to = "read"
-note = "Fetch the evidence requested by the report validator before completing the review."
+to = "collect_context"
 
 [[rules]]
-from = "audit"
+from = "validate"
 when = "review.reported"
 to = "done"
 
 [[rules]]
-from = "audit"
+from = "validate"
 to = "stuck"

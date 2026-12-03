@@ -23,6 +23,7 @@ impl Engine<'_> {
         let system =
             run.conversation.messages().first().cloned().unwrap_or_else(|| json!({"role":"system","content":""}));
         let room = self.source_chars();
+        let prompt_budget = self.review_prompt_budget()?;
         let prompts: Vec<Vec<Value>> = files
             .iter()
             .enumerate()
@@ -40,9 +41,20 @@ impl Engine<'_> {
                     diff::render(std::slice::from_ref(file)),
                     context.unwrap_or_default()
                 );
-                vec![system.clone(), json!({"role":"user","content":text})]
+                let mut conversation = crate::conversation::Conversation::new(system["content"].as_str().unwrap_or_default());
+                let mut remaining = prompt_budget.prompt_tokens().saturating_sub(crate::budget::estimate_tokens(&text) + conversation.estimate_tokens() + 2048) * 3;
+                let mut evidence = super::review_context::ReviewContext::default();
+                if run.no_source.is_none() && !file.hunks.iter().all(|h| h.len == 0) {
+                    evidence.supply(&mut conversation, &self.config.root, &file.path, 1, None, &mut remaining).map_err(Stop::Stuck)?;
+                    self.supply_review_dependencies(std::slice::from_ref(&file.path), &mut evidence, &mut conversation, &mut remaining)?;
+                }
+                conversation.push_user(&text);
+                if conversation.estimate_tokens() > prompt_budget.prompt_tokens() {
+                    return Err(Stop::Stuck(format!("Review context for {} exceeds the prompt budget; split the scope", file.path)));
+                }
+                Ok(conversation.messages().to_vec())
             })
-            .collect();
+            .collect::<Result<_, Stop>>()?;
         let no_tools = json!([]);
         let no_tools = &no_tools;
         for path in &names {

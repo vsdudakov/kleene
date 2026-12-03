@@ -23,6 +23,18 @@ static SUMMARY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"Summary:\s*(.+)"
 impl Engine<'_> {
     pub(super) fn model_step(&mut self, step: &ModelStep, run: &mut Run<'_>) -> Result<(), Stop> {
         self.prepare(step, run);
+        if run.stage == "review/analyze" {
+            run.review_context.require_current(&self.config.root, run.conversation).map_err(Stop::Stuck)?;
+            let budget = self.budget(step);
+            let instruction = Self::step_instruction(step, run, &self.tools.schemas(&step.tools));
+            if run.conversation.estimate_tokens() + crate::budget::estimate_tokens(&instruction)
+                > budget.prompt_tokens()
+            {
+                return Err(Stop::Stuck(
+                    "Required review source exceeds the model context; split the review scope before analysis".into(),
+                ));
+            }
+        }
         let mut reply = self.ask(step, run)?;
         let samples = self.config.samples.unwrap_or(step.samples);
         // The budget grows only where one answer was not enough: an edit that

@@ -42,6 +42,7 @@ pub enum Harness {
     GatherScope,
     /// Adds the definitions and callers of what the changes touch.
     GatherContext,
+    CollectReviewContext,
     /// Splits the task into independent units run by child agents, when it pays.
     Split,
     /// Puts the units' results together.
@@ -65,7 +66,7 @@ pub enum Harness {
 }
 
 impl Harness {
-    const ALL: [(&'static str, Harness); 16] = [
+    const ALL: [(&'static str, Harness); 17] = [
         ("check", Harness::Check),
         ("gather", Harness::Gather),
         ("context", Harness::Context),
@@ -75,6 +76,7 @@ impl Harness {
         ("gather_diff", Harness::GatherDiff),
         ("gather_scope", Harness::GatherScope),
         ("gather_context", Harness::GatherContext),
+        ("collect_review_context", Harness::CollectReviewContext),
         ("split", Harness::Split),
         ("merge", Harness::Merge),
         ("target", Harness::Target),

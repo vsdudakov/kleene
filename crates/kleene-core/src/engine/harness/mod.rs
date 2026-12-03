@@ -10,6 +10,7 @@ pub use crate::project::imports;
 pub use crate::project::locate;
 pub use crate::project::mutants;
 pub mod review;
+pub(super) mod review_context;
 mod review_files;
 mod review_report;
 pub use crate::project::search;
@@ -62,6 +63,7 @@ impl Engine<'_> {
             }
             Harness::GatherDiff => self.gather_diff(run),
             Harness::GatherScope => self.gather_scope(run),
+            Harness::CollectReviewContext => self.collect_review_context(run),
             Harness::GatherContext => {
                 self.gather_context(run);
                 Ok(())
@@ -462,16 +464,8 @@ impl Engine<'_> {
         let answer = run.conversation.last_answer().unwrap_or_default();
         let needs = review::needs_of(answer);
         if !needs.is_empty() {
-            let mut fresh = false;
-            for need in &needs {
-                fresh |= run.told.insert(format!("review fetch: {need}"));
-            }
-            if !fresh {
-                return Err(Stop::Stuck(format!("Review evidence remains unresolved: {}", needs.join(", "))));
-            }
-            run.facts.put("loops", 0);
+            run.review_context.pending = needs.into_iter().map(review_context::Need::from).collect();
             run.facts.set("model.needs");
-            run.conversation.push_user("Fetch the requested definitions with read-only tools. If a whole-file read returned only an outline, use start and count to read the actual source. Do not repeat an unchanged search.");
             return Ok(());
         }
         let has_report = answer.lines().any(|line| {

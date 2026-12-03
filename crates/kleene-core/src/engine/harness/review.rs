@@ -292,7 +292,9 @@ impl Engine<'_> {
         }
         // Selection is only a prompt budget, never a reduction of review scope.
         // Even a small change needs separate prompts if any hunks were omitted.
-        if run.all_diff.iter().filter(|f| !f.hunks.is_empty()).count() > FOCUS_FILES || run.all_diff != run.diff {
+        if self.unit.is_none()
+            && (run.all_diff.iter().filter(|f| !f.hunks.is_empty()).count() > FOCUS_FILES || run.all_diff != run.diff)
+        {
             run.facts.set("diff.large");
         }
         let found = if names.is_empty() { "nothing indexed".to_string() } else { names.join(", ") };
@@ -582,7 +584,7 @@ pub fn needs_of(answer: &str) -> Vec<String> {
     NEED.captures_iter(&separated)
         .flat_map(|c| {
             let text = c[1].trim();
-            if text.starts_with(['"', '\'']) {
+            if text.starts_with(['{', '"', '\'']) {
                 return vec![text.to_string()];
             }
             let mut depth = 0_u32;

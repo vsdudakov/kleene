@@ -253,7 +253,7 @@ fn an_exhausted_review_asks_for_a_final_answer_without_doubling_reasoning() {
     assert_eq!(result.stats.model_calls, 3);
     assert!(result.answer.contains("No confirmed findings."));
     let seen = seen.lock().unwrap();
-    assert_eq!((seen[0].effort, seen[0].max_tokens), (Effort::Max, 32768));
+    assert_eq!((seen[0].effort, seen[0].max_tokens), (Effort::High, 8192));
     assert_eq!((seen[1].effort, seen[1].max_tokens), (Effort::None, 8192));
     let notes = seen[1].messages.last().unwrap()["content"].as_str().unwrap();
     let notes: serde_json::Value = serde_json::from_str(notes).unwrap();
@@ -606,19 +606,22 @@ fn a_review_answers_at_once_when_the_diff_is_enough() {
 }
 
 #[test]
-fn a_review_that_asks_for_code_reads_it_with_its_tools() {
+fn a_review_that_asks_for_code_gets_host_collected_evidence() {
     let (_tmp, mut session, seen) = review_session(vec![
-        Reply { content: "Need: price.rs".into(), ..Reply::default() },
-        Reply { tool_calls: vec![call("1", "read", &json!({"path": "price.rs"}))], ..Reply::default() },
+        Reply {
+            content: r#"Need: {"path":"price.rs","start":1,"end":1,"reason":"check return value"}"#.into(),
+            ..Reply::default()
+        },
         Reply { content: "No findings.\nOutcome: done".into(), ..Reply::default() },
         report(json!([]), json!([])),
     ]);
     let result = session.run("review", "Review the changes", &mut Recorder::default(), &Interrupt::default());
     assert_eq!(result.status, Status::Done, "{result:?}");
     let seen = seen.lock().unwrap();
-    assert!(json!(seen[1].messages).to_string().contains("Read the code you need"));
-    assert!(seen[1].tools.to_string().contains("\"read\""), "asking for code opens the read tools");
-    assert!(json!(seen[2].messages).to_string().contains("pub fn price()"), "what it read is in front of it");
+    assert!(seen[1].tools.as_array().unwrap().is_empty(), "the model does not fetch evidence");
+    let context = json!(seen[1].messages).to_string();
+    assert!(context.contains("Resolved: price.rs:1-1@"));
+    assert!(context.contains("pub fn price()"));
 }
 
 #[test]
@@ -714,16 +717,15 @@ fn missing_evidence_is_read_before_a_review_can_complete() {
     let (_tmp, mut session, seen) = review_session(vec![
         Reply { content: "Possible error; helper contract unknown.".into(), ..Reply::default() },
         report(json!([]), json!(["price.rs:1-1"])),
-        Reply { tool_calls: vec![call("helper", "read", &json!({"path":"price.rs"}))], ..Reply::default() },
         Reply { content: "No findings.\nOutcome: done".into(), ..Reply::default() },
         report(json!([]), json!([])),
     ]);
     let mut io = Recorder::default();
     let result = session.run("review", "review changes", &mut io, &Interrupt::default());
     assert_eq!(result.status, Status::Done, "{result:?}");
-    assert_eq!(result.stats.model_calls, 5);
+    assert_eq!(result.stats.model_calls, 4);
     assert!(!result.answer.contains("Not verified"));
-    assert!(seen.lock().unwrap()[2].tools.as_array().unwrap().iter().any(|t| t["function"]["name"] == "read"));
+    assert!(seen.lock().unwrap()[2].tools.as_array().unwrap().is_empty());
     assert_eq!(io.events.iter().filter(|e| matches!(e, Event::Answer { .. })).count(), 1);
 }
 
@@ -1681,47 +1683,32 @@ fn scope_discovery_hands_off_after_overlapping_reads_stop_adding_evidence() {
 }
 
 #[test]
-fn evidence_requested_during_forced_writing_returns_to_tools() {
-    let mut replies = vec![Reply { content: "Need: price.rs".into(), ..Reply::default() }];
-    for i in 0..4 {
-        replies.push(Reply {
-            tool_calls: vec![call(&format!("read-{i}"), "read", &json!({"path":"price.rs"}))],
-            ..Reply::default()
-        });
-    }
-    replies.extend([
+fn repeated_resolved_evidence_stops_without_a_read_loop() {
+    let (_tmp, mut session, seen) = review_session(vec![
         Reply { content: "Need: price.rs:1-1".into(), ..Reply::default() },
         Reply {
-            tool_calls: vec![call("range", "read", &json!({"path":"price.rs","start":1,"count":1}))],
+            content: r#"Need: {"path":"price.rs","start":1,"end":1,"reason":"a differently worded premise"}"#.into(),
             ..Reply::default()
         },
-        Reply { content: "No findings.\nOutcome: done".into(), ..Reply::default() },
-        report(json!([]), json!([])),
     ]);
-    let (_tmp, mut session, seen) = review_session(replies);
-    let mut io = Recorder::default();
-    let result = session.run("review", "Review changes", &mut io, &Interrupt::default());
-    assert_eq!(result.status, Status::Done, "{result:?}");
+    let result = session.run("review", "Review changes", &mut Recorder::default(), &Interrupt::default());
+    assert_eq!(result.status, Status::Stuck, "{result:?}");
+    assert!(result.reason.unwrap().contains("No evidence progress"));
     let seen = seen.lock().unwrap();
-    for (index, state) in [(5, "review/write"), (6, "review/read")] {
-        let messages = &seen[index].messages;
-        let instruction = messages.last().unwrap()["content"].as_str().unwrap();
-        assert!(instruction.starts_with(&format!("Current workflow step: {state}")), "{instruction}");
-        for field in ["Inputs:", "Action:", "Required output:"] {
-            assert!(instruction.contains(field));
-        }
+    assert_eq!(seen.len(), 2);
+    for request in seen.iter() {
+        assert!(request.tools.as_array().unwrap().is_empty());
+        let instruction = request.messages.last().unwrap()["content"].as_str().unwrap();
+        assert!(instruction.starts_with("Current workflow step: review/analyze"));
         assert_eq!(
-            messages
+            request
+                .messages
                 .iter()
                 .filter(|m| m["content"].as_str().is_some_and(|s| s.starts_with("Current workflow step:")))
                 .count(),
-            1,
-            "old step contracts must not accumulate"
+            1
         );
     }
-    assert!(seen[5].tools.as_array().unwrap().is_empty(), "writing has no tools");
-    assert!(seen[6].tools.as_array().unwrap().iter().any(|t| t["function"]["name"] == "read"));
-    assert_eq!(io.events.iter().filter(|e| matches!(e, Event::Answer { .. })).count(), 1);
 }
 
 #[test]
@@ -1745,4 +1732,98 @@ fn a_cancelled_model_transport_is_cancelled_not_failed() {
     let mut session = Session::with_parts(config(tmp.path(), "true"), Box::new(Cancel), Arc::new(NoIndex), vec![]);
     let result = session.run("chat", "Explain this", &mut Recorder::default(), &Interrupt::default());
     assert_eq!(result.status, Status::Cancelled);
+}
+
+#[test]
+fn a_large_child_with_an_empty_index_receives_complete_source_before_analysis() {
+    let (tmp, mut session, seen) = review_session(vec![
+        Reply { content: "No findings.\nOutcome: done".into(), ..Reply::default() },
+        report(json!([]), json!([])),
+    ]);
+    let source = format!(
+        "{}pub fn last_definition() -> u32 {{ 42 }}\n",
+        "// enough source to exceed the selected diff budget\n".repeat(1354)
+    );
+    fs::write(tmp.path().join("price.rs"), source).unwrap();
+    let unit = kleene_core::split::Unit {
+        name: "large review".into(),
+        flow: "review".into(),
+        task: "Review price.rs".into(),
+        files: vec!["price.rs".into()],
+        access: kleene_core::split::Access::Read,
+        ..Default::default()
+    };
+    let mut io = Recorder::default();
+    let result = session.run_unit(&unit, &mut io, &Interrupt::default());
+    assert_eq!(result.status, Status::Done, "{result:?}");
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 2);
+    let input = json!(seen[0].messages).to_string();
+    assert!(input.contains("1355 | pub fn last_definition()"), "actual source, not an outline");
+    assert!(io.events.iter().any(|e| matches!(e, Event::StateEntered { state } if state == "collect_context")));
+}
+
+#[test]
+fn unresolved_paths_stop_before_another_analysis_call() {
+    let (_tmp, mut session, seen) = review_session(vec![Reply {
+        content: r#"Need: {"path":"missing.rs","start":1,"end":10,"reason":"verify rollback"}"#.into(),
+        ..Reply::default()
+    }]);
+    let result = session.run("review", "Review changes", &mut Recorder::default(), &Interrupt::default());
+    assert_eq!(result.status, Status::Stuck);
+    assert!(result.reason.unwrap().contains("missing.rs"));
+    assert_eq!(seen.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn an_empty_index_resolves_a_named_definition_from_tracked_source() {
+    let (tmp, mut session, seen) = review_session(vec![
+        Reply { content: r#"Need: {"symbol":"rollback","reason":"verify atomicity"}"#.into(), ..Reply::default() },
+        Reply { content: "No findings.\nOutcome: done".into(), ..Reply::default() },
+        report(json!([]), json!([])),
+    ]);
+    fs::write(tmp.path().join("transaction.rs"), "pub fn rollback() { undo(); }\n").unwrap();
+    assert!(
+        std::process::Command::new("git")
+            .args(["add", "transaction.rs"])
+            .current_dir(tmp.path())
+            .status()
+            .unwrap()
+            .success()
+    );
+    let result = session.run("review", "Review changes", &mut Recorder::default(), &Interrupt::default());
+    assert_eq!(result.status, Status::Done, "{result:?}");
+    assert!(json!(seen.lock().unwrap()[1].messages).to_string().contains("Resolved: transaction.rs:1-1@"));
+}
+
+#[test]
+fn http_route_registration_is_collected_across_client_server_layers() {
+    let (tmp, mut session, seen) = review_session(vec![
+        Reply { content: "No findings.\nOutcome: done".into(), ..Reply::default() },
+        report(json!([]), json!([])),
+    ]);
+    fs::write(tmp.path().join("price.rs"), "pub fn export() { get(\"/api/organizations/{organization}/setup\"); }\n")
+        .unwrap();
+    fs::write(tmp.path().join("routes.rs"), "fn routes() { router.route(\"{O}/setup\", get(export_setup)); }\nfn export_setup() { export_with_permissions(); }\n").unwrap();
+    assert!(
+        std::process::Command::new("git")
+            .args(["add", "routes.rs"])
+            .current_dir(tmp.path())
+            .status()
+            .unwrap()
+            .success()
+    );
+    let unit = kleene_core::split::Unit {
+        name: "client review".into(),
+        flow: "review".into(),
+        task: "Review price.rs".into(),
+        files: vec!["price.rs".into()],
+        access: kleene_core::split::Access::Read,
+        ..Default::default()
+    };
+    let result = session.run_unit(&unit, &mut Recorder::default(), &Interrupt::default());
+    assert_eq!(result.status, Status::Done, "{result:?}");
+    let input = json!(seen.lock().unwrap()[0].messages).to_string();
+    assert!(input.contains("Review source routes.rs:1-2 revision"));
+    assert!(input.contains("export_with_permissions"));
 }

@@ -65,6 +65,7 @@ pub(crate) struct Run<'c> {
     /// then no local context is gathered.
     pub no_source: Option<String>,
     pub review_report: Option<String>,
+    pub review_context: harness::review_context::ReviewContext,
     pub pipeline: Option<pipeline::Pipeline>,
     pub id: String,
     pub task: String,
@@ -134,6 +135,7 @@ impl Engine<'_> {
             reviewing: flow.states.values().any(|s| matches!(s, Step::Harness(crate::flow::Harness::Audit))),
             no_source: None,
             review_report: None,
+            review_context: harness::review_context::ReviewContext::default(),
             pipeline,
             log: RunLog::open(self.config.runs_dir.as_deref(), &id),
             id,

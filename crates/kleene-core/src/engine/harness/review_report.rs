@@ -11,7 +11,7 @@ use serde_json::json;
 struct Report {
     findings: Vec<Finding>,
     /// Exact symbols or path:line ranges needed before judging a candidate.
-    needs: Vec<String>,
+    needs: Vec<super::review_context::Need>,
 }
 
 #[derive(Deserialize, serde::Serialize, schemars::JsonSchema)]
@@ -95,15 +95,11 @@ impl Engine<'_> {
                     let summary = format!("{} findings retained, {} dropped; source citations checked", report.findings.len(), dropped.len());
                     if !report.needs.is_empty() {
                         run.review_report = Some(text.clone());
-                        let mut fresh = false;
-                        for need in &report.needs { fresh |= run.told.insert(format!("review evidence: {need}")); }
+                        let requested = report.needs.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ");
                         self.emit(run, Event::ToolFinished { title: "Check review".into(), ok: false,
-                            view: ToolView::Summary(format!("Missing evidence: {}", report.needs.join(", "))) });
-                        if !fresh {
-                            return Err(Stop::Stuck(format!("Review evidence remains unresolved: {}", report.needs.join(", "))));
-                        }
+                            view: ToolView::Summary(format!("Missing evidence: {requested}")) });
+                        run.review_context.pending = report.needs;
                         run.conversation.push_reply(&Reply { content: text, ..Reply::default() });
-                        run.conversation.push_user(&format!("Resolve these concrete evidence requests using your read-only tools, then reassess the candidates: {}", report.needs.join(", ")));
                         run.facts.set("model.needs");
                         return Ok(());
                     }
@@ -170,7 +166,7 @@ fn validate(mut report: Report, root: &std::path::Path, run: &Run<'_>) -> Result
     if report.findings.len() > 12 || report.needs.len() > 4 {
         return Err("too many findings or evidence requests".into());
     }
-    if report.needs.iter().any(|n| n.trim().is_empty() || n.len() > 250 || n.contains(['\n', '\r'])) {
+    if report.needs.iter().any(|n| n.request().is_err()) {
         return Err("each evidence request must name one symbol or path range".into());
     }
     let mut dropped = Vec::new();

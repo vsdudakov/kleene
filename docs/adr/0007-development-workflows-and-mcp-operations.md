@@ -50,6 +50,29 @@ machines require exactly one edge per declared outcome, valid artifacts on every
 incoming path and a path to termination from every state. Cancellation is checked
 again after a subprocess returns, before accepting its output as completion.
 
+Review now follows `scope → collect_context → analyze → validate`, with missing
+evidence returning to the host collector. Analysis has no discovery tools. A
+`Need` specifies one path or symbol, optional inclusive line bounds, and the
+premise to verify. Legacy textual requests remain accepted. The collector checks
+paths, resolves unique definitions (with a source fallback when the index is
+empty), and fetches only missing ranges. Ambiguous definitions and unavailable
+source produce explicit incomplete results rather than a speculative review.
+
+Each collected excerpt records the normalized path, SHA-256 source revision,
+line interval and exact history message carrying its text. Only retained messages
+of the current revision count as available evidence. Collected source is pinned
+through tool-history compaction; restoring or truncating history invalidates its
+coverage. A repeated resolved request gets a source reference once; another
+identical request with no new source stops with the unresolved premise.
+
+Before analysis, the host supplies target source, local imports and parent-provided
+dependencies. Literal HTTP route suffixes also locate candidate registration files
+across client/server layers; these heuristic matches are context, not proof of a
+binding. Dependencies that cannot fit are explicitly deferred. Complete target
+source and the assigned diff must fit before inference starts; otherwise the run
+requires a narrower/split scope. Oversized inputs never silently become clean
+reviews. This preflight also applies to direct per-file fallback requests.
+
 ## Consequences
 
 The runtime catalog and prompts correspond to actual execution paths. Adding a

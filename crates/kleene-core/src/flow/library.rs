@@ -325,20 +325,17 @@ mod tests {
         assert_eq!(state(&chat.next("work", &f).unwrap().to), "state");
         f.set("state.shown");
         assert_eq!(state(&chat.next("work", &f).unwrap().to), "done");
-        // A review reads with its tools, then only a checked report finishes it.
+        // Missing evidence is collected by the host; only validated reports finish.
         let review = library.flow("review", &tools()).unwrap();
-        assert_eq!(state(&review.next("review", &Facts::default()).unwrap().to), "audit");
+        assert_eq!(state(&review.next("analyze", &Facts::default()).unwrap().to), "validate");
         let mut f = Facts::default();
         f.set("model.needs");
-        assert_eq!(state(&review.next("review", &f).unwrap().to), "read", "asking for code opens the read tools");
+        assert_eq!(state(&review.next("analyze", &f).unwrap().to), "collect_context");
+        assert_eq!(state(&review.next("validate", &f).unwrap().to), "collect_context");
+        assert_eq!(state(&review.next("collect_context", &Facts::default()).unwrap().to), "analyze");
         let mut f = Facts::default();
-        f.set("model.called_tools");
-        assert_eq!(state(&review.next("read", &f).unwrap().to), "read");
-        f.put("loops", 3);
-        assert_eq!(state(&review.next("read", &f).unwrap().to), "write", "reading is bounded, the review is not lost");
-        let mut f = Facts::default();
-        assert_eq!(state(&review.next("audit", &f).unwrap().to), "stuck");
+        assert_eq!(state(&review.next("validate", &f).unwrap().to), "stuck");
         f.set("review.reported");
-        assert_eq!(state(&review.next("audit", &f).unwrap().to), "done");
+        assert_eq!(state(&review.next("validate", &f).unwrap().to), "done");
     }
 }
