@@ -62,6 +62,11 @@ pub struct AgentInfo {
 struct Agent {
     isolated_writer: bool,
     info: AgentInfo,
+    /// Calls and tokens of the run in progress, counted as they happen; the
+    /// run's own totals replace them when it ends.
+    live: Live,
+    /// Its session's chat conversation, for an agent that continues it.
+    history: crate::session::SharedHistory,
     handle: Handle,
     transcript: Vec<Event>,
     /// The run it starts when a place frees up.
@@ -112,9 +117,29 @@ impl Agents {
 
     /// A new agent with a session of its own, idle until it is given a run.
     pub fn add(&mut self, name: &str, parent: Option<AgentId>) -> AgentId {
+        self.add_with(name, parent, None)
+    }
+
+    /// A new agent that continues `from`'s chat conversation: it takes over
+    /// the main conversation while `from`'s run goes on in the background.
+    pub fn add_continuing(&mut self, name: &str, from: AgentId) -> AgentId {
+        let history = self.find(from).map(|a| std::sync::Arc::clone(&a.history));
+        self.add_with(name, None, history)
+    }
+
+    fn add_with(
+        &mut self,
+        name: &str,
+        parent: Option<AgentId>,
+        history: Option<crate::session::SharedHistory>,
+    ) -> AgentId {
         let id = self.next_id;
         self.next_id += 1;
-        let session = Session::with_shared(self.config.clone(), &self.shared, Vec::new());
+        let mut session = Session::with_shared(self.config.clone(), &self.shared, Vec::new());
+        if let Some(history) = history {
+            session.continue_history(history);
+        }
+        let history = session.history();
         let info = AgentInfo {
             id,
             name: name.to_string(),
@@ -128,6 +153,8 @@ impl Agents {
         self.members.push(Agent {
             isolated_writer: false,
             info,
+            live: Live::default(),
+            history,
             handle: spawn(session),
             transcript: Vec::new(),
             start: None,
@@ -211,7 +238,7 @@ impl Agents {
                         Event::RunFinished { result: crashed(&agent.info.name) }
                     }
                 };
-                track(&mut agent.info, &event);
+                track(&mut agent.info, &mut agent.live, &event);
                 agent.transcript.push(event.clone());
                 out.push((agent.info.id, event));
             }
@@ -259,8 +286,6 @@ impl Agents {
         }
     }
 
-    /// What `asker` is told about an agent it started: its report once it
-    /// ended, else that it still runs. An agent it did not start is not told.
     fn result_for(&self, asker: AgentId, agent: AgentId) -> String {
         match self.find(agent) {
             Some(a) if a.info.parent == Some(asker) => match self.last_result(agent) {
@@ -390,9 +415,25 @@ pub fn headless_answer(mode: Mode, event: &Event) -> Answer {
     if allowed { Answer::Yes } else { Answer::No { say: Some("Not allowed in this mode.".into()) } }
 }
 
-/// An agent's status and numbers, as its events tell them.
-fn track(info: &mut AgentInfo, event: &Event) {
+#[derive(Default)]
+struct Live {
+    calls: u32,
+    tokens: u64,
+}
+
+/// An agent's status and numbers, as its events tell them: calls count up
+/// while it works, and its run's totals settle them when it ends.
+fn track(info: &mut AgentInfo, live: &mut Live, event: &Event) {
     match event {
+        Event::ModelUsage { completion, .. } => {
+            live.calls += 1;
+            live.tokens += completion;
+            info.model_calls += 1;
+            info.tokens_received += completion;
+            if info.status.is_active() {
+                info.status = AgentStatus::Running;
+            }
+        }
         Event::PermissionAsked { .. } | Event::PersonAsked { .. } => info.status = AgentStatus::WaitingForYou,
         Event::Waiting { .. } => info.status = AgentStatus::WaitingForLease,
         Event::Delegated { .. } | Event::UnitsWaiting { .. } => info.status = AgentStatus::WaitingForUnits,
@@ -403,8 +444,9 @@ fn track(info: &mut AgentInfo, event: &Event) {
                 Status::Failed => AgentStatus::Failed,
                 Status::Cancelled => AgentStatus::Cancelled,
             };
-            info.model_calls += result.stats.model_calls;
-            info.tokens_received += result.stats.tokens_received;
+            let live = std::mem::take(live);
+            info.model_calls = info.model_calls - live.calls + result.stats.model_calls;
+            info.tokens_received = info.tokens_received - live.tokens + result.stats.tokens_received;
             info.elapsed = Some(Duration::from_millis(result.stats.elapsed_ms));
         }
         _ if info.status.is_active() => info.status = AgentStatus::Running,
@@ -434,12 +476,38 @@ mod tests {
             model_calls: 0,
             tokens_received: 0,
         };
-        track(&mut info, &Event::Waiting { reason: String::new() });
+        let live = &mut Live::default();
+        track(&mut info, live, &Event::Waiting { reason: String::new() });
         assert_eq!(info.status, AgentStatus::WaitingForLease);
-        track(&mut info, &Event::StateEntered { state: "edit".into() });
+        track(&mut info, live, &Event::StateEntered { state: "edit".into() });
         assert_eq!(info.status, AgentStatus::Running);
-        track(&mut info, &Event::PersonAsked { id: 1, question: String::new() });
+        track(&mut info, live, &Event::PersonAsked { id: 1, question: String::new() });
         assert_eq!(info.status, AgentStatus::WaitingForYou);
         assert!(info.status.is_active() && !AgentStatus::Done.is_active());
+    }
+
+    #[test]
+    fn calls_count_up_while_an_agent_works_and_settle_when_it_ends() {
+        let mut info = AgentInfo {
+            id: 1,
+            name: String::new(),
+            status: AgentStatus::Running,
+            parent: None,
+            started: None,
+            elapsed: None,
+            model_calls: 3,
+            tokens_received: 300,
+        };
+        let live = &mut Live::default();
+        let usage = Event::ModelUsage { ttft_ms: 0, ms: 0, prompt: 10, cached: None, completion: 50 };
+        track(&mut info, live, &usage);
+        track(&mut info, live, &usage);
+        assert_eq!((info.model_calls, info.tokens_received), (5, 400), "counted while it works");
+        let mut result = crashed("x");
+        result.status = Status::Done;
+        result.stats.model_calls = 4;
+        result.stats.tokens_received = 120;
+        track(&mut info, live, &Event::RunFinished { result });
+        assert_eq!((info.model_calls, info.tokens_received), (7, 420), "the run's totals replace the live count");
     }
 }

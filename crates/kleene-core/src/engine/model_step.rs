@@ -182,6 +182,7 @@ impl Engine<'_> {
         };
         let mut reply = self.ask_once(&request, run)?;
         let answer_tokens = request.max_tokens;
+        let asked_effort = request.effort;
         let truncated = reply.finish.as_deref() == Some("length");
         let marker_only = run.reviewing
             && !reply.content.trim().is_empty()
@@ -244,6 +245,31 @@ impl Engine<'_> {
                 reply.tool_calls = rescued;
                 // The text was the calls themselves: it is not an answer to show.
                 reply.content.clear();
+            } else if crate::model::repair::looks_like_call(&reply.content, &tools_of(&tools)) && !reply.interrupted {
+                // A call written as text too broken to run: asked once to make
+                // it through the API.
+                run.log.record("broken_call", &serde_json::json!({}));
+                let mut retry = messages.clone();
+                retry.push(serde_json::json!({"role": "user", "content":
+                    "Your tool call was written as text and could not be read. Make the call through the tool-calling interface, not in the message text."}));
+                let again = Request {
+                    messages: &retry,
+                    tools: &tools,
+                    effort: asked_effort,
+                    max_tokens: answer_tokens,
+                    require_tool: true,
+                };
+                reply = self.ask_once(&again, run)?;
+                run.facts.count("turns", -1);
+                run.facts.count("since_edit", -1);
+                if reply.tool_calls.is_empty() {
+                    reply.tool_calls = crate::model::repair::rescue(&reply.content, &tools_of(&tools));
+                }
+                if !reply.tool_calls.is_empty()
+                    || crate::model::repair::looks_like_call(&reply.content, &tools_of(&tools))
+                {
+                    reply.content.clear();
+                }
             }
         }
         // A step without tools answered with a tool call written as text: it
@@ -251,7 +277,7 @@ impl Engine<'_> {
         if step.tools.is_empty()
             && !run.reviewing
             && !reply.interrupted
-            && !crate::model::repair::rescue(&reply.content, &self.tools.names()).is_empty()
+            && crate::model::repair::looks_like_call(&reply.content, &self.tools.names())
         {
             let mut retry = messages.clone();
             retry.push(serde_json::json!({"role": "user", "content":
@@ -266,7 +292,7 @@ impl Engine<'_> {
             reply = self.ask_once(&plain, run)?;
             run.facts.count("turns", -1);
             run.facts.count("since_edit", -1);
-            if !crate::model::repair::rescue(&reply.content, &self.tools.names()).is_empty() {
+            if crate::model::repair::looks_like_call(&reply.content, &self.tools.names()) {
                 reply.content.clear();
             }
         }
@@ -356,10 +382,32 @@ impl Engine<'_> {
         if let Some(c) = OUTCOME.captures(text) {
             run.facts.set(&format!("{OUTCOME_PREFIX}{}", c[1].to_lowercase()));
         }
-        if !run.reviewing {
-            self.emit(run, Event::Answer { text: text.to_string() });
+        if run.reviewing || crate::model::repair::looks_like_call(text, &self.tools.names()) {
+            return;
+        }
+        match plan_lines(text) {
+            Some(plan) => self.emit(run, Event::Note { tone: crate::events::Tone::Info, text: plan }),
+            None => self.emit(run, Event::Answer { text: text.to_string() }),
         }
     }
+}
+
+/// A planning reply (a JSON list of goals) as lines a person reads: the
+/// plan is for the harness, and its raw JSON is never shown in the chat.
+fn plan_lines(text: &str) -> Option<String> {
+    if !text.starts_with('[') {
+        return None;
+    }
+    let units = crate::split::proposed(text);
+    if units.is_empty() {
+        return None;
+    }
+    let mut lines = vec!["Plan:".to_string()];
+    for (i, u) in units.iter().enumerate() {
+        let files = if u.files.is_empty() { String::new() } else { format!(" ({})", u.files.join(", ")) };
+        lines.push(format!("{}. {}{files}", i + 1, u.goal.trim()));
+    }
+    Some(lines.join("\n"))
 }
 
 /// Search outputs kept whole; older ones become one-line stubs.

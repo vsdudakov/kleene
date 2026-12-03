@@ -22,8 +22,8 @@ impl Io for ChildIo<'_> {
 }
 impl Session {
     pub(super) fn isolated_unit(&mut self, unit: &Unit, io: &mut dyn Io, interrupt: &Interrupt) -> RunResult {
-        if unit.flow == "review" && unit.access == crate::split::Access::Read {
-            return self.review_unit(unit, io, interrupt);
+        if unit.access == crate::split::Access::Read {
+            return self.read_unit(unit, io, interrupt);
         }
         let prepared = (|| -> Result<_, String> {
             let base = Snapshot::capture(&self.config.root).map_err(|e| e.to_string())?;
@@ -117,9 +117,10 @@ impl Session {
     }
 }
 impl Session {
-    /// A review of part of a change: read-only, so it reads the checkout in
-    /// place (no copy) and returns its checked report.
-    fn review_unit(&mut self, unit: &Unit, io: &mut dyn Io, interrupt: &Interrupt) -> RunResult {
+    /// A unit that only reads (a review of part of a change, a question of
+    /// an investigation): it reads the checkout in place, with no copy and
+    /// no snapshot, and returns its report. Its flow keeps it read-only.
+    fn read_unit(&mut self, unit: &Unit, io: &mut dyn Io, interrupt: &Interrupt) -> RunResult {
         let mut config = self.config.clone();
         if let Some(root) = &unit.root {
             config.root.clone_from(root);
@@ -133,7 +134,8 @@ impl Session {
         let shared = Shared::from_parts(&config, self.shared.model(), index);
         let mut child = Session::with_shared(config, &shared, Vec::new());
         child.permissions = self.permissions.clone();
-        let timeout = self.config.limits.review_branch_timeout;
+        let timeout =
+            if unit.flow == "review" { self.config.limits.review_branch_timeout } else { Duration::from_secs(600) };
         let bounded = interrupt.with_timeout(timeout);
         let mut result = child.run_primitive(&unit.flow, &unit.task, Some(unit), &mut ChildIo(io), &bounded, None);
         if result.status != Status::Done

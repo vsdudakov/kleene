@@ -88,6 +88,18 @@ pub struct Session {
     tools: ToolRegistry,
     library: Library,
     permissions: Permissions,
+    /// The chat conversation, shared with the session that takes over the
+    /// main conversation when a run of this one goes to the background.
+    history: SharedHistory,
+    /// What went wrong while starting (an MCP server that did not start), told at the first command.
+    startup: Vec<String>,
+}
+
+/// The chat conversation and what goes with it. Sessions that continue one
+/// conversation share it; a turn works on its own copy and adds its messages
+/// at its end, so a turn in the background never holds up the conversation.
+#[derive(Default)]
+pub struct History {
     chat: Option<Conversation>,
     /// What the person ran (`!cmd`) since the last chat message, for the next one.
     told: Vec<String>,
@@ -95,8 +107,12 @@ pub struct Session {
     kept: Option<SessionInfo>,
     /// One per chat turn, to go back to.
     turns: Vec<Turn>,
-    /// What went wrong while starting (an MCP server that did not start), told at the first command.
-    startup: Vec<String>,
+}
+
+pub type SharedHistory = Arc<Mutex<History>>;
+
+fn lock(history: &SharedHistory) -> std::sync::MutexGuard<'_, History> {
+    history.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// Where a chat turn started: the conversation's length, and the files the
@@ -164,12 +180,19 @@ impl Session {
             tools: ToolRegistry::new(providers),
             library,
             permissions: Permissions { rules, hooks, ..Permissions::default() },
-            chat: None,
-            told: Vec::new(),
-            kept: None,
-            turns: Vec::new(),
+            history: SharedHistory::default(),
             startup,
         }
+    }
+
+    /// The chat conversation, for a session that continues it.
+    pub fn history(&self) -> SharedHistory {
+        Arc::clone(&self.history)
+    }
+
+    /// Continues the conversation `history` holds instead of a new one.
+    pub fn continue_history(&mut self, history: SharedHistory) {
+        self.history = history;
     }
 
     /// Register a host-approved adapter; external CLIs are never enabled by default.
@@ -245,8 +268,10 @@ impl Session {
                 io.emit(Event::Note { tone: Tone::Info, text: self.permissions.rules.describe() });
             }
             Command::Clear => {
-                self.chat = None;
-                self.kept = None;
+                let mut h = lock(&self.history);
+                h.chat = None;
+                h.kept = None;
+                drop(h);
                 io.emit(Event::Note { tone: Tone::Info, text: "Started a new conversation.".into() });
             }
             Command::ShowMemory => io.emit(Event::Note { tone: Tone::Info, text: self.memory_text() }),
@@ -348,8 +373,9 @@ impl Session {
         model_override: Option<&dyn Model>,
     ) -> RunResult {
         let mut task = task.to_string();
-        if flow.name == CHAT && !self.told.is_empty() {
-            task = format!("{}\n\n{task}", std::mem::take(&mut self.told).join("\n\n"));
+        let told = if flow.name == CHAT { std::mem::take(&mut lock(&self.history).told) } else { Vec::new() };
+        if !told.is_empty() {
+            task = format!("{}\n\n{task}", told.join("\n\n"));
         }
         if io.mode() == Mode::Plan {
             task = format!("{}\n\n{task}", self.library.fragment("plan.md").unwrap_or_default().trim());
@@ -375,12 +401,14 @@ impl Session {
             config.check = Some(check);
         }
         let system = prompt::system_prompt(flow, &self.library, &memory, &stable);
-        let mut own = None;
-        let conversation = if flow.name == CHAT {
-            self.chat.get_or_insert_with(|| Conversation::new(&system))
+        // A chat turn works on a copy of the conversation and adds what it
+        // said at its end (see [`History`]).
+        let mut conversation = if flow.name == CHAT {
+            lock(&self.history).chat.get_or_insert_with(|| Conversation::new(&system)).clone()
         } else {
-            own.insert(Conversation::new(&system))
+            Conversation::new(&system)
         };
+        let conversation = &mut conversation;
         let mut engine = Engine {
             model: model_override.unwrap_or(model.as_ref()),
             tools: &mut self.tools,
@@ -406,7 +434,12 @@ impl Session {
         }
         if flow.name == CHAT {
             let title = sessions::title_of(task.lines().last().unwrap_or_default());
-            self.turns.push(Turn { title, conversation: start, before: result.before.clone() });
+            let mut h = lock(&self.history);
+            let chat = h.chat.get_or_insert_with(|| Conversation::new(&system));
+            let at = chat.messages().len();
+            chat.extend(&conversation.messages()[start..], &conversation.shown);
+            h.turns.push(Turn { title, conversation: at, before: result.before.clone() });
+            drop(h);
             self.keep(&task, &result);
         }
         result
@@ -414,9 +447,11 @@ impl Session {
 
     /// Writes the chat conversation down after a turn.
     fn keep(&mut self, task: &str, result: &RunResult) {
-        let (Some(dir), Some(chat)) = (&self.config.sessions_dir, &self.chat) else { return };
+        let mut h = lock(&self.history);
+        let History { chat, kept, turns, .. } = &mut *h;
+        let (Some(dir), Some(chat)) = (&self.config.sessions_dir, chat.as_ref()) else { return };
         let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
-        let info = self.kept.get_or_insert_with(|| SessionInfo {
+        let info = kept.get_or_insert_with(|| SessionInfo {
             id: format!("{now}-{}", self.holder),
             started: now,
             updated: now,
@@ -428,7 +463,7 @@ impl Session {
         info.model_calls += result.stats.model_calls;
         info.messages = chat.messages().len() - 1;
         let _ = sessions::save(dir, info, &chat.messages()[1..]);
-        let turns = serde_json::to_string(&self.turns).unwrap_or_default();
+        let turns = serde_json::to_string(&turns).unwrap_or_default();
         let _ = std::fs::write(dir.join(format!("{}.turns.json", info.id)), turns);
     }
 
@@ -460,9 +495,11 @@ impl Session {
             .and_then(|m| m["content"].as_str())
             .map(String::from);
         let turns = std::fs::read_to_string(dir.join(format!("{}.turns.json", info.id))).ok();
-        self.turns = turns.and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
-        self.chat = Some(Conversation::resumed(&system, messages));
-        self.kept = Some(info);
+        let mut h = lock(&self.history);
+        h.turns = turns.and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+        h.chat = Some(Conversation::resumed(&system, messages));
+        h.kept = Some(info);
+        drop(h);
         io.emit(Event::Note { tone: Tone::Info, text });
         if let Some(last) = last.filter(|t| !t.trim().is_empty()) {
             io.emit(Event::Answer { text: last });
@@ -473,11 +510,13 @@ impl Session {
     /// and the later ones changed, the conversation, or both. Files kleene did
     /// not change are never touched.
     fn rewind(&mut self, turn: Option<usize>, code: bool, chat: bool, io: &mut dyn Io) {
-        let Some(n) = turn.filter(|n| (1..=self.turns.len()).contains(n)) else {
-            let text = if self.turns.is_empty() {
+        let history = Arc::clone(&self.history);
+        let mut h = lock(&history);
+        let Some(n) = turn.filter(|n| (1..=h.turns.len()).contains(n)) else {
+            let text = if h.turns.is_empty() {
                 "No turns to go back to.".to_string()
             } else {
-                let lines: Vec<String> = self
+                let lines: Vec<String> = h
                     .turns
                     .iter()
                     .enumerate()
@@ -492,7 +531,7 @@ impl Session {
             io.emit(Event::Note { tone: Tone::Info, text });
             return;
         };
-        let undone: Vec<Turn> = self.turns.drain(n - 1..).collect();
+        let undone: Vec<Turn> = h.turns.drain(n - 1..).collect();
         let mut restored = std::collections::BTreeSet::new();
         if code {
             for t in undone.iter().rev() {
@@ -508,9 +547,10 @@ impl Session {
                 }
             }
         }
-        if chat && let (Some(c), Some(first)) = (&mut self.chat, undone.first()) {
+        if chat && let (Some(c), Some(first)) = (&mut h.chat, undone.first()) {
             c.truncate(first.conversation);
         }
+        drop(h);
         let files = if restored.is_empty() {
             "no files".to_string()
         } else {
@@ -609,7 +649,7 @@ impl Session {
         };
         let lines: Vec<&str> = text.lines().collect();
         let tail = lines[lines.len().saturating_sub(TOLD_LINES)..].join("\n");
-        self.told.push(format!("I ran `{command}`:\n```\n{tail}\n```"));
+        lock(&self.history).told.push(format!("I ran `{command}`:\n```\n{tail}\n```"));
         let view = crate::tools::ToolView::Lines(lines.iter().map(|l| (*l).to_string()).collect());
         io.emit(Event::ToolFinished { title, ok, view });
     }

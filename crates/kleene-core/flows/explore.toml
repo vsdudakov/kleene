@@ -15,13 +15,30 @@ tools = ["read", "symbol", "usages", "implementations", "outline", "search", "sh
 read_only = true
 max_tokens = 8192
 
+# The model looks first (read-only), then plans: a plan made blind names
+# files that do not exist, or writes its searches as text.
 [states.plan]
 step = "model"
-tools = []
+tools = ["search", "symbol", "outline", "read"]
 read_only = true
 prompt = "explore-plan.md"
 effort = "medium"
-max_tokens = 2048
+max_tokens = 4096
+
+# Looked long enough: the plan, from what was found.
+[states.plan_now]
+step = "model"
+tools = []
+read_only = true
+effort = "medium"
+max_tokens = 4096
+
+# The safety limit: the answer from what was read, without tools.
+[states.wrap]
+step = "model"
+tools = []
+read_only = true
+max_tokens = 8192
 
 [states.split]
 step = "harness:split"
@@ -35,6 +52,21 @@ to = "plan"
 
 [[rules]]
 from = "plan"
+when = "model.called_tools & turns < 8 & loops < 3"
+to = "plan"
+
+[[rules]]
+from = "plan"
+when = "model.called_tools"
+to = "plan_now"
+note = "Stop looking now. Answer with the plan: the JSON list of questions and the files each reads, and nothing else."
+
+[[rules]]
+from = "plan"
+to = "split"
+
+[[rules]]
+from = "plan_now"
 to = "split"
 
 [[rules]]
@@ -45,6 +77,8 @@ to = "merge"
 [[rules]]
 from = "split"
 to = "work"
+note = "The planning stage is over. Investigate now with your tools (read, search, symbol), then answer the original question in words; do not return another plan."
+require_tool = true
 
 [[rules]]
 from = "merge"
@@ -52,8 +86,9 @@ to = "work"
 
 [[rules]]
 from = "work"
-when = "turns >= 20 | loops >= 3"
-to = "stuck"
+when = "turns >= 70 | loops >= 3"
+to = "wrap"
+note = "Stop investigating. Answer the original question now from what you have read, in words; say which parts you did not verify."
 
 [[rules]]
 from = "work"
@@ -68,4 +103,8 @@ to = "work"
 
 [[rules]]
 from = "work"
+to = "done"
+
+[[rules]]
+from = "wrap"
 to = "done"

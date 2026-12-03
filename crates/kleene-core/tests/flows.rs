@@ -22,6 +22,7 @@ struct RecordedRequest {
     effort: Effort,
     tools: serde_json::Value,
     max_tokens: u32,
+    require_tool: bool,
 }
 
 impl Model for Scripted {
@@ -35,6 +36,7 @@ impl Model for Scripted {
             effort: request.effort,
             tools: request.tools.clone(),
             max_tokens: request.max_tokens,
+            require_tool: request.require_tool,
         });
         on(&Delta::Text("x".into()));
         let mut replies = self.replies.lock().unwrap();
@@ -434,6 +436,158 @@ fn evidence_still_missing_is_published_as_not_verified() {
     assert_eq!(result.stats.model_calls, 2);
     assert!(result.answer.contains("Not verified") && result.answer.contains("price.rs:1-1"), "{}", result.answer);
     assert_eq!(io.events.iter().filter(|e| matches!(e, Event::Answer { .. })).count(), 1);
+}
+
+fn notes(io: &Recorder) -> Vec<String> {
+    io.events.iter().filter_map(|e| if let Event::Note { text, .. } = e { Some(text.clone()) } else { None }).collect()
+}
+
+#[test]
+fn an_explore_plan_kept_sequential_is_followed_by_an_investigation_not_the_plan_again() {
+    let tmp = tempfile::tempdir().unwrap();
+    fs::write(tmp.path().join("org.rs"), "pub fn export() {}\n").unwrap();
+    let plan = r#"[{"goal":"Where is export?","files":["nowhere/api"],"depends_on":[]}]"#;
+    let replies = vec![
+        Reply { content: plan.into(), ..Reply::default() },
+        Reply { tool_calls: vec![call("r", "read", &json!({"path":"org.rs"}))], ..Reply::default() },
+        Reply { content: "Export lives in org.rs.".into(), ..Reply::default() },
+    ];
+    let (mut session, seen) = session(tmp.path(), "true", replies);
+    let mut io = Recorder::default();
+    let result = session.run("explore", "how does export work", &mut io, &Interrupt::default());
+    assert_eq!(result.status, Status::Done, "{result:?}");
+    assert!(notes(&io).iter().any(|n| n.contains("unknown plan scope: nowhere/api")), "{:?}", notes(&io));
+    assert!(notes(&io).iter().any(|n| n.starts_with("Plan:\n1. Where is export? (nowhere/api)")));
+    assert!(
+        !io.events.iter().any(|e| matches!(e, Event::Answer { text } if text.contains("\"goal\""))),
+        "the plan's JSON is not shown as an answer"
+    );
+    let seen = seen.lock().unwrap();
+    assert!(seen[1].require_tool, "the first call after the plan must investigate");
+    assert!(json!(seen[1].messages).to_string().contains("planning stage is over"));
+}
+
+#[test]
+fn a_plan_may_name_a_directory_for_the_source_files_under_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    fs::create_dir_all(tmp.path().join("server/api")).unwrap();
+    fs::write(tmp.path().join("server/api/export.rs"), "pub fn export() {}\n").unwrap();
+    fs::write(tmp.path().join("server/api/import.rs"), "pub fn import() {}\n").unwrap();
+    for args in [vec!["init", "-q"], vec!["add", "."]] {
+        assert!(std::process::Command::new("git").args(&args).current_dir(tmp.path()).status().unwrap().success());
+    }
+    let plan = r#"[{"goal":"Where is export?","files":["server/api"],"depends_on":[]}]"#;
+    let replies = vec![Reply { content: plan.into(), ..Reply::default() }];
+    let (mut session, _) = session(tmp.path(), "true", replies);
+    let mut io = Recorder::default();
+    session.run("explore", "how does export work", &mut io, &Interrupt::default());
+    assert!(!notes(&io).iter().any(|n| n.contains("unknown plan scope")), "{:?}", notes(&io));
+}
+
+#[test]
+fn a_read_only_plan_leaves_out_a_misnamed_file_and_keeps_the_rest() {
+    let tmp = tempfile::tempdir().unwrap();
+    fs::write(tmp.path().join("org.rs"), "pub fn export() {}\n").unwrap();
+    let plan = r#"[{"goal":"Where is export?","files":["org.rs","docs/adr/0001-layers.md"],"depends_on":[]}]"#;
+    let (mut session, _) = session(tmp.path(), "true", vec![Reply { content: plan.into(), ..Reply::default() }]);
+    let mut io = Recorder::default();
+    session.run("explore", "how does export work", &mut io, &Interrupt::default());
+    let notes = notes(&io);
+    assert!(notes.iter().any(|n| n.contains("left out of the plan: docs/adr/0001-layers.md")), "{notes:?}");
+    assert!(!notes.iter().any(|n| n.contains("unknown plan scope")), "{notes:?}");
+}
+
+#[test]
+fn explore_at_its_limit_answers_from_what_it_read_instead_of_giving_up() {
+    let tmp = tempfile::tempdir().unwrap();
+    fs::write(tmp.path().join("org.rs"), "pub fn export() {}\n").unwrap();
+    let mut replies = vec![Reply { content: "[]".into(), ..Reply::default() }];
+    for i in 0..69 {
+        replies.push(Reply {
+            tool_calls: vec![call(&format!("s{i}"), "search", &json!({"query": format!("q{i}")}))],
+            ..Reply::default()
+        });
+    }
+    replies.push(Reply { content: "Export lives in org.rs; import was not verified.".into(), ..Reply::default() });
+    let (mut session, seen) = session(tmp.path(), "true", replies);
+    let result = session.run("explore", "how does export work", &mut Recorder::default(), &Interrupt::default());
+    assert_eq!(result.status, Status::Done, "{result:?}");
+    let seen = seen.lock().unwrap();
+    let last = seen.last().unwrap();
+    assert_eq!(last.tools, json!([]), "the last call answers without tools");
+    assert!(json!(last.messages).to_string().contains("Stop investigating"));
+}
+
+#[test]
+fn a_broken_call_written_as_text_is_never_shown_and_is_asked_for_again() {
+    let tmp = tempfile::tempdir().unwrap();
+    fs::write(tmp.path().join("org.rs"), "pub fn export() {}\n").unwrap();
+    let broken = r#"{"name"""search","args":{"query":"export"}}"#;
+    let replies = vec![
+        Reply { content: broken.into(), ..Reply::default() },
+        Reply { tool_calls: vec![call("s", "search", &json!({"query":"export"}))], ..Reply::default() },
+        Reply { content: r#"[{"goal":"Where is export?","files":["org.rs"]}]"#.into(), ..Reply::default() },
+        Reply { content: "Export lives in org.rs.".into(), ..Reply::default() },
+    ];
+    let (mut session, seen) = session(tmp.path(), "true", replies);
+    let mut io = Recorder::default();
+    let result = session.run("explore", "how does export work", &mut io, &Interrupt::default());
+    assert_eq!(result.status, Status::Done, "{result:?}");
+    let answers: Vec<_> = io
+        .events
+        .iter()
+        .filter_map(|e| if let Event::Answer { text } = e { Some(text.clone()) } else { None })
+        .collect();
+    assert_eq!(answers, ["Export lives in org.rs."]);
+    let seen = seen.lock().unwrap();
+    assert!(seen[1].require_tool, "the broken call is asked for again through the API");
+    assert!(json!(seen[1].messages).to_string().contains("could not be read"));
+}
+
+#[test]
+fn an_investigation_splits_even_when_the_tree_holds_symlinks() {
+    let tmp = tempfile::tempdir().unwrap();
+    fs::write(tmp.path().join("export.rs"), "pub fn export() {}\n").unwrap();
+    fs::write(tmp.path().join("import.rs"), "pub fn import() {}\n").unwrap();
+    fs::create_dir_all(tmp.path().join("workspaces/cache")).unwrap();
+    std::os::unix::fs::symlink("/nonexistent", tmp.path().join("workspaces/cache/wheel")).unwrap();
+    let plan = r#"[{"goal":"How is export built?","files":["export.rs"]},{"goal":"How is import applied?","files":["import.rs"],"depends_on":[0]}]"#;
+    let (mut session, _) = session(tmp.path(), "true", vec![Reply { content: plan.into(), ..Reply::default() }]);
+    let mut io = Recorder::default();
+    session.run("explore", "how do export and import work", &mut io, &Interrupt::default());
+    assert!(!notes(&io).iter().any(|n| n.contains("snapshot")), "{:?}", notes(&io));
+    assert!(
+        io.events.iter().any(|e| matches!(e, Event::Delegated { units, .. } if units.len() == 2)),
+        "{:?}",
+        notes(&io)
+    );
+}
+
+#[test]
+fn calls_repeated_while_planning_do_not_end_the_investigation() {
+    let tmp = tempfile::tempdir().unwrap();
+    fs::write(tmp.path().join("org.rs"), "pub fn export() {}\n").unwrap();
+    let search = || Reply { tool_calls: vec![call("s", "search", &json!({"query":"export"}))], ..Reply::default() };
+    let read = || Reply { tool_calls: vec![call("r", "read", &json!({"path":"org.rs"}))], ..Reply::default() };
+    let replies = vec![
+        search(),
+        search(),
+        search(),
+        Reply { content: r#"[{"goal":"Where is export?","files":["org.rs"]}]"#.into(), ..Reply::default() },
+        search(),
+        read(),
+        Reply { tool_calls: vec![call("o", "outline", &json!({"path":"org.rs"}))], ..Reply::default() },
+        Reply { content: "Export lives in org.rs.".into(), ..Reply::default() },
+    ];
+    let (mut session, seen) = session(tmp.path(), "true", replies);
+    let result = session.run("explore", "how does export work", &mut Recorder::default(), &Interrupt::default());
+    assert_eq!(result.status, Status::Done, "{result:?}");
+    assert!(
+        !json!(seen.lock().unwrap().iter().map(|r| r.messages.clone()).collect::<Vec<_>>())
+            .to_string()
+            .contains("Stop investigating"),
+        "the work was not cut short by the planning's repeats"
+    );
 }
 
 #[test]

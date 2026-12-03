@@ -70,6 +70,9 @@ pub struct App {
     files: Option<Vec<String>>,
     /// Custom commands from `.kleene/commands/` and the user's.
     custom: Vec<kleene_core::commands::CustomCommand>,
+    /// Runs of the main conversation that went on in the background: what
+    /// they end with is shown in the main conversation.
+    backgrounded: std::collections::HashSet<AgentId>,
 }
 
 impl App {
@@ -105,6 +108,7 @@ impl App {
             root,
             files: None,
             custom,
+            backgrounded: std::collections::HashSet::new(),
         }
     }
 
@@ -267,6 +271,23 @@ impl App {
         } else {
             self.notify(id, e)?;
         }
+        // A run of the main conversation that hands out agents goes on in
+        // the background, so the conversation stays free while they work.
+        if id == self.main && matches!(e, Event::Delegated { .. }) {
+            self.background_main()?;
+        }
+        if let Event::RunFinished { result } = e
+            && self.backgrounded.remove(&id)
+            && self.view == self.main
+        {
+            let name = self.name(id);
+            let mut lines = vec![rule(&format!("background: {name}"))];
+            if !result.answer.trim().is_empty() {
+                lines.extend(render::event(&Event::Answer { text: result.answer.clone() }, self.options()));
+            }
+            lines.extend(render::event(e, self.options()));
+            self.print(&lines)?;
+        }
         let free = self.ui.get(&id).is_some_and(|u| u.busy.is_none());
         if free && let Some(next) = self.ui.get_mut(&id).filter(|u| !u.queued.is_empty()).map(|u| u.queued.remove(0)) {
             self.start_in(id, &next.0, &next.1)?;
@@ -281,6 +302,8 @@ impl App {
             Event::PermissionAsked { .. } | Event::PersonAsked { .. } => {
                 self.flash(&format!("agent {name} needs you — ↓ to answer"));
             }
+            // Shown in full in the main conversation (see `on_core`).
+            Event::RunFinished { .. } if self.backgrounded.contains(&id) && self.view == self.main => {}
             Event::RunFinished { result } => {
                 let text = format!(
                     "Agent \"{name}\" {} · {:.1}s — ↓ to inspect",
@@ -466,13 +489,29 @@ impl App {
             self.flash("nothing running to send to the background");
             return Ok(());
         }
+        self.background_main()
+    }
+
+    /// The main conversation's run goes on as a background agent, and a new
+    /// main agent continues the same conversation, starting what was queued.
+    fn background_main(&mut self) -> Result<()> {
         let old = self.main;
         let task = self.ui.get(&old).map(|u| u.last_task.clone()).unwrap_or_default();
         self.agents.rename(old, &name_of(CHAT, &task));
-        self.main = self.agents.add(MAIN, None);
-        self.view = self.main;
+        self.main = self.agents.add_continuing(MAIN, old);
+        if self.view == old {
+            self.view = self.main;
+        }
+        self.backgrounded.insert(old);
+        let queued = self.ui.get_mut(&old).map(|u| std::mem::take(&mut u.queued)).unwrap_or_default();
+        self.ui.entry(self.main).or_default().queued = queued;
         let name = self.name(old);
-        self.print(&[rule(&format!("sent to the background: {name} — ↓ to manage")), Line::default()])
+        self.print(&[rule(&format!("sent to the background: {name} — ↓ to manage")), Line::default()])?;
+        let next = self.ui.get_mut(&self.main).filter(|u| !u.queued.is_empty()).map(|u| u.queued.remove(0));
+        if let Some((text, display)) = next {
+            self.start_in(self.main, &text, &display)?;
+        }
+        Ok(())
     }
 
     /// What the input could be completed to: commands after `/`, paths after `@`.
@@ -795,6 +834,23 @@ mod tests {
         };
         let shared = kleene_core::Shared::new(&config);
         App::new(Agents::new(config, shared), Live::inline(), Mode::Ask, Effort::Medium, root.into(), Vec::new())
+    }
+
+    #[test]
+    fn a_main_run_that_hands_out_agents_goes_to_the_background_and_frees_the_conversation() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = app(tmp.path());
+        let old = app.main;
+        app.here().busy = Some(Busy::new());
+        app.here().last_task = "how does export work".into();
+        app.here().queued.push(("what are the agents doing?".into(), "what are the agents doing?".into()));
+        app.on_core(old, &Event::Delegated { id: 1, units: Vec::new() }).unwrap();
+        assert_ne!(app.main, old, "a new main agent continues the conversation");
+        assert_eq!(app.view, app.main);
+        assert!(app.backgrounded.contains(&old));
+        assert!(app.ui[&old].queued.is_empty(), "what was queued moved to the new main");
+        assert!(app.ui[&app.main].busy.is_some(), "and started there at once");
+        assert!(app.name(old).contains("how does export work"), "{}", app.name(old));
     }
 
     #[test]

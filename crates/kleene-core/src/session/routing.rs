@@ -1,6 +1,6 @@
 //! Model-based routing for ordinary requests. Explicit flows bypass this step.
 
-use super::{Session, Turn, ended, failed};
+use super::{Session, Turn, ended, failed, lock};
 use crate::conversation::Conversation;
 use crate::events::{Answer, Event, RunResult, Stats, Status, Tone};
 use crate::flow::{Harness, ModelRole, ModelStep, Rule, Step, Target, expr::Expr};
@@ -37,7 +37,8 @@ impl Session {
     pub(super) fn run_auto(&mut self, task: &str, io: &mut dyn Io, interrupt: &Interrupt) -> RunResult {
         interrupt.reset();
         let projects = projects(&self.config.root);
-        let recent: Vec<_> = self
+        let history = lock(&self.history);
+        let recent: Vec<_> = history
             .chat
             .as_ref()
             .into_iter()
@@ -49,6 +50,7 @@ impl Session {
             .into_iter()
             .rev()
             .collect();
+        drop(history);
         let mut stats = Stats::default();
         io.emit(Event::ToolStarted { title: "Choose workflow".into() });
         let selection = choose(
@@ -168,15 +170,17 @@ impl Session {
 
     fn remember_routed(&mut self, task: &str, result: &RunResult) {
         let Some(system) = self.chat_system() else { return };
-        let chat = self.chat.get_or_insert_with(|| Conversation::new(&system));
+        let mut h = lock(&self.history);
+        let chat = h.chat.get_or_insert_with(|| Conversation::new(&system));
         let start = chat.messages().len();
         chat.push_user(task);
         chat.push_reply(&Reply { content: result.report(), ..Reply::default() });
-        self.turns.push(Turn {
+        h.turns.push(Turn {
             title: crate::sessions::title_of(task),
             conversation: start,
             before: result.before.clone(),
         });
+        drop(h);
         self.keep(task, result);
     }
 }

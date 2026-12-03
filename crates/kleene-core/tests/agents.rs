@@ -247,3 +247,68 @@ fn the_model_asks_for_an_agent_and_the_harness_starts_it() {
         .collect();
     assert!(told.iter().any(|t| t.contains("agent 2")), "{told:?}");
 }
+
+/// Holds a turn whose message says "slow" until the gate opens; answers
+/// anything else at once. Records what each call was shown.
+struct Slow {
+    gate: Gated,
+    seen: Mutex<Vec<String>>,
+}
+
+impl Model for Slow {
+    fn name(&self) -> &'static str {
+        "slow"
+    }
+
+    fn complete(
+        &self,
+        request: &Request<'_>,
+        interrupt: &Interrupt,
+        _: &mut dyn FnMut(&Delta),
+    ) -> Result<Reply, ModelError> {
+        let text = serde_json::Value::Array(request.messages.to_vec()).to_string();
+        self.seen.lock().unwrap().push(text);
+        let last = request.messages.iter().rev().find(|m| m["role"] == "user").map(|m| m["content"].to_string());
+        if last.unwrap_or_default().contains("slow") {
+            let mut open = self.gate.open.lock().unwrap();
+            while !*open && !interrupt.is_raised() {
+                open = self.gate.opened.wait_timeout(open, Duration::from_millis(20)).unwrap().0;
+            }
+            return Ok(Reply { content: "Slow work finished.".into(), ..Reply::default() });
+        }
+        Ok(Reply { content: "Quick answer.".into(), ..Reply::default() })
+    }
+}
+
+fn finished(agents: &Agents, id: AgentId) -> usize {
+    agents.transcript(id).iter().filter(|e| matches!(e, Event::RunFinished { .. })).count()
+}
+
+#[test]
+fn an_agent_that_continues_a_conversation_shares_it_and_is_not_held_up_by_a_turn_in_the_background() {
+    let tmp = tempfile::tempdir().unwrap();
+    let model = Arc::new(Slow { gate: Gated::default(), seen: Mutex::new(Vec::new()) });
+    let shared = Shared::from_parts(&agents_config(tmp.path()), model.clone(), Arc::new(NoIndex));
+    let mut agents = Agents::new(agents_config(tmp.path()), shared);
+    let mut events = Vec::new();
+    let first = agents.add("main", None);
+    agents.run(first, "chat", "remember the word heron");
+    until(&mut agents, &mut events, |ag| finished(ag, first) == 1);
+    agents.run(first, "chat", "a slow task");
+    until(&mut agents, &mut events, |ag| model.seen.lock().unwrap().len() == 2 && status(ag, first).is_active());
+    // The slow turn goes on in the background; a new main agent continues the conversation.
+    let main = agents.add_continuing("main", first);
+    agents.run(main, "chat", "what word did I ask you to remember?");
+    until(&mut agents, &mut events, |ag| finished(ag, main) == 1);
+    assert!(status(&agents, first).is_active(), "the background turn is still working");
+    assert!(model.seen.lock().unwrap().last().unwrap().contains("heron"), "the new main sees the conversation");
+    model.gate.open();
+    until(&mut agents, &mut events, |ag| finished(ag, first) == 2);
+    agents.run(main, "chat", "and now?");
+    until(&mut agents, &mut events, |ag| finished(ag, main) == 2);
+    let last = model.seen.lock().unwrap().last().unwrap().clone();
+    assert!(
+        last.contains("Slow work finished.") && last.contains("what word did I ask"),
+        "both turns are in it: {last}"
+    );
+}

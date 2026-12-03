@@ -51,7 +51,14 @@ pub fn rows(
 
 fn row(a: &AgentInfo, index: usize, selected: bool, viewed: bool, is_main: bool, tick: usize, width: usize) -> Line {
     let (glyph, color) = if is_main { main_glyph(a.status, tick) } else { glyph(a.status, tick) };
-    let pointer = if selected { "❯ " } else { "  " };
+    // ❯ is the row ↓ moved to; ● the conversation on screen.
+    let pointer = if selected {
+        "❯ "
+    } else if viewed {
+        "● "
+    } else {
+        "  "
+    };
     let indent = if a.parent.is_some() { "  " } else { "" };
     let name_tone = match (selected, viewed) {
         (true, _) => style::fg(style::accent_soft()),
@@ -65,7 +72,7 @@ fn row(a: &AgentInfo, index: usize, selected: bool, viewed: bool, is_main: bool,
         span(format!("{index} "), style::dim()),
         span(name, name_tone),
     ]);
-    let detail = if is_main { main_detail(a, viewed) } else { detail(a, viewed) };
+    let detail = if is_main { main_detail(a) } else { detail(a) };
     let used = line.width() + crate::text::width(&detail);
     if used >= width {
         return line.truncated(width);
@@ -96,8 +103,8 @@ fn main_glyph(status: AgentStatus, tick: usize) -> (&'static str, crossterm::sty
     }
 }
 
-/// `idle`, `working`, `waiting for you`, and whether it is the one shown.
-fn main_detail(a: &AgentInfo, viewed: bool) -> String {
+/// `idle`, `working` or `waiting for you`.
+fn main_detail(a: &AgentInfo) -> String {
     let state = match a.status {
         AgentStatus::Running | AgentStatus::WaitingForUnits | AgentStatus::WaitingForLease | AgentStatus::Queued => {
             "working"
@@ -105,12 +112,11 @@ fn main_detail(a: &AgentInfo, viewed: bool) -> String {
         AgentStatus::WaitingForYou => "waiting for you",
         _ => "idle",
     };
-    let seen = if viewed { " · shown" } else { "" };
-    format!("{state}{seen} ")
+    format!("{state} ")
 }
 
 /// `2m 13s · 3 calls · ↓ 1.2k` and what it waits for.
-fn detail(a: &AgentInfo, viewed: bool) -> String {
+fn detail(a: &AgentInfo) -> String {
     let elapsed = a.elapsed.or_else(|| a.started.map(|s| s.elapsed())).unwrap_or_default();
     let state = match a.status {
         AgentStatus::Queued => "queued · ",
@@ -119,9 +125,8 @@ fn detail(a: &AgentInfo, viewed: bool) -> String {
         AgentStatus::WaitingForUnits => "waiting for its units · ",
         _ => "",
     };
-    let seen = if viewed { " · shown" } else { "" };
     format!(
-        "{state}{} · {} call{} · ↓ {}{seen} ",
+        "{state}{} · {} call{} · ↓ {} ",
         clock(elapsed),
         a.model_calls,
         if a.model_calls == 1 { "" } else { "s" },
@@ -162,15 +167,15 @@ mod tests {
         let lines = rows(&infos, 1, 1, Some(2), 0, 60);
         let texts: Vec<String> = lines.iter().map(Line::text).collect();
         assert_eq!(texts.len(), 4);
-        assert!(texts[0].starts_with("  ◆ 0 main conversation"), "{}", texts[0]);
-        assert!(texts[0].contains("idle") && texts[0].contains("shown"), "{}", texts[0]);
+        assert!(texts[0].starts_with("● ◆ 0 main conversation"), "{}", texts[0]);
+        assert!(texts[0].contains("idle") && !texts[0].contains("shown"), "{}", texts[0]);
         assert!(texts[1].starts_with("  ✓ 1 review: Review the changes."), "{}", texts[1]);
         assert!(texts[2].starts_with("❯ ⏸ 2 fix: make the check pass"), "{}", texts[2]);
         assert!(texts[3].starts_with("    ⠋ 3 fix: unit 1"), "{}", texts[3]);
         assert!(texts[1].ends_with("1m 15s · 2 calls · ↓ 1.2k "), "{}", texts[1]);
         // Viewing an agent: main is how to get back, and the agent is the one shown.
         let away: Vec<String> = rows(&infos, 1, 3, None, 0, 100).iter().map(Line::text).collect();
-        assert!(!away[0].contains("shown") && away[2].contains("shown"), "{away:?}");
+        assert!(away[0].starts_with("  ◆") && away[2].starts_with("● ⏸ 2"), "{away:?}");
         assert!(listed(&infos[..1], 1).is_empty(), "no agents: no tray, no main row");
         assert!(lines.iter().all(|l| l.width() <= 60));
         let narrow = rows(&infos, 1, 1, None, 0, 20);

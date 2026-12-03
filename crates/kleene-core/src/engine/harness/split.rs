@@ -9,8 +9,15 @@ use crate::split::{self, Access, Decision, Unit};
 use serde_json::json;
 use std::collections::BTreeSet;
 
+/// Source files one directory in a plan stands for: enough for a module,
+/// bounded so a plan naming the whole tree stays a plan.
+const MOST_SCOPE_FILES: usize = 40;
+
 impl Engine<'_> {
     pub(super) fn split(&mut self, run: &mut Run<'_>) {
+        // The planning stage is over: calls it repeated do not count
+        // toward the work's loop limit.
+        run.facts.put("loops", 0);
         if self.unit.is_some() || !self.config.split.enabled {
             return;
         }
@@ -26,12 +33,16 @@ impl Engine<'_> {
         if let Decision::Sequential(why) = split::decide(units.len(), &self.config.split) {
             return self.say(run, &format!("Kept sequential: {why}."));
         }
-        let snapshot = match crate::artifacts::snapshot::Snapshot::capture(&self.config.root) {
-            Ok(snapshot) => snapshot,
-            Err(e) => return self.say(run, &format!("Kept sequential: {e}")),
-        };
-        for unit in &mut units {
-            unit.baseline = Some(snapshot.id.clone());
+        // Units that change files work on copies of one snapshot, so their
+        // patches merge; units that only read read the checkout in place.
+        if units.iter().any(|u| u.access == Access::Write) {
+            let snapshot = match crate::artifacts::snapshot::Snapshot::capture(&self.config.root) {
+                Ok(snapshot) => snapshot,
+                Err(e) => return self.say(run, &format!("Kept sequential: {e}")),
+            };
+            for unit in &mut units {
+                unit.baseline = Some(snapshot.id.clone());
+            }
         }
         run.next_id += 1;
         let id = run.next_id;
@@ -134,22 +145,37 @@ impl Engine<'_> {
     }
 
     /// A model's plan (a JSON list of goals and files), merged until independent.
-    fn plan_units(&self, run: &Run<'_>) -> Result<Vec<Unit>, String> {
+    /// A read-only plan loses the scopes that name nothing (a small model
+    /// misremembers a file name) and keeps the rest; a plan that changes
+    /// files must name every file it changes.
+    fn plan_units(&mut self, run: &mut Run<'_>) -> Result<Vec<Unit>, String> {
         let proposed = split::proposed(run.conversation.last_answer().unwrap_or_default());
         if proposed.is_empty() {
             return Err("there is no plan to split".into());
         }
-        let proposals: Vec<_> = proposed
-            .into_iter()
-            .map(|p| {
-                let files = p
-                    .files
-                    .iter()
-                    .map(|f| self.resolve(f).ok_or_else(|| format!("unknown plan scope: {f}")))
-                    .collect::<Result<Vec<_>, _>>()?;
-                Ok(Proposal { goal: p.goal, files, depends_on: p.depends_on })
-            })
-            .collect::<Result<_, String>>()?;
+        let mut unknown = Vec::new();
+        let mut proposals = Vec::new();
+        for p in proposed {
+            let mut files = BTreeSet::new();
+            for f in &p.files {
+                let found = self.resolve(f);
+                if found.is_empty() {
+                    if !run.read_only {
+                        return Err(format!("unknown plan scope: {f}"));
+                    }
+                    unknown.push(f.clone());
+                }
+                files.extend(found);
+            }
+            proposals.push(Proposal { goal: p.goal, files: files.into_iter().collect(), depends_on: p.depends_on });
+        }
+        if !unknown.is_empty() {
+            // Dropping a unit shifts the indices later units depend on.
+            if proposals.iter().any(|p| p.files.is_empty()) {
+                return Err(format!("unknown plan scope: {}", unknown.join(", ")));
+            }
+            self.say(run, &format!("Not in the project, left out of the plan: {}.", unknown.join(", ")));
+        }
         let paths: Vec<_> =
             proposals.iter().flat_map(|p| p.files.iter().cloned()).collect::<BTreeSet<_>>().into_iter().collect();
         let graph = Graph::build(&self.config.root, &paths, &[], self.index);
@@ -166,14 +192,26 @@ impl Engine<'_> {
         Ok(units)
     }
 
-    /// A file the model named, as a path, or the file defining a symbol it named.
-    fn resolve(&self, name: &str) -> Option<String> {
-        let path = name.trim().trim_start_matches("./");
-        if crate::workspace::paths::contained(&self.config.root, path).is_ok() && self.config.root.join(path).is_file()
-        {
-            return Some(path.to_string());
+    /// The files a plan scope names: a file, the source files under a
+    /// directory (a plan made before looking names directories), or the file
+    /// defining a symbol.
+    fn resolve(&self, name: &str) -> Vec<String> {
+        let root = &self.config.root;
+        let path = name.trim().trim_start_matches("./").trim_end_matches('/');
+        if crate::workspace::paths::contained(root, path).is_ok() {
+            if root.join(path).is_file() {
+                return vec![path.to_string()];
+            }
+            if !path.is_empty() && root.join(path).is_dir() {
+                let prefix = format!("{path}/");
+                return crate::code_index::project_files(root)
+                    .into_iter()
+                    .filter(|f| f.starts_with(&prefix) && self.config.languages.for_path(f).is_some())
+                    .take(MOST_SCOPE_FILES)
+                    .collect();
+            }
         }
-        self.index.symbol(path).into_iter().next().map(|h| h.path)
+        self.index.symbol(path).into_iter().next().map(|h| h.path).into_iter().collect()
     }
 
     pub(super) fn merge(&mut self, run: &mut Run<'_>) -> Result<(), Stop> {

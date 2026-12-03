@@ -23,6 +23,7 @@ fn is_search(call: &Value) -> bool {
 const KEEP_RECENT_RESULTS: usize = 4;
 const STUB_PREFIX: &str = "(earlier result of ";
 
+#[derive(Clone)]
 pub struct Conversation {
     messages: Vec<Value>,
     /// Files the model has been shown whole in this conversation.
@@ -64,6 +65,16 @@ impl Conversation {
 
     pub fn messages(&self) -> &[Value] {
         &self.messages
+    }
+
+    /// Adds messages a copy of this conversation said, and the files it was shown.
+    pub fn extend(&mut self, messages: &[Value], shown: &[String]) {
+        self.messages.extend_from_slice(messages);
+        for path in shown {
+            if !self.shown.contains(path) {
+                self.shown.push(path.clone());
+            }
+        }
     }
 
     pub fn push_user(&mut self, text: &str) {

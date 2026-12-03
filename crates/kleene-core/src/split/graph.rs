@@ -135,11 +135,14 @@ impl Graph {
         // does not join them; overlapping patches and the whole-task check
         // after the merge are the guard against what the graph misses.
         let writes = |i: usize| proposals[i].files.iter().cloned().collect::<BTreeSet<_>>();
+        // Readers never wait on each other: each reads the source itself and
+        // the parent reconciles their reports, so `depends_on` joins writers only.
         let joined = groups(proposals.len(), |a, b| {
-            proposals[a].depends_on.contains(&b)
-                || proposals[b].depends_on.contains(&a)
-                || (access == Access::Write
-                    && (!contexts[a].is_disjoint(&writes(b)) || !contexts[b].is_disjoint(&writes(a))))
+            access == Access::Write
+                && (proposals[a].depends_on.contains(&b)
+                    || proposals[b].depends_on.contains(&a)
+                    || !contexts[a].is_disjoint(&writes(b))
+                    || !contexts[b].is_disjoint(&writes(a)))
         });
         Ok(joined
             .into_iter()
@@ -233,7 +236,8 @@ mod tests {
         g.unresolved.clear();
         p[0].depends_on = vec![1];
         p[1].depends_on = vec![0];
-        assert_eq!(g.validate(&p, Access::Read, "explore", &[]).unwrap().len(), 1);
+        assert_eq!(g.validate(&p, Access::Read, "explore", &[]).unwrap().len(), 2, "readers never wait on each other");
+        assert_eq!(g.validate(&p, Access::Write, "work", &[]).unwrap().len(), 1);
         p = proposals();
         p[1].files = p[0].files.clone();
         assert_eq!(g.validate(&p, Access::Write, "work", &[]).unwrap().len(), 1);

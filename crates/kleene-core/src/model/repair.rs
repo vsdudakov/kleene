@@ -96,6 +96,18 @@ pub fn rescue(content: &str, offered: &[String]) -> Vec<ToolCall> {
     calls
 }
 
+/// Whether a reply is a tool call written as text, even one too broken to
+/// rescue (`{"name"""search", …}`): it opens with the call and names one of
+/// `names`. Such text is never an answer to show.
+pub fn looks_like_call(content: &str, names: &[String]) -> bool {
+    let text = content.trim().trim_start_matches("```json").trim_start_matches("```").trim_start();
+    let text = text.strip_prefix("<tool_call>").map_or(text, str::trim_start);
+    let Some(object) = text.starts_with('{').then(|| objects(text).into_iter().next()).flatten() else {
+        return false;
+    };
+    object.contains("\"name\"") && names.iter().any(|n| object.contains(&format!("\"{n}\"")))
+}
+
 /// The outermost `{…}` spans of a text, strings respected; an object left
 /// open runs to the end.
 fn objects(text: &str) -> Vec<&str> {
@@ -180,5 +192,16 @@ mod tests {
         assert_eq!(rescue(string_args, &offered)[0].args(), j!({"path": "b.py"}));
         assert!(rescue(r#"{"name": "shell", "arguments": {"command": "ls"}}"#, &offered).is_empty());
         assert!(rescue("Use {braces} in prose", &offered).is_empty());
+    }
+
+    #[test]
+    fn a_broken_call_written_as_text_is_still_recognised() {
+        let names = vec!["search".to_string(), "read".to_string()];
+        let broken = r#"{"name"""search","args":{"query":"export"}}"#;
+        assert!(rescue(broken, &names).is_empty());
+        assert!(looks_like_call(broken, &names));
+        assert!(looks_like_call("<tool_call>\n{\"name\": \"read\", \"arguments\": {", &names));
+        assert!(!looks_like_call(r#"{"name":"Acme","plan":"search"}"#, &["read".to_string()]));
+        assert!(!looks_like_call("Use `{\"name\": \"search\"}` to search.", &names));
     }
 }
