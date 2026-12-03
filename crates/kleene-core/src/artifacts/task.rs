@@ -18,6 +18,8 @@ pub struct TaskSpec {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Receipt {
+    #[serde(default)]
+    pub plan: Option<ChangePlan>,
     pub required: Vec<CheckSpec>,
     pub findings: Option<Findings>,
     pub summary: String,
@@ -25,4 +27,21 @@ pub struct Receipt {
     pub review_rounds: usize,
     pub reviewed_snapshot: Option<String>,
     pub verified_snapshot: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Approach {
+    Repair,
+    Change,
+}
+#[derive(Clone, Debug, Deserialize, Serialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ChangePlan {
+    /// Concrete existing or new source/test paths; not directories or globs.
+    pub files: Vec<String>,
+    pub acceptance: Vec<String>,
+    pub check: String,
+    pub approach: Approach,
+    pub reason: String,
 }

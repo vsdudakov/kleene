@@ -11,6 +11,7 @@ impl Io for StageIo<'_> {
     fn emit(&mut self, event: Event) {
         match event {
             Event::RunStarted { .. } | Event::RunFinished { .. } => (),
+            Event::Answer { .. } if self.stage == "task-scope" => (),
             Event::StateEntered { state } => {
                 self.inner.emit(Event::StateEntered { state: format!("{} / {state}", self.stage) });
             }

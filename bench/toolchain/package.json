@@ -1,9 +1,0 @@
-{
-  "name": "kleene-bench-toolchain",
-  "private": true,
-  "description": "Pinned compiler and Node types for synthetic TypeScript fixtures",
-  "devDependencies": {
-    "@types/node": "26.6.11",
-    "typescript": "7.0.2"
-  }
-}

@@ -188,6 +188,9 @@ pub fn changes(dir: &Path) -> (Vec<String>, usize) {
 
 /// Whether the run passed, judged from the copy and the answer.
 pub fn judge(task: &Task, dir: &Path, answer: &str, files: &[String], before: &[(String, u64)]) -> Option<Failure> {
+    if task.pass.answer_contains.iter().any(|expected| !answer.contains(expected)) {
+        return Some(Failure::ReviewMissed);
+    }
     if task.kind != Kind::Review && task.pass.edits && files.is_empty() {
         return Some(Failure::NoEdit);
     }
@@ -253,6 +256,7 @@ mod tests {
             check: Some("grep -q fixed a.txt".into()),
             protect: Vec::new(),
             pass: Pass {
+                answer_contains: Vec::new(),
                 check: kind == Kind::Fix,
                 files: vec!["a.txt".into()],
                 review: (kind == Kind::Review).then(|| "a.txt:1".into()),
@@ -293,7 +297,10 @@ mod tests {
         let (files, lines) = changes(&dir);
         assert_eq!((judge(&fix, &dir, "", &files, &[]), lines), (None, 2));
         let review = task(Kind::Review, tmp.path().join("b.tgz"));
-        let clean = Task { pass: Pass { review: Some("none".into()), ..review.pass.clone() }, ..review.clone() };
+        let clean = Task {
+            pass: Pass { answer_contains: Vec::new(), review: Some("none".into()), ..review.pass.clone() },
+            ..review.clone()
+        };
         assert_eq!(judge(&clean, &dir, "No findings.", &[], &[]), None);
         assert_eq!(judge(&clean, &dir, "  \n", &[], &[]), Some(Failure::Refused));
         assert_eq!(judge(&clean, &dir, "- **bug** `a.txt:2` — off by one", &[], &[]), Some(Failure::FalsePositive));
@@ -312,7 +319,10 @@ mod tests {
             .unwrap();
         assert_eq!(judge(&tests_guarded, &dir, "", &["a.txt".into()], &before), Some(Failure::Tampered));
         // A task done by commands (a merge) need not leave a change behind.
-        let operation = Task { pass: Pass { files: Vec::new(), edits: false, ..fix.pass.clone() }, ..fix.clone() };
+        let operation = Task {
+            pass: Pass { answer_contains: Vec::new(), files: Vec::new(), edits: false, ..fix.pass.clone() },
+            ..fix.clone()
+        };
         std::fs::write(dir.join("a.txt"), "fixed\n").unwrap();
         assert_eq!(judge(&operation, &dir, "", &[], &[]), None);
         // A dirty setup stays uncommitted: the agent starts from those changes.

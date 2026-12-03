@@ -73,6 +73,20 @@ source and the assigned diff must fit before inference starts; otherwise the run
 requires a narrower/split scope. Oversized inputs never silently become clean
 reviews. This preflight also applies to direct per-file fallback requests.
 
+Change tasks without an explicit verification command now begin with a read-only
+intake. It records concrete source paths, observable acceptance criteria, a
+focused verification command and whether this is reproduction/repair or ordinary
+maintenance/implementation. The default project test command is not accepted as
+proof of the user's task merely because it is available. Translations and other
+bulk maintenance use the implementation stage even when initially routed as fix.
+Explicit checks remain mandatory and cannot be silently replaced. The selected
+check persists through implementation, verification and finding repair.
+
+Repair no longer forces an edit after three useful reads. Explicit blocked/stuck
+outcomes stop without inventing an edit. Self-review uses the same source
+collector as review before model inspection. Internal template wiring stays in
+plan output and artifacts, rather than being printed on every ordinary run.
+
 ## Consequences
 
 The runtime catalog and prompts correspond to actual execution paths. Adding a

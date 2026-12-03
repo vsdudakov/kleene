@@ -307,9 +307,14 @@ impl Pipeline {
 fn is_check_input(path: &str) -> bool {
     PROTECTED_TESTS.iter().any(|g| glob_match(g, path))
         || std::path::Path::new(path).extension().is_some_and(|ext| {
-            ["toml", "json", "lock", "ini", "cfg", "sh"].iter().any(|wanted| ext.eq_ignore_ascii_case(wanted))
+            ["toml", "lock", "ini", "cfg", "sh"].iter().any(|wanted| ext.eq_ignore_ascii_case(wanted))
         })
-        || path.rsplit('/').next().is_some_and(|n| n.starts_with(".env"))
+        || path.rsplit('/').next().is_some_and(|n| {
+            n.starts_with(".env")
+                || matches!(n, "package.json" | "package-lock.json" | "npm-shrinkwrap.json" | "tsconfig.json")
+                || (n.starts_with("tsconfig.")
+                    && std::path::Path::new(n).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("json")))
+        })
 }
 
 impl Engine<'_> {
@@ -356,6 +361,38 @@ mod tests {
     use crate::process::{Ended, Output};
     fn policy() -> Policy {
         Policy { acceptance: Acceptance::Repair, min_mutants: 1, mutation_percent: 100, version: 1 }
+    }
+    #[test]
+    fn localization_data_can_change_while_accepted_tests_and_package_scripts_remain_pinned() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("src/i18n")).unwrap();
+        for (path, text) in [
+            ("src/i18n/ru.json", "{}"),
+            ("src/i18n/catalog.test.ts", "assert translations"),
+            ("package.json", "{\"scripts\":{\"test\":\"vitest\"}} "),
+        ] {
+            std::fs::write(tmp.path().join(path), text).unwrap();
+        }
+        let base = Snapshot::capture(tmp.path()).unwrap();
+        let mut pipeline = Pipeline::new(policy(), "env".into(), true);
+        pipeline
+            .check(
+                &base,
+                &base,
+                "npm test",
+                None,
+                &Output { ended: Ended::Exited(1), text: "missing translation".into() },
+                "translate",
+            )
+            .unwrap();
+        std::fs::write(tmp.path().join("src/i18n/ru.json"), "{\"save\":\"Сохранить\"}").unwrap();
+        pipeline.pins_match(&Snapshot::capture(tmp.path()).unwrap()).unwrap();
+        for path in ["src/i18n/catalog.test.ts", "package.json"] {
+            let original = std::fs::read(tmp.path().join(path)).unwrap();
+            std::fs::write(tmp.path().join(path), "bypass").unwrap();
+            assert!(pipeline.pins_match(&Snapshot::capture(tmp.path()).unwrap()).is_err());
+            std::fs::write(tmp.path().join(path), original).unwrap();
+        }
     }
     #[test]
     fn generated_probe_runtime_errors_do_not_pin_a_false_reproduction() {

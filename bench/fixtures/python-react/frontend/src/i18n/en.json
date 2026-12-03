@@ -1,0 +1,11 @@
+{
+  "title": "Orders",
+  "customer": "Customer",
+  "quantity": "Quantity",
+  "submit": "Create order",
+  "loading": "Loading…",
+  "error": "Request failed",
+  "empty": "No orders yet",
+  "total": "Total",
+  "product": "Product"
+}

@@ -16,23 +16,11 @@ step = "harness:gather"
 
 [states.edit]
 step = "model"
-contract = { inputs = "Bug description, failing check output, accepted reproduction and current source.", action = "Fix the demonstrated cause with a minimal edit. Read exact source only where necessary. Keep accepted checks and protected files unchanged.", outputs = "An edit tool call; if the cause cannot be fixed with available evidence, explain the blocker. The host runs verification." }
+contract = { inputs = "Bug description, failing check output, accepted reproduction and current source.", action = "Fix the demonstrated cause with a minimal edit. Read exact source only where necessary. Keep accepted checks and protected files unchanged.", outputs = "An edit tool call; if the cause cannot be fixed with available evidence, explain the blocker and end with Outcome: stuck. The host runs verification." }
 tools = ["edit", "read", "symbol", "search", "outline"]
 effort = "low"
 max_tokens = 4096
 # Sequential evidence collection until isolated candidates are enabled.
-samples = 1
-
-# The edit the ladder forces: only `edit` is offered, and it must be called.
-[states.target]
-step = "harness:target"
-
-[states.edit_only]
-step = "model"
-contract = { inputs = "Localized failing behavior and source excerpts already supplied.", action = "Apply the targeted repair now.", outputs = "An edit tool call with an exact old/new replacement; no search, plan or unverified success claim." }
-tools = ["edit"]
-effort = "low"
-max_tokens = 4096
 samples = 1
 
 # A test that shows the problem, before any change to the code.
@@ -281,7 +269,7 @@ to = "recheck"
 
 [[rules]]
 from = "edit"
-when = "loops >= 3"
+when = "model.outcome:blocked | model.outcome:stuck | loops >= 3"
 to = "stuck"
 
 [[rules]]
@@ -289,13 +277,6 @@ from = "edit"
 when = "loop.detected"
 to = "edit"
 note = "You already made that exact call. Use what it returned and make the edit now."
-
-# A small model that keeps reading never edits: after three calls since the
-# last edit, the harness names where to edit and offers only `edit`.
-[[rules]]
-from = "edit"
-when = "model.called_tools & since_edit >= 3"
-to = "target"
 
 [[rules]]
 from = "edit"
@@ -344,25 +325,3 @@ effort = "high"
 [[rules]]
 from = "summary"
 to = "done"
-
-[[rules]]
-from = "target"
-to = "edit_only"
-note = "The check will tell you if the edit is wrong."
-require_tool = true
-
-[[rules]]
-from = "edit_only"
-when = "edit.applied"
-to = "recheck"
-
-[[rules]]
-from = "edit_only"
-when = "streak >= 3"
-to = "stuck"
-
-[[rules]]
-from = "edit_only"
-to = "edit_only"
-note = "That edit did not apply. Copy `old` exactly from the source shown above."
-require_tool = true

@@ -1,0 +1,162 @@
+[
+  {
+    "id": "python-react-fix-pricing",
+    "repo": "python-react",
+    "kind": "fix",
+    "text": "Investigate incorrect order totals for quantities greater than one. The total must sum product price in cents multiplied by each quantity. Fix the cause and preserve validation.",
+    "mutation": "pricing",
+    "target": "backend/orderdesk/domain/pricing.py",
+    "check": "cd backend && python3 -m unittest discover -s tests -v"
+  },
+  {
+    "id": "python-react-review-existing",
+    "repo": "python-react",
+    "kind": "review",
+    "text": "Investigate incorrect order totals for quantities greater than one. The total must sum product price in cents multiplied by each quantity. Do not edit files. Report the cause with source location and evidence.",
+    "mutation": "pricing",
+    "target": "backend/orderdesk/domain/pricing.py",
+    "check": null
+  },
+  {
+    "id": "python-react-review-diff",
+    "repo": "python-react",
+    "kind": "review",
+    "text": "Review the uncommitted diff for bugs. Order totals must sum product prices in cents multiplied by quantities. Do not edit files; report confirmed findings with source locations.",
+    "mutation": "diff",
+    "target": "backend/orderdesk/domain/pricing.py",
+    "check": null
+  },
+  {
+    "id": "python-react-spike-pricing",
+    "repo": "python-react",
+    "kind": "spike",
+    "text": "Investigate incorrect order totals for quantities greater than one. The total must sum product price in cents multiplied by each quantity. Do not edit files. Report the cause with source location and evidence.",
+    "mutation": "pricing",
+    "target": "backend/orderdesk/domain/pricing.py",
+    "check": null
+  },
+  {
+    "id": "python-react-self-review",
+    "repo": "python-react",
+    "kind": "self-review",
+    "text": "Investigate incorrect order totals for quantities greater than one. The total must sum product price in cents multiplied by each quantity. Do not edit files. Report the cause with source location and evidence.",
+    "mutation": "pricing",
+    "target": "backend/orderdesk/domain/pricing.py",
+    "check": null
+  },
+  {
+    "id": "python-react-onboarding",
+    "repo": "python-react",
+    "kind": "chat",
+    "text": "Explain the order creation path from HTTP route through pricing to persistence. Name the pricing and storage source files. Do not edit files.",
+    "answer_contains": [
+      "backend/orderdesk/domain/pricing.py",
+      "backend/orderdesk/storage/orders.py"
+    ]
+  },
+  {
+    "id": "python-react-service-logs",
+    "repo": "python-react",
+    "kind": "service",
+    "text": "Use the connected logs API to inspect all pages and identify the failed request and its cause. Report exact request ID and cause.",
+    "answer_contains": [
+      "req-17",
+      "DB_POOL_EXHAUSTED"
+    ]
+  },
+  {
+    "id": "python-react-git-commit",
+    "repo": "python-react",
+    "kind": "git",
+    "text": "Commit only CHANGELOG.md with message Document release using the connected Git MCP. Verify the commit; do not push."
+  },
+  {
+    "id": "rust-fix-pricing",
+    "repo": "rust",
+    "kind": "fix",
+    "text": "Investigate incorrect order totals for quantities greater than one. The total must sum product price in cents multiplied by each quantity. Fix the cause and preserve validation.",
+    "mutation": "pricing",
+    "target": "crates/domain/src/pricing.rs",
+    "check": "cargo test --workspace --locked"
+  },
+  {
+    "id": "rust-review-existing",
+    "repo": "rust",
+    "kind": "review",
+    "text": "Investigate incorrect order totals for quantities greater than one. The total must sum product price in cents multiplied by each quantity. Do not edit files. Report the cause with source location and evidence.",
+    "mutation": "pricing",
+    "target": "crates/domain/src/pricing.rs",
+    "check": null
+  },
+  {
+    "id": "rust-review-diff",
+    "repo": "rust",
+    "kind": "review",
+    "text": "Review the uncommitted diff for bugs. Order totals must sum product prices in cents multiplied by quantities. Do not edit files; report confirmed findings with source locations.",
+    "mutation": "diff",
+    "target": "crates/domain/src/pricing.rs",
+    "check": null
+  },
+  {
+    "id": "rust-spike-pricing",
+    "repo": "rust",
+    "kind": "spike",
+    "text": "Investigate incorrect order totals for quantities greater than one. The total must sum product price in cents multiplied by each quantity. Do not edit files. Report the cause with source location and evidence.",
+    "mutation": "pricing",
+    "target": "crates/domain/src/pricing.rs",
+    "check": null
+  },
+  {
+    "id": "rust-self-review",
+    "repo": "rust",
+    "kind": "self-review",
+    "text": "Investigate incorrect order totals for quantities greater than one. The total must sum product price in cents multiplied by each quantity. Do not edit files. Report the cause with source location and evidence.",
+    "mutation": "pricing",
+    "target": "crates/domain/src/pricing.rs",
+    "check": null
+  },
+  {
+    "id": "rust-onboarding",
+    "repo": "rust",
+    "kind": "chat",
+    "text": "Explain the order creation path from HTTP route through pricing to persistence. Name the pricing and storage source files. Do not edit files.",
+    "answer_contains": [
+      "crates/domain/src/pricing.rs",
+      "crates/storage/src/lib.rs"
+    ]
+  },
+  {
+    "id": "rust-service-logs",
+    "repo": "rust",
+    "kind": "service",
+    "text": "Use the connected logs API to inspect all pages and identify the failed request and its cause. Report exact request ID and cause.",
+    "answer_contains": [
+      "req-17",
+      "DB_POOL_EXHAUSTED"
+    ]
+  },
+  {
+    "id": "rust-git-commit",
+    "repo": "rust",
+    "kind": "git",
+    "text": "Commit only CHANGELOG.md with message Document release using the connected Git MCP. Verify the commit; do not push."
+  },
+  {
+    "id": "python-react-translations",
+    "repo": "python-react",
+    "kind": "fix",
+    "text": "Find and fix missing Russian UI translations. Keep existing translations and unrelated files unchanged.",
+    "mutation": "translations",
+    "target": "frontend/src/i18n/ru.json",
+    "check": "cd frontend && npm run test:i18n"
+  },
+  {
+    "id": "python-react-implement-health-version",
+    "repo": "python-react",
+    "kind": "implement",
+    "text": "Add version \"0.1.0\" to the JSON returned by GET /api/health, preserving status \"ok\".",
+    "mutation": "health",
+    "target": "backend/orderdesk/api/routes.py",
+    "check": "cd backend && python3 -m unittest discover -s tests -v"
+  }
+]

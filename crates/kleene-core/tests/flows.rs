@@ -755,7 +755,7 @@ fn a_broken_call_written_as_text_is_never_shown_and_is_asked_for_again() {
 }
 
 #[test]
-fn work_uses_medium_to_plan_none_to_execute_and_high_after_a_failed_check() {
+fn work_uses_medium_to_plan_low_to_execute_and_high_after_a_failed_check() {
     let tmp = tempfile::tempdir().unwrap();
     fs::write(tmp.path().join("state.txt"), "broken\n").unwrap();
     let replies = vec![
@@ -775,7 +775,7 @@ fn work_uses_medium_to_plan_none_to_execute_and_high_after_a_failed_check() {
     assert_eq!(result.status, Status::Done, "{result:?}");
     assert_eq!(
         seen.lock().unwrap().iter().map(|r| r.effort).collect::<Vec<_>>(),
-        [Effort::Medium, Effort::None, Effort::High, Effort::None]
+        [Effort::Medium, Effort::Low, Effort::High, Effort::Low]
     );
 }
 
@@ -1826,4 +1826,57 @@ fn http_route_registration_is_collected_across_client_server_layers() {
     let input = json!(seen.lock().unwrap()[0].messages).to_string();
     assert!(input.contains("Review source routes.rs:1-2 revision"));
     assert!(input.contains("export_with_permissions"));
+}
+
+#[test]
+fn reviewing_a_component_supplies_its_caller_http_route_and_nested_python_dependencies() {
+    let tmp = tempfile::tempdir().unwrap();
+    for (path, source) in [
+        ("frontend/OrderList.tsx", "export function OrderList() { return null; }\n"),
+        ("frontend/App.tsx", "import { OrderList } from './OrderList';\nimport { orders } from './api';\n"),
+        ("frontend/api.ts", "export const orders = () => fetch('/api/orders');\n"),
+        ("backend/orderdesk/api/routes.py", "from orderdesk.domain.pricing import total\nROUTE = '/api/orders'\n"),
+        ("backend/orderdesk/domain/pricing.py", "def total(price, quantity):\n    return price * quantity\n"),
+    ] {
+        let full = tmp.path().join(path);
+        fs::create_dir_all(full.parent().unwrap()).unwrap();
+        fs::write(full, source).unwrap();
+    }
+    for args in [
+        vec!["init", "-q"],
+        vec!["add", "."],
+        vec![
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.test",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "baseline",
+        ],
+    ] {
+        assert!(std::process::Command::new("git").args(args).current_dir(tmp.path()).status().unwrap().success());
+    }
+    fs::write(tmp.path().join("frontend/OrderList.tsx"), "export function OrderList() { return 'Orders'; }\n").unwrap();
+    let (mut session, seen) = session(
+        tmp.path(),
+        "true",
+        vec![Reply {
+            tool_calls: vec![call("report", "report_findings", &json!({"findings":[]}))],
+            ..Reply::default()
+        }],
+    );
+    let result = session.run(
+        "self-review",
+        "Review frontend/OrderList.tsx\nFiles: frontend/OrderList.tsx",
+        &mut Recorder::default(),
+        &Interrupt::default(),
+    );
+    assert_eq!(result.status, Status::Done, "{result:?}");
+    let requests = seen.lock().unwrap();
+    let text = serde_json::to_string(&requests[0].messages).unwrap();
+    assert!(text.contains("return price * quantity"), "Backend implementation was not supplied");
+    assert!(text.contains("Review source backend/orderdesk/api/routes.py"));
 }

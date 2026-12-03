@@ -211,9 +211,7 @@ impl Host<'_> {
 }
 
 impl Executor for Host<'_> {
-    fn selected_template(&mut self, source: &str, description: &str) {
-        self.io.emit(Event::Note { tone: Tone::Info, text: format!("Template {source}: {description}") });
-    }
+    fn selected_template(&mut self, _source: &str, _description: &str) {}
     fn execute(
         &mut self,
         operation: Operation,
@@ -230,13 +228,24 @@ impl Executor for Host<'_> {
         let completed = match operation {
             Operation::Intake => {
                 if receipt.required.is_empty() {
-                    let command = self
-                        .session
-                        .config
-                        .check
-                        .clone()
-                        .or_else(|| self.session.config.languages.detect_check(&self.session.config.root))
-                        .ok_or_else(|| Error("needs_input: provide a verification command with --check".into()))?;
+                    let command = if let Some(command) = &self.session.config.check {
+                        command.clone()
+                    } else {
+                        let (plan, child) = self.session.scope_change(
+                            &task.requirement,
+                            &mut StageIo { inner: self.io, stage: "task-scope" },
+                            self.interrupt,
+                            self.model,
+                        )?;
+                        absorb(self.result, &child);
+                        self.io.emit(Event::Note {
+                            tone: Tone::Info,
+                            text: format!("Task scope: {}. Check: {}", plan.files.join(", "), plan.check),
+                        });
+                        let command = plan.check.clone();
+                        receipt.plan = Some(plan);
+                        command
+                    };
                     receipt.required.push(CheckSpec {
                         command,
                         additional: None,
@@ -309,7 +318,10 @@ impl Executor for Host<'_> {
                     "{}\n\nReproduce and repair {}:{}: {}",
                     task.requirement, finding.path, finding.line, finding.message
                 );
+                let previous = self.session.config.check.clone();
+                self.session.config.check = receipt.required.first().map(|c| c.command.clone());
                 let child = self.child("fix", &request);
+                self.session.config.check = previous;
                 for check in &child.checks {
                     if !receipt.required.contains(check) {
                         receipt.required.push(check.clone());
@@ -322,11 +334,20 @@ impl Executor for Host<'_> {
                 child.status == Status::Done
             }
             Operation::Implement => {
-                let flow = match task.kind {
-                    TaskKind::Bug => "fix",
-                    TaskKind::Feature => "implement",
+                let flow = match receipt.plan.as_ref().map(|p| &p.approach) {
+                    Some(super::intake::Approach::Change) => "implement",
+                    Some(super::intake::Approach::Repair) => "fix",
+                    None => match task.kind {
+                        TaskKind::Bug => "fix",
+                        TaskKind::Feature => "implement",
+                    },
                 };
-                let child = self.child(flow, &task.requirement);
+                let request = receipt.plan.as_ref().map_or_else(|| task.requirement.clone(), |plan| format!(
+                    "{}\n\nAccepted scope: {}\nAcceptance: {}\nTargeted verification: {}\nKeep unrelated failures and user changes outside this task. Do not broaden the repair to make unrelated tests pass.", task.requirement, plan.files.join(", "), plan.acceptance.join("; "), plan.check));
+                let previous = self.session.config.check.clone();
+                self.session.config.check = receipt.required.first().map(|c| c.command.clone());
+                let child = self.child(flow, &request);
+                self.session.config.check = previous;
                 for spec in &child.checks {
                     if !receipt.required.contains(spec) {
                         receipt.required.push(spec.clone());

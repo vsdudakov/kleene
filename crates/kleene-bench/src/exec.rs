@@ -231,17 +231,18 @@ pub fn validate(suite: &Suite, scratch: &Path, cache: &Path) -> Vec<String> {
 fn check_task(task: &Task, dir: &Path, cache: &Path) -> Result<(), String> {
     let quiet = kleene_core::Interrupt::default();
     workspace::prepare(task, dir, cache).map_err(|e| format!("setup: {e:#}"))?;
-    if task.kind == Kind::Review {
-        let planted = kleene_core::process::run(
-            kleene_core::process::shell("git diff --stat", dir),
-            Duration::from_secs(30),
-            &quiet,
-        );
-        return if planted.is_ok_and(|o| !o.text.trim().is_empty()) {
-            Ok(())
-        } else {
-            Err("no change to review".into())
-        };
+    if matches!(task.kind, Kind::Review | Kind::SelfReview) {
+        if let Some(place) = task.pass.review.as_deref().filter(|p| *p != "none") {
+            let (path, line) = place.rsplit_once(':').ok_or("review oracle needs path:line")?;
+            let source = std::fs::read_to_string(dir.join(path)).map_err(|e| e.to_string())?;
+            if line.parse::<usize>().map_or(true, |n| n == 0 || n > source.lines().count()) {
+                return Err("review oracle points outside source".into());
+            }
+        }
+        return Ok(());
+    }
+    if !task.pass.answer_contains.is_empty() && matches!(task.kind, Kind::Chat | Kind::Spike | Kind::Service) {
+        return Ok(());
     }
     if let Some(list) = &task.pass.list {
         // A list task: every expected place is a line of the copy.
@@ -362,6 +363,7 @@ mod tests {
             check: Some("grep -q fixed a.txt".into()),
             protect: Vec::new(),
             pass: Pass {
+                answer_contains: Vec::new(),
                 check: true,
                 files: vec!["a.txt".into()],
                 review: None,

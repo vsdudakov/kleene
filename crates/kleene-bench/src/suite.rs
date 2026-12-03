@@ -12,6 +12,12 @@ pub enum Kind {
     Fix,
     Review,
     Chat,
+    Implement,
+    Spike,
+    Git,
+    Service,
+    #[serde(rename = "self-review")]
+    SelfReview,
 }
 
 impl Kind {
@@ -21,6 +27,11 @@ impl Kind {
             Kind::Fix => "fix",
             Kind::Review => "review",
             Kind::Chat => "chat",
+            Kind::Implement => "implement",
+            Kind::Spike => "spike",
+            Kind::Git => "git",
+            Kind::Service => "service",
+            Kind::SelfReview => "self-review",
         }
     }
 }
@@ -39,6 +50,7 @@ pub enum Source {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pass {
+    pub answer_contains: Vec<String>,
     /// The check passes after the run.
     pub check: bool,
     /// Only these files may change (empty: any).
@@ -104,6 +116,8 @@ struct RawSuite {
 #[derive(Deserialize, Default, Clone)]
 #[serde(deny_unknown_fields)]
 struct RawTask {
+    #[serde(default)]
+    answer_contains: Vec<String>,
     id: Option<String>,
     kind: Option<Kind>,
     language: Option<String>,
@@ -137,6 +151,11 @@ impl RawTask {
     fn over(&self, d: &RawTask) -> RawTask {
         let pick = |a: &Option<String>, b: &Option<String>| a.clone().or_else(|| b.clone());
         RawTask {
+            answer_contains: if self.answer_contains.is_empty() {
+                d.answer_contains.clone()
+            } else {
+                self.answer_contains.clone()
+            },
             id: self.id.clone(),
             kind: self.kind.or(d.kind),
             language: pick(&self.language, &d.language),
@@ -232,12 +251,13 @@ pub fn load(path: &Path, env: &dyn Fn(&str) -> Option<String>) -> Result<Suite> 
             check: t.check.clone(),
             protect: t.protect.clone(),
             pass: Pass {
+                answer_contains: t.answer_contains.clone(),
                 check: t.pass_check.unwrap_or(kind == Kind::Fix && t.grade.is_none()),
                 files: t.files.clone(),
                 review: t.review.clone(),
                 command: t.command.clone(),
                 grade: t.grade.as_deref().map(x),
-                edits: t.edits.unwrap_or(true),
+                edits: t.edits.unwrap_or(matches!(kind, Kind::Fix | Kind::Implement)),
                 list: t.list.clone(),
             },
             dirty: t.dirty.unwrap_or(false),

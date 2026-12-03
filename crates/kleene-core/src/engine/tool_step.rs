@@ -99,8 +99,12 @@ impl Engine<'_> {
         if call.name == "plan_work" && outcome.ok {
             run.facts.set("work.planned");
         }
+        if call.name == "assess_result" && !outcome.ok {
+            run.facts.count("loops", 1);
+        }
         if call.name == "assess_result" && outcome.ok {
             use crate::tools::builtin::workflow::Decision;
+            run.facts.put("loops", 0);
             if let Some(report) = &run.context.investigation.report {
                 run.facts.set(match report.outcome {
                     Decision::Continue => "work.continue",
@@ -168,6 +172,7 @@ impl Engine<'_> {
         if !run.context.investigation.steps.is_empty()
             && !matches!(call.name.as_str(), "plan_work" | "assess_result" | "todo" | "list_clients")
         {
+            for_model = format!("Observation call_id: {}\nTool: {}\n{}", call.id, call.name, for_model);
             run.context.investigation.observations.push(crate::tools::builtin::workflow::Observation {
                 id: call.id.clone(),
                 tool: call.name.clone(),

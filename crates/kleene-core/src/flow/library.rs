@@ -16,6 +16,7 @@ const BUILT_IN_FLOWS: &[(&str, &str)] = &[
 ];
 
 const BUILT_IN_FRAGMENTS: &[(&str, &str)] = &[
+    ("task-scope.md", include_str!("../../prompts/task-scope.md")),
     ("implement.md", include_str!("../../prompts/implement.md")),
     ("review-remote.md", include_str!("../../prompts/review-remote.md")),
     ("chat.md", include_str!("../../prompts/chat.md")),
@@ -250,14 +251,14 @@ mod tests {
         let rule = chat.next("work", &facts).unwrap();
         assert_eq!(rule.to, Target::State("work".into()));
         assert!(rule.require_tool);
-        // The fix flow keeps its ladder: a small model that keeps reading is
-        // told where to edit and offered only `edit` (the bench needs it).
+        // Reading three useful sources must not force a blind edit.
         let fix = Library::new(Vec::new()).flow("fix", &tools()).unwrap();
         let mut facts = Facts::default();
         facts.set("model.called_tools");
         facts.put("since_edit", 3);
-        assert_eq!(fix.next("edit", &facts).unwrap().to, Target::State("target".into()));
-        assert_eq!(fix.next("target", &facts).unwrap().to, Target::State("edit_only".into()));
+        assert_eq!(fix.next("edit", &facts).unwrap().to, Target::State("edit".into()));
+        facts.set("model.outcome:stuck");
+        assert_eq!(fix.next("edit", &facts).unwrap().to, Target::Stuck);
     }
 
     #[test]

@@ -28,7 +28,7 @@ finding's explanation is correct; inspect real-case reports against reproduction
 
 Implementation: [benchmark runner](../../crates/kleene-bench/src/main.rs),
 [process adapter](../../crates/kleene-bench/src/runners/kleene.rs),
-[review replay](../../bench/review_replay.py),
+[review replay](../../bench/harness/review/replay.py),
 [benchmark instructions](../../bench/README.md).
 
 ## Consequences

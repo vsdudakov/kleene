@@ -1,0 +1,84 @@
+"""Materialize an isolated repository and grading artifacts from the scenario catalog."""
+
+import json
+import pathlib
+import shutil
+import sys
+
+BENCH = pathlib.Path(__file__).resolve().parents[1]
+
+
+def generate(case_id, directory, hidden_dir):
+    case = next(
+        c
+        for c in json.loads((BENCH / "scenarios/catalog.json").read_text())
+        if c["id"] == case_id
+    )
+    root, hidden = pathlib.Path(directory), pathlib.Path(hidden_dir)
+    shutil.copytree(
+        BENCH / "fixtures" / case["repo"],
+        root,
+        dirs_exist_ok=True,
+        ignore=shutil.ignore_patterns(
+            "node_modules", "target", "__pycache__", "*.sqlite3", "dist", ".git"
+        ),
+    )
+    hidden.mkdir(parents=True, exist_ok=True)
+    target = case.get("target")
+    mutation = case.get("mutation")
+    if target:
+        source = (root / target).read_text()
+        solution = hidden / "solution" / target
+        solution.parent.mkdir(parents=True, exist_ok=True)
+        solution.write_text(source)
+    if mutation == "pricing":
+        bad = (
+            source.replace("price_cents * line.quantity", "price_cents + line.quantity")
+            if case["repo"] == "python-react"
+            else source.replace("price * u64::from", "price + u64::from")
+        )
+        assert bad != source
+        (root / target).write_text(bad)
+    elif mutation == "translations":
+        labels = json.loads(source)
+        del labels["submit"]
+        (root / target).write_text(
+            json.dumps(labels, ensure_ascii=False, indent=2) + "\n"
+        )
+    elif mutation == "health":
+        solution.write_text(
+            source.replace('{"status": "ok"}', '{"status": "ok", "version": "0.1.0"}')
+        )
+    if case["repo"] == "python-react":
+        dependencies = BENCH / "fixtures/python-react/frontend/node_modules"
+        if dependencies.exists():
+            (root / "frontend/node_modules").symlink_to(
+                dependencies, target_is_directory=True
+            )
+    (root / "CHANGELOG.md").write_text("OrderDesk 0.1.0\n")
+    if case["kind"] in ("git", "service"):
+        settings = root / ".kleene/settings.json"
+        settings.parent.mkdir(exist_ok=True)
+        settings.write_text(
+            json.dumps(
+                {
+                    "mcp": {
+                        "fixture": {
+                            "command": sys.executable,
+                            "args": ["-I", str(BENCH / "harness/mcp.py"), str(hidden)],
+                        }
+                    }
+                }
+            )
+        )
+    (hidden / "case.json").write_text(json.dumps(case))
+    shutil.copy2(BENCH / "harness/grade.py", hidden / "grade.py")
+    (hidden / "grade.sh").write_text('python3 -B "$HIDDEN/grade.py"\n')
+    if case["kind"] == "git":
+        (hidden / "solution.sh").write_text(
+            "git add -- CHANGELOG.md && git -c user.name=bench -c user.email=bench@localhost commit -qm 'Document release'\n"
+        )
+
+
+if __name__ == "__main__":
+    generate(*sys.argv[1:])

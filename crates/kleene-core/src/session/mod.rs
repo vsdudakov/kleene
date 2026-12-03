@@ -3,6 +3,7 @@
 //! [`spawn`] puts it on a thread driven by commands and answering with events.
 
 mod channel;
+pub(crate) mod intake;
 mod isolated;
 pub mod prompt;
 mod routing;

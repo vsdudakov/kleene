@@ -1,0 +1,1 @@
+body { font-family: system-ui; margin: 2rem auto; max-width: 60rem; } form { display: flex; gap: 1rem; flex-wrap: wrap; } label { display: grid; gap: .5rem; } input, select, button { padding: .5rem; }

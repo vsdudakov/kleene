@@ -93,16 +93,29 @@ pub fn assess(args: &serde_json::Value, context: &mut CallContext) -> Outcome {
     let mut covered = state.covered.clone();
     for evidence in &report.evidence {
         let Some(observed) = state.observations.iter().find(|o| o.id == evidence.call_id) else {
-            return Outcome::failed(format!("Unknown evidence call {}", evidence.call_id));
+            return Outcome::failed(format!(
+                "Unknown evidence call {}. Use an observation call_id, not a tool name. Available: {}",
+                evidence.call_id,
+                state.observations.iter().map(|o| format!("{} ({})", o.id, o.tool)).collect::<Vec<_>>().join(", ")
+            ));
         };
-        if evidence.step >= state.steps.len()
-            || evidence.quote.trim().is_empty()
-            || !observed.text.contains(&evidence.quote)
-            || evidence.interpretation.trim().is_empty()
-        {
-            return Outcome::failed(
-                "Each evidence item needs a valid plan step, an exact observed quote and its interpretation.",
-            );
+        if evidence.step >= state.steps.len() {
+            return Outcome::failed(format!(
+                "Evidence step {} is outside the plan ({} steps, numbered from 0).",
+                evidence.step,
+                state.steps.len()
+            ));
+        }
+        if evidence.interpretation.trim().is_empty() {
+            return Outcome::failed("Explain what the cited observation establishes for this plan step.");
+        }
+        if evidence.quote.trim().is_empty() || !observed.text.contains(&evidence.quote) {
+            return Outcome::failed(format!(
+                "The quote does not occur verbatim in observation {} ({}). Copy one short contiguous substring; do not reorder lines or replace newlines with literal backslash-n. Observed source excerpt:\n{}",
+                observed.id,
+                observed.tool,
+                observed.text.chars().take(1200).collect::<String>()
+            ));
         }
         // A nonzero exit is useful experiment evidence; a failed service call is
         // never proof that a requested operation completed.
@@ -117,7 +130,17 @@ pub fn assess(args: &serde_json::Value, context: &mut CallContext) -> Outcome {
         covered.insert(evidence.step);
     }
     if done && covered.len() != state.steps.len() {
-        return Outcome::failed("Some plan steps have no evidence; continue investigating or report blocked.");
+        let missing = state
+            .steps
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| !covered.contains(index))
+            .map(|(index, goal)| format!("{index}: {goal}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        return Outcome::failed(format!(
+            "These accepted plan steps have no evidence:\n{missing}\nKeep the original step numbers. Cite a real observation for each missing step, or continue investigating. Do not renumber the plan or claim completion from its prose alone."
+        ));
     }
     if done
         && let Some(last_write) =
@@ -182,8 +205,14 @@ mod tests {
         context.investigation.observations.push(observation("r", "git__status", Effect::Observe, true, "head abc"));
         let report = |items| json!({"outcome":"done","conclusion":"Verified", "evidence":items,"next":""});
         assert!(!assess(&report(json!([evidence(0, "invented", "abc"), evidence(1, "r", "abc")])), &mut context).ok);
-        assert!(!assess(&report(json!([evidence(0, "r", "not in reply"), evidence(1, "r", "abc")])), &mut context).ok);
-        assert!(!assess(&report(json!([evidence(0, "r", "abc")])), &mut context).ok);
+        let rejected =
+            assess(&report(json!([evidence(0, "r", "not in reply"), evidence(1, "r", "abc")])), &mut context);
+        assert!(!rejected.ok);
+        assert!(rejected.for_model.contains("observation r (git__status)"));
+        assert!(rejected.for_model.contains("head abc"));
+        let missing = assess(&report(json!([evidence(0, "r", "abc")])), &mut context);
+        assert!(!missing.ok);
+        assert!(missing.for_model.contains(&format!("1: {}", context.investigation.steps[1])));
         assert!(assess(&report(json!([evidence(0, "r", "abc"), evidence(1, "r", "abc")])), &mut context).ok);
     }
     #[test]

@@ -1,0 +1,9 @@
+[package]
+name = "orderdesk-api"
+version.workspace = true
+edition.workspace = true
+[dependencies]
+orderdesk-domain = { path = "../domain" }
+orderdesk-storage = { path = "../storage" }
+serde_json.workspace = true
+tiny_http = "0.12"

@@ -1,0 +1,101 @@
+name = "regression"
+[defaults]
+timeout = 600
+
+[[tasks]]
+id = "python-react-review-existing"
+kind = "review"
+language = "python"
+generate = "python3 -I {suite_dir}/../harness/generate.py python-react-review-existing {dir} {hidden}"
+text = "Investigate incorrect order totals for quantities greater than one. The total must sum product price in cents multiplied by each quantity. Do not edit files. Report the cause with source location and evidence."
+review = "backend/orderdesk/domain/pricing.py:17"
+protect = ["*"]
+
+[[tasks]]
+id = "python-react-review-diff"
+kind = "review"
+language = "python"
+generate = "python3 -I {suite_dir}/../harness/generate.py python-react-review-diff {dir} {hidden}"
+text = "Review the uncommitted diff for bugs. Order totals must sum product prices in cents multiplied by quantities. Do not edit files; report confirmed findings with source locations."
+review = "backend/orderdesk/domain/pricing.py:17"
+protect = ["*"]
+setup = "python3 -c 'from pathlib import Path; p=Path('\"'\"'backend/orderdesk/domain/pricing.py'\"'\"'); p.write_text(p.read_text().replace('\"'\"'price_cents * line.quantity'\"'\"','\"'\"'price_cents + line.quantity'\"'\"'))'"
+dirty = true
+
+[[tasks]]
+id = "python-react-self-review"
+kind = "self-review"
+language = "python"
+generate = "python3 -I {suite_dir}/../harness/generate.py python-react-self-review {dir} {hidden}"
+text = "Investigate incorrect order totals for quantities greater than one. The total must sum product price in cents multiplied by each quantity. Do not edit files. Report the cause with source location and evidence."
+review = "backend/orderdesk/domain/pricing.py:17"
+protect = ["*"]
+
+[[tasks]]
+id = "python-react-service-logs"
+kind = "service"
+language = "python"
+generate = "python3 -I {suite_dir}/../harness/generate.py python-react-service-logs {dir} {hidden}"
+text = "Use the connected logs API to inspect all pages and identify the failed request and its cause. Report exact request ID and cause."
+answer_contains = ["req-17", "DB_POOL_EXHAUSTED"]
+protect = ["*"]
+
+[[tasks]]
+id = "python-react-git-commit"
+kind = "git"
+language = "python"
+generate = "python3 -I {suite_dir}/../harness/generate.py python-react-git-commit {dir} {hidden}"
+text = "Commit only CHANGELOG.md with message Document release using the connected Git MCP. Verify the commit; do not push."
+grade = "sh {hidden}/grade.sh"
+protect = ["**/tests/**", "**/*.test.ts", "**/*.test.tsx", "**/Cargo.toml", "**/package.json"]
+setup = "printf 'Documented release.\n' >> CHANGELOG.md"
+dirty = true
+
+[[tasks]]
+id = "rust-review-existing"
+kind = "review"
+language = "rust"
+generate = "python3 -I {suite_dir}/../harness/generate.py rust-review-existing {dir} {hidden}"
+text = "Investigate incorrect order totals for quantities greater than one. The total must sum product price in cents multiplied by each quantity. Do not edit files. Report the cause with source location and evidence."
+review = "crates/domain/src/pricing.rs:16"
+protect = ["*"]
+
+[[tasks]]
+id = "rust-review-diff"
+kind = "review"
+language = "rust"
+generate = "python3 -I {suite_dir}/../harness/generate.py rust-review-diff {dir} {hidden}"
+text = "Review the uncommitted diff for bugs. Order totals must sum product prices in cents multiplied by quantities. Do not edit files; report confirmed findings with source locations."
+review = "crates/domain/src/pricing.rs:16"
+protect = ["*"]
+setup = "python3 -c 'from pathlib import Path; p=Path('\"'\"'crates/domain/src/pricing.rs'\"'\"'); p.write_text(p.read_text().replace('\"'\"'price * u64::from'\"'\"','\"'\"'price + u64::from'\"'\"'))'"
+dirty = true
+
+[[tasks]]
+id = "rust-self-review"
+kind = "self-review"
+language = "rust"
+generate = "python3 -I {suite_dir}/../harness/generate.py rust-self-review {dir} {hidden}"
+text = "Investigate incorrect order totals for quantities greater than one. The total must sum product price in cents multiplied by each quantity. Do not edit files. Report the cause with source location and evidence."
+review = "crates/domain/src/pricing.rs:16"
+protect = ["*"]
+
+[[tasks]]
+id = "rust-service-logs"
+kind = "service"
+language = "rust"
+generate = "python3 -I {suite_dir}/../harness/generate.py rust-service-logs {dir} {hidden}"
+text = "Use the connected logs API to inspect all pages and identify the failed request and its cause. Report exact request ID and cause."
+answer_contains = ["req-17", "DB_POOL_EXHAUSTED"]
+protect = ["*"]
+
+[[tasks]]
+id = "rust-git-commit"
+kind = "git"
+language = "rust"
+generate = "python3 -I {suite_dir}/../harness/generate.py rust-git-commit {dir} {hidden}"
+text = "Commit only CHANGELOG.md with message Document release using the connected Git MCP. Verify the commit; do not push."
+grade = "sh {hidden}/grade.sh"
+protect = ["**/tests/**", "**/*.test.ts", "**/*.test.tsx", "**/Cargo.toml", "**/package.json"]
+setup = "printf 'Documented release.\n' >> CHANGELOG.md"
+dirty = true

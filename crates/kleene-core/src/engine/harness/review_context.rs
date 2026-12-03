@@ -366,7 +366,34 @@ impl Engine<'_> {
         if let Some(unit) = self.unit {
             dependencies.extend(unit.read_files.iter().cloned());
         }
-        dependencies.extend(http_dependencies(&self.config.root, targets));
+        // A component's data often comes from its caller. Following only its
+        // outgoing imports loses the client request that links it to the API.
+        for path in crate::code_index::project_files(&self.config.root) {
+            if self.interrupt.is_raised() {
+                return Err(Stop::Cancelled);
+            }
+            if self.config.languages.for_path(&path).is_none() {
+                continue;
+            }
+            let Ok(source) = std::fs::read_to_string(self.config.root.join(&path)) else { continue };
+            let imports =
+                crate::languages::imports::imports_with(&self.config.languages, &self.config.root, &path, &source);
+            if imports.iter().any(|import| targets.contains(import)) {
+                dependencies.extend(crate::languages::imports::closure_with(
+                    &self.config.languages,
+                    &self.config.root,
+                    vec![path],
+                ));
+            }
+        }
+        let routes = http_dependencies(&self.config.root, &dependencies.iter().cloned().collect::<Vec<_>>());
+        for route in routes {
+            dependencies.extend(crate::languages::imports::closure_with(
+                &self.config.languages,
+                &self.config.root,
+                vec![route],
+            ));
+        }
         for path in dependencies {
             if targets.contains(&path) {
                 continue;
@@ -438,13 +465,17 @@ fn http_dependencies(root: &Path, targets: &[String]) -> BTreeSet<String> {
         .filter(|p| {
             let Ok((_, full)) = crate::workspace::paths::contained(root, p) else { return false };
             let Ok(source) = std::fs::read_to_string(full) else { return false };
-            source.lines().any(|line| {
-                (line.contains(".route(")
-                    || line.contains(".get(")
-                    || line.contains(".post(")
-                    || line.contains("@app."))
-                    && suffixes.iter().any(|suffix| line.contains(suffix))
-            })
+            // Dispatch tables and standard-library servers do not necessarily
+            // use decorators or .route(). Concrete URL literals are candidate
+            // context; the reviewer still has to establish the actual binding.
+            quoted.captures_iter(&source).any(|capture| suffixes.iter().any(|suffix| capture[1].ends_with(suffix)))
+                || source.lines().any(|line| {
+                    (line.contains(".route(")
+                        || line.contains(".get(")
+                        || line.contains(".post(")
+                        || line.contains("@app."))
+                        && suffixes.iter().any(|suffix| line.contains(suffix))
+                })
         })
         .collect()
 }

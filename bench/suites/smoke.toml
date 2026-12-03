@@ -1,0 +1,47 @@
+name = "smoke"
+[defaults]
+timeout = 600
+
+[[tasks]]
+id = "python-react-fix-pricing"
+kind = "fix"
+language = "python"
+generate = "python3 -I {suite_dir}/../harness/generate.py python-react-fix-pricing {dir} {hidden}"
+text = "Investigate incorrect order totals for quantities greater than one. The total must sum product price in cents multiplied by each quantity. Fix the cause and preserve validation."
+check = "cd backend && python3 -m unittest discover -s tests -v"
+grade = "sh {hidden}/grade.sh"
+files = ["backend/orderdesk/domain/pricing.py"]
+protect = ["**/tests/**", "**/*.test.ts", "**/*.test.tsx", "**/Cargo.toml", "**/package.json"]
+
+[[tasks]]
+id = "rust-fix-pricing"
+kind = "fix"
+language = "rust"
+generate = "python3 -I {suite_dir}/../harness/generate.py rust-fix-pricing {dir} {hidden}"
+text = "Investigate incorrect order totals for quantities greater than one. The total must sum product price in cents multiplied by each quantity. Fix the cause and preserve validation."
+check = "cargo test --workspace --locked"
+grade = "sh {hidden}/grade.sh"
+files = ["crates/domain/src/pricing.rs"]
+protect = ["**/tests/**", "**/*.test.ts", "**/*.test.tsx", "**/Cargo.toml", "**/package.json"]
+
+[[tasks]]
+id = "python-react-translations"
+kind = "fix"
+language = "python"
+generate = "python3 -I {suite_dir}/../harness/generate.py python-react-translations {dir} {hidden}"
+text = "Find and fix missing Russian UI translations. Keep existing translations and unrelated files unchanged."
+check = "cd frontend && npm run test:i18n"
+grade = "sh {hidden}/grade.sh"
+files = ["frontend/src/i18n/ru.json"]
+protect = ["**/tests/**", "**/*.test.ts", "**/*.test.tsx", "**/Cargo.toml", "**/package.json"]
+
+[[tasks]]
+id = "python-react-implement-health-version"
+kind = "implement"
+language = "python"
+generate = "python3 -I {suite_dir}/../harness/generate.py python-react-implement-health-version {dir} {hidden}"
+text = "Add version \"0.1.0\" to the JSON returned by GET /api/health, preserving status \"ok\"."
+check = "cd backend && python3 -m unittest discover -s tests -v"
+grade = "sh {hidden}/grade.sh"
+files = ["backend/orderdesk/api/routes.py"]
+protect = ["**/tests/**", "**/*.test.ts", "**/*.test.tsx", "**/Cargo.toml", "**/package.json"]

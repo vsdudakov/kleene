@@ -1139,6 +1139,24 @@ fn spike_runs_a_discriminating_experiment_without_publishing_edits() {
 }
 
 #[test]
+fn changing_invalid_evidence_requests_cannot_keep_an_investigation_running() {
+    let tmp = tempfile::tempdir().unwrap();
+    fs::write(tmp.path().join("value.txt"), "observed value").unwrap();
+    let mut replies = vec![
+        tool_reply("plan", "plan_work", &json!({"question":"Inspect value", "steps":["read source"]})),
+        tool_reply("actual-observation", "read", &json!({"path":"value.txt"})),
+    ];
+    for id in ["read", "wrong-observation", "another-wrong-observation"] {
+        replies.push(assessment(id, "done", &json!([evidence(0, id, "observed value")])));
+    }
+    let (mut session, _) = session(tmp.path(), "false", replies);
+    let result = session.run("spike", "Inspect value.txt", &mut Recorder::default(), &Interrupt::default());
+    assert_eq!(result.status, Status::Stuck, "{result:?}");
+    assert_eq!(result.stats.model_calls, 5);
+    assert_eq!(fs::read_to_string(tmp.path().join("value.txt")).unwrap(), "observed value");
+}
+
+#[test]
 fn fix_repair_cycle_carries_the_latest_receipt_and_every_check() {
     let tmp = tempfile::tempdir().unwrap();
     fs::write(tmp.path().join("value.txt"), "0").unwrap();
@@ -1167,4 +1185,37 @@ fn fix_repair_cycle_carries_the_latest_receipt_and_every_check() {
     assert!(result.findings.unwrap().entries.is_empty());
     assert!(io.events.iter().any(|e| matches!(e, Event::StateEntered { state } if state=="repair-finding")));
     assert_eq!(io.events.iter().filter(|e| matches!(e, Event::RunFinished { .. })).count(), 1);
+}
+
+#[test]
+fn maintenance_selects_its_own_check_and_does_not_repair_unrelated_failures() {
+    let tmp = tempfile::tempdir().unwrap();
+    fs::write(tmp.path().join("ru.txt"), "Save\n").unwrap();
+    fs::write(tmp.path().join("auth.test"), "PREEXISTING AUTH FAILURE\n").unwrap();
+    let targeted = "grep -q 'Сохранить' ru.txt";
+    let replies = vec![
+        Reply { content: json!({"files":["ru.txt"],"acceptance":["Save is translated to Russian"],"check":targeted,"approach":"change","reason":"Checks the UI label; authentication is unrelated"}).to_string(), ..Reply::default() },
+        Reply { content: r#"[{"goal":"Translate label","files":["ru.txt"]}]"#.into(), ..Reply::default() },
+        Reply { tool_calls: vec![call("edit", "edit", &json!({"path":"ru.txt","old":"Save","new":"Сохранить"}))], ..Reply::default() },
+        Reply { content: "Translated the label.".into(), ..Reply::default() },
+        Reply { tool_calls: vec![call("review", "report_findings", &json!({"findings":[]}))], ..Reply::default() },
+    ];
+    let mut cfg = config(tmp.path(), "unused");
+    cfg.check = None;
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let model = Scripted { replies: Mutex::new(replies), seen: Arc::clone(&seen) };
+    let mut session = Session::with_parts(cfg, Box::new(model), Arc::new(NoIndex), vec![]);
+    let mut io = Recorder::default();
+    let result = session.run(
+        "fix",
+        "Review all UI strings without Russian translation and fix them",
+        &mut io,
+        &Interrupt::default(),
+    );
+    assert_eq!(result.status, Status::Done, "{result:?}");
+    assert_eq!(fs::read_to_string(tmp.path().join("auth.test")).unwrap(), "PREEXISTING AUTH FAILURE\n");
+    assert_eq!(result.files_changed, ["ru.txt"]);
+    assert!(result.checks.iter().all(|c| c.command == targeted));
+    assert!(io.events.iter().any(|e| matches!(e, Event::StateEntered { state } if state == "task-scope / plan")));
+    assert!(!io.events.iter().any(|e| matches!(e, Event::ToolStarted { title } if title.contains("cargo test"))));
 }

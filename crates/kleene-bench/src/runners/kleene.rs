@@ -83,7 +83,7 @@ impl InProcess {
             mode: Mode::Auto,
             instructions: Vec::new(),
             command_dirs: Vec::new(),
-            settings_files: Vec::new(),
+            settings_files: vec![dir.join(".kleene/settings.json")],
             replay_reasoning: false,
             web: false,
             sandbox: None,
@@ -146,11 +146,11 @@ impl Runner for InProcess {
         let metrics = Metrics::from_events(&events);
         match result {
             Some(r) => AgentRun {
-                answer: format!("{}\n{}", r.answer, r.summary),
+                answer: answer_of(&r),
                 gave_up: r.status != Status::Done,
                 reported_done: Some(r.status == Status::Done),
                 timed_out,
-                crash: (r.status == Status::Failed).then(|| r.reason.clone().unwrap_or_default()),
+                crash: crash_reason(&r),
                 metrics,
             },
             None => AgentRun { timed_out: true, metrics, ..AgentRun::default() },
@@ -243,12 +243,55 @@ impl Runner for Process {
             _ => None,
         });
         AgentRun {
-            answer: result.as_ref().map(|r| format!("{}\n{}", r.answer, r.summary)).unwrap_or_default(),
+            answer: result.as_ref().map(answer_of).unwrap_or_default(),
             gave_up: result.as_ref().is_none_or(|r| r.status != Status::Done),
             reported_done: result.as_ref().map(|r| r.status == Status::Done),
             timed_out: out.ended == kleene_core::process::Ended::TimedOut,
-            crash: result.is_none().then(|| format!("no result ({})", out.status())),
+            crash: result
+                .as_ref()
+                .and_then(crash_reason)
+                .or_else(|| result.is_none().then(|| format!("no result ({})", out.status()))),
             metrics: Metrics::from_events(&events),
         }
+    }
+}
+
+fn answer_of(result: &kleene_core::events::RunResult) -> String {
+    let findings = result.findings.as_ref().map_or_else(String::new, |findings| {
+        findings
+            .entries
+            .iter()
+            .map(|f| {
+                format!("{}:{} {:?}: {}", f.proposal.path, f.proposal.line, f.proposal.severity, f.proposal.message)
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    });
+    format!("{}\n{}\n{}", result.answer, result.summary, findings)
+}
+
+fn crash_reason(result: &kleene_core::events::RunResult) -> Option<String> {
+    let reason = result.reason.as_deref().unwrap_or_default();
+    (result.status == Status::Failed
+        || (result.stats.model_calls == 0 && reason.contains("Cannot reach model server:")))
+    .then(|| reason.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn nested_transport_failure_is_not_graded_as_a_missed_task() {
+        let result: kleene_core::events::RunResult = serde_json::from_value(serde_json::json!({
+            "run":"fixture", "flow":"fix", "status":"stuck",
+            "reason":"subprocess: Cannot reach model server: connection refused",
+            "summary":"", "answer":"", "files_changed":[],
+            "stats":{"elapsed_ms":1,"model_calls":0,"tool_calls":0,"tokens_sent":0,"tokens_received":0}
+        }))
+        .unwrap();
+        assert!(crash_reason(&result).unwrap().contains("Cannot reach model server"));
+        let mut ordinary = result;
+        ordinary.reason = Some("Required evidence is missing".into());
+        assert!(crash_reason(&ordinary).is_none());
     }
 }

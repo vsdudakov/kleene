@@ -214,6 +214,27 @@ impl Engine<'_> {
                 contract.inputs, contract.action, contract.outputs
             ));
         }
+        if step.tools.iter().any(|name| name == "assess_result") {
+            let investigation = &run.context.investigation;
+            let steps = investigation.steps.iter().enumerate().map(|(index, goal)| {
+                serde_json::json!({"step":index,"goal":goal,"covered":investigation.covered.contains(&index)})
+            }).collect::<Vec<_>>();
+            instruction.push_str(&format!(
+                "Accepted plan (indices are immutable): {}. To finish, cite evidence for every uncovered step. One observation may support multiple steps when each interpretation explains why.\n",
+                serde_json::json!(steps)
+            ));
+            let observations = run
+                .context
+                .investigation
+                .observations
+                .iter()
+                .map(|o| serde_json::json!({"call_id":o.id,"tool":o.tool,"ok":o.ok}))
+                .collect::<Vec<_>>();
+            instruction.push_str(&format!(
+                "Evidence identifiers (copy call_id exactly, never use the tool name): {}\n",
+                serde_json::json!(observations)
+            ));
+        }
         let names = tools_of(tools);
         if names.is_empty() {
             instruction.push_str(

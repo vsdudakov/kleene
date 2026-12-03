@@ -1,0 +1,10 @@
+.kleene/
+__pycache__/
+.pytest_cache/
+.venv/
+node_modules/
+dist/
+target/
+*.sqlite3
+.env
+workspaces/

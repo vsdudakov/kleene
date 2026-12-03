@@ -127,7 +127,16 @@ pub(crate) fn python(dir: &Path, text: &str) -> Vec<Vec<PathBuf>> {
                 base.push("..");
             }
             let path = base.join(module[dots..].replace('.', "/"));
-            vec![path.with_extension("py"), path.join("__init__.py")]
+            let mut candidates = vec![path.with_extension("py"), path.join("__init__.py")];
+            if dots == 0 {
+                // Monorepos commonly place a Python package under backend/ or
+                // services/api/, rather than at the Git repository root.
+                for ancestor in dir.ancestors().filter(|p| !p.as_os_str().is_empty()) {
+                    let nested = ancestor.join(&path);
+                    candidates.extend([nested.with_extension("py"), nested.join("__init__.py")]);
+                }
+            }
+            candidates
         })
         .collect()
 }
@@ -178,6 +187,27 @@ mod tests {
             fs::write(full, text).unwrap();
         }
         tmp
+    }
+
+    #[test]
+    fn python_absolute_imports_resolve_from_nested_application_roots() {
+        let tmp = project(&[
+            ("backend/orderdesk/api/routes.py", "from orderdesk.services.orders import create\n"),
+            ("backend/orderdesk/services/orders.py", "from orderdesk.domain.pricing import total\n"),
+            ("backend/orderdesk/domain/pricing.py", "def total(): return 1\n"),
+        ]);
+        assert_eq!(
+            closure_with(
+                &crate::languages::Registry::default(),
+                tmp.path(),
+                vec!["backend/orderdesk/api/routes.py".into()]
+            ),
+            [
+                "backend/orderdesk/api/routes.py",
+                "backend/orderdesk/services/orders.py",
+                "backend/orderdesk/domain/pricing.py"
+            ]
+        );
     }
 
     #[test]
