@@ -38,7 +38,7 @@ to = "work"
 
 [[rules]]
 from = "work"
-when = "turns >= 50 | loops >= 3"
+when = "loops >= 3"
 to = "wrap"
 note = "Stop here. Say what you did and what remains."
 

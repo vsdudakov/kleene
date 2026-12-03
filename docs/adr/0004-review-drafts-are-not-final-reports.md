@@ -44,3 +44,22 @@ rejecting a bad report does not mean the review task succeeded. Complex reviews
 can still fail to finish after repeated evidence requests. A formatting mismatch
 must be tested separately from a missed defect so it is not misdiagnosed as a
 model-quality failure.
+
+## Addendum: 2026-12-03 — scope and prompt budgets
+
+When no diff exists, discovery resolves the requested feature using the current
+request and available reference context. Only the explicit proposal
+`{"changes_only":true}` permits completion without files. An empty or unresolved
+code scope stops incomplete, rather than reporting that no changes need review.
+
+Prompt selection does not reduce the assigned review. Splitting considers the
+complete input, and any omitted hunks trigger separate file reviews even below
+the usual file-count threshold. Both local calls and delegated units cover the
+complete file list. A delegated review on a clean checkout reads its assigned
+files directly, without rediscovering the feature. Incomplete file responses,
+missing evidence, missing child results or unsuccessful children prevent a
+successful parent report.
+
+These contracts are tested with scripted models, including a Russian review,
+a question about its empty report, and a request to review the related code
+again. They do not establish review accuracy for a particular model.

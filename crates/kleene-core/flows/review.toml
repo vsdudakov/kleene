@@ -1,21 +1,18 @@
-# A review: the harness gathers the changes (a GitHub pull request the task
-# links, else uncommitted, else the branch against its base) and the code they
-# touch. A change of more than three files is reviewed a file at a time.
-# The model answers from that in one call when it is enough (fast); when
-# it asks for more code, it gets read tools for as long as it needs. The
-# harness checks each finding's citation against the source and publishes
-# what holds.
 name = "review"
 system = "review.md"
 context = ["instructions", "repo_map", "memory"]
-start = "diff"
+start = "message"
+
+[states.message]
+step = "harness:message"
 
 [states.diff]
 step = "harness:gather_diff"
 
 # Nothing changed: the review is of the code the request names. The model
 # explores to find it (read-only), then lists its files; the harness puts
-# them in front of the review whole. A request about changes lists none.
+# them in front of the review whole. Only an explicit changes-only scope can
+# finish with no files; an unresolved code scope is incomplete.
 [states.scope]
 step = "model"
 tools = ["search", "symbol", "usages", "outline", "read"]
@@ -73,20 +70,19 @@ budget = 65536
 step = "harness:audit_review"
 
 [[rules]]
-from = "diff"
-when = "diff.empty"
+from = "message"
 to = "scope"
 
 [[rules]]
 from = "scope"
-when = "model.called_tools & turns < 10 & loops < 3"
+when = "model.called_tools & !discovery.stalled & loops < 3"
 to = "scope"
 
 [[rules]]
 from = "scope"
 when = "model.called_tools"
 to = "scope_now"
-note = "Stop looking now. Answer with the JSON list of the files to review and nothing else."
+note = "Scope discovery is no longer finding new files. This phase only selects the review scope; the next phase inspects the code in full. Return the JSON list of relevant files already discovered. Do not keep reviewing inside discovery."
 
 [[rules]]
 from = "scope"
@@ -98,12 +94,17 @@ to = "scope_files"
 
 [[rules]]
 from = "scope_files"
-when = "diff.empty"
-to = "done"
+when = "scope.changes"
+to = "diff"
 
 [[rules]]
 from = "scope_files"
 to = "context"
+
+[[rules]]
+from = "diff"
+when = "diff.empty"
+to = "done"
 
 [[rules]]
 from = "diff"
@@ -119,6 +120,12 @@ from = "context"
 to = "review"
 
 # Each file was reviewed by an agent of its own and checked there.
+[[rules]]
+from = "files"
+when = "model.needs"
+to = "read"
+note = "Read the dependencies requested by the file review, then finish its candidates."
+
 [[rules]]
 from = "files"
 when = "review.reported"
@@ -146,12 +153,12 @@ note = "You already made that exact call; its result is above. Read something el
 
 [[rules]]
 from = "read"
-when = "model.called_tools & turns < 30 & loops < 3"
+when = "model.called_tools & loops < 3"
 to = "read"
 
 [[rules]]
 from = "read"
-when = "model.needs & !model.called_tools & turns < 30"
+when = "model.needs & !model.called_tools"
 to = "read"
 note = "Read that code yourself with your tools, then write the review."
 
@@ -168,6 +175,12 @@ to = "audit"
 [[rules]]
 from = "write"
 to = "audit"
+
+[[rules]]
+from = "audit"
+when = "model.needs"
+to = "read"
+note = "Fetch the evidence requested by the report validator before completing the review."
 
 [[rules]]
 from = "audit"

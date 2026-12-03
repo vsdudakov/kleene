@@ -44,3 +44,20 @@ Routing costs a model call but does not need a separate keyword list per languag
 A valid enum value can still be the wrong choice; end-to-end tasks must exercise
 `auto`, not only explicit flows. Unclear requests can ask for clarification
 without granting tools to the conversational response.
+
+## Addendum: 2026-12-03 — preserve references across routed workflows
+
+The classifier and an automatically selected non-chat workflow receive the same
+bounded recent conversation (up to eight text messages, 1,500 characters each).
+The workflow receives it as reference context before the unchanged current
+request. Tool calls, tool results, private review drafts and file visibility are
+not transferred. Child units keep their explicitly assigned scope.
+
+Routed results retain engine-owned flow, terminal status, report presence and
+stop reason alongside the report. A completed empty review is distinguished
+from an absent report; the reply prompt must not reinterpret zero confirmed
+findings as an interrupted run or as proof that the code has no defects.
+
+## 2026-12-03: canonical development commands
+
+[ADR 0007](0007-development-workflows-and-mcp-operations.md) replaces the workflow enum with chat, review, spike, fix, implement, git and service. Explicit commands use the same execution paths and record final results for follow-up conversation. The separate keyword-based task planner is removed.

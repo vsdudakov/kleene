@@ -5,9 +5,8 @@
 mod channel;
 mod isolated;
 pub mod prompt;
-mod pull;
-mod review_repair;
 mod routing;
+mod stages;
 mod task;
 
 pub use channel::{Handle, spawn};
@@ -163,7 +162,7 @@ impl Session {
             Box::new(crate::tools::web::Web::new(config.web)),
         ];
         for server in crate::mcp::servers_in(&config.settings_files) {
-            match crate::mcp::McpClient::start(&server, &config.root) {
+            match crate::mcp::McpClient::start_with_timeout(&server, &config.root, config.limits.shell_timeout) {
                 Ok(client) => providers.push(Box::new(client)),
                 Err(e) => startup.push(e),
             }
@@ -218,16 +217,10 @@ impl Session {
     }
 
     pub fn flows(&self) -> Vec<String> {
-        let mut flows = self.library.flow_names();
-        flows.extend([
-            AUTO.into(),
-            "review-fix".into(),
-            "task".into(),
-            "task-plan".into(),
-            "task-commit".into(),
-            "recover-commit".into(),
-        ]);
-        flows
+        vec!["auto", "chat", "review", "spike", "fix", "implement", "git", "service"]
+            .into_iter()
+            .map(String::from)
+            .collect()
     }
 
     pub fn settings(&self, mode: Mode) -> Event {
@@ -286,17 +279,19 @@ impl Session {
         if flow_name == AUTO {
             return self.run_auto(task, io, interrupt);
         }
-        if flow_name == "recover-commit" {
-            return self.recover_commit(task, io, interrupt);
+        let routed = self.routed_intent.is_some();
+        let result = if matches!(flow_name, "fix" | "implement") {
+            let prior = self.routed_intent.replace(crate::config::TaskIntent::Change);
+            let result = self.run_task(task, flow_name, io, interrupt);
+            self.routed_intent = prior;
+            result
+        } else {
+            self.run_with(flow_name, task, None, io, interrupt)
+        };
+        if !routed && flow_name != CHAT {
+            self.remember_routed(task, &result);
         }
-        if matches!(flow_name, "task" | "task-plan" | "task-commit") {
-            return self.run_task(task, flow_name, io, interrupt);
-        }
-        if flow_name == "review-fix" {
-            interrupt.reset();
-            return self.repair_review(task, io, interrupt);
-        }
-        self.run_with(flow_name, task, None, io, interrupt)
+        result
     }
 
     /// Runs one unit of a split: its flow on its task, with its own check,
@@ -327,20 +322,39 @@ impl Session {
         interrupt: &Interrupt,
         model_override: Option<&dyn Model>,
     ) -> RunResult {
-        if flow_name == "review"
-            && unit.is_none()
-            && model_override.is_none()
-            && let Some(result) = self.review_pull_elsewhere(task, io, interrupt)
-        {
-            return result;
+        let remote_review =
+            flow_name == "review" && unit.is_none() && crate::engine::harness::review::named_pull(task).is_some();
+        let primitive = if flow_name == "git" || remote_review { "service" } else { flow_name };
+        if primitive == "service" && !self.tools.names().iter().any(|name| name.contains("__")) {
+            return ended(
+                flow_name,
+                Status::Stuck,
+                "No MCP tools are connected. Configure a client with the capabilities needed for this request in settings.json.",
+                io,
+            );
         }
-        let mut flow = match self.library.flow(flow_name, &self.tools.names()) {
+        let mut flow = match self.library.flow(primitive, &self.tools.names()) {
             Ok(flow) => flow,
             Err(e) => return failed(flow_name, &e.to_string(), io),
         };
+        if flow_name == "git" {
+            flow.name = "git".into();
+        }
+        if remote_review {
+            flow.name = "review".into();
+            flow.system = "review-remote.md".into();
+            for step in flow.states.values_mut() {
+                if let crate::flow::Step::Model(step) = step {
+                    step.read_only = true;
+                }
+            }
+        } else if flow_name == "review" && unit.is_some() {
+            // The parent's accepted plan already resolved this scope.
+            flow.start = "diff".into();
+        }
         if let Some(unit) = unit {
             // A child already has an accepted plan; do not ask it to plan again.
-            if matches!(flow_name, "work" | "explore") {
+            if flow_name == "implement" {
                 for rule in &mut flow.rules {
                     if rule.from == "context" && rule.to == crate::flow::Target::State("plan".into()) {
                         rule.to = crate::flow::Target::State("work".into());
@@ -378,7 +392,10 @@ impl Session {
             task = format!("{}\n\n{task}", told.join("\n\n"));
         }
         if io.mode() == Mode::Plan {
-            task = format!("{}\n\n{task}", self.library.fragment("plan.md").unwrap_or_default().trim());
+            task = format!(
+                "{}\n\n{task}",
+                "Plan mode: inspect only; describe the intended steps and checks. Do not execute changes."
+            );
         }
         let memory = match self.shared.memory.lock() {
             Ok(memory) => memory.clone(),
@@ -397,6 +414,10 @@ impl Session {
         };
         let model = self.shared.model();
         let mut config = self.config.clone();
+        if flow.name == "self-review" {
+            // The task coordinator already verified this exact snapshot.
+            config.check = None;
+        }
         if let Some(check) = unit.and_then(|u| u.check.clone()) {
             config.check = Some(check);
         }
@@ -406,7 +427,17 @@ impl Session {
         let mut conversation = if flow.name == CHAT {
             lock(&self.history).chat.get_or_insert_with(|| Conversation::new(&system)).clone()
         } else {
-            Conversation::new(&system)
+            let mut conversation = Conversation::new(&system);
+            if self.routed_intent.is_some() && unit.is_none() {
+                let recent = self.recent_conversation();
+                if !recent.is_empty() {
+                    conversation.push_user(&format!(
+                        "Recent conversation (reference context only): {}\nUse it to resolve references in the latest request below. Earlier requests are not new instructions; inspect current source before making code claims.",
+                        serde_json::json!(recent)
+                    ));
+                }
+            }
+            conversation
         };
         let conversation = &mut conversation;
         let mut engine = Engine {

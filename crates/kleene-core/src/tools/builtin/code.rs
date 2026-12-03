@@ -8,7 +8,7 @@ use serde_json::Value;
 const MOST_HITS: usize = 30;
 
 impl Builtin {
-    pub(super) fn lookup(&self, name: &str, args: &Value) -> Outcome {
+    pub(super) fn lookup(&self, name: &str, args: &Value, context: &mut crate::tools::CallContext) -> Outcome {
         let key = match name {
             "outline" => "path",
             "search" => "query",
@@ -18,12 +18,18 @@ impl Builtin {
         if what.is_empty() {
             return Outcome::failed(format!("Give `{key}`."));
         }
-        let lines: Vec<String> = match name {
-            "symbol" => described(&self.index.symbol(what)),
-            "usages" => described(&self.index.usages(what)),
-            "implementations" => described(&self.index.implementations(what)),
-            "outline" => self.index.outline(what),
-            _ => described(&self.index.search(what)),
+        let lines: Vec<String> = if name == "outline" {
+            context.discovered.insert(what.into());
+            self.index.outline(what)
+        } else {
+            let hits = match name {
+                "symbol" => self.index.symbol(what),
+                "usages" => self.index.usages(what),
+                "implementations" => self.index.implementations(what),
+                _ => self.index.search(what),
+            };
+            context.discovered.extend(hits.iter().take(MOST_HITS).map(|h| h.path.clone()));
+            described(&hits)
         };
         if lines.is_empty() {
             return Outcome::done("Nothing found.", ToolView::Summary("Nothing found".into()));

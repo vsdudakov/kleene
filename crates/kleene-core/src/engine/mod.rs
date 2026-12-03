@@ -65,8 +65,6 @@ pub(crate) struct Run<'c> {
     pub no_source: Option<String>,
     pub review_report: Option<String>,
     pub pipeline: Option<pipeline::Pipeline>,
-    pub audit_complete: Option<bool>,
-    pub audit_report: Option<String>,
     pub id: String,
     pub task: String,
     pub check: Option<String>,
@@ -115,10 +113,7 @@ impl Engine<'_> {
     ) -> RunResult {
         let started = Instant::now();
         let id = run_id(&flow.name);
-        let bounded = flow.pipeline.as_ref().map_or_else(
-            || self.interrupt.clone(),
-            |policy| self.interrupt.with_timeout(Duration::from_secs(policy.max_seconds)),
-        );
+        let bounded = self.interrupt.clone();
         let mut context = CallContext::new(bounded.clone());
         context.shown = std::mem::take(&mut conversation.shown);
         let pipeline = flow.pipeline.clone().map(|p| {
@@ -136,8 +131,6 @@ impl Engine<'_> {
             no_source: None,
             review_report: None,
             pipeline,
-            audit_complete: None,
-            audit_report: None,
             log: RunLog::open(self.config.runs_dir.as_deref(), &id),
             id,
             task: task.to_string(),
@@ -309,12 +302,6 @@ impl Engine<'_> {
             run.facts.next_step();
             match &rule.to {
                 Target::Done => {
-                    if run.audit_complete == Some(false) {
-                        return (
-                            Status::Stuck,
-                            Some("Partial audit: some inputs or candidate chunks were not covered.".into()),
-                        );
-                    }
                     if let Some(p) = &run.pipeline {
                         let checked = crate::artifacts::snapshot::Snapshot::capture(&self.config.root)
                             .map_err(|e| Stop::Stuck(e.to_string()))

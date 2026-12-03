@@ -13,6 +13,7 @@ pub const DEFAULT_MODEL: &str = "inkling-2-mini";
 
 #[allow(clippy::struct_excessive_bools)]
 pub struct Choices {
+    pub limits: Limits,
     pub root: PathBuf,
     pub effort: Effort,
     pub context_tokens: usize,
@@ -40,7 +41,7 @@ pub fn config(choices: Choices) -> Config {
         },
         effort: choices.effort,
         budget: Budget { context_tokens: choices.context_tokens, ..Budget::default() },
-        limits: Limits::default(),
+        limits: choices.limits,
         memory: MemoryDirs::for_project(&home, &root),
         flow_dirs: flow_dirs(&home, &root),
         runs_dir: Some(root.join(".kleene/runs")),

@@ -7,7 +7,7 @@ use crate::flow::pipeline::{Acceptance, Policy};
 use crate::subprocess::{Port, SnapshotRequirement, publish_observation};
 use crate::workspace::paths::{PROTECTED_TESTS, glob_match};
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeSet, time::Instant};
+use std::collections::BTreeSet;
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Evidence {
@@ -27,7 +27,6 @@ pub struct Evidence {
 pub(crate) struct Pipeline {
     pub evidence: Evidence,
     pub policy: Policy,
-    pub started: Instant,
     pub idle: usize,
     model_role: Option<crate::flow::ModelRole>,
     seen: BTreeSet<String>,
@@ -50,7 +49,6 @@ impl Pipeline {
                 protected: Vec::new(),
             },
             policy,
-            started: Instant::now(),
             idle: 0,
             model_role: None,
             seen: BTreeSet::new(),
@@ -317,13 +315,8 @@ fn is_check_input(path: &str) -> bool {
 impl Engine<'_> {
     pub(super) fn pipeline_before(&self, step: &Step, run: &mut Run<'_>) -> Result<(), Stop> {
         let Some(p) = &mut run.pipeline else { return Ok(()) };
-        let model_budget_exhausted = u64::from(run.stats.model_calls) >= p.policy.max_calls
-            || run.stats.tokens_sent + run.stats.tokens_received >= p.policy.max_tokens
-            || p.idle >= p.policy.max_no_progress;
-        if p.started.elapsed().as_secs() >= p.policy.max_seconds
-            || (matches!(step, Step::Model(_)) && model_budget_exhausted)
-        {
-            return Err(stuck("pipeline task budget exhausted"));
+        if matches!(step, Step::Model(_)) && p.idle >= self.config.limits.no_progress {
+            return Err(stuck("repair made no progress; investigate the remaining cause"));
         }
         let current = Snapshot::capture(&self.config.root).map_err(stuck)?;
         p.pins_match(&current)?;
@@ -362,16 +355,7 @@ mod tests {
     use super::*;
     use crate::process::{Ended, Output};
     fn policy() -> Policy {
-        Policy {
-            acceptance: Acceptance::Repair,
-            min_mutants: 1,
-            mutation_percent: 100,
-            version: 1,
-            max_calls: 16,
-            max_tokens: 10000,
-            max_seconds: 60,
-            max_no_progress: 4,
-        }
+        Policy { acceptance: Acceptance::Repair, min_mutants: 1, mutation_percent: 100, version: 1 }
     }
     #[test]
     fn generated_probe_runtime_errors_do_not_pin_a_false_reproduction() {
@@ -451,10 +435,6 @@ system = "fix.md"
 start = "edit"
 [pipeline]
 version = 1
-max_calls = 4
-max_tokens = 1000
-max_seconds = 60
-max_no_progress = 2
 [states.edit]
 step = "model"
 tools = ["edit"]

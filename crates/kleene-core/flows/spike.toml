@@ -1,0 +1,76 @@
+name = "spike"
+system = "spike.md"
+context = ["instructions", "repo_map", "memory"]
+start = "context"
+[states.context]
+step = "harness:context"
+[states.plan]
+step = "model"
+tools = ["list_clients", "plan_work"]
+read_only = true
+effort = "medium"
+max_tokens = 4096
+[states.inspect]
+step = "model"
+tools = ["read", "search", "symbol", "usages", "implementations", "outline", "shell", "*__*"]
+read_only = true
+effort = "high"
+max_tokens = 8192
+[states.assess]
+step = "model"
+tools = ["assess_result"]
+read_only = true
+effort = "high"
+max_tokens = 8192
+[states.experiment]
+step = "model"
+tools = ["experiment"]
+effort = "high"
+max_tokens = 8192
+[[rules]]
+from = "context"
+to = "plan"
+[[rules]]
+from = "plan"
+when = "work.planned"
+to = "inspect"
+[[rules]]
+from = "plan"
+when = "tries >= 3"
+to = "stuck"
+[[rules]]
+from = "plan"
+to = "plan"
+require_tool = true
+note = "Discover the connected tools if needed, then record plan_work. Do not execute the task yet."
+[[rules]]
+from = "inspect"
+to = "assess"
+require_tool = true
+note = "Assess the last observations. Cite actual tool call IDs and exact output quotes. Continue only with a new discriminating question; do not replace missing evidence with prose."
+[[rules]]
+from = "assess"
+when = "work.done"
+to = "done"
+[[rules]]
+from = "assess"
+when = "work.blocked | loops >= 3"
+to = "stuck"
+[[rules]]
+from = "assess"
+when = "work.experiment"
+to = "experiment"
+[[rules]]
+from = "experiment"
+to = "assess"
+require_tool = true
+note = "Interpret the experiment's exit and output. Distinguish reproduction from infrastructure failure."
+[[rules]]
+from = "assess"
+when = "work.continue"
+to = "inspect"
+[[rules]]
+from = "assess"
+to = "assess"
+require_tool = true
+note = "Use assess_result: done only when every planned step has evidence; blocked when tools, data or authorization are missing."

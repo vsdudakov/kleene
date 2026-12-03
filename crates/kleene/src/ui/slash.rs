@@ -11,7 +11,11 @@ pub struct Slash {
 
 pub const COMMANDS: &[Slash] = &[
     Slash { name: "/fix", args: "[task]", about: "run the check and fix what fails" },
-    Slash { name: "/review", args: "[base]", about: "review the changes (uncommitted, else the branch)" },
+    Slash { name: "/review", args: "[description | PR | --base ref]", about: "review changes or described code" },
+    Slash { name: "/spike", args: "<description>", about: "investigate a bug with evidence and experiments" },
+    Slash { name: "/implement", args: "<description>", about: "implement, verify and self-review a feature" },
+    Slash { name: "/git", args: "<request>", about: "perform a Git operation through MCP" },
+    Slash { name: "/service", args: "<request>", about: "query or operate a connected MCP service" },
     Slash { name: "/run", args: "<flow> <task>", about: "run another flow" },
     Slash {
         name: "/bg",
@@ -77,13 +81,26 @@ pub fn parse(text: &str) -> Option<Parsed> {
     let start = |flow: &str, task: &str| Parsed::Core(Command::Start { flow: flow.into(), task: task.into() });
     Some(match name {
         "/fix" => start("fix", if rest.is_empty() { DEFAULT_FIX } else { rest }),
-        "/review" => start("review", &crate::review_task((!rest.is_empty()).then_some(rest))),
+        "/review" if rest.is_empty() => start("review", &crate::review_task(None)),
+        "/review" if rest.starts_with("--base") => match rest
+            .strip_prefix("--base ")
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.contains(char::is_whitespace))
+        {
+            Some(base) => start("review", &crate::review_task(Some(base))),
+            None => Parsed::Usage("Usage: /review --base <ref>".into()),
+        },
+        "/review" => start("review", rest),
+        "/spike" | "/implement" | "/git" | "/service" if rest.is_empty() => {
+            Parsed::Usage(format!("Usage: {name} <description>"))
+        }
+        "/spike" | "/implement" | "/git" | "/service" => start(&name[1..], rest),
         "/run" => match rest.split_once(char::is_whitespace) {
             Some((flow, task)) => start(flow, task.trim()),
             None => Parsed::Usage("Usage: /run <flow> <task>".into()),
         },
         "/bg" if rest.is_empty() => Parsed::Usage("Usage: /bg <task>".into()),
-        "/bg" => Parsed::Background(Command::Start { flow: "chat".into(), task: rest.into() }),
+        "/bg" => Parsed::Background(Command::Start { flow: "auto".into(), task: rest.into() }),
         "/agents" => Parsed::Agents,
         "/resume" if rest.is_empty() => Parsed::Core(Command::ListSessions),
         "/resume" => Parsed::Core(Command::Resume { id: Some(rest.into()) }),
@@ -132,7 +149,7 @@ mod tests {
         assert!(matches!(parse("/effort unknown"), Some(Parsed::Usage(_))));
         assert_eq!(parse("/model"), Some(Parsed::Core(Command::ListModels)));
         assert_eq!(
-            parse("/review main"),
+            parse("/review --base main"),
             Some(Parsed::Core(Command::Start {
                 flow: "review".into(),
                 task: "Review the changes against main.".into()
@@ -140,7 +157,7 @@ mod tests {
         );
         assert_eq!(parse("/quit"), Some(Parsed::Exit));
         assert_eq!(
-            parse("/review main &"),
+            parse("/review --base main &"),
             Some(Parsed::Background(Command::Start {
                 flow: "review".into(),
                 task: "Review the changes against main.".into()
@@ -148,7 +165,7 @@ mod tests {
         );
         assert_eq!(
             parse("/bg look at the parser"),
-            Some(Parsed::Background(Command::Start { flow: "chat".into(), task: "look at the parser".into() }))
+            Some(Parsed::Background(Command::Start { flow: "auto".into(), task: "look at the parser".into() }))
         );
         assert_eq!(parse("/agents"), Some(Parsed::Agents));
         assert_eq!(

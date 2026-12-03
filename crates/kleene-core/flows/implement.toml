@@ -2,8 +2,8 @@
 # files each touches); the harness checks the plan and runs independent units
 # in parallel when it pays. Otherwise the model does the task itself, like a
 # chat turn: every tool until it answers, then the check.
-name = "work"
-system = "chat.md"
+name = "implement"
+system = "implement.md"
 context = ["instructions", "repo_map", "memory"]
 start = "context"
 
@@ -16,7 +16,7 @@ step = "harness:context"
 step = "model"
 tools = ["search", "literals", "matches", "outline", "read", "symbol", "usages"]
 read_only = true
-prompt = "work-plan.md"
+prompt = "implement-plan.md"
 effort = "medium"
 max_tokens = 4096
 
@@ -57,7 +57,7 @@ to = "plan"
 
 [[rules]]
 from = "plan"
-when = "model.called_tools & turns < 12 & loops < 3"
+when = "model.called_tools & loops < 3"
 to = "plan"
 
 [[rules]]
@@ -91,7 +91,7 @@ to = "done"
 
 [[rules]]
 from = "work"
-when = "turns >= 50 | loops >= 3"
+when = "loops >= 3"
 to = "wrap"
 note = "Stop here. Say what you did and what remains."
 

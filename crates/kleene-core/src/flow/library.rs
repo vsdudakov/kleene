@@ -6,36 +6,28 @@ use std::fs;
 use std::path::PathBuf;
 
 const BUILT_IN_FLOWS: &[(&str, &str)] = &[
-    ("refactor", include_str!("../../flows/refactor.toml")),
-    ("docs", include_str!("../../flows/docs.toml")),
-    ("fix", include_str!("../../flows/fix.toml")),
-    ("fix-pipeline", include_str!("../../flows/fix-pipeline.toml")),
-    ("fix-finding", include_str!("../../flows/fix-finding.toml")),
-    ("test-write", include_str!("../../flows/test-write.toml")),
-    ("review-findings", include_str!("../../flows/review-findings.toml")),
     ("chat", include_str!("../../flows/chat.toml")),
+    ("fix", include_str!("../../flows/fix.toml")),
+    ("implement", include_str!("../../flows/implement.toml")),
     ("review", include_str!("../../flows/review.toml")),
-    ("work", include_str!("../../flows/work.toml")),
-    ("explore", include_str!("../../flows/explore.toml")),
-    ("audit", include_str!("../../flows/audit.toml")),
+    ("self-review", include_str!("../../flows/self-review.toml")),
+    ("service", include_str!("../../flows/service.toml")),
+    ("spike", include_str!("../../flows/spike.toml")),
 ];
 
 const BUILT_IN_FRAGMENTS: &[(&str, &str)] = &[
-    ("docs.md", include_str!("../../prompts/docs.md")),
-    ("fix.md", include_str!("../../prompts/fix.md")),
+    ("implement.md", include_str!("../../prompts/implement.md")),
+    ("review-remote.md", include_str!("../../prompts/review-remote.md")),
     ("chat.md", include_str!("../../prompts/chat.md")),
+    ("fix.md", include_str!("../../prompts/fix.md")),
+    ("implement-plan.md", include_str!("../../prompts/implement-plan.md")),
     ("reply.md", include_str!("../../prompts/reply.md")),
-    ("plan.md", include_str!("../../prompts/plan.md")),
-    ("review.md", include_str!("../../prompts/review.md")),
-    ("work-plan.md", include_str!("../../prompts/work-plan.md")),
-    ("explore-plan.md", include_str!("../../prompts/explore-plan.md")),
     ("reproduce.md", include_str!("../../prompts/reproduce.md")),
-    ("reproduce-pipeline.md", include_str!("../../prompts/reproduce-pipeline.md")),
-    ("test-write.md", include_str!("../../prompts/test-write.md")),
-    ("review-findings.md", include_str!("../../prompts/review-findings.md")),
+    ("review.md", include_str!("../../prompts/review.md")),
     ("review-scope.md", include_str!("../../prompts/review-scope.md")),
-    ("audit-plan.md", include_str!("../../prompts/audit-plan.md")),
-    ("audit-judge.md", include_str!("../../prompts/audit-judge.md")),
+    ("self-review.md", include_str!("../../prompts/self-review.md")),
+    ("service.md", include_str!("../../prompts/service.md")),
+    ("spike.md", include_str!("../../prompts/spike.md")),
 ];
 
 pub struct Library {
@@ -90,6 +82,10 @@ mod tests {
 
     fn tools() -> Vec<String> {
         [
+            "list_clients",
+            "plan_work",
+            "assess_result",
+            "experiment",
             "read",
             "edit",
             "write",
@@ -147,7 +143,7 @@ mod tests {
         facts.checked(true);
         assert!(matches!(fix.next("check", &facts).unwrap().to, Target::Done));
         facts.set("task.asked");
-        assert_eq!(fix.next("check", &facts).unwrap().to, Target::State("reproduce".into()));
+        assert_eq!(fix.next("check", &facts).unwrap().to, Target::State("gather".into()));
     }
 
     #[test]
@@ -159,7 +155,7 @@ mod tests {
         facts.set("model.called_tools");
         facts.put("since_edit", 20);
         assert_eq!(chat.next("work", &facts).unwrap().to, Target::State("work".into()), "reading is not cut short");
-        facts.put("turns", 50);
+        facts.put("loops", 3);
         assert_eq!(
             chat.next("work", &facts).unwrap().to,
             Target::State("wrap".into()),
@@ -224,11 +220,13 @@ mod tests {
         let mut f = Facts::default();
         f.checked(true);
         f.set("task.asked");
-        assert_eq!(state(&fix.next("check", &f).unwrap().to), "reproduce");
+        assert_eq!(state(&fix.next("check", &f).unwrap().to), "gather");
         let mut f = Facts::default();
         f.set("task.asked");
         f.checked(false);
+        f.set("check.accepted");
         assert_eq!(state(&fix.next("reproduced", &f).unwrap().to), "gather", "an assertion fails: on to the fix");
+        f.unset("check.accepted");
         f.set("check.broken");
         assert_eq!(state(&fix.next("reproduced", &f).unwrap().to), "reproduce", "a build error is no reproduction");
         let mut f = Facts::default();
@@ -239,7 +237,11 @@ mod tests {
             "a test that passes reproduces nothing"
         );
         f.put("tries", 2);
-        assert_eq!(state(&fix.next("reproduced", &f).unwrap().to), "gather", "two tries, then on without one");
+        assert_eq!(
+            state(&fix.next("reproduced", &f).unwrap().to),
+            "stuck",
+            "no accepted reproduction means incomplete"
+        );
         // An operation ends after the harness showed the tree's state.
         let chat = library.flow("chat", &tools()).unwrap();
         let mut f = Facts::default();
@@ -256,7 +258,7 @@ mod tests {
         let mut f = Facts::default();
         f.set("model.called_tools");
         assert_eq!(state(&review.next("read", &f).unwrap().to), "read");
-        f.put("turns", 30);
+        f.put("loops", 3);
         assert_eq!(state(&review.next("read", &f).unwrap().to), "write", "reading is bounded, the review is not lost");
         let mut f = Facts::default();
         assert_eq!(state(&review.next("audit", &f).unwrap().to), "stuck");

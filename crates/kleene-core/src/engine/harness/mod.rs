@@ -1,6 +1,5 @@
 //! The harness steps: the work a flow gives to code instead of the model.
 
-pub mod audit;
 pub use crate::project::candidates;
 pub use crate::project::check;
 pub use crate::project::context;
@@ -62,10 +61,7 @@ impl Engine<'_> {
                 Ok(())
             }
             Harness::GatherDiff => self.gather_diff(run),
-            Harness::GatherScope => {
-                self.gather_scope(run);
-                Ok(())
-            }
+            Harness::GatherScope => self.gather_scope(run),
             Harness::GatherContext => {
                 self.gather_context(run);
                 Ok(())
@@ -86,17 +82,6 @@ impl Engine<'_> {
             }
             Harness::Audit => self.audit_review(run),
             Harness::ReviewFiles => self.review_files(run),
-            Harness::AuditReport => {
-                let text = run.audit_report.clone().unwrap_or_else(|| "Audit has no confirmed report.".into());
-                run.conversation
-                    .push_reply(&crate::model::Reply { content: text.clone(), ..crate::model::Reply::default() });
-                self.emit(run, Event::Answer { text });
-                Ok(())
-            }
-            Harness::AuditCollect => {
-                self.audit(run);
-                Ok(())
-            }
         }
     }
 

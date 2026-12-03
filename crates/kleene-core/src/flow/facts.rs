@@ -5,6 +5,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// Flags a step may set. `model.outcome:<word>` is open-ended.
 pub const FLAGS: &[&str] = &[
+    "discovery.stalled",
+    "work.planned",
+    "work.continue",
+    "work.experiment",
+    "work.done",
+    "work.blocked",
     "check.regression",
     "check.environment",
     "check.external",
@@ -24,6 +30,7 @@ pub const FLAGS: &[&str] = &[
     "person.answered",
     "person.declined",
     "diff.empty",
+    "scope.changes",
     "diff.large",
     "model.needs",
     "split.ran",
@@ -47,6 +54,7 @@ pub const FLAGS: &[&str] = &[
 /// `since_edit`: model calls since the last edit that applied (or since the
 /// start): it catches reading that never ends even when no call repeats.
 pub const COUNTERS: &[&str] = &[
+    "discovery_idle",
     "tries",
     "streak",
     "turns",

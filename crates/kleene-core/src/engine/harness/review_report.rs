@@ -93,6 +93,19 @@ impl Engine<'_> {
                 Ok((report, dropped)) => {
                     let text = render(&report, &dropped);
                     let summary = format!("{} findings retained, {} dropped; source citations checked", report.findings.len(), dropped.len());
+                    if !report.needs.is_empty() {
+                        run.review_report = Some(text.clone());
+                        let fresh = report.needs.iter().any(|need| run.told.insert(format!("review evidence: {need}")));
+                        self.emit(run, Event::ToolFinished { title: "Check review".into(), ok: false,
+                            view: ToolView::Summary(format!("Missing evidence: {}", report.needs.join(", "))) });
+                        if !fresh {
+                            return Err(Stop::Stuck(format!("Review evidence remains unresolved: {}", report.needs.join(", "))));
+                        }
+                        run.conversation.push_reply(&Reply { content: text, ..Reply::default() });
+                        run.conversation.push_user(&format!("Resolve these concrete evidence requests using your read-only tools, then reassess the candidates: {}", report.needs.join(", ")));
+                        run.facts.set("model.needs");
+                        return Ok(());
+                    }
                     self.publish(run, text, summary);
                     return Ok(());
                 }
@@ -333,7 +346,7 @@ fn render(report: &Report, dropped: &[String]) -> String {
     if !dropped.is_empty() {
         lines.push(format!("{} candidate finding(s) dropped: their citations did not hold.", dropped.len()));
     }
-    lines.push("Outcome: done".into());
+    lines.push(if report.needs.is_empty() { "Outcome: done" } else { "Outcome: stuck" }.into());
     lines.join("\n\n")
 }
 

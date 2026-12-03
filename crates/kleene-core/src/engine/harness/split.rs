@@ -180,7 +180,7 @@ impl Engine<'_> {
             proposals.iter().flat_map(|p| p.files.iter().cloned()).collect::<BTreeSet<_>>().into_iter().collect();
         let graph = Graph::build(&self.config.root, &paths, &[], self.index);
         let access = if run.read_only { Access::Read } else { Access::Write };
-        let mut units = graph.validate(&proposals, access, if run.read_only { "explore" } else { "chat" }, &paths)?;
+        let mut units = graph.validate(&proposals, access, if run.read_only { "spike" } else { "chat" }, &paths)?;
         for u in &mut units {
             u.task = format!(
                 "{}\nAssigned files: {}\nRead context: {}",

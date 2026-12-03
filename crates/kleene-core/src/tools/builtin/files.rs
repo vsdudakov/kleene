@@ -114,9 +114,20 @@ fn arg<'a>(args: &'a Value, key: &str) -> &'a str {
     args.get(key).and_then(Value::as_str).unwrap_or_default()
 }
 
-fn line_arg(args: &Value, key: &str) -> Option<usize> {
-    let v = args.get(key)?;
-    v.as_u64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok())).map(|n| n as usize)
+fn line_arg(args: &Value, key: &str) -> Result<Option<usize>, String> {
+    let Some(v) = args.get(key).filter(|v| !v.is_null()) else { return Ok(None) };
+    v.as_u64()
+        .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
+        .and_then(|n| usize::try_from(n).ok())
+        .filter(|&n| n > 0)
+        .map(Some)
+        .ok_or_else(|| format!("`{key}` must be a positive integer."))
+}
+
+/// Only complete source lines that survive the tool-result budget count as read.
+fn visible_lines(rendered: &str, budget: crate::budget::Budget, headers: usize) -> usize {
+    let clipped = budget.clip(rendered, "a narrower call");
+    rendered.lines().zip(clipped.lines()).take_while(|(a, b)| a == b).count().saturating_sub(headers)
 }
 
 impl Builtin {
@@ -138,32 +149,55 @@ impl Builtin {
             Err(why) => return Outcome::failed(why),
         };
         let Ok(text) = fs::read_to_string(&full) else { return Outcome::failed(format!("{path} is not text.")) };
+        context.discovered.insert(path.clone());
         let lines: Vec<&str> = text.lines().collect();
-        let (start, end) = (line_arg(args, "start"), line_arg(args, "end"));
-        if start.is_none() && end.is_none() {
+        let (start, end, count) = match (line_arg(args, "start"), line_arg(args, "end"), line_arg(args, "count")) {
+            (Ok(start), Ok(end), Ok(count)) => (start, end, count),
+            (Err(why), _, _) | (_, Err(why), _) | (_, _, Err(why)) => return Outcome::failed(why),
+        };
+        if end.is_some() && count.is_some() {
+            return Outcome::failed(
+                "Use `start` with either `count` (number of lines) or `end` (inclusive last line), not both.",
+            );
+        }
+        if start.is_none() && end.is_none() && count.is_none() {
             if lines.len() <= self.limits.whole_file_lines {
+                let shown = visible_lines(&text, self.budget, 0);
+                context.new_source = (shown > 0).then(|| context.source_coverage.observe(&path, &text, 1, shown));
                 context.saw(&path);
                 return Outcome::done(text.clone(), ToolView::Summary(format!("Read {} lines", lines.len())));
             }
             return self.outline_instead(&path, lines.len());
         }
-        let first = start.unwrap_or(1).max(1);
-        let last =
-            end.unwrap_or(first + self.limits.read_lines - 1).min(lines.len()).min(first + self.limits.read_lines - 1);
+        let first = start.unwrap_or(1);
         if first > lines.len() {
             return Outcome::failed(format!("{path} has {} lines.", lines.len()));
         }
-        if last < first {
-            return Outcome::failed(format!("`end` ({last}) is before `start` ({first})."));
+        if self.limits.read_lines == 0 {
+            return Outcome::failed("Range reads are disabled by the configured line limit.");
         }
+        // Some models put a line count in `end`. Recover only the impossible
+        // absolute range, keeping the requested starting point and read cap.
+        let recovered_count = end.filter(|&last| last < first);
+        let count = count.or(recovered_count).unwrap_or(self.limits.read_lines);
+        let last = match end {
+            Some(last) if last >= first => last,
+            _ => first.saturating_add(count - 1),
+        }
+        .min(lines.len())
+        .min(first.saturating_add(self.limits.read_lines - 1));
         context.saw(&path);
         let body = lines[first - 1..last].join("\n");
-        let more =
-            if last < lines.len() { format!("\n… lines {first}–{last} of {}", lines.len()) } else { String::new() };
-        Outcome::done(
-            format!("{body}{more}"),
-            ToolView::Summary(format!("Read lines {first}–{last} of {}", lines.len())),
-        )
+        let summary = format!("Read lines {first}–{last} of {}", lines.len());
+        let note = recovered_count.map_or_else(String::new, |count| format!(
+            "`end` ({count}) was before `start` ({first}), so it was interpreted as a line count. Use `count` for the number of lines; `end` is the inclusive last line number.\n"
+        ));
+        let view = if recovered_count.is_some() { format!("{summary} (used end as count)") } else { summary.clone() };
+        let rendered = format!("{summary}\n{note}{body}");
+        let shown = visible_lines(&rendered, self.budget, 1 + usize::from(recovered_count.is_some()));
+        context.new_source =
+            (shown > 0).then(|| context.source_coverage.observe(&path, &text, first, first + shown - 1));
+        Outcome::done(rendered, ToolView::Summary(view))
     }
 
     fn outline_instead(&self, path: &str, total: usize) -> Outcome {
@@ -171,7 +205,7 @@ impl Builtin {
         let symbols = if outline.is_empty() { "(no symbols indexed)".to_string() } else { outline.join("\n") };
         let text = format!(
             "{path} has {total} lines, too many to read whole. Its symbols (:line name [kind]):\n{symbols}\n\
-             Read the part you need with `start` and `end`."
+             Read the part you need with `start` (1-based first line) and `count` (number of lines)."
         );
         Outcome::done(text, ToolView::Summary(format!("{total} lines: showed the outline")))
     }
@@ -308,7 +342,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_range_that_ends_before_it_starts_is_refused() {
+    fn a_new_test_file_can_be_written_and_edited_but_protected_paths_cannot() {
         let tmp = tempfile::tempdir().unwrap();
         fs::write(tmp.path().join("a.txt"), "1\n2\n3\n").unwrap();
         let index: std::sync::Arc<dyn crate::code_index::CodeIndex> = std::sync::Arc::new(NoIndex);
@@ -324,9 +358,6 @@ mod tests {
             memory,
         );
         let mut cx = CallContext::new(crate::interrupt::Interrupt::default());
-        let out = b.read(&serde_json::json!({"path": "a.txt", "start": 3, "end": 1}), &mut cx);
-        assert!(!out.ok && out.for_model.contains("before"));
-        assert!(b.read(&serde_json::json!({"path": "a.txt", "start": 2, "end": 3}), &mut cx).ok);
         // A new test file may be written (it weakens no test); a named glob still holds.
         assert!(b.write(&serde_json::json!({"path": "tests/more.test.ts", "content": "x"}), &mut cx).ok);
         assert!(!b.write(&serde_json::json!({"path": "src/new.ts", "content": "x"}), &mut cx).ok);
@@ -435,6 +466,132 @@ mod tests {
             index,
             memory,
         )
+    }
+
+    #[test]
+    fn clipped_lines_are_new_evidence_when_read_later() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::write(tmp.path().join("a.txt"), "one\ntwo\nthree\nfour\n").unwrap();
+        let mut b = tester(tmp.path(), vec![]);
+        b.budget.result_lines = 3;
+        let mut cx = CallContext::new(crate::Interrupt::default());
+        assert!(b.read(&serde_json::json!({"path":"a.txt","start":1,"end":4}), &mut cx).ok);
+        assert_eq!(cx.new_source, Some(true));
+        assert!(b.read(&serde_json::json!({"path":"a.txt","start":1,"count":2}), &mut cx).ok);
+        assert_eq!(cx.new_source, Some(false));
+        assert!(b.read(&serde_json::json!({"path":"a.txt","start":3,"count":2}), &mut cx).ok);
+        assert_eq!(cx.new_source, Some(true), "lines hidden by the result budget have not been read");
+        assert_eq!(
+            visible_lines(
+                "one\nvery long second line\nthree",
+                crate::budget::Budget { result_chars: 10, ..b.budget },
+                0
+            ),
+            1
+        );
+        assert_eq!(visible_lines("very long first line", crate::budget::Budget { result_chars: 10, ..b.budget }, 0), 0);
+    }
+
+    #[test]
+    fn reads_recover_line_counts_in_end_without_moving_the_start() {
+        let tmp = tempfile::tempdir().unwrap();
+        let source = (1..=966).map(|n| format!("source line {n}")).collect::<Vec<_>>().join("\n");
+        fs::write(tmp.path().join("team.rs"), &source).unwrap();
+        let b = tester(tmp.path(), vec![]);
+        for (args, first, last, recovered) in [
+            (serde_json::json!({"start":190,"end":80}), 190, 269, true),
+            (serde_json::json!({"start":330,"end":120}), 330, 449, true),
+            (serde_json::json!({"start":190,"count":80}), 190, 269, false),
+            (serde_json::json!({"start":190,"end":269}), 190, 269, false),
+            (serde_json::json!({"start":"330","end":"120"}), 330, 449, true),
+            (serde_json::json!({"start":"190","count":"80"}), 190, 269, false),
+            (serde_json::json!({"start":190,"end":190}), 190, 190, false),
+            (serde_json::json!({"count":3}), 1, 3, false),
+            (serde_json::json!({"end":3}), 1, 3, false),
+        ] {
+            let mut args = args;
+            args["path"] = serde_json::json!("team.rs");
+            let mut cx = CallContext::new(crate::Interrupt::default());
+            let out = b.read(&args, &mut cx);
+            assert!(out.ok, "{args}: {}", out.for_model);
+            assert!(out.for_model.starts_with(&format!("Read lines {first}–{last} of 966\n")));
+            assert_eq!(out.for_model.contains("interpreted as a line count"), recovered);
+            let body = out.for_model.lines().filter(|line| line.starts_with("source line ")).collect::<Vec<_>>();
+            let expected = (first..=last).map(|n| format!("source line {n}")).collect::<Vec<_>>();
+            assert_eq!(body, expected, "{args}");
+            assert_eq!(cx.shown, ["team.rs"]);
+        }
+        assert_eq!(fs::read_to_string(tmp.path().join("team.rs")).unwrap(), source);
+    }
+
+    #[test]
+    fn all_read_range_forms_obey_the_line_limit_and_eof_without_overflow() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::write(tmp.path().join("a.txt"), (1..=20).map(|n| n.to_string()).collect::<Vec<_>>().join("\n")).unwrap();
+        let mut b = tester(tmp.path(), vec![]);
+        b.limits.read_lines = 4;
+        for (range, expected) in [
+            (serde_json::json!({"start":10,"count":100}), "10\n11\n12\n13"),
+            (serde_json::json!({"start":10,"end":5}), "10\n11\n12\n13"),
+            (serde_json::json!({"start":10,"end":20}), "10\n11\n12\n13"),
+            (serde_json::json!({"start":10}), "10\n11\n12\n13"),
+            (serde_json::json!({"start":18,"count":100}), "18\n19\n20"),
+            (serde_json::json!({"start":18,"end":10}), "18\n19\n20"),
+            (serde_json::json!({"start":18,"end":100}), "18\n19\n20"),
+            (serde_json::json!({"start":18,"count":usize::MAX}), "18\n19\n20"),
+            (serde_json::json!({"start":18,"end":usize::MAX}), "18\n19\n20"),
+        ] {
+            let mut args = range;
+            args["path"] = serde_json::json!("a.txt");
+            let out = b.read(&args, &mut CallContext::new(crate::Interrupt::default()));
+            assert!(out.ok, "{args}: {}", out.for_model);
+            let body =
+                out.for_model.lines().filter(|line| line.parse::<usize>().is_ok()).collect::<Vec<_>>().join("\n");
+            assert_eq!(body, expected, "{args}");
+        }
+    }
+
+    #[test]
+    fn invalid_or_ambiguous_read_arguments_do_not_mark_the_file_as_seen() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::write(tmp.path().join("a.txt"), "a\nb\nc\n").unwrap();
+        let b = tester(tmp.path(), vec![]);
+        for range in [
+            serde_json::json!({"start":0}),
+            serde_json::json!({"end":0}),
+            serde_json::json!({"count":0}),
+            serde_json::json!({"count":-1}),
+            serde_json::json!({"start":"bad"}),
+            serde_json::json!({"end":1.5}),
+            serde_json::json!({"start":4}),
+            serde_json::json!({"start":usize::MAX}),
+            serde_json::json!({"count":2,"end":3}),
+            serde_json::json!({"start":3,"count":2,"end":1}),
+        ] {
+            let mut args = range;
+            args["path"] = serde_json::json!("a.txt");
+            let mut cx = CallContext::new(crate::Interrupt::default());
+            let out = b.read(&args, &mut cx);
+            assert!(!out.ok, "{args}");
+            assert!(cx.shown.is_empty(), "{args}");
+        }
+    }
+
+    #[test]
+    fn a_read_without_range_arguments_still_returns_small_files_or_an_outline() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::write(tmp.path().join("a.txt"), "a\nb\nc\n").unwrap();
+        let mut b = tester(tmp.path(), vec![]);
+        let mut cx = CallContext::new(crate::Interrupt::default());
+        let out = b.read(&serde_json::json!({"path":"a.txt"}), &mut cx);
+        assert!(out.ok);
+        assert_eq!(out.for_model, "a\nb\nc\n");
+        assert_eq!(cx.shown, ["a.txt"]);
+        b.limits.whole_file_lines = 2;
+        let mut cx = CallContext::new(crate::Interrupt::default());
+        let out = b.read(&serde_json::json!({"path":"a.txt"}), &mut cx);
+        assert!(out.ok && out.for_model.contains("symbols") && out.for_model.contains("count"));
+        assert!(cx.shown.is_empty());
     }
 
     #[test]

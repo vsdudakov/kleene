@@ -9,36 +9,20 @@ use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Operation {
-    Plan,
     Intake,
     Implement,
-    Bulk,
-    Commit,
-    Refactor,
-    Tests,
-    Docs,
     Verify,
-    Review,
-    Audit,
-    Explore,
-    Environment,
+    SelfReview,
+    Repair,
 }
 impl Operation {
     pub fn name(self) -> &'static str {
         match self {
-            Self::Plan => "plan",
             Self::Intake => "intake",
             Self::Implement => "implement",
-            Self::Bulk => "bulk-edit",
-            Self::Commit => "commit",
-            Self::Refactor => "refactor",
-            Self::Tests => "test-write",
-            Self::Docs => "docs",
             Self::Verify => "verify",
-            Self::Review => "review",
-            Self::Audit => "audit",
-            Self::Explore => "explore",
-            Self::Environment => "env-repair",
+            Self::SelfReview => "self-review",
+            Self::Repair => "repair-finding",
         }
     }
 }
@@ -47,6 +31,7 @@ pub struct Observation {
     pub receipt: Receipt,
     pub snapshot: Snapshot,
     pub completed: bool,
+    pub retry: bool,
 }
 /// Implemented by the session host or a deterministic test host. Process types
 /// contain no UI references; all task state still crosses explicit artifact ports.
@@ -70,6 +55,10 @@ impl RuntimeSubprocess {
             Port::new("task", Kind::TaskSpec, SnapshotRequirement::Current),
             Port::new("receipt", Kind::Receipt, SnapshotRequirement::Current),
         ];
+        let mut outcomes = BTreeMap::from([("done".into(), outputs.clone()), ("stuck".into(), outputs.clone())]);
+        if operation == Operation::SelfReview {
+            outcomes.insert("retry".into(), outputs);
+        }
         Self {
             operation,
             contract: Contract {
@@ -77,7 +66,7 @@ impl RuntimeSubprocess {
                     Port::new("task", Kind::TaskSpec, SnapshotRequirement::Historical),
                     Port::new("receipt", Kind::Receipt, SnapshotRequirement::Current),
                 ],
-                outcomes: BTreeMap::from([("done".into(), outputs.clone()), ("stuck".into(), outputs)]),
+                outcomes,
             },
         }
     }
@@ -109,7 +98,14 @@ impl Subprocess for RuntimeSubprocess {
         let receipt =
             ctx.state.confirm(self.name(), &ctx.current.id, Artifact::Receipt(observed.receipt), dependencies);
         Ok(StepResult {
-            outcome: if observed.completed { "done" } else { "stuck" }.into(),
+            outcome: if observed.retry {
+                "retry"
+            } else if observed.completed {
+                "done"
+            } else {
+                "stuck"
+            }
+            .into(),
             outputs: Bindings::from([("task".into(), task), ("receipt".into(), receipt)]),
         })
     }

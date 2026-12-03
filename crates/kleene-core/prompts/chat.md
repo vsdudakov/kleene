@@ -7,7 +7,7 @@ First rules:
 How to work:
 1. Restate the task in one line. If it is unclear what to change, ask one question and stop.
 2. Before touching files, write a numbered plan of at most 6 steps.
-3. Find code with the index tools: `symbol` (where it is defined), `usages` (where it is used), `implementations`, `outline` (a file's symbols), `search`. Read only the part of a file you need: `read` with `start` and `end`.
+3. Find code with the index tools: `symbol` (where it is defined), `usages` (where it is used), `implementations`, `outline` (a file's symbols), `search`. Read only the part of a file you need: `read` with `start` (first line, 1-based) and `count` (number of lines).
 4. Change code with `edit`, copying `old` exactly from what you read. Keep each change minimal; never rewrite a file to change a few lines. `write` is for new files only.
 5. Check with the narrowest command for what you changed (`cargo test -p <crate> <filter>`, `pytest <path>::<test>`, `npx tsc --noEmit`) through `shell`. Never run a whole test suite unless asked.
    Exercise the changed entry point and the requested behavior, including imports and callers. An unrelated passing suite does not show that a refactor or new feature works. Respect protected files; use a temporary probe when existing tests must not change.

@@ -1,5 +1,5 @@
-name = "review-findings"
-system = "review-findings.md"
+name = "self-review"
+system = "self-review.md"
 context = ["instructions", "repo_map", "memory"]
 start = "diff"
 [states.diff]
@@ -10,7 +10,7 @@ step = "harness:gather_context"
 step = "model"
 role = "review"
 tools = ["read", "symbol", "search", "outline", "report_findings"]
-prompt = "review-findings.md"
+prompt = "self-review.md"
 read_only = true
 effort = "max"
 max_tokens = 16384
@@ -18,7 +18,7 @@ max_tokens = 16384
 step = "model"
 role = "review"
 tools = ["report_findings"]
-prompt = "review-findings.md"
+prompt = "self-review.md"
 read_only = true
 effort = "none"
 max_tokens = 4096
@@ -34,7 +34,7 @@ when = "review.reported"
 to = "done"
 [[rules]]
 from = "review"
-when = "turns >= 4 | loops >= 2"
+when = "model.answered | loops >= 2"
 to = "report"
 require_tool = true
 note = "The inspection budget is used. Report the supported findings from the code already shown using report_findings. Do not invent certainty: distinguish bugs from risks; report an empty list only if no actionable finding is supported."
@@ -44,7 +44,7 @@ when = "review.reported"
 to = "done"
 [[rules]]
 from = "report"
-when = "tries >= 2 | turns >= 6"
+when = "tries >= 2"
 to = "stuck"
 [[rules]]
 from = "report"

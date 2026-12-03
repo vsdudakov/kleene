@@ -8,57 +8,20 @@ use std::{path::PathBuf, sync::Arc};
 
 pub fn registry() -> Result<Registry, Error> {
     let mut registry = Registry::default();
-    for operation in [
-        Operation::Plan,
-        Operation::Intake,
-        Operation::Implement,
-        Operation::Bulk,
-        Operation::Commit,
-        Operation::Refactor,
-        Operation::Tests,
-        Operation::Docs,
-        Operation::Verify,
-        Operation::Review,
-        Operation::Audit,
-        Operation::Explore,
-        Operation::Environment,
-    ] {
+    for operation in
+        [Operation::Intake, Operation::Implement, Operation::Verify, Operation::SelfReview, Operation::Repair]
+    {
         registry.register(Arc::new(RuntimeSubprocess::new(operation)))?;
     }
     Ok(registry)
 }
-pub fn stages(kind: TaskKind) -> &'static [Operation] {
-    use Operation::{
-        Audit, Bulk, Docs, Environment, Explore, Implement, Intake, Plan, Refactor, Review, Tests, Verify,
-    };
-    match kind {
-        TaskKind::Bug => &[Intake, Implement, Verify],
-        TaskKind::Bulk => &[Intake, Bulk, Verify],
-        TaskKind::Feature => &[Intake, Implement, Verify, Docs, Verify],
-        TaskKind::Refactor => &[Intake, Refactor, Verify],
-        TaskKind::Tests => &[Intake, Tests, Verify],
-        TaskKind::Review => &[Intake, Review],
-        TaskKind::Audit => &[Intake, Audit],
-        TaskKind::Explore => &[Intake, Explore],
-        TaskKind::Environment => &[Intake, Environment, Verify],
-        TaskKind::Unknown => &[Plan],
-    }
-}
-pub fn changes_code(kind: TaskKind) -> bool {
-    !matches!(kind, TaskKind::Unknown | TaskKind::Review | TaskKind::Audit | TaskKind::Explore)
+pub fn stages(_kind: TaskKind) -> &'static [Operation] {
+    &[Operation::Intake, Operation::Implement, Operation::Verify, Operation::SelfReview]
 }
 pub fn name(kind: TaskKind) -> &'static str {
     match kind {
-        TaskKind::Unknown => "plan",
-        TaskKind::Bug => "bug",
-        TaskKind::Bulk => "bulk",
-        TaskKind::Feature => "feature",
-        TaskKind::Refactor => "refactor",
-        TaskKind::Tests => "tests",
-        TaskKind::Review => "review",
-        TaskKind::Audit => "audit",
-        TaskKind::Explore => "explore",
-        TaskKind::Environment => "environment",
+        TaskKind::Bug => "fix",
+        TaskKind::Feature => "implement",
     }
 }
 pub struct Template {
@@ -75,7 +38,7 @@ pub fn load(kind: TaskKind, dirs: &[PathBuf]) -> Result<Template, Error> {
                 .map_err(|e| Error(e.to_string()));
         }
     }
-    Ok(Template { text: builtin(kind), source: format!("builtin:{file}@1") })
+    Ok(Template { text: builtin(kind), source: format!("builtin:{file}@2") })
 }
 fn builtin(kind: TaskKind) -> String {
     let stages = stages(kind);
@@ -83,22 +46,22 @@ fn builtin(kind: TaskKind) -> String {
     let mut text = format!(
         r#"name = "task-{}"
 start = "s0"
-max_steps = 24
 [contract]
 inputs = [{{name="task", kind="TaskSpec", snapshot="historical"}}, {{name="receipt", kind="Receipt", snapshot="current"}}]
 [contract.outcomes]
 done = [{{name="task", kind="TaskSpec", snapshot="current"}}, {{name="receipt", kind="Receipt", snapshot="current"}}]
 stuck = []
 [returns.done]
-task = "s{last}.task"
-receipt = "s{last}.receipt"
+task = "current.task"
+receipt = "current.receipt"
 [returns.stuck]
 "#,
         name(kind)
     );
     for (i, stage) in stages.iter().enumerate() {
-        let source = if i == 0 { "input".into() } else { format!("s{}", i - 1) };
+        let source = "current";
         let target = if i == last { "end:done".into() } else { format!("s{}", i + 1) };
+        let retry = if *stage == Operation::SelfReview { "retry = \"repair\"\n" } else { "" };
         text.push_str(&format!(
             r#"
 [states.s{i}]
@@ -109,8 +72,30 @@ receipt = "{source}.receipt"
 [states.s{i}.on]
 done = "{target}"
 stuck = "end:stuck"
-"#,
+{retry}"#,
             stage.name()
+        ));
+    }
+    if stages.contains(&Operation::SelfReview) {
+        text.push_str(&format!(
+            r#"
+[states.repair]
+process = "repair-finding"
+[states.repair.inputs]
+task = "current.task"
+receipt = "current.receipt"
+[states.repair.on]
+done = "reverify"
+stuck = "end:stuck"
+[states.reverify]
+process = "verify"
+[states.reverify.inputs]
+task = "current.task"
+receipt = "current.receipt"
+[states.reverify.on]
+done = "s{last}"
+stuck = "end:stuck"
+"#
         ));
     }
     text
@@ -120,18 +105,7 @@ mod tests {
     use super::*;
     #[test]
     fn every_builtin_template_compiles_against_actual_process_contracts() {
-        for kind in [
-            TaskKind::Unknown,
-            TaskKind::Bug,
-            TaskKind::Bulk,
-            TaskKind::Feature,
-            TaskKind::Refactor,
-            TaskKind::Tests,
-            TaskKind::Review,
-            TaskKind::Audit,
-            TaskKind::Explore,
-            TaskKind::Environment,
-        ] {
+        for kind in [TaskKind::Bug, TaskKind::Feature] {
             super::super::machine::FlowSubprocess::compile(&builtin(kind), registry().unwrap()).unwrap();
         }
     }

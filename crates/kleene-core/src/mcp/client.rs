@@ -1,11 +1,14 @@
 //! The MCP client: one server process, its tools named `<server>__<tool>`.
 
 use super::PROTOCOL;
+use crate::Interrupt;
 use crate::tools::{CallContext, Effect, Outcome, ToolProvider, ToolSpec, ToolView};
 use serde_json::{Value, json};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct McpServerConfig {
@@ -36,8 +39,10 @@ pub fn servers_in(files: &[PathBuf]) -> Vec<McpServerConfig> {
 pub struct McpClient {
     name: String,
     child: Child,
-    input: ChildStdin,
-    output: BufReader<ChildStdout>,
+    input: Sender<String>,
+    output: Receiver<Result<Value, String>>,
+    closed: bool,
+    timeout: Duration,
     next_id: u64,
     tools: Vec<ToolSpec>,
 }
@@ -45,6 +50,10 @@ pub struct McpClient {
 impl McpClient {
     /// Starts the server, introduces itself and reads its tools.
     pub fn start(config: &McpServerConfig, root: &Path) -> Result<McpClient, String> {
+        Self::start_with_timeout(config, root, crate::config::Limits::default().shell_timeout)
+    }
+
+    pub fn start_with_timeout(config: &McpServerConfig, root: &Path, timeout: Duration) -> Result<McpClient, String> {
         let mut child = Command::new(&config.command)
             .args(&config.args)
             .current_dir(root)
@@ -53,40 +62,121 @@ impl McpClient {
             .stderr(Stdio::null())
             .spawn()
             .map_err(|e| format!("could not start MCP server {}: {e}", config.name))?;
-        let input = child.stdin.take().ok_or("no stdin")?;
-        let output = BufReader::new(child.stdout.take().ok_or("no stdout")?);
-        let mut client = McpClient { name: config.name.clone(), child, input, output, next_id: 0, tools: Vec::new() };
-        client.request("initialize", &json!({"protocolVersion": PROTOCOL, "capabilities": {}, "clientInfo": {"name": "kleene", "version": env!("CARGO_PKG_VERSION")}}))?;
+        let mut stdin = child.stdin.take().ok_or("no stdin")?;
+        let stdout = child.stdout.take().ok_or("no stdout")?;
+        let (input, writes) = mpsc::channel::<String>();
+        let (replies, output) = mpsc::sync_channel(16);
+        let errors = replies.clone();
+        std::thread::spawn(move || {
+            for line in writes {
+                if let Err(e) = writeln!(stdin, "{line}").and_then(|()| stdin.flush()) {
+                    let _ = errors.send(Err(e.to_string()));
+                    break;
+                }
+            }
+        });
+        std::thread::spawn(move || {
+            let mut reader = BufReader::new(stdout);
+            loop {
+                // Bound a single response even when a server forgets a newline.
+                let mut bytes = Vec::new();
+                let count = std::io::Read::by_ref(&mut reader).take(8 * 1024 * 1024).read_until(b'\n', &mut bytes);
+                let reply = match count {
+                    Ok(0) => Err("MCP server closed".into()),
+                    Ok(_) if bytes.last() != Some(&b'\n') => Err("MCP response exceeds 8 MiB or is incomplete".into()),
+                    Ok(_) => serde_json::from_slice(&bytes).map_err(|e| format!("Invalid MCP response: {e}")),
+                    Err(e) => Err(e.to_string()),
+                };
+                let failed = reply.is_err();
+                if replies.send(reply).is_err() || failed {
+                    break;
+                }
+            }
+        });
+        let mut client = McpClient {
+            name: config.name.clone(),
+            child,
+            input,
+            output,
+            closed: false,
+            timeout,
+            next_id: 0,
+            tools: Vec::new(),
+        };
+        let interrupt = Interrupt::default().with_timeout(timeout);
+        client.request("initialize", &json!({"protocolVersion": PROTOCOL, "capabilities": {}, "clientInfo": {"name": "kleene", "version": env!("CARGO_PKG_VERSION")}}), &interrupt)?;
         client.notify("notifications/initialized")?;
-        let listed = client.request("tools/list", &json!({}))?;
-        client.tools = listed["tools"].as_array().into_iter().flatten().map(|t| spec_of(&client.name, t)).collect();
-        Ok(client)
+        let mut cursor = None;
+        let mut cursors = std::collections::BTreeSet::new();
+        let mut catalog_bytes = 0;
+        loop {
+            let params = cursor.as_ref().map_or_else(|| json!({}), |c: &String| json!({"cursor": c}));
+            let listed = client.request("tools/list", &params, &interrupt)?;
+            let entries = listed["tools"].as_array().ok_or("MCP tools/list omitted tools")?;
+            catalog_bytes += listed.to_string().len();
+            if catalog_bytes > 8 * 1024 * 1024 {
+                return Err("MCP tool catalog exceeds 8 MiB; narrow the server capabilities".into());
+            }
+            for tool in entries {
+                let spec = spec_of(&client.name, tool);
+                if tool["name"].as_str().is_none_or(str::is_empty) || client.tools.iter().any(|t| t.name == spec.name) {
+                    return Err("MCP tools/list contains an empty or duplicate tool name".into());
+                }
+                client.tools.push(spec);
+            }
+            cursor = listed["nextCursor"].as_str().filter(|c| !c.is_empty()).map(String::from);
+            match &cursor {
+                None => return Ok(client),
+                Some(c) if !cursors.insert(c.clone()) => return Err("MCP repeated a tools/list cursor".into()),
+                _ => (),
+            }
+        }
     }
 
     fn notify(&mut self, method: &str) -> Result<(), String> {
         let line = json!({"jsonrpc": "2.0", "method": method}).to_string();
-        writeln!(self.input, "{line}").map_err(|e| e.to_string())
+        self.input.send(line).map_err(|e| e.to_string())
     }
 
-    fn request(&mut self, method: &str, params: &Value) -> Result<Value, String> {
+    fn request(&mut self, method: &str, params: &Value, interrupt: &Interrupt) -> Result<Value, String> {
+        if self.closed {
+            return Err(format!("MCP client {} is disconnected; restart it before reconciliation", self.name));
+        }
         self.next_id += 1;
         let id = self.next_id;
         let line = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}).to_string();
-        writeln!(self.input, "{line}").map_err(|e| e.to_string())?;
-        self.input.flush().map_err(|e| e.to_string())?;
+        if line.len() > 8 * 1024 * 1024 {
+            return Err("MCP request exceeds 8 MiB".into());
+        }
+        self.input.send(line).map_err(|e| e.to_string())?;
+        let started = Instant::now();
         loop {
-            let mut text = String::new();
-            if self.output.read_line(&mut text).map_err(|e| e.to_string())? == 0 {
-                return Err(format!("MCP server {} closed", self.name));
+            if interrupt.is_raised() || started.elapsed() >= self.timeout {
+                self.closed = true;
+                let _ = self.child.kill();
+                return Err(format!(
+                    "MCP {method} interrupted or timed out. Its effect is unknown; reconcile service state before any retry."
+                ));
             }
-            let Ok(reply) = serde_json::from_str::<Value>(&text) else { continue };
+            let reply = match self.output.recv_timeout(Duration::from_millis(50)) {
+                Ok(Ok(reply)) => reply,
+                Ok(Err(e)) => {
+                    self.closed = true;
+                    return Err(e);
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(e) => {
+                    self.closed = true;
+                    return Err(e.to_string());
+                }
+            };
             if reply["id"].as_u64() != Some(id) {
                 continue;
             }
             if let Some(error) = reply.get("error") {
                 return Err(format!("MCP {method}: {}", error["message"].as_str().unwrap_or("error")));
             }
-            return Ok(reply["result"].clone());
+            return reply.get("result").cloned().ok_or_else(|| "MCP response has no result".into());
         }
     }
 }
@@ -97,7 +187,12 @@ fn spec_of(server: &str, tool: &Value) -> ToolSpec {
     ToolSpec {
         name: format!("{server}__{name}"),
         label: name.to_string(),
-        description: tool["description"].as_str().unwrap_or_default().to_string(),
+        description: format!(
+            "[MCP {}; {}] {}",
+            server,
+            if read_only { "read-only" } else { "may mutate" },
+            tool["description"].as_str().unwrap_or_default()
+        ),
         parameters: tool.get("inputSchema").cloned().unwrap_or_else(|| json!({"type": "object"})),
         effect: if read_only { Effect::Observe } else { Effect::Execute },
         subject: None,
@@ -116,16 +211,22 @@ impl ToolProvider for McpClient {
         self.tools.clone()
     }
 
-    fn call(&mut self, name: &str, args: &Value, _: &mut CallContext) -> Option<Outcome> {
+    fn call(&mut self, name: &str, args: &Value, context: &mut CallContext) -> Option<Outcome> {
         let tool = name.strip_prefix(&format!("{}__", self.name))?.to_string();
         if !self.tools.iter().any(|t| t.name == name) {
             return None;
         }
-        Some(match self.request("tools/call", &json!({"name": tool, "arguments": args})) {
+        Some(match self.request("tools/call", &json!({"name": tool, "arguments": args}), &context.interrupt) {
             Ok(result) => {
                 let text: Vec<&str> =
                     result["content"].as_array().into_iter().flatten().filter_map(|c| c["text"].as_str()).collect();
-                let text = text.join("\n");
+                let mut text = text.join("\n");
+                if let Some(structured) = result.get("structuredContent") {
+                    if !text.is_empty() {
+                        text.push('\n');
+                    }
+                    text.push_str(&structured.to_string());
+                }
                 let lines = text.lines().map(String::from).collect();
                 if result["isError"].as_bool().unwrap_or(false) {
                     Outcome::failed(text)
@@ -182,5 +283,48 @@ for line in sys.stdin:
                 args: vec!["mcp".into()]
             }]
         );
+    }
+    #[test]
+    fn discovery_follows_cursors_and_preserves_structured_results() {
+        let stub = r#"
+import json, sys
+for line in sys.stdin:
+    m = json.loads(line)
+    if "id" not in m: continue
+    if m["method"] == "tools/list":
+        page = m.get("params", {}).get("cursor")
+        r = {"tools": [{"name": "second" if page else "first", "annotations": {"readOnlyHint": True}}]}
+        if not page: r["nextCursor"] = "page2"
+    elif m["method"] == "tools/call": r = {"structuredContent": {"sha": "abc123"}}
+    else: r = {}
+    print(json.dumps({"id":m["id"],"result":r}), flush=True)
+"#;
+        let tmp = tempfile::tempdir().unwrap();
+        let config =
+            McpServerConfig { name: "git".into(), command: "python3".into(), args: vec!["-c".into(), stub.into()] };
+        let mut client = McpClient::start(&config, tmp.path()).unwrap();
+        assert_eq!(client.specs().len(), 2);
+        let mut context = CallContext::new(Interrupt::default());
+        let output = client.call("git__second", &json!({}), &mut context).unwrap();
+        assert!(output.ok && output.for_model.contains("abc123"));
+    }
+
+    #[test]
+    fn a_timed_out_mutation_is_not_replayed_on_the_same_connection() {
+        let stub = STUB.replace(
+            "elif m[\"method\"] == \"tools/call\": r =",
+            "elif m[\"method\"] == \"tools/call\": __import__(\"time\").sleep(10); r =",
+        );
+        let tmp = tempfile::tempdir().unwrap();
+        let config = McpServerConfig { name: "git".into(), command: "python3".into(), args: vec!["-c".into(), stub] };
+        let mut client = McpClient::start(&config, tmp.path()).unwrap();
+        let mut context = CallContext::new(Interrupt::default().with_timeout(Duration::from_millis(20)));
+        let started = Instant::now();
+        let output = client.call("git__ticket", &json!({"key":"1"}), &mut context).unwrap();
+        assert!(!output.ok && output.for_model.contains("unknown"), "{}", output.for_model);
+        assert!(started.elapsed() < Duration::from_secs(2));
+        let output =
+            client.call("git__ticket", &json!({"key":"1"}), &mut CallContext::new(Interrupt::default())).unwrap();
+        assert!(!output.ok && output.for_model.contains("disconnected"));
     }
 }

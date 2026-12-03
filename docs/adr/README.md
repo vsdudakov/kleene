@@ -12,6 +12,7 @@ these records explain the choices behind them.
 | [0004](0004-review-drafts-are-not-final-reports.md) | Review drafts are not final reports | accepted |
 | [0005](0005-workflows-share-dependency-planning.md) | Workflows share dependency planning | proposed |
 | [0006](0006-quality-is-measured-on-isolated-inputs.md) | Quality is measured on isolated inputs | accepted |
+| [0007](0007-development-workflows-and-mcp-operations.md) | Development workflows and MCP operations | accepted |
 
 ## Maintaining these records
 

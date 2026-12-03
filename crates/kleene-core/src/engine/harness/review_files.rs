@@ -15,10 +15,10 @@ const AT_ONCE: usize = 24;
 
 impl Engine<'_> {
     pub(super) fn review_files(&mut self, run: &mut Run<'_>) -> Result<(), Stop> {
-        if self.unit.is_none() && run.no_source.is_none() && self.config.split.enabled && self.review_agents(run) {
+        if self.unit.is_none() && run.no_source.is_none() && self.config.split.enabled && self.review_agents(run)? {
             return Ok(());
         }
-        let files: Vec<diff::FileDiff> = run.diff.iter().filter(|f| !f.hunks.is_empty()).cloned().collect();
+        let files: Vec<diff::FileDiff> = run.all_diff.iter().filter(|f| !f.hunks.is_empty()).cloned().collect();
         let names: Vec<&str> = files.iter().map(|f| f.path.as_str()).collect();
         let system =
             run.conversation.messages().first().cloned().unwrap_or_else(|| json!({"role":"system","content":""}));
@@ -46,6 +46,7 @@ impl Engine<'_> {
         let no_tools = json!([]);
         let no_tools = &no_tools;
         for path in &names {
+            run.context.saw(path);
             self.emit(run, Event::ToolStarted { title: format!("Review({path})") });
         }
         let model = self.model;
@@ -53,6 +54,8 @@ impl Engine<'_> {
         let next = std::sync::atomic::AtomicUsize::new(0);
         let mut found: Vec<Option<String>> = vec![None; prompts.len()];
         let mut failed = None;
+        let mut unfinished = Vec::new();
+        let mut needs = Vec::new();
         std::thread::scope(|scope| {
             let (done, results) = std::sync::mpsc::channel();
             // A pool, not batches: a file that takes long holds up no other.
@@ -70,7 +73,7 @@ impl Engine<'_> {
                             messages: &prompts[i],
                             tools: no_tools,
                             effort: Effort::High,
-                            max_tokens: 32768,
+                            max_tokens: 8192,
                             require_tool: false,
                         };
                         let reply = model.complete(&request, interrupt, &mut |_| {});
@@ -90,6 +93,23 @@ impl Engine<'_> {
                     }
                 };
                 self.count_reply(run, &reply, took);
+                if reply.interrupted
+                    || reply.finish.as_deref() == Some("length")
+                    || reply.content.lines().all(|line| line.trim().is_empty() || line.trim().starts_with("Outcome:"))
+                    || !reply.tool_calls.is_empty()
+                {
+                    unfinished.push(names[i].to_string());
+                    self.emit(
+                        run,
+                        Event::ToolFinished {
+                            title: format!("Review({})", names[i]),
+                            ok: false,
+                            view: ToolView::Summary("incomplete review or missing evidence".into()),
+                        },
+                    );
+                    continue;
+                }
+                needs.extend(needs_of(&reply.content));
                 let candidates = candidates_of(&reply.content);
                 let summary = match candidates.matches("**").count() / 2 {
                     0 => "no candidates".to_string(),
@@ -106,7 +126,22 @@ impl Engine<'_> {
         if let Some(error) = failed {
             return Err(Stop::Failed(error));
         }
+        if !unfinished.is_empty() {
+            return Err(Stop::Stuck(format!("Review incomplete for: {}", unfinished.join(", "))));
+        }
         let drafts: Vec<String> = found.into_iter().flatten().filter(|c| !c.is_empty()).collect();
+        if !needs.is_empty() {
+            run.facts.set("model.needs");
+            run.conversation.push_reply(&Reply {
+                content: format!(
+                    "{}\n{}",
+                    drafts.join("\n\n"),
+                    needs.iter().map(|n| format!("Need: {n}")).collect::<Vec<_>>().join("\n")
+                ),
+                ..Reply::default()
+            });
+            return Ok(());
+        }
         let draft = if drafts.is_empty() {
             "No findings.\nOutcome: done".to_string()
         } else {
@@ -119,12 +154,15 @@ impl Engine<'_> {
     /// One agent per changed file, each a whole review of its file (it reads
     /// more code if it needs, and checks its own citations); their reports
     /// put together are the review. `false` when no agents can run them.
-    fn review_agents(&mut self, run: &mut Run<'_>) -> bool {
+    fn review_agents(&mut self, run: &mut Run<'_>) -> Result<bool, Stop> {
         let (docs, code): (Vec<_>, Vec<_>) =
-            run.diff.iter().filter(|f| !f.hunks.is_empty()).cloned().partition(|f| is_prose(&f.path));
+            run.all_diff.iter().filter(|f| !f.hunks.is_empty()).cloned().partition(|f| is_prose(&f.path));
         if code.is_empty() {
-            return false;
+            return Ok(false);
         }
+        let paths = code.iter().map(|f| f.path.clone()).collect::<Vec<_>>();
+        let graph =
+            crate::split::graph::Graph::review(&self.config.root, &paths, &code, self.index, &self.config.languages);
         let units: Vec<Unit> = code
             .iter()
             .map(|f| Unit {
@@ -133,6 +171,7 @@ impl Engine<'_> {
                 flow: "review".into(),
                 task: format!("{}\nFiles: {}", run.task, f.path),
                 files: vec![f.path.clone()],
+                read_files: graph.review_context(std::slice::from_ref(&f.path)).into_iter().collect(),
                 root: Some(self.config.root.clone()),
                 ..Unit::default()
             })
@@ -141,9 +180,9 @@ impl Engine<'_> {
         let id = run.next_id;
         self.emit(run, Event::Delegated { id, units: units.clone() });
         self.emit(run, Event::UnitsWaiting { count: units.len() });
-        let Answer::Results { results } = self.io.answer(id) else { return false };
+        let Answer::Results { results } = self.io.answer(id) else { return Ok(false) };
         if results.len() != units.len() {
-            return false;
+            return Err(Stop::Stuck("Review did not return a result for every assigned file".into()));
         }
         let mut reports = Vec::new();
         let mut unfinished = Vec::new();
@@ -152,7 +191,7 @@ impl Engine<'_> {
             run.stats.tool_calls += r.stats.tool_calls;
             run.stats.tokens_sent += r.stats.tokens_sent;
             run.stats.tokens_received += r.stats.tokens_received;
-            if r.status == Status::Done {
+            if r.status == Status::Done && !r.answer.trim().is_empty() {
                 reports.push(r.answer.clone());
             } else {
                 unfinished.push(format!("{} ({})", unit.files[0], r.reason.as_deref().unwrap_or("did not finish")));
@@ -168,15 +207,11 @@ impl Engine<'_> {
             );
         }
         if !unfinished.is_empty() {
-            text = text.replacen(
-                "\n\nOutcome: done",
-                &format!("\n\nNot reviewed: {}.\n\nOutcome: done", unfinished.join("; ")),
-                1,
-            );
+            return Err(Stop::Stuck(format!("Review incomplete: {}", unfinished.join("; "))));
         }
         let summary = format!("{} of {} files reviewed", reports.len(), units.len());
         self.publish(run, text, summary);
-        true
+        Ok(true)
     }
 
     fn count_reply(&mut self, run: &mut Run<'_>, reply: &Reply, took: std::time::Duration) {

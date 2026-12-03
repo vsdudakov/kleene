@@ -32,6 +32,25 @@ impl Engine<'_> {
         if run.pipeline.is_none() && samples > 1 && retrying && run.check.is_some() && !reply.interrupted {
             reply = self.best_of(step, run, reply, samples);
         }
+        // Local providers and rescued textual calls may reuse call_0. Evidence
+        // must still identify exactly one observation across the whole run.
+        let mut ids: std::collections::BTreeSet<String> = run
+            .conversation
+            .messages()
+            .iter()
+            .flat_map(|m| m["tool_calls"].as_array().into_iter().flatten())
+            .filter_map(|c| c["id"].as_str().map(String::from))
+            .chain(run.context.investigation.observations.iter().map(|o| o.id.clone()))
+            .collect();
+        for (index, call) in reply.tool_calls.iter_mut().enumerate() {
+            if call.id.is_empty() || ids.contains(&call.id) {
+                call.id = format!("kleene-{}-{index}", run.stats.model_calls);
+                while ids.contains(&call.id) {
+                    call.id.push('_');
+                }
+            }
+            ids.insert(call.id.clone());
+        }
         // Never execute incomplete calls, or let a reasoning-only response
         // satisfy a flow's completion rule. Preserve partial prose for the user.
         let invalid = if reply.finish.as_deref() == Some("length") {
@@ -40,6 +59,8 @@ impl Engine<'_> {
             Some("Model returned no answer after one recovery attempt; the task is incomplete.")
         } else if step.tools.is_empty() && !reply.tool_calls.is_empty() {
             Some("Model requested tools in an answer-only step; the task is incomplete.")
+        } else if reply.tool_calls.len() != 1 && reply.tool_calls.iter().any(|c| c.name == "assess_result") {
+            Some("An assessment must be the only call in its response.")
         } else {
             None
         };
@@ -63,6 +84,7 @@ impl Engine<'_> {
             return Ok(());
         }
         run.facts.set("model.called_tools");
+        let discovered = run.context.discovered.len();
         run.changes.new_checkpoint();
         let mut checkpointed = false;
         for (i, call) in reply.tool_calls.iter().enumerate() {
@@ -78,6 +100,14 @@ impl Engine<'_> {
             }
             let result = self.call_tool(call, step, run);
             run.conversation.push_tool(&call.id, &result);
+        }
+        if run.context.discovered.len() > discovered {
+            run.facts.put("discovery_idle", 0);
+        } else {
+            run.facts.count("discovery_idle", 1);
+        }
+        if run.facts.counter("discovery_idle") >= self.config.limits.no_progress as i64 {
+            run.facts.set("discovery.stalled");
         }
         Ok(())
     }
@@ -302,15 +332,8 @@ impl Engine<'_> {
     }
 
     pub(super) fn ask_once(&mut self, request: &Request<'_>, run: &mut Run<'_>) -> Result<Reply, Stop> {
-        if let Some(p) = &run.pipeline {
-            let prompt = crate::budget::estimate_tokens(&serde_json::to_string(request.messages).unwrap_or_default())
-                + crate::budget::estimate_tokens(&request.tools.to_string());
-            let reserved = prompt as u64 + u64::from(request.max_tokens);
-            if u64::from(run.stats.model_calls) >= p.policy.max_calls
-                || run.stats.tokens_sent + run.stats.tokens_received + reserved > p.policy.max_tokens
-            {
-                return Err(Stop::Stuck("pipeline model budget exhausted before request".into()));
-            }
+        if run.stats.model_calls as usize >= self.config.limits.model_calls {
+            return Err(Stop::Stuck("workflow model call limit reached".into()));
         }
         let effort = request.effort;
         run.log.write(&Event::ModelStarted { effort });

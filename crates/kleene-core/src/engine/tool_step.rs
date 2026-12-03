@@ -15,7 +15,7 @@ impl Engine<'_> {
         let title = self.tools.title(call);
         run.stats.tool_calls += 1;
         let args = call.args();
-        if !run.seen_calls.insert(signature(call, &args)) {
+        if !call.name.contains("__") && !run.seen_calls.insert(signature(call, &args)) {
             run.facts.set("loop.detected");
             run.facts.count("loops", 1);
             return "You made this exact call before; its result is above.".into();
@@ -41,7 +41,15 @@ impl Engine<'_> {
             && run.check.as_deref().is_none_or(|check| command.trim() != check.trim());
         let source_before =
             observes_shell.then(|| crate::artifacts::snapshot::Snapshot::capture(&self.config.root).ok()).flatten();
+        run.context.new_source = None;
         let mut outcome = match call.name.as_str() {
+            "list_clients" if step.tools.iter().any(|t| t == "list_clients") => {
+                let schemas = self.tools.schemas(&["*__*".into()]);
+                Outcome::done(
+                    schemas.to_string(),
+                    crate::tools::ToolView::Summary(format!("{} MCP tools", schemas.as_array().map_or(0, Vec::len))),
+                )
+            }
             "start_agent" => self.start_agent(&args, step, run),
             "agent_result" => self.agent_result(&args, run),
             _ => self.gated_call(call, step, run),
@@ -57,6 +65,13 @@ impl Engine<'_> {
         }
         if !outcome.ok {
             run.facts.set("tool.failed");
+        }
+        if run.context.new_source == Some(false) {
+            run.facts.set("loop.detected");
+            run.facts.count("loops", 1);
+            outcome.for_model.push_str("\nThese source lines were already inspected at this revision. This read adds no evidence; resolve the current question or identify the missing input.");
+        } else if run.context.new_source == Some(true) {
+            run.facts.put("loops", 0);
         }
         if call.name == "report_findings" && outcome.ok && run.context.findings.is_some() {
             run.facts.set("review.reported");
@@ -80,6 +95,21 @@ impl Engine<'_> {
         }
         if call.name == "propose_check" && outcome.ok && run.context.proposed_check.is_some() {
             run.facts.set("check.proposed");
+        }
+        if call.name == "plan_work" && outcome.ok {
+            run.facts.set("work.planned");
+        }
+        if call.name == "assess_result" && outcome.ok {
+            use crate::tools::builtin::workflow::Decision;
+            if let Some(report) = &run.context.investigation.report {
+                run.facts.set(match report.outcome {
+                    Decision::Continue => "work.continue",
+                    Decision::Experiment => "work.experiment",
+                    Decision::Done => "work.done",
+                    Decision::Blocked => "work.blocked",
+                });
+                run.summary = Some(outcome.for_model.clone());
+            }
         }
         read_outcome(spec.as_ref().map(|s| (s.effect, s.name.as_str())), &args, &outcome, run);
         // A shell write is progress only when source bytes actually changed.
@@ -134,6 +164,21 @@ impl Engine<'_> {
             if let Some(found) = self.diagnose(&path) {
                 for_model.push_str(&format!("\n\n{found}"));
             }
+        }
+        if !run.context.investigation.steps.is_empty()
+            && !matches!(call.name.as_str(), "plan_work" | "assess_result" | "todo" | "list_clients")
+        {
+            run.context.investigation.observations.push(crate::tools::builtin::workflow::Observation {
+                id: call.id.clone(),
+                tool: call.name.clone(),
+                effect: if outcome.refused {
+                    Effect::Observe
+                } else {
+                    spec.as_ref().map_or(Effect::Observe, |s| s.effect)
+                },
+                ok: outcome.ok,
+                text: for_model.clone(),
+            });
         }
         self.emit(run, Event::ToolFinished { title, ok: outcome.ok, view: outcome.view });
         for_model
@@ -250,7 +295,7 @@ impl Engine<'_> {
     }
 
     /// The model asks for a background agent; the harness decides. One that
-    /// only reads (a read-only chat runs the `explore` flow, a review) starts
+    /// only reads (a read-only chat runs the `spike` flow, a review) starts
     /// without a question; one that may change files goes through the gate
     /// like a change (plan mode and read-only steps refuse it, ask mode
     /// asks). The agents' supervisor then starts or queues it.
@@ -259,14 +304,19 @@ impl Engine<'_> {
         let read_only = args.get("read_only").and_then(Value::as_bool).unwrap_or(false);
         let flow = match (args.get("flow").and_then(Value::as_str).unwrap_or("chat"), read_only) {
             _ if task.is_empty() => return Outcome::failed("Give the agent a task."),
-            ("chat", true) => "explore",
+            ("chat", true) | ("spike", _) => "spike",
+            ("implement", false) => "implement",
             ("chat", false) => "chat",
             ("review", _) => "review",
             ("fix", false) => "fix",
             ("fix", true) => return Outcome::failed("A fix changes files; it cannot be read-only."),
-            (other, _) => return Outcome::failed(format!("No flow `{other}` for an agent: chat, review or fix.")),
+            (other, _) => {
+                return Outcome::failed(format!(
+                    "No flow `{other}` for an agent: chat, spike, review, fix or implement."
+                ));
+            }
         };
-        if !matches!(flow, "explore" | "review") {
+        if !matches!(flow, "spike" | "review") {
             let spec = crate::tools::ToolSpec {
                 name: "start_agent".into(),
                 label: "Agent".into(),
@@ -325,6 +375,19 @@ impl Engine<'_> {
     }
 
     fn gated_call(&mut self, call: &ToolCall, step: &ModelStep, run: &mut Run<'_>) -> Outcome {
+        if call.name.contains("__") && self.tools.find(&call.name).is_some_and(|s| s.effect != Effect::Observe) {
+            let observations = &run.context.investigation.observations;
+            if let Some(last) = observations.iter().rposition(|o| o.tool.contains("__") && o.effect != Effect::Observe)
+                && !observations[last].ok
+                && !observations[last + 1..]
+                    .iter()
+                    .any(|o| o.tool.contains("__") && o.ok && o.effect == Effect::Observe)
+            {
+                return Outcome::refused(
+                    "The previous mutation has uncertain effect. Reconcile the actual service state with a successful read before another mutation.",
+                );
+            }
+        }
         let log = &mut run.log;
         let mut write = |e: &Event| log.write(e);
         let mut asker = Asker {

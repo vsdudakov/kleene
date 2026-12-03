@@ -84,7 +84,7 @@ fn an_invalid_choice_is_repaired_once_and_never_executed() {
     let root = Path::new("/project");
     let projects = BTreeMap::from([("current".into(), root.to_path_buf())]);
     let model = Scripted {
-        replies: Mutex::new(VecDeque::from([selection("task-commit", "current"), selection("explore", "current")])),
+        replies: Mutex::new(VecDeque::from([selection("task-commit", "current"), selection("spike", "current")])),
         requests: Mutex::default(),
     };
     let mut stats = Stats::default();
@@ -101,7 +101,7 @@ fn an_invalid_choice_is_repaired_once_and_never_executed() {
         )
         .unwrap()
         .flow,
-        "explore"
+        "spike"
     );
     assert_eq!(stats.model_calls, 2);
     assert_eq!(stats.tokens_sent, 200);

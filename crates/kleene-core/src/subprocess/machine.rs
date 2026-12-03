@@ -19,7 +19,7 @@ struct Node {
 struct Template {
     name: String,
     start: String,
-    max_steps: usize,
+    max_steps: Option<usize>,
     contract: Contract,
     states: BTreeMap<String, Node>,
     returns: BTreeMap<String, BTreeMap<String, String>>,
@@ -62,15 +62,19 @@ impl FlowSubprocess {
         if t.returns.keys().collect::<BTreeSet<_>>() != t.contract.outcomes.keys().collect() {
             return Err(Error("return bindings must match declared machine outcomes".into()));
         }
-        if t.max_steps == 0 || !t.states.contains_key(&t.start) {
+        if t.max_steps == Some(0) || !t.states.contains_key(&t.start) {
             return Err(Error("machine needs a start and positive transition budget".into()));
         }
         let mut incoming: BTreeMap<String, BTreeMap<String, Kind>> = BTreeMap::from([(
             t.start.clone(),
-            t.contract.inputs.iter().map(|p| (format!("input.{}", p.name), p.kind)).collect(),
+            t.contract
+                .inputs
+                .iter()
+                .flat_map(|p| [(format!("input.{}", p.name), p.kind), (format!("current.{}", p.name), p.kind)])
+                .collect(),
         )]);
         for (name, node) in &t.states {
-            if name.contains('.') || name.starts_with("end:") || name == "input" {
+            if name.contains('.') || name.starts_with("end:") || matches!(name.as_str(), "input" | "current") {
                 return Err(Error(format!("reserved state name {name}")));
             }
             let contract = self.registry.get(&node.process)?.contract();
@@ -99,9 +103,10 @@ impl FlowSubprocess {
                 let contract = self.registry.get(&node.process)?.contract();
                 for (outcome, target) in &node.on {
                     let mut after = before.clone();
-                    after.retain(|wire, _| !wire.starts_with(&format!("{name}.")));
+                    after.retain(|wire, _| !wire.starts_with(&format!("{name}.")) && !wire.starts_with("current."));
                     for port in &contract.outcomes[outcome] {
                         after.insert(format!("{name}.{}", port.name), port.kind);
+                        after.insert(format!("current.{}", port.name), port.kind);
                     }
                     if target.starts_with("end:") {
                         continue;
@@ -137,9 +142,10 @@ impl FlowSubprocess {
             for (outcome, target) in &node.on {
                 if let Some(end) = target.strip_prefix("end:") {
                     let mut after = before.clone();
-                    after.retain(|wire, _| !wire.starts_with(&format!("{name}.")));
+                    after.retain(|wire, _| !wire.starts_with(&format!("{name}.")) && !wire.starts_with("current."));
                     for port in &contract.outcomes[outcome] {
                         after.insert(format!("{name}.{}", port.name), port.kind);
+                        after.insert(format!("current.{}", port.name), port.kind);
                     }
                     let outputs =
                         t.returns.get(end).ok_or_else(|| Error(format!("missing return bindings for {end}")))?;
@@ -174,9 +180,10 @@ impl Subprocess for FlowSubprocess {
     }
     fn run(&self, ctx: &mut Context<'_>, inputs: &Bindings) -> Result<StepResult, Error> {
         self.contract().validate_inputs(ctx, inputs)?;
-        let mut pool: Bindings = inputs.iter().map(|(n, id)| (format!("input.{n}"), *id)).collect();
+        let mut pool: Bindings =
+            inputs.iter().flat_map(|(n, id)| [(format!("input.{n}"), *id), (format!("current.{n}"), *id)]).collect();
         let mut state = self.template.start.clone();
-        for _ in 0..self.template.max_steps {
+        for _ in 0..self.template.max_steps.unwrap_or(*ctx.remaining_steps) {
             ctx.advance()?;
             let node = &self.template.states[&state];
             let process = self.registry.get(&node.process)?;
@@ -184,8 +191,13 @@ impl Subprocess for FlowSubprocess {
             process.contract().validate_inputs(ctx, &inputs)?;
             let result = process.run(ctx, &inputs)?;
             process.contract().validate_result(ctx, &result)?;
-            pool.retain(|wire, _| !wire.starts_with(&format!("{state}.")));
-            pool.extend(result.outputs.into_iter().map(|(name, id)| (format!("{state}.{name}"), id)));
+            pool.retain(|wire, _| !wire.starts_with(&format!("{state}.")) && !wire.starts_with("current."));
+            pool.extend(
+                result
+                    .outputs
+                    .into_iter()
+                    .flat_map(|(name, id)| [(format!("{state}.{name}"), id), (format!("current.{name}"), id)]),
+            );
             let target = &node.on[&result.outcome];
             if let Some(outcome) = target.strip_prefix("end:") {
                 let result =

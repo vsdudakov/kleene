@@ -4,6 +4,7 @@ mod code;
 pub mod files;
 mod memory;
 mod shell;
+pub mod workflow;
 
 use super::{CallContext, Effect, Outcome, ToolProvider, ToolSpec, ToolView};
 use crate::budget::Budget;
@@ -133,12 +134,52 @@ impl ToolProvider for Builtin {
         let block = json!({"type": "string", "enum": ["human", "persona", "project"]});
         vec![
             spec(
+                "list_clients",
+                "MCP clients",
+                Observe,
+                None,
+                "List connected MCP clients, tool schemas and effects. Use the actual schemas; never invent service APIs.",
+                object(&json!({}), &[]),
+            ),
+            spec(
+                "plan_work",
+                "Plan",
+                Observe,
+                None,
+                "Record the question and a bounded list of verifiable investigation or service steps.",
+                serde_json::to_value(schemars::schema_for!(workflow::Plan)).expect("plan schema"),
+            ),
+            spec(
+                "assess_result",
+                "Assess",
+                Observe,
+                None,
+                "Assess observed evidence against the plan. Cite actual call IDs and exact quotes. Continue, request an experiment, conclude, or report blocked.",
+                serde_json::to_value(schemars::schema_for!(workflow::Report)).expect("assessment schema"),
+            ),
+            spec(
+                "experiment",
+                "Experiment",
+                Execute,
+                None,
+                "Run a discriminating probe or literal argv command in a private copy of the project. No experiment edits are published. Nonzero exit is evidence, not an infrastructure success claim.",
+                serde_json::to_value(schemars::schema_for!(crate::languages::probe::Proposal)).expect("probe schema"),
+            ),
+            spec(
                 "read",
                 "Read",
                 Observe,
                 Some("path"),
-                "Read a file. Small files come whole; a big one gives its outline, then read a range with start and end.",
-                object(&json!({"path": s, "start": n, "end": n}), &["path"]),
+                "Read a file. Small files come whole; a big one gives its outline. For a range, prefer start and count: start=190, count=80 reads lines 190–269. Alternatively use start and end, where end is the inclusive last line number.",
+                object(
+                    &json!({
+                        "path": s,
+                        "start": {"type": "integer", "minimum": 1, "description": "First line number (1-based, inclusive); defaults to 1."},
+                        "count": {"type": "integer", "minimum": 1, "description": "Number of lines to read from start, capped by the read limit. Do not combine with end."},
+                        "end": {"type": "integer", "minimum": 1, "description": "Inclusive last line number, not a count; must be >= start. Prefer count; do not combine with count."}
+                    }),
+                    &["path"],
+                ),
             ),
             spec(
                 "edit",
@@ -244,7 +285,7 @@ impl ToolProvider for Builtin {
                 Some("task"),
                 "Ask for a background agent to do a task while you go on (the person's /bg does the same). It runs on its own and shows in the person's tray; the harness starts or queues it. flow: chat (default), review (the uncommitted changes) or fix (make the check pass). read_only: true when it only needs to look. Returns its id; read its result with agent_result.",
                 object(
-                    &json!({"task": s, "flow": {"type": "string", "enum": ["chat", "review", "fix"]}, "read_only": {"type": "boolean"}}),
+                    &json!({"task": s, "flow": {"type": "string", "enum": ["chat", "review", "spike", "fix", "implement"]}, "read_only": {"type": "boolean"}}),
                     &["task"],
                 ),
             ),
@@ -302,7 +343,7 @@ impl ToolProvider for Builtin {
     }
 
     fn prepare(&self, name: &str, args: &Value) -> Option<Result<Value, String>> {
-        if name != "propose_check" {
+        if !matches!(name, "propose_check" | "experiment") {
             return None;
         }
         Some(
@@ -319,9 +360,13 @@ impl ToolProvider for Builtin {
             "edit" => self.edit(args, context),
             "write" => self.write(args, context),
             "shell" => self.shell(args, context),
+            "plan_work" => workflow::plan(args, context),
+            "assess_result" => workflow::assess(args, context),
+            "experiment" => self.experiment(args, context),
+            "list_clients" => Outcome::failed("Client discovery is handled by the engine."),
             "propose_check" => propose_check(args, context),
             "report_findings" => self.report_findings(args, context),
-            "symbol" | "usages" | "implementations" | "outline" | "search" => self.lookup(name, args),
+            "symbol" | "usages" | "implementations" | "outline" | "search" => self.lookup(name, args, context),
             "memory_get" | "memory_set" | "memory_replace" => self.remember(name, args),
             "todo" => todo(args),
             "start_agent" | "agent_result" => Outcome::failed("Agents are started by the engine, not here."),

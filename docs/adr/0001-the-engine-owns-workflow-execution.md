@@ -37,3 +37,22 @@ Flow transitions and failure behavior can be tested without a model server.
 Adding a new capability may require a typed fact, step, or artifact instead of
 another instruction in a prompt. Scripted tests verify those mechanics; model
 quality still needs the measurements described in [ADR 0006](0006-quality-is-measured-on-isolated-inputs.md).
+
+## Addendum: 2026-12-03 — bounded range reads
+
+The read tool advertises `start` (1-based first line) and `count` (number of
+lines), while retaining `end` as an inclusive last line for compatibility.
+Repeated model calls used `end` as a count, then abandoned the intended region
+after receiving a reversed-range error.
+
+For the impossible absolute range `end < start`, the reader interprets the
+positive `end` as a count, preserves `start`, and tells both the model and the
+user how the range was interpreted. Valid absolute ranges retain their meaning.
+Supplying both `count` and `end` is rejected. Invalid numeric arguments do not
+silently become whole-file reads. All ranges obey the file and line limits and
+stop at EOF; arithmetic cannot wrap. The actual range precedes the source in
+the tool result, including when it reaches EOF.
+
+This is a bounded read-only compatibility rule, not a general repair of model
+intent. Ambiguous but valid absolute ranges are not reinterpreted. Regression
+tests cover the reported 190/80 and 330/120 calls through the ordinary tool path.

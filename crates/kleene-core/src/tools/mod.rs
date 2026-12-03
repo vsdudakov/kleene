@@ -1,9 +1,9 @@
 //! Tools the model calls. Tools come from providers ([`ToolProvider`]); the
 //! [`ToolRegistry`] merges them, offers a set per conversation, applies
-//! permissions and routes calls. [`builtin::Builtin`] is the only provider now;
-//! an MCP client would be another (see ARCHITECTURE.md, "Extending: MCP").
+//! permissions and routes calls to built-ins and connected MCP clients.
 
 pub mod builtin;
+mod observations;
 pub mod processes;
 pub mod read_only;
 mod registry;
@@ -135,6 +135,10 @@ pub enum FilePolicy {
 
 /// What a call carries besides its arguments.
 pub struct CallContext {
+    pub discovered: std::collections::BTreeSet<String>,
+    pub source_coverage: observations::SourceCoverage,
+    pub new_source: Option<bool>,
+    pub investigation: builtin::workflow::Investigation,
     pub interrupt: Interrupt,
     /// Files the model has been shown in full, for an edit that names no path.
     pub shown: Vec<String>,
@@ -155,6 +159,10 @@ pub struct CallContext {
 impl CallContext {
     pub fn new(interrupt: Interrupt) -> CallContext {
         CallContext {
+            discovered: std::collections::BTreeSet::default(),
+            source_coverage: observations::SourceCoverage::default(),
+            new_source: None,
+            investigation: builtin::workflow::Investigation::default(),
             interrupt,
             shown: Vec::new(),
             created: Vec::new(),

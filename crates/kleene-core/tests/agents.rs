@@ -161,8 +161,13 @@ fn a_second_writing_run_waits_for_the_write_lease() {
     until(&mut agents, &mut events, reviewing);
     model.open();
     until(&mut agents, &mut events, |ag| {
-        !status(ag, a).is_active() && !status(ag, b).is_active() && status(ag, r) == AgentStatus::Done
+        !status(ag, a).is_active() && !status(ag, b).is_active() && !status(ag, r).is_active()
     });
+    assert_eq!(
+        agents.last_result(r).unwrap().status,
+        kleene_core::Status::Stuck,
+        "the gated model's generic reply does not establish a review scope"
+    );
     assert!(agents.transcript(b).iter().any(|e| matches!(e, Event::Waiting { .. })));
 }
 

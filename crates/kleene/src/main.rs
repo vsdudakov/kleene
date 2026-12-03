@@ -56,6 +56,15 @@ struct Cli {
     /// Isolated changing branches at once (each in its own copy, merged and checked after).
     #[arg(long, default_value_t = 4)]
     write_branches: usize,
+    /// Maximum model calls in a task, shared by its subprocesses. Tokens are not capped across calls.
+    #[arg(long, global = true, default_value = "128")]
+    max_model_calls: std::num::NonZeroUsize,
+    /// Timeout of an individual shell or MCP call, in seconds.
+    #[arg(long, global = true, default_value = "120")]
+    tool_timeout: std::num::NonZeroU64,
+    /// Timeout of an individual verification command, in seconds.
+    #[arg(long, global = true, default_value = "900")]
+    check_timeout: std::num::NonZeroU64,
     /// Continue the most recent conversation.
     #[arg(short = 'c', long = "continue")]
     continue_last: bool,
@@ -83,8 +92,11 @@ enum Action {
         #[arg(long)]
         protect: Vec<String>,
     },
-    /// Review the uncommitted changes, else the branch against its base.
+    /// Review a described process, local diff, or GitHub PR through MCP.
     Review {
+        /// Description of code to review, or a GitHub PR URL. Defaults to changes.
+        #[arg(conflicts_with = "base")]
+        task: Option<String>,
         /// The branch to compare with (default: the repository's default branch).
         #[arg(long)]
         base: Option<String>,
@@ -92,6 +104,20 @@ enum Action {
         #[arg(long)]
         check: Option<String>,
     },
+    /// Investigate a described bug without publishing edits.
+    Spike { task: String },
+    /// Implement a feature, verify it and review the result.
+    Implement {
+        task: String,
+        #[arg(long)]
+        check: Option<String>,
+        #[arg(long)]
+        protect: Vec<String>,
+    },
+    /// Perform the requested Git operation through configured MCP clients.
+    Git { task: String },
+    /// Query or operate a configured MCP service.
+    Service { task: String },
     /// Serve the project's code index and memory as MCP tools on stdin and stdout.
     Mcp,
     /// Run any flow headless.
@@ -154,6 +180,13 @@ fn run(cli: Cli) -> Result<ExitCode> {
         sandbox: cli.sandbox,
         samples: cli.samples,
         split: !cli.no_split,
+        limits: kleene_core::Limits {
+            model_calls: cli.max_model_calls.get(),
+            max_transitions: cli.max_model_calls.get().saturating_mul(4),
+            shell_timeout: std::time::Duration::from_secs(cli.tool_timeout.get()),
+            check_timeout: std::time::Duration::from_secs(cli.check_timeout.get()),
+            ..Default::default()
+        },
     };
     let moved = settings::migrate(&root);
     if cli.command.is_some() {
@@ -179,13 +212,29 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let result = headless::run(settings::config(choices(check, protect, mode)), "fix", &task);
             Ok(exit(result.status))
         }
+        Some(Action::Implement { task, check, protect }) => {
+            let mode = if cli.auto { Mode::Auto } else { Mode::AcceptEdits };
+            let result = headless::run(settings::config(choices(check, protect, mode)), "implement", &task);
+            Ok(exit(result.status))
+        }
+        Some(action @ (Action::Spike { .. } | Action::Git { .. } | Action::Service { .. })) => {
+            let (flow, task) = match action {
+                Action::Spike { task } => ("spike", task),
+                Action::Git { task } => ("git", task),
+                Action::Service { task } => ("service", task),
+                _ => unreachable!(),
+            };
+            let result = headless::run(settings::config(choices(None, Vec::new(), asked)), flow, &task);
+            Ok(exit(result.status))
+        }
         Some(Action::Mcp) => {
             kleene_core::mcp::serve_project(&settings::config(choices(None, Vec::new(), asked)))?;
             Ok(ExitCode::SUCCESS)
         }
-        Some(Action::Review { base, check }) => {
+        Some(Action::Review { task, base, check }) => {
             let config = settings::config(choices(check, Vec::new(), asked));
-            let result = headless::run(config, "review", &review_task(base.as_deref()));
+            let request = task.unwrap_or_else(|| review_task(base.as_deref()));
+            let result = headless::run(config, "review", &request);
             Ok(exit(result.status))
         }
         Some(Action::Run { flow, json, check, protect, task }) => {

@@ -7,9 +7,7 @@ use crate::process;
 use crate::tools::ToolView;
 use regex::Regex;
 use std::sync::LazyLock;
-use std::time::Duration;
 
-const GIT_TIMEOUT: Duration = Duration::from_secs(60);
 const MOST_SYMBOLS: usize = 8;
 const MOST_CALLERS: usize = 5;
 const MOST_CALLEES: usize = 6;
@@ -54,7 +52,12 @@ pub fn only_files(task: &str) -> Option<Vec<String>> {
 
 impl Engine<'_> {
     fn git(&self, args: &[&str]) -> Option<String> {
-        let out = process::run(process::program("git", args, &self.config.root), GIT_TIMEOUT, self.interrupt).ok()?;
+        let out = process::run(
+            process::program("git", args, &self.config.root),
+            self.config.limits.shell_timeout,
+            self.interrupt,
+        )
+        .ok()?;
         out.success().then_some(out.text)
     }
 
@@ -66,51 +69,12 @@ impl Engine<'_> {
             .unwrap_or_else(|| "main".into())
     }
 
-    /// `gh` with `args`: its standard output, or why the review cannot go on.
-    fn gh(&self, args: &[&str]) -> Result<String, Stop> {
-        let out = process::run(process::program("gh", args, &self.config.root), GIT_TIMEOUT, self.interrupt).map_err(
-            |e| Stop::Failed(format!("could not run gh ({e}); install the GitHub CLI and run `gh auth login`")),
-        )?;
-        match out.ended {
-            process::Ended::Exited(0) => Ok(out.text),
-            process::Ended::Interrupted => Err(Stop::Cancelled),
-            process::Ended::TimedOut => Err(Stop::Failed(format!("`gh {}` timed out", args.join(" ")))),
-            _ => Err(Stop::Failed(format!("`gh {}` failed: {}", args.join(" "), out.text.trim()))),
-        }
-    }
-
-    /// The diff of a pull request the person asked to review, and whether
-    /// this checkout holds its source (the same repository at the PR's head).
-    fn pull_diff(&mut self, run: &mut Run<'_>, repo: &str, number: u64, url: &str) -> Result<(String, String), Stop> {
-        let text = self.gh(&["pr", "diff", url, "--color", "never"])?;
-        let mut what = format!("pull request {repo}#{number}");
-        let origin = self.git(&["remote", "get-url", "origin"]).unwrap_or_default();
-        let head = self.git(&["rev-parse", "HEAD"]).unwrap_or_default();
-        let pr_head = self.gh(&["pr", "view", url, "--json", "headRefOid", "--jq", ".headRefOid"]).unwrap_or_default();
-        run.no_source = if github_repo(&origin).is_none_or(|o| !o.eq_ignore_ascii_case(repo)) {
-            Some(format!("this checkout is not {repo}; run kleene in a clone of it after `gh pr checkout {number}`"))
-        } else if pr_head.trim().is_empty() || head.trim() != pr_head.trim() {
-            Some(format!("the checkout is not at the PR's head; run `gh pr checkout {number}` first"))
-        } else {
-            None
-        };
-        if let Some(why) = &run.no_source {
-            what.push_str(&format!(" from the diff alone ({why} for full context)"));
-        }
-        Ok((what, text))
-    }
-
     pub(super) fn gather_diff(&mut self, run: &mut Run<'_>) -> Result<(), Stop> {
         if self.config.check.is_some() {
             self.check(run)?;
         }
         self.emit(run, Event::ToolStarted { title: "Diff".into() });
-        let (what, mut files) = if let Some((repo, number, url)) = named_pull(&run.task).filter(|_| run.reviewing) {
-            // Only the person's own review takes its changes from a link; a
-            // review inside a task always reviews the task's local edits.
-            let (what, text) = self.pull_diff(run, &repo, number, &url)?;
-            (what, diff::parse(&text))
-        } else {
+        let (what, mut files) = {
             let uncommitted = self.git(&["diff", "-U5", "HEAD"]).unwrap_or_default();
             let (what, text) = if uncommitted.trim().is_empty() {
                 let base = named_base(&run.task).unwrap_or_else(|| self.default_branch());
@@ -149,6 +113,41 @@ impl Engine<'_> {
 
         if let Some(only) = only_files(&run.task) {
             files.retain(|f| only.contains(&f.path));
+            for path in only {
+                if files.iter().any(|f| f.path == path) {
+                    continue;
+                }
+                let (_, full) = crate::workspace::paths::contained(&self.config.root, &path).map_err(Stop::Stuck)?;
+                if !full.exists() {
+                    continue;
+                } // A deletion is described by the task's historical source.
+                let meta = std::fs::metadata(&full).map_err(|e| Stop::Stuck(e.to_string()))?;
+                if meta.len() > self.config.limits.max_file_bytes {
+                    return Err(Stop::Stuck(format!("Review file {path} exceeds max_file_bytes")));
+                }
+                let source = std::fs::read_to_string(full).map_err(|e| Stop::Stuck(e.to_string()))?;
+                files.push(whole_file(&path, &source));
+            }
+        }
+        if let Some(unit) = self.unit {
+            files.retain(|f| unit.files.contains(&f.path));
+            if files.iter().all(|f| f.hunks.is_empty()) && !unit.files.is_empty() {
+                // The parent already resolved existing code into file units.
+                // A clean checkout must not send each child back to discovery.
+                let mut scoped = Vec::new();
+                for path in &unit.files {
+                    let (path, full) =
+                        crate::workspace::paths::contained(&self.config.root, path).map_err(Stop::Stuck)?;
+                    let source = std::fs::read_to_string(full)
+                        .map_err(|e| Stop::Stuck(format!("Could not read assigned review file {path}: {e}")))?;
+                    if source.len() as u64 > self.config.limits.max_file_bytes {
+                        return Err(Stop::Stuck(format!("Assigned review file {path} exceeds the file limit")));
+                    }
+                    scoped.push(whole_file(&path, &source));
+                }
+                self.present(run, "the assigned code", &scoped);
+                return Ok(());
+            }
         }
         if files.iter().all(|f| f.hunks.is_empty()) {
             // Nothing changed: the review may be of code the request names
@@ -167,10 +166,19 @@ impl Engine<'_> {
 
     /// The files of the code the request names (the model's list), each
     /// put in front of the review as a whole file.
-    pub(super) fn gather_scope(&mut self, run: &mut Run<'_>) {
+    pub(super) fn gather_scope(&mut self, run: &mut Run<'_>) -> Result<(), Stop> {
         self.emit(run, Event::ToolStarted { title: "Scope".into() });
+        let answer = run.conversation.last_answer().unwrap_or_default();
+        if serde_json::from_str::<serde_json::Value>(answer.trim()).ok()
+            == Some(serde_json::json!({"changes_only": true}))
+        {
+            run.facts.set("scope.changes");
+            let view = ToolView::Summary("the request concerns changes; collecting the diff".into());
+            self.emit(run, Event::ToolFinished { title: "Scope".into(), ok: true, view });
+            return Ok(());
+        }
         run.facts.unset("diff.empty");
-        let mut named = scope_names(run.conversation.last_answer().unwrap_or_default());
+        let mut named = scope_names(answer);
         if named.is_empty() {
             // No list (a small model may keep searching in words): the files
             // it opened while it looked are the code it found.
@@ -178,25 +186,31 @@ impl Engine<'_> {
         }
         let mut paths = std::collections::BTreeSet::new();
         for name in &named {
-            paths.extend(self.resolve(name));
+            let resolved = self.resolve(name);
+            if resolved.is_empty() {
+                return Err(Stop::Stuck(format!("Review scope contains an unresolved path: {name}")));
+            }
+            paths.extend(resolved);
         }
         let mut files = Vec::new();
         for path in paths {
-            if files.len() >= MOST_SCOPE_FILES || crate::artifacts::snapshot::generated_path(&path) {
+            if crate::artifacts::snapshot::generated_path(&path) {
                 continue;
             }
             let full = self.config.root.join(&path);
-            let small = std::fs::metadata(&full).is_ok_and(|m| m.len() <= self.config.limits.max_file_bytes);
-            if let Some(source) = small.then(|| std::fs::read_to_string(&full).ok()).flatten() {
-                files.push(whole_file(&path, &source));
+            let metadata = std::fs::metadata(&full).map_err(|e| Stop::Stuck(format!("Cannot inspect {path}: {e}")))?;
+            if metadata.len() > self.config.limits.max_file_bytes {
+                return Err(Stop::Stuck(format!("Review file {path} exceeds max_file_bytes; scope is incomplete")));
             }
+            let source = std::fs::read_to_string(&full).map_err(|e| Stop::Stuck(format!("Cannot read {path}: {e}")))?;
+            files.push(whole_file(&path, &source));
         }
         if files.is_empty() {
-            run.facts.set("diff.empty");
-            let view = ToolView::Summary("the request names no code to review".into());
-            self.emit(run, Event::ToolFinished { title: "Scope".into(), ok: true, view });
-            run.summary.get_or_insert_with(|| "Nothing to review.".into());
-            return;
+            run.summary = None;
+            let reason = "Review scope could not be resolved; no code was reviewed.";
+            let view = ToolView::Summary(reason.into());
+            self.emit(run, Event::ToolFinished { title: "Scope".into(), ok: false, view });
+            return Err(Stop::Stuck(reason.into()));
         }
         run.summary = None;
         let what = format!("the code the request names ({} files)", files.len());
@@ -204,6 +218,7 @@ impl Engine<'_> {
         let view = ToolView::Summary(names.join(", "));
         self.emit(run, Event::ToolFinished { title: "Scope".into(), ok: true, view });
         self.present(run, &what, &files);
+        Ok(())
     }
 
     /// Puts `files` in front of the review as the change to review.
@@ -245,14 +260,39 @@ impl Engine<'_> {
             self.emit(run, Event::ToolFinished { title: "Context".into(), ok: true, view });
             return;
         }
+        if let Some(unit) = self.unit {
+            let mut remaining = self.source_chars() / 2;
+            let mut context = String::from(
+                "\n\nDependency context supplied by the parent (read context, not additional finding scope):\n",
+            );
+            for path in unit.read_files.iter().filter(|p| !unit.files.contains(p)) {
+                let source = crate::workspace::paths::contained(&self.config.root, path)
+                    .ok()
+                    .and_then(|(_, full)| std::fs::read_to_string(full).ok());
+                if let Some(source) = source {
+                    let lines = source.lines().collect::<Vec<_>>();
+                    let block = format!("### {path}\n```\n{}\n```\n", numbered(&lines, 0, lines.len()));
+                    if block.len() <= remaining {
+                        remaining -= block.len();
+                        context.push_str(&block);
+                        run.context.saw(path);
+                    } else {
+                        context.push_str(&format!("Dependency source not yet shown: {path} ({} lines). Read the relevant definitions before judging a candidate that depends on it.\n", lines.len()));
+                    }
+                } else {
+                    context.push_str(&format!("Dependency unavailable: {path}. Do not assume its behavior.\n"));
+                }
+            }
+            run.draft.get_or_insert_with(String::new).push_str(&context);
+        }
         let context_diff = run.diff.clone();
         let (block, names) = self.context_of(&context_diff, self.source_chars() / 2);
         if let Some(block) = block {
             run.draft.get_or_insert_with(String::new).push_str(&block);
         }
-        // A large change is reviewed a file at a time: a small model keeps its
-        // focus on one file's changes better than on ten at once.
-        if context_diff.iter().filter(|f| !f.hunks.is_empty()).count() > FOCUS_FILES {
+        // Selection is only a prompt budget, never a reduction of review scope.
+        // Even a small change needs separate prompts if any hunks were omitted.
+        if run.all_diff.iter().filter(|f| !f.hunks.is_empty()).count() > FOCUS_FILES || run.all_diff != run.diff {
             run.facts.set("diff.large");
         }
         let found = if names.is_empty() { "nothing indexed".to_string() } else { names.join(", ") };
@@ -561,9 +601,6 @@ pub fn needs_of(answer: &str) -> Vec<String> {
         .take(MOST_NEEDS)
         .collect()
 }
-
-/// Files a review of named code covers at most: one agent each.
-const MOST_SCOPE_FILES: usize = 12;
 
 /// A file as a change that adds all of it.
 fn whole_file(path: &str, source: &str) -> diff::FileDiff {

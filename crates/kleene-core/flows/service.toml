@@ -1,0 +1,62 @@
+name = "service"
+system = "service.md"
+context = ["instructions", "memory"]
+start = "context"
+[states.context]
+step = "harness:context"
+[states.plan]
+step = "model"
+tools = ["list_clients", "plan_work"]
+read_only = true
+effort = "medium"
+max_tokens = 4096
+[states.inspect]
+step = "model"
+tools = ["*__*"]
+read_only = false
+effort = "high"
+max_tokens = 8192
+[states.assess]
+step = "model"
+tools = ["assess_result"]
+read_only = true
+effort = "high"
+max_tokens = 8192
+[[rules]]
+from = "context"
+to = "plan"
+[[rules]]
+from = "plan"
+when = "work.planned"
+to = "inspect"
+[[rules]]
+from = "plan"
+when = "tries >= 3"
+to = "stuck"
+[[rules]]
+from = "plan"
+to = "plan"
+require_tool = true
+note = "Discover the connected tools if needed, then record plan_work. Do not execute the task yet."
+[[rules]]
+from = "inspect"
+to = "assess"
+require_tool = true
+note = "Assess the last observations. Cite actual tool call IDs and exact output quotes. Continue only with a new discriminating question; do not replace missing evidence with prose."
+[[rules]]
+from = "assess"
+when = "work.done"
+to = "done"
+[[rules]]
+from = "assess"
+when = "work.blocked | loops >= 3"
+to = "stuck"
+[[rules]]
+from = "assess"
+when = "work.continue"
+to = "inspect"
+[[rules]]
+from = "assess"
+to = "assess"
+require_tool = true
+note = "Use assess_result: done only when every planned step has evidence; blocked when tools, data or authorization are missing."

@@ -65,9 +65,11 @@ kleene                                       # interactive, current project
 kleene --root /path/to/project review         # uncommitted changes, else branch diff
 kleene fix --check 'cargo test -q' 'Fix the tax calculation'
 kleene run 'Explain how authentication works' # automatic workflow selection
-kleene run --flow work 'Add a --verbose flag'
+kleene implement --check 'cargo test -q' 'Add a --verbose flag'
 kleene run --flow review --json 'Review these changes'
-kleene run --flow task-plan 'Fix the tax calculation'
+kleene spike 'Find why import loses board settings'
+kleene git 'Commit the requested changes'
+kleene service 'Get recent error logs for the staging API'
 kleene --help
 ```
 
@@ -98,16 +100,19 @@ configured default when its run ends.
 | Automatic choice | Purpose |
 | --- | --- |
 | `chat` | Answer or clarify from conversation; no tools in automatic mode |
-| `work` | Plan and implement a task, then verify changes |
-| `explore` | Investigate code without editing |
-| `review` | Review changes and publish a checked report |
-| `audit` | Enumerate and assess occurrences across the repository |
-| `fix` | Repair a failing check or a described bug |
+| `review` | Review a local diff, GitHub PR, or described existing behavior |
+| `spike` | Investigate a bug or explain code using evidence and private experiments |
+| `fix` | Reproduce, repair, verify, self-review, and repair remaining findings |
+| `implement` | Plan, implement with agents when useful, verify, and self-review |
+| `git` | Perform the requested Git operation through configured MCP clients |
+| `service` | Query or operate other configured MCP services |
 
-Explicit flows also include `review-findings`, `review-fix`, `fix-pipeline`,
-`fix-finding`, `test-write`, `refactor`, `docs`, `task`, `task-plan`, `task-commit`,
-and `recover-commit`. Explicit `chat` retains tools. See the
-[flow catalog](docs/architecture.md#flow-catalog) for the differences.
+The same names are terminal commands (`/review`, `/spike`, `/fix`, `/implement`,
+`/git`, `/service`) and headless subcommands. `/review <description>` reviews
+existing logic even with no diff; `/review --base main` selects changes.
+`kleene mcp` serves Kleene's own tools; it does not run an MCP client request.
+The internal `self-review` stage is used by development tasks. Old workflow
+aliases and local commit/recovery entrypoints have been removed.
 
 ```mermaid
 flowchart LR
@@ -155,6 +160,34 @@ does not silently replace a rejected level.
 Effort and output-token limits are separate. Truncated or empty answers cannot
 complete a task. One recovery attempt may request a concise draft; a review
 draft must still pass the report stage before becoming visible.
+
+### MCP clients
+
+Configure clients in either settings file. Tool names and argument schemas come
+from the server, including all `tools/list` pages:
+
+```json
+{"mcp":{"git":{"command":"/path/to/your/git-mcp-server","args":[]}}}
+```
+
+The Git client must expose the operations you request and mark observational
+tools with `readOnlyHint`. Other services use the same client mechanism. Kleene
+has no Git CLI fallback for these service operations. PR review obtains its diff,
+base/head identifiers and source through MCP; local diff inspection still reads
+the local Git repository.
+
+### Execution limits
+
+There is no aggregate token-spending ceiling or whole-task/agent wall-clock
+deadline. Context size and each response limit still respect the model window.
+`--max-model-calls` (128 by default) bounds runaway work. `--tool-timeout` (120
+seconds) bounds individual shell/MCP calls; `--check-timeout` (900 seconds) bounds
+individual checks. All three accept positive values.
+
+Repeated source ranges at the same revision do not count as progress. Discovery
+hands off to review when it stops finding files, rather than repeatedly reading
+the implementation. A timed-out mutation has unknown effect and must be
+reconciled by reading service state before another write.
 
 ## Rust library
 

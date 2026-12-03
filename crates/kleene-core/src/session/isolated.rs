@@ -4,7 +4,6 @@ use crate::artifacts::snapshot::Snapshot;
 use crate::config::Mode;
 use crate::events::Answer;
 use crate::workspace::{ScratchCopy, Workspace};
-use std::time::Duration;
 
 struct ChildIo<'a>(&'a mut dyn Io);
 impl Io for ChildIo<'_> {
@@ -36,7 +35,7 @@ impl Session {
             // no worktree, branch or index in the user's repository is modified.
             let initialized = crate::process::run(
                 crate::process::program("git", &["init", "-q"], copy.root()),
-                Duration::from_secs(15),
+                self.config.limits.shell_timeout,
                 interrupt,
             )
             .map_err(|e| e.to_string())?;
@@ -67,20 +66,7 @@ impl Session {
             Ok(parts) => parts,
             Err(message) => return super::failed(&unit.flow, &message, io),
         };
-        let timeout =
-            if unit.flow == "review" { self.config.limits.review_branch_timeout } else { Duration::from_secs(600) };
-        let bounded = interrupt.with_timeout(timeout);
-        let mut result = child.run_primitive(&unit.flow, &unit.task, Some(unit), &mut ChildIo(io), &bounded, None);
-        // HTTP deadline rounding can return a timeout just before the shared
-        // clock expires. Report the branch limit, not a misleading broken stream.
-        if result.status != Status::Done
-            && bounded.remaining().is_some_and(|left| left < Duration::from_secs(1))
-            && !interrupt.is_raised()
-        {
-            result.status = Status::Stuck;
-            result.reason =
-                Some(format!("Branch exceeded its {}-second time allowance; task incomplete", timeout.as_secs()));
-        }
+        let mut result = child.run_primitive(&unit.flow, &unit.task, Some(unit), &mut ChildIo(io), interrupt, None);
         match copy.patch().map_err(|e| e.to_string()).and_then(|patch| {
             patch.require_scope(&unit.files)?;
             Ok(patch)
@@ -134,18 +120,7 @@ impl Session {
         let shared = Shared::from_parts(&config, self.shared.model(), index);
         let mut child = Session::with_shared(config, &shared, Vec::new());
         child.permissions = self.permissions.clone();
-        let timeout =
-            if unit.flow == "review" { self.config.limits.review_branch_timeout } else { Duration::from_secs(600) };
-        let bounded = interrupt.with_timeout(timeout);
-        let mut result = child.run_primitive(&unit.flow, &unit.task, Some(unit), &mut ChildIo(io), &bounded, None);
-        if result.status != Status::Done
-            && bounded.remaining().is_some_and(|left| left < Duration::from_secs(1))
-            && !interrupt.is_raised()
-        {
-            result.status = Status::Stuck;
-            result.reason =
-                Some(format!("Branch exceeded its {}-second time allowance; task incomplete", timeout.as_secs()));
-        }
+        let result = child.run_primitive(&unit.flow, &unit.task, Some(unit), &mut ChildIo(io), interrupt, None);
         io.emit(Event::RunFinished { result: result.clone() });
         result
     }

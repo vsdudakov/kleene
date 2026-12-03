@@ -5,16 +5,10 @@ system = "fix.md"
 context = ["instructions", "memory"]
 start = "check"
 
+[pipeline]
+version = 1
+
 [states.check]
-step = "harness:check"
-
-[states.split]
-step = "harness:split"
-
-[states.merge]
-step = "harness:merge"
-
-[states.final]
 step = "harness:check"
 
 [states.gather]
@@ -25,11 +19,8 @@ step = "model"
 tools = ["edit", "read", "symbol", "search", "outline"]
 effort = "low"
 max_tokens = 4096
-# From the second call on, four answers at once, each extra one told to look
-# first at a different file; the first whose edits pass the check is kept
-# (else the first that edits). The first call stays single, so easy fixes
-# cost nothing more.
-samples = 4
+# Sequential evidence collection until isolated candidates are enabled.
+samples = 1
 
 # The edit the ladder forces: only `edit` is offered, and it must be called.
 [states.target]
@@ -40,12 +31,22 @@ step = "model"
 tools = ["edit"]
 effort = "low"
 max_tokens = 4096
-samples = 4
+samples = 1
 
 # A test that shows the problem, before any change to the code.
 [states.reproduce]
 step = "model"
-tools = ["write", "edit", "read", "symbol", "search", "outline"]
+role = "reproduce"
+tools = ["propose_check", "write", "edit", "read", "symbol", "search", "outline"]
+prompt = "reproduce.md"
+effort = "medium"
+max_tokens = 4096
+
+# After a bounded exploration, make one narrow check decision.
+[states.reproduce_only]
+step = "model"
+role = "reproduce"
+tools = ["propose_check"]
 prompt = "reproduce.md"
 effort = "medium"
 max_tokens = 4096
@@ -62,20 +63,158 @@ step = "harness:rollback"
 [states.summary]
 step = "harness:summarize"
 
+# Environment/external failures cannot be repaired as application assertions.
+[states.environment_input]
+step = "person"
+ask = "The check cannot run with this environment. Restore the missing tool or configuration shown above, then confirm to retry."
+
+[states.external_input]
+step = "person"
+ask = "The check timed out or an external dependency failed. Restore access or adjust the task, then confirm to retry."
+
+# The same, after a fix was made: the retry re-checks the fix rather than
+# starting over (which would try to reproduce a bug already fixed).
+[states.recheck_environment_input]
+step = "person"
+ask = "The check cannot run with this environment. Restore the missing tool or configuration shown above, then confirm to retry."
+
+[states.recheck_external_input]
+step = "person"
+ask = "The check timed out or an external dependency failed. Restore access or adjust the task, then confirm to retry."
+
 # A task the check does not show (a bug no test catches, a feature) is
-# still done: the source it names is gathered and the model edits.
+# localized first, then given a regression check before code changes.
+[[rules]]
+from = "check"
+when = "(check.environment) & checks >= 3"
+to = "stuck"
+
+[[rules]]
+from = "check"
+when = "check.environment"
+to = "environment_input"
+
+[[rules]]
+from = "check"
+when = "(check.external | check.inconclusive) & checks >= 3"
+to = "stuck"
+
+[[rules]]
+from = "check"
+when = "check.external | check.inconclusive"
+to = "external_input"
+
+[[rules]]
+from = "recheck"
+when = "(check.environment) & checks >= 3"
+to = "stuck"
+
+[[rules]]
+from = "recheck"
+when = "check.environment"
+to = "recheck_environment_input"
+
+[[rules]]
+from = "recheck"
+when = "(check.external | check.inconclusive) & checks >= 3"
+to = "stuck"
+
+[[rules]]
+from = "recheck"
+when = "check.external | check.inconclusive"
+to = "recheck_external_input"
+
+[[rules]]
+from = "reproduced"
+when = "(check.environment) & checks >= 3"
+to = "stuck"
+
+[[rules]]
+from = "reproduced"
+when = "check.environment"
+to = "environment_input"
+
+[[rules]]
+from = "reproduced"
+when = "(check.external | check.inconclusive) & checks >= 3"
+to = "stuck"
+
+[[rules]]
+from = "reproduced"
+when = "check.external | check.inconclusive"
+to = "external_input"
+
+[[rules]]
+from = "environment_input"
+when = "person.declined"
+to = "stuck"
+
+[[rules]]
+from = "environment_input"
+to = "check"
+
+[[rules]]
+from = "external_input"
+when = "person.declined"
+to = "stuck"
+
+[[rules]]
+from = "external_input"
+to = "check"
+
+[[rules]]
+from = "recheck_environment_input"
+when = "person.declined"
+to = "stuck"
+
+[[rules]]
+from = "recheck_environment_input"
+to = "recheck"
+
+[[rules]]
+from = "recheck_external_input"
+when = "person.declined"
+to = "stuck"
+
+[[rules]]
+from = "recheck_external_input"
+to = "recheck"
+
 [[rules]]
 from = "check"
 when = "check.passes & task.asked"
-to = "reproduce"
+to = "gather"
 
 # First a test that fails for the reason the task gives (an assertion, not a
 # build or import error); then the usual loop has a failure to fix. Without
-# one after two tries, the loop goes on from the source.
+# one after two tries, the pipeline stops with its evidence incomplete.
 [[rules]]
 from = "reproduce"
-when = "edit.applied"
+when = "edit.applied | check.proposed"
 to = "reproduced"
+
+[[rules]]
+from = "reproduce"
+when = "model.called_tools & tries >= 3"
+to = "reproduce_only"
+note = "Use the code already shown to propose one regression check now. The harness runs the original check/build first; give only the extra assertion or the import that must succeed."
+require_tool = true
+
+[[rules]]
+from = "reproduce_only"
+when = "check.proposed"
+to = "reproduced"
+
+[[rules]]
+from = "reproduce_only"
+when = "streak < 2"
+to = "reproduce_only"
+note = "Provide the check as program and literal args; this step only proposes a check."
+require_tool = true
+
+[[rules]]
+from = "reproduce_only"
+to = "stuck"
 
 [[rules]]
 from = "reproduce"
@@ -84,23 +223,29 @@ to = "reproduce"
 
 [[rules]]
 from = "reproduce"
-to = "gather"
+to = "stuck"
 
 [[rules]]
 from = "reproduced"
-when = "check.fails & !check.broken"
+when = "check.fails & check.accepted"
 to = "gather"
 
 [[rules]]
 from = "reproduced"
 when = "tries >= 2"
-to = "gather"
+to = "stuck"
 
 [[rules]]
 from = "reproduced"
 when = "check.broken"
 to = "reproduce"
 note = "The test does not build or import. Make it fail on an assertion instead."
+
+[[rules]]
+from = "reproduced"
+when = "check.fails"
+to = "reproduce"
+note = "The proposed check failed without an accepted assertion. Repair the check's runtime/import setup; do not change production code. Demonstrate expected versus actual behavior with an assertion."
 
 [[rules]]
 from = "reproduced"
@@ -114,31 +259,12 @@ to = "done"
 
 [[rules]]
 from = "check"
-to = "split"
-
-# Failures in disjoint code are fixed by parallel units, each with its own
-# narrowed check; then the whole check runs once more.
-[[rules]]
-from = "split"
-when = "split.ran"
-to = "merge"
-
-[[rules]]
-from = "split"
 to = "gather"
 
 [[rules]]
-from = "merge"
-to = "final"
-
-[[rules]]
-from = "final"
-when = "check.passes"
-to = "summary"
-
-[[rules]]
-from = "final"
-to = "gather"
+from = "gather"
+when = "check.passes & task.asked"
+to = "reproduce"
 
 [[rules]]
 from = "gather"
@@ -151,7 +277,7 @@ to = "recheck"
 
 [[rules]]
 from = "edit"
-when = "turns >= 8 | loops >= 3"
+when = "loops >= 3"
 to = "stuck"
 
 [[rules]]
@@ -192,7 +318,7 @@ to = "summary"
 
 [[rules]]
 from = "recheck"
-when = "turns >= 8 | stalls >= 3"
+when = "stalls >= 3"
 to = "stuck"
 
 # An edit that broke the build, or made more tests fail, is undone.
@@ -228,7 +354,7 @@ to = "recheck"
 
 [[rules]]
 from = "edit_only"
-when = "turns >= 8 | streak >= 3"
+when = "streak >= 3"
 to = "stuck"
 
 [[rules]]

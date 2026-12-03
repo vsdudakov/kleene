@@ -62,14 +62,10 @@ pub enum Harness {
     /// Checks that a review's findings cite code it was shown, and tells
     /// the model which do not; sets `review.reported` once the report passes.
     Audit,
-    /// The audit's search, judged in parts; the findings kept by the harness.
-    AuditCollect,
-    /// Renders the harness-owned findings without dropping entries.
-    AuditReport,
 }
 
 impl Harness {
-    const ALL: [(&'static str, Harness); 18] = [
+    const ALL: [(&'static str, Harness); 16] = [
         ("check", Harness::Check),
         ("gather", Harness::Gather),
         ("context", Harness::Context),
@@ -85,8 +81,6 @@ impl Harness {
         ("review_files", Harness::ReviewFiles),
         ("mutants", Harness::Mutants),
         ("git_state", Harness::GitState),
-        ("audit", Harness::AuditCollect),
-        ("audit_report", Harness::AuditReport),
         ("audit_review", Harness::Audit),
     ];
 

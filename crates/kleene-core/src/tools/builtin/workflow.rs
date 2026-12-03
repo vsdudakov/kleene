@@ -1,0 +1,204 @@
+//! Evidence carried between the bounded investigation / client FSM states.
+//! Models propose plans and conclusions; only observed tool replies can cover a step.
+use super::{CallContext, Outcome, ToolView};
+use crate::tools::Effect;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+
+#[derive(Clone, Debug)]
+pub struct Observation {
+    pub id: String,
+    pub tool: String,
+    pub effect: Effect,
+    pub ok: bool,
+    pub text: String,
+}
+#[derive(Default)]
+pub struct Investigation {
+    pub steps: Vec<String>,
+    pub observations: Vec<Observation>,
+    pub covered: BTreeSet<usize>,
+    pub assessed: usize,
+    pub report: Option<Report>,
+}
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Plan {
+    pub question: String,
+    pub steps: Vec<String>,
+}
+#[derive(Clone, Debug, Deserialize, Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Decision {
+    Continue,
+    Experiment,
+    Done,
+    Blocked,
+}
+#[derive(Clone, Debug, Deserialize, Serialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Evidence {
+    /// Zero-based plan step.
+    pub step: usize,
+    pub call_id: String,
+    pub quote: String,
+    pub interpretation: String,
+}
+#[derive(Clone, Debug, Deserialize, Serialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Report {
+    pub outcome: Decision,
+    pub conclusion: String,
+    pub evidence: Vec<Evidence>,
+    /// The next question / experiment, or the concrete reason work is blocked.
+    pub next: String,
+}
+
+pub fn plan(args: &serde_json::Value, context: &mut CallContext) -> Outcome {
+    let plan: Plan = match serde_json::from_value(args.clone()) {
+        Ok(plan) => plan,
+        Err(e) => return Outcome::failed(format!("Invalid plan: {e}")),
+    };
+    if !context.investigation.steps.is_empty() {
+        return Outcome::failed("The accepted plan is immutable; investigate the remaining steps.");
+    }
+    if plan.question.trim().is_empty() || plan.steps.is_empty() || plan.steps.iter().any(|s| s.trim().is_empty()) {
+        return Outcome::failed("Give a concrete question and a nonempty list of verifiable steps.");
+    }
+    let view = ToolView::Checklist(plan.steps.iter().map(|s| (s.clone(), false)).collect());
+    context.investigation.steps = plan.steps;
+    Outcome::done(
+        "Plan recorded. Inspect the evidence, then assess_result with actual tool call IDs and exact quotes.",
+        view,
+    )
+}
+
+pub fn assess(args: &serde_json::Value, context: &mut CallContext) -> Outcome {
+    let report: Report = match serde_json::from_value(args.clone()) {
+        Ok(report) => report,
+        Err(e) => return Outcome::failed(format!("Invalid assessment: {e}")),
+    };
+    let state = &mut context.investigation;
+    if state.steps.is_empty() || report.conclusion.trim().is_empty() {
+        return Outcome::failed("An accepted plan and an explicit conclusion are required.");
+    }
+    let done = matches!(report.outcome, Decision::Done);
+    if !done && report.next.trim().is_empty() {
+        return Outcome::failed("Give the next discriminating question or the reason work cannot continue.");
+    }
+    let mut covered = state.covered.clone();
+    for evidence in &report.evidence {
+        let Some(observed) = state.observations.iter().find(|o| o.id == evidence.call_id) else {
+            return Outcome::failed(format!("Unknown evidence call {}", evidence.call_id));
+        };
+        if evidence.step >= state.steps.len()
+            || evidence.quote.trim().is_empty()
+            || !observed.text.contains(&evidence.quote)
+            || evidence.interpretation.trim().is_empty()
+        {
+            return Outcome::failed(
+                "Each evidence item needs a valid plan step, an exact observed quote and its interpretation.",
+            );
+        }
+        // A nonzero exit is useful experiment evidence; a failed service call is
+        // never proof that a requested operation completed.
+        if !observed.ok {
+            if done {
+                return Outcome::failed(
+                    "A failed tool call cannot establish completion; use a completed experiment for failure evidence.",
+                );
+            }
+            continue;
+        }
+        covered.insert(evidence.step);
+    }
+    if done && covered.len() != state.steps.len() {
+        return Outcome::failed("Some plan steps have no evidence; continue investigating or report blocked.");
+    }
+    if done
+        && let Some(last_write) =
+            state.observations.iter().rposition(|o| o.tool.contains("__") && o.effect != Effect::Observe)
+    {
+        let verified = report.evidence.iter().any(|e| {
+            state.observations.iter().enumerate().any(|(i, o)| {
+                i > last_write && o.id == e.call_id && o.tool.contains("__") && o.effect == Effect::Observe && o.ok
+            })
+        });
+        if !verified {
+            return Outcome::failed("Verify the resulting state with an independent MCP read after the last mutation.");
+        }
+    }
+    if !matches!(report.outcome, Decision::Blocked) && state.observations.len() == state.assessed {
+        return Outcome::failed(
+            "No new observations since the previous assessment; obtain evidence or report blocked.",
+        );
+    }
+    state.covered = covered;
+    state.assessed = state.observations.len();
+    let text = format!(
+        "{}{}",
+        report.conclusion,
+        if report.next.is_empty() { String::new() } else { format!("\n{}", report.next) }
+    );
+    state.report = Some(report);
+    Outcome::done(text.clone(), ToolView::Summary(text))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn context() -> CallContext {
+        let mut context = CallContext::new(crate::Interrupt::default());
+        assert!(plan(&json!({"question":"Commit requested changes", "steps":["commit", "verify"]}), &mut context).ok);
+        context
+    }
+    fn observation(id: &str, tool: &str, effect: Effect, ok: bool, text: &str) -> Observation {
+        Observation { id: id.into(), tool: tool.into(), effect, ok, text: text.into() }
+    }
+    fn evidence(step: usize, id: &str, quote: &str) -> serde_json::Value {
+        json!({"step":step,"call_id":id,"quote":quote,"interpretation":"Observed postcondition"})
+    }
+    #[test]
+    fn completion_requires_real_quotes_and_coverage_of_every_step() {
+        let mut context = context();
+        context.investigation.observations.push(observation("r", "git__status", Effect::Observe, true, "head abc"));
+        let report = |items| json!({"outcome":"done","conclusion":"Verified", "evidence":items,"next":""});
+        assert!(!assess(&report(json!([evidence(0, "invented", "abc"), evidence(1, "r", "abc")])), &mut context).ok);
+        assert!(!assess(&report(json!([evidence(0, "r", "not in reply"), evidence(1, "r", "abc")])), &mut context).ok);
+        assert!(!assess(&report(json!([evidence(0, "r", "abc")])), &mut context).ok);
+        assert!(assess(&report(json!([evidence(0, "r", "abc"), evidence(1, "r", "abc")])), &mut context).ok);
+    }
+    #[test]
+    fn a_mutation_receipt_or_an_earlier_read_is_not_postcondition_verification() {
+        let mut context = context();
+        context.investigation.observations.push(observation(
+            "before",
+            "git__status",
+            Effect::Observe,
+            true,
+            "head old",
+        ));
+        context.investigation.observations.push(observation(
+            "write",
+            "git__commit",
+            Effect::Execute,
+            true,
+            "created abc",
+        ));
+        let report = |id, quote| json!({"outcome":"done","conclusion":"Committed", "evidence":[evidence(0,"write","abc"),evidence(1,id,quote)],"next":""});
+        assert!(!assess(&report("write", "abc"), &mut context).ok);
+        assert!(!assess(&report("before", "old"), &mut context).ok);
+        context.investigation.observations.push(observation("after", "git__status", Effect::Observe, true, "head abc"));
+        assert!(assess(&report("after", "abc"), &mut context).ok);
+    }
+    #[test]
+    fn incomplete_work_can_be_reported_but_never_passes_as_done() {
+        let mut context = context();
+        let report = |outcome| json!({"outcome":outcome,"conclusion":"No client", "evidence":[],"next":"Connect an MCP client with the required capabilities"});
+        assert!(!assess(&report("done"), &mut context).ok);
+        assert!(!assess(&report("continue"), &mut context).ok);
+        assert!(assess(&report("blocked"), &mut context).ok);
+    }
+}

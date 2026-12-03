@@ -1,1 +1,0 @@
-Update only the documentation explicitly requested by the task. Read the relevant code and existing documentation first. Edit Markdown, reStructuredText or plain text documentation; preserve source code and configuration. Describe only behavior supported by the shown code.

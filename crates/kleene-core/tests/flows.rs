@@ -86,6 +86,11 @@ impl Io for Recorder {
 }
 
 fn config(root: &Path, check: &str) -> Config {
+    // Exercise implementation stages without the public task coordinator.
+    let flows = root.join(".kleene/test-flows");
+    fs::create_dir_all(&flows).unwrap();
+    fs::write(flows.join("implement-stage.toml"), include_str!("../flows/implement.toml")).unwrap();
+    fs::write(flows.join("repair.toml"), include_str!("../flows/fix.toml")).unwrap();
     Config {
         root: root.to_path_buf(),
         languages: std::sync::Arc::new(kleene_core::languages::Registry::default()),
@@ -94,7 +99,7 @@ fn config(root: &Path, check: &str) -> Config {
         budget: Budget::default(),
         limits: Limits::default(),
         memory: MemoryDirs::for_project(&root.join(".home"), root),
-        flow_dirs: Vec::new(),
+        flow_dirs: vec![flows],
         runs_dir: Some(root.join(".kleene/runs")),
         check: Some(check.into()),
         protect: Vec::new(),
@@ -161,6 +166,7 @@ fn a_plain_review_request_uses_the_diff_harness_and_keeps_the_report_for_followu
                 tool_calls: vec![call("route", "choose_flow", &json!({"flow": "review", "project": "current"}))],
                 ..Reply::default()
             },
+            Reply { content: r#"{"changes_only":true}"#.into(), ..Reply::default() },
             Reply { content: "No findings.".into(), ..Reply::default() },
             report(json!([]), json!([])),
             Reply {
@@ -174,21 +180,21 @@ fn a_plain_review_request_uses_the_diff_harness_and_keeps_the_report_for_followu
     let result = session.run("auto", "please review underdy changes", &mut io, &Interrupt::default());
     assert_eq!(result.flow, "review");
     assert_eq!(result.status, Status::Done, "{result:?}");
-    assert_eq!(result.stats.model_calls, 3, "classification, analysis and validated report");
-    assert!(io.events.iter().any(|e| matches!(e, Event::RunFinished { result } if result.stats.model_calls == 3)));
+    assert_eq!(result.stats.model_calls, 4, "classification, scope, analysis and validated report");
+    assert!(io.events.iter().any(|e| matches!(e, Event::RunFinished { result } if result.stats.model_calls == 4)));
     assert!(io.events.iter().any(|e| matches!(e, Event::ToolFinished { title, .. } if title.starts_with("Diff("))));
     assert!(!io.events.iter().any(|e| matches!(e, Event::ToolStarted { title } if title.starts_with("Shell("))));
     io.events.clear();
     let followup = session.run("auto", "так и", &mut io, &Interrupt::default());
     assert_eq!(followup.status, Status::Done, "{followup:?}");
     let seen = seen.lock().unwrap();
-    assert_eq!(seen.len(), 5, "classification and one answer, without repeating the review");
+    assert_eq!(seen.len(), 6, "classification and one answer, without repeating the review");
     assert!(
-        seen[4].messages.iter().any(|m| m["content"].as_str().is_some_and(|s| s.contains("No confirmed findings.")))
+        seen[5].messages.iter().any(|m| m["content"].as_str().is_some_and(|s| s.contains("No confirmed findings.")))
     );
-    assert!(seen[4].messages.iter().any(|m| m["role"] == "user" && m["content"] == "так и"));
-    assert!(seen[4].tools.as_array().unwrap().is_empty());
-    assert_eq!(seen[4].effort, Effort::None);
+    assert!(seen[5].messages.iter().any(|m| m["role"] == "user" && m["content"] == "так и"));
+    assert!(seen[5].tools.as_array().unwrap().is_empty());
+    assert_eq!(seen[5].effort, Effort::None);
     assert!(!io.events.iter().any(|e| matches!(e, Event::ToolStarted { title } if title != "Choose workflow")));
 }
 
@@ -218,7 +224,15 @@ fn review_session(replies: Vec<Reply>) -> (tempfile::TempDir, Session, Seen) {
     let tmp = tempfile::tempdir().unwrap();
     assert!(std::process::Command::new("git").args(["init", "-q"]).current_dir(tmp.path()).status().unwrap().success());
     fs::write(tmp.path().join("price.rs"), "pub fn price() -> u32 { 12 }\n").unwrap();
+    // These tests exercise diff/report validation; scope resolution is tested
+    // separately against the unmodified public flow below.
     let (session, seen) = session(tmp.path(), "true", replies);
+    let mut flow: toml::Value = toml::from_str(include_str!("../flows/review.toml")).unwrap();
+    flow["start"] = "diff".into();
+    let discovery = ["message", "scope", "scope_files", "scope_now"];
+    flow["states"].as_table_mut().unwrap().retain(|name, _| !discovery.contains(&name));
+    flow["rules"].as_array_mut().unwrap().retain(|rule| !discovery.contains(&rule["from"].as_str().unwrap()));
+    fs::write(tmp.path().join(".kleene/test-flows/review.toml"), toml::to_string(&flow).unwrap()).unwrap();
     (tmp, session, seen)
 }
 
@@ -374,11 +388,209 @@ fn a_review_whose_explorer_gives_no_list_reviews_the_files_it_opened() {
 
 #[test]
 fn a_review_of_changes_with_nothing_changed_ends_without_reviewing() {
-    let (_tmp, mut session, seen) = committed_session(vec![Reply { content: "[]".into(), ..Reply::default() }]);
+    let (_tmp, mut session, seen) =
+        committed_session(vec![Reply { content: r#"{"changes_only":true}"#.into(), ..Reply::default() }]);
     let result = session.run("review", "Review the changes", &mut Recorder::default(), &Interrupt::default());
     assert_eq!(result.status, Status::Done, "{result:?}");
     assert_eq!(seen.lock().unwrap().len(), 1, "one call finds there is nothing to review");
     assert!(result.summary.contains("No changes to review"), "{result:?}");
+}
+
+#[test]
+fn an_unresolved_code_review_never_succeeds_as_an_empty_diff() {
+    for answer in ["[]", "I could not find it.", r#"["missing.rs"]"#, r#"{"changes_only":false}"#] {
+        let (_tmp, mut session, _) = committed_session(vec![Reply { content: answer.into(), ..Reply::default() }]);
+        let mut io = Recorder::default();
+        let result = session.run("review", "найди связанный код и проревьювь", &mut io, &Interrupt::default());
+        assert_eq!(result.status, Status::Stuck, "{answer}: {result:?}");
+        assert!(result.reason.as_deref().unwrap().contains("scope"));
+        assert!(result.answer.is_empty() && result.summary.is_empty());
+        assert!(!io.events.iter().any(|e| matches!(e, Event::Answer { .. })));
+    }
+}
+
+#[test]
+fn a_review_followup_receives_the_original_subject_and_the_recorded_outcome() {
+    let route = |flow| Reply {
+        tool_calls: vec![call("route", "choose_flow", &json!({"flow": flow, "project": "current"}))],
+        ..Reply::default()
+    };
+    let (_tmp, mut session, seen) = committed_session(vec![
+        route("review"),
+        Reply { content: r#"["setup.rs"]"#.into(), ..Reply::default() },
+        Reply { content: "Private analysis: export returns empty data.".into(), ..Reply::default() },
+        report(json!([]), json!([])),
+        route("chat"),
+        Reply {
+            content: "Подтверждённых багов не найдено; это не гарантия их отсутствия.".into(), ..Reply::default()
+        },
+        route("review"),
+        Reply { content: r#"["setup.rs"]"#.into(), ..Reply::default() },
+        Reply { content: "No findings.\nOutcome: done".into(), ..Reply::default() },
+        report(json!([]), json!([])),
+    ]);
+    let mut io = Recorder::default();
+    for task in ["проревьювь процесс import export на наличие багов", "нет багов?", "найди связанный код и проревьювь"]
+    {
+        let result = session.run("auto", task, &mut io, &Interrupt::default());
+        assert_eq!(result.status, Status::Done, "{result:?}");
+    }
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 10);
+    let chat = &seen[5];
+    assert!(chat.tools.as_array().unwrap().is_empty());
+    let record = chat
+        .messages
+        .iter()
+        .filter_map(|m| m["content"].as_str())
+        .find(|s| s.starts_with("Recorded workflow result:"))
+        .unwrap();
+    let metadata: serde_json::Value =
+        serde_json::from_str(record.lines().next().unwrap().strip_prefix("Recorded workflow result: ").unwrap())
+            .unwrap();
+    assert_eq!(metadata["status"], "done");
+    assert_eq!(metadata["report_present"], true);
+    assert!(record.contains("No confirmed findings."));
+    let scope = json!(seen[7].messages).to_string();
+    assert!(scope.contains("процесс import export"), "{scope}");
+    assert!(scope.contains("найди связанный код и проревьювь"));
+    assert!(scope.contains("No confirmed findings."));
+    assert!(!scope.contains("Private analysis:"), "unvalidated drafts must not enter followups");
+}
+
+#[test]
+fn a_delegated_review_of_existing_code_keeps_its_assigned_file() {
+    let (_tmp, mut session, seen) = committed_session(vec![
+        Reply { content: "No findings.\nOutcome: done".into(), ..Reply::default() },
+        report(json!([]), json!([])),
+    ]);
+    let result = session.run_unit(
+        &kleene_core::split::Unit {
+            access: kleene_core::split::Access::Read,
+            flow: "review".into(),
+            task: "найди связанный код и проревьювь".into(),
+            files: vec!["setup.rs".into()],
+            ..Default::default()
+        },
+        &mut Recorder::default(),
+        &Interrupt::default(),
+    );
+    assert_eq!(result.status, Status::Done, "{result:?}");
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 2, "the parent scope is reused without rediscovery");
+    let review = json!(seen[0].messages).to_string();
+    assert!(review.contains("+pub fn export_setup()"));
+    assert!(!review.contains("+pub fn other()"));
+}
+
+#[test]
+fn every_scoped_file_is_reviewed_even_when_only_one_fits_the_initial_prompt() {
+    for count in [2, 6] {
+        let names: Vec<_> = (0..count).map(|i| format!("part{i}.rs")).collect();
+        let mut replies = vec![Reply { content: json!(names).to_string(), ..Reply::default() }];
+        replies.extend((0..count).map(|_| Reply { content: "No findings.\nOutcome: done".into(), ..Reply::default() }));
+        replies.push(report(json!([]), json!([])));
+        let (tmp, mut session, seen) = committed_session(replies);
+        for (i, name) in names.iter().enumerate() {
+            let source = format!("{}\npub fn part{i}() {{}}\n", "// padding for complete scope\n".repeat(800));
+            fs::write(tmp.path().join(name), source).unwrap();
+        }
+        for args in [
+            vec!["add", "."],
+            vec!["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-qm", "scope"],
+        ] {
+            assert!(std::process::Command::new("git").args(args).current_dir(tmp.path()).status().unwrap().success());
+        }
+        let mut io = Recorder::default();
+        let result = session.run("review", "Review the import/export process", &mut io, &Interrupt::default());
+        assert_eq!(result.status, Status::Done, "{result:?}");
+        assert!(io.events.iter().any(|e| matches!(e, Event::ToolFinished { title, view, .. }
+            if title.starts_with("Diff(") && format!("{view:?}").contains(&format!("{} files cut", count - 1)))));
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), count + 2, "scope, all file reviews, validated report");
+        for name in &names {
+            let reviews: Vec<_> = seen
+                .iter()
+                .filter(|r| {
+                    r.messages.last().unwrap()["content"]
+                        .as_str()
+                        .is_some_and(|s| s.contains(&format!("review only `{name}`")))
+                })
+                .collect();
+            assert_eq!(reviews.len(), 1, "{name} must be reviewed exactly once");
+        }
+        let delegated = io
+            .events
+            .iter()
+            .find_map(|e| match e {
+                Event::Delegated { units, .. } => Some(units),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(delegated.iter().flat_map(|u| u.files.clone()).collect::<Vec<_>>(), names);
+    }
+}
+
+#[test]
+fn an_incomplete_file_review_cannot_become_a_clean_report() {
+    for incomplete in [
+        reasoning_only(),
+        Reply { content: "Need: helper".into(), ..Reply::default() },
+        Reply { content: "Outcome: done".into(), ..Reply::default() },
+        Reply::default(),
+    ] {
+        let (tmp, mut session, _) = review_session(vec![incomplete; 4]);
+        for name in ["a.rs", "b.rs", "c.rs"] {
+            fs::write(tmp.path().join(name), "pub fn f() {}\n").unwrap();
+        }
+        let result = session.run("review", "Review the changes", &mut Recorder::default(), &Interrupt::default());
+        assert_eq!(result.status, Status::Stuck, "{result:?}");
+        assert!(result.reason.as_deref().is_some_and(|reason| !reason.is_empty()));
+        assert!(result.answer.is_empty());
+    }
+}
+
+#[test]
+fn a_parent_review_requires_a_completed_report_from_every_child() {
+    struct Children {
+        results: Vec<kleene_core::events::RunResult>,
+    }
+    impl Io for Children {
+        fn emit(&mut self, _: Event) {}
+        fn answer(&mut self, _: u64) -> Answer {
+            Answer::Results { results: self.results.clone() }
+        }
+        fn mode(&mut self) -> Mode {
+            Mode::Ask
+        }
+    }
+    let (_tmp, mut child, _) = review_session(vec![
+        Reply { content: "No findings.\nOutcome: done".into(), ..Reply::default() },
+        report(json!([]), json!([])),
+    ]);
+    let complete = child.run("review", "Review the changes", &mut Recorder::default(), &Interrupt::default());
+    assert_eq!(complete.status, Status::Done);
+    let mut failed = complete.clone();
+    failed.status = Status::Stuck;
+    failed.reason = Some("Review interrupted".into());
+    failed.answer.clear();
+    let mut absent = complete.clone();
+    absent.answer.clear();
+    for (results, expected) in [
+        (vec![complete.clone(); 4], Status::Done),
+        (vec![complete.clone(); 3], Status::Stuck),
+        (vec![complete.clone(), complete.clone(), complete.clone(), failed], Status::Stuck),
+        (vec![complete.clone(), complete.clone(), complete, absent], Status::Stuck),
+    ] {
+        let (tmp, mut session, seen) = review_session(vec![]);
+        for name in ["a.rs", "b.rs", "c.rs"] {
+            fs::write(tmp.path().join(name), "pub fn f() {}\n").unwrap();
+        }
+        let result = session.run("review", "Review the changes", &mut Children { results }, &Interrupt::default());
+        assert_eq!(result.status, expected, "{result:?}");
+        assert_eq!(result.answer.is_empty(), expected == Status::Stuck);
+        assert!(seen.lock().unwrap().is_empty(), "child results must not restart the parent analysis");
+    }
 }
 
 #[test]
@@ -498,97 +710,21 @@ fn findings_without_real_lines_or_complete_fields_are_never_published() {
 }
 
 #[test]
-fn evidence_still_missing_is_published_as_not_verified() {
-    let (_tmp, mut session, _) = review_session(vec![
+fn missing_evidence_is_read_before_a_review_can_complete() {
+    let (_tmp, mut session, seen) = review_session(vec![
         Reply { content: "Possible error; helper contract unknown.".into(), ..Reply::default() },
         report(json!([]), json!(["price.rs:1-1"])),
+        Reply { tool_calls: vec![call("helper", "read", &json!({"path":"price.rs"}))], ..Reply::default() },
+        Reply { content: "No findings.\nOutcome: done".into(), ..Reply::default() },
+        report(json!([]), json!([])),
     ]);
     let mut io = Recorder::default();
     let result = session.run("review", "review changes", &mut io, &Interrupt::default());
     assert_eq!(result.status, Status::Done, "{result:?}");
-    assert_eq!(result.stats.model_calls, 2);
-    assert!(result.answer.contains("Not verified") && result.answer.contains("price.rs:1-1"), "{}", result.answer);
+    assert_eq!(result.stats.model_calls, 5);
+    assert!(!result.answer.contains("Not verified"));
+    assert!(seen.lock().unwrap()[2].tools.as_array().unwrap().iter().any(|t| t["function"]["name"] == "read"));
     assert_eq!(io.events.iter().filter(|e| matches!(e, Event::Answer { .. })).count(), 1);
-}
-
-fn notes(io: &Recorder) -> Vec<String> {
-    io.events.iter().filter_map(|e| if let Event::Note { text, .. } = e { Some(text.clone()) } else { None }).collect()
-}
-
-#[test]
-fn an_explore_plan_kept_sequential_is_followed_by_an_investigation_not_the_plan_again() {
-    let tmp = tempfile::tempdir().unwrap();
-    fs::write(tmp.path().join("org.rs"), "pub fn export() {}\n").unwrap();
-    let plan = r#"[{"goal":"Where is export?","files":["nowhere/api"],"depends_on":[]}]"#;
-    let replies = vec![
-        Reply { content: plan.into(), ..Reply::default() },
-        Reply { tool_calls: vec![call("r", "read", &json!({"path":"org.rs"}))], ..Reply::default() },
-        Reply { content: "Export lives in org.rs.".into(), ..Reply::default() },
-    ];
-    let (mut session, seen) = session(tmp.path(), "true", replies);
-    let mut io = Recorder::default();
-    let result = session.run("explore", "how does export work", &mut io, &Interrupt::default());
-    assert_eq!(result.status, Status::Done, "{result:?}");
-    assert!(notes(&io).iter().any(|n| n.contains("unknown plan scope: nowhere/api")), "{:?}", notes(&io));
-    assert!(notes(&io).iter().any(|n| n.starts_with("Plan:\n1. Where is export? (nowhere/api)")));
-    assert!(
-        !io.events.iter().any(|e| matches!(e, Event::Answer { text } if text.contains("\"goal\""))),
-        "the plan's JSON is not shown as an answer"
-    );
-    let seen = seen.lock().unwrap();
-    assert!(seen[1].require_tool, "the first call after the plan must investigate");
-    assert!(json!(seen[1].messages).to_string().contains("planning stage is over"));
-}
-
-#[test]
-fn a_plan_may_name_a_directory_for_the_source_files_under_it() {
-    let tmp = tempfile::tempdir().unwrap();
-    fs::create_dir_all(tmp.path().join("server/api")).unwrap();
-    fs::write(tmp.path().join("server/api/export.rs"), "pub fn export() {}\n").unwrap();
-    fs::write(tmp.path().join("server/api/import.rs"), "pub fn import() {}\n").unwrap();
-    for args in [vec!["init", "-q"], vec!["add", "."]] {
-        assert!(std::process::Command::new("git").args(&args).current_dir(tmp.path()).status().unwrap().success());
-    }
-    let plan = r#"[{"goal":"Where is export?","files":["server/api"],"depends_on":[]}]"#;
-    let replies = vec![Reply { content: plan.into(), ..Reply::default() }];
-    let (mut session, _) = session(tmp.path(), "true", replies);
-    let mut io = Recorder::default();
-    session.run("explore", "how does export work", &mut io, &Interrupt::default());
-    assert!(!notes(&io).iter().any(|n| n.contains("unknown plan scope")), "{:?}", notes(&io));
-}
-
-#[test]
-fn a_read_only_plan_leaves_out_a_misnamed_file_and_keeps_the_rest() {
-    let tmp = tempfile::tempdir().unwrap();
-    fs::write(tmp.path().join("org.rs"), "pub fn export() {}\n").unwrap();
-    let plan = r#"[{"goal":"Where is export?","files":["org.rs","docs/adr/0001-layers.md"],"depends_on":[]}]"#;
-    let (mut session, _) = session(tmp.path(), "true", vec![Reply { content: plan.into(), ..Reply::default() }]);
-    let mut io = Recorder::default();
-    session.run("explore", "how does export work", &mut io, &Interrupt::default());
-    let notes = notes(&io);
-    assert!(notes.iter().any(|n| n.contains("left out of the plan: docs/adr/0001-layers.md")), "{notes:?}");
-    assert!(!notes.iter().any(|n| n.contains("unknown plan scope")), "{notes:?}");
-}
-
-#[test]
-fn explore_at_its_limit_answers_from_what_it_read_instead_of_giving_up() {
-    let tmp = tempfile::tempdir().unwrap();
-    fs::write(tmp.path().join("org.rs"), "pub fn export() {}\n").unwrap();
-    let mut replies = vec![Reply { content: "[]".into(), ..Reply::default() }];
-    for i in 0..69 {
-        replies.push(Reply {
-            tool_calls: vec![call(&format!("s{i}"), "search", &json!({"query": format!("q{i}")}))],
-            ..Reply::default()
-        });
-    }
-    replies.push(Reply { content: "Export lives in org.rs; import was not verified.".into(), ..Reply::default() });
-    let (mut session, seen) = session(tmp.path(), "true", replies);
-    let result = session.run("explore", "how does export work", &mut Recorder::default(), &Interrupt::default());
-    assert_eq!(result.status, Status::Done, "{result:?}");
-    let seen = seen.lock().unwrap();
-    let last = seen.last().unwrap();
-    assert_eq!(last.tools, json!([]), "the last call answers without tools");
-    assert!(json!(last.messages).to_string().contains("Stop investigating"));
 }
 
 #[test]
@@ -599,12 +735,11 @@ fn a_broken_call_written_as_text_is_never_shown_and_is_asked_for_again() {
     let replies = vec![
         Reply { content: broken.into(), ..Reply::default() },
         Reply { tool_calls: vec![call("s", "search", &json!({"query":"export"}))], ..Reply::default() },
-        Reply { content: r#"[{"goal":"Where is export?","files":["org.rs"]}]"#.into(), ..Reply::default() },
         Reply { content: "Export lives in org.rs.".into(), ..Reply::default() },
     ];
     let (mut session, seen) = session(tmp.path(), "true", replies);
     let mut io = Recorder::default();
-    let result = session.run("explore", "how does export work", &mut io, &Interrupt::default());
+    let result = session.run("chat", "how does export work", &mut io, &Interrupt::default());
     assert_eq!(result.status, Status::Done, "{result:?}");
     let answers: Vec<_> = io
         .events
@@ -615,52 +750,6 @@ fn a_broken_call_written_as_text_is_never_shown_and_is_asked_for_again() {
     let seen = seen.lock().unwrap();
     assert!(seen[1].require_tool, "the broken call is asked for again through the API");
     assert!(json!(seen[1].messages).to_string().contains("could not be read"));
-}
-
-#[test]
-fn an_investigation_splits_even_when_the_tree_holds_symlinks() {
-    let tmp = tempfile::tempdir().unwrap();
-    fs::write(tmp.path().join("export.rs"), "pub fn export() {}\n").unwrap();
-    fs::write(tmp.path().join("import.rs"), "pub fn import() {}\n").unwrap();
-    fs::create_dir_all(tmp.path().join("workspaces/cache")).unwrap();
-    std::os::unix::fs::symlink("/nonexistent", tmp.path().join("workspaces/cache/wheel")).unwrap();
-    let plan = r#"[{"goal":"How is export built?","files":["export.rs"]},{"goal":"How is import applied?","files":["import.rs"],"depends_on":[0]}]"#;
-    let (mut session, _) = session(tmp.path(), "true", vec![Reply { content: plan.into(), ..Reply::default() }]);
-    let mut io = Recorder::default();
-    session.run("explore", "how do export and import work", &mut io, &Interrupt::default());
-    assert!(!notes(&io).iter().any(|n| n.contains("snapshot")), "{:?}", notes(&io));
-    assert!(
-        io.events.iter().any(|e| matches!(e, Event::Delegated { units, .. } if units.len() == 2)),
-        "{:?}",
-        notes(&io)
-    );
-}
-
-#[test]
-fn calls_repeated_while_planning_do_not_end_the_investigation() {
-    let tmp = tempfile::tempdir().unwrap();
-    fs::write(tmp.path().join("org.rs"), "pub fn export() {}\n").unwrap();
-    let search = || Reply { tool_calls: vec![call("s", "search", &json!({"query":"export"}))], ..Reply::default() };
-    let read = || Reply { tool_calls: vec![call("r", "read", &json!({"path":"org.rs"}))], ..Reply::default() };
-    let replies = vec![
-        search(),
-        search(),
-        search(),
-        Reply { content: r#"[{"goal":"Where is export?","files":["org.rs"]}]"#.into(), ..Reply::default() },
-        search(),
-        read(),
-        Reply { tool_calls: vec![call("o", "outline", &json!({"path":"org.rs"}))], ..Reply::default() },
-        Reply { content: "Export lives in org.rs.".into(), ..Reply::default() },
-    ];
-    let (mut session, seen) = session(tmp.path(), "true", replies);
-    let result = session.run("explore", "how does export work", &mut Recorder::default(), &Interrupt::default());
-    assert_eq!(result.status, Status::Done, "{result:?}");
-    assert!(
-        !json!(seen.lock().unwrap().iter().map(|r| r.messages.clone()).collect::<Vec<_>>())
-            .to_string()
-            .contains("Stop investigating"),
-        "the work was not cut short by the planning's repeats"
-    );
 }
 
 #[test]
@@ -680,7 +769,7 @@ fn work_uses_medium_to_plan_none_to_execute_and_high_after_a_failed_check() {
         Reply { content: "State fixed.".into(), ..Reply::default() },
     ];
     let (mut session, seen) = session(tmp.path(), "grep -q fixed state.txt", replies);
-    let result = session.run("work", "Fix the state file", &mut Recorder::default(), &Interrupt::default());
+    let result = session.run("implement-stage", "Fix the state file", &mut Recorder::default(), &Interrupt::default());
     assert_eq!(result.status, Status::Done, "{result:?}");
     assert_eq!(
         seen.lock().unwrap().iter().map(|r| r.effort).collect::<Vec<_>>(),
@@ -705,15 +794,17 @@ fn a_source_checked_finding_is_rendered_once_without_the_draft() {
 }
 
 #[test]
-fn a_supported_finding_is_published_beside_what_is_not_verified() {
+fn unresolved_evidence_preserves_findings_without_claiming_completion() {
     let finding = json!({"path":"price.rs","line":1,"problem":"Wrong price","scenario":"A purchase uses 12 instead of 10","fix":"Restore 10","evidence":"pub fn price() -> u32 { 12 }"});
     let (_tmp, mut session, _) = review_session(vec![
         Reply { content: "Price candidate and a helper to check.".into(), ..Reply::default() },
+        report(json!([finding.clone()]), json!(["price.rs:1-1 (price helper)"])),
+        Reply { content: "Still cannot establish the helper contract.".into(), ..Reply::default() },
         report(json!([finding]), json!(["price.rs:1-1 (price helper)"])),
     ]);
     let result = session.run("review", "Review changes", &mut Recorder::default(), &Interrupt::default());
-    assert_eq!(result.status, Status::Done, "{result:?}");
-    assert_eq!(result.stats.model_calls, 2);
+    assert_eq!(result.status, Status::Stuck, "{result:?}");
+    assert_eq!(result.stats.model_calls, 4);
     assert!(result.answer.contains("Wrong price") && result.answer.contains("Not verified"), "{}", result.answer);
 }
 
@@ -755,8 +846,12 @@ fn a_coding_task_keeps_all_its_tools_while_it_explores() {
     });
     replies.push(Reply { content: "Implemented.".into(), ..Reply::default() });
     let (mut session, seen) = session(tmp.path(), "grep -q fixed state.txt", replies);
-    let result =
-        session.run("work", "Implement the state in state.txt", &mut Recorder::default(), &Interrupt::default());
+    let result = session.run(
+        "implement-stage",
+        "Implement the state in state.txt",
+        &mut Recorder::default(),
+        &Interrupt::default(),
+    );
     assert_eq!(result.status, Status::Done, "{result:?}");
     let seen = seen.lock().unwrap();
     assert_eq!(seen.len(), 6);
@@ -775,7 +870,7 @@ fn the_fix_flow_edits_rechecks_and_ends_done() {
     };
     let (mut session, _) = session(tmp.path(), "grep -q fixed a.txt || (echo 'FAIL a.txt'; exit 1)", vec![edit]);
     let mut io = Recorder::default();
-    let result = session.run("fix", "Fix it.", &mut io, &Interrupt::default());
+    let result = session.run("repair", "Fix it.", &mut io, &Interrupt::default());
     assert_eq!(result.status, Status::Done, "{result:?}");
     assert_eq!(result.stats.model_calls, 1);
     assert_eq!(result.files_changed, ["a.txt"]);
@@ -808,7 +903,7 @@ fn an_edit_that_breaks_the_build_is_rolled_back_and_effort_rises() {
     };
     let (mut session, seen) = session(tmp.path(), "cat a.txt; ! grep -qE 'FAIL|error' a.txt", vec![worse, better]);
     let mut io = Recorder::default();
-    let result = session.run("fix", "Fix it.", &mut io, &Interrupt::default());
+    let result = session.run("repair", "Fix it.", &mut io, &Interrupt::default());
     assert_eq!(result.status, Status::Done, "{result:?}");
     assert!(io.events.iter().any(|e| matches!(e, Event::ToolFinished { title, .. } if title == "Rollback")));
     let efforts: Vec<Effort> = seen.lock().unwrap().iter().map(|r| r.effort).collect();
@@ -822,7 +917,7 @@ fn a_repeated_call_is_a_loop_and_the_fix_flow_gives_up() {
     let read =
         || Reply { tool_calls: vec![call("r", "read", &json!({"path": "a.txt", "start": 1}))], ..Reply::default() };
     let (mut session, _) = session(tmp.path(), "false", (0..8).map(|_| read()).collect());
-    let result = session.run("fix", "Fix it.", &mut Recorder::default(), &Interrupt::default());
+    let result = session.run("repair", "Fix it.", &mut Recorder::default(), &Interrupt::default());
     assert_eq!(result.status, Status::Stuck);
     assert!(result.stats.model_calls <= 6, "{result:?}");
 }
@@ -901,7 +996,7 @@ fn sampled_edits_the_person_did_not_allow_never_touch_the_project_nor_run_its_ch
     let mut config = config(tmp.path(), check);
     config.samples = None;
     let mut session = Session::with_parts(config, model, Arc::new(NoIndex), Vec::new());
-    let result = session.run("fix", "Fix it.", &mut Denier, &Interrupt::default());
+    let result = session.run("repair", "Fix it.", &mut Denier, &Interrupt::default());
     assert_ne!(result.status, Status::Done);
     assert!(seen.lock().unwrap().len() >= 2, "the fix flow got to its sampled calls");
     assert_eq!(fs::read_to_string(tmp.path().join("a.txt")).unwrap(), "state = broken\n");
@@ -1177,7 +1272,7 @@ fn every_sampled_answer_is_counted_with_its_tokens() {
     config.samples = Some(3);
     let mut session = Session::with_parts(config, model, Arc::new(NoIndex), Vec::new());
     let mut io = InMode { mode: Mode::Auto, events: Vec::new() };
-    let result = session.run("fix", "Fix it.", &mut io, &Interrupt::default());
+    let result = session.run("repair", "Fix it.", &mut io, &Interrupt::default());
     let usages: Vec<u64> = io
         .events
         .iter()
@@ -1230,46 +1325,9 @@ fn answers_are_sampled_only_after_an_edit_that_applied_and_failed() {
     config.samples = Some(3);
     let mut session = Session::with_parts(config, model, Arc::new(NoIndex), Vec::new());
     let result =
-        session.run("fix", "Fix it.", &mut InMode { mode: Mode::Auto, events: Vec::new() }, &Interrupt::default());
+        session.run("repair", "Fix it.", &mut InMode { mode: Mode::Auto, events: Vec::new() }, &Interrupt::default());
     assert_eq!(result.status, Status::Done, "{result:?}");
     assert_eq!(result.stats.model_calls, 2, "a read is no failed edit: nothing sampled");
-}
-
-#[test]
-fn an_explicit_audit_keeps_its_findings_out_of_the_chat_conversation() {
-    let tmp = tempfile::tempdir().unwrap();
-    fs::create_dir_all(tmp.path().join("src")).unwrap();
-    fs::write(
-        tmp.path().join("src/view.ts"),
-        "export const a = t(\"menu.save\");\nexport const b = \"Save changes\";\nexport const c = \"Delete all items\";\n",
-    )
-    .unwrap();
-    let plan = Reply { content: "Search: literals\nGlobs: src/*.ts\nExclude calls: t\nJudge: is it text a person reads that is not translated?".into(), ..Reply::default() };
-    let chunk = Reply {
-        content: "Finding: src/view.ts:2 — \"Save changes\" — shown to people, not passed through t()\nFinding: src/view.ts:3 — \"Delete all items\" — the same".into(),
-        ..Reply::default()
-    };
-    let report = Reply { content: "2 untranslated strings, both in src/view.ts.".into(), ..Reply::default() };
-    let seen = Arc::new(Mutex::new(Vec::new()));
-    let model = Box::new(Scripted { replies: Mutex::new(vec![plan, chunk, report]), seen: Arc::clone(&seen) });
-    let mut session = Session::with_parts(config(tmp.path(), "true"), model, Arc::new(NoIndex), Vec::new());
-    let mut io = InMode { mode: Mode::Ask, events: Vec::new() };
-    let result = session.run("audit", "Find all UI strings that are not translated", &mut io, &Interrupt::default());
-    assert_eq!(result.flow, "audit", "{result:?}");
-    assert_eq!(result.status, Status::Done, "{result:?}");
-    assert!(result.answer.contains("src/view.ts:2") && result.answer.contains("src/view.ts:3"));
-    let progress: Vec<String> = io
-        .events
-        .iter()
-        .filter_map(|e| match e {
-            Event::ToolFinished { title, .. } if title.starts_with("Audit") => Some(title.clone()),
-            _ => None,
-        })
-        .collect();
-    assert!(progress.iter().any(|t| t.contains("chunk 1/1 · 2 findings")), "{progress:?}");
-    // The report call saw the findings list, built by the harness.
-    let calls = seen.lock().unwrap().len();
-    assert_eq!(calls, 2, "plan, one chunk; report rendered by the harness");
 }
 
 #[test]
@@ -1294,7 +1352,7 @@ fn shell_source_changes_count_as_progress_and_require_an_independent_check() {
             ],
         );
         let mut io = Recorder::default();
-        let result = session.run("work", "Implement state.txt", &mut io, &Interrupt::default());
+        let result = session.run("implement-stage", "Implement state.txt", &mut io, &Interrupt::default());
         assert_eq!(result.status, Status::Done, "{result:?}");
         assert_eq!(result.files_changed, ["state.txt"]);
         assert_eq!(seen.lock().unwrap().len(), 3, "no forced re-edit after a real shell write");
@@ -1313,7 +1371,7 @@ fn classified_changes_cannot_finish_with_a_plan_when_the_request_mentions_runnin
                 tool_calls: vec![call(
                     "route",
                     "choose_flow",
-                    &json!({"flow":"work","project":"current","intent":"change"}),
+                    &json!({"flow":"implement","project":"current","intent":"change"}),
                 )],
                 ..Reply::default()
             },
@@ -1328,6 +1386,10 @@ fn classified_changes_cannot_finish_with_a_plan_when_the_request_mentions_runnin
                 ..Reply::default()
             },
             Reply { content: "Tests added.".into(), ..Reply::default() },
+            Reply {
+                tool_calls: vec![call("self-review", "report_findings", &json!({"findings":[]}))],
+                ..Reply::default()
+            },
         ],
     );
     let result = session.run(
@@ -1477,14 +1539,15 @@ fn a_large_change_is_reviewed_a_file_at_a_time() {
     }
     let mut replies: Vec<Reply> =
         names.iter().map(|_| Reply { content: "No findings.\nOutcome: done".into(), ..Reply::default() }).collect();
+    replies.insert(0, Reply { content: r#"{"changes_only":true}"#.into(), ..Reply::default() });
     replies.push(report(json!([]), json!([])));
     let (mut session, seen) = session(tmp.path(), "true", replies);
     let result = session.run("review", "Review the changes", &mut Recorder::default(), &Interrupt::default());
     assert_eq!(result.status, Status::Done, "{result:?}");
-    assert_eq!(result.stats.model_calls, 5, "one review per file, then the report");
+    assert_eq!(result.stats.model_calls, 6, "one review per file, then the report");
     let seen = seen.lock().unwrap();
     for name in names {
-        let focused = seen[..4]
+        let focused = seen[1..5]
             .iter()
             .filter(|r| {
                 r.messages.last().unwrap()["content"].as_str().unwrap().contains(&format!("review only `{name}`"))
@@ -1492,7 +1555,7 @@ fn a_large_change_is_reviewed_a_file_at_a_time() {
             .count();
         assert_eq!(focused, 1, "{name} has its own review");
     }
-    assert!(seen[..4].iter().all(|r| r.tools.as_array().unwrap().is_empty()));
+    assert!(seen[1..5].iter().all(|r| r.tools.as_array().unwrap().is_empty()));
 }
 
 #[test]
@@ -1514,4 +1577,105 @@ fn a_tool_call_written_as_text_runs_and_is_not_shown_as_an_answer() {
         .collect();
     assert_eq!(answers, ["It returns 12."]);
     assert!(json!(seen.lock().unwrap()[1].messages).to_string().contains("pub fn price()"));
+}
+
+#[test]
+fn read_calls_with_end_as_a_count_continue_without_a_model_retry() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = "server/src/api/team.rs";
+    fs::create_dir_all(tmp.path().join("server/src/api")).unwrap();
+    fs::write(tmp.path().join(path), (1..=966).map(|n| format!("// source line {n}")).collect::<Vec<_>>().join("\n"))
+        .unwrap();
+    let (mut session, seen) = session(
+        tmp.path(),
+        "true",
+        vec![
+            Reply {
+                tool_calls: vec![
+                    call("first", "read", &json!({"path":path,"start":190,"end":80})),
+                    call("second", "read", &json!({"path":path,"start":330,"end":120})),
+                ],
+                ..Reply::default()
+            },
+            Reply { content: "The requested endpoints were inspected.".into(), ..Reply::default() },
+        ],
+    );
+    let mut io = Recorder::default();
+    let result = session.run("chat", "Inspect the team endpoints", &mut io, &Interrupt::default());
+    assert_eq!(result.status, Status::Done, "{result:?}");
+    assert_eq!(result.stats.model_calls, 2);
+    let reads: Vec<_> = io
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            Event::ToolFinished { title, ok, view } if title.starts_with("Read(") => Some((*ok, format!("{view:?}"))),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(reads.len(), 2);
+    assert!(reads[0].0 && reads[0].1.contains("190–269"));
+    assert!(reads[1].0 && reads[1].1.contains("330–449"));
+    let seen = seen.lock().unwrap();
+    let schema = seen[0].tools.as_array().unwrap().iter().find(|tool| tool["function"]["name"] == "read").unwrap();
+    assert_eq!(schema["function"]["parameters"]["properties"]["count"]["minimum"], 1);
+    for id in ["first", "second"] {
+        let output =
+            seen[1].messages.iter().find(|message| message["role"] == "tool" && message["tool_call_id"] == id).unwrap();
+        assert!(output["content"].as_str().unwrap().contains("interpreted as a line count"));
+    }
+}
+
+#[test]
+fn scope_discovery_hands_off_after_overlapping_reads_stop_adding_evidence() {
+    struct Repeats {
+        calls: Mutex<usize>,
+    }
+    impl Model for Repeats {
+        fn name(&self) -> &'static str {
+            "repeating-reader"
+        }
+        fn complete(
+            &self,
+            request: &Request<'_>,
+            _: &Interrupt,
+            _: &mut dyn FnMut(&Delta),
+        ) -> Result<Reply, ModelError> {
+            let mut calls = self.calls.lock().unwrap();
+            *calls += 1;
+            let ranges = [(1, 200), (201, 400), (401, 563), (108, 297), (350, 469), (120, 199)];
+            if *calls <= ranges.len() {
+                let (start, end) = ranges[*calls - 1];
+                assert!(request.tools.as_array().unwrap().iter().any(|t| t["function"]["name"] == "read"));
+                return Ok(Reply {
+                    tool_calls: vec![call(
+                        &calls.to_string(),
+                        "read",
+                        &json!({"path":"setup.rs","start":start,"end":end}),
+                    )],
+                    ..Reply::default()
+                });
+            }
+            if *calls == 7 {
+                assert!(request.tools.as_array().unwrap().is_empty(), "discovery must yield to scope selection");
+                return Ok(Reply { content: "[\"setup.rs\"]".into(), ..Reply::default() });
+            }
+            if *calls == 8 {
+                return Ok(Reply { content: "No findings.\nOutcome: done".into(), ..Reply::default() });
+            }
+            assert_eq!(*calls, 9, "no repeated discovery after the scope is resolved");
+            Ok(report(json!([]), json!([])))
+        }
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    fs::write(tmp.path().join("setup.rs"), (1..=563).map(|n| format!("// line {n}")).collect::<Vec<_>>().join("\n"))
+        .unwrap();
+    let mut cfg = config(tmp.path(), "true");
+    cfg.budget.result_chars = 20000;
+    cfg.budget.result_lines = 250;
+    let mut session = Session::with_parts(cfg, Box::new(Repeats { calls: Mutex::new(0) }), Arc::new(NoIndex), vec![]);
+    let mut io = Recorder::default();
+    let result = session.run("review", "Review the import/export process", &mut io, &Interrupt::default());
+    assert_eq!(result.status, Status::Done, "{result:?}");
+    assert_eq!(result.stats.model_calls, 9);
+    assert!(io.events.iter().any(|e| matches!(e, Event::StateEntered { state } if state == "scope_now")));
 }

@@ -82,6 +82,68 @@ impl Graph {
         graph
     }
 
+    /// Review dependencies include imports and callers, not just changed callees.
+    /// Ambiguous spellings remain visible evidence, never a proven call edge.
+    pub fn review(
+        root: &Path,
+        paths: &[String],
+        changes: &[diff::FileDiff],
+        index: &dyn CodeIndex,
+        languages: &crate::languages::Registry,
+    ) -> Self {
+        let mut graph = Self::build(root, paths, changes, index);
+        let mut pending = paths.to_vec();
+        let mut visited = BTreeSet::new();
+        while let Some(path) = pending.pop() {
+            if !visited.insert(path.clone()) {
+                continue;
+            }
+            let Ok((_, full)) = crate::workspace::paths::contained(root, &path) else { continue };
+            let Ok(source) = std::fs::read_to_string(full) else { continue };
+            for dependency in crate::languages::imports::imports_with(languages, root, &path, &source) {
+                graph.edges.push(Edge {
+                    from: path.clone(),
+                    to: dependency.clone(),
+                    symbol: String::new(),
+                    provenance: "local import".into(),
+                    ambiguous: false,
+                });
+                pending.push(dependency);
+            }
+        }
+        for node in &graph.nodes {
+            for name in &node.symbols {
+                for hit in index.usages(name) {
+                    if hit.path != node.path && crate::workspace::paths::contained(root, &hit.path).is_ok() {
+                        graph.edges.push(Edge {
+                            from: hit.path,
+                            to: node.path.clone(),
+                            symbol: name.clone(),
+                            provenance: "indexed reference (verify binding)".into(),
+                            ambiguous: true,
+                        });
+                    }
+                }
+            }
+        }
+        graph
+    }
+
+    pub fn review_context(&self, files: &[String]) -> BTreeSet<String> {
+        let mut found: BTreeSet<String> = files.iter().cloned().collect();
+        // Include direct callers as context, then follow outgoing dependency edges.
+        found.extend(self.edges.iter().filter(|e| files.contains(&e.to)).map(|e| e.from.clone()));
+        loop {
+            let next: BTreeSet<_> =
+                self.edges.iter().filter(|e| found.contains(&e.from)).map(|e| e.to.clone()).collect();
+            let before = found.len();
+            found.extend(next);
+            if found.len() == before {
+                return found;
+            }
+        }
+    }
+
     pub fn context(&self, files: &[String]) -> BTreeSet<String> {
         files
             .iter()
@@ -205,6 +267,21 @@ mod tests {
     fn proposals() -> Vec<Proposal> {
         ["a", "b"].map(|p| Proposal { goal: format!("Check {p}"), files: vec![p.into()], depends_on: vec![] }).into()
     }
+    #[test]
+    fn review_context_follows_dependencies_and_callers_without_cycling() {
+        let mut g = graph();
+        g.edges.extend([("caller", "a"), ("common", "contract"), ("contract", "common")].map(|(from, to)| Edge {
+            from: from.into(),
+            to: to.into(),
+            symbol: String::new(),
+            provenance: "fixture".into(),
+            ambiguous: false,
+        }));
+        let context = g.review_context(&["a".into()]);
+        assert_eq!(context, ["a", "caller", "common", "contract"].into_iter().map(String::from).collect());
+        assert!(!context.contains("b"), "a sibling consumer is not a dependency");
+    }
+
     #[test]
     fn writers_that_only_share_a_common_module_stay_parallel() {
         let g = graph();

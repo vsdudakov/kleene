@@ -69,8 +69,6 @@ pub struct Endpoint {
 pub struct Limits {
     pub shell_timeout: Duration,
     pub check_timeout: Duration,
-    /// Wall-clock allowance for an isolated review, including context and finalization.
-    pub review_branch_timeout: Duration,
     /// Files up to this many lines are read whole; longer ones by outline and range.
     pub whole_file_lines: usize,
     /// The most lines one `read` returns.
@@ -79,10 +77,9 @@ pub struct Limits {
     pub max_file_bytes: u64,
     /// A run stops after this many state changes, whatever its rules say.
     pub max_transitions: usize,
-    /// An audit's model calls over all its parts, at most.
-    pub audit_calls: u32,
-    /// An audit's tokens (sent and received) over all its parts, at most.
-    pub audit_tokens: u64,
+    /// Shared task budget; subprocess boundaries do not reset it.
+    pub model_calls: usize,
+    pub no_progress: usize,
 }
 
 impl Default for Limits {
@@ -90,13 +87,12 @@ impl Default for Limits {
         Limits {
             shell_timeout: Duration::from_secs(120),
             check_timeout: Duration::from_mins(15),
-            review_branch_timeout: Duration::from_mins(60),
             whole_file_lines: 250,
             read_lines: 200,
             max_file_bytes: 1 << 20,
-            max_transitions: 80,
-            audit_calls: 40,
-            audit_tokens: 600_000,
+            max_transitions: 256,
+            model_calls: 128,
+            no_progress: 8,
         }
     }
 }

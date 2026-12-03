@@ -27,22 +27,11 @@ pub struct Policy {
     #[serde(default = "full_score")]
     pub mutation_percent: usize,
     pub version: u32,
-    pub max_calls: u64,
-    pub max_tokens: u64,
-    pub max_seconds: u64,
-    pub max_no_progress: usize,
 }
 impl Policy {
     pub fn validate(&self, flow: &Flow) -> Vec<String> {
         let mut errors = Vec::new();
-        if self.version != 1
-            || self.max_calls == 0
-            || self.max_tokens == 0
-            || self.max_seconds == 0
-            || self.max_no_progress == 0
-            || self.min_mutants == 0
-            || !(1..=100).contains(&self.mutation_percent)
-        {
+        if self.version != 1 || self.min_mutants == 0 || !(1..=100).contains(&self.mutation_percent) {
             errors.push("pipeline version must be 1 and all budgets positive".into());
         }
         // Must-analysis over every syntactically reachable path. A model edit
