@@ -115,7 +115,12 @@ fn agents_config(root: &Path) -> Config {
 fn until(agents: &mut Agents, events: &mut Vec<(AgentId, Event)>, done: impl Fn(&Agents) -> bool) {
     let start = Instant::now();
     while !done(agents) {
-        assert!(start.elapsed() < Duration::from_secs(20), "timed out: {:?}", agents.list());
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "timed out: {:?} results: {:?}",
+            agents.list(),
+            agents.list().iter().map(|a| agents.last_result(a.id)).collect::<Vec<_>>()
+        );
         events.extend(agents.poll());
         std::thread::sleep(Duration::from_millis(10));
     }
@@ -149,7 +154,11 @@ fn a_second_writing_run_waits_for_the_write_lease() {
     let (mut agents, model) = agents(tmp.path(), 2);
     let a = agents.start("fix", "fix one", None);
     let mut events = Vec::new();
-    let edited = |ag: &Agents| ag.transcript(a).iter().any(|e| matches!(e, Event::ToolFinished { ok: true, .. }));
+    let edited = |ag: &Agents| {
+        ag.transcript(a)
+            .iter()
+            .any(|e| matches!(e, Event::ToolFinished { title, ok: true, .. } if title == "Update(a.txt)"))
+    };
     until(&mut agents, &mut events, edited);
     let b = agents.start("fix", "fix two", None);
     until(&mut agents, &mut events, |ag| status(ag, b) == AgentStatus::WaitingForLease);

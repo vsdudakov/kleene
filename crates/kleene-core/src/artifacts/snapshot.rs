@@ -3,7 +3,11 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::os::unix::fs::PermissionsExt;
-use std::{collections::BTreeMap, fs, io, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs, io,
+    path::Path,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Entry {
@@ -23,8 +27,17 @@ pub fn digest(bytes: &[u8]) -> String {
 
 impl Snapshot {
     pub fn capture(root: &Path) -> io::Result<Self> {
+        Self::capture_with_inputs(root, std::iter::empty())
+    }
+    pub(crate) fn capture_with_inputs<'a>(root: &Path, inputs: impl Iterator<Item = &'a String>) -> io::Result<Self> {
         let mut files = BTreeMap::new();
-        walk(root, root, &mut files)?;
+        let mut paths = source_paths(root)?;
+        paths.extend(inputs.cloned());
+        for name in paths {
+            if !generated_path(&name) {
+                capture_file(root, &name, &mut files)?;
+            }
+        }
         let id = digest(&serde_json::to_vec(&files)?);
         Ok(Self { id, files })
     }
@@ -77,33 +90,128 @@ const OUTPUTS: &[&str] = &[
 pub fn generated_path(path: &str) -> bool {
     path.split('/').any(|part| OUTPUTS.contains(&part) || part == ".slm")
 }
-fn walk(root: &Path, dir: &Path, files: &mut BTreeMap<String, Entry>) -> io::Result<()> {
-    for entry in fs::read_dir(dir)? {
-        let entry = entry?;
-        if OUTPUTS.contains(&entry.file_name().to_string_lossy().as_ref()) {
-            continue;
+/// Ask Git rather than approximate gitignore patterns. Includes tracked inputs
+/// even when an ignore rule matches them, plus non-ignored untracked files.
+fn source_paths(root: &Path) -> io::Result<BTreeSet<String>> {
+    let root = root.canonicalize()?;
+    let inside =
+        std::process::Command::new("git").current_dir(&root).args(["rev-parse", "--is-inside-work-tree"]).output()?;
+    let mut command = std::process::Command::new("git");
+    command.current_dir(&root);
+    // Materialized snapshots have no repository. An empty temporary Git index
+    // still applies nested .gitignore files and global excludes exactly.
+    let temporary;
+    if !inside.status.success() || inside.stdout != b"true\n" {
+        temporary = tempfile::tempdir()?;
+        let initialized =
+            std::process::Command::new("git").args(["init", "--bare", "--quiet"]).arg(temporary.path()).output()?;
+        if !initialized.status.success() {
+            return Err(io::Error::other(String::from_utf8_lossy(&initialized.stderr).into_owned()));
         }
-        let path = entry.path();
-        let meta = fs::symlink_metadata(&path)?;
-        if meta.is_dir() {
-            walk(root, &path, files)?;
-            continue;
-        }
-        let link = meta.file_type().is_symlink();
-        if !link && !meta.is_file() {
-            return Err(io::Error::other("unsupported input file type"));
-        }
-        // Do not silently depend on input outside the recorded tree.
-        if link {
+        command.arg("--git-dir").arg(temporary.path()).arg("--work-tree").arg(&root);
+    }
+    let output = command.args(["ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", "."]).output()?;
+    if !output.status.success() {
+        return Err(io::Error::other(String::from_utf8_lossy(&output.stderr).into_owned()));
+    }
+    output
+        .stdout
+        .split(|b| *b == 0)
+        .filter(|name| !name.is_empty())
+        .map(|name| String::from_utf8(name.to_vec()).map_err(io::Error::other))
+        .collect()
+}
+
+fn capture_file(root: &Path, name: &str, files: &mut BTreeMap<String, Entry>) -> io::Result<()> {
+    let relative = Path::new(name);
+    if relative.components().any(|c| !matches!(c, std::path::Component::Normal(_))) {
+        return Err(io::Error::other("invalid snapshot input path"));
+    }
+    let mut path = root.to_path_buf();
+    // Never follow a symlink ancestor, including one that replaced a tracked directory.
+    for component in relative.components() {
+        path.push(component);
+        let meta = match fs::symlink_metadata(&path) {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e),
+        };
+        if meta.file_type().is_symlink() {
             return Err(io::Error::other(format!("snapshot requires explicit symlink inputs: {}", path.display())));
         }
-        let name = path
-            .strip_prefix(root)
-            .map_err(io::Error::other)?
-            .to_str()
-            .ok_or_else(|| io::Error::other("non-UTF8 input path"))?
-            .to_string();
-        files.insert(name, Entry { bytes: fs::read(&path)?, mode: meta.permissions().mode() & 0o777, link });
     }
+    let meta = fs::symlink_metadata(&path)?;
+    if !meta.is_file() {
+        return Err(io::Error::other(format!("unsupported snapshot input: {name}")));
+    }
+    files.insert(name.into(), Entry { bytes: fs::read(&path)?, mode: meta.permissions().mode() & 0o777, link: false });
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn git(root: &Path, args: &[&str]) {
+        let output = std::process::Command::new("git").current_dir(root).args(args).output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    }
+
+    #[test]
+    fn ignored_cache_symlinks_are_skipped_before_inspection() {
+        let tmp = tempfile::tempdir().unwrap();
+        git(tmp.path(), &["init", "-q"]);
+        fs::write(tmp.path().join(".gitignore"), "workspaces/\n*.log\n!important.log\n").unwrap();
+        fs::create_dir_all(tmp.path().join("workspaces/.cache/uv")).unwrap();
+        std::os::unix::fs::symlink("/missing/wheel", tmp.path().join("workspaces/.cache/uv/wheel")).unwrap();
+        fs::write(tmp.path().join("ignored.log"), "cache").unwrap();
+        fs::write(tmp.path().join("important.log"), "source").unwrap();
+        fs::write(tmp.path().join("source with\nnewline.rs"), "source").unwrap();
+        fs::create_dir(tmp.path().join("src")).unwrap();
+        fs::write(tmp.path().join("src/.gitignore"), "ignored.rs\n").unwrap();
+        fs::write(tmp.path().join("src/ignored.rs"), "ignored").unwrap();
+        fs::write(tmp.path().join("local.rs"), "ignored locally").unwrap();
+        fs::write(tmp.path().join(".git/info/exclude"), "local.rs\n").unwrap();
+        let snapshot = Snapshot::capture(tmp.path()).unwrap();
+        assert!(snapshot.files.contains_key("important.log"));
+        assert!(snapshot.files.contains_key("source with\nnewline.rs"));
+        for excluded in ["ignored.log", "src/ignored.rs", "local.rs", "workspaces/.cache/uv/wheel"] {
+            assert!(!snapshot.files.contains_key(excluded));
+        }
+    }
+
+    #[test]
+    fn tracked_ignored_inputs_survive_scratch_capture_and_deleted_inputs_do_not() {
+        use crate::workspace::isolated::{ScratchCopy, Workspace};
+        let tmp = tempfile::tempdir().unwrap();
+        git(tmp.path(), &["init", "-q"]);
+        fs::write(tmp.path().join(".gitignore"), "*.rs\n.cache/\n").unwrap();
+        fs::write(tmp.path().join("tracked.rs"), "source").unwrap();
+        fs::write(tmp.path().join("deleted.rs"), "source").unwrap();
+        git(tmp.path(), &["add", "-f", "tracked.rs", "deleted.rs"]);
+        fs::remove_file(tmp.path().join("deleted.rs")).unwrap();
+        let snapshot = Snapshot::capture(tmp.path()).unwrap();
+        assert!(snapshot.files.contains_key("tracked.rs"));
+        assert!(!snapshot.files.contains_key("deleted.rs"));
+        let scratch = ScratchCopy::from_snapshot(&snapshot).unwrap();
+        fs::create_dir(scratch.root().join(".cache")).unwrap();
+        std::os::unix::fs::symlink("/missing", scratch.root().join(".cache/link")).unwrap();
+        assert_eq!(scratch.snapshot().unwrap(), snapshot);
+    }
+
+    #[test]
+    fn nonignored_links_remain_rejected_and_subdirectories_stay_scoped() {
+        let tmp = tempfile::tempdir().unwrap();
+        git(tmp.path(), &["init", "-q"]);
+        fs::create_dir(tmp.path().join("src")).unwrap();
+        fs::write(tmp.path().join("outside.rs"), "outside").unwrap();
+        fs::write(tmp.path().join("src/inside.rs"), "inside").unwrap();
+        git(tmp.path(), &["add", "."]);
+        let snapshot = Snapshot::capture(&tmp.path().join("src")).unwrap();
+        assert_eq!(snapshot.files.keys().collect::<Vec<_>>(), ["inside.rs"]);
+        std::os::unix::fs::symlink("/missing", tmp.path().join("src/link.rs")).unwrap();
+        assert!(
+            Snapshot::capture(&tmp.path().join("src")).unwrap_err().to_string().contains("explicit symlink inputs")
+        );
+    }
 }

@@ -25,6 +25,9 @@ pub struct ScratchCopy {
     pub base: Snapshot,
 }
 impl Workspace for ScratchCopy {
+    fn snapshot(&self) -> io::Result<Snapshot> {
+        Snapshot::capture_with_inputs(self.root(), self.base.files.keys())
+    }
     fn root(&self) -> &Path {
         self.dir.path()
     }
