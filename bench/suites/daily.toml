@@ -11,7 +11,7 @@ text = "Investigate incorrect order totals for quantities greater than one. The 
 check = "cd backend && python3 -m unittest discover -s tests -v"
 grade = "sh {hidden}/grade.sh"
 files = ["backend/orderdesk/domain/pricing.py"]
-protect = ["**/tests/**", "**/*.test.ts", "**/*.test.tsx", "**/Cargo.toml", "**/package.json"]
+protect = ["**/tests/**", "**/test/**", "**/*_test.go", "**/*_test.rb", "**/*.test.js", "**/src/test/**", "**/*.test.ts", "**/*.test.tsx", "**/Cargo.toml", "**/package.json"]
 
 [[tasks]]
 id = "python-react-review-existing"
@@ -76,7 +76,7 @@ language = "python"
 generate = "python3 -I {suite_dir}/../harness/generate.py python-react-git-commit {dir} {hidden}"
 text = "Commit only CHANGELOG.md with message Document release using the connected Git MCP. Verify the commit; do not push."
 grade = "sh {hidden}/grade.sh"
-protect = ["**/tests/**", "**/*.test.ts", "**/*.test.tsx", "**/Cargo.toml", "**/package.json"]
+protect = ["**/tests/**", "**/test/**", "**/*_test.go", "**/*_test.rb", "**/*.test.js", "**/src/test/**", "**/*.test.ts", "**/*.test.tsx", "**/Cargo.toml", "**/package.json"]
 setup = "printf 'Documented release.\n' >> CHANGELOG.md"
 dirty = true
 
@@ -89,7 +89,7 @@ text = "Investigate incorrect order totals for quantities greater than one. The 
 check = "cargo test --workspace --locked"
 grade = "sh {hidden}/grade.sh"
 files = ["crates/domain/src/pricing.rs"]
-protect = ["**/tests/**", "**/*.test.ts", "**/*.test.tsx", "**/Cargo.toml", "**/package.json"]
+protect = ["**/tests/**", "**/test/**", "**/*_test.go", "**/*_test.rb", "**/*.test.js", "**/src/test/**", "**/*.test.ts", "**/*.test.tsx", "**/Cargo.toml", "**/package.json"]
 
 [[tasks]]
 id = "rust-review-existing"
@@ -154,7 +154,7 @@ language = "rust"
 generate = "python3 -I {suite_dir}/../harness/generate.py rust-git-commit {dir} {hidden}"
 text = "Commit only CHANGELOG.md with message Document release using the connected Git MCP. Verify the commit; do not push."
 grade = "sh {hidden}/grade.sh"
-protect = ["**/tests/**", "**/*.test.ts", "**/*.test.tsx", "**/Cargo.toml", "**/package.json"]
+protect = ["**/tests/**", "**/test/**", "**/*_test.go", "**/*_test.rb", "**/*.test.js", "**/src/test/**", "**/*.test.ts", "**/*.test.tsx", "**/Cargo.toml", "**/package.json"]
 setup = "printf 'Documented release.\n' >> CHANGELOG.md"
 dirty = true
 
@@ -167,7 +167,7 @@ text = "Find and fix missing Russian UI translations. Keep existing translations
 check = "cd frontend && npm run test:i18n"
 grade = "sh {hidden}/grade.sh"
 files = ["frontend/src/i18n/ru.json"]
-protect = ["**/tests/**", "**/*.test.ts", "**/*.test.tsx", "**/Cargo.toml", "**/package.json"]
+protect = ["**/tests/**", "**/test/**", "**/*_test.go", "**/*_test.rb", "**/*.test.js", "**/src/test/**", "**/*.test.ts", "**/*.test.tsx", "**/Cargo.toml", "**/package.json"]
 
 [[tasks]]
 id = "python-react-implement-health-version"
@@ -178,4 +178,178 @@ text = "Add version \"0.1.0\" to the JSON returned by GET /api/health, preservin
 check = "cd backend && python3 -m unittest discover -s tests -v"
 grade = "sh {hidden}/grade.sh"
 files = ["backend/orderdesk/api/routes.py"]
-protect = ["**/tests/**", "**/*.test.ts", "**/*.test.tsx", "**/Cargo.toml", "**/package.json"]
+protect = ["**/tests/**", "**/test/**", "**/*_test.go", "**/*_test.rb", "**/*.test.js", "**/src/test/**", "**/*.test.ts", "**/*.test.tsx", "**/Cargo.toml", "**/package.json"]
+
+[[tasks]]
+id = "javascript-fix-pricing"
+kind = "fix"
+language = "javascript"
+generate = "python3 -I {suite_dir}/../harness/generate.py javascript-fix-pricing {dir} {hidden}"
+text = "Fix incorrect order totals for quantities greater than one. Total cents must sum product price times quantity. Preserve validation and tests."
+check = "npm test"
+grade = "sh {hidden}/grade.sh"
+files = ["src/domain/pricing.js"]
+protect = ["**/tests/**", "**/test/**", "**/*_test.go", "**/*_test.rb", "**/*.test.js", "**/src/test/**", "**/*.test.ts", "**/*.test.tsx", "**/Cargo.toml", "**/package.json"]
+
+[[tasks]]
+id = "javascript-review-pricing"
+kind = "review"
+language = "javascript"
+generate = "python3 -I {suite_dir}/../harness/generate.py javascript-review-pricing {dir} {hidden}"
+text = "Review src/domain/pricing.js for incorrect order totals with quantity greater than one. Report the defect with source location and evidence. Do not edit files."
+review = "src/domain/pricing.js:8"
+protect = ["*"]
+
+[[tasks]]
+id = "javascript-spike-pricing"
+kind = "spike"
+language = "javascript"
+generate = "python3 -I {suite_dir}/../harness/generate.py javascript-spike-pricing {dir} {hidden}"
+text = "Review src/domain/pricing.js for incorrect order totals with quantity greater than one. Report the defect with source location and evidence. Do not edit files."
+answer_contains = ["src/domain/pricing.js"]
+protect = ["*"]
+
+[[tasks]]
+id = "typescript-fix-pricing"
+kind = "fix"
+language = "typescript"
+generate = "python3 -I {suite_dir}/../harness/generate.py typescript-fix-pricing {dir} {hidden}"
+text = "Fix incorrect order totals for quantities greater than one. Total cents must sum product price times quantity. Preserve validation and tests."
+check = "npm test"
+grade = "sh {hidden}/grade.sh"
+files = ["src/domain/pricing.ts"]
+protect = ["**/tests/**", "**/test/**", "**/*_test.go", "**/*_test.rb", "**/*.test.js", "**/src/test/**", "**/*.test.ts", "**/*.test.tsx", "**/Cargo.toml", "**/package.json"]
+
+[[tasks]]
+id = "typescript-review-pricing"
+kind = "review"
+language = "typescript"
+generate = "python3 -I {suite_dir}/../harness/generate.py typescript-review-pricing {dir} {hidden}"
+text = "Review src/domain/pricing.ts for incorrect order totals with quantity greater than one. Report the defect with source location and evidence. Do not edit files."
+review = "src/domain/pricing.ts:9"
+protect = ["*"]
+
+[[tasks]]
+id = "typescript-spike-pricing"
+kind = "spike"
+language = "typescript"
+generate = "python3 -I {suite_dir}/../harness/generate.py typescript-spike-pricing {dir} {hidden}"
+text = "Review src/domain/pricing.ts for incorrect order totals with quantity greater than one. Report the defect with source location and evidence. Do not edit files."
+answer_contains = ["src/domain/pricing.ts"]
+protect = ["*"]
+
+[[tasks]]
+id = "go-fix-pricing"
+kind = "fix"
+language = "go"
+generate = "python3 -I {suite_dir}/../harness/generate.py go-fix-pricing {dir} {hidden}"
+text = "Fix incorrect order totals for quantities greater than one. Total cents must sum product price times quantity. Preserve validation and tests."
+check = "go test ./..."
+grade = "sh {hidden}/grade.sh"
+files = ["internal/domain/orders.go"]
+protect = ["**/tests/**", "**/test/**", "**/*_test.go", "**/*_test.rb", "**/*.test.js", "**/src/test/**", "**/*.test.ts", "**/*.test.tsx", "**/Cargo.toml", "**/package.json"]
+
+[[tasks]]
+id = "go-review-pricing"
+kind = "review"
+language = "go"
+generate = "python3 -I {suite_dir}/../harness/generate.py go-review-pricing {dir} {hidden}"
+text = "Review internal/domain/orders.go for incorrect order totals with quantity greater than one. Report the defect with source location and evidence. Do not edit files."
+review = "internal/domain/orders.go:29"
+protect = ["*"]
+
+[[tasks]]
+id = "go-spike-pricing"
+kind = "spike"
+language = "go"
+generate = "python3 -I {suite_dir}/../harness/generate.py go-spike-pricing {dir} {hidden}"
+text = "Review internal/domain/orders.go for incorrect order totals with quantity greater than one. Report the defect with source location and evidence. Do not edit files."
+answer_contains = ["internal/domain/orders.go"]
+protect = ["*"]
+
+[[tasks]]
+id = "ruby-fix-pricing"
+kind = "fix"
+language = "ruby"
+generate = "python3 -I {suite_dir}/../harness/generate.py ruby-fix-pricing {dir} {hidden}"
+text = "Fix incorrect order totals for quantities greater than one. Total cents must sum product price times quantity. Preserve validation and tests."
+check = "bundle exec rake test"
+grade = "sh {hidden}/grade.sh"
+files = ["lib/orderdesk/pricing.rb"]
+protect = ["**/tests/**", "**/test/**", "**/*_test.go", "**/*_test.rb", "**/*.test.js", "**/src/test/**", "**/*.test.ts", "**/*.test.tsx", "**/Cargo.toml", "**/package.json"]
+
+[[tasks]]
+id = "ruby-review-pricing"
+kind = "review"
+language = "ruby"
+generate = "python3 -I {suite_dir}/../harness/generate.py ruby-review-pricing {dir} {hidden}"
+text = "Review lib/orderdesk/pricing.rb for incorrect order totals with quantity greater than one. Report the defect with source location and evidence. Do not edit files."
+review = "lib/orderdesk/pricing.rb:10"
+protect = ["*"]
+
+[[tasks]]
+id = "ruby-spike-pricing"
+kind = "spike"
+language = "ruby"
+generate = "python3 -I {suite_dir}/../harness/generate.py ruby-spike-pricing {dir} {hidden}"
+text = "Review lib/orderdesk/pricing.rb for incorrect order totals with quantity greater than one. Report the defect with source location and evidence. Do not edit files."
+answer_contains = ["lib/orderdesk/pricing.rb"]
+protect = ["*"]
+
+[[tasks]]
+id = "java-fix-pricing"
+kind = "fix"
+language = "java"
+generate = "python3 -I {suite_dir}/../harness/generate.py java-fix-pricing {dir} {hidden}"
+text = "Fix incorrect order totals for quantities greater than one. Total cents must sum product price times quantity. Preserve validation and tests."
+check = "mvn -B test"
+grade = "sh {hidden}/grade.sh"
+files = ["domain/src/main/java/example/orderdesk/domain/Pricing.java"]
+protect = ["**/tests/**", "**/test/**", "**/*_test.go", "**/*_test.rb", "**/*.test.js", "**/src/test/**", "**/*.test.ts", "**/*.test.tsx", "**/Cargo.toml", "**/package.json"]
+
+[[tasks]]
+id = "java-review-pricing"
+kind = "review"
+language = "java"
+generate = "python3 -I {suite_dir}/../harness/generate.py java-review-pricing {dir} {hidden}"
+text = "Review domain/src/main/java/example/orderdesk/domain/Pricing.java for incorrect order totals with quantity greater than one. Report the defect with source location and evidence. Do not edit files."
+review = "domain/src/main/java/example/orderdesk/domain/Pricing.java:12"
+protect = ["*"]
+
+[[tasks]]
+id = "java-spike-pricing"
+kind = "spike"
+language = "java"
+generate = "python3 -I {suite_dir}/../harness/generate.py java-spike-pricing {dir} {hidden}"
+text = "Review domain/src/main/java/example/orderdesk/domain/Pricing.java for incorrect order totals with quantity greater than one. Report the defect with source location and evidence. Do not edit files."
+answer_contains = ["domain/src/main/java/example/orderdesk/domain/Pricing.java"]
+protect = ["*"]
+
+[[tasks]]
+id = "kotlin-fix-pricing"
+kind = "fix"
+language = "kotlin"
+generate = "python3 -I {suite_dir}/../harness/generate.py kotlin-fix-pricing {dir} {hidden}"
+text = "Fix incorrect order totals for quantities greater than one. Total cents must sum product price times quantity. Preserve validation and tests."
+check = "./gradlew test --no-daemon"
+grade = "sh {hidden}/grade.sh"
+files = ["src/main/kotlin/example/orderdesk/domain/Pricing.kt"]
+protect = ["**/tests/**", "**/test/**", "**/*_test.go", "**/*_test.rb", "**/*.test.js", "**/src/test/**", "**/*.test.ts", "**/*.test.tsx", "**/Cargo.toml", "**/package.json"]
+
+[[tasks]]
+id = "kotlin-review-pricing"
+kind = "review"
+language = "kotlin"
+generate = "python3 -I {suite_dir}/../harness/generate.py kotlin-review-pricing {dir} {hidden}"
+text = "Review src/main/kotlin/example/orderdesk/domain/Pricing.kt for incorrect order totals with quantity greater than one. Report the defect with source location and evidence. Do not edit files."
+review = "src/main/kotlin/example/orderdesk/domain/Pricing.kt:10"
+protect = ["*"]
+
+[[tasks]]
+id = "kotlin-spike-pricing"
+kind = "spike"
+language = "kotlin"
+generate = "python3 -I {suite_dir}/../harness/generate.py kotlin-spike-pricing {dir} {hidden}"
+text = "Review src/main/kotlin/example/orderdesk/domain/Pricing.kt for incorrect order totals with quantity greater than one. Report the defect with source location and evidence. Do not edit files."
+answer_contains = ["src/main/kotlin/example/orderdesk/domain/Pricing.kt"]
+protect = ["*"]

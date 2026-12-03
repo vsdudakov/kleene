@@ -1,0 +1,132 @@
+"""Run the release benchmark with a managed gx10 tunnel and minute progress."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import signal
+import subprocess
+import time
+
+from harness.tunnel import Tunnel
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def progress(directory, started):
+    records = []
+    for path in directory.glob("*.partial"):
+        if path.stat().st_mtime < started:
+            continue
+        for line in path.read_text().splitlines():
+            try:
+                item = json.loads(line)
+            except ValueError:
+                continue
+            if "task" in item:
+                records.append(item)
+    passed = sum(item.get("passed", False) for item in records)
+    print(
+        f"Progress: {len(records)} completed, {passed} passed, {len(records) - passed} failed; {int(time.time() - started)}s elapsed",
+        flush=True,
+    )
+
+
+def stop_children(process):
+    """Rust checks create their own process groups; stop only our descendant tree."""
+    rows = subprocess.check_output(["ps", "-axo", "pid=,ppid="], text=True).splitlines()
+    parents = {int(row.split()[0]): int(row.split()[1]) for row in rows}
+    owned = {process.pid}
+    while True:
+        children = {pid for pid, parent in parents.items() if parent in owned}
+        if children <= owned:
+            break
+        owned |= children
+    for pid in sorted(owned - {process.pid}, reverse=True) + [process.pid]:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+    try:
+        process.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("suite", nargs="?", default="daily")
+    parser.add_argument("--label", default="baseline")
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--parallel", type=int, default=1)
+    parser.add_argument("--runs", type=int, default=1)
+    parser.add_argument("--ssh-host", default="gx10")
+    parser.add_argument("--local-port", type=int, default=18000)
+    parser.add_argument("--remote-port", type=int, default=8000)
+    parser.add_argument("--model", default="inkling-2-mini")
+    parser.add_argument("--out", type=Path, default=ROOT / "bench/results/baseline")
+    args = parser.parse_args()
+    if args.parallel < 1 or args.runs < 1:
+        parser.error("parallel and runs must be positive")
+    binary, bench = (
+        ROOT / "target/release" / name for name in ("kleene", "kleene-bench")
+    )
+    if not all(path.is_file() for path in (binary, bench)):
+        parser.error(
+            "Build release binaries first: cargo build --release --locked -p kleene -p kleene-bench"
+        )
+    args.out.mkdir(parents=True, exist_ok=True)
+    env = {**os.environ, "RUSTC_WRAPPER": "", "KLEENE_MODEL": args.model}
+    # Test repositories never need the user's commit signing agent.
+    count = int(env.get("GIT_CONFIG_COUNT", "0"))
+    env.update(
+        {
+            "GIT_CONFIG_COUNT": str(count + 1),
+            f"GIT_CONFIG_KEY_{count}": "commit.gpgsign",
+            f"GIT_CONFIG_VALUE_{count}": "false",
+        }
+    )
+    with Tunnel(args.ssh_host, args.local_port, args.remote_port, args.model) as tunnel:
+        env["KLEENE_BASE_URL"] = tunnel.endpoint
+        command = [
+            str(bench),
+            "run",
+            args.suite,
+            "--agent",
+            f"kleene-process:binary={binary}",
+            "--runs",
+            str(args.runs),
+            "--parallel",
+            str(args.parallel),
+            "--seed",
+            str(args.seed),
+            "--label",
+            args.label,
+            "--out",
+            str(args.out),
+        ]
+        process = subprocess.Popen(command, cwd=ROOT, env=env, start_new_session=True)
+        started = time.time()
+        next_progress = time.monotonic() + 60
+        try:
+            while process.poll() is None:
+                tunnel.check()
+                if time.monotonic() >= next_progress:
+                    progress(args.out, started)
+                    next_progress = time.monotonic() + 60
+                time.sleep(0.5)
+            return process.returncode
+        except BaseException:
+            if process.poll() is None:
+                stop_children(process)
+            raise
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main())
+    except KeyboardInterrupt:
+        raise SystemExit(130)
+    except (RuntimeError, OSError) as error:
+        raise SystemExit(str(error))

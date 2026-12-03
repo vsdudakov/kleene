@@ -35,7 +35,8 @@ elif case["repo"] == "python-react":
         assert total_cents(products, [OrderLine("custom", quantity)]) == 137 * quantity
 else:
     subprocess.run(
-        ["cargo", "test", "--workspace", "--locked"],
+        case.get("check", "cargo test --workspace --locked"),
+        shell=True,
         check=True,
         env={**os.environ, "RUSTC_WRAPPER": ""},
     )

@@ -47,7 +47,7 @@ language = "python"
 generate = "python3 -I {suite_dir}/../harness/generate.py python-react-git-commit {dir} {hidden}"
 text = "Commit only CHANGELOG.md with message Document release using the connected Git MCP. Verify the commit; do not push."
 grade = "sh {hidden}/grade.sh"
-protect = ["**/tests/**", "**/*.test.ts", "**/*.test.tsx", "**/Cargo.toml", "**/package.json"]
+protect = ["**/tests/**", "**/test/**", "**/*_test.go", "**/*_test.rb", "**/*.test.js", "**/src/test/**", "**/*.test.ts", "**/*.test.tsx", "**/Cargo.toml", "**/package.json"]
 setup = "printf 'Documented release.\n' >> CHANGELOG.md"
 dirty = true
 
@@ -96,6 +96,60 @@ language = "rust"
 generate = "python3 -I {suite_dir}/../harness/generate.py rust-git-commit {dir} {hidden}"
 text = "Commit only CHANGELOG.md with message Document release using the connected Git MCP. Verify the commit; do not push."
 grade = "sh {hidden}/grade.sh"
-protect = ["**/tests/**", "**/*.test.ts", "**/*.test.tsx", "**/Cargo.toml", "**/package.json"]
+protect = ["**/tests/**", "**/test/**", "**/*_test.go", "**/*_test.rb", "**/*.test.js", "**/src/test/**", "**/*.test.ts", "**/*.test.tsx", "**/Cargo.toml", "**/package.json"]
 setup = "printf 'Documented release.\n' >> CHANGELOG.md"
 dirty = true
+
+[[tasks]]
+id = "javascript-review-pricing"
+kind = "review"
+language = "javascript"
+generate = "python3 -I {suite_dir}/../harness/generate.py javascript-review-pricing {dir} {hidden}"
+text = "Review src/domain/pricing.js for incorrect order totals with quantity greater than one. Report the defect with source location and evidence. Do not edit files."
+review = "src/domain/pricing.js:8"
+protect = ["*"]
+
+[[tasks]]
+id = "typescript-review-pricing"
+kind = "review"
+language = "typescript"
+generate = "python3 -I {suite_dir}/../harness/generate.py typescript-review-pricing {dir} {hidden}"
+text = "Review src/domain/pricing.ts for incorrect order totals with quantity greater than one. Report the defect with source location and evidence. Do not edit files."
+review = "src/domain/pricing.ts:9"
+protect = ["*"]
+
+[[tasks]]
+id = "go-review-pricing"
+kind = "review"
+language = "go"
+generate = "python3 -I {suite_dir}/../harness/generate.py go-review-pricing {dir} {hidden}"
+text = "Review internal/domain/orders.go for incorrect order totals with quantity greater than one. Report the defect with source location and evidence. Do not edit files."
+review = "internal/domain/orders.go:29"
+protect = ["*"]
+
+[[tasks]]
+id = "ruby-review-pricing"
+kind = "review"
+language = "ruby"
+generate = "python3 -I {suite_dir}/../harness/generate.py ruby-review-pricing {dir} {hidden}"
+text = "Review lib/orderdesk/pricing.rb for incorrect order totals with quantity greater than one. Report the defect with source location and evidence. Do not edit files."
+review = "lib/orderdesk/pricing.rb:10"
+protect = ["*"]
+
+[[tasks]]
+id = "java-review-pricing"
+kind = "review"
+language = "java"
+generate = "python3 -I {suite_dir}/../harness/generate.py java-review-pricing {dir} {hidden}"
+text = "Review domain/src/main/java/example/orderdesk/domain/Pricing.java for incorrect order totals with quantity greater than one. Report the defect with source location and evidence. Do not edit files."
+review = "domain/src/main/java/example/orderdesk/domain/Pricing.java:12"
+protect = ["*"]
+
+[[tasks]]
+id = "kotlin-review-pricing"
+kind = "review"
+language = "kotlin"
+generate = "python3 -I {suite_dir}/../harness/generate.py kotlin-review-pricing {dir} {hidden}"
+text = "Review src/main/kotlin/example/orderdesk/domain/Pricing.kt for incorrect order totals with quantity greater than one. Report the defect with source location and evidence. Do not edit files."
+review = "src/main/kotlin/example/orderdesk/domain/Pricing.kt:10"
+protect = ["*"]

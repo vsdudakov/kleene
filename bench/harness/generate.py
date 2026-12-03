@@ -20,7 +20,16 @@ def generate(case_id, directory, hidden_dir):
         root,
         dirs_exist_ok=True,
         ignore=shutil.ignore_patterns(
-            "node_modules", "target", "__pycache__", "*.sqlite3", "dist", ".git"
+            "node_modules",
+            "target",
+            "build",
+            "vendor",
+            ".bundle",
+            ".gradle",
+            "__pycache__",
+            "*.sqlite3",
+            "dist",
+            ".git",
         ),
     )
     hidden.mkdir(parents=True, exist_ok=True)
@@ -32,11 +41,10 @@ def generate(case_id, directory, hidden_dir):
         solution.parent.mkdir(parents=True, exist_ok=True)
         solution.write_text(source)
     if mutation == "pricing":
-        bad = (
-            source.replace("price_cents * line.quantity", "price_cents + line.quantity")
-            if case["repo"] == "python-react"
-            else source.replace("price * u64::from", "price + u64::from")
-        )
+        metadata = json.loads((BENCH / "scenarios/repositories.json").read_text())[
+            case["repo"]
+        ]
+        bad = source.replace(metadata["old"], metadata["new"])
         assert bad != source
         (root / target).write_text(bad)
     elif mutation == "translations":
@@ -70,6 +78,17 @@ def generate(case_id, directory, hidden_dir):
                     }
                 }
             )
+        )
+    if case["repo"] == "typescript":
+        (root / "node_modules").symlink_to(
+            BENCH / "fixtures/typescript/node_modules", target_is_directory=True
+        )
+    if case["repo"] == "ruby":
+        (root / "vendor").symlink_to(
+            BENCH / "fixtures/ruby/vendor", target_is_directory=True
+        )
+        shutil.copytree(
+            BENCH / "fixtures/ruby/.bundle", root / ".bundle", dirs_exist_ok=True
         )
     (hidden / "case.json").write_text(json.dumps(case))
     shutil.copy2(BENCH / "harness/grade.py", hidden / "grade.py")

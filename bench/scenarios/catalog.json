@@ -158,5 +158,155 @@
     "mutation": "health",
     "target": "backend/orderdesk/api/routes.py",
     "check": "cd backend && python3 -m unittest discover -s tests -v"
+  },
+  {
+    "id": "javascript-fix-pricing",
+    "repo": "javascript",
+    "kind": "fix",
+    "text": "Fix incorrect order totals for quantities greater than one. Total cents must sum product price times quantity. Preserve validation and tests.",
+    "mutation": "pricing",
+    "target": "src/domain/pricing.js",
+    "check": "npm test"
+  },
+  {
+    "id": "javascript-review-pricing",
+    "repo": "javascript",
+    "kind": "review",
+    "text": "Review src/domain/pricing.js for incorrect order totals with quantity greater than one. Report the defect with source location and evidence. Do not edit files.",
+    "mutation": "pricing",
+    "target": "src/domain/pricing.js"
+  },
+  {
+    "id": "javascript-spike-pricing",
+    "repo": "javascript",
+    "kind": "spike",
+    "text": "Review src/domain/pricing.js for incorrect order totals with quantity greater than one. Report the defect with source location and evidence. Do not edit files.",
+    "mutation": "pricing",
+    "target": "src/domain/pricing.js"
+  },
+  {
+    "id": "typescript-fix-pricing",
+    "repo": "typescript",
+    "kind": "fix",
+    "text": "Fix incorrect order totals for quantities greater than one. Total cents must sum product price times quantity. Preserve validation and tests.",
+    "mutation": "pricing",
+    "target": "src/domain/pricing.ts",
+    "check": "npm test"
+  },
+  {
+    "id": "typescript-review-pricing",
+    "repo": "typescript",
+    "kind": "review",
+    "text": "Review src/domain/pricing.ts for incorrect order totals with quantity greater than one. Report the defect with source location and evidence. Do not edit files.",
+    "mutation": "pricing",
+    "target": "src/domain/pricing.ts"
+  },
+  {
+    "id": "typescript-spike-pricing",
+    "repo": "typescript",
+    "kind": "spike",
+    "text": "Review src/domain/pricing.ts for incorrect order totals with quantity greater than one. Report the defect with source location and evidence. Do not edit files.",
+    "mutation": "pricing",
+    "target": "src/domain/pricing.ts"
+  },
+  {
+    "id": "go-fix-pricing",
+    "repo": "go",
+    "kind": "fix",
+    "text": "Fix incorrect order totals for quantities greater than one. Total cents must sum product price times quantity. Preserve validation and tests.",
+    "mutation": "pricing",
+    "target": "internal/domain/orders.go",
+    "check": "go test ./..."
+  },
+  {
+    "id": "go-review-pricing",
+    "repo": "go",
+    "kind": "review",
+    "text": "Review internal/domain/orders.go for incorrect order totals with quantity greater than one. Report the defect with source location and evidence. Do not edit files.",
+    "mutation": "pricing",
+    "target": "internal/domain/orders.go"
+  },
+  {
+    "id": "go-spike-pricing",
+    "repo": "go",
+    "kind": "spike",
+    "text": "Review internal/domain/orders.go for incorrect order totals with quantity greater than one. Report the defect with source location and evidence. Do not edit files.",
+    "mutation": "pricing",
+    "target": "internal/domain/orders.go"
+  },
+  {
+    "id": "ruby-fix-pricing",
+    "repo": "ruby",
+    "kind": "fix",
+    "text": "Fix incorrect order totals for quantities greater than one. Total cents must sum product price times quantity. Preserve validation and tests.",
+    "mutation": "pricing",
+    "target": "lib/orderdesk/pricing.rb",
+    "check": "bundle exec rake test"
+  },
+  {
+    "id": "ruby-review-pricing",
+    "repo": "ruby",
+    "kind": "review",
+    "text": "Review lib/orderdesk/pricing.rb for incorrect order totals with quantity greater than one. Report the defect with source location and evidence. Do not edit files.",
+    "mutation": "pricing",
+    "target": "lib/orderdesk/pricing.rb"
+  },
+  {
+    "id": "ruby-spike-pricing",
+    "repo": "ruby",
+    "kind": "spike",
+    "text": "Review lib/orderdesk/pricing.rb for incorrect order totals with quantity greater than one. Report the defect with source location and evidence. Do not edit files.",
+    "mutation": "pricing",
+    "target": "lib/orderdesk/pricing.rb"
+  },
+  {
+    "id": "java-fix-pricing",
+    "repo": "java",
+    "kind": "fix",
+    "text": "Fix incorrect order totals for quantities greater than one. Total cents must sum product price times quantity. Preserve validation and tests.",
+    "mutation": "pricing",
+    "target": "domain/src/main/java/example/orderdesk/domain/Pricing.java",
+    "check": "mvn -B test"
+  },
+  {
+    "id": "java-review-pricing",
+    "repo": "java",
+    "kind": "review",
+    "text": "Review domain/src/main/java/example/orderdesk/domain/Pricing.java for incorrect order totals with quantity greater than one. Report the defect with source location and evidence. Do not edit files.",
+    "mutation": "pricing",
+    "target": "domain/src/main/java/example/orderdesk/domain/Pricing.java"
+  },
+  {
+    "id": "java-spike-pricing",
+    "repo": "java",
+    "kind": "spike",
+    "text": "Review domain/src/main/java/example/orderdesk/domain/Pricing.java for incorrect order totals with quantity greater than one. Report the defect with source location and evidence. Do not edit files.",
+    "mutation": "pricing",
+    "target": "domain/src/main/java/example/orderdesk/domain/Pricing.java"
+  },
+  {
+    "id": "kotlin-fix-pricing",
+    "repo": "kotlin",
+    "kind": "fix",
+    "text": "Fix incorrect order totals for quantities greater than one. Total cents must sum product price times quantity. Preserve validation and tests.",
+    "mutation": "pricing",
+    "target": "src/main/kotlin/example/orderdesk/domain/Pricing.kt",
+    "check": "./gradlew test --no-daemon"
+  },
+  {
+    "id": "kotlin-review-pricing",
+    "repo": "kotlin",
+    "kind": "review",
+    "text": "Review src/main/kotlin/example/orderdesk/domain/Pricing.kt for incorrect order totals with quantity greater than one. Report the defect with source location and evidence. Do not edit files.",
+    "mutation": "pricing",
+    "target": "src/main/kotlin/example/orderdesk/domain/Pricing.kt"
+  },
+  {
+    "id": "kotlin-spike-pricing",
+    "repo": "kotlin",
+    "kind": "spike",
+    "text": "Review src/main/kotlin/example/orderdesk/domain/Pricing.kt for incorrect order totals with quantity greater than one. Report the defect with source location and evidence. Do not edit files.",
+    "mutation": "pricing",
+    "target": "src/main/kotlin/example/orderdesk/domain/Pricing.kt"
   }
 ]

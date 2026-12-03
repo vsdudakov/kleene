@@ -1,0 +1,24 @@
+import type { AddressInfo } from "node:net";
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { OrderRepository } from '../src/storage/orders.js';
+import { OrderService } from '../src/services/orders.js';
+import { createApp } from '../src/http/app.js';
+test('creates orders through HTTP and persists after reopening', async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), 'orderdesk-'));
+  const path = join(directory, 'orders.json');
+  const app = createApp(new OrderService(new OrderRepository(path)));
+  await new Promise<void>(resolve => { app.listen(0, '127.0.0.1', resolve); });
+  t.after(async () => { app.closeAllConnections(); await new Promise(resolve => app.close(resolve)); rmSync(directory, { recursive: true }); });
+  const address = app.address() as AddressInfo;
+  const url = `http://127.0.0.1:${address.port}/api/orders`;
+  const response = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ customer: ' Alice ', lines: [{ sku: 'pen', quantity: 3 }] }) });
+  assert.equal(response.status, 201);
+  assert.deepEqual(new OrderRepository(path).list(), [{ id: 1, customer: 'Alice', total_cents: 450 }]);
+  const invalid = await fetch(url, { method: 'POST', body: '{}' });
+  assert.equal(invalid.status, 400);
+  assert.equal(new OrderRepository(path).list().length, 1);
+});

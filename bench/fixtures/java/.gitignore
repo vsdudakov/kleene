@@ -1,0 +1,12 @@
+.kleene/
+node_modules/
+dist/
+coverage/
+target/
+build/
+.gradle/
+.bundle/
+vendor/
+*.sqlite3
+var/
+.env

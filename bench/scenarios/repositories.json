@@ -1,0 +1,74 @@
+{
+  "python-react": {
+    "language": "python",
+    "check": "cd backend && python3 -B -m unittest discover -s tests -v",
+    "target": "backend/orderdesk/domain/pricing.py",
+    "old": "price_cents * line.quantity",
+    "new": "price_cents + line.quantity",
+    "storage": "backend/orderdesk/storage/orders.py",
+    "support": "adapter"
+  },
+  "rust": {
+    "language": "rust",
+    "check": "cargo test --workspace --locked",
+    "target": "crates/domain/src/pricing.rs",
+    "old": "price * u64::from",
+    "new": "price + u64::from",
+    "storage": "crates/storage/src/lib.rs",
+    "support": "adapter"
+  },
+  "javascript": {
+    "language": "javascript",
+    "check": "npm test",
+    "target": "src/domain/pricing.js",
+    "old": "price * line.quantity",
+    "new": "price + line.quantity",
+    "storage": "src/storage/orders.js",
+    "support": "adapter"
+  },
+  "typescript": {
+    "language": "typescript",
+    "check": "npm test",
+    "target": "src/domain/pricing.ts",
+    "old": "price * line.quantity",
+    "new": "price + line.quantity",
+    "storage": "src/storage/orders.ts",
+    "support": "adapter"
+  },
+  "go": {
+    "language": "go",
+    "check": "go test ./...",
+    "target": "internal/domain/orders.go",
+    "old": "price * line.Quantity",
+    "new": "price + line.Quantity",
+    "storage": "internal/storage/orders.go",
+    "support": "lexical"
+  },
+  "ruby": {
+    "language": "ruby",
+    "check": "bundle exec rake test",
+    "target": "lib/orderdesk/pricing.rb",
+    "old": "price * quantity",
+    "new": "price + quantity",
+    "storage": "lib/orderdesk/repository.rb",
+    "support": "lexical"
+  },
+  "java": {
+    "language": "java",
+    "check": "mvn -B test",
+    "target": "domain/src/main/java/example/orderdesk/domain/Pricing.java",
+    "old": "Math.multiplyExact(PRICES.get(line.sku()), line.quantity())",
+    "new": "Math.addExact(PRICES.get(line.sku()), line.quantity())",
+    "storage": "storage/src/main/java/example/orderdesk/storage/OrderRepository.java",
+    "support": "adapter"
+  },
+  "kotlin": {
+    "language": "kotlin",
+    "check": "./gradlew test --no-daemon",
+    "target": "src/main/kotlin/example/orderdesk/domain/Pricing.kt",
+    "old": "Math.multiplyExact(price, line.quantity)",
+    "new": "Math.addExact(price, line.quantity)",
+    "storage": "src/main/kotlin/example/orderdesk/storage/OrderRepository.kt",
+    "support": "lexical"
+  }
+}

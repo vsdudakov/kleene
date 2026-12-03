@@ -1,0 +1,105 @@
+"""Own an SSH forward for a benchmark, or borrow an already healthy endpoint."""
+
+import json
+import subprocess
+import tempfile
+import time
+from urllib.error import URLError
+from urllib.request import urlopen
+
+
+class Tunnel:
+    def __init__(
+        self,
+        host="gx10",
+        local_port=18000,
+        remote_port=8000,
+        model="inkling-2-mini",
+        startup_timeout=30,
+    ):
+        self.host = host
+        self.local_port = local_port
+        self.remote_port = remote_port
+        self.model = model
+        self.startup_timeout = startup_timeout
+        self.process = None
+        self.log = None
+        self.endpoint = f"http://127.0.0.1:{local_port}/v1"
+
+    def ready(self):
+        try:
+            with urlopen(self.endpoint + "/models", timeout=2) as response:
+                return any(
+                    item.get("id") == self.model
+                    for item in json.load(response).get("data", [])
+                )
+        except (OSError, URLError, ValueError):
+            return False
+
+    def __enter__(self):
+        if self.ready():
+            print(f"Using existing model endpoint: {self.endpoint}", flush=True)
+            return self
+        self.log = tempfile.TemporaryFile(mode="w+t")
+        try:
+            self.process = subprocess.Popen(
+                [
+                    "ssh",
+                    "-N",
+                    "-T",
+                    "-o",
+                    "BatchMode=yes",
+                    "-o",
+                    "ExitOnForwardFailure=yes",
+                    "-o",
+                    "ConnectTimeout=10",
+                    "-o",
+                    "ServerAliveInterval=15",
+                    "-o",
+                    "ServerAliveCountMax=3",
+                    "-L",
+                    f"127.0.0.1:{self.local_port}:127.0.0.1:{self.remote_port}",
+                    self.host,
+                ],
+                stdin=subprocess.DEVNULL,
+                stdout=self.log,
+                stderr=self.log,
+            )
+            deadline = time.monotonic() + self.startup_timeout
+            while time.monotonic() < deadline:
+                if self.process.poll() is not None:
+                    self.log.seek(0)
+                    raise RuntimeError("SSH tunnel failed: " + self.log.read().strip())
+                if self.ready():
+                    print(
+                        f"SSH tunnel ready: {self.host}:127.0.0.1:{self.remote_port} → {self.endpoint}",
+                        flush=True,
+                    )
+                    return self
+                time.sleep(0.25)
+            raise RuntimeError(
+                f"Model {self.model} did not become available through {self.host}"
+            )
+        except BaseException:
+            self.close()
+            raise
+
+    def check(self):
+        if self.process is not None and self.process.poll() is not None:
+            raise RuntimeError(
+                "SSH tunnel exited during benchmark; partial results are retained"
+            )
+
+    def close(self):
+        if self.process is not None and self.process.poll() is None:
+            self.process.terminate()
+            try:
+                self.process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                self.process.kill()
+                self.process.wait()
+        if self.log is not None:
+            self.log.close()
+
+    def __exit__(self, *_):
+        self.close()
