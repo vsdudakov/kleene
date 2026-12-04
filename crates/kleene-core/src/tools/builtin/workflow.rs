@@ -173,7 +173,7 @@ pub fn assess(args: &serde_json::Value, context: &mut CallContext) -> Outcome {
             .join("\n");
         if covered.is_empty() || !std::mem::replace(&mut state.coverage_asked, true) {
             return Outcome::failed(format!(
-                "These accepted plan steps have no evidence:\n{missing}\nKeep the original step numbers. Cite a real observation for each missing step, or continue investigating. Do not renumber the plan or claim completion from its prose alone."
+                "These accepted plan steps have no evidence:\n{missing}\nKeep the original step numbers. Cite a real observation for each missing step, or continue investigating. If a step can have no observation of its own (it only restates or reports the result, or says that something was not done), send the same done assessment again and name that step in the conclusion: it is then recorded as uncited. Do not report blocked for such a step."
             ));
         }
         uncited = format!("\nPlan steps without a cited observation:\n{missing}");
