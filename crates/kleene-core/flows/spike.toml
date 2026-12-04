@@ -14,7 +14,7 @@ max_tokens = 4096
 [states.inspect]
 step = "model"
 contract = { inputs = "Accepted plan, covered steps, latest hypothesis and observed source/client results.", action = "Obtain the next missing observation using read-only tools. Do not publish code changes or perform service mutations.", outputs = "Actual inspection tool calls. Conclusions belong to the subsequent assess step." }
-tools = ["read", "search", "symbol", "usages", "implementations", "outline", "shell", "*__*"]
+tools = ["read", "search", "literals", "matches", "symbol", "usages", "implementations", "outline", "shell", "*__*"]
 read_only = true
 effort = "high"
 max_tokens = 8192

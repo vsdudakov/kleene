@@ -242,7 +242,7 @@ impl ToolProvider for Builtin {
                 "Search",
                 Observe,
                 Some("query"),
-                "Search files, symbols and text in the project.",
+                "Search files, symbols and text in the project by a word or an exact phrase. The query is not a regex: `a|b` or `[a-z]` finds nothing.",
                 object(&json!({"query": s}), &["query"]),
             ),
             spec(
