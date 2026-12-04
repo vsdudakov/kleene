@@ -36,9 +36,22 @@ class TunnelTests(unittest.TestCase):
                 with Tunnel():
                     self.fail("Tunnel was not ready")
 
-    def test_tunnel_loss_is_not_reported_as_success(self):
+    def test_tunnel_loss_reconnects_without_reclassifying_tasks(self):
         tunnel = Tunnel()
         tunnel.process = Mock()
         tunnel.process.poll.return_value = 255
-        with self.assertRaisesRegex(RuntimeError, "partial results"):
+        tunnel.process.returncode = 255
+        with patch.object(tunnel, "__enter__", return_value=tunnel) as restart:
             tunnel.check()
+        restart.assert_called_once()
+
+    def test_failed_reconnection_remains_an_error(self):
+        tunnel = Tunnel()
+        tunnel.process = Mock()
+        tunnel.process.poll.return_value = 255
+        tunnel.process.returncode = 255
+        with patch.object(
+            tunnel, "__enter__", side_effect=RuntimeError("SSH unavailable")
+        ):
+            with self.assertRaisesRegex(RuntimeError, "SSH unavailable"):
+                tunnel.check()

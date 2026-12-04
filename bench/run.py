@@ -87,7 +87,13 @@ def main():
             f"GIT_CONFIG_VALUE_{count}": "false",
         }
     )
-    with Tunnel(args.ssh_host, args.local_port, args.remote_port, args.model) as tunnel:
+    with Tunnel(
+        args.ssh_host,
+        args.local_port,
+        args.remote_port,
+        args.model,
+        log_path=args.out / "tunnel.log",
+    ) as tunnel:
         env["KLEENE_BASE_URL"] = tunnel.endpoint
         command = [
             str(bench),

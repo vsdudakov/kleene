@@ -16,12 +16,14 @@ class Tunnel:
         remote_port=8000,
         model="inkling-2-mini",
         startup_timeout=30,
+        log_path=None,
     ):
         self.host = host
         self.local_port = local_port
         self.remote_port = remote_port
         self.model = model
         self.startup_timeout = startup_timeout
+        self.log_path = log_path
         self.process = None
         self.log = None
         self.endpoint = f"http://127.0.0.1:{local_port}/v1"
@@ -40,7 +42,11 @@ class Tunnel:
         if self.ready():
             print(f"Using existing model endpoint: {self.endpoint}", flush=True)
             return self
-        self.log = tempfile.TemporaryFile(mode="w+t")
+        self.log = (
+            self.log_path.open("a+")
+            if self.log_path
+            else tempfile.TemporaryFile(mode="w+t")
+        )
         try:
             self.process = subprocess.Popen(
                 [
@@ -90,9 +96,17 @@ class Tunnel:
 
     def check(self):
         if self.process is not None and self.process.poll() is not None:
-            raise RuntimeError(
-                "SSH tunnel exited during benchmark; partial results are retained"
+            code = self.process.returncode
+            self.log.seek(0) if self.log else None
+            detail = self.log.read().strip()[-2000:] if self.log else ""
+            print(
+                f"SSH tunnel exited ({code}): {detail}. Reconnecting; any interrupted task remains a failure.",
+                flush=True,
             )
+            self.close()
+            self.process = None
+            self.log = None
+            self.__enter__()
 
     def close(self):
         if self.process is not None and self.process.poll() is None:

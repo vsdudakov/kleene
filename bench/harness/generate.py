@@ -84,11 +84,12 @@ def generate(case_id, directory, hidden_dir):
             BENCH / "fixtures/typescript/node_modules", target_is_directory=True
         )
     if case["repo"] == "ruby":
-        (root / "vendor").symlink_to(
-            BENCH / "fixtures/ruby/vendor", target_is_directory=True
-        )
-        shutil.copytree(
-            BENCH / "fixtures/ruby/.bundle", root / ".bundle", dirs_exist_ok=True
+        settings = root / ".bundle/config"
+        settings.parent.mkdir(exist_ok=True)
+        settings.write_text(
+            "---\nBUNDLE_PATH: "
+            + json.dumps(str(BENCH / "fixtures/ruby/vendor/bundle"))
+            + "\n"
         )
     (hidden / "case.json").write_text(json.dumps(case))
     shutil.copy2(BENCH / "harness/grade.py", hidden / "grade.py")
