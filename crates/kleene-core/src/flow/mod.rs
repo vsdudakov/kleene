@@ -119,6 +119,79 @@ pub struct ModelStep {
     pub read_only: bool,
     /// After each edit, the edited file's fastest check; its errors join the result.
     pub diagnostics: bool,
+    /// The JSON the state's answer in words must be: the endpoint is asked to
+    /// decode to its schema, so the answer always parses.
+    pub output: Option<Output>,
+}
+
+/// A model state's answer as data the harness reads. Decoding to the schema
+/// fixes the answer's form only; whether its content is right is still checked
+/// by the step that reads it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Output {
+    /// Units of work: `[{goal, files, depends_on?}]` ([`crate::split::proposed`]).
+    Plan,
+    /// A review's files: a list of paths, or `{"changes_only": true}`.
+    Scope,
+    /// A change task's scope, acceptance and check ([`crate::artifacts::task::ChangePlan`]).
+    ChangePlan,
+}
+
+impl Output {
+    pub fn name(self) -> &'static str {
+        match self {
+            Output::Plan => "plan",
+            Output::Scope => "scope",
+            Output::ChangePlan => "change_plan",
+        }
+    }
+
+    pub fn schema(self) -> serde_json::Value {
+        use serde_json::json;
+        let strings = json!({"type": "array", "items": {"type": "string"}});
+        match self {
+            Output::Plan => json!({"type": "array", "minItems": 1, "items": {
+            "type": "object", "additionalProperties": false, "required": ["goal", "files"],
+            "properties": {
+                "goal": {"type": "string"},
+                "files": strings,
+                "depends_on": {"type": "array", "items": {"type": "integer", "minimum": 0}}
+            }}}),
+            Output::Scope => json!({"anyOf": [
+                strings,
+                {"type": "object", "additionalProperties": false, "required": ["changes_only"],
+                 "properties": {"changes_only": {"const": true}}}
+            ]}),
+            Output::ChangePlan => json!({
+            "type": "object", "additionalProperties": false,
+            "required": ["files", "acceptance", "check", "approach", "reason"],
+            "properties": {
+                "files": {"type": "array", "minItems": 1, "items": {"type": "string"}},
+                "acceptance": {"type": "array", "minItems": 1, "items": {"type": "string"}},
+                "check": {"type": "string"},
+                "approach": {"type": "string", "enum": ["repair", "change"]},
+                "reason": {"type": "string"}
+            }}),
+        }
+    }
+
+    /// Whether the step that reads this answer can read `text` as it is.
+    pub fn accepts(self, text: &str) -> bool {
+        let text = text.trim();
+        match self {
+            Output::Plan => !crate::split::proposed(text).is_empty(),
+            Output::Scope => {
+                serde_json::from_str::<serde_json::Value>(text).ok() == Some(serde_json::json!({"changes_only": true}))
+                    || matches!(
+                        (text.find('['), text.rfind(']')),
+                        (Some(start), Some(end)) if start < end
+                            && crate::model::repair::json(&text[start..=end]).is_some_and(|v| v.is_array())
+                    )
+            }
+            Output::ChangePlan => serde_json::from_str::<crate::artifacts::task::ChangePlan>(text).is_ok(),
+        }
+    }
 }
 
 /// The model's job at one state; the host still owns transitions and validation.
@@ -244,6 +317,7 @@ struct RawState {
     read_only: bool,
     #[serde(default)]
     diagnostics: bool,
+    output: Option<Output>,
 }
 
 #[derive(Deserialize)]
@@ -365,6 +439,7 @@ fn model_step(s: &RawState, known: &Known<'_>) -> Result<ModelStep, String> {
         budget: s.budget,
         read_only: s.read_only,
         diagnostics: s.diagnostics,
+        output: s.output,
     })
 }
 
@@ -461,6 +536,25 @@ fn reaches_an_end(from: &str, rules: &[Rule]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_output_accepts_what_its_reader_can_read() {
+        assert!(Output::Plan.accepts(r#"[{"goal":"rename","files":["a.rs"]}]"#));
+        assert!(Output::Plan.accepts("Here is the plan:\n[{\"goal\":\"rename\"}]"), "its reader finds the list");
+        assert!(!Output::Plan.accepts("I would rename foo in a.rs first.") && !Output::Plan.accepts("[]"));
+        assert!(Output::Scope.accepts(r#"["a.rs"]"#) && Output::Scope.accepts("[]"));
+        assert!(Output::Scope.accepts(r#" {"changes_only": true} "#));
+        assert!(!Output::Scope.accepts("The code is in a.rs.") && !Output::Scope.accepts(r#"{"changes_only": false}"#));
+        let plan = r#"{"files":["a.rs"],"acceptance":["x"],"check":"cargo test","approach":"change","reason":"r"}"#;
+        assert!(Output::ChangePlan.accepts(plan));
+        assert!(!Output::ChangePlan.accepts(&format!("```json\n{plan}\n```")), "its reader takes exact JSON only");
+        // Every schema names the fields its reader requires.
+        for output in [Output::Plan, Output::Scope, Output::ChangePlan] {
+            assert!(output.schema().is_object() && !output.name().is_empty());
+        }
+        let required = Output::ChangePlan.schema()["required"].clone();
+        assert_eq!(required, serde_json::json!(["files", "acceptance", "check", "approach", "reason"]));
+    }
 
     fn known_tools() -> Vec<String> {
         vec!["edit".into(), "read".into()]

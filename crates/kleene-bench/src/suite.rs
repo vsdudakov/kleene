@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
+    /// An ordinary message: kleene chooses the workflow, as in a session.
+    Auto,
     Fix,
     Review,
     Chat,
@@ -24,6 +26,7 @@ impl Kind {
     /// The kleene flow for this kind of task.
     pub fn flow(self) -> &'static str {
         match self {
+            Kind::Auto => "auto",
             Kind::Fix => "fix",
             Kind::Review => "review",
             Kind::Chat => "chat",
@@ -81,6 +84,9 @@ pub struct Task {
     /// starts from a dirty working tree.
     pub dirty: bool,
     pub text: String,
+    /// Further messages of the same session, each sent when the turn before
+    /// it ended; the run is judged after the last.
+    pub then: Vec<String>,
     pub check: Option<String>,
     pub protect: Vec<String>,
     pub pass: Pass,
@@ -132,6 +138,8 @@ struct RawTask {
     grade: Option<String>,
     setup: Option<String>,
     text: Option<String>,
+    #[serde(default)]
+    then: Vec<String>,
     check: Option<String>,
     #[serde(default)]
     protect: Vec<String>,
@@ -169,6 +177,7 @@ impl RawTask {
             grade: pick(&self.grade, &d.grade),
             setup: pick(&self.setup, &d.setup),
             text: pick(&self.text, &d.text),
+            then: self.then.clone(),
             check: pick(&self.check, &d.check),
             protect: if self.protect.is_empty() { d.protect.clone() } else { self.protect.clone() },
             pass_check: self.pass_check.or(d.pass_check),
@@ -248,6 +257,7 @@ pub fn load(path: &Path, env: &dyn Fn(&str) -> Option<String>) -> Result<Suite> 
             source,
             setup: t.setup.as_deref().map(x),
             text: t.text.clone().unwrap_or_else(|| "Make the check pass.".into()),
+            then: t.then.clone(),
             check: t.check.clone(),
             protect: t.protect.clone(),
             pass: Pass {

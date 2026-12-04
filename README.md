@@ -67,6 +67,7 @@ kleene fix --check 'cargo test -q' 'Fix the tax calculation'
 kleene run 'Explain how authentication works' # automatic workflow selection
 kleene implement --check 'cargo test -q' 'Add a --verbose flag'
 kleene run --flow review --json 'Review these changes'
+kleene run 'Explain the pricing code' --then 'Now fix the rounding there'  # one session, two turns
 kleene spike 'Find why import loses board settings'
 kleene git 'Commit the requested changes'
 kleene service 'Get recent error logs for the staging API'
@@ -138,6 +139,8 @@ flowchart LR
 | Project settings | `<project>/.kleene/settings.json` |
 | Custom flows | `<project>/.kleene/flows/`, then `~/.config/kleene/flows/` |
 | Project state | `<project>/.kleene/`: logs, sessions, memory, snapshots |
+| Extra settings file | `KLEENE_SETTINGS`, read after the user's and before the project's |
+| Model profile | `{"models": {"<model>": {"temperature": 0.7, "structured_output": true}}}` in a settings file |
 
 Add `.kleene/` to your project's `.gitignore`. Requests and relevant repository
 context go to the endpoint you configure. `SLM_BASE_URL` and `SLM_MODEL` remain
@@ -156,6 +159,13 @@ does not silently replace a rejected level.
 | Review analysis | `max`; bounded parallel parts use `low` |
 | Verification of review findings | `low` with reasoning allowed; schema repair uses `none` |
 | Initial fix attempt | `low`; failed check escalates to `high` |
+
+Answers the engine reads as data (an implementation plan, a review's file
+list, a change task's scope and check) are decoded to a JSON schema through
+`response_format` when the step has no tools, and asked for once more in the
+schema when a tool-using step answered in words the engine cannot read. Set
+`structured_output` to `false` in the model's profile for a server without
+schema decoding. The schema fixes an answer's form, not whether it is right.
 
 Effort and output-token limits are separate. Truncated or empty answers cannot
 complete a task. One recovery attempt may request a concise draft; a review

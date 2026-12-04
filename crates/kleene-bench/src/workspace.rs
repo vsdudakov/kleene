@@ -253,6 +253,7 @@ mod tests {
             source: Source::Archive { archive, folder: "proj".into() },
             setup: Some("echo planted > bug.txt".into()),
             text: String::new(),
+            then: Vec::new(),
             check: Some("grep -q fixed a.txt".into()),
             protect: Vec::new(),
             pass: Pass {

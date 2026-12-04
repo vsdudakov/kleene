@@ -72,6 +72,7 @@ impl Engine<'_> {
                     // Some servers suppress reasoning when a tool is forced.
                     // Let the validator reason; schema repair alone forces output.
                     require_tool: attempt != 0,
+                    schema: None,
                 },
                 run,
             )?;

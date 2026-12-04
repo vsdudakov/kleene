@@ -67,6 +67,10 @@ impl HttpModel {
         if let Some(field) = &p.effort_field {
             body[field.as_str()] = json!(p.effort(request.effort));
         }
+        if let Some((name, schema)) = request.schema.filter(|_| p.structured_output) {
+            body["response_format"] =
+                json!({"type": "json_schema", "json_schema": {"name": name, "strict": true, "schema": schema}});
+        }
         if request.tools.as_array().is_some_and(|t| !t.is_empty()) {
             body["tools"] = request.tools.clone();
             if request.require_tool && p.tool_choice {
@@ -126,7 +130,7 @@ fn read_stream(
             Some(SseItem::Data(data)) => {
                 let Ok(chunk) = serde_json::from_str::<Value>(&data) else { continue };
                 if let Some(error) = chunk.get("error") {
-                    return Err(ModelError::Stream(error.to_string()));
+                    return Err(ModelError::Server(error.to_string()));
                 }
                 acc.chunk(&chunk).iter().for_each(&mut *on);
             }
@@ -183,6 +187,7 @@ mod tests {
             effort: super::super::Effort::None,
             max_tokens: 16,
             require_tool: false,
+            schema: None,
         };
         // The old retry loop used up this deadline and returned cancellation.
         let interrupt = Interrupt::default().with_timeout(Duration::from_secs(2));
@@ -242,6 +247,7 @@ mod tests {
                 effort: name.parse().unwrap(),
                 max_tokens: 100,
                 require_tool: false,
+                schema: None,
             });
             assert_eq!(body["reasoning_effort"], name);
         }
@@ -257,6 +263,7 @@ mod tests {
             effort: super::super::Effort::High,
             max_tokens: 8192,
             require_tool: true,
+            schema: None,
         };
         let plain = HttpModel::new("http://h/v1", "m").body(&request);
         assert_eq!((plain["temperature"].as_f64(), plain["top_p"].as_f64()), (Some(1.0), Some(1.0)));
@@ -273,6 +280,18 @@ mod tests {
         assert_eq!(shaped["reasoning_effort"], "max");
         assert!(shaped.get("tool_choice").is_none());
         assert_eq!(shaped["max_tokens"], 4096);
+        assert!(plain.get("response_format").is_none());
+        let schema = serde_json::json!({"type": "array", "items": {"type": "string"}});
+        let decoded =
+            Request { tools: &serde_json::json!([]), require_tool: false, schema: Some(("scope", &schema)), ..request };
+        let body = HttpModel::new("http://h/v1", "m").body(&decoded);
+        assert_eq!(
+            body["response_format"],
+            serde_json::json!({"type": "json_schema", "json_schema": {"name": "scope", "strict": true, "schema": schema}})
+        );
+        let free: super::super::profile::Profile =
+            serde_json::from_value(serde_json::json!({"structured_output": false})).unwrap();
+        assert!(HttpModel::new("http://h/v1", "m").with_profile(free).body(&decoded).get("response_format").is_none());
         let quiet: super::super::profile::Profile =
             serde_json::from_value(serde_json::json!({"effort_field": null})).unwrap();
         assert!(

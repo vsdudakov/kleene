@@ -308,5 +308,56 @@
     "text": "Review src/main/kotlin/example/orderdesk/domain/Pricing.kt for incorrect order totals with quantity greater than one. Report the defect with source location and evidence. Do not edit files.",
     "mutation": "pricing",
     "target": "src/main/kotlin/example/orderdesk/domain/Pricing.kt"
+  },
+  {
+    "id": "python-react-followup-fix",
+    "repo": "python-react",
+    "kind": "auto",
+    "text": "Explain how an order total is computed from its lines. Name the source file. Do not edit files.",
+    "then": [
+      "Totals are wrong when a quantity is greater than one: the total must be the price in cents times the quantity, summed over the lines. Fix it there and keep validation."
+    ],
+    "mutation": "pricing",
+    "target": "backend/orderdesk/domain/pricing.py",
+    "timeout": 1200
+  },
+  {
+    "id": "rust-followup-fix",
+    "repo": "rust",
+    "kind": "auto",
+    "text": "Explain how an order total is computed from its lines. Name the source file. Do not edit files.",
+    "then": [
+      "Totals are wrong when a quantity is greater than one: the total must be the price in cents times the quantity, summed over the lines. Fix it there and keep validation."
+    ],
+    "mutation": "pricing",
+    "target": "crates/domain/src/pricing.rs",
+    "timeout": 1200
+  },
+  {
+    "id": "python-react-followup-question",
+    "repo": "python-react",
+    "kind": "auto",
+    "text": "Order totals are wrong for quantities greater than one. The total must sum product price in cents multiplied by each quantity. Fix the cause and preserve validation.",
+    "then": [
+      "Which file did you change, and what exactly was wrong? Do not change anything else."
+    ],
+    "mutation": "pricing",
+    "target": "backend/orderdesk/domain/pricing.py",
+    "answer_contains": [
+      "pricing.py"
+    ],
+    "timeout": 1200
+  },
+  {
+    "id": "python-react-followup-change",
+    "repo": "python-react",
+    "kind": "auto",
+    "text": "Add version \"0.1.0\" to the JSON returned by GET /api/health, preserving status \"ok\".",
+    "then": [
+      "Rename that new field to api_version; keep its value and keep status."
+    ],
+    "mutation": "health-rename",
+    "target": "backend/orderdesk/api/routes.py",
+    "timeout": 1200
   }
 ]

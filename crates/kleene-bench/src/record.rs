@@ -29,6 +29,9 @@ pub enum Failure {
     Crash,
     /// The agent stopped on its own without finishing (stuck, refused).
     Refused,
+    /// The model endpoint or the machine failed under the run (a tunnel
+    /// dropped, the computer slept) on every attempt: not the agent's result.
+    Infra,
 }
 
 /// What an agent's run cost, as far as the agent reports it.
@@ -95,6 +98,10 @@ pub struct RunRecord {
     pub files_changed: Vec<String>,
     pub diff_lines: usize,
     pub note: String,
+    /// How many times the run was started: more than one when the endpoint
+    /// failed under an earlier attempt, which is then discarded.
+    #[serde(default = "one_attempt")]
+    pub attempts: usize,
     /// What a failure comes to (`paired::taxonomy`); `pass` for a pass.
     #[serde(default)]
     pub taxonomy: String,
@@ -105,6 +112,10 @@ pub struct RunRecord {
     /// For a task whose answer is a list: its precision and recall.
     #[serde(default)]
     pub list_score: Option<(f64, f64)>,
+}
+
+fn one_attempt() -> usize {
+    1
 }
 
 /// Under what a benchmark ran.

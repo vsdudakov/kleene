@@ -5,7 +5,20 @@ are tracked separately. An unchecked acceptance gate remains open even when its
 implementation is in `main`. Historical measurements are in
 [bench/REPORT.md](bench/REPORT.md); earlier task lists remain in Git history.
 
-## Current priority: reliable review and release validation
+## Current priority: a valid baseline for the current workflows
+
+Added 2026-12-04. The sections below describe `2e772e6` and the removed
+`synthetic-test` suite; the development workflows were replaced after it
+(`37cda1d`) and have no model-backed measurement yet.
+
+- [x] Runs lost to the endpoint or a suspended computer are started again and
+  recorded apart from agent failures; sessions of several messages
+  (`kleene run --then`, suite `followup`). See [bench/README.md](bench/README.md).
+- [ ] Baseline of `daily` (40 cases) on the committed release binary.
+- [ ] The same cases as ordinary messages (`flow=auto`) against one tool loop
+  with the whole conversation (`flow=chat`), before changing the default path.
+
+## Earlier priority: reliable review and release validation
 
 Latest installed code: `2e772e6` (built from `main`; installed binary checked
 against `target/release/kleene`). Quality takes priority over latency. Keep failed

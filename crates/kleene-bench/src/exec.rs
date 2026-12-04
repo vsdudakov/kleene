@@ -83,17 +83,70 @@ pub fn run_together(plans: &[Plan<'_>], seed: u64, on_record: &(dyn Fn(&RunRecor
     records.into_iter().map(|m| m.into_inner().unwrap_or_default()).collect()
 }
 
+/// How many times a run is started when the endpoint fails under it.
+const ATTEMPTS: usize = 3;
+/// How long a run waits for the endpoint to answer before it starts.
+const READY_WAIT: Duration = Duration::from_mins(15);
+const READY_POLL: Duration = Duration::from_secs(5);
+/// Wall-clock time lost to a suspended process beyond which a run is not a measurement.
+const SLEPT: Duration = Duration::from_secs(5);
+
 fn one(plan: &Plan<'_>, task: &Task, run: usize) -> RunRecord {
-    let agent = plan.runner.name();
-    let dir = workspace::run_dir(&plan.scratch, &task.id, &agent, run);
-    let _ = std::fs::remove_dir_all(&dir);
-    let mut record = RunRecord {
+    one_with(plan, task, run, READY_WAIT)
+}
+
+/// One run of a task, started again from a fresh copy while what failed was
+/// the endpoint or the machine (a tunnel dropped, the computer slept) and not
+/// the agent: such an attempt measures nothing and is discarded. A run whose
+/// every attempt failed so is recorded as `Infra`, apart from the agent's failures.
+fn one_with(plan: &Plan<'_>, task: &Task, run: usize, patience: Duration) -> RunRecord {
+    let mut record = blank(plan, task, run);
+    for attempt in 1..=ATTEMPTS {
+        if let Err(why) = wait_ready(plan.runner, patience) {
+            record.note = format!("the model endpoint did not come back: {why}").chars().take(300).collect();
+            break;
+        }
+        let (tried, infra) = attempt_one(plan, task, run);
+        record = tried;
+        record.attempts = attempt;
+        let Some(why) = infra else { return record };
+        record.note = why.chars().take(300).collect();
+        if attempt < ATTEMPTS {
+            println!("  {:<14} run {run}: not a result ({}); starting again", task.id, record.note);
+        }
+    }
+    record.passed = false;
+    record.failure = Some(Failure::Infra);
+    record.taxonomy = crate::paired::taxonomy(record.failure, true, None, 0).to_string();
+    record
+}
+
+/// Waits until the runner's endpoint answers, at most `patience`.
+fn wait_ready(runner: &dyn Runner, patience: Duration) -> Result<(), String> {
+    let started = Instant::now();
+    let mut told = false;
+    loop {
+        match runner.ready() {
+            Ok(()) => return Ok(()),
+            Err(why) if started.elapsed() >= patience => return Err(why),
+            Err(why) => {
+                if !std::mem::replace(&mut told, true) {
+                    println!("  waiting for the model endpoint: {why}");
+                }
+                std::thread::sleep(READY_POLL.min(patience));
+            }
+        }
+    }
+}
+
+fn blank(plan: &Plan<'_>, task: &Task, run: usize) -> RunRecord {
+    RunRecord {
         suite: plan.suite.name.clone(),
         task: task.id.clone(),
         kind: format!("{:?}", task.kind).to_lowercase(),
         language: task.language.clone(),
         tags: task.tags.clone(),
-        agent,
+        agent: plan.runner.name(),
         run,
         passed: false,
         reported_done: None,
@@ -106,22 +159,48 @@ fn one(plan: &Plan<'_>, task: &Task, run: usize) -> RunRecord {
         files_changed: Vec::new(),
         diff_lines: 0,
         note: String::new(),
+        attempts: 1,
         taxonomy: String::new(),
         target_seen: None,
         list_score: None,
-    };
+    }
+}
+
+/// One attempt: its record, and why it is not a result when the endpoint or
+/// the machine failed under it.
+fn attempt_one(plan: &Plan<'_>, task: &Task, run: usize) -> (RunRecord, Option<String>) {
+    let mut record = blank(plan, task, run);
+    let dir = workspace::run_dir(&plan.scratch, &task.id, &record.agent, run);
+    let _ = std::fs::remove_dir_all(&dir);
+    if !task.then.is_empty() && !plan.runner.follows_up() {
+        record.failure = Some(Failure::Crash);
+        record.note = "this agent does not continue a session over further messages".into();
+        record.taxonomy = crate::paired::taxonomy(record.failure, true, None, 0).to_string();
+        return (record, None);
+    }
     if let Err(e) = workspace::prepare(task, &dir, &plan.cache) {
         record.failure = Some(Failure::Crash);
         record.note = format!("setup failed: {e:#}");
-        return record;
+        record.taxonomy = crate::paired::taxonomy(record.failure, true, None, 0).to_string();
+        return (record, None);
     }
     workspace::warm_up(task, &dir);
     let before = workspace::fingerprint(task, &dir);
     let started = Instant::now();
+    let clock = std::time::SystemTime::now();
     let outcome = plan.runner.run(task, &dir, Duration::from_secs(task.timeout_secs));
     record.wall_s = started.elapsed().as_secs_f64();
+    // The monotonic clock stands still while the computer sleeps; the wall
+    // clock does not. A run the machine slept through timed nothing and
+    // usually lost its connection too.
+    let slept = clock.elapsed().unwrap_or_default().saturating_sub(started.elapsed());
+    let infra = outcome.infra.clone().or_else(|| {
+        (slept > SLEPT).then(|| format!("the computer was suspended for {}s during the run", slept.as_secs()))
+    });
     let (files, lines) = workspace::changes(&dir);
-    record.failure = if let Some(crash) = &outcome.crash {
+    record.failure = if infra.is_some() {
+        Some(Failure::Infra)
+    } else if let Some(crash) = &outcome.crash {
         record.note = crash.chars().take(300).collect();
         Some(Failure::Crash)
     } else if outcome.timed_out {
@@ -147,7 +226,7 @@ fn one(plan: &Plan<'_>, task: &Task, run: usize) -> RunRecord {
     }
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(workspace::hidden(&dir));
-    record
+    (record, infra)
 }
 
 /// The files a reference solution changes, relative to it.
@@ -360,6 +439,7 @@ mod tests {
             source: Source::Archive { archive: archive.to_path_buf(), folder: "proj".into() },
             setup: None,
             text: "fix".into(),
+            then: Vec::new(),
             check: Some("grep -q fixed a.txt".into()),
             protect: Vec::new(),
             pass: Pass {
@@ -443,6 +523,110 @@ mod tests {
         let (back, again) = read_records(&path).unwrap();
         assert_eq!(back.label, "l");
         assert_eq!(again, records);
+    }
+
+    /// An agent whose endpoint fails under its first `failing` runs.
+    struct Flaky {
+        failing: usize,
+        runs: std::sync::atomic::AtomicUsize,
+        up: bool,
+        follows_up: bool,
+    }
+    impl Runner for Flaky {
+        fn name(&self) -> String {
+            "flaky".into()
+        }
+        fn available(&self) -> Result<(), String> {
+            Ok(())
+        }
+        fn ready(&self) -> Result<(), String> {
+            if self.up { Ok(()) } else { Err("connection refused".into()) }
+        }
+        fn follows_up(&self) -> bool {
+            self.follows_up
+        }
+        fn run(&self, task: &Task, dir: &Path, _: Duration) -> AgentRun {
+            let n = self.runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if n < self.failing {
+                // What it wrote before the connection went must not reach the next attempt.
+                std::fs::write(dir.join("half.txt"), "partial\n").unwrap();
+                return AgentRun {
+                    gave_up: true,
+                    infra: Some("Cannot reach model server: EOF".into()),
+                    ..AgentRun::default()
+                };
+            }
+            assert!(!dir.join("half.txt").exists(), "an attempt starts from a fresh copy");
+            std::fs::write(dir.join("a.txt"), "fixed\n").unwrap();
+            AgentRun { answer: format!("done after {}", task.then.len()), ..AgentRun::default() }
+        }
+    }
+
+    fn generated(tmp: &Path) -> Suite {
+        let mut s = suite(Path::new("unused"));
+        s.tasks.truncate(1);
+        s.tasks[0].source = Source::Generate { command: "mkdir -p {dir} && echo broken > {dir}/a.txt".into() };
+        let _ = tmp;
+        s
+    }
+
+    #[test]
+    fn a_run_the_endpoint_failed_under_is_started_again_and_never_graded() {
+        let tmp = tempfile::tempdir().unwrap();
+        let s = generated(tmp.path());
+        let flaky = |failing, up| Flaky { failing, runs: 0.into(), up, follows_up: false };
+        let plan = |runner| Plan {
+            suite: &s,
+            runner,
+            runs: 1,
+            parallel: 1,
+            seed: 1,
+            scratch: tmp.path().join("runs"),
+            cache: tmp.path().join("cache"),
+            logs: None,
+        };
+        // The connection drops twice; the third attempt is the result.
+        let runner = flaky(2, true);
+        let record = one_with(&plan(&runner), &s.tasks[0], 1, Duration::ZERO);
+        assert!(record.passed, "{record:?}");
+        assert_eq!((record.attempts, record.failure), (3, None));
+        // It never holds: an infrastructure record, not a missing edit.
+        let runner = flaky(usize::MAX, true);
+        let record = one_with(&plan(&runner), &s.tasks[0], 1, Duration::ZERO);
+        assert_eq!(
+            (record.attempts, record.failure, record.taxonomy.as_str()),
+            (3, Some(Failure::Infra), "infra_error")
+        );
+        assert!(record.note.contains("Cannot reach model server"));
+        // The endpoint is down before the run: nothing is started.
+        let runner = flaky(0, false);
+        let record = one_with(&plan(&runner), &s.tasks[0], 1, Duration::ZERO);
+        assert_eq!(record.failure, Some(Failure::Infra));
+        assert_eq!(runner.runs.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert!(record.note.contains("did not come back"));
+    }
+
+    #[test]
+    fn further_messages_need_an_agent_that_continues_its_session() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut s = generated(tmp.path());
+        s.tasks[0].then = vec!["and now the other one".into()];
+        for (follows_up, passed) in [(false, false), (true, true)] {
+            let runner = Flaky { failing: 0, runs: 0.into(), up: true, follows_up };
+            let plan = Plan {
+                suite: &s,
+                runner: &runner,
+                runs: 1,
+                parallel: 1,
+                seed: 1,
+                scratch: tmp.path().join("runs"),
+                cache: tmp.path().join("cache"),
+                logs: None,
+            };
+            let record = one_with(&plan, &s.tasks[0], 1, Duration::ZERO);
+            assert_eq!(record.passed, passed, "{record:?}");
+            assert_eq!(record.failure, (!passed).then_some(Failure::Crash));
+        }
     }
 
     #[test]

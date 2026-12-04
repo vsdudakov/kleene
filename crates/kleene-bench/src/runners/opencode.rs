@@ -89,6 +89,7 @@ impl Runner for OpenCode {
                     gave_up: !out.success(),
                     timed_out: out.ended == kleene_core::process::Ended::TimedOut,
                     crash: None,
+                    infra: None,
                     metrics,
                 }
             }

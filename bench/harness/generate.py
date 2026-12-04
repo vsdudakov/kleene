@@ -53,6 +53,12 @@ def generate(case_id, directory, hidden_dir):
         (root / target).write_text(
             json.dumps(labels, ensure_ascii=False, indent=2) + "\n"
         )
+    elif mutation == "health-rename":
+        solution.write_text(
+            source.replace(
+                '{"status": "ok"}', '{"status": "ok", "api_version": "0.1.0"}'
+            )
+        )
     elif mutation == "health":
         solution.write_text(
             source.replace('{"status": "ok"}', '{"status": "ok", "version": "0.1.0"}')

@@ -157,6 +157,7 @@ impl Session {
                 budget: None,
                 read_only: true,
                 diagnostics: false,
+                output: None,
             }),
         )]);
         flow.states.insert("message".into(), Step::Harness(Harness::Message));
@@ -276,7 +277,14 @@ fn choose(
         let mut first = None;
         stats.model_calls += 1;
         let response = model.complete(
-            &Request { messages: &messages, tools: &tools, effort: Effort::None, max_tokens: 256, require_tool: true },
+            &Request {
+                messages: &messages,
+                tools: &tools,
+                effort: Effort::None,
+                max_tokens: 256,
+                require_tool: true,
+                schema: None,
+            },
             &deadline,
             &mut |_| {
                 first.get_or_insert_with(Instant::now);

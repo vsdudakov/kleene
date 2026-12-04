@@ -20,6 +20,7 @@ read_only = true
 prompt = "implement-plan.md"
 effort = "medium"
 max_tokens = 4096
+output = "plan"
 
 # Looked long enough: the plan, from what was found.
 [states.plan_now]
@@ -28,6 +29,7 @@ contract = { inputs = "Requirements and the files/dependencies already discovere
 tools = []
 effort = "medium"
 max_tokens = 4096
+output = "plan"
 
 [states.split]
 step = "harness:split"

@@ -318,6 +318,9 @@ fn run_suite(
     let s = summary::summarize(&conditions, &records);
     std::fs::write(file.with_extension("summary.json"), serde_json::to_string_pretty(&s)?)?;
     let a = &s.suite;
+    if a.infra > 0 {
+        println!("{} runs not measured: the model endpoint failed under every attempt (excluded below)", a.infra);
+    }
     println!(
         "{}: {}/{} passed ({:.0}%, 95% CI {:.0}–{:.0}%), mean {:.1}s, median {:.1}s, p90 {:.1}s → {}",
         suite.name,

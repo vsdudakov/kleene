@@ -1,14 +1,18 @@
 //! Results summed up: per task and per suite, comparisons between results,
 //! and the gate that refuses a regression.
 
-use crate::record::{Conditions, RunRecord};
+use crate::record::{Conditions, Failure, RunRecord};
 use crate::stats::{mean, pass_at_k, quantile, rates_differ, times_differ, wilson};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Aggregate {
+    /// Runs that measured the agent. Those the endpoint or the machine failed
+    /// under on every attempt are counted in `infra` and nowhere else.
     pub runs: usize,
+    #[serde(default)]
+    pub infra: usize,
     pub passes: usize,
     pub rate: f64,
     pub wilson: (f64, f64),
@@ -27,6 +31,9 @@ pub struct Aggregate {
 }
 
 pub fn aggregate(records: &[&RunRecord]) -> Aggregate {
+    let infra = records.iter().filter(|r| r.failure == Some(Failure::Infra)).count();
+    let records: Vec<&RunRecord> = records.iter().copied().filter(|r| r.failure != Some(Failure::Infra)).collect();
+    let records = records.as_slice();
     let runs = records.len();
     let passes = records.iter().filter(|r| r.passed).count();
     let times: Vec<f64> = records.iter().map(|r| r.wall_s).collect();
@@ -53,6 +60,7 @@ pub fn aggregate(records: &[&RunRecord]) -> Aggregate {
     });
     Aggregate {
         runs,
+        infra,
         passes,
         rate: if runs == 0 { 0.0 } else { passes as f64 / runs as f64 },
         wilson: wilson(passes, runs),
@@ -176,10 +184,23 @@ mod tests {
             files_changed: Vec::new(),
             diff_lines: 0,
             note: String::new(),
+            attempts: 1,
             taxonomy: String::new(),
             target_seen: None,
             list_score: None,
         }
+    }
+
+    #[test]
+    fn runs_the_endpoint_failed_under_are_counted_apart() {
+        let mut lost = record("a", false, 1.0);
+        lost.failure = Some(Failure::Infra);
+        let rs = vec![record("a", true, 10.0), record("a", false, 20.0), lost];
+        let s = summarize(&Conditions::default(), &rs);
+        assert_eq!((s.suite.runs, s.suite.passes, s.suite.infra), (2, 1, 1));
+        assert!((s.suite.rate - 0.5).abs() < 1e-9);
+        assert!((s.suite.mean_s - 15.0).abs() < 1e-9, "a lost run's time is no measurement");
+        assert!(!s.suite.failures.contains_key("Infra"));
     }
 
     #[test]

@@ -23,6 +23,9 @@ pub struct AgentRun {
     pub timed_out: bool,
     /// The agent could not run at all.
     pub crash: Option<String>,
+    /// The connection to the model failed under the run: the run says nothing
+    /// about the agent and is started again.
+    pub infra: Option<String>,
     pub metrics: Metrics,
 }
 
@@ -39,6 +42,16 @@ pub trait Runner: Send + Sync {
     fn overrides(&self) -> BTreeMap<String, String> {
         BTreeMap::new()
     }
+    /// Whether its model endpoint answers now; why not, otherwise. Asked
+    /// before every attempt, so a run never starts into a dead tunnel.
+    fn ready(&self) -> Result<(), String> {
+        Ok(())
+    }
+    /// Whether it can continue one session over a task's further messages.
+    fn follows_up(&self) -> bool {
+        false
+    }
+    /// One run: the task's message and its `then` messages in one session.
     fn run(&self, task: &Task, dir: &Path, timeout: Duration) -> AgentRun;
 }
 

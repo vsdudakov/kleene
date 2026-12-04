@@ -136,6 +136,7 @@ impl Engine<'_> {
             effort,
             max_tokens: step.max_tokens.unwrap_or(self.config.budget.answer_tokens as u32),
             require_tool: false,
+            schema: None,
         };
         let mut replies = vec![first];
         let files = crate::code_index::project_files(&self.config.root);
@@ -273,12 +274,17 @@ impl Engine<'_> {
         let effort = run.effort.take().or(step.effort).unwrap_or(self.config.effort);
         let tools = self.tools.schemas(&step.tools);
         let messages = Self::step_messages(step, run, &tools);
+        // A state whose only answer is data is decoded to its schema from the
+        // first call. One that may also call tools cannot be: its answer in
+        // words is checked below and asked for again in the schema if unreadable.
+        let schema = step.output.map(|o| (o.name(), o.schema()));
         let mut request = Request {
             messages: &messages,
             tools: &tools,
             effort,
             max_tokens: step.max_tokens.unwrap_or(self.config.budget.answer_tokens as u32),
             require_tool: std::mem::take(&mut run.require_tool),
+            schema: schema.as_ref().filter(|_| step.tools.is_empty()).map(|(name, schema)| (*name, schema)),
         };
         let mut reply = self.ask_once(&request, run)?;
         let answer_tokens = request.max_tokens;
@@ -358,6 +364,7 @@ impl Engine<'_> {
                     effort: asked_effort,
                     max_tokens: answer_tokens,
                     require_tool: true,
+                    schema: None,
                 };
                 reply = self.ask_once(&again, run)?;
                 run.facts.count("turns", -1);
@@ -390,12 +397,44 @@ impl Engine<'_> {
                 effort: Effort::None,
                 max_tokens: answer_tokens,
                 require_tool: false,
+                schema: None,
             };
             reply = self.ask_once(&plain, run)?;
             run.facts.count("turns", -1);
             run.facts.count("since_edit", -1);
             if crate::model::repair::looks_like_call(&reply.content, &self.tools.names()) {
                 reply.content.clear();
+            }
+        }
+        // Data the next step cannot read (prose around it, a fence, a field
+        // missing) is asked for once more, decoded to the schema this time: a
+        // formatting call without tools or reasoning, whose answer must parse.
+        if let (Some(output), Some((name, schema))) = (step.output, &schema)
+            && reply.tool_calls.is_empty()
+            && !reply.interrupted
+            && reply.finish.as_deref() != Some("length")
+            && !reply.content.trim().is_empty()
+            && !output.accepts(&reply.content)
+        {
+            run.log.record("reformatted", &serde_json::json!({"output": name}));
+            let mut retry = messages.clone();
+            retry.push(reply.message());
+            retry.push(serde_json::json!({"role": "user", "content":
+                "Your answer could not be read as the required JSON. Return the same result as JSON only, with no other text."}));
+            let none = serde_json::json!([]);
+            let formatted = Request {
+                messages: &retry,
+                tools: &none,
+                effort: Effort::None,
+                max_tokens: answer_tokens,
+                require_tool: false,
+                schema: Some((*name, schema)),
+            };
+            let again = self.ask_once(&formatted, run)?;
+            run.facts.count("turns", -1);
+            run.facts.count("since_edit", -1);
+            if again.interrupted || output.accepts(&again.content) {
+                reply = again;
             }
         }
         Ok(reply)

@@ -19,12 +19,13 @@ elif case.get("mutation") == "translations":
     ru = json.loads(Path("frontend/src/i18n/ru.json").read_text())
     assert set(en) == set(ru)
     assert ru["submit"] and any("\u0400" <= c <= "\u04ff" for c in ru["submit"])
-elif case.get("mutation") == "health":
+elif case.get("mutation") in ("health", "health-rename"):
     sys.path.insert(0, str(Path("backend").resolve()))
     from orderdesk.api.routes import Routes
 
+    field = "version" if case["mutation"] == "health" else "api_version"
     status, body = Routes(None).dispatch("GET", "/api/health")
-    assert status == 200 and body == {"status": "ok", "version": "0.1.0"}
+    assert status == 200 and body == {"status": "ok", field: "0.1.0"}
 elif case["repo"] == "python-react":
     sys.path.insert(0, str(Path("backend").resolve()))
     from orderdesk.domain.models import OrderLine, Product

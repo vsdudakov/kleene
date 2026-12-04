@@ -52,11 +52,27 @@ From `fixtures/rust`, run `make test`, `make check`, and `make run`. The API lis
 
 ## Scenarios and execution
 
-`catalog.json` is the source of truth. The 36 cases cover targeted fixes, existing-code reviews, dirty-diff reviews, investigation without edits, self-review, repository onboarding, MCP log pagination, scoped Git commits, translations and an API addition. These are a starting coverage set, not proof that every developer workflow works.
+`catalog.json` is the source of truth. The 40 cases cover targeted fixes, existing-code reviews, dirty-diff reviews, investigation without edits, self-review, repository onboarding, MCP log pagination, scoped Git commits, translations, an API addition and four sessions of two messages. These are a starting coverage set, not proof that every developer workflow works.
 
 - `smoke`: ten mutation tasks covering all eight repositories.
-- `daily`: all 36 cases.
+- `daily`: all 40 cases.
+- `followup`: the sessions of several messages.
 - `regression`: review and MCP cases.
+
+A case with `then` is one session: `text` is its first message and each `then`
+message is sent when the turn before it ends (`kleene run --then`). Its kind is
+`auto`, an ordinary message for which kleene chooses the workflow, as in the
+terminal; the other kinds name their workflow and bypass that choice. The run
+is judged after the last turn: explain then fix where the fix refers back to
+the explanation, fix then a question about that fix, and a change to the
+previous turn's own change. Compare whole-session designs with the `flow`
+option on the same cases, for example `--agent kleene-process:flow=chat`.
+
+`temperature=<0..2>` and `structured=<true|false>` on a kleene agent set the
+model profile for its runs (sampling temperature; decoding data answers to a
+JSON schema), written beside each copy and never into it:
+`--agent kleene-process:temperature=0.3`. The defaults are the profile's:
+temperature 1.0 and schema decoding on. Neither default is measured yet.
 
 ```sh
 python3 bench/harness/suites.py --check
@@ -94,4 +110,22 @@ RUSTC_WRAPPER= cargo build --release --locked -p kleene -p kleene-bench
 python3 bench/run.py daily --label baseline --runs 1 --parallel 1 --seed 42
 ```
 
-`run.py` uses SSH alias `gx10` and forwards local `127.0.0.1:18000` to `gx10:127.0.0.1:8000`. It checks `/v1/models` for `inkling-2-mini`, enables SSH keepalives, owns the tunnel until completion and closes only its own tunnel. An already healthy local endpoint is borrowed. A failed tunnel startup prevents the benchmark from starting; a lost owned tunnel is reconnected, while any interrupted task remains a failure. Failed reconnection aborts the run and preserves partial results. SSH diagnostics are retained in `tunnel.log`. Host, ports and model are CLI options. Completed/passed/failed counts print every minute.
+`run.py` uses SSH alias `gx10` and forwards local `127.0.0.1:18000` to `gx10:127.0.0.1:8000`. It checks `/v1/models` for `inkling-2-mini`, enables SSH keepalives, owns the tunnel until completion and closes only its own tunnel. An already healthy local endpoint is borrowed. A failed tunnel startup prevents the benchmark from starting; a lost owned tunnel is reconnected for up to fifteen minutes before the run is given up with its partial results kept. SSH diagnostics are retained in `tunnel.log`. Host, ports and model are CLI options. Completed/passed/failed counts print every minute.
+
+## Runs that measure nothing
+
+A run says something about the agent only if the model answered throughout.
+`kleene-bench` therefore waits for the endpoint before each run (up to fifteen
+minutes), and starts a run again from a fresh copy, at most three times, when
+the connection to the model failed under it at any point or the computer was
+suspended during it (wall clock ahead of the monotonic clock). A discarded
+attempt leaves no record; `attempts` on the record counts the starts. A run
+whose every attempt was lost is recorded as `infra` (`infra_error`), counted
+apart, and left out of pass rates, times and paired comparisons. `harness_error`
+remains for an agent that could not run at all.
+
+On macOS `run.py` holds a `caffeinate` assertion for its lifetime. That does not
+keep a laptop awake on battery with the lid closed: keep it plugged in. The
+first baseline attempt of 2026-12-04 ran on battery through maintenance sleep,
+thirteen seconds awake in every nine minutes, which dropped the tunnel under
+almost every task; its results are not a measurement.

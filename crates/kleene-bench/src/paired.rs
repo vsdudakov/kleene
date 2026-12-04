@@ -17,6 +17,7 @@ pub fn taxonomy(
     match failure {
         None => "pass",
         Some(Failure::Crash) => "harness_error",
+        Some(Failure::Infra) => "infra_error",
         Some(Failure::Timeout) => "timeout",
         Some(Failure::NoEdit | Failure::Refused) if invalid_calls > 0 => "invalid_call",
         Some(Failure::NoEdit | Failure::Refused) => "no_edit",
@@ -79,6 +80,11 @@ fn side(records: &[&RunRecord]) -> Side {
 
 /// The comparison of `b` against `a` over the tasks both ran.
 pub fn paired(a: &[RunRecord], b: &[RunRecord], rounds: usize, seed: u64) -> Paired {
+    // A run the endpoint failed under on every attempt measured neither side.
+    let measured =
+        |records: &[RunRecord]| records.iter().filter(|r| r.failure != Some(Failure::Infra)).cloned().collect();
+    let (a, b): (Vec<RunRecord>, Vec<RunRecord>) = (measured(a), measured(b));
+    let (a, b) = (a.as_slice(), b.as_slice());
     let rate = |records: &[RunRecord], task: &str| {
         let runs: Vec<&RunRecord> = records.iter().filter(|r| r.task == task).collect();
         runs.iter().filter(|r| r.passed).count() as f64 / runs.len().max(1) as f64
@@ -158,6 +164,7 @@ mod tests {
             files_changed: Vec::new(),
             diff_lines: 0,
             note: String::new(),
+            attempts: 1,
             taxonomy: if passed { "pass".into() } else { "wrong_edit".into() },
             target_seen: None,
             list_score: None,
@@ -187,6 +194,7 @@ mod tests {
     fn failures_are_filed_by_what_went_wrong() {
         assert_eq!(taxonomy(None, false, None, 0), "pass");
         assert_eq!(taxonomy(Some(Failure::Crash), false, None, 0), "harness_error");
+        assert_eq!(taxonomy(Some(Failure::Infra), true, None, 0), "infra_error");
         assert_eq!(taxonomy(Some(Failure::NoEdit), true, None, 2), "invalid_call");
         assert_eq!(taxonomy(Some(Failure::NoEdit), true, None, 0), "no_edit");
         assert_eq!(taxonomy(Some(Failure::GradeFails), false, Some(false), 0), "not_localized");

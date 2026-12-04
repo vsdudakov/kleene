@@ -58,6 +58,7 @@ impl Session {
             if let Step::Model(step) = step {
                 step.read_only = true;
                 step.prompt = None;
+                step.output = Some(crate::flow::Output::ChangePlan);
                 step.contract = Some(StageContract {
                     inputs: "Original request and actual repository evidence, including existing tests and scripts.".into(),
                     action: "Locate the task, define its acceptance criteria and select a check for those criteria. Do not run or fix an unrelated project-wide test.".into(),

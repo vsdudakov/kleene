@@ -132,6 +132,9 @@ enum Action {
         /// Files no edit or command may change (repeatable glob).
         #[arg(long)]
         protect: Vec<String>,
+        /// A further message of the same session, sent when the turn before it ends (repeatable).
+        #[arg(long = "then", value_name = "MESSAGE")]
+        then: Vec<String>,
         task: String,
     },
     /// Run a flow on every task folder of a bench directory, several times.
@@ -209,12 +212,12 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Some(Action::Fix { task, check, protect }) => {
             // The fix flow's model only edits; its edits need no question.
             let mode = if cli.auto { Mode::Auto } else { Mode::AcceptEdits };
-            let result = headless::run(settings::config(choices(check, protect, mode)), "fix", &task);
+            let result = headless::run(settings::config(choices(check, protect, mode)), "fix", &task, &[]);
             Ok(exit(result.status))
         }
         Some(Action::Implement { task, check, protect }) => {
             let mode = if cli.auto { Mode::Auto } else { Mode::AcceptEdits };
-            let result = headless::run(settings::config(choices(check, protect, mode)), "implement", &task);
+            let result = headless::run(settings::config(choices(check, protect, mode)), "implement", &task, &[]);
             Ok(exit(result.status))
         }
         Some(action @ (Action::Spike { .. } | Action::Git { .. } | Action::Service { .. })) => {
@@ -224,7 +227,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 Action::Service { task } => ("service", task),
                 _ => unreachable!(),
             };
-            let result = headless::run(settings::config(choices(None, Vec::new(), asked)), flow, &task);
+            let result = headless::run(settings::config(choices(None, Vec::new(), asked)), flow, &task, &[]);
             Ok(exit(result.status))
         }
         Some(Action::Mcp) => {
@@ -234,15 +237,15 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Some(Action::Review { task, base, check }) => {
             let config = settings::config(choices(check, Vec::new(), asked));
             let request = task.unwrap_or_else(|| review_task(base.as_deref()));
-            let result = headless::run(config, "review", &request);
+            let result = headless::run(config, "review", &request, &[]);
             Ok(exit(result.status))
         }
-        Some(Action::Run { flow, json, check, protect, task }) => {
+        Some(Action::Run { flow, json, check, protect, then, task }) => {
             let config = settings::config(choices(check, protect, asked));
             let result = if json {
-                headless::run_json(config, &flow, &task)
+                headless::run_json(config, &flow, &task, &then)
             } else {
-                let result = headless::run(config, &flow, &task);
+                let result = headless::run(config, &flow, &task, &then);
                 println!("{}", result.report());
                 result
             };

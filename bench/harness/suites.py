@@ -16,6 +16,10 @@ def quote(value):
 def render(name, selected):
     out = [f'name = "{name}"', "[defaults]", "timeout = 600", ""]
     for case in selected:
+        # An ordinary message (kind auto) that must end with a change is graded like a fix.
+        changes = case["kind"] in ("fix", "implement") or (
+            case["kind"] == "auto" and case.get("target")
+        )
         out += [
             "[[tasks]]",
             "id = " + quote(case["id"]),
@@ -29,14 +33,22 @@ def render(name, selected):
             ),
             "text = " + quote(case["text"]),
         ]
+        if case.get("then"):
+            out += ["then = " + quote(case["then"])]
+        if case.get("timeout"):
+            out += ["timeout = " + str(case["timeout"])]
         if case.get("check"):
             out += ["check = " + quote(case["check"])]
         if case.get("answer_contains"):
             out += ["answer_contains = " + quote(case["answer_contains"])]
-        if case["kind"] in ("fix", "implement", "git"):
+        if changes or case["kind"] == "git":
             out += ['grade = "sh {hidden}/grade.sh"']
-        if case["kind"] in ("fix", "implement"):
+        # A session is given no check and no file list, as a person gives none:
+        # it may add a test of its own, and only the hidden grading judges it.
+        if changes and case["kind"] != "auto":
             out += ["files = " + quote([case["target"]])]
+        if case["kind"] == "auto" and changes:
+            out += ["edits = true"]
         if case["kind"] in ("review", "self-review"):
             text = (
                 (ROOT / "fixtures" / case["repo"] / case["target"])
@@ -51,9 +63,9 @@ def render(name, selected):
             out += ["review = " + quote(case["target"] + ":" + str(line))]
         if case["kind"] == "spike":
             out += ["answer_contains = " + quote([case["target"]])]
-        if case["kind"] not in ("fix", "implement", "git"):
+        if not changes and case["kind"] != "git":
             out += ['protect = ["*"]']
-        else:
+        elif case["kind"] != "auto":
             out += [
                 'protect = ["**/tests/**", "**/test/**", "**/*_test.go", "**/*_test.rb", "**/*.test.js", "**/src/test/**", "**/*.test.ts", "**/*.test.tsx", "**/Cargo.toml", "**/package.json"]'
             ]
@@ -93,6 +105,7 @@ for name, selected in [
             )
         ],
     ),
+    ("followup", [c for c in cases if c.get("then")]),
     (
         "regression",
         [c for c in cases if c["kind"] in ("review", "self-review", "service", "git")],

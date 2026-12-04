@@ -23,6 +23,8 @@ struct RecordedRequest {
     tools: serde_json::Value,
     max_tokens: u32,
     require_tool: bool,
+    /// The name of the schema the answer was to be decoded to.
+    schema: Option<String>,
 }
 
 impl Model for Scripted {
@@ -37,6 +39,7 @@ impl Model for Scripted {
             tools: request.tools.clone(),
             max_tokens: request.max_tokens,
             require_tool: request.require_tool,
+            schema: request.schema.map(|(name, _)| name.to_string()),
         });
         on(&Delta::Text("x".into()));
         let mut replies = self.replies.lock().unwrap();
@@ -376,13 +379,40 @@ fn a_review_whose_explorer_gives_no_list_reviews_the_files_it_opened() {
     let (_tmp, mut session, seen) = committed_session(vec![
         Reply { tool_calls: vec![call("o", "outline", &json!({"path":"setup.rs"}))], ..Reply::default() },
         Reply { content: "The export lives in setup.rs, I should look further.".into(), ..Reply::default() },
+        // Asked once more for the list in its schema; an endpoint that does
+        // not decode to schemas may answer in words again.
+        Reply { content: "It is in setup.rs.".into(), ..Reply::default() },
         Reply { content: "No findings.\nOutcome: done".into(), ..Reply::default() },
         report(json!([]), json!([])),
     ]);
     let mut io = Recorder::default();
     let result = session.run("review", "review the export logic", &mut io, &Interrupt::default());
     assert_eq!(result.status, Status::Done, "{result:?}");
-    let review = json!(seen.lock().unwrap()[2].messages).to_string();
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen[1].schema, None, "a state that may still call tools is not decoded to a schema");
+    assert_eq!(seen[2].schema.as_deref(), Some("scope"));
+    assert!(seen[2].tools.as_array().unwrap().is_empty() && seen[2].effort == Effort::None);
+    let review = json!(seen[3].messages).to_string();
+    assert!(review.contains("+pub fn export_setup()") && !review.contains("+pub fn other()"), "{review}");
+}
+
+#[test]
+fn a_scope_answered_in_words_is_read_from_its_answer_in_the_schema() {
+    let (_tmp, mut session, seen) = committed_session(vec![
+        Reply { tool_calls: vec![call("o", "outline", &json!({"path":"other.rs"}))], ..Reply::default() },
+        Reply { content: "The export is implemented in setup.rs.".into(), ..Reply::default() },
+        Reply { content: r#"["setup.rs"]"#.into(), ..Reply::default() },
+        Reply { content: "No findings.\nOutcome: done".into(), ..Reply::default() },
+        report(json!([]), json!([])),
+    ]);
+    let mut io = Recorder::default();
+    let result = session.run("review", "review the export logic", &mut io, &Interrupt::default());
+    assert_eq!(result.status, Status::Done, "{result:?}");
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen[2].schema.as_deref(), Some("scope"));
+    assert!(json!(seen[2].messages).to_string().contains("could not be read as the required JSON"));
+    // The list, not the file it happened to open, is what is reviewed.
+    let review = json!(seen[3].messages).to_string();
     assert!(review.contains("+pub fn export_setup()") && !review.contains("+pub fn other()"), "{review}");
 }
 

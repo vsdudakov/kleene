@@ -17,6 +17,7 @@ class Tunnel:
         model="inkling-2-mini",
         startup_timeout=30,
         log_path=None,
+        give_up_after=900,
     ):
         self.host = host
         self.local_port = local_port
@@ -26,6 +27,9 @@ class Tunnel:
         self.log_path = log_path
         self.process = None
         self.log = None
+        # How long a lost tunnel may stay down before the benchmark is given up.
+        self.give_up_after = give_up_after
+        self.down_since = None
         self.endpoint = f"http://127.0.0.1:{local_port}/v1"
 
     def ready(self):
@@ -95,18 +99,31 @@ class Tunnel:
             raise
 
     def check(self):
-        if self.process is not None and self.process.poll() is not None:
+        """Reconnect a lost tunnel of ours. The benchmark waits for the endpoint
+        and starts an interrupted run again, so a failed reconnection is tried
+        again on the next check and is an error only after `give_up_after`."""
+        lost = self.process is not None and self.process.poll() is not None
+        if lost:
             code = self.process.returncode
             self.log.seek(0) if self.log else None
-            detail = self.log.read().strip()[-2000:] if self.log else ""
+            detail = self.log.read().strip()[-300:] if self.log else ""
             print(
-                f"SSH tunnel exited ({code}): {detail}. Reconnecting; any interrupted task remains a failure.",
+                f"SSH tunnel exited ({code}): {detail}. Reconnecting; the interrupted run starts again.",
                 flush=True,
             )
             self.close()
             self.process = None
             self.log = None
+            self.down_since = time.monotonic()
+        if self.down_since is None:
+            return
+        try:
             self.__enter__()
+            self.down_since = None
+        except RuntimeError as error:
+            if time.monotonic() - self.down_since >= self.give_up_after:
+                raise
+            print(f"{error}. Trying again.", flush=True)
 
     def close(self):
         if self.process is not None and self.process.poll() is None:

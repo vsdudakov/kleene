@@ -24,9 +24,9 @@ impl Model for Budgeted {
     ) -> Result<Reply, ModelError> {
         {
             let mut remaining =
-                self.remaining.lock().map_err(|_| ModelError::Stream("task budget unavailable".into()))?;
+                self.remaining.lock().map_err(|_| ModelError::Limit("task budget unavailable".into()))?;
             if *remaining == 0 || interrupt.is_raised() {
-                return Err(ModelError::Stream("task model call limit reached".into()));
+                return Err(ModelError::Limit("task model call limit reached".into()));
             }
             *remaining -= 1;
         }
@@ -51,8 +51,14 @@ mod tests {
     fn subprocess_boundaries_cannot_replenish_calls() {
         let model = Budgeted::new(Arc::new(Fake), 1);
         let tools = serde_json::json!([]);
-        let request =
-            Request { messages: &[], tools: &tools, effort: Effort::Low, max_tokens: 50, require_tool: false };
+        let request = Request {
+            messages: &[],
+            tools: &tools,
+            effort: Effort::Low,
+            max_tokens: 50,
+            require_tool: false,
+            schema: None,
+        };
         assert!(model.complete(&request, &Interrupt::default(), &mut |_| {}).is_ok());
         assert!(model.complete(&request, &Interrupt::default(), &mut |_| {}).is_err());
     }

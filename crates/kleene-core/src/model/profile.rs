@@ -23,6 +23,9 @@ pub struct Profile {
     pub efforts: BTreeMap<String, String>,
     /// Whether the endpoint understands `tool_choice: "required"`.
     pub tool_choice: bool,
+    /// Whether the endpoint decodes to a JSON schema (`response_format` of
+    /// type `json_schema`); without it such answers are free text, read leniently.
+    pub structured_output: bool,
     /// The most tokens a reply may take, whatever a step asks.
     pub max_tokens: Option<u32>,
     /// Whether a reply's reasoning goes back into the history.
@@ -37,6 +40,7 @@ impl Default for Profile {
             effort_field: Some("reasoning_effort".into()),
             efforts: BTreeMap::new(),
             tool_choice: true,
+            structured_output: true,
             max_tokens: None,
             replay_reasoning: false,
         }

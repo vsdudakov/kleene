@@ -87,6 +87,7 @@ impl Engine<'_> {
                             effort: Effort::High,
                             max_tokens: 8192,
                             require_tool: false,
+                            schema: None,
                         };
                         let reply = model.complete(&request, interrupt, &mut |_| {});
                         if done.send((i, reply, started.elapsed())).is_err() {

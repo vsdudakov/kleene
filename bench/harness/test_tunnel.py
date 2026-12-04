@@ -45,13 +45,20 @@ class TunnelTests(unittest.TestCase):
             tunnel.check()
         restart.assert_called_once()
 
-    def test_failed_reconnection_remains_an_error(self):
-        tunnel = Tunnel()
+    def test_failed_reconnection_is_tried_again_until_it_is_given_up(self):
+        tunnel = Tunnel(give_up_after=900)
         tunnel.process = Mock()
         tunnel.process.poll.return_value = 255
         tunnel.process.returncode = 255
         with patch.object(
             tunnel, "__enter__", side_effect=RuntimeError("SSH unavailable")
-        ):
+        ) as restart:
+            tunnel.check()
+            tunnel.check()
+            self.assertEqual(restart.call_count, 2)
+            tunnel.give_up_after = 0
             with self.assertRaisesRegex(RuntimeError, "SSH unavailable"):
                 tunnel.check()
+        with patch.object(tunnel, "__enter__", return_value=tunnel):
+            tunnel.check()
+        self.assertIsNone(tunnel.down_since)

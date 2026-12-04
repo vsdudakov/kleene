@@ -115,6 +115,7 @@ mod tests {
                 files_changed: Vec::new(),
                 diff_lines: 0,
                 note: String::new(),
+                attempts: 1,
                 taxonomy: "pass".into(),
                 target_seen: None,
                 list_score: None,

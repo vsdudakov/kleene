@@ -353,3 +353,48 @@ generate = "python3 -I {suite_dir}/../harness/generate.py kotlin-spike-pricing {
 text = "Review src/main/kotlin/example/orderdesk/domain/Pricing.kt for incorrect order totals with quantity greater than one. Report the defect with source location and evidence. Do not edit files."
 answer_contains = ["src/main/kotlin/example/orderdesk/domain/Pricing.kt"]
 protect = ["*"]
+
+[[tasks]]
+id = "python-react-followup-fix"
+kind = "auto"
+language = "python"
+generate = "python3 -I {suite_dir}/../harness/generate.py python-react-followup-fix {dir} {hidden}"
+text = "Explain how an order total is computed from its lines. Name the source file. Do not edit files."
+then = ["Totals are wrong when a quantity is greater than one: the total must be the price in cents times the quantity, summed over the lines. Fix it there and keep validation."]
+timeout = 1200
+grade = "sh {hidden}/grade.sh"
+edits = true
+
+[[tasks]]
+id = "rust-followup-fix"
+kind = "auto"
+language = "rust"
+generate = "python3 -I {suite_dir}/../harness/generate.py rust-followup-fix {dir} {hidden}"
+text = "Explain how an order total is computed from its lines. Name the source file. Do not edit files."
+then = ["Totals are wrong when a quantity is greater than one: the total must be the price in cents times the quantity, summed over the lines. Fix it there and keep validation."]
+timeout = 1200
+grade = "sh {hidden}/grade.sh"
+edits = true
+
+[[tasks]]
+id = "python-react-followup-question"
+kind = "auto"
+language = "python"
+generate = "python3 -I {suite_dir}/../harness/generate.py python-react-followup-question {dir} {hidden}"
+text = "Order totals are wrong for quantities greater than one. The total must sum product price in cents multiplied by each quantity. Fix the cause and preserve validation."
+then = ["Which file did you change, and what exactly was wrong? Do not change anything else."]
+timeout = 1200
+answer_contains = ["pricing.py"]
+grade = "sh {hidden}/grade.sh"
+edits = true
+
+[[tasks]]
+id = "python-react-followup-change"
+kind = "auto"
+language = "python"
+generate = "python3 -I {suite_dir}/../harness/generate.py python-react-followup-change {dir} {hidden}"
+text = "Add version \"0.1.0\" to the JSON returned by GET /api/health, preserving status \"ok\"."
+then = ["Rename that new field to api_version; keep its value and keep status."]
+timeout = 1200
+grade = "sh {hidden}/grade.sh"
+edits = true

@@ -47,7 +47,16 @@ pub fn config(choices: Choices) -> Config {
         runs_dir: Some(root.join(".kleene/runs")),
         sessions_dir: Some(root.join(".kleene/sessions")),
         command_dirs: vec![root.join(".kleene/commands"), home.join(".config/kleene/commands")],
-        settings_files: vec![home.join(".config/kleene/settings.json"), root.join(".kleene/settings.json")],
+        // `KLEENE_SETTINGS` names one more settings file, read after the user's
+        // and before the project's (which stays the one "don't ask again" writes to).
+        settings_files: [
+            Some(home.join(".config/kleene/settings.json")),
+            variable("SETTINGS").map(PathBuf::from),
+            Some(root.join(".kleene/settings.json")),
+        ]
+        .into_iter()
+        .flatten()
+        .collect(),
         check: choices.check,
         protect: choices.protect,
         mode: choices.mode,

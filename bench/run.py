@@ -4,8 +4,10 @@ import argparse
 import json
 import os
 from pathlib import Path
+import shutil
 import signal
 import subprocess
+import sys
 import time
 
 from harness.tunnel import Tunnel
@@ -30,6 +32,24 @@ def progress(directory, started):
         f"Progress: {len(records)} completed, {passed} passed, {len(records) - passed} failed; {int(time.time() - started)}s elapsed",
         flush=True,
     )
+
+
+def stay_awake():
+    """Keep macOS awake while this process lives. A sleeping computer runs the
+    benchmark in seconds-long slices and drops the tunnel on every nap; on
+    battery with the lid closed nothing prevents that, so it is said."""
+    if sys.platform != "darwin" or not shutil.which("caffeinate"):
+        return None
+    power = subprocess.run(
+        ["pmset", "-g", "batt"], capture_output=True, text=True
+    ).stdout
+    if "Battery Power" in power:
+        print(
+            "Warning: on battery. Keep the lid open and the computer plugged in: "
+            "a run the computer sleeps through is discarded and started again.",
+            flush=True,
+        )
+    return subprocess.Popen(["caffeinate", "-i", "-m", "-s", "-w", str(os.getpid())])
 
 
 def stop_children(process):
@@ -87,6 +107,7 @@ def main():
             f"GIT_CONFIG_VALUE_{count}": "false",
         }
     )
+    awake = stay_awake()
     with Tunnel(
         args.ssh_host,
         args.local_port,
@@ -127,6 +148,9 @@ def main():
             if process.poll() is None:
                 stop_children(process)
             raise
+        finally:
+            if awake is not None:
+                awake.terminate()
 
 
 if __name__ == "__main__":

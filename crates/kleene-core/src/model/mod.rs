@@ -71,6 +71,9 @@ pub struct Request<'a> {
     pub max_tokens: u32,
     /// The answer must call a tool (`tool_choice: "required"`).
     pub require_tool: bool,
+    /// The answer in words must be JSON of this schema (its name, the schema):
+    /// sent as `response_format`, so the endpoint decodes to it.
+    pub schema: Option<(&'a str, &'a Value)>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -83,6 +86,20 @@ pub enum ModelError {
     Refused { status: u16, body: String },
     #[error("the model's stream broke: {0}")]
     Stream(String),
+    /// The server answered the request and then reported an error of its own.
+    #[error("the model server reported an error: {0}")]
+    Server(String),
+    /// The run's own limit on model calls, not a fault of the endpoint.
+    #[error("{0}")]
+    Limit(String),
+}
+
+/// Whether a run's stop reason is the connection to the model failing (an
+/// endpoint down, a tunnel dropped, a stream cut) and not the agent's work.
+/// Reads the texts of [`ModelError::Unreachable`] and [`ModelError::Stream`],
+/// which reach a nested run's parent only as its reason.
+pub fn is_transport_failure(reason: &str) -> bool {
+    reason.contains("Cannot reach model server:") || reason.contains("the model's stream broke:")
 }
 
 /// A chat model that streams. `on` sees every delta as it arrives.
@@ -161,6 +178,17 @@ pub enum Delta {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_failed_connection_is_a_transport_failure() {
+        let nested = |e: ModelError| format!("subprocess: {e}");
+        assert!(is_transport_failure(&nested(ModelError::Unreachable("connection refused".into()))));
+        assert!(is_transport_failure(&nested(ModelError::Stream("Error while decoding chunks".into()))));
+        assert!(!is_transport_failure(&nested(ModelError::Server("context length exceeded".into()))));
+        assert!(!is_transport_failure(&nested(ModelError::Limit("task model call limit reached".into()))));
+        assert!(!is_transport_failure(&nested(ModelError::Refused { status: 400, body: "bad request".into() })));
+        assert!(!is_transport_failure("Required evidence is missing"));
+    }
 
     #[test]
     fn effort_reads_its_names() {
