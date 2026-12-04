@@ -79,12 +79,22 @@ pub fn plan(args: &serde_json::Value, context: &mut CallContext) -> Outcome {
     )
 }
 
-/// Whether `quote` is words of `text`: the same characters in the same order,
-/// however its spaces and line breaks were written down.
+/// Whether `quote` is words of `text`: the same characters, however its
+/// spaces and line breaks were written down. A quote of several lines may
+/// pick its lines out of the text (some of a listing, an elision between
+/// them): then every line of it must be there.
 fn quotes(text: &str, quote: &str) -> bool {
     let squeeze = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
-    let quote = squeeze(quote);
-    !quote.is_empty() && squeeze(text).contains(&quote)
+    let text = squeeze(text);
+    let whole = squeeze(quote);
+    if whole.is_empty() {
+        return false;
+    }
+    if text.contains(&whole) {
+        return true;
+    }
+    let lines: Vec<String> = quote.lines().map(squeeze).filter(|l| !l.chars().all(|c| c == '.' || c == '…')).collect();
+    lines.len() > 1 && lines.iter().all(|line| line.chars().count() >= 4 && text.contains(line))
 }
 
 pub fn assess(args: &serde_json::Value, context: &mut CallContext) -> Outcome {
@@ -255,6 +265,9 @@ mod tests {
         // The id of another call, the line breaks written as spaces, a failing command.
         let mixed = json!([evidence(0, "test", "fn total() { price + quantity }"), evidence(1, "run", "left 855")]);
         assert!(assess(&report(mixed), &mut context).ok);
+        // Lines picked out of a listing, with an elision, are each its words.
+        assert!(quotes("src/a.rs\nsrc/b.rs\nsrc/c.rs\n", "src/c.rs\n...\nsrc/a.rs"));
+        assert!(!quotes("src/a.rs\nsrc/b.rs\n", "src/a.rs\nsrc/z.rs") && !quotes("abc", "...") && !quotes("abc", " "));
         let invented = json!([evidence(0, "source", "price * quantity"), evidence(1, "run", "left 855")]);
         let refused = assess(&report(invented), &mut context);
         assert!(!refused.ok && refused.for_model.contains("or in any other"), "{}", refused.for_model);
