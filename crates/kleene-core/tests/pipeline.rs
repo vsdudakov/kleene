@@ -1146,8 +1146,9 @@ fn changing_invalid_evidence_requests_cannot_keep_an_investigation_running() {
         tool_reply("plan", "plan_work", &json!({"question":"Inspect value", "steps":["read source"]})),
         tool_reply("actual-observation", "read", &json!({"path":"value.txt"})),
     ];
+    // Words that were never observed, under a different call each time.
     for id in ["read", "wrong-observation", "another-wrong-observation"] {
-        replies.push(assessment(id, "done", &json!([evidence(0, id, "observed value")])));
+        replies.push(assessment(id, "done", &json!([evidence(0, id, "a value nobody observed")])));
     }
     let (mut session, _) = session(tmp.path(), "false", replies);
     let result = session.run("spike", "Inspect value.txt", &mut Recorder::default(), &Interrupt::default());

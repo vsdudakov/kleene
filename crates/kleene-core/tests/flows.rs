@@ -634,9 +634,15 @@ fn a_parent_review_requires_a_completed_report_from_every_child() {
         for name in ["a.rs", "b.rs", "c.rs"] {
             fs::write(tmp.path().join(name), "pub fn f() {}\n").unwrap();
         }
+        let results_len = results.len();
         let result = session.run("review", "Review the changes", &mut Children { results }, &Interrupt::default());
         assert_eq!(result.status, expected, "{result:?}");
-        assert_eq!(result.answer.is_empty(), expected == Status::Stuck);
+        // An incomplete review is never a completed one, but the files that
+        // were reviewed keep their reports, with the others named.
+        let partial = expected == Status::Stuck && results_len == 4;
+        assert_eq!(result.answer.is_empty(), expected == Status::Stuck && !partial, "{result:?}");
+        assert_eq!(result.answer.contains("Not reviewed"), partial);
+        assert!(!partial || !result.answer.contains("Outcome: done"));
         assert!(seen.lock().unwrap().is_empty(), "child results must not restart the parent analysis");
     }
 }

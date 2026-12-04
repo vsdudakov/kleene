@@ -79,6 +79,14 @@ pub fn plan(args: &serde_json::Value, context: &mut CallContext) -> Outcome {
     )
 }
 
+/// Whether `quote` is words of `text`: the same characters in the same order,
+/// however its spaces and line breaks were written down.
+fn quotes(text: &str, quote: &str) -> bool {
+    let squeeze = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let quote = squeeze(quote);
+    !quote.is_empty() && squeeze(text).contains(&quote)
+}
+
 pub fn assess(args: &serde_json::Value, context: &mut CallContext) -> Outcome {
     let report: Report = match serde_json::from_value(args.clone()) {
         Ok(report) => report,
@@ -96,14 +104,9 @@ pub fn assess(args: &serde_json::Value, context: &mut CallContext) -> Outcome {
         return Outcome::failed("Give the next discriminating question or the reason work cannot continue.");
     }
     let mut covered = state.covered.clone();
+    // The observations the evidence turned out to quote, by their real ids.
+    let mut quoted_ids = Vec::new();
     for evidence in &report.evidence {
-        let Some(observed) = state.observations.iter().find(|o| o.id == evidence.call_id) else {
-            return Outcome::failed(format!(
-                "Unknown evidence call {}. Use an observation call_id, not a tool name. Available: {}",
-                evidence.call_id,
-                state.observations.iter().map(|o| format!("{} ({})", o.id, o.tool)).collect::<Vec<_>>().join(", ")
-            ));
-        };
         if evidence.step >= state.steps.len() {
             return Outcome::failed(format!(
                 "Evidence step {} is outside the plan ({} steps, numbered from 0).",
@@ -114,17 +117,31 @@ pub fn assess(args: &serde_json::Value, context: &mut CallContext) -> Outcome {
         if evidence.interpretation.trim().is_empty() {
             return Outcome::failed("Explain what the cited observation establishes for this plan step.");
         }
-        if evidence.quote.trim().is_empty() || !observed.text.contains(&evidence.quote) {
+        // What makes evidence real is that its words were observed. A quote
+        // found in another observation than the one named is that one's: a
+        // model reading several files in a turn mixes their long call ids up.
+        let cited = state.observations.iter().find(|o| o.id == evidence.call_id);
+        let quoted = |o: &&Observation| quotes(&o.text, &evidence.quote);
+        let Some(observed) = cited.filter(quoted).or_else(|| state.observations.iter().find(quoted)) else {
+            let Some(cited) = cited else {
+                return Outcome::failed(format!(
+                    "Unknown evidence call {}. Use an observation call_id, not a tool name. Available: {}",
+                    evidence.call_id,
+                    state.observations.iter().map(|o| format!("{} ({})", o.id, o.tool)).collect::<Vec<_>>().join(", ")
+                ));
+            };
             return Outcome::failed(format!(
-                "The quote does not occur verbatim in observation {} ({}). Copy one short contiguous substring; do not reorder lines or replace newlines with literal backslash-n. Observed source excerpt:\n{}",
-                observed.id,
-                observed.tool,
-                observed.text.chars().take(1200).collect::<String>()
+                "The quote does not occur in observation {} ({}) or in any other. Copy one short contiguous substring; do not reorder lines or replace newlines with literal backslash-n. Observed source excerpt:\n{}",
+                cited.id,
+                cited.tool,
+                cited.text.chars().take(1200).collect::<String>()
             ));
-        }
-        // A nonzero exit is useful experiment evidence; a failed service call is
-        // never proof that a requested operation completed.
-        if !observed.ok {
+        };
+        quoted_ids.push(observed.id.clone());
+        // A command that exits nonzero is an observation like any other (a
+        // failing test is how a defect shows); a failed service call is never
+        // proof that a requested operation completed.
+        if !observed.ok && observed.tool.contains("__") {
             if done {
                 return Outcome::failed(
                     "A failed tool call cannot establish completion; use a completed experiment for failure evidence.",
@@ -155,9 +172,9 @@ pub fn assess(args: &serde_json::Value, context: &mut CallContext) -> Outcome {
         && let Some(last_write) =
             state.observations.iter().rposition(|o| o.tool.contains("__") && o.effect != Effect::Observe)
     {
-        let verified = report.evidence.iter().any(|e| {
+        let verified = quoted_ids.iter().any(|id| {
             state.observations.iter().enumerate().any(|(i, o)| {
-                i > last_write && o.id == e.call_id && o.tool.contains("__") && o.effect == Effect::Observe && o.ok
+                i > last_write && &o.id == id && o.tool.contains("__") && o.effect == Effect::Observe && o.ok
             })
         });
         if !verified {
@@ -213,7 +230,10 @@ mod tests {
         let mut context = context();
         context.investigation.observations.push(observation("r", "git__status", Effect::Observe, true, "head abc"));
         let report = |items| json!({"outcome":"done","conclusion":"Verified", "evidence":items,"next":""});
-        assert!(!assess(&report(json!([evidence(0, "invented", "abc"), evidence(1, "r", "abc")])), &mut context).ok);
+        // An id that names no observation is refused unless its quote is one's words.
+        let unknown =
+            assess(&report(json!([evidence(0, "invented", "nowhere"), evidence(1, "r", "abc")])), &mut context);
+        assert!(!unknown.ok && unknown.for_model.contains("Unknown evidence call invented"));
         let rejected =
             assess(&report(json!([evidence(0, "r", "not in reply"), evidence(1, "r", "abc")])), &mut context);
         assert!(!rejected.ok);
@@ -223,6 +243,21 @@ mod tests {
         assert!(!missing.ok);
         assert!(missing.for_model.contains(&format!("1: {}", context.investigation.steps[1])));
         assert!(assess(&report(json!([evidence(0, "r", "abc"), evidence(1, "r", "abc")])), &mut context).ok);
+    }
+    #[test]
+    fn a_quote_belongs_to_the_observation_it_occurs_in() {
+        let mut context = context();
+        let seen = &mut context.investigation.observations;
+        seen.push(observation("test", "read", Effect::Observe, true, "assert_eq!(total, 2400);"));
+        seen.push(observation("source", "read", Effect::Observe, true, "fn total() {\n    price + quantity\n}"));
+        seen.push(observation("run", "shell", Effect::Observe, false, "test failed: left 855, right 2400"));
+        let report = |items| json!({"outcome":"done","conclusion":"Sum, not product", "evidence":items,"next":""});
+        // The id of another call, the line breaks written as spaces, a failing command.
+        let mixed = json!([evidence(0, "test", "fn total() { price + quantity }"), evidence(1, "run", "left 855")]);
+        assert!(assess(&report(mixed), &mut context).ok);
+        let invented = json!([evidence(0, "source", "price * quantity"), evidence(1, "run", "left 855")]);
+        let refused = assess(&report(invented), &mut context);
+        assert!(!refused.ok && refused.for_model.contains("or in any other"), "{}", refused.for_model);
     }
     #[test]
     fn a_completion_asked_once_for_uncited_steps_is_then_taken_with_them_named() {

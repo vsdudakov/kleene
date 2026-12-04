@@ -219,8 +219,22 @@ impl Engine<'_> {
                 1,
             );
         }
+        // A review is complete only when every file's review finished. The
+        // reports of the files that were reviewed are still the person's:
+        // they are shown with the unreviewed files named, and the run stops
+        // without counting as a completed review.
         if !unfinished.is_empty() {
-            return Err(Stop::Stuck(format!("Review incomplete: {}", unfinished.join("; "))));
+            let reason = format!("Review incomplete: {}", unfinished.join("; "));
+            if !reports.is_empty() {
+                let partial = text.replacen("\n\nOutcome: done", "", 1);
+                let partial = format!(
+                    "{partial}\n\nNot reviewed (the review of these files did not finish): {}.",
+                    unfinished.join("; ")
+                );
+                run.review_report = Some(partial.clone());
+                self.emit(run, Event::Answer { text: partial });
+            }
+            return Err(Stop::Stuck(reason));
         }
         let summary = format!("{} of {} files reviewed", reports.len(), units.len());
         self.publish(run, text, summary);
