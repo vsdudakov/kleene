@@ -184,13 +184,23 @@ impl Engine<'_> {
             // it opened while it looked are the code it found.
             named = opened_files(run.conversation.messages());
         }
+        // A name that is no file here (a guessed path) is left out and said;
+        // the review is of the files that exist. None existing is no scope.
         let mut paths = std::collections::BTreeSet::new();
+        let mut unresolved = Vec::new();
         for name in &named {
             let resolved = self.resolve(name);
             if resolved.is_empty() {
-                return Err(Stop::Stuck(format!("Review scope contains an unresolved path: {name}")));
+                unresolved.push(name.clone());
             }
             paths.extend(resolved);
+        }
+        if let Some(name) = unresolved.first().filter(|_| paths.is_empty()) {
+            return Err(Stop::Stuck(format!("Review scope contains an unresolved path: {name}")));
+        }
+        if !unresolved.is_empty() {
+            let text = format!("Not in this project, left out: {}", unresolved.join(", "));
+            self.emit(run, Event::Note { tone: crate::events::Tone::Info, text });
         }
         let mut files = Vec::new();
         for path in paths {

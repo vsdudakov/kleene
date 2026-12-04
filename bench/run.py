@@ -86,6 +86,14 @@ def main():
     parser.add_argument("--remote-port", type=int, default=8000)
     parser.add_argument("--model", default="inkling-2-mini")
     parser.add_argument("--out", type=Path, default=ROOT / "bench/results/baseline")
+    parser.add_argument("--only", help="only the tasks whose id contains this")
+    parser.add_argument(
+        "--option",
+        action="append",
+        default=[],
+        metavar="KEY=VALUE",
+        help="an agent option, e.g. temperature=0.3 or structured=false; repeatable",
+    )
     args = parser.parse_args()
     if args.parallel < 1 or args.runs < 1:
         parser.error("parallel and runs must be positive")
@@ -121,7 +129,7 @@ def main():
             "run",
             args.suite,
             "--agent",
-            f"kleene-process:binary={binary}",
+            ",".join([f"kleene-process:binary={binary}", *args.option]),
             "--runs",
             str(args.runs),
             "--parallel",
@@ -133,6 +141,8 @@ def main():
             "--out",
             str(args.out),
         ]
+        if args.only:
+            command += ["--only", args.only]
         process = subprocess.Popen(command, cwd=ROOT, env=env, start_new_session=True)
         started = time.time()
         next_progress = time.monotonic() + 60

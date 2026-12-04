@@ -397,6 +397,24 @@ fn a_review_whose_explorer_gives_no_list_reviews_the_files_it_opened() {
 }
 
 #[test]
+fn a_scope_naming_a_file_that_is_not_there_reviews_the_files_that_are() {
+    let (_tmp, mut session, seen) = committed_session(vec![
+        Reply { tool_calls: vec![call("s", "search", &json!({"query":"export_setup"}))], ..Reply::default() },
+        Reply { content: r#"["setup.rs", "src/guessed.rs"]"#.into(), ..Reply::default() },
+        Reply { content: "No findings.\nOutcome: done".into(), ..Reply::default() },
+        report(json!([]), json!([])),
+    ]);
+    let mut io = Recorder::default();
+    let result = session.run("review", "review the export logic", &mut io, &Interrupt::default());
+    assert_eq!(result.status, Status::Done, "{result:?}");
+    assert!(
+        io.events.iter().any(|e| matches!(e, Event::Note { text, .. } if text.contains("src/guessed.rs"))),
+        "the name left out is said"
+    );
+    assert!(json!(seen.lock().unwrap()[2].messages).to_string().contains("+pub fn export_setup()"));
+}
+
+#[test]
 fn a_scope_answered_in_words_is_read_from_its_answer_in_the_schema() {
     let (_tmp, mut session, seen) = committed_session(vec![
         Reply { tool_calls: vec![call("o", "outline", &json!({"path":"other.rs"}))], ..Reply::default() },

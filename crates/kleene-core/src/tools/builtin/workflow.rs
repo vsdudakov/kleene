@@ -21,6 +21,11 @@ pub struct Investigation {
     pub covered: BTreeSet<usize>,
     pub assessed: usize,
     pub report: Option<Report>,
+    /// A completion was already refused for plan steps without cited evidence.
+    /// A plan's steps are the model's own words, and some ("scan the entries",
+    /// "report the cause") have no observation of their own to quote: asked
+    /// once, the same completion is taken, its uncited steps named.
+    pub coverage_asked: bool,
 }
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -129,6 +134,7 @@ pub fn assess(args: &serde_json::Value, context: &mut CallContext) -> Outcome {
         }
         covered.insert(evidence.step);
     }
+    let mut uncited = String::new();
     if done && covered.len() != state.steps.len() {
         let missing = state
             .steps
@@ -138,9 +144,12 @@ pub fn assess(args: &serde_json::Value, context: &mut CallContext) -> Outcome {
             .map(|(index, goal)| format!("{index}: {goal}"))
             .collect::<Vec<_>>()
             .join("\n");
-        return Outcome::failed(format!(
-            "These accepted plan steps have no evidence:\n{missing}\nKeep the original step numbers. Cite a real observation for each missing step, or continue investigating. Do not renumber the plan or claim completion from its prose alone."
-        ));
+        if covered.is_empty() || !std::mem::replace(&mut state.coverage_asked, true) {
+            return Outcome::failed(format!(
+                "These accepted plan steps have no evidence:\n{missing}\nKeep the original step numbers. Cite a real observation for each missing step, or continue investigating. Do not renumber the plan or claim completion from its prose alone."
+            ));
+        }
+        uncited = format!("\nPlan steps without a cited observation:\n{missing}");
     }
     if done
         && let Some(last_write) =
@@ -163,7 +172,7 @@ pub fn assess(args: &serde_json::Value, context: &mut CallContext) -> Outcome {
     state.covered = covered;
     state.assessed = state.observations.len();
     let text = format!(
-        "{}{}",
+        "{}{}{uncited}",
         report.conclusion,
         if report.next.is_empty() { String::new() } else { format!("\n{}", report.next) }
     );
@@ -214,6 +223,19 @@ mod tests {
         assert!(!missing.ok);
         assert!(missing.for_model.contains(&format!("1: {}", context.investigation.steps[1])));
         assert!(assess(&report(json!([evidence(0, "r", "abc"), evidence(1, "r", "abc")])), &mut context).ok);
+    }
+    #[test]
+    fn a_completion_asked_once_for_uncited_steps_is_then_taken_with_them_named() {
+        let mut context = context();
+        context.investigation.observations.push(observation("r", "git__status", Effect::Observe, true, "head abc"));
+        let report = |items| json!({"outcome":"done","conclusion":"Verified", "evidence":items,"next":""});
+        assert!(!assess(&report(json!([evidence(0, "r", "abc")])), &mut context).ok, "asked once");
+        // Nothing cited at all is never a completion, however often it is claimed.
+        assert!(!assess(&report(json!([])), &mut context).ok);
+        assert!(!assess(&report(json!([evidence(0, "r", "invented")])), &mut context).ok, "quotes stay exact");
+        let taken = assess(&report(json!([evidence(0, "r", "abc")])), &mut context);
+        assert!(taken.ok);
+        assert!(taken.for_model.contains("without a cited observation") && taken.for_model.contains("1: verify"));
     }
     #[test]
     fn a_mutation_receipt_or_an_earlier_read_is_not_postcondition_verification() {

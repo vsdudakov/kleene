@@ -31,6 +31,21 @@ contract = { inputs = "Current hypothesis and a proposed discriminating experime
 tools = ["experiment"]
 effort = "high"
 max_tokens = 8192
+[states.answer]
+step = "model"
+contract = { inputs = "The person's question, the accepted assessment and the observations above.", action = "Answer the question from what was observed.", outputs = "The answer in the person's language, the result or cause first. Name each source file by its path with the line, and each service record by its exact ID and values, as observed. Say what was not verified. No tool calls." }
+tools = []
+read_only = true
+effort = "low"
+max_tokens = 4096
+# The investigation stopped short: what was found is still the person's to have.
+[states.partial]
+step = "model"
+contract = { inputs = "The person's question and the observations above; the investigation stopped before it was complete.", action = "Report what was established and what was not.", outputs = "In the person's language: what the observations establish, with file paths and lines or exact record IDs; then what remains unverified and why. Do not claim the task complete. No tool calls." }
+tools = []
+read_only = true
+effort = "low"
+max_tokens = 4096
 [[rules]]
 from = "context"
 to = "plan"
@@ -55,10 +70,17 @@ note = "Assess the last observations. Cite actual tool call IDs and exact output
 [[rules]]
 from = "assess"
 when = "work.done"
+to = "answer"
+[[rules]]
+from = "answer"
 to = "done"
 [[rules]]
 from = "assess"
 when = "work.blocked | loops >= 3"
+to = "partial"
+note = "Stop here. Say what was established and what was not."
+[[rules]]
+from = "partial"
 to = "stuck"
 [[rules]]
 from = "assess"

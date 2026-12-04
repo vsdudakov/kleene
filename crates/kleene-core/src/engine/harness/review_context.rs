@@ -181,8 +181,10 @@ impl ReviewContext {
         let (path, full) = crate::workspace::paths::contained(root, path)?;
         let source = std::fs::read_to_string(full).map_err(|e| format!("{path}: {e}"))?;
         let lines = source.lines().collect::<Vec<_>>();
-        let last = end.unwrap_or(lines.len());
-        if first == 0 || last < first || last > lines.len() {
+        // A range past the end asks for the rest of the file: a reviewer
+        // guesses a file's length before it has seen it.
+        let last = end.unwrap_or(lines.len()).min(lines.len());
+        if first == 0 || last < first {
             return Err(format!("{path}:{first}-{last} is outside the file ({} lines)", lines.len()));
         }
         let missing = self.missing(conversation, &path, &source, first, last);

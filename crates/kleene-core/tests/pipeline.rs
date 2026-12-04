@@ -1152,7 +1152,9 @@ fn changing_invalid_evidence_requests_cannot_keep_an_investigation_running() {
     let (mut session, _) = session(tmp.path(), "false", replies);
     let result = session.run("spike", "Inspect value.txt", &mut Recorder::default(), &Interrupt::default());
     assert_eq!(result.status, Status::Stuck, "{result:?}");
-    assert_eq!(result.stats.model_calls, 5);
+    // Plan, read, three refused assessments, then one call that reports what
+    // was established: a stopped investigation still leaves its findings.
+    assert_eq!(result.stats.model_calls, 6);
     assert_eq!(fs::read_to_string(tmp.path().join("value.txt")).unwrap(), "observed value");
 }
 
