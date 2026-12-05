@@ -17,6 +17,11 @@ use std::time::Instant;
 /// Progress is reported at most every this many tokens.
 const PROGRESS_EVERY: u64 = 8;
 
+/// How long to wait before asking the model again after its connection
+/// dropped, once for each further try.
+const CONNECTION_RETRIES: [std::time::Duration; 2] =
+    [std::time::Duration::from_secs(1), std::time::Duration::from_secs(4)];
+
 static OUTCOME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)^\s*Outcome:\s*(\w+)").expect("valid regex"));
 static SUMMARY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"Summary:\s*(.+)").expect("valid regex"));
 
@@ -452,23 +457,49 @@ impl Engine<'_> {
         let mut first_token: Option<Instant> = None;
         let mut tokens = 0u64;
         let mut phase = Phase::Thinking;
-        let io = &mut *self.io;
-        let answer = self.model.complete(request, self.interrupt, &mut |delta| {
-            tokens += 1;
-            first_token.get_or_insert_with(Instant::now);
-            let now = match delta {
-                Delta::Reasoning(_) => Phase::Thinking,
-                Delta::Text(_) => Phase::Writing,
-                Delta::Tool(_) => Phase::Calling,
-            };
-            if now != Phase::Thinking && thinking_ended.is_none() {
-                thinking_ended = Some(Instant::now());
+        // A connection that drops under a call (a tunnel reconnecting, a
+        // stream cut) is asked again: the work so far is in the messages, and
+        // losing the run to one broken stream loses all of it.
+        let mut attempt = 0;
+        let answer = loop {
+            let io = &mut *self.io;
+            let answer = self.model.complete(request, self.interrupt, &mut |delta| {
+                tokens += 1;
+                first_token.get_or_insert_with(Instant::now);
+                let now = match delta {
+                    Delta::Reasoning(_) => Phase::Thinking,
+                    Delta::Text(_) => Phase::Writing,
+                    Delta::Tool(_) => Phase::Calling,
+                };
+                if now != Phase::Thinking && thinking_ended.is_none() {
+                    thinking_ended = Some(Instant::now());
+                }
+                if now != phase || tokens.is_multiple_of(PROGRESS_EVERY) {
+                    phase = now;
+                    io.emit(Event::ModelProgress { phase, tokens });
+                }
+            });
+            let dropped =
+                matches!(&answer, Err(crate::model::ModelError::Stream(_) | crate::model::ModelError::Unreachable(_)));
+            if !dropped || attempt >= CONNECTION_RETRIES.len() || self.interrupt.is_raised() {
+                break answer;
             }
-            if now != phase || tokens.is_multiple_of(PROGRESS_EVERY) {
-                phase = now;
-                io.emit(Event::ModelProgress { phase, tokens });
+            let wait = CONNECTION_RETRIES[attempt];
+            attempt += 1;
+            let text = format!(
+                "The connection to the model dropped. Asking again in {}s ({attempt} of {}).",
+                wait.as_secs(),
+                CONNECTION_RETRIES.len()
+            );
+            run.log.write(&Event::Note { tone: crate::events::Tone::Warning, text: text.clone() });
+            self.io.emit(Event::Note { tone: crate::events::Tone::Warning, text });
+            let until = Instant::now() + wait;
+            while Instant::now() < until && !self.interrupt.is_raised() {
+                std::thread::sleep(std::time::Duration::from_millis(100));
             }
-        });
+            tokens = 0;
+            phase = Phase::Thinking;
+        };
         let reply = answer
             .map_err(|e| if self.interrupt.is_raised() { Stop::Cancelled } else { Stop::Failed(e.to_string()) })?;
         let calls: Vec<Value> =
