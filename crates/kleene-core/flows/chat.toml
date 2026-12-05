@@ -49,6 +49,13 @@ to = "work"
 from = "conclude"
 to = "done"
 
+# A question going round in circles has what it will find: it answers.
+[[rules]]
+from = "work"
+when = "loops >= 3 & !task.changes & !task.operation & edits == 0"
+to = "conclude"
+note = "Stop looking: you are repeating yourself. Answer the question now from what you found."
+
 [[rules]]
 from = "work"
 when = "loops >= 3"
@@ -86,13 +93,13 @@ note = "You have looked around for a while without changing anything. You know e
 # A question, and looking that does not end: answer with what there is.
 [[rules]]
 from = "work"
-when = "model.called_tools & !task.changes & !task.operation & edits == 0 & since_edit >= 60"
+when = "model.called_tools & !task.changes & !task.operation & edits == 0 & since_edit >= 100"
 to = "conclude"
 note = "Stop looking. Answer the question now from what you found."
 
 [[rules]]
 from = "work"
-when = "model.called_tools & !task.changes & !task.operation & edits == 0 & (since_edit == 15 | since_edit == 30 | since_edit == 45)"
+when = "model.called_tools & !task.changes & !task.operation & edits == 0 & (since_edit == 20 | since_edit == 40 | since_edit == 60 | since_edit == 80)"
 to = "work"
 note = "You have looked for a while. If what you have answers the question, answer now with file paths and lines. If not, name the one thing still missing and get exactly that with the next call; do not read again what you have read."
 

@@ -13,6 +13,23 @@ use std::collections::BTreeMap;
 /// output)`, one path).
 const SAME_OUTPUT_FROM: usize = 200;
 
+/// The same search this many times is going round in circles.
+const SAME_SEARCH_FROM: u32 = 3;
+
+/// What a read-only command looks for: its first program and that program's
+/// first operand (`grep` and its pattern, `cat` and its file). `None` for a
+/// command that is not read-only or has no operand.
+fn search_of(command: &str) -> Option<String> {
+    if !crate::tools::read_only::is_read_only(command) {
+        return None;
+    }
+    let parts = crate::tools::read_only::parts(command)?;
+    let first = parts.iter().find(|words| words.first().is_some_and(|program| program != "cd"))?;
+    let operand = first[1..].iter().find(|w| !w.starts_with('-') && !w.chars().all(|c| c.is_ascii_digit()))?;
+    // `sed -n 1,80p file` reads another part of the file each time.
+    (first[0] != "sed").then(|| format!("{} {operand}", first[0]))
+}
+
 /// Questions one request may put to the person.
 const MOST_QUESTIONS: u32 = 2;
 
@@ -88,6 +105,17 @@ impl Engine<'_> {
             run.facts.set("loop.detected");
             run.facts.count("loops", 1);
             outcome.for_model.push_str("\nThis is the same output an earlier call gave: it adds nothing. Use what you have, or look for what is actually missing.");
+        } else if call.name == "shell"
+            && let Some(search) = search_of(command)
+        {
+            // The same search worded a little differently each time (one more
+            // filter, another `head`) is the same question asked again.
+            let times = (1..=u32::MAX).find(|n| run.seen_calls.insert(format!("search:{search}:{n}"))).unwrap_or(1);
+            if times >= SAME_SEARCH_FROM {
+                run.facts.set("loop.detected");
+                run.facts.count("loops", 1);
+                outcome.for_model.push_str(&format!("\nYou have now run this search {times} times with small changes; the earlier results are above. Asking it again will not say more: decide from what you have, or answer."));
+            }
         }
         if run.context.new_source == Some(false) {
             run.facts.set("loop.detected");
@@ -563,4 +591,20 @@ impl Engine<'_> {
 /// A call's name and arguments, the same however the JSON was spaced.
 fn signature(call: &ToolCall, args: &Value) -> String {
     format!("{}:{args}", call.name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::search_of;
+
+    #[test]
+    fn a_search_is_its_program_and_what_it_looks_for() {
+        let known = Some("grep known(".to_string());
+        assert_eq!(search_of(r#"grep -rn "known(" app/src tests | head -20"#), known);
+        assert_eq!(search_of(r#"cd app && grep -rn -A 15 "known(" src --include=*.rs | grep -v "pub fn""#), known);
+        assert_eq!(search_of("cat app/src/ui/translate.rs").as_deref(), Some("cat app/src/ui/translate.rs"));
+        assert_eq!(search_of("sed -n 1,80p app/src/service/i18n/mod.rs"), None, "another part of a file");
+        assert_eq!(search_of("python3 check.py"), None, "not a read-only command");
+        assert_eq!(search_of("ls"), None);
+    }
 }
