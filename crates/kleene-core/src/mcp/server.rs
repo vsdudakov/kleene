@@ -6,8 +6,17 @@ use serde_json::{Value, json};
 use std::io::{BufRead, Write};
 
 /// The tools served: lookups and memory, never edits or commands.
-const SERVED: &[&str] =
-    &["symbol", "usages", "implementations", "outline", "search", "memory_get", "memory_set", "memory_replace"];
+const SERVED: &[&str] = &[
+    "symbol",
+    "usages",
+    "implementations",
+    "outline",
+    "search",
+    "memory_get",
+    "memory_set",
+    "memory_add",
+    "memory_replace",
+];
 
 /// Answers requests from `input` on `output` until `input` ends.
 pub fn serve(provider: &mut dyn ToolProvider, input: impl BufRead, mut output: impl Write) -> std::io::Result<()> {
@@ -32,7 +41,7 @@ fn answer(provider: &mut dyn ToolProvider, request: &Value, context: &mut CallCo
                 .specs()
                 .into_iter()
                 .filter(|s| SERVED.contains(&s.name.as_str()))
-                .map(|s| json!({"name": s.name, "description": s.description, "inputSchema": s.parameters, "annotations": {"readOnlyHint": s.effect == Effect::Observe && !s.name.starts_with("memory_set") && !s.name.starts_with("memory_replace")}}))
+                .map(|s| json!({"name": s.name, "description": s.description, "inputSchema": s.parameters, "annotations": {"readOnlyHint": s.effect == Effect::Observe && !s.name.starts_with("memory_set") && !s.name.starts_with("memory_add") && !s.name.starts_with("memory_replace")}}))
                 .collect();
             json!({"tools": tools})
         }

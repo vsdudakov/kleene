@@ -99,6 +99,8 @@ mod tests {
             "memory_get",
             "memory_set",
             "memory_replace",
+            "memory_add",
+            "ask",
             "todo",
             "process_start",
             "process_output",

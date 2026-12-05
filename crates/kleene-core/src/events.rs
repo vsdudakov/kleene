@@ -172,6 +172,12 @@ pub enum Command {
     Clear,
     /// Reports the memory blocks as a note.
     ShowMemory,
+    /// Adds a line to memory: the `human` block when it is about the person
+    /// everywhere, else the project's.
+    Remember {
+        text: String,
+        everywhere: bool,
+    },
     /// Reports the endpoint's models as a note.
     ListModels,
     Shutdown,

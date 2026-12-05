@@ -33,6 +33,11 @@ pub const COMMANDS: &[Slash] = &[
     },
     Slash { name: "/model", args: "[name]", about: "show the models, or switch" },
     Slash { name: "/memory", args: "", about: "show the memory blocks" },
+    Slash {
+        name: "/remember",
+        args: "[--me] <text>",
+        about: "keep a line for this project (--me: for you, in every project)",
+    },
     Slash { name: "/permissions", args: "", about: "show the saved allow and deny rules" },
     Slash { name: "/help", args: "", about: "commands and shortcuts" },
     Slash { name: "/exit", args: "", about: "leave" },
@@ -113,6 +118,14 @@ pub fn parse(text: &str) -> Option<Parsed> {
         "/model" if rest.is_empty() => Parsed::Core(Command::ListModels),
         "/model" => Parsed::Core(Command::SetModel { model: rest.into() }),
         "/memory" => Parsed::Core(Command::ShowMemory),
+        "/remember" => {
+            let (everywhere, text) = rest.strip_prefix("--me").map_or((false, rest), |text| (true, text.trim()));
+            if text.is_empty() {
+                Parsed::Usage("Usage: /remember [--me] <text>".into())
+            } else {
+                Parsed::Core(Command::Remember { text: text.into(), everywhere })
+            }
+        }
         "/permissions" => Parsed::Core(Command::ShowPermissions),
         "/help" => Parsed::Help,
         "/exit" | "/quit" => Parsed::Exit,
@@ -168,6 +181,11 @@ mod tests {
             Some(Parsed::Background(Command::Start { flow: "auto".into(), task: "look at the parser".into() }))
         );
         assert_eq!(parse("/agents"), Some(Parsed::Agents));
+        assert_eq!(
+            parse("/remember --me answer in Russian"),
+            Some(Parsed::Core(Command::Remember { text: "answer in Russian".into(), everywhere: true }))
+        );
+        assert!(matches!(parse("/remember"), Some(Parsed::Usage(_))));
         assert_eq!(
             parse("/rewind 2 code"),
             Some(Parsed::Core(Command::Rewind { turn: Some(2), code: true, chat: false }))

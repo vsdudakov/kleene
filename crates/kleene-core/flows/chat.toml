@@ -13,7 +13,7 @@ step = "harness:context"
 step = "model"
 contract = { inputs = "User request, conversation, project context and observed tool results.", action = "Answer the request or carry out its authorized work with the offered tools. Diagnose failures before retrying.", outputs = "Tool calls while work remains; otherwise a concise factual answer with any unresolved blocker." }
 tools = ["read", "edit", "write", "shell", "symbol", "usages", "implementations", "outline", "search", "literals", "matches",
-         "memory_get", "memory_set", "memory_replace", "todo",
+         "memory_get", "memory_set", "memory_add", "memory_replace", "todo", "ask",
          "process_start", "process_output", "process_stop", "fetch", "start_agent", "agent_result", "*__*"]
 diagnostics = true
 max_tokens = 8192

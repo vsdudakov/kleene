@@ -15,6 +15,7 @@ impl Builtin {
                 Outcome::done(text, ToolView::Summary(format!("{} lines", text.lines().count())))
             }),
             "memory_set" => memory.set(block, arg("text")).map(|()| saved(block)),
+            "memory_add" => memory.add(block, arg("text")).map(|()| saved(block)),
             _ => memory.replace(block, arg("old"), arg("new")).map(|()| saved(block)),
         };
         result.unwrap_or_else(|e| Outcome::failed(e.to_string()))

@@ -13,6 +13,9 @@ use std::collections::BTreeMap;
 /// output)`, one path).
 const SAME_OUTPUT_FROM: usize = 200;
 
+/// Questions one request may put to the person.
+const MOST_QUESTIONS: u32 = 2;
+
 impl Engine<'_> {
     /// One tool call, start to end; returns what the model is told.
     pub(super) fn call_tool(&mut self, call: &ToolCall, step: &ModelStep, run: &mut Run<'_>) -> String {
@@ -56,6 +59,7 @@ impl Engine<'_> {
             }
             "start_agent" => self.start_agent(&args, step, run),
             "agent_result" => self.agent_result(&args, run),
+            "ask" if step.tools.iter().any(|t| t == "ask") => self.ask_person(&args, run),
             _ => self.gated_call(call, step, run),
         };
         if guarded {
@@ -381,6 +385,55 @@ impl Engine<'_> {
             crate::events::Answer::No { say } => Outcome::failed(say.unwrap_or_else(|| "No agent was started.".into())),
             _ => Outcome::failed("No agents here: nothing was started."),
         }
+    }
+
+    /// The model's question to the person, answered in the same turn. A
+    /// run asks little: a question is for a fork in the work, not for each step.
+    fn ask_person(&mut self, args: &Value, run: &mut Run<'_>) -> Outcome {
+        let question = args.get("question").and_then(Value::as_str).unwrap_or_default().trim();
+        if question.is_empty() {
+            return Outcome::failed("Give `question`.");
+        }
+        if run.asked >= MOST_QUESTIONS {
+            return Outcome::failed(
+                "You have asked enough for this request. Decide with what you have and say what you assumed.",
+            );
+        }
+        let options: Vec<&str> = args
+            .get("options")
+            .and_then(Value::as_array)
+            .map(|all| all.iter().filter_map(Value::as_str).map(str::trim).filter(|o| !o.is_empty()).collect())
+            .unwrap_or_default();
+        let mut shown = question.to_string();
+        for (i, option) in options.iter().enumerate() {
+            shown.push_str(&format!("\n  {}. {option}", i + 1));
+        }
+        if !options.is_empty() {
+            shown.push_str("\n(a number, or your own words)");
+        }
+        run.asked += 1;
+        run.next_id += 1;
+        let id = run.next_id;
+        self.emit(run, Event::PersonAsked { id, question: shown });
+        let since = std::time::Instant::now();
+        let answer = self.io.answer(id);
+        run.waited += since.elapsed();
+        let crate::events::Answer::Text { text } = answer else {
+            return Outcome::failed("The person did not answer. Take the most likely reading and say which you took.");
+        };
+        let text = text.trim();
+        if text.is_empty() {
+            return Outcome::failed("The person did not answer. Take the most likely reading and say which you took.");
+        }
+        // A bare number picks an option.
+        let chosen = text.parse::<usize>().ok().and_then(|n| n.checked_sub(1)).and_then(|i| options.get(i));
+        let said = chosen.map_or(text, |option| option);
+        Outcome::done(
+            format!(
+                "The person answered: {said}\nIf this says how they want such requests read from now on, keep it with memory_add (block `human` for how they work, `project` for this repository)."
+            ),
+            crate::tools::ToolView::Summary(said.to_string()),
+        )
     }
 
     fn agent_result(&mut self, args: &Value, run: &mut Run<'_>) -> Outcome {

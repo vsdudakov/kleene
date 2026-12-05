@@ -77,6 +77,8 @@ pub(crate) struct Run<'c> {
     pub check_before_edit: Option<CheckRun>,
     pub changes: Changes,
     pub seen_calls: BTreeSet<String>,
+    /// Questions the model has put to the person in this run.
+    pub asked: u32,
     pub told: BTreeSet<String>,
     pub note: Option<String>,
     pub effort: Option<Effort>,
@@ -148,6 +150,7 @@ impl Engine<'_> {
             check_before_edit: None,
             changes: Changes::default(),
             seen_calls: BTreeSet::new(),
+            asked: 0,
             told: BTreeSet::new(),
             note: None,
             effort: None,

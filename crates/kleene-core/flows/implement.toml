@@ -42,7 +42,7 @@ step = "model"
 contract = { inputs = "Requirements, accepted plan, current source and latest check/tool output.", action = "Implement the current unit using the discovery evidence already supplied. Read only when a concrete missing premise blocks the change. Correct failed operations using their actual results; do not restart discovery or produce another plan.", outputs = "Edit/write/execution calls while work remains, then a concise description of the actual changes and limitations. The host verifies and self-reviews separately." }
 effort = "low"
 tools = ["read", "edit", "write", "shell", "symbol", "usages", "implementations", "outline", "search", "literals", "matches",
-         "memory_get", "memory_set", "memory_replace", "todo",
+         "memory_get", "memory_set", "memory_add", "memory_replace", "todo",
          "process_start", "process_output", "process_stop", "fetch", "*__*"]
 diagnostics = true
 max_tokens = 8192

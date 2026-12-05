@@ -250,6 +250,72 @@ fn a_question_about_the_repository_is_one_turn_with_reading_tools() {
     assert!(!offered.contains("\"edit\"") && !offered.contains("\"write\""), "a question changes no file");
 }
 
+/// A person who answers a question with these words.
+struct Answering(Recorder, &'static str);
+
+impl Io for Answering {
+    fn emit(&mut self, event: Event) {
+        self.0.emit(event);
+    }
+    fn answer(&mut self, _: u64) -> Answer {
+        Answer::Text { text: self.1.into() }
+    }
+    fn mode(&mut self) -> Mode {
+        Mode::Ask
+    }
+}
+
+#[test]
+fn the_model_asks_the_person_and_goes_on_with_the_answer_in_the_same_turn() {
+    let tmp = tempfile::tempdir().unwrap();
+    let ask = |id: &str| {
+        let args =
+            json!({"question": format!("Which strings? ({id})"), "options": ["Not translated", "Translated badly"]});
+        Reply { tool_calls: vec![call(id, "ask", &args)], ..Reply::default() }
+    };
+    let (mut session, seen) = session(
+        tmp.path(),
+        "true",
+        vec![
+            Reply {
+                tool_calls: vec![call("route", "choose_flow", &json!({"flow": "explore", "project": "current"}))],
+                ..Reply::default()
+            },
+            ask("first"),
+            Reply {
+                tool_calls: vec![call(
+                    "keep",
+                    "memory_add",
+                    &json!({"block": "project", "text": "\"without translation\" means missing from the table"}),
+                )],
+                ..Reply::default()
+            },
+            ask("second"),
+            ask("third"),
+            Reply { content: "None are missing.".into(), ..Reply::default() },
+        ],
+    );
+    let mut io = Answering(Recorder::default(), "1");
+    let result = session.run("auto", "find the strings without translation", &mut io, &Interrupt::default());
+    assert_eq!((result.status, result.answer.as_str()), (Status::Done, "None are missing."));
+    let asked: Vec<&str> =
+        io.0.events
+            .iter()
+            .filter_map(|e| if let Event::PersonAsked { question, .. } = e { Some(question.as_str()) } else { None })
+            .collect();
+    assert_eq!(asked.len(), 2, "a request asks twice at most");
+    assert!(asked[0].contains("Which strings?") && asked[0].contains("1. Not translated"));
+    let told = |index: usize| serde_json::Value::from(seen.lock().unwrap()[index].messages.clone()).to_string();
+    assert!(told(2).contains("The person answered: Not translated"), "a number picks the option");
+    assert!(told(5).contains("You have asked enough"));
+    // The answer kept is there for the next request's routing.
+    let kept = fs::read_to_string(tmp.path().join(".kleene/memory/project.md")).unwrap();
+    assert!(kept.contains("means missing from the table"));
+    session.run("auto", "again", &mut io, &Interrupt::default());
+    let routing = told(6);
+    assert!(routing.contains("means missing from the table"));
+}
+
 fn review_session(replies: Vec<Reply>) -> (tempfile::TempDir, Session, Seen) {
     let tmp = tempfile::tempdir().unwrap();
     assert!(std::process::Command::new("git").args(["init", "-q"]).current_dir(tmp.path()).status().unwrap().success());

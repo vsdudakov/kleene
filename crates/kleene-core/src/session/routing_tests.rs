@@ -64,9 +64,18 @@ fn original_requests_in_different_languages_go_to_the_model_with_a_closed_flow_l
             requests: Mutex::default(),
         };
         let mut stats = Stats::default();
-        let selected =
-            choose(&model, request, root, &projects, &[], &mut Recorder::default(), &Interrupt::default(), &mut stats)
-                .unwrap();
+        let selected = choose(
+            &model,
+            request,
+            root,
+            &projects,
+            &[],
+            "",
+            &mut Recorder::default(),
+            &Interrupt::default(),
+            &mut stats,
+        )
+        .unwrap();
         assert_eq!(selected.flow, "review");
         assert_eq!(stats.model_calls, 1);
         assert_eq!((stats.tokens_sent, stats.tokens_received), (100, 10));
@@ -95,6 +104,7 @@ fn an_invalid_choice_is_repaired_once_and_never_executed() {
             root,
             &projects,
             &[],
+            "",
             &mut Recorder::default(),
             &Interrupt::default(),
             &mut stats
@@ -122,7 +132,7 @@ fn repeated_invalid_choices_stop_and_free_text_cannot_invoke_a_tool() {
     };
     let mut stats = Stats::default();
     let error =
-        choose(&model, "hello", root, &projects, &[], &mut Recorder::default(), &Interrupt::default(), &mut stats)
+        choose(&model, "hello", root, &projects, &[], "", &mut Recorder::default(), &Interrupt::default(), &mut stats)
             .unwrap_err();
     assert!(error.contains("classifier failed"));
     assert_eq!(stats.model_calls, 2);
@@ -141,6 +151,7 @@ fn a_cancelled_classifier_makes_no_model_call() {
             Path::new("/p"),
             &BTreeMap::new(),
             &[],
+            "",
             &mut Recorder::default(),
             &interrupt,
             &mut stats
@@ -165,6 +176,7 @@ fn unrelated_neighboring_projects_are_not_classifier_choices() {
         root,
         &projects,
         &[],
+        "",
         &mut Recorder::default(),
         &Interrupt::default(),
         &mut Stats::default(),

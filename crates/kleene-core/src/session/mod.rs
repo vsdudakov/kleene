@@ -269,6 +269,19 @@ impl Session {
                 io.emit(Event::Note { tone: Tone::Info, text: "Started a new conversation.".into() });
             }
             Command::ShowMemory => io.emit(Event::Note { tone: Tone::Info, text: self.memory_text() }),
+            Command::Remember { text, everywhere } => {
+                let block = if everywhere { "human" } else { "project" };
+                let kept = match self.shared.memory.lock() {
+                    Ok(mut memory) => memory.add(block, &text).map_err(|e| e.to_string()),
+                    Err(_) => Err("memory is unavailable".into()),
+                };
+                io.emit(match kept {
+                    Ok(()) => {
+                        Event::Note { tone: Tone::Info, text: format!("Remembered in `{block}`: {}", text.trim()) }
+                    }
+                    Err(why) => Event::Note { tone: Tone::Warning, text: format!("Not remembered: {why}") },
+                });
+            }
             Command::ListModels => io.emit(self.models_note()),
             Command::SetMode { .. } | Command::Answer { .. } | Command::Cancel | Command::Shutdown => {}
         }

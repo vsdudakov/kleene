@@ -94,6 +94,23 @@ impl MemoryStore {
         self.set(name, &changed)
     }
 
+    /// One more line in a block, the rest kept: what a person said to
+    /// remember, or what was learned. A line already there is not added twice.
+    pub fn add(&mut self, name: &str, line: &str) -> Result<(), MemoryError> {
+        let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
+        let line = line.trim_start_matches(['-', '*', ' ']);
+        let current = self.get(name)?;
+        if line.is_empty() || current.lines().any(|l| l.trim().trim_start_matches(['-', '*', ' ']) == line) {
+            return Ok(());
+        }
+        let mut text = current.trim_end().to_string();
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        text.push_str(&format!("- {line}\n"));
+        self.set(name, &text)
+    }
+
     /// The blocks as a section of the system prompt.
     pub fn prompt_section(&self) -> String {
         let mut out = String::from("# Memory\n");
@@ -123,6 +140,17 @@ impl MemoryStore {
             .collect();
         scored.sort_by_key(|s| std::cmp::Reverse(s.0));
         scored.into_iter().take(RECALLED_LINES).map(|(_, l)| l).collect()
+    }
+
+    /// What the person and the project blocks hold, for one who only needs
+    /// to know how this person's requests are meant. Empty when they are.
+    pub fn remembered(&self) -> String {
+        self.blocks
+            .iter()
+            .filter(|b| b.name != "persona" && !b.text.trim().is_empty())
+            .map(|b| b.text.trim())
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 
     fn find(&self, name: &str) -> Result<&Block, MemoryError> {
@@ -164,6 +192,19 @@ mod tests {
 
     fn store(tmp: &Path) -> MemoryStore {
         MemoryStore::open(&MemoryDirs::for_project(&tmp.join("home"), &tmp.join("repo")))
+    }
+
+    #[test]
+    fn a_line_is_added_once_and_the_rest_is_kept() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut memory = store(tmp.path());
+        memory.set("project", "Check: `cargo test -q`").unwrap();
+        memory.add("project", "  \"review and find\" means a search,\n not a review ").unwrap();
+        memory.add("project", "- \"review and find\" means a search, not a review").unwrap();
+        let kept = "Check: `cargo test -q`\n- \"review and find\" means a search, not a review\n";
+        assert_eq!(store(tmp.path()).get("project").unwrap(), kept);
+        assert_eq!(memory.remembered(), kept.trim());
+        assert_eq!(memory.add("nowhere", "x"), Err(MemoryError::Unknown("nowhere".into())));
     }
 
     #[test]
