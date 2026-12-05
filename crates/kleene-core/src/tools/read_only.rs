@@ -26,12 +26,14 @@ const READERS: &[&str] = &[
     "stat",
     "tree",
     "pwd",
+    "cd",
     "echo",
     "which",
     "basename",
     "dirname",
     "realpath",
     "sort",
+    "comm",
     "cut",
     "tr",
     "nl",
@@ -62,6 +64,16 @@ const BRANCH_LISTING: &[&str] =
 pub fn is_read_only(command: &str) -> bool {
     let Some(parts) = parts(command) else { return false };
     !parts.is_empty() && parts.iter().all(|words| reads_only(words))
+}
+
+/// What keeps `command` from being read-only, for the one who wrote it: the
+/// part that is no known reader, or that the command redirects or substitutes.
+pub fn obstacle(command: &str) -> Option<String> {
+    let Some(parts) = parts(command) else {
+        return Some("it redirects into a file, substitutes a command, or has an unclosed quote".into());
+    };
+    let part = parts.iter().find(|words| !reads_only(words))?;
+    Some(format!("`{}` is not a read-only command", part.join(" ")))
 }
 
 /// The command's parts as words, or `None` when it redirects, substitutes,
@@ -177,6 +189,8 @@ fn reads_only(words: &[String]) -> bool {
         "git" => git_reads_only(args),
         "sed" => sed_reads_only(args),
         "cargo" => args.first().is_some_and(|a| CARGO_READERS.contains(&a.as_str())),
+        // `uniq in out` writes `out`: a second operand asks.
+        "uniq" => args.iter().filter(|a| *a == "-" || !a.starts_with('-')).count() <= 1,
         p => READERS.contains(&p),
     }
 }
@@ -328,9 +342,16 @@ mod tests {
             "echo \"$HOME\"",
             "echo 'a\nb'",
             "grep x a\ncat b",
+            "grep -rhoP 't!\\(\"[^\"]+\"\\)' app/src/ui | sed 's/t!(\"//; s/\")$//' | sort | uniq -c | sort -rn",
+            "comm -23 keys.txt known.txt",
+            "cd app/src/ui && grep -rn 'literal' --include='*.rs' . | grep -v 't!' | head -80",
         ] {
             assert!(is_read_only(c), "{c}");
         }
+        assert!(!is_read_only("sort a | uniq - out.txt"));
+        assert_eq!(obstacle("grep x a | tee out").as_deref(), Some("`tee out` is not a read-only command"));
+        assert!(obstacle("grep x a > out").is_some_and(|why| why.contains("redirects")));
+        assert_eq!(obstacle("grep x a | sort"), None);
     }
 
     #[test]

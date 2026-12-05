@@ -112,6 +112,12 @@ pub enum ToolView {
     Diff(Diff),
     /// The model's task list: each item and whether it is done.
     Checklist(Vec<(String, bool)>),
+    /// What was concluded, and the plan as it now stands: the text is shown
+    /// where the call is, the items replace the list a person keeps in view.
+    Progress {
+        text: String,
+        items: Vec<(String, bool)>,
+    },
 }
 
 /// One replacement in a file, for showing.

@@ -111,7 +111,13 @@ impl Asker<'_> {
             spec.effect == Effect::Observe || (spec.effect == Effect::Execute && read_only::is_read_only(&command));
         if !reads {
             if self.read_only {
-                return Some(Admission::Refuse("This step only reads: no edits, and only read-only commands.".into()));
+                let why = if command.is_empty() { None } else { read_only::obstacle(&command) };
+                return Some(Admission::Refuse(match why {
+                    Some(why) => format!(
+                        "This step only reads: no edits, and only read-only commands; {why}. Print to the output instead of a file, or use `matches` or `literals`."
+                    ),
+                    None => "This step only reads: no edits, and only read-only commands.".into(),
+                }));
             }
             if self.io.mode() == Mode::Plan {
                 return Some(Admission::Refuse(

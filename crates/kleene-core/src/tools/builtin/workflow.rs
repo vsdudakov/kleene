@@ -82,9 +82,11 @@ pub fn plan(args: &serde_json::Value, context: &mut CallContext) -> Outcome {
 /// Whether `quote` is words of `text`: the same characters, however its
 /// spaces and line breaks were written down. A quote of several lines may
 /// pick its lines out of the text (some of a listing, an elision between
-/// them): then every line of it must be there.
+/// them): then every line of it must be there, a short one as a whole line
+/// (`ui` out of a directory listing), since a few letters occur anywhere.
 fn quotes(text: &str, quote: &str) -> bool {
     let squeeze = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let whole_lines: Vec<String> = text.lines().map(squeeze).collect();
     let text = squeeze(text);
     let whole = squeeze(quote);
     if whole.is_empty() {
@@ -94,7 +96,12 @@ fn quotes(text: &str, quote: &str) -> bool {
         return true;
     }
     let lines: Vec<String> = quote.lines().map(squeeze).filter(|l| !l.chars().all(|c| c == '.' || c == '…')).collect();
-    lines.len() > 1 && lines.iter().all(|line| line.chars().count() >= 4 && text.contains(line))
+    lines.len() > 1
+        && lines.iter().all(
+            |line| {
+                if line.chars().count() >= 4 { text.contains(line) } else { whole_lines.contains(line) }
+            },
+        )
 }
 
 pub fn assess(args: &serde_json::Value, context: &mut CallContext) -> Outcome {
@@ -133,6 +140,12 @@ pub fn assess(args: &serde_json::Value, context: &mut CallContext) -> Outcome {
         let cited = state.observations.iter().find(|o| o.id == evidence.call_id);
         let quoted = |o: &&Observation| quotes(&o.text, &evidence.quote);
         let Some(observed) = cited.filter(quoted).or_else(|| state.observations.iter().find(quoted)) else {
+            // Only a completion rests on its quotes. An assessment that goes
+            // on looking loses the evidence it misquoted, and its step stays
+            // open: refusing it costs a turn and teaches nothing.
+            if !done {
+                continue;
+            }
             let Some(cited) = cited else {
                 return Outcome::failed(format!(
                     "Unknown evidence call {}. Use an observation call_id, not a tool name. Available: {}",
@@ -140,12 +153,18 @@ pub fn assess(args: &serde_json::Value, context: &mut CallContext) -> Outcome {
                     state.observations.iter().map(|o| format!("{} ({})", o.id, o.tool)).collect::<Vec<_>>().join(", ")
                 ));
             };
-            return Outcome::failed(format!(
+            // The excerpt is the model's to copy from; the person is told
+            // only that the quote was refused.
+            let refusal = Outcome::failed(format!(
                 "The quote does not occur in observation {} ({}) or in any other. Copy one short contiguous substring; do not reorder lines or replace newlines with literal backslash-n. Observed source excerpt:\n{}",
                 cited.id,
                 cited.tool,
                 cited.text.chars().take(1200).collect::<String>()
             ));
+            return Outcome {
+                view: ToolView::Summary(format!("Refused: a quote is not in the {} output it cites", cited.tool)),
+                ..refusal
+            };
         };
         quoted_ids.push(observed.id.clone());
         // A command that exits nonzero is an observation like any other (a
@@ -204,7 +223,8 @@ pub fn assess(args: &serde_json::Value, context: &mut CallContext) -> Outcome {
         if report.next.is_empty() { String::new() } else { format!("\n{}", report.next) }
     );
     state.report = Some(report);
-    Outcome::done(text.clone(), ToolView::Summary(text))
+    let items = state.steps.iter().enumerate().map(|(i, step)| (step.clone(), state.covered.contains(&i))).collect();
+    Outcome::done(text.clone(), ToolView::Progress { text, items })
 }
 
 #[cfg(test)]
@@ -249,6 +269,16 @@ mod tests {
         assert!(!rejected.ok);
         assert!(rejected.for_model.contains("observation r (git__status)"));
         assert!(rejected.for_model.contains("head abc"));
+        assert!(
+            matches!(&rejected.view, ToolView::Summary(shown) if !shown.contains("head abc")),
+            "the excerpt is the model's"
+        );
+        // A step with evidence is ticked in the plan a person keeps in view.
+        let partly =
+            json!({"outcome":"continue","conclusion":"One","evidence":[evidence(0, "r", "abc")],"next":"The rest"});
+        let ToolView::Progress { items, .. } = assess(&partly, &mut context).view else { panic!("no progress") };
+        assert_eq!(items.iter().map(|(_, done)| *done).collect::<Vec<_>>(), [true, false]);
+        context.investigation.observations.push(observation("s", "git__status", Effect::Observe, true, "head abc"));
         let missing = assess(&report(json!([evidence(0, "r", "abc")])), &mut context);
         assert!(!missing.ok);
         assert!(missing.for_model.contains(&format!("1: {}", context.investigation.steps[1])));
@@ -267,6 +297,8 @@ mod tests {
         assert!(assess(&report(mixed), &mut context).ok);
         // Lines picked out of a listing, with an elision, are each its words.
         assert!(quotes("src/a.rs\nsrc/b.rs\nsrc/c.rs\n", "src/c.rs\n...\nsrc/a.rs"));
+        assert!(quotes("api\nui\naccount.rs\ntranslate.rs\n", "ui\ntranslate.rs"), "a short whole line");
+        assert!(!quotes("build\naccount.rs\n", "ui\naccount.rs"), "a short line is not found inside a word");
         assert!(!quotes("src/a.rs\nsrc/b.rs\n", "src/a.rs\nsrc/z.rs") && !quotes("abc", "...") && !quotes("abc", " "));
         let invented = json!([evidence(0, "source", "price * quantity"), evidence(1, "run", "left 855")]);
         let refused = assess(&report(invented), &mut context);

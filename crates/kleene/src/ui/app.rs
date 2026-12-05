@@ -769,7 +769,9 @@ fn track(ui: &mut AgentUi, e: &Event) {
             if let Some(b) = &mut ui.busy {
                 b.tool = None;
             }
-            if let kleene_core::tools::ToolView::Checklist(items) = view {
+            if let kleene_core::tools::ToolView::Checklist(items)
+            | kleene_core::tools::ToolView::Progress { items, .. } = view
+            {
                 ui.tasks.clone_from(items);
             }
         }

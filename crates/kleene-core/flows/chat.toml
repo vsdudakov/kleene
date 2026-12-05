@@ -34,9 +34,20 @@ contract = { inputs = "Work performed, actual tool results and the reason progre
 tools = []
 max_tokens = 4096
 
+# A question looked into for long enough: what was found is the answer.
+[states.conclude]
+step = "model"
+contract = { inputs = "The person's question and the tool results above.", action = "Answer the question from what was observed.", outputs = "The answer in the person's language, the result first: each item found with its file path and line. Then, briefly, what was not checked. Do not describe the search or call it unfinished work. No tool calls." }
+tools = []
+max_tokens = 4096
+
 [[rules]]
 from = "context"
 to = "work"
+
+[[rules]]
+from = "conclude"
+to = "done"
 
 [[rules]]
 from = "work"
@@ -71,6 +82,19 @@ from = "work"
 when = "model.called_tools & task.changes & edits == 0 & (since_edit == 15 | since_edit == 30)"
 to = "work"
 note = "You have looked around for a while without changing anything. You know enough to start: make the first change the task asks for now, then continue; or, if something blocks you, say what it is."
+
+# A question, and looking that does not end: answer with what there is.
+[[rules]]
+from = "work"
+when = "model.called_tools & !task.changes & !task.operation & edits == 0 & since_edit >= 60"
+to = "conclude"
+note = "Stop looking. Answer the question now from what you found."
+
+[[rules]]
+from = "work"
+when = "model.called_tools & !task.changes & !task.operation & edits == 0 & (since_edit == 15 | since_edit == 30 | since_edit == 45)"
+to = "work"
+note = "You have looked for a while. If what you have answers the question, answer now with file paths and lines. If not, name the one thing still missing and get exactly that with the next call; do not read again what you have read."
 
 [[rules]]
 from = "work"

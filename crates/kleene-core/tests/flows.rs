@@ -223,6 +223,33 @@ fn automatic_routing_uses_the_models_choice_instead_of_request_keywords() {
     assert!(seen.lock().unwrap()[1].messages.iter().any(|m| m["content"] == "please review changes"));
 }
 
+#[test]
+fn a_question_about_the_repository_is_one_turn_with_reading_tools() {
+    let tmp = tempfile::tempdir().unwrap();
+    fs::write(tmp.path().join("labels.rs"), "pub const SAVE: &str = \"Save\";\n").unwrap();
+    let (mut session, seen) = session(
+        tmp.path(),
+        "true",
+        vec![
+            Reply {
+                tool_calls: vec![call("route", "choose_flow", &json!({"flow": "explore", "project": "current"}))],
+                ..Reply::default()
+            },
+            Reply { tool_calls: vec![call("look", "read", &json!({"path": "labels.rs"}))], ..Reply::default() },
+            Reply { content: "labels.rs:1 holds \"Save\".".into(), ..Reply::default() },
+        ],
+    );
+    let mut io = Recorder::default();
+    let result = session.run("auto", "which labels are there?", &mut io, &Interrupt::default());
+    assert_eq!((result.flow.as_str(), result.status), ("chat", Status::Done));
+    assert_eq!(result.answer, "labels.rs:1 holds \"Save\".");
+    // No plan and no assessment stand between the question and the answer.
+    assert_eq!(result.stats.model_calls, 3);
+    let offered = seen.lock().unwrap()[1].tools.to_string();
+    assert!(offered.contains("\"matches\"") && offered.contains("\"shell\""));
+    assert!(!offered.contains("\"edit\"") && !offered.contains("\"write\""), "a question changes no file");
+}
+
 fn review_session(replies: Vec<Reply>) -> (tempfile::TempDir, Session, Seen) {
     let tmp = tempfile::tempdir().unwrap();
     assert!(std::process::Command::new("git").args(["init", "-q"]).current_dir(tmp.path()).status().unwrap().success());

@@ -9,6 +9,10 @@ use crate::tools::{Effect, Outcome};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
+/// Output shorter than this says too little to tell a repeat by (`(no
+/// output)`, one path).
+const SAME_OUTPUT_FROM: usize = 200;
+
 impl Engine<'_> {
     /// One tool call, start to end; returns what the model is told.
     pub(super) fn call_tool(&mut self, call: &ToolCall, step: &ModelStep, run: &mut Run<'_>) -> String {
@@ -65,6 +69,21 @@ impl Engine<'_> {
         }
         if !outcome.ok {
             run.facts.set("tool.failed");
+        }
+        // The same output a second time, with nothing changed in between, is
+        // looking that finds nothing new, however the call was worded (`sed`
+        // over the lines `read` showed, a grep with one more filter).
+        let looks = spec.as_ref().is_some_and(|s| s.effect == Effect::Observe)
+            || (call.name == "shell" && crate::tools::read_only::is_read_only(command));
+        if looks
+            && outcome.ok
+            && !call.name.contains("__")
+            && outcome.for_model.len() >= SAME_OUTPUT_FROM
+            && !run.seen_calls.insert(format!("output:{}", outcome.for_model))
+        {
+            run.facts.set("loop.detected");
+            run.facts.count("loops", 1);
+            outcome.for_model.push_str("\nThis is the same output an earlier call gave: it adds nothing. Use what you have, or look for what is actually missing.");
         }
         if run.context.new_source == Some(false) {
             run.facts.set("loop.detected");

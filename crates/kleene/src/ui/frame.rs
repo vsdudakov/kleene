@@ -114,7 +114,7 @@ pub fn frame(v: &View<'_>) -> super::live::Frame {
         rows.extend(crate::render::checklist(&v.tasks));
     }
     if let Some(b) = v.busy {
-        rows.extend(busy_rows(b, v.tick, width));
+        rows.extend(busy_rows(b, &v.tasks, v.tick, width));
     }
     for text in v.queued.iter().take(MOST_QUEUED) {
         let first = text.lines().next().unwrap_or_default();
@@ -151,7 +151,17 @@ pub fn frame(v: &View<'_>) -> super::live::Frame {
     super::live::Frame { rows, cursor }
 }
 
-fn busy_rows(b: &Busy, tick: usize, width: usize) -> Vec<Line> {
+/// How far the task list is: `2/5 · 40% · `, or nothing without a list. It
+/// counts steps finished, which is all that is known of the work left.
+fn progress(tasks: &[(String, bool)]) -> String {
+    if tasks.is_empty() {
+        return String::new();
+    }
+    let done = tasks.iter().filter(|(_, done)| *done).count();
+    format!("{done}/{} · {}% · ", tasks.len(), done * 100 / tasks.len())
+}
+
+fn busy_rows(b: &Busy, tasks: &[(String, bool)], tick: usize, width: usize) -> Vec<Line> {
     let mut rows = Vec::new();
     let waiting = b.waiting_since.is_some();
     if let Some(tool) = &b.tool {
@@ -176,7 +186,7 @@ fn busy_rows(b: &Busy, tick: usize, width: usize) -> Vec<Line> {
     let tokens = render::thousands(b.earlier_tokens + b.tokens).to_lowercase();
     let mut line = Line::styled(format!("{} ", SPINNER[tick % SPINNER.len()]), style::fg(style::accent()));
     line.push(verb, style::fg(style::accent()));
-    line.push(format!(" ({secs}s · ↓ {tokens} tokens · esc to interrupt)"), style::dim());
+    line.push(format!(" ({}{secs}s · ↓ {tokens} tokens · esc to interrupt)", progress(tasks)), style::dim());
     rows.push(line.truncated(width));
     rows.push(Line::default());
     rows
@@ -414,7 +424,8 @@ mod tests {
         busy.started = Instant::now().checked_sub(Duration::from_secs(10)).unwrap();
         busy.waiting_since = Instant::now().checked_sub(Duration::from_secs(4));
         assert_eq!(busy.working().as_secs(), 6);
-        let rows = busy_rows(&busy, 0, 80);
+        let rows = busy_rows(&busy, &[], 0, 80);
+        assert_eq!(progress(&[("a".into(), true), ("b".into(), false), ("c".into(), false)]), "1/3 · 33% · ");
         assert_eq!(rows[0].text(), "⏸ Waiting for your answer… (6s working)");
         busy.answered();
         assert_eq!(busy.waited.as_secs(), 4);

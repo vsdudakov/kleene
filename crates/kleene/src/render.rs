@@ -127,6 +127,11 @@ pub fn view_lines(view: &ToolView, ok: bool) -> Vec<Line> {
         }
         ToolView::Diff(diff) => diff_lines(diff),
         ToolView::Checklist(items) => checklist(items),
+        ToolView::Progress { text, .. } => text
+            .lines()
+            .enumerate()
+            .map(|(i, line)| result_line(if i == 0 { RESULT_MARK } else { UNDER }, line, tone))
+            .collect(),
     }
 }
 
