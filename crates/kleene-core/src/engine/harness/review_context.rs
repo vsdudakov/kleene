@@ -225,6 +225,9 @@ impl ReviewContext {
     }
 }
 
+/// Characters of context a review keeps free of imported source.
+const DEPENDENCY_HEADROOM: usize = 24_000;
+
 impl Engine<'_> {
     pub(super) fn collect_review_context(&mut self, run: &mut Run<'_>) -> Result<(), Stop> {
         self.emit(run, Event::ToolStarted { title: "Collect context".into() });
@@ -282,7 +285,18 @@ impl Engine<'_> {
                     .map_err(Stop::Stuck)?;
                 run.context.saw(path);
             }
-            self.supply_review_dependencies(&targets, &mut run.review_context, run.conversation, &mut room)?;
+            // What the targets import fills what is left, short of the
+            // brim: the notes on what was left out and the step's own
+            // instruction still have to fit, or the review stops before it
+            // has asked the model anything.
+            let mut for_dependencies = room.saturating_sub(DEPENDENCY_HEADROOM);
+            self.supply_review_dependencies(
+                &targets,
+                &mut run.review_context,
+                run.conversation,
+                &mut for_dependencies,
+            )?;
+            room = room.min(for_dependencies + DEPENDENCY_HEADROOM);
             run.review_context.initialized = true;
         }
         let needs = if run.review_context.pending.is_empty() {

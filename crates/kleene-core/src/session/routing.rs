@@ -197,7 +197,9 @@ impl Session {
             Err(e) => return failed("chat", &e.to_string(), io),
         };
         if let Some(Step::Model(work)) = flow.states.get_mut("work") {
-            work.tools.retain(|tool| !matches!(tool.as_str(), "edit" | "write"));
+            // Nor does it hand the question to other agents: a small model
+            // asked to find strings started twenty-nine file reviews.
+            work.tools.retain(|tool| !matches!(tool.as_str(), "edit" | "write" | "start_agent" | "agent_result"));
         }
         self.run_flow(&flow, task, None, io, interrupt, None)
     }

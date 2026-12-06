@@ -248,6 +248,7 @@ fn a_question_about_the_repository_is_one_turn_with_reading_tools() {
     let offered = seen.lock().unwrap()[1].tools.to_string();
     assert!(offered.contains("\"matches\"") && offered.contains("\"shell\""));
     assert!(!offered.contains("\"edit\"") && !offered.contains("\"write\""), "a question changes no file");
+    assert!(!offered.contains("\"start_agent\""), "and starts no agents");
 }
 
 /// A person who answers a question with these words.

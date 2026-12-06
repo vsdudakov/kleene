@@ -49,7 +49,7 @@ tools = []
 read_only = true
 effort = "high"
 max_tokens = 8192
-budget = 65536
+budget = 131072
 
 [states.files]
 step = "harness:review_files"
