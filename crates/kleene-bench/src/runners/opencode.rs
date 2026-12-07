@@ -1,4 +1,5 @@
-//! `OpenCode`: `opencode run --agent <name> --auto --format json "<task>"` in the copy.
+//! `OpenCode`: `opencode run --standalone --agent <name> --auto --format json "<task>"` in the copy.
+//! Its own server for each run: the shared background service is state from other sessions.
 
 use super::{AgentRun, Runner, prompt};
 use crate::record::Metrics;
@@ -72,7 +73,7 @@ impl Runner for OpenCode {
     fn run(&self, task: &Task, dir: &Path, timeout: Duration) -> AgentRun {
         let text = prompt(task);
         let model = std::env::var("KLEENE_BENCH_OPENCODE_MODEL").ok();
-        let mut args = vec!["run", "--agent", &self.agent, "--auto", "--archived", "--format", "json"];
+        let mut args = vec!["run", "--standalone", "--agent", &self.agent, "--auto", "--archived", "--format", "json"];
         if let Some(model) = &model {
             args.extend(["--model", model]);
         }

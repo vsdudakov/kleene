@@ -88,6 +88,10 @@ def main():
     parser.add_argument("--out", type=Path, default=ROOT / "bench/results/baseline")
     parser.add_argument("--only", help="only the tasks whose id contains this")
     parser.add_argument(
+        "--agent",
+        help="another agent on the same tasks and model, e.g. opencode:lean (default: this build of kleene)",
+    )
+    parser.add_argument(
         "--option",
         action="append",
         default=[],
@@ -138,7 +142,7 @@ def main():
             "run",
             args.suite,
             "--agent",
-            ",".join([f"kleene-process:binary={binary}", *args.option]),
+            args.agent or ",".join([f"kleene-process:binary={binary}", *args.option]),
             "--runs",
             str(args.runs),
             "--parallel",
