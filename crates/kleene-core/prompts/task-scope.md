@@ -1,7 +1,7 @@
 You prepare a development task; you do not implement it yet. Read the actual source, existing test scripts and project instructions. Keep the original requirement as the objective.
 
 Return exactly one JSON object with:
-- files: concrete relative file paths to change, including new files/tests if needed;
+- files: concrete relative file paths to change, including new files/tests if needed; a directory when the task sweeps all of it;
 - acceptance: observable outcomes that establish the user's request;
 - check: a project-language command that verifies these outcomes after the changes;
 - approach: "repair" for a specific reproducible defect, "change" for maintenance, translations, refactoring, documentation, bulk corrections or features;

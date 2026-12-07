@@ -1,7 +1,6 @@
 //! Read-only task intake. An inferred project-wide test is not a task specification.
 use super::{Interrupt, Io, Model, RunResult, Session, Status};
 use crate::{
-    artifacts::snapshot::Snapshot,
     flow::{StageContract, Step, Target},
     subprocess::Error,
 };
@@ -21,9 +20,10 @@ impl ChangePlan {
             ));
         }
         for path in &self.files {
-            let (_, full) = crate::workspace::paths::contained(root, path).map_err(Error)?;
-            if full.is_dir() || crate::artifacts::snapshot::generated_path(path) {
-                return Err(Error(format!("Task scope must name source files: {path}")));
+            // A directory is a scope too: a sweep does not know its files beforehand.
+            crate::workspace::paths::contained(root, path).map_err(Error)?;
+            if crate::artifacts::snapshot::generated_path(path) {
+                return Err(Error(format!("Task scope must name source, not generated output: {path}")));
             }
         }
         Ok(())
@@ -36,8 +36,7 @@ impl Session {
         io: &mut dyn Io,
         interrupt: &Interrupt,
         model: &dyn Model,
-    ) -> Result<(ChangePlan, RunResult), Error> {
-        let before = Snapshot::capture(&self.config.root).map_err(|e| Error(e.to_string()))?;
+    ) -> Result<(Result<ChangePlan, Error>, RunResult), Error> {
         // Reuse the discovery FSM; keep a single source of tool and progress rules.
         let mut flow = self.library.flow("implement", &self.tools.names()).map_err(|e| Error(e.to_string()))?;
         flow.name = "task-scope".into();
@@ -66,16 +65,37 @@ impl Session {
                 });
             }
         }
+        // Every step is read-only, so what changes in the tree meanwhile is the person's doing.
         let result = self.run_flow(&flow, task, None, io, interrupt, Some(model));
-        if result.status != Status::Done {
-            return Err(Error(result.reason.unwrap_or_else(|| "Task scope was not established".into())));
-        }
-        if Snapshot::capture(&self.config.root).map_err(|e| Error(e.to_string()))?.id != before.id {
-            return Err(Error("Task intake modified source before accepting a plan".into()));
-        }
-        let plan: ChangePlan =
-            serde_json::from_str(result.answer.trim()).map_err(|e| Error(format!("Invalid task plan: {e}")))?;
-        plan.validate(&self.config.root)?;
+        let plan = if result.status == Status::Done {
+            serde_json::from_str::<ChangePlan>(result.answer.trim())
+                .map_err(|e| Error(format!("Invalid task plan: {e}")))
+                .and_then(|plan| plan.validate(&self.config.root).map(|()| plan))
+        } else {
+            Err(Error(result.reason.clone().unwrap_or_else(|| "Task scope was not established".into())))
+        };
         Ok((plan, result))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_scope_may_name_a_directory_and_never_generated_output() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("app/src/ui")).unwrap();
+        let plan = |file: &str| ChangePlan {
+            files: vec![file.into()],
+            acceptance: vec!["every label reads in Russian".into()],
+            check: "cargo test i18n".into(),
+            approach: Approach::Change,
+            reason: "the catalog test covers the labels".into(),
+        };
+        assert!(plan("app/src/ui/").validate(dir.path()).is_ok());
+        assert!(plan("app/src/ui/new.rs").validate(dir.path()).is_ok());
+        assert!(plan("target/debug/app").validate(dir.path()).is_err());
+        assert!(plan("../elsewhere").validate(dir.path()).is_err());
     }
 }

@@ -219,7 +219,7 @@ impl Executor for Host<'_> {
         mut receipt: Receipt,
         expected: &Snapshot,
     ) -> Result<Observation, Error> {
-        let before = Snapshot::capture(&self.session.config.root).map_err(|e| Error(e.to_string()))?;
+        let mut before = Snapshot::capture(&self.session.config.root).map_err(|e| Error(e.to_string()))?;
         if before.id != expected.id {
             return Err(Error("Task inputs changed between subprocesses; verification must restart".into()));
         }
@@ -238,10 +238,18 @@ impl Executor for Host<'_> {
                             self.model,
                         )?;
                         absorb(self.result, &child);
+                        let plan = plan?;
                         self.io.emit(Event::Note {
                             tone: Tone::Info,
                             text: format!("Task scope: {}. Check: {}", plan.files.join(", "), plan.check),
                         });
+                        // Nothing of the task is written yet: what the person changed while
+                        // the scope was read is where the task starts, not part of its patch.
+                        let now = Snapshot::capture(&self.session.config.root).map_err(|e| Error(e.to_string()))?;
+                        if now.id != before.id {
+                            self.base = now.clone();
+                            before = now;
+                        }
                         let command = plan.check.clone();
                         receipt.plan = Some(plan);
                         command
