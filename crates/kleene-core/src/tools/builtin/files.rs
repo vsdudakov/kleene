@@ -275,7 +275,13 @@ impl Builtin {
         };
         // A test file may grow (new tests, imports, cases) but no line of it
         // may change, move or go: adding a test weakens none.
-        if PROTECTED_TESTS.iter().any(|g| glob_match(g, &path)) && !own && !only_adds(&text, &applied.text) {
+        // A test not yet committed is work in progress: an earlier turn's own
+        // test changes with the code it tests. The named globs above still hold.
+        if PROTECTED_TESTS.iter().any(|g| glob_match(g, &path))
+            && !own
+            && !only_adds(&text, &applied.text)
+            && !uncommitted(&self.root, &path)
+        {
             return Outcome::failed(format!(
                 "Refused: you may add tests to {path}, not change existing ones. Keep every line as it is and only insert new ones."
             ));
@@ -327,6 +333,21 @@ impl Builtin {
     }
 }
 
+/// Whether `path` is a file the repository's last commit does not hold.
+/// False where there is no repository or no commit: nothing says it is new.
+fn uncommitted(root: &Path, path: &str) -> bool {
+    let git = |args: &[&str]| {
+        std::process::Command::new("git")
+            .current_dir(root)
+            .args(args)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success())
+    };
+    git(&["rev-parse", "--verify", "--quiet", "HEAD"]) && !git(&["cat-file", "-e", &format!("HEAD:./{path}")])
+}
+
 fn lines_of(text: &str) -> Vec<String> {
     text.lines().map(String::from).collect()
 }
@@ -366,6 +387,35 @@ mod tests {
         assert!(!b.write(&serde_json::json!({"path": "src/new.ts", "content": "x"}), &mut cx).ok);
         // A test file this run wrote is its own to edit.
         assert!(b.edit(&serde_json::json!({"path": "tests/more.test.ts", "old": "x", "new": "y"}), &cx).ok);
+    }
+
+    #[test]
+    fn a_test_not_yet_committed_may_change_and_a_committed_or_named_one_may_not() {
+        let tmp = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            let done = std::process::Command::new("git")
+                .current_dir(tmp.path())
+                .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
+        };
+        fs::create_dir_all(tmp.path().join("tests")).unwrap();
+        for name in ["old", "new", "named"] {
+            fs::write(tmp.path().join(format!("tests/test_{name}.py")), "assert a() == 1\n").unwrap();
+        }
+        git(&["init", "-q"]);
+        git(&["add", "tests/test_old.py"]);
+        git(&["commit", "-q", "-m", "start"]);
+        let b = tester(tmp.path(), vec!["tests/test_named.py".into()]);
+        let cx = CallContext::new(crate::interrupt::Interrupt::default());
+        let change = |name: &str| {
+            b.edit(&serde_json::json!({"path": format!("tests/test_{name}.py"), "old": "== 1", "new": "== 2"}), &cx).ok
+        };
+        assert!(change("new"));
+        assert!(!change("old"));
+        assert!(!change("named"));
     }
 
     #[test]

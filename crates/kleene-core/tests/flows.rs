@@ -1912,15 +1912,18 @@ fn a_large_child_with_an_empty_index_receives_complete_source_before_analysis() 
 }
 
 #[test]
-fn unresolved_paths_stop_before_another_analysis_call() {
-    let (_tmp, mut session, seen) = review_session(vec![Reply {
+fn an_unresolved_path_is_said_once_and_stops_the_review_when_asked_again() {
+    let need = || Reply {
         content: r#"Need: {"path":"missing.rs","start":1,"end":10,"reason":"verify rollback"}"#.into(),
         ..Reply::default()
-    }]);
+    };
+    let (_tmp, mut session, seen) = review_session(vec![need(), need()]);
     let result = session.run("review", "Review changes", &mut Recorder::default(), &Interrupt::default());
     assert_eq!(result.status, Status::Stuck);
     assert!(result.reason.unwrap().contains("missing.rs"));
-    assert_eq!(seen.lock().unwrap().len(), 1);
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 2);
+    assert!(json!(seen[1].messages).to_string().contains("Unresolved: "), "the model is told what was not found");
 }
 
 #[test]

@@ -309,20 +309,51 @@ impl Engine<'_> {
         };
         let mut resolved = Vec::new();
         for need in needs {
-            let request = need.request().map_err(Stop::Stuck)?;
+            // A request that names nothing findable is the model's slip, not
+            // the end of the review: it is told once and goes on with the
+            // source it has. The same request again is no progress.
+            let asked = need.to_string();
+            let unresolved = |run: &mut Run, why: String| {
+                if !run.review_context.acknowledged.insert(format!("unresolved:{asked}")) {
+                    return Err(Stop::Stuck(why));
+                }
+                run.conversation.push_user(&format!(
+                    "Unresolved: {asked}. {why}. Conclude from the source above and say this premise was not verified, or request an exact path with a line range once."
+                ));
+                Ok(())
+            };
+            let request = match need.request() {
+                Ok(request) => request,
+                Err(why) => {
+                    unresolved(run, why)?;
+                    continue;
+                }
+            };
             let locations = if let Some(path) = request.path {
                 vec![(path, request.start.unwrap_or(1), request.end)]
             } else {
-                self.review_symbol(request.symbol.as_deref().unwrap_or_default())?
+                match self.review_symbol(request.symbol.as_deref().unwrap_or_default()) {
+                    Ok(locations) => locations,
+                    Err(Stop::Stuck(why)) => {
+                        unresolved(run, why)?;
+                        continue;
+                    }
+                    Err(stop) => return Err(stop),
+                }
             };
             for (path, first, last) in locations {
                 if self.interrupt.is_raised() {
                     return Err(Stop::Cancelled);
                 }
-                let (novel, key) = run
-                    .review_context
-                    .supply(run.conversation, &self.config.root, &path, first, last, &mut room)
-                    .map_err(Stop::Stuck)?;
+                let supplied =
+                    run.review_context.supply(run.conversation, &self.config.root, &path, first, last, &mut room);
+                let (novel, key) = match supplied {
+                    Ok(supplied) => supplied,
+                    Err(why) => {
+                        unresolved(run, why)?;
+                        continue;
+                    }
+                };
                 if !novel && !run.review_context.acknowledged.insert(key.clone()) {
                     return Err(Stop::Stuck(format!(
                         "No evidence progress: {path}:{first} was already supplied and referenced; unresolved premise: {}",

@@ -105,7 +105,7 @@ fn quotes(text: &str, quote: &str) -> bool {
 }
 
 pub fn assess(args: &serde_json::Value, context: &mut CallContext) -> Outcome {
-    let report: Report = match serde_json::from_value(args.clone()) {
+    let mut report: Report = match serde_json::from_value(args.clone()) {
         Ok(report) => report,
         Err(e) => return Outcome::failed(format!("Invalid assessment: {e}")),
     };
@@ -116,7 +116,8 @@ pub fn assess(args: &serde_json::Value, context: &mut CallContext) -> Outcome {
     if state.steps.is_empty() || report.conclusion.trim().is_empty() {
         return Outcome::failed("An accepted plan and an explicit conclusion are required.");
     }
-    let done = matches!(report.outcome, Decision::Done);
+    let mut done = matches!(report.outcome, Decision::Done);
+    let blocked = matches!(report.outcome, Decision::Blocked);
     if !done && report.next.trim().is_empty() {
         return Outcome::failed("Give the next discriminating question or the reason work cannot continue.");
     }
@@ -180,6 +181,13 @@ pub fn assess(args: &serde_json::Value, context: &mut CallContext) -> Outcome {
         }
         covered.insert(evidence.step);
     }
+    // Blocked over a doubt, with every planned step observed and what was
+    // written read back: the work is done, and the doubt is what the answer
+    // says was not verified.
+    if blocked && covered.len() == state.steps.len() && read_back(state, &quoted_ids) {
+        report.outcome = Decision::Done;
+        done = true;
+    }
     let mut uncited = String::new();
     if done && covered.len() != state.steps.len() {
         let missing = state
@@ -197,20 +205,10 @@ pub fn assess(args: &serde_json::Value, context: &mut CallContext) -> Outcome {
         }
         uncited = format!("\nPlan steps without a cited observation:\n{missing}");
     }
-    if done
-        && let Some(last_write) =
-            state.observations.iter().rposition(|o| o.tool.contains("__") && o.effect != Effect::Observe)
-    {
-        let verified = quoted_ids.iter().any(|id| {
-            state.observations.iter().enumerate().any(|(i, o)| {
-                i > last_write && &o.id == id && o.tool.contains("__") && o.effect == Effect::Observe && o.ok
-            })
-        });
-        if !verified {
-            return Outcome::failed("Verify the resulting state with an independent MCP read after the last mutation.");
-        }
+    if done && !read_back(state, &quoted_ids) {
+        return Outcome::failed("Verify the resulting state with an independent MCP read after the last mutation.");
     }
-    if !matches!(report.outcome, Decision::Blocked) && state.observations.len() == state.assessed {
+    if !blocked && state.observations.len() == state.assessed {
         return Outcome::failed(
             "No new observations since the previous assessment; obtain evidence or report blocked.",
         );
@@ -225,6 +223,23 @@ pub fn assess(args: &serde_json::Value, context: &mut CallContext) -> Outcome {
     state.report = Some(report);
     let items = state.steps.iter().enumerate().map(|(i, step)| (step.clone(), state.covered.contains(&i))).collect();
     Outcome::done(text.clone(), ToolView::Progress { text, items })
+}
+
+/// Whether the evidence quotes a service read made after the last service
+/// write; true where nothing was written.
+fn read_back(state: &Investigation, quoted_ids: &[String]) -> bool {
+    let Some(last_write) =
+        state.observations.iter().rposition(|o| o.tool.contains("__") && o.effect != Effect::Observe)
+    else {
+        return true;
+    };
+    quoted_ids.iter().any(|id| {
+        state
+            .observations
+            .iter()
+            .enumerate()
+            .any(|(i, o)| i > last_write && &o.id == id && o.tool.contains("__") && o.effect == Effect::Observe && o.ok)
+    })
 }
 
 #[cfg(test)]
@@ -347,5 +362,18 @@ mod tests {
         assert!(!assess(&report("done"), &mut context).ok);
         assert!(!assess(&report("continue"), &mut context).ok);
         assert!(assess(&report("blocked"), &mut context).ok);
+        assert!(matches!(context.investigation.report.as_ref().unwrap().outcome, Decision::Blocked));
+    }
+    #[test]
+    fn blocked_over_a_doubt_with_every_step_observed_is_done() {
+        let mut context = context();
+        let steps = context.investigation.steps.len();
+        context.investigation.observations.push(observation("seen", "read", Effect::Observe, true, "price + quantity"));
+        let items = (0..steps).map(|step| evidence(step, "seen", "price + quantity")).collect::<Vec<_>>();
+        let report = json!({"outcome":"blocked","conclusion":"Sum, not product", "evidence":items,"next":"The test was not run"});
+        let out = assess(&report, &mut context);
+        assert!(out.ok, "{}", out.for_model);
+        assert!(matches!(context.investigation.report.as_ref().unwrap().outcome, Decision::Done));
+        assert!(out.for_model.contains("The test was not run"));
     }
 }

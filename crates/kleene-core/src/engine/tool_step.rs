@@ -324,9 +324,16 @@ impl Engine<'_> {
     /// The files the `--protect` globs hold, with their bytes.
     pub(super) fn protected_files(&self) -> BTreeMap<String, Vec<u8>> {
         let root = &self.config.root;
-        super::samples::walk(root, root)
+        let named = super::samples::walk(root, root)
             .into_iter()
             .filter(|f| self.config.protect.iter().any(|g| crate::workspace::paths::glob_match(g, f)))
+            .collect::<Vec<_>>();
+        // What the repository ignores is output (a build's test reports under
+        // `build/…/test/`), not an input a check must leave alone.
+        let ignored = ignored_by_git(root, &named);
+        named
+            .into_iter()
+            .filter(|f| !ignored.contains(f))
             .filter_map(|f| std::fs::read(root.join(&f)).ok().map(|bytes| (f, bytes)))
             .collect()
     }
@@ -593,9 +600,50 @@ fn signature(call: &ToolCall, args: &Value) -> String {
     format!("{}:{args}", call.name)
 }
 
+/// Those of `paths` the repository's ignore rules cover; none where there
+/// is no repository.
+fn ignored_by_git(root: &std::path::Path, paths: &[String]) -> std::collections::BTreeSet<String> {
+    use std::io::Write as _;
+    use std::process::{Command, Stdio};
+    if paths.is_empty() {
+        return std::collections::BTreeSet::default();
+    }
+    let Ok(mut git) = Command::new("git")
+        .current_dir(root)
+        .args(["check-ignore", "-z", "--stdin"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return std::collections::BTreeSet::default();
+    };
+    // Written from another thread: git answers while it still reads.
+    let input = paths.join("\0");
+    let writer = git.stdin.take().map(|mut stdin| std::thread::spawn(move || stdin.write_all(input.as_bytes())));
+    let output = git.wait_with_output();
+    if let Some(writer) = writer {
+        let _ = writer.join();
+    }
+    output.map_or_else(
+        |_| std::collections::BTreeSet::default(),
+        |o| String::from_utf8_lossy(&o.stdout).split('\0').filter(|p| !p.is_empty()).map(str::to_owned).collect(),
+    )
+}
+
 #[cfg(test)]
 mod tests {
-    use super::search_of;
+    use super::{ignored_by_git, search_of};
+
+    #[test]
+    fn what_the_repository_ignores_is_told_from_what_it_tracks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = ["build/test-results/test/a.xml".to_string(), "src/test/a.kt".to_string()];
+        assert!(ignored_by_git(tmp.path(), &paths).is_empty(), "no repository ignores nothing");
+        std::process::Command::new("git").current_dir(tmp.path()).args(["init", "-q"]).output().unwrap();
+        std::fs::write(tmp.path().join(".gitignore"), "build/\n").unwrap();
+        assert_eq!(ignored_by_git(tmp.path(), &paths).into_iter().collect::<Vec<_>>(), [paths[0].clone()]);
+    }
 
     #[test]
     fn a_search_is_its_program_and_what_it_looks_for() {

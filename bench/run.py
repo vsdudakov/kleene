@@ -109,9 +109,12 @@ def main():
     # A Gradle wrapper runs the system `java`, which on macOS is a stub that
     # finds no runtime unless one is registered; Homebrew's own launchers set
     # JAVA_HOME themselves, so only wrapper builds (Kotlin) fail without it.
-    brew_jdk = Path("/opt/homebrew/opt/openjdk/libexec/openjdk.jdk/Contents/Home")
-    if "JAVA_HOME" not in env and brew_jdk.is_dir():
-        env["JAVA_HOME"] = str(brew_jdk)
+    # The fixtures build on JDK 17 (their Gradle cannot read a newer version
+    # number), so that one is taken first where it is installed.
+    for formula in ("openjdk@17", "openjdk"):
+        brew_jdk = Path(f"/opt/homebrew/opt/{formula}/libexec/openjdk.jdk/Contents/Home")
+        if "JAVA_HOME" not in env and brew_jdk.is_dir():
+            env["JAVA_HOME"] = str(brew_jdk)
     # Test repositories never need the user's commit signing agent.
     count = int(env.get("GIT_CONFIG_COUNT", "0"))
     env.update(
