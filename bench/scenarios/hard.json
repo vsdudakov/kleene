@@ -1,0 +1,47 @@
+{
+ "loop": [
+  "crates/kleene-core/src/engine/tool_step.rs",
+  "            && !run.seen_calls.insert(format!(\"output:{}\", outcome.for_model))",
+  "            && run.seen_calls.insert(format!(\"output:{}\", outcome.for_model))"
+ ],
+ "unresolved": [
+  "crates/kleene-core/src/engine/harness/review_context.rs",
+  "if !run.review_context.acknowledged.insert(format!(\"unresolved:{asked}\")) {",
+  "if run.review_context.acknowledged.insert(format!(\"unresolved:{asked}\")) {"
+ ],
+ "scope": [
+  "crates/kleene-core/src/workspace/isolated.rs",
+  "self.changes.keys().find(|path| !files.contains(path))",
+  "self.changes.keys().find(|path| files.contains(path))"
+ ],
+ "unchecked": [
+  "crates/kleene-core/flows/chat.toml",
+  "when = \"check.given & edits > 0 & !check.passes & !check.fails\"",
+  "when = \"check.given & edits > 0 & !check.passes & check.fails\""
+ ],
+ "background": [
+  "crates/kleene-core/src/tools/read_only.rs",
+  "                if c != ';' && chars.peek() == Some(&c) {\n                    chars.next();\n                } else if c == '&' {\n                    return None;\n                }",
+  "                if c != ';' && chars.peek() == Some(&c) {\n                    chars.next();\n                }"
+ ],
+ "committed": [
+  "crates/kleene-core/src/tools/builtin/files.rs",
+  "git(&[\"rev-parse\", \"--verify\", \"--quiet\", \"HEAD\"]) && !git(",
+  "git(&[\"rev-parse\", \"--verify\", \"--quiet\", \"HEAD\"]) || !git("
+ ],
+ "append": [
+  "crates/kleene-core/src/tools/read_only.rs",
+  "    if chars.peek() == Some(&'>') {\n        return false;\n    }\n",
+  ""
+ ],
+ "glob": [
+  "crates/kleene-core/src/workspace/paths.rs",
+  "    p[pi..].iter().all(|&c| c == '*')",
+  "    pi == p.len()"
+ ],
+ "read-back": [
+  "crates/kleene-core/src/tools/builtin/workflow.rs",
+  ".any(|(i, o)| i > last_write && &o.id == id",
+  ".any(|(i, o)| i >= last_write && &o.id == id"
+ ]
+}

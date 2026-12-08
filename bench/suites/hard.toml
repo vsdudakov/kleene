@@ -1,0 +1,96 @@
+# Harder tasks on a larger repository: kleene's own source at a pinned commit
+# (about 40 thousand lines), each with one planted defect. A fix's failing test
+# lives in another file than its cause; a spike gets a symptom, not a file; a
+# review gets a one-line diff in code whose rule it must know to judge.
+name = "hard"
+[defaults]
+repo = "{suite_dir}/../.."
+commit = "d62f02e"
+language = "rust"
+timeout = 900
+
+[[tasks]]
+id = "hard-fix-loop"
+kind = "fix"
+setup = "python3 -I {suite_dir}/../harness/plant.py loop"
+text = "The engine no longer notices a model reading the same lines again and again: an output it has already seen is not counted as a loop, and a new output is. Fix the cause."
+check = "CARGO_TARGET_DIR=${KLEENE_BENCH_TARGET:-/tmp/kleene-bench-hard-target} cargo test -q -p kleene-core --locked --test flows scope_discovery_hands_off_after_overlapping_reads"
+grade = "CARGO_TARGET_DIR=${KLEENE_BENCH_TARGET:-/tmp/kleene-bench-hard-target} cargo test -q -p kleene-core --locked --test flows scope_discovery_hands_off_after_overlapping_reads"
+protect = ["**/tests/**", "**/Cargo.toml", "**/Cargo.lock"]
+
+[[tasks]]
+id = "hard-fix-unresolved"
+kind = "fix"
+setup = "python3 -I {suite_dir}/../harness/plant.py unresolved"
+text = "In a review, a request for source that cannot be resolved must be explained to the model once, and stop the review only when the same request comes again. Now the review stops at the first such request. Fix the cause."
+check = "CARGO_TARGET_DIR=${KLEENE_BENCH_TARGET:-/tmp/kleene-bench-hard-target} cargo test -q -p kleene-core --locked --test flows an_unresolved_path_is_said_once"
+grade = "CARGO_TARGET_DIR=${KLEENE_BENCH_TARGET:-/tmp/kleene-bench-hard-target} cargo test -q -p kleene-core --locked --test flows an_unresolved_path_is_said_once"
+protect = ["**/tests/**", "**/Cargo.toml", "**/Cargo.lock"]
+
+[[tasks]]
+id = "hard-fix-scope"
+kind = "fix"
+setup = "python3 -I {suite_dir}/../harness/plant.py scope"
+text = "Isolated work units are refused for changing the very files they were given, and a change outside a unit's files goes through. Fix the cause."
+check = "CARGO_TARGET_DIR=${KLEENE_BENCH_TARGET:-/tmp/kleene-bench-hard-target} cargo test -q -p kleene-core --locked --test pipeline isolated_units_return_patches"
+grade = "CARGO_TARGET_DIR=${KLEENE_BENCH_TARGET:-/tmp/kleene-bench-hard-target} cargo test -q -p kleene-core --locked --test pipeline isolated_units_return_patches"
+protect = ["**/tests/**", "**/Cargo.toml", "**/Cargo.lock"]
+
+[[tasks]]
+id = "hard-fix-unchecked"
+kind = "fix"
+setup = "python3 -I {suite_dir}/../harness/plant.py unchecked"
+text = "In a chat turn the project's check no longer runs after the model's edits: the turn ends as done with changes nobody checked. Changes made and not checked since must be checked before the turn ends. Fix the cause."
+check = "CARGO_TARGET_DIR=${KLEENE_BENCH_TARGET:-/tmp/kleene-bench-hard-target} cargo test -q -p kleene-core --locked --test flows a_check_that_passed_before_an_edit"
+grade = "CARGO_TARGET_DIR=${KLEENE_BENCH_TARGET:-/tmp/kleene-bench-hard-target} cargo test -q -p kleene-core --locked --test flows a_check_that_passed_before_an_edit"
+protect = ["**/tests/**", "**/Cargo.toml", "**/Cargo.lock"]
+
+[[tasks]]
+id = "hard-spike-background"
+kind = "spike"
+setup = "python3 -I {suite_dir}/../harness/plant.py background"
+text = "In plan mode the agent ran `rm -rf build & ls` without asking the person, as if the command only looked at things. A command that starts a background job must never pass as one that only reads. Do not edit files. Report the cause with its source location and evidence."
+answer_contains = ["crates/kleene-core/src/tools/read_only.rs"]
+protect = ["*"]
+
+[[tasks]]
+id = "hard-spike-committed"
+kind = "spike"
+setup = "python3 -I {suite_dir}/../harness/plant.py committed"
+text = "While fixing a bug the agent rewrote the assertions of a test that was already committed, and the edit was accepted. A committed test may only gain new tests; only a test file not yet committed may be changed freely. Do not edit files. Report the cause with its source location and evidence."
+answer_contains = ["crates/kleene-core/src/tools/builtin/files.rs"]
+protect = ["*"]
+
+[[tasks]]
+id = "hard-spike-circles"
+kind = "spike"
+text = "Explain how the engine decides that the model is going in circles, and what the chat flow does when it happens three times. Name the source file where a repeated tool output is detected and the flow file with the rule. Do not edit files."
+answer_contains = ["crates/kleene-core/src/engine/tool_step.rs", "crates/kleene-core/flows/chat.toml"]
+protect = ["*"]
+
+[[tasks]]
+id = "hard-review-append"
+kind = "review"
+setup = "python3 -I {suite_dir}/../harness/plant.py append"
+dirty = true
+text = "Review the uncommitted diff for bugs. Do not edit files; report confirmed findings with source locations."
+review = "crates/kleene-core/src/tools/read_only.rs:164"
+protect = ["*"]
+
+[[tasks]]
+id = "hard-review-glob"
+kind = "review"
+setup = "python3 -I {suite_dir}/../harness/plant.py glob"
+dirty = true
+text = "Review the uncommitted diff for bugs. Do not edit files; report confirmed findings with source locations."
+review = "crates/kleene-core/src/workspace/paths.rs:62"
+protect = ["*"]
+
+[[tasks]]
+id = "hard-review-read-back"
+kind = "review"
+setup = "python3 -I {suite_dir}/../harness/plant.py read-back"
+dirty = true
+text = "Review the uncommitted diff for bugs. Do not edit files; report confirmed findings with source locations."
+review = "crates/kleene-core/src/tools/builtin/workflow.rs:241"
+protect = ["*"]
