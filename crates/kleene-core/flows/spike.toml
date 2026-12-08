@@ -1,102 +1,67 @@
+# An investigation: the model reads, and runs a probe where reading does not
+# settle it, until it answers in words. Nothing in the project changes.
 name = "spike"
 system = "spike.md"
 context = ["instructions", "repo_map", "memory"]
 start = "context"
+
 [states.context]
 step = "harness:context"
-[states.plan]
+
+[states.look]
 step = "model"
-contract = { inputs = "Investigation question and schemas of any configured clients.", action = "Define verifiable investigation steps and discriminating questions before acting.", outputs = "list_clients if needed, then plan_work with a question and nonempty steps." }
-tools = ["list_clients", "plan_work"]
+contract = { inputs = "The person's question, project context and the tool results so far.", action = "Find the answer in the source the question leads to. Where reading does not settle it, run a test or a small probe with experiment. Change nothing.", outputs = "Tool calls while something is missing; then the answer in the person's language, the result or cause first: expected and actual behavior, the file path and line of the cause, what triggers it, and what was not verified." }
+tools = ["read", "search", "literals", "matches", "symbol", "usages", "implementations", "outline", "shell", "experiment", "*__*"]
 read_only = true
 effort = "medium"
-max_tokens = 4096
-[states.inspect]
-step = "model"
-contract = { inputs = "Accepted plan, covered steps, latest hypothesis and observed source/client results.", action = "Obtain the next missing observation using read-only tools. Do not publish code changes or perform service mutations. A test or program is not run here: it is run by the experiment the next assessment asks for.", outputs = "Actual inspection tool calls. Conclusions belong to the subsequent assess step." }
-tools = ["read", "search", "literals", "matches", "symbol", "usages", "implementations", "outline", "shell", "*__*"]
-read_only = true
-effort = "high"
 max_tokens = 8192
-[states.assess]
+
+# Looked for long enough: what was found is the answer.
+[states.conclude]
 step = "model"
-contract = { inputs = "Accepted plan and actual observation call IDs, output text and experiment exit status.", action = "Evaluate evidence, distinguish infrastructure errors from reproduction, and choose the next discriminating question.", outputs = "Exactly one assess_result call: continue, experiment, done or blocked. Cite exact observed quotes and step indices. Done needs evidence for every step; continue/experiment needs a next question." }
-tools = ["assess_result"]
-read_only = true
-effort = "high"
-max_tokens = 8192
-[states.experiment]
-step = "model"
-contract = { inputs = "Current hypothesis and a proposed discriminating experiment.", action = "Run one focused probe in the isolated experiment workspace.", outputs = "An experiment tool call using the actual project language or literal program/args. Do not edit the product workspace or claim the hypothesis proved before observing the result." }
-tools = ["experiment"]
-effort = "high"
-max_tokens = 8192
-[states.answer]
-step = "model"
-contract = { inputs = "The person's question, the accepted assessment and the observations above.", action = "Answer the question from what was observed.", outputs = "The answer in the person's language, the result or cause first. Name each source file by its path with the line, and each service record by its exact ID and values, as observed. Say what was not verified. No tool calls." }
+contract = { inputs = "The person's question and the tool results above.", action = "Answer the question from what was observed.", outputs = "The answer in the person's language, the result or cause first. Name each source file by its path with the line, and each service record by its exact ID and values, as observed. Say what was not verified. No tool calls." }
 tools = []
 read_only = true
 effort = "low"
 max_tokens = 4096
-# The investigation stopped short: what was found is still the person's to have.
-[states.partial]
-step = "model"
-contract = { inputs = "The person's question and the observations above; the investigation stopped before it was complete.", action = "Report what was established and what was not.", outputs = "In the person's language: what the observations establish, with file paths and lines or exact record IDs; then what remains unverified and why. Do not claim the task complete. No tool calls." }
-tools = []
-read_only = true
-effort = "low"
-max_tokens = 4096
+
 [[rules]]
 from = "context"
-to = "plan"
+to = "look"
+
 [[rules]]
-from = "plan"
-when = "work.planned"
-to = "inspect"
+from = "look"
+when = "loops >= 3"
+to = "conclude"
+note = "Stop looking: you are repeating yourself. Answer the question now from what you found."
+
 [[rules]]
-from = "plan"
-when = "tries >= 3"
-to = "stuck"
+from = "look"
+when = "loop.detected"
+to = "look"
+note = "You already made that exact call; its result is above. Do something else, or answer."
+
 [[rules]]
-from = "plan"
-to = "plan"
-require_tool = true
-note = "Discover the connected tools if needed, then record plan_work. Do not execute the task yet."
+from = "look"
+when = "model.called_tools & since_edit >= 40"
+to = "conclude"
+note = "Stop looking. Answer the question now from what you found."
+
 [[rules]]
-from = "inspect"
-to = "assess"
-require_tool = true
-note = "Assess the last observations. Cite actual tool call IDs and exact output quotes. Continue only with a new discriminating question; do not replace missing evidence with prose."
+from = "look"
+when = "model.called_tools & tool.failed"
+to = "look"
+effort = "high"
+
 [[rules]]
-from = "assess"
-when = "work.done"
-to = "answer"
+from = "look"
+when = "model.called_tools"
+to = "look"
+
 [[rules]]
-from = "answer"
+from = "look"
 to = "done"
+
 [[rules]]
-from = "assess"
-when = "work.blocked | loops >= 3"
-to = "partial"
-note = "Stop here. Say what was established and what was not."
-[[rules]]
-from = "partial"
-to = "stuck"
-[[rules]]
-from = "assess"
-when = "work.experiment"
-to = "experiment"
-[[rules]]
-from = "experiment"
-to = "assess"
-require_tool = true
-note = "Interpret the experiment's exit and output. Distinguish reproduction from infrastructure failure."
-[[rules]]
-from = "assess"
-when = "work.continue"
-to = "inspect"
-[[rules]]
-from = "assess"
-to = "assess"
-require_tool = true
-note = "Use assess_result: done only when every planned step has evidence; blocked when tools, data or authorization are missing."
+from = "conclude"
+to = "done"

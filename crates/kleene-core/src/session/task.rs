@@ -195,8 +195,10 @@ impl Host<'_> {
         if receipt.required.is_empty() || receipt.verified_snapshot.as_ref() != Some(&current.id) {
             return Err(Error("Final snapshot has not passed all mandatory checks".into()));
         }
-        if receipt.reviewed_snapshot.as_ref() != Some(&current.id)
-            || receipt.findings.as_ref().is_none_or(|f| f.bugs().next().is_some())
+        let reviewed = catalog::stages(task.kind).contains(&Operation::SelfReview);
+        if reviewed
+            && (receipt.reviewed_snapshot.as_ref() != Some(&current.id)
+                || receipt.findings.as_ref().is_none_or(|f| f.bugs().next().is_some()))
         {
             return Err(Error("Final snapshot has not passed self-review".into()));
         }
@@ -205,7 +207,11 @@ impl Host<'_> {
         self.result.findings.clone_from(&receipt.findings);
         self.result.checks.clone_from(&receipt.required);
         self.result.summary.clone_from(&receipt.summary);
-        self.result.summary.push_str(" All mandatory checks and self-review passed on the final snapshot.");
+        self.result.summary.push_str(if reviewed {
+            " All mandatory checks and self-review passed on the final snapshot."
+        } else {
+            " All mandatory checks passed on the final snapshot."
+        });
         Ok(())
     }
 }

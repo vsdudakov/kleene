@@ -15,8 +15,13 @@ pub fn registry() -> Result<Registry, Error> {
     }
     Ok(registry)
 }
-pub fn stages(_kind: TaskKind) -> &'static [Operation] {
-    &[Operation::Intake, Operation::Implement, Operation::Verify, Operation::SelfReview]
+/// A fix is accepted on its check: a failing test that now passes says what a
+/// review of the patch would. A feature has no such test, so it is reviewed.
+pub fn stages(kind: TaskKind) -> &'static [Operation] {
+    match kind {
+        TaskKind::Bug => &[Operation::Intake, Operation::Implement, Operation::Verify],
+        TaskKind::Feature => &[Operation::Intake, Operation::Implement, Operation::Verify, Operation::SelfReview],
+    }
 }
 pub fn name(kind: TaskKind) -> &'static str {
     match kind {

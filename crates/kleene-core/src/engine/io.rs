@@ -110,7 +110,8 @@ impl Asker<'_> {
         let reads =
             spec.effect == Effect::Observe || (spec.effect == Effect::Execute && read_only::is_read_only(&command));
         if !reads {
-            if self.read_only {
+            // An experiment runs in a private copy: it changes nothing a read-only step guards.
+            if self.read_only && spec.name != "experiment" {
                 let why = if command.is_empty() { None } else { read_only::obstacle(&command) };
                 return Some(Admission::Refuse(match why {
                     Some(why) => format!(

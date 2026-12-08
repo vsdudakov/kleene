@@ -882,7 +882,7 @@ fn task_override_cannot_omit_the_required_verification_stage() {
 }
 
 #[test]
-fn optional_adapter_wraps_intake_and_self_review_without_changing_contracts() {
+fn optional_adapter_wraps_intake_and_verify_without_changing_contracts() {
     use kleene_core::artifacts::{Bindings, StepResult};
     use kleene_core::subprocess::{Context, Contract, Error, Subprocess, adapters::Adapter};
     struct Spy(Arc<Mutex<Vec<String>>>);
@@ -910,7 +910,7 @@ fn optional_adapter_wraps_intake_and_self_review_without_changing_contracts() {
     let tmp = tempfile::tempdir().unwrap();
     let settings = tmp.path().join(".kleene/settings.json");
     fs::create_dir_all(settings.parent().unwrap()).unwrap();
-    fs::write(&settings, r#"{"subprocess_backends":{"intake":"spy","self-review":"spy"}}"#).unwrap();
+    fs::write(&settings, r#"{"subprocess_backends":{"intake":"spy","verify":"spy"}}"#).unwrap();
     let mut cfg = config(tmp.path(), "grep -q fixed a.txt || (echo 'FAIL a.txt'; exit 1)");
     cfg.settings_files = vec![settings];
     fs::write(tmp.path().join("a.txt"), "broken").unwrap();
@@ -918,19 +918,13 @@ fn optional_adapter_wraps_intake_and_self_review_without_changing_contracts() {
         tool_calls: vec![call("edit", "edit", &json!({"path":"a.txt","old":"broken","new":"fixed"}))],
         ..Reply::default()
     };
-    let model = Box::new(Scripted {
-        replies: Mutex::new(vec![
-            reply,
-            Reply { tool_calls: vec![call("review", "report_findings", &json!({"findings":[]}))], ..Reply::default() },
-        ]),
-        seen: Arc::new(Mutex::new(vec![])),
-    });
+    let model = Box::new(Scripted { replies: Mutex::new(vec![reply]), seen: Arc::new(Mutex::new(vec![])) });
     let mut session = Session::with_parts(cfg, model, Arc::new(NoIndex), vec![]);
     let seen = Arc::new(Mutex::new(vec![]));
     session.register_subprocess_adapter("spy", Arc::new(Spy(seen.clone()))).unwrap();
     let result = session.run("fix", "Fix a.txt", &mut Recorder::default(), &Interrupt::default());
     assert_eq!(result.status, Status::Done, "{result:?}");
-    assert_eq!(*seen.lock().unwrap(), vec!["intake", "self-review"]);
+    assert_eq!(*seen.lock().unwrap(), vec!["intake", "verify"]);
 }
 
 fn git_test(root: &Path, args: &[&str]) -> String {
@@ -1113,58 +1107,56 @@ fn git_uses_mcp_and_cannot_complete_without_a_post_mutation_read() {
 }
 
 #[test]
-fn spike_runs_a_discriminating_experiment_without_publishing_edits() {
+fn spike_reads_and_probes_in_one_loop_and_answers_without_publishing_edits() {
     let tmp = tempfile::tempdir().unwrap();
     fs::write(tmp.path().join("value.txt"), "0").unwrap();
     let replies = vec![
-        tool_reply(
-            "plan",
-            "plan_work",
-            &json!({"question":"Why is the value wrong?", "steps":["inspect value", "reproduce"]}),
-        ),
         tool_reply("source", "read", &json!({"path":"value.txt"})),
-        assessment("hypothesis", "experiment", &json!([evidence(0, "source", "0")])),
         tool_reply(
             "probe",
             "experiment",
-            &json!({"program":"python3","args":["-c","from pathlib import Path; assert Path('value.txt').read_text() == '1'"]}),
+            &json!({"program":"python3","args":["-c","from pathlib import Path; Path('value.txt').write_text('1'); assert False"]}),
         ),
-        assessment("cause", "done", &json!([evidence(1, "probe", "AssertionError")])),
+        Reply { content: "value.txt:1 holds 0 where 1 is expected.".into(), ..Reply::default() },
     ];
     let (mut session, _) = session(tmp.path(), "false", replies);
-    let result = session.run("spike", "The value should be 1", &mut Recorder::default(), &Interrupt::default());
+    let mut io = Recorder::default();
+    let result = session.run("spike", "The value should be 1", &mut io, &Interrupt::default());
     assert_eq!(result.status, Status::Done, "{result:?}");
+    assert_eq!(result.stats.model_calls, 3);
+    assert!(result.answer.contains("value.txt:1"));
+    // The probe ran, in its own copy: a read-only step does not refuse it, and nothing is published.
+    assert!(
+        io.events
+            .iter()
+            .any(|e| matches!(e, Event::ToolFinished { ok: true, title, .. } if title.starts_with("Experiment")))
+    );
     assert_eq!(fs::read_to_string(tmp.path().join("value.txt")).unwrap(), "0");
     assert!(result.files_changed.is_empty());
 }
 
 #[test]
-fn changing_invalid_evidence_requests_cannot_keep_an_investigation_running() {
-    let tmp = tempfile::tempdir().unwrap();
-    fs::write(tmp.path().join("value.txt"), "observed value").unwrap();
-    let mut replies = vec![
-        tool_reply("plan", "plan_work", &json!({"question":"Inspect value", "steps":["read source"]})),
-        tool_reply("actual-observation", "read", &json!({"path":"value.txt"})),
-    ];
-    // Words that were never observed, under a different call each time.
-    for id in ["read", "wrong-observation", "another-wrong-observation"] {
-        replies.push(assessment(id, "done", &json!([evidence(0, id, "a value nobody observed")])));
-    }
-    let (mut session, _) = session(tmp.path(), "false", replies);
-    let result = session.run("spike", "Inspect value.txt", &mut Recorder::default(), &Interrupt::default());
-    assert_eq!(result.status, Status::Stuck, "{result:?}");
-    // Plan, read, three refused assessments, then one call that reports what
-    // was established: a stopped investigation still leaves its findings.
-    assert_eq!(result.stats.model_calls, 6);
-    assert_eq!(fs::read_to_string(tmp.path().join("value.txt")).unwrap(), "observed value");
-}
-
-#[test]
-fn fix_repair_cycle_carries_the_latest_receipt_and_every_check() {
+fn a_spike_refuses_an_edit_and_a_command_that_writes() {
     let tmp = tempfile::tempdir().unwrap();
     fs::write(tmp.path().join("value.txt"), "0").unwrap();
     let replies = vec![
+        tool_reply("write", "shell", &json!({"command":"echo 1 > value.txt"})),
+        Reply { content: "value.txt:1 holds 0.".into(), ..Reply::default() },
+    ];
+    let (mut session, _) = session(tmp.path(), "false", replies);
+    let result = session.run("spike", "The value should be 1", &mut Recorder::default(), &Interrupt::default());
+    assert_eq!(result.status, Status::Done, "{result:?}");
+    assert_eq!(fs::read_to_string(tmp.path().join("value.txt")).unwrap(), "0");
+}
+
+#[test]
+fn a_feature_s_repair_cycle_carries_the_latest_receipt_and_every_check() {
+    let tmp = tempfile::tempdir().unwrap();
+    fs::write(tmp.path().join("value.txt"), "0").unwrap();
+    let replies = vec![
+        Reply { content: r#"[{"goal":"Set the value","files":["value.txt"]}]"#.into(), ..Reply::default() },
         tool_reply("initial", "edit", &json!({"path":"value.txt","old":"0","new":"1"})),
+        Reply { content: "Set the value.".into(), ..Reply::default() },
         tool_reply(
             "finding",
             "report_findings",
@@ -1181,7 +1173,7 @@ fn fix_repair_cycle_carries_the_latest_receipt_and_every_check() {
     let (mut session, _) =
         session(tmp.path(), "grep -Eq '^[12]$' value.txt || (echo 'FAIL value.txt'; exit 1)", replies);
     let mut io = Recorder::default();
-    let result = session.run("fix", "Fix value.txt", &mut io, &Interrupt::default());
+    let result = session.run("implement", "Set value.txt", &mut io, &Interrupt::default());
     assert_eq!(result.status, Status::Done, "{result:?}");
     assert_eq!(fs::read_to_string(tmp.path().join("value.txt")).unwrap(), "2");
     assert!(result.checks.iter().any(|c| c.additional.is_some()));
