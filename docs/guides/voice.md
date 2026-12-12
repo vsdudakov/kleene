@@ -5,15 +5,41 @@ description: Talk to kleene instead of typing: recognition and a voice of your o
 
 # Voice
 
-`/voice` (or `kleene --voice`) lets you talk instead of typing, on macOS, Linux
-and Windows; everything runs on your computer. Say a model's name, «Клод» or «Кодекс», then
-what to do: a tone confirms the name, two tones the prompt once you have been
-quiet for two seconds. The prompt goes to the main conversation, to Claude
-Code or Codex as named, and the result is said aloud. For twenty seconds after
-an answer a follow-up needs no name. «Стоп» silences it, «отмена» drops a
-dictation or stops the run, «повтори», «подробнее» and «новая сессия» do what
-they say after a name. A permission is asked aloud: «да», «да, всегда», «нет»,
-or «прочитай целиком» for the whole command; the keyboard answers it as well.
+`/voice` (or `kleene --voice`) lets you talk instead of typing, on macOS, Linux and Windows; everything
+runs on your computer. It is made for work where the hands are busy: an artist keeps the pen and the mouse
+in Blender, says what is needed, and hears the answer.
+
+**There is nothing to say first.** Start it and talk: what you say is the request. A tone says you are
+heard; two tones, once you have been quiet for two seconds, that the request is sent. The answer is said
+aloud, and what you say next is the next request.
+
+| Say | What happens |
+| --- | --- |
+| anything | It is the request |
+| "stop" | It falls silent |
+| "cancel" | The dictation is dropped, or the run is stopped |
+| "repeat" | The last answer again |
+| "more" | The whole answer, not its short form |
+| "new session" | The conversation starts afresh |
+| "how is it going?" while it works | What it is doing now |
+
+A permission is asked aloud and answered aloud: "yes", "yes, always", "no", or "read it all" for the whole
+command; the keyboard answers it as well. The commands are understood in English and in Russian.
+
+## Whose speech it is
+
+A microphone hears the room too. Two things keep the room out:
+
+- **Loudness.** The one at the microphone is louder than the room: speech quieter than yours by 10 dB is not
+  listened to. kleene learns your loudness from your requests; `KLEENE_VOICE_LEVEL` (dB) fixes the line.
+- **Sense.** Speech that came through all the same and asks for nothing (talk in the room, a phrase to
+  someone else) is told apart by the model that chooses the workflow: it is marked *not a request: ignored*,
+  and nothing is done with it. That is the `aside` workflow (`general/aside.toml`): its description says
+  what counts as an aside, and it is yours to change or remove.
+
+While kleene speaks or works, only "stop", "cancel" and a question about how it goes are listened for.
+
+## What it needs
 
 It needs whisper.cpp's `whisper-server` on the path (`brew install whisper-cpp`
 on macOS) and the model
@@ -27,7 +53,7 @@ Two files say how, both written out to `~/.config/kleene/` at the first start an
 | File | What it is |
 | --- | --- |
 | `voice.json` | The voice: a print made from a recording of someone speaking. Put another voice's file there to change it; remove it and the system's voice speaks (the table below). `KLEENE_VOICE` names another file. |
-| `speech.toml` | How words are said that would be said wrong: which vowel a word is stressed on («деплОй»), two words written as one («бэкофис»), names written as they are said (`nginx` is "engine X"), numbers in the genitive («до 82 раз»). Read at each start: nothing is built. |
+| `speech.toml` | How words are said that would be said wrong: which vowel a Russian word is stressed on, two words written as one, names written as they are said (`nginx` is "engine X"), numbers in their grammatical case. Read at each start: nothing is built. |
 
 `KLEENE_VOICE_SPEED` (0.5 to 2; 1.1 unless said) is how fast it speaks, `KLEENE_VOICE_LIVE` (0 to 1) how lively.
 `kleene voice say "a text" --out a.wav` says a text into a sound file, to hear a voice or a rule without a
@@ -43,9 +69,7 @@ not changed.
 On Linux and Windows nothing takes the voice out of what the microphone hears,
 so the microphone is given silence while the voice speaks: wait for it to
 finish, or stop it from the keyboard. Speech
-quieter than yours by 10 dB is taken for the room's and ignored;
-`KLEENE_VOICE_LEVEL` (dB) fixes that line. Recognition expects Russian with
-English terms.
+Recognition expects Russian with English terms.
 
 Large pastes appear as `[Pasted text · N lines]`; the model receives the full text.
 The footer shows the actual effort of the agent being viewed and returns to the

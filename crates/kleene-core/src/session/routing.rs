@@ -110,6 +110,9 @@ impl Session {
                 // Do not reset an interrupt raised while the classifier was finishing.
                 if interrupt.is_raised() {
                     ended("auto", Status::Cancelled, "Workflow selection interrupted", &mut routed)
+                } else if choice.flow == "aside" {
+                    // Heard, and no request: said so, and nothing is done or kept of it.
+                    ended("aside", Status::Done, "Not a request (talk in the room): ignored.", &mut routed)
                 } else if choice.flow == "chat" {
                     self.run_reply(task, &mut routed, interrupt)
                 } else if choice.flow == "explore" {
@@ -126,7 +129,7 @@ impl Session {
             let mut overhead = result.clone();
             overhead.stats = stats;
             self.keep(task, &overhead);
-        } else if result.flow != "auto" {
+        } else if result.flow != "auto" && result.flow != "aside" {
             self.remember_routed(task, &result);
         }
         result

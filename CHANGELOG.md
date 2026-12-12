@@ -20,7 +20,8 @@ before 1.0 a minor version may change behaviour.
 - **Claude Code and Codex as the model** (`--model claude`, `--model codex`).
 - **An artist's workflows**: `model3d`, `optimize`, `bake`, `render`, `texture`, `picture`, `unity`,
   each measured by the harness against a brief.
-- **The voice** on macOS, Linux and Windows: say a model's name and what to do.
+- **The voice** on macOS, Linux and Windows: start it and talk, with nothing to say first. Talk in the room is kept
+  out by its loudness, and speech that asks for nothing is marked an aside and ignored (`general/aside.toml`).
 - **MCP clients** in `settings.json`, over stdio and HTTP.
 - **An artist's bench suite** (`bench/suites/artist.toml`), its sources made and results measured by Blender.
 - **Releases**: a disk image for macOS (Apple silicon), `kleene.exe` for Windows, a binary for Linux (x86-64, arm64).
@@ -29,7 +30,7 @@ before 1.0 a minor version may change behaviour.
 ### Fixed
 
 - A dictated request that hands out agents goes on in the background: how it ends is said aloud all the same.
-- Asked aloud how it goes («что ты делаешь?») while it works, kleene says what it is doing.
+- Asked aloud how it goes while it works, kleene says what it is doing.
 - What an answer has for the voice alone is no longer shown twice.
 - An agent's own error text is waited for, not lost to a race; a cache count is not reset by a later one.
 

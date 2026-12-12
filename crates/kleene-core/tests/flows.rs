@@ -249,6 +249,24 @@ fn a_request_no_workflow_is_for_goes_to_the_model_as_it_was_asked() {
 }
 
 #[test]
+fn speech_that_is_no_request_is_said_to_be_an_aside_and_nothing_is_done() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut session, seen) = session(
+        tmp.path(),
+        "true",
+        vec![Reply {
+            tool_calls: vec![call("route", "choose_flow", &json!({"flow": "aside", "project": "current"}))],
+            ..Reply::default()
+        }],
+    );
+    let mut io = Recorder::default();
+    let result = session.run("auto", "и вообще я ему говорю, приходи в четверг", &mut io, &Interrupt::default());
+    assert_eq!((result.flow.as_str(), result.status), ("aside", Status::Done));
+    assert!(result.reason.unwrap().contains("ignored"));
+    assert_eq!(seen.lock().unwrap().len(), 1, "the choice, and no work");
+}
+
+#[test]
 fn a_question_about_the_repository_is_one_turn_with_reading_tools() {
     let tmp = tempfile::tempdir().unwrap();
     fs::write(tmp.path().join("labels.rs"), "pub const SAVE: &str = \"Save\";\n").unwrap();

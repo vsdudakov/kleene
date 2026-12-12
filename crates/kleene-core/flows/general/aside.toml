@@ -1,0 +1,7 @@
+# Speech that was not a request. A message dictated by voice is everything the microphone heard: talk in the
+# room, a phrase said to someone else, noise the recognition wrote as words. Chosen for such a message, it is
+# said to be an aside and nothing is done with it. Remove this file and everything heard is worked on.
+name = "aside"
+description = "ONLY for a message marked as dictated by voice, and only when it is plainly not addressed to the assistant and asks for nothing: talk in the room, a phrase to another person, a fragment with no request in it, noise written as words. A request, a question, a greeting to the assistant or an answer to what it asked is NOT this, however short or badly heard."
+intent = "read"
+builtin = true

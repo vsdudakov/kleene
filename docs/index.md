@@ -71,7 +71,7 @@ kleene --model claude
 | `developer` (a developer's work) | `fix`, `implement`, `review`, `spike`, `self-review` |
 | `artist` (a 3D artist's work) | `model3d`, `optimize`, `bake`, `render`, `texture`, `picture`, `unity` |
 | `services` | `git`, `service` (through MCP) |
-| `general` | `chat`, `reply`, `explore`, `plain` |
+| `general` | `chat`, `reply`, `explore`, `plain`, `aside` |
 
 ```sh
 kleene flows          # what there is, by category, with what each is chosen for

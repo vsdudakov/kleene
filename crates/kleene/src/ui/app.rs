@@ -153,7 +153,7 @@ impl App {
         for message in heard {
             match message {
                 Heard::Ready => {
-                    self.say("Voice on: say a model's name («Клод», «Кодекс») and what to do. /voice turns it off.")?;
+                    self.say("Voice on: just say what to do. /voice turns it off.")?;
                 }
                 Heard::Log { kind, text } => match kind {
                     "heard" => self.print(&[Line::styled(format!("  🎙 {text}"), style::dim())])?,
@@ -238,6 +238,9 @@ impl App {
             Event::PersonAsked { question, .. } if self.voice_turn => voice.result("done", question),
             Event::RunFinished { result } if self.voice_turn => {
                 self.voice_turn = false;
+                if result.flow == "aside" {
+                    return voice.aside();
+                }
                 let text = [&result.answer, &result.summary]
                     .into_iter()
                     .find(|t| !t.trim().is_empty())

@@ -88,6 +88,7 @@ flowchart LR
 ## What is not in the files
 
 Three behaviours have their states in kleene itself, and their files only say when they are chosen
-(`builtin = true`): `explore` (a question the repository answers), `git` (run through `service`) and `plain`.
+(`builtin = true`): `explore` (a question the repository answers), `git` (run through `service`), `plain`,
+and `aside` (speech the [voice](voice.md#whose-speech-it-is) heard that asks for nothing: ignored).
 `fix` and `implement` run their files inside kleene's own checks (the reproduction, the review of a finished
 change). `chat`, chosen for a message, runs `general/reply.toml`: one answer from the conversation with no tool.

@@ -57,6 +57,7 @@ enum Msg {
     Ask(u64, String, String),
     Asked(u64),
     Tool(String),
+    Aside,
     Close,
 }
 
@@ -105,6 +106,11 @@ impl Voice {
     }
 
     /// A tool is at work, for the word said of a long run.
+    /// The prompt it sent was no request: talk in the room, ignored.
+    pub fn aside(&self) {
+        let _ = self.to.send(Msg::Aside);
+    }
+
     pub fn tool(&self, title: &str) {
         let _ = self.to.send(Msg::Tool(title.into()));
     }
@@ -272,6 +278,7 @@ fn work(setup: &Setup, own: &Sender<Msg>, from: &Receiver<Msg>, say: &Sender<Hea
             Ok(Msg::Ask(id, title, effect)) => talk.ask(&mut out, id, &title, &effect, now),
             Ok(Msg::Asked(id)) => talk.asked(&mut out, id, now),
             Ok(Msg::Tool(title)) => talk.tool(&title),
+            Ok(Msg::Aside) => talk.aside(&mut out),
             Ok(Msg::EarGone(why)) => {
                 speak::last_words("Голос остановился: микрофон закрылся. Включи его снова.");
                 return Err(why);

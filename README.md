@@ -58,6 +58,7 @@ The harness, not the model, measures the result: triangles, sizes, UVs and pixel
 | --- | --- |
 | `git`, `service` | Git and other services through your MCP servers |
 | `chat`, `explore` | An answer from the conversation; a question the repository answers |
+| `aside` | Speech the microphone heard that asks for nothing: ignored |
 | `plain` | Nothing fits: `claude -p`, `codex exec` or one request to your endpoint, with nothing added |
 
 ### They are files of yours
@@ -75,12 +76,13 @@ is a new category). No build. `kleene flows` lists them, `kleene flows reset` re
 
 ## Voice
 
-Made for work where the hands are busy: an artist keeps the pen and the mouse in Blender and says what
-is needed («Клод, запеки нормали для этой модели»), and hears the answer.
+Made for work where the hands are busy: an artist keeps the pen and the mouse in Blender, says what is
+needed, and hears the answer.
 
-`kleene --voice` or `/voice`: say a model's name («Клод», «Кодекс») and what to do. A permission is
-asked aloud and answered aloud. Recognition (whisper.cpp) and speech run on your computer, on macOS,
-Linux and Windows.
+`kleene --voice` or `/voice`, and talk: there is nothing to say first, what you say is the request. Talk
+in the room is kept out by its loudness, and what still comes through and asks for nothing is marked
+*not a request* and ignored. A permission is asked aloud and answered aloud. Recognition (whisper.cpp)
+and speech run on your computer, on macOS, Linux and Windows.
 
 It speaks in **a voice of your own**, made from a recording: `~/.config/kleene/voice.json`. How words
 are stressed and names are said is in `~/.config/kleene/speech.toml`, yours to edit.
@@ -107,7 +109,7 @@ kleene fix --check 'cargo test -q' 'Fix the tax calculation'
 kleene review                                  # uncommitted changes, else the branch's diff
 kleene run --flow model3d 'A crate 1200 x 800 x 600 mm, under 2000 triangles: crate.glb'
 kleene run --flow plain 'Convert notes.txt to CSV'
-kleene voice say 'Привет' --out hello.wav
+kleene voice say 'The tests pass.' --out hello.wav
 ```
 
 In the terminal: `/help` for commands, `/model` to switch models, `/fix`, `/review`, `/model3d` and the
