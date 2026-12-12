@@ -3,6 +3,8 @@
 # in parallel when it pays. Otherwise the model does the task itself, like a
 # chat turn: every tool until it answers, then the check.
 name = "implement"
+description = "implement a feature, refactor, add tests or documentation, complete translations or other bulk maintenance (including requests phrased as review-and-fix); plan code work, execute, verify and self-review. A check command by itself is not evidence of a bug."
+intent = "change"
 system = "implement.md"
 context = ["instructions", "repo_map", "memory"]
 start = "context"

@@ -1,10 +1,12 @@
-# A model or a scene rendered: stills from the sides asked, with the light
-# asked, or a video of the camera going around or through it. The harness
-# measures the files (their size; that something is seen in them and nothing
-# is the pink of a missing texture; a video's length and frames) and shows
-# them; then the model looks.
-name = "render"
-system = "render.md"
+# Maps baked for a model: a detailed model's surface onto a light one (normals,
+# colour, occlusion, roughness, metalness), or a model's own materials into
+# pictures. The harness measures the maps (their size; a normal map's pixels
+# being directions, which rays that missed are not) and shows the light model
+# with them; then the model looks at it beside the detailed one.
+name = "bake"
+description = "bake maps for a 3D model (normals, colour, occlusion from a detailed model onto a light one), or bake them again."
+intent = "change"
+system = "bake.md"
 context = ["instructions", "memory"]
 start = "begin"
 
@@ -18,7 +20,7 @@ step = "harness:context"
 # person's words and the pictures they named, and measured by the harness after.
 [states.brief]
 step = "model"
-contract = { inputs = "The person's request, the pictures it names (shown) and the project's files.", action = "Look at what is to be rendered (model_facts, model_views) and at the references named. Record every file to render: a picture with `rendered: true` and its `width` and `height` (1920x1080 unless asked), or a video (.mp4) with `video` giving its size and `min_seconds`. One output a view or a light asked for.", outputs = "Looking calls where a file must be seen first, then one asset_brief call, then one line saying what will be made. If a measure the work needs was not given and cannot be seen, ask the person with `ask`; do not invent it." }
+contract = { inputs = "The person's request, the pictures it names (shown) and the project's files.", action = "Measure and look at the model to bake onto (model_facts, model_views): it must have UVs inside 0-1. Record the maps as picture outputs, each `<prefix>_<map>.png` with its `width` and `height` and `power_of_two: true`, the normal map with `normal_map: true`; and, where the person wants the result to look at or to hand over, the light model with the maps connected as a model output (`closed: false` unless it is a closed surface, `uv: true`). Sizes: what was asked, else 2048.", outputs = "Looking calls where a file must be seen first, then one asset_brief call, then one line saying what will be made. If a measure the work needs was not given and cannot be seen, ask the person with `ask`; do not invent it." }
 tools = ["read", "search", "matches", "image_info", "model_facts", "model_views", "asset_brief", "ask", "memory_get"]
 effort = "medium"
 max_tokens = 4096
@@ -28,7 +30,7 @@ step = "harness:asset_brief"
 
 [states.make]
 step = "model"
-contract = { inputs = "The brief, the person's request, the pictures shown, and the harness's measures of what was made so far.", action = "Render drafts first with `model_render` (`quality: draft`) and look at them: the framing, the light, nothing cut off or lost in shadow. A view, light or camera path the tool does not have (a walk through a scene, a depth of field, an HDRI, lamps on a facade) is a Blender Python script of yours in the project, run with `blender`: it sets the scene up and renders to the files the brief names. Only when the drafts look right, render the files the brief names at `quality: final`.", outputs = "Tool calls while work remains; then two or three lines: what was made (files), and anything the person should know. The harness measures the files against the brief after you answer." }
+contract = { inputs = "The brief, the person's request, the pictures shown, and the harness's measures of what was made so far.", action = "Bake with `model_bake` (not a script of your own): `low`, `high` when there is a detailed model, the maps, the size, `apply` when the brief names a model with the maps connected. To bake again after the person corrected the unwrap or the model, name `low` alone: the rest is as the last bake said it. Look at every map it shows. Rays that missed (black or grey patches in the normal map, a low sound-directions figure): change `cage_mm` and bake again; parts bleeding into each other: lower it, or the models must be moved apart by the person. Maps for an engine (occlusion, roughness and metalness in one file, smoothness in alpha) are packed with image_edit's `channels` after the bake.", outputs = "Tool calls while work remains; then two or three lines: what was made (files), and anything the person should know. The harness measures the files against the brief after you answer." }
 tools = ["read", "write", "edit", "blender", "model_facts", "model_views", "model_bake", "model_render", "image_info", "image_compare", "image_edit", "image_atlas", "image_tile", "search", "matches", "shell", "asset_restore", "todo", "ask", "memory_add"]
 max_tokens = 8192
 
@@ -39,8 +41,8 @@ step = "harness:asset_check"
 # references side by side and says so, or says what to change.
 [states.look]
 step = "model"
-contract = { inputs = "The harness's measures, the pictures of the result, and the references where there are any.", action = "Look at the renders against the request and the references: the subject whole in the frame, the light as asked, no pink or black surfaces, no noise a person would see. Say `redo` only for what a person would see.", outputs = "Two or three lines for the person: what was made (files) and how it measures. Then, only if something visible must still change, the changes as a short list. The last line is exactly `Outcome: done` or `Outcome: redo`." }
-tools = ["read", "model_views", "model_facts", "image_compare", "image_info"]
+contract = { inputs = "The harness's measures, the pictures of the result, and the references where there are any.", action = "Look at the light model with its maps beside the detailed one: the detail reads on the surface, no patches where rays missed, no seams along the UV islands' edges, no detail mirrored or swimming. Say `redo` only for what a person would see.", outputs = "Two or three lines for the person: what was made (files) and how it measures. Then, only if something visible must still change, the changes as a short list. The last line is exactly `Outcome: done` or `Outcome: redo`." }
+tools = ["read", "model_views", "model_facts", "model_render", "image_compare", "image_info"]
 effort = "medium"
 max_tokens = 2048
 

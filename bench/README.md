@@ -102,6 +102,22 @@ Set `JAVA_HOME` to JDK 17 for the common benchmark process. Prepare all dependen
 
 Go, Kotlin and Ruby currently have lexical source support in kleene, rather than specialized build/import adapters. Their benchmark checks are explicit native commands; the fixtures do not imply broader adapter support.
 
+## An artist's work
+
+`bench/suites/artist.toml` has a task or more for each of the artist's workflows (`model3d`, `optimize`, `bake`,
+`render`, `texture`, `picture`, `unity`), and four of them again as `auto-…` tasks, where kleene chooses the
+workflow. Nothing binary is kept here: `harness/artist.py` has Blender make each task's sources (a rock of 20,000
+triangles, maps, a small Unity project) when the task is set up, and measure the result in Blender again when it is
+graded (triangles, sizes, UVs, a picture's samples against what they must be), apart from kleene's own checks.
+Blender is `BLENDER`, else `blender` on PATH, else macOS's place for it.
+
+```sh
+target/release/kleene-bench validate artist
+KLEENE_MODEL=claude:haiku target/release/kleene-bench run artist --agent kleene --label haiku-artist
+```
+
+Any suite runs on Claude Code or Codex the same way: `KLEENE_MODEL=claude:haiku`, `claude:sonnet`, `codex`.
+
 ## Baseline with gx10 tunnel
 
 ```sh

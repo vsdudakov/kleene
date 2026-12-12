@@ -11,6 +11,7 @@
 //! colon where one is wanted: `claude:opus`, `codex:gpt-5.2`.
 //! Checked with Claude Code 2.1.346 and codex-cli 0.176.0.
 
+pub mod own;
 pub(crate) mod stub;
 
 use super::{Delta, Effort, Model, ModelError, Reply, Request, ToolCall, Usage};

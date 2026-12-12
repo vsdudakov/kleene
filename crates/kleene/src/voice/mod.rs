@@ -7,6 +7,7 @@
 //! kleene's own, and what it plays is taken out of what it hears; on Linux
 //! and Windows it is the default devices, silent while the voice speaks.
 
+mod blue;
 #[cfg(target_os = "macos")]
 mod ear;
 #[cfg(not(target_os = "macos"))]
@@ -36,6 +37,14 @@ pub struct Setup {
     pub dir: PathBuf,
     /// Speech quieter than this (dB) is the room's; `None` learns the line from its user.
     pub level: Option<f32>,
+    /// The file of the person's own voice, where they have one: it speaks, not the system's.
+    pub print: Option<PathBuf>,
+    /// Their rules of how words are said (`speech.toml`).
+    pub speech: PathBuf,
+    /// How fast their own voice speaks (0.5 to 2).
+    pub speed: f64,
+    /// How lively (0, the voice as it is, to 1).
+    pub live: f64,
 }
 
 enum Msg {
@@ -207,14 +216,19 @@ fn work(setup: &Setup, own: &Sender<Msg>, from: &Receiver<Msg>, say: &Sender<Hea
     let (speaker, to_say) = mpsc::channel::<(u64, String)>();
     let (mouth_ear, mouth_shared, mouth_own, dir) =
         (Arc::clone(&ear), Arc::clone(&shared), own.clone(), setup.dir.clone());
+    let (mouth_setup, mouth_say) = (setup.clone(), say.clone());
     std::thread::spawn(move || {
+        // (Loaded here, while the first words are still being thought of: a few seconds.)
+        let mut mouth = speak::Mouth::new(&mouth_setup, &mut |kind, text| {
+            let _ = mouth_say.send(Heard::Log { kind, text });
+        });
         for (utterance, text) in to_say {
             let current = || mouth_shared.saying.load(Ordering::Relaxed) == utterance;
-            for sentence in speak::sentences(&text) {
+            for sentence in mouth.sentences(&text) {
                 if !current() {
                     break;
                 }
-                if let Ok(samples) = speak::speak(&sentence, &dir)
+                if let Ok(samples) = mouth.speak(&sentence, &dir)
                     && current()
                 {
                     mouth_ear.play(&samples);
@@ -271,6 +285,35 @@ fn work(setup: &Setup, own: &Sender<Msg>, from: &Receiver<Msg>, say: &Sender<Hea
             }
         }
     }
+}
+
+/// A text said into a sound file (16-bit mono WAV), by the voice that would say it aloud: to hear what a voice
+/// or a rule of speech does without a microphone. `log` is told what goes on.
+///
+/// # Errors
+/// The sentence could not be said or the file written.
+pub fn say_to(setup: &Setup, text: &str, file: &std::path::Path, log: &mut dyn FnMut(String)) -> Result<(), String> {
+    let mut mouth = speak::Mouth::new(setup, &mut |_, said| log(said));
+    let mut samples = Vec::new();
+    for sentence in mouth.sentences(text) {
+        log(format!("says: {sentence}"));
+        samples.extend(mouth.speak(&sentence, &setup.dir)?);
+    }
+    let bytes = u32::try_from(samples.len() * 2).map_err(|_| "too long a sound for a file")?;
+    let mut wav = Vec::with_capacity(44 + samples.len() * 2);
+    wav.extend(b"RIFF");
+    wav.extend((36 + bytes).to_le_bytes());
+    wav.extend(b"WAVEfmt \x10\0\0\0\x01\0\x01\0");
+    let rate = u32::try_from(speak::RATE).unwrap_or(48_000);
+    wav.extend(rate.to_le_bytes());
+    wav.extend((rate * 2).to_le_bytes());
+    wav.extend(b"\x02\0\x10\0data");
+    wav.extend(bytes.to_le_bytes());
+    for sample in samples {
+        #[allow(clippy::cast_possible_truncation)]
+        wav.extend(((sample.clamp(-1.0, 1.0) * 32767.0) as i16).to_le_bytes());
+    }
+    std::fs::write(file, wav).map_err(|e| format!("{}: {e}", file.display()))
 }
 
 #[cfg(test)]

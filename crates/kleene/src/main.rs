@@ -133,6 +133,20 @@ enum Action {
     Service { task: String },
     /// Serve the project's code index and memory as MCP tools on stdin and stdout.
     Mcp,
+    /// The voice's template put back as it came (`reset`).
+    Voice {
+        /// `reset`, or `say` with a text: it is said into a sound file, to hear a voice or a rule of speech.
+        what: String,
+        text: Option<String>,
+        /// Where `say` writes the sound.
+        #[arg(long, default_value = "voice.wav")]
+        out: PathBuf,
+    },
+    /// The workflows there are (`list`), or their templates put back as they came (`reset`).
+    Flows {
+        #[arg(default_value = "list")]
+        what: String,
+    },
     /// Run any flow headless.
     Run {
         #[arg(long, default_value = "auto")]
@@ -164,6 +178,37 @@ enum Action {
         #[arg(long)]
         verbose: bool,
     },
+}
+
+/// `kleene flows`: what there is to choose and run, by category, and where each comes from.
+fn flows_command(what: &str, dir: &std::path::Path, root: &std::path::Path) -> anyhow::Result<ExitCode> {
+    match what {
+        "reset" => {
+            for said in kleene_core::flow::install(dir, true).map_err(anyhow::Error::msg)? {
+                println!("{said}");
+            }
+            println!("The templates are in {} as they came.", dir.display());
+        }
+        "list" => {
+            for said in kleene_core::flow::install(dir, false).map_err(anyhow::Error::msg)? {
+                println!("{said}");
+            }
+            let library = kleene_core::flow::Library::new(vec![root.join(".kleene/flows"), dir.to_path_buf()]);
+            let mut category = None;
+            for flow in library.catalog() {
+                if category.as_ref() != Some(&flow.category) {
+                    println!("\n{}", if flow.category.is_empty() { "(no category)" } else { &flow.category });
+                    category = Some(flow.category.clone());
+                }
+                let about = flow.description.as_deref().unwrap_or("run by name only: it is not chosen for a request");
+                let about: String = about.chars().take(110).collect();
+                println!("  {:<12} {about}", flow.name);
+            }
+            println!("\nYours: {}. A project's own: <project>/.kleene/flows.", dir.display());
+        }
+        other => anyhow::bail!("`kleene flows {other}`: it is `kleene flows list` or `kleene flows reset`"),
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
 fn main() -> ExitCode {
@@ -206,7 +251,39 @@ fn run(cli: Cli) -> Result<ExitCode> {
             ..Default::default()
         },
     };
-    let moved = settings::migrate(&root);
+    let mut moved = settings::migrate(&root);
+    // The workflows are a person's own files: the ones this program carries are written out, once.
+    let flows = settings::flows_dir();
+    if let Some(Action::Flows { what }) = &cli.command {
+        return flows_command(what, &flows, &root);
+    }
+    if let Some(Action::Voice { what, text, out }) = &cli.command {
+        match (what.as_str(), text) {
+            ("reset", None) => {
+                for said in settings::install_voice(true).map_err(anyhow::Error::msg)? {
+                    println!("{said}");
+                }
+            }
+            ("say", Some(text)) => {
+                for said in settings::install_voice(false).map_err(anyhow::Error::msg)? {
+                    println!("{said}");
+                }
+                voice::say_to(&settings::voice(), text, out, &mut |said| println!("{said}"))
+                    .map_err(anyhow::Error::msg)?;
+                println!("{}", out.display());
+            }
+            _ => anyhow::bail!("it is `kleene voice reset` or `kleene voice say \"a text\" [--out file.wav]`"),
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
+    match settings::install_voice(false) {
+        Ok(said) => moved.extend(said),
+        Err(e) => moved.push(format!("The voice could not be written out ({e}).")),
+    }
+    match kleene_core::flow::install(&flows, false) {
+        Ok(said) => moved.extend(said),
+        Err(e) => moved.push(format!("The workflows could not be written out ({e}): the built-in ones are used.")),
+    }
     if cli.command.is_some() {
         for said in &moved {
             eprintln!("{said}");
@@ -247,6 +324,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let result = headless::run(settings::config(choices(None, Vec::new(), asked)), flow, &task, &[]);
             Ok(exit(result.status))
         }
+        // (Answered before the session was made.)
+        Some(Action::Flows { .. } | Action::Voice { .. }) => Ok(ExitCode::SUCCESS),
         Some(Action::Mcp) => {
             kleene_core::mcp::serve_project(&settings::config(choices(None, Vec::new(), asked)))?;
             Ok(ExitCode::SUCCESS)

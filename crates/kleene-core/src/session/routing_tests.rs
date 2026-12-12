@@ -3,6 +3,10 @@ use crate::model::{Delta, ModelError, ToolCall};
 use std::collections::VecDeque;
 use std::sync::Mutex;
 
+fn flows() -> Vec<crate::flow::Entry> {
+    choosable(&crate::flow::Library::new(Vec::new()))
+}
+
 struct Scripted {
     replies: Mutex<VecDeque<Reply>>,
     requests: Mutex<Vec<(Vec<serde_json::Value>, serde_json::Value)>>,
@@ -65,6 +69,7 @@ fn original_requests_in_different_languages_go_to_the_model_with_a_closed_flow_l
         };
         let mut stats = Stats::default();
         let selected = choose(
+            &flows(),
             &model,
             request,
             root,
@@ -83,7 +88,10 @@ fn original_requests_in_different_languages_go_to_the_model_with_a_closed_flow_l
         let (messages, tools) = &requests[0];
         let payload: serde_json::Value = serde_json::from_str(messages[1]["content"].as_str().unwrap()).unwrap();
         assert_eq!(payload["request"], request);
-        assert_eq!(tools[0]["function"]["parameters"]["properties"]["flow"]["enum"], json!(FLOWS));
+        assert_eq!(
+            tools[0]["function"]["parameters"]["properties"]["flow"]["enum"],
+            json!(flows().iter().map(|f| f.name.clone()).collect::<Vec<_>>())
+        );
         assert_eq!(tools.as_array().unwrap().len(), 1, "no execution tools are offered to classification");
     }
 }
@@ -99,6 +107,7 @@ fn an_invalid_choice_is_repaired_once_and_never_executed() {
     let mut stats = Stats::default();
     assert_eq!(
         choose(
+            &flows(),
             &model,
             "explain this",
             root,
@@ -116,7 +125,7 @@ fn an_invalid_choice_is_repaired_once_and_never_executed() {
     assert_eq!(stats.model_calls, 2);
     assert_eq!(stats.tokens_sent, 200);
     assert_eq!(model.requests.lock().unwrap()[1].0.len(), 3);
-    assert!(parse_choice(&selection("review", "/arbitrary/path"), &projects).is_err());
+    assert!(parse_choice(&flows(), &selection("review", "/arbitrary/path"), &projects).is_err());
 }
 
 #[test]
@@ -131,9 +140,19 @@ fn repeated_invalid_choices_stop_and_free_text_cannot_invoke_a_tool() {
         requests: Mutex::default(),
     };
     let mut stats = Stats::default();
-    let error =
-        choose(&model, "hello", root, &projects, &[], "", &mut Recorder::default(), &Interrupt::default(), &mut stats)
-            .unwrap_err();
+    let error = choose(
+        &flows(),
+        &model,
+        "hello",
+        root,
+        &projects,
+        &[],
+        "",
+        &mut Recorder::default(),
+        &Interrupt::default(),
+        &mut stats,
+    )
+    .unwrap_err();
     assert!(error.contains("classifier failed"));
     assert_eq!(stats.model_calls, 2);
 }
@@ -146,6 +165,7 @@ fn a_cancelled_classifier_makes_no_model_call() {
     let mut stats = Stats::default();
     assert!(
         choose(
+            &flows(),
             &model,
             "hello",
             Path::new("/p"),
@@ -171,6 +191,7 @@ fn unrelated_neighboring_projects_are_not_classifier_choices() {
         requests: Mutex::default(),
     };
     let result = choose(
+        &flows(),
         &model,
         "Исправь расчёт скидки",
         root,

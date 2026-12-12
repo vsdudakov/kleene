@@ -140,7 +140,6 @@ fn wav_i16(bytes: &[u8]) -> Option<(Vec<f32>, u32)> {
 }
 
 /// Sound brought to [`RATE`], each new sample between the two it lies between.
-#[cfg_attr(target_os = "macos", allow(dead_code))]
 fn at_rate(samples: &[f32], rate: u32) -> Vec<f32> {
     if samples.is_empty() || rate as usize == RATE || rate == 0 {
         return samples.to_vec();
@@ -228,6 +227,64 @@ pub fn speak(text: &str, dir: &Path) -> Result<Vec<f32>, String> {
     let bytes = std::fs::read(&file).map_err(|e| e.to_string())?;
     let _ = std::fs::remove_file(&file);
     wav_f32(&bytes).ok_or_else(|| "`say` wrote no sound".to_string())
+}
+
+/// What speaks: the person's own voice where they have one ([`super::blue`]), else the system's.
+pub struct Mouth {
+    own: Option<super::blue::Voice>,
+}
+
+impl Mouth {
+    /// Loads the person's own voice if `setup` names its file; `log` is told what is going on (`start`) and
+    /// why it is the system's voice after all (`error`).
+    pub fn new(setup: &super::Setup, log: &mut dyn FnMut(&'static str, String)) -> Mouth {
+        let Some(print) = &setup.print else { return Mouth { own: None } };
+        let dir = setup.dir.join("blue");
+        let size = super::blue::missing(&dir);
+        if size > 0 {
+            log("start", format!("fetching your voice's model ({} MB, once)…", size / 1_000_000));
+        }
+        for wrong in super::blue::rules(&setup.speech) {
+            log("error", wrong);
+        }
+        let mut told = 0u32;
+        let loaded = super::blue::Voice::load(&dir, print, setup.speed, setup.live, &mut |part| {
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let tenth = (part * 10.0) as u32;
+            if tenth > told {
+                told = tenth;
+                log("start", format!("your voice's model: {}%", tenth * 10));
+            }
+        });
+        match loaded {
+            Ok(voice) => {
+                log("start", "your own voice speaks".into());
+                Mouth { own: Some(voice) }
+            }
+            Err(why) => {
+                log("error", format!("your own voice could not be loaded ({why}); the system's voice speaks."));
+                Mouth { own: None }
+            }
+        }
+    }
+
+    /// A text in the sentences this mouth says: its own voice has its own rules of what is said aloud.
+    pub fn sentences(&self, text: &str) -> Vec<String> {
+        if self.own.is_some() { super::blue::Voice::sentences(text) } else { sentences(text) }
+    }
+
+    /// A sentence as sound (mono, [`RATE`]), made in `dir`.
+    pub fn speak(&mut self, text: &str, dir: &Path) -> Result<Vec<f32>, String> {
+        if let Some(voice) = &mut self.own {
+            // (A sentence it could not say is said by the system's voice: nothing is left unsaid.)
+            if let Ok((samples, rate)) = voice.say(text)
+                && !samples.is_empty()
+            {
+                return Ok(at_rate(&samples, rate));
+            }
+        }
+        speak(text, dir)
+    }
 }
 
 /// Said when the microphone's app is gone (it is the speakers too): by the system itself.

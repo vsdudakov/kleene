@@ -1,6 +1,8 @@
 # An investigation: the model reads, and runs a probe where reading does not
 # settle it, until it answers in words. Nothing in the project changes.
 name = "spike"
+description = "investigate a reported bug or unexpected behavior: gather evidence, test hypotheses, locate the cause; do not publish edits."
+intent = "read"
 system = "spike.md"
 context = ["instructions", "repo_map", "memory"]
 start = "context"

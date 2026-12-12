@@ -5,6 +5,7 @@
 mod channel;
 pub(crate) mod intake;
 mod isolated;
+mod plain;
 pub mod prompt;
 mod routing;
 mod stages;
@@ -330,7 +331,9 @@ impl Session {
             return self.run_auto(task, io, interrupt);
         }
         let routed = self.routed_intent.is_some();
-        let result = if matches!(flow_name, "fix" | "implement") {
+        let result = if flow_name == plain::PLAIN {
+            self.run_plain(task, io, interrupt)
+        } else if matches!(flow_name, "fix" | "implement") {
             let prior = self.routed_intent.replace(crate::config::TaskIntent::Change);
             let result = self.run_task(task, flow_name, io, interrupt);
             self.routed_intent = prior;

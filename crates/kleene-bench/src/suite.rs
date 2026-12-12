@@ -20,6 +20,14 @@ pub enum Kind {
     Service,
     #[serde(rename = "self-review")]
     SelfReview,
+    // An artist's work (bench/suites/artist.toml).
+    Model3d,
+    Texture,
+    Picture,
+    Optimize,
+    Bake,
+    Render,
+    Unity,
 }
 
 impl Kind {
@@ -35,6 +43,13 @@ impl Kind {
             Kind::Git => "git",
             Kind::Service => "service",
             Kind::SelfReview => "self-review",
+            Kind::Model3d => "model3d",
+            Kind::Texture => "texture",
+            Kind::Picture => "picture",
+            Kind::Optimize => "optimize",
+            Kind::Bake => "bake",
+            Kind::Render => "render",
+            Kind::Unity => "unity",
         }
     }
 }

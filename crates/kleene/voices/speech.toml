@@ -1,0 +1,273 @@
+# How your own voice says words it would otherwise say wrong. This file is yours: change it, add to it, and the
+# next start of kleene speaks by it (nothing is built). `kleene voice reset` puts it back as it came.
+#
+# The expressions are JavaScript's regular expressions (lookbehind and \b as there), written in single quotes so
+# that a backslash is a backslash. An expression that is not one is said at the start, and the rule is left out.
+
+# ── Stress ───────────────────────────────────────────────────────────────────
+# A Russian word the voice stresses wrong: `word` is matched against the word in small letters with «ё» as «е»,
+# `vowel` is which of its vowels is stressed, counted from 0 («деплОй» is 1, «тОкен» is 0). The first that
+# matches is taken. `^…$` is one form of the word; `^…` with no `$` is every word that begins so.
+
+[[stress]]
+word = '^депло(?:й|я|ю|ем|е|и|ев|ям|ями|ях)$'
+vowel = 1
+
+[[stress]]
+word = '^ревью$'
+vowel = 1
+
+[[stress]]
+word = '^оффер'
+vowel = 0
+
+[[stress]]
+word = '^токен'
+vowel = 0
+
+[[stress]]
+word = '^релизн'
+vowel = 1
+
+[[stress]]
+word = '^распараллел'
+vowel = 3
+
+[[stress]]
+word = '^фронтенд$'
+vowel = 1
+
+[[stress]]
+word = '^вебсокет'
+vowel = 1
+
+[[stress]]
+word = '^бакет'
+vowel = 0
+
+[[stress]]
+word = '^собесли$'
+vowel = 1
+
+[[stress]]
+word = '^топтэл'
+vowel = 1
+
+[[stress]]
+word = '^коуч'
+vowel = 0
+
+[[stress]]
+word = '^петров(ич|н)'
+vowel = 1
+
+# ── Two words written as one ─────────────────────────────────────────────────
+# «бэкофис», «вебразработка»: each half is said as itself, the stress on the second, no gap between them (read
+# as one word they were «быкофис», «вибразработка»). `first` is the first half, `then` how the second may begin.
+
+[[compound]]
+first = "бэк"
+then = ["офис", "энд"]
+
+[[compound]]
+first = "фронт"
+then = ["энд"]
+
+[[compound]]
+first = "веб"
+then = ["разработ", "приложен", "интерфейс", "сайт", "сервис"]
+
+[[compound]]
+first = "скрам"
+then = ["мастер"]
+
+[[compound]]
+first = "релиз"
+then = ["менеджер"]
+
+[[compound]]
+first = "пет"
+then = ["проект"]
+
+[[compound]]
+first = "парт"
+then = ["тайм"]
+
+# ── Written as it is said ────────────────────────────────────────────────────
+# Done to the text before anything else, in this order: what `find` matches becomes `say` ($1, $2: its groups).
+# `case = false`: capitals and small letters are the same. `lang = "ru"` or `"en"`: only in a text of that
+# language. `say = "genitive"` with `number = true` is the one rule that is not a spelling: the number in the
+# third group is said in the genitive («до 82 раз» is «до восьмидесяти двух раз»).
+
+[[respell]]
+find = '\bMySQL\b'
+say = "My SQL"
+
+[[respell]]
+find = '\bPostgreSQL\b'
+say = "Postgres QL"
+
+[[respell]]
+find = '\bSQLite\b'
+say = "SQ Lite"
+
+[[respell]]
+find = '\bsqlx\b'
+say = "SQLX"
+case = false
+
+[[respell]]
+find = '\b([A-Za-z]+)\.js\b'
+say = "$1 JS"
+
+[[respell]]
+find = '\bnginx\b'
+say = "engine X"
+case = false
+
+[[respell]]
+find = '\bWebGPU\b'
+say = "Web GPU"
+
+[[respell]]
+find = '\bRabbitMQ\b'
+say = "Rabbit MQ"
+
+[[respell]]
+find = '\bMongoDB\b'
+say = "Mongo DB"
+
+[[respell]]
+find = '\bMariaDB\b'
+say = "Maria DB"
+
+[[respell]]
+find = '\bChatGPT\b'
+say = "Chat GPT"
+
+[[respell]]
+find = '\bOpenAI\b'
+say = "Open AI"
+
+[[respell]]
+find = '\bQt\b'
+say = "QT"
+
+[[respell]]
+find = '\bKubernetes\b'
+say = "Kubernetties"
+
+[[respell]]
+find = '\bRedis\b'
+say = "Reddis"
+
+[[respell]]
+find = '(?<![A-Za-z] )\b[Ll]ead\b(?! [A-Za-z])'
+say = "leed"
+
+[[respell]]
+find = '\bPyO3\b'
+say = "Pie O 3"
+
+[[respell]]
+find = '\bC\/C\+\+'
+say = "C, C++"
+
+[[respell]]
+find = '\+\+\/(?=[A-Za-z])'
+say = "++, "
+
+# Names that are Russian words in a Russian sentence.
+[[respell]]
+find = '\bSobesly\b'
+say = "Собесли"
+lang = "ru"
+
+[[respell]]
+find = '\bDinect\b'
+say = "Динэкт"
+lang = "ru"
+
+[[respell]]
+find = '\bCallbear\b'
+say = "Коллбэар"
+lang = "ru"
+
+# Written with a hyphen they were two words with a gap; «по-английски» had its «по» stressed.
+[[respell]]
+find = '(?<![а-яё])(бэк|веб|скрам|релиз|пет|парт)-(?=офис|разработ|приложен|интерфейс|сайт|сервис|мастер|менеджер|проект|тайм)'
+say = "$1"
+case = false
+lang = "ru"
+
+[[respell]]
+find = '(?<![а-яё])по-(?=[а-яё]{4,})'
+say = "по"
+case = false
+lang = "ru"
+
+# «бэкенд», «фронтенд» were said soft, «быкьенд»: the «э» is hard.
+[[respell]]
+find = '(?<![а-яё])(бэк|фронт)енд'
+say = "$1энд"
+case = false
+lang = "ru"
+
+# Years from one to another: «с 2014 по 2017 год» was «с две тысячи четырнадцать по…».
+[[respell]]
+find = '(?<![а-яё])([Сс]) (\d{4}) по (\d{4}) год'
+say = "$1 $2 года по $3 год"
+lang = "ru"
+
+# A number after a word that takes the genitive: the word, the gap and the number are the three groups.
+[[respell]]
+find = '(?<![а-яё])(до|от|около|более|менее|больше|меньше|свыше|из|без)([  ])(\d{1,3}(?:[  ]\d{3})+|\d+)(?![\d,.%]|[  ]?(?:%|год|г\.|\d))'
+say = "genitive"
+number = true
+case = false
+lang = "ru"
+
+[[respell]]
+find = '(?<![а-яё])(п)анел(?=[ьияеюй])'
+say = "$1анэл"
+case = false
+lang = "ru"
+
+[[respell]]
+find = '\bToptal\b'
+say = "Топтэл"
+lang = "ru"
+
+# MERA was spelled in English letters, США said as three words, each stressed.
+[[respell]]
+find = 'через MERA\b'
+say = "через Меру"
+lang = "ru"
+
+[[respell]]
+find = '\bMERA\b'
+say = "Мера"
+lang = "ru"
+
+[[respell]]
+find = '(?<![А-ЯЁа-яё])США(?![А-ЯЁа-яё])'
+say = "сэшэа"
+lang = "ru"
+
+[[respell]]
+find = '\bSobesly\b'
+say = "So bessly"
+lang = "en"
+
+# «стек» was said soft, «сьтёк»: it is «стэк».
+[[respell]]
+find = '(?<![а-яё])([Сс])тек(?=(?:а|е|у|ом|и|ов|ам|ами|ах)?(?![а-яё]))'
+say = "$1тэк"
+case = false
+lang = "ru"
+
+[[respell]]
+find = '(?<![а-яё])([Фф]ул+)стек'
+say = "$1стэк"
+case = false
+lang = "ru"

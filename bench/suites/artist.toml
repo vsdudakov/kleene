@@ -1,0 +1,123 @@
+# An artist's work, one task or more for each of the artist's workflows. The sources are made by Blender when a
+# task is set up, and the result is measured in Blender again (bench/harness/artist.py): set BLENDER, or have
+# `blender` on PATH. `kind` is the workflow; `auto-…` tasks are the same requests with the workflow left to kleene.
+name = "artist"
+[defaults]
+timeout = 900
+
+[[tasks]]
+id = "artist-model-crate"
+kind = "model3d"
+language = "assets"
+generate = "python3 -I {suite_dir}/../harness/artist.py generate artist-model-crate {dir} {hidden}"
+text = "Make a 3D model of a wooden shipping crate and save it as assets/crate.glb: a cube 0.5 m on each side, standing on the ground (its bottom at height 0), centred on the vertical axis, with UVs, at most 600 triangles."
+grade = "sh {hidden}/grade.sh"
+edits = true
+
+[[tasks]]
+id = "artist-optimize-rock"
+kind = "optimize"
+language = "assets"
+generate = "python3 -I {suite_dir}/../harness/artist.py generate artist-optimize-rock {dir} {hidden}"
+text = "Make the 3D model assets/rock.glb lighter for a game engine: at most 2000 triangles, the same size and shape, its UVs kept. Save the result as assets/rock_low.glb and leave assets/rock.glb as it is."
+grade = "sh {hidden}/grade.sh"
+edits = true
+
+[[tasks]]
+id = "artist-bake-occlusion"
+kind = "bake"
+language = "assets"
+generate = "python3 -I {suite_dir}/../harness/artist.py generate artist-bake-occlusion {dir} {hidden}"
+text = "Bake an ambient occlusion map for the 3D model assets/rock.glb, in its own UVs, and save it as textures/rock_ao.png: 1024 by 1024 pixels, grayscale."
+grade = "sh {hidden}/grade.sh"
+edits = true
+
+[[tasks]]
+id = "artist-render-rock"
+kind = "render"
+language = "assets"
+generate = "python3 -I {suite_dir}/../harness/artist.py generate artist-render-rock {dir} {hidden}"
+text = "Render the 3D model assets/rock.glb to renders/rock.png: 1280 by 720 pixels, the whole model in the frame, lit so that its shape is seen."
+grade = "sh {hidden}/grade.sh"
+edits = true
+
+[[tasks]]
+id = "artist-texture-orm"
+kind = "texture"
+language = "assets"
+generate = "python3 -I {suite_dir}/../harness/artist.py generate artist-texture-orm {dir} {hidden}"
+text = "Pack three grayscale maps into one ORM texture for a game engine: red = textures/ao.png (occlusion), green = textures/rough.png (roughness), blue = textures/metal.png (metallic). Save it as textures/orm.png, the same size as the maps."
+grade = "sh {hidden}/grade.sh"
+edits = true
+
+[[tasks]]
+id = "artist-texture-roughness"
+kind = "texture"
+language = "assets"
+generate = "python3 -I {suite_dir}/../harness/artist.py generate artist-texture-roughness {dir} {hidden}"
+text = "textures/smoothness.png is a Unity smoothness map. Make the roughness map another engine needs from it (roughness is one minus smoothness) and save it as textures/roughness.png, the same size."
+grade = "sh {hidden}/grade.sh"
+edits = true
+
+[[tasks]]
+id = "artist-texture-power-of-two"
+kind = "picture"
+language = "assets"
+generate = "python3 -I {suite_dir}/../harness/artist.py generate artist-texture-power-of-two {dir} {hidden}"
+text = "textures/wall.png is 600 by 400 pixels. A game engine needs it 512 by 512: make textures/wall_512.png from the whole picture (scaled, nothing cut away)."
+grade = "sh {hidden}/grade.sh"
+edits = true
+
+[[tasks]]
+id = "artist-picture-square"
+kind = "picture"
+language = "assets"
+generate = "python3 -I {suite_dir}/../harness/artist.py generate artist-picture-square {dir} {hidden}"
+text = "textures/photo.png is 640 by 480 pixels. Crop it to its central square, 480 by 480, without scaling, and save that as textures/photo_square.png."
+grade = "sh {hidden}/grade.sh"
+edits = true
+
+[[tasks]]
+id = "artist-unity-material"
+kind = "unity"
+language = "assets"
+generate = "python3 -I {suite_dir}/../harness/artist.py generate artist-unity-material {dir} {hidden}"
+text = "In this Unity project the material Assets/Materials/Rock.mat has no main texture. Give it Assets/Textures/rock_albedo.png as its main texture (_MainTex), and change nothing else."
+grade = "sh {hidden}/grade.sh"
+edits = true
+
+[[tasks]]
+id = "auto-artist-optimize-rock"
+kind = "auto"
+language = "assets"
+generate = "python3 -I {suite_dir}/../harness/artist.py generate artist-optimize-rock {dir} {hidden}"
+text = "Make the 3D model assets/rock.glb lighter for a game engine: at most 2000 triangles, the same size and shape, its UVs kept. Save the result as assets/rock_low.glb and leave assets/rock.glb as it is."
+grade = "sh {hidden}/grade.sh"
+edits = true
+
+[[tasks]]
+id = "auto-artist-render-rock"
+kind = "auto"
+language = "assets"
+generate = "python3 -I {suite_dir}/../harness/artist.py generate artist-render-rock {dir} {hidden}"
+text = "Render the 3D model assets/rock.glb to renders/rock.png: 1280 by 720 pixels, the whole model in the frame, lit so that its shape is seen."
+grade = "sh {hidden}/grade.sh"
+edits = true
+
+[[tasks]]
+id = "auto-artist-texture-orm"
+kind = "auto"
+language = "assets"
+generate = "python3 -I {suite_dir}/../harness/artist.py generate artist-texture-orm {dir} {hidden}"
+text = "Pack three grayscale maps into one ORM texture for a game engine: red = textures/ao.png (occlusion), green = textures/rough.png (roughness), blue = textures/metal.png (metallic). Save it as textures/orm.png, the same size as the maps."
+grade = "sh {hidden}/grade.sh"
+edits = true
+
+[[tasks]]
+id = "auto-artist-unity-material"
+kind = "auto"
+language = "assets"
+generate = "python3 -I {suite_dir}/../harness/artist.py generate artist-unity-material {dir} {hidden}"
+text = "In this Unity project the material Assets/Materials/Rock.mat has no main texture. Give it Assets/Textures/rock_albedo.png as its main texture (_MainTex), and change nothing else."
+grade = "sh {hidden}/grade.sh"
+edits = true

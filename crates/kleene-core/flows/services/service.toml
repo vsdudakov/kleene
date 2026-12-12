@@ -1,4 +1,6 @@
 name = "service"
+description = "operations or queries through configured MCP clients, including APIs, logs and external services."
+intent = "operation"
 system = "service.md"
 context = ["instructions", "memory"]
 start = "context"

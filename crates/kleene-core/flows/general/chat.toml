@@ -2,6 +2,8 @@
 # model works with every tool until it answers in words. After changes the
 # project's check runs; done needs it to pass after the last change.
 name = "chat"
+description = "conversation or a short answer from existing conversation, without repository investigation."
+intent = "read"
 system = "chat.md"
 context = ["instructions", "repo_map", "memory"]   # memory last: what the model reads right before the conversation
 start = "context"

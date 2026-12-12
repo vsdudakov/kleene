@@ -119,13 +119,19 @@ pub fn config(choices: Choices) -> Config {
 
 /// Where the voice keeps its model and its microphone's app: `~/.cache/kleene/voice`;
 /// `KLEENE_WHISPER_MODEL` names another model file, `KLEENE_VOICE_LEVEL` the
-/// loudness (dB) below which speech is the room's.
+/// loudness (dB) below which speech is the room's. The person's own voice speaks if its file is there
+/// (`~/.config/kleene/voice.json`, or the one `KLEENE_VOICE` names), at `KLEENE_VOICE_SPEED` (0.5 to 2,
+/// 1.1 unless said) and as lively as `KLEENE_VOICE_LIVE` (0 to 1).
 pub fn voice() -> crate::voice::Setup {
     let home = std::env::var_os("HOME").map_or_else(|| PathBuf::from("."), PathBuf::from);
     let dir = home.join(".cache/kleene/voice");
     crate::voice::Setup {
         model: variable("WHISPER_MODEL").map_or_else(|| dir.join("ggml-large-v3-turbo.bin"), PathBuf::from),
         level: variable("VOICE_LEVEL").and_then(|l| l.trim().parse().ok()),
+        print: variable("VOICE").map(PathBuf::from).or_else(|| Some(voice_file())).filter(|file| file.is_file()),
+        speech: speech_file(),
+        speed: variable("VOICE_SPEED").and_then(|s| s.trim().parse().ok()).unwrap_or(1.1),
+        live: variable("VOICE_LIVE").and_then(|s| s.trim().parse().ok()).unwrap_or(0.0),
         dir,
     }
 }
@@ -159,6 +165,71 @@ fn migrate_in(home: Option<&Path>, root: &Path) -> Vec<String> {
 /// The nearest directory at or above `dir` that holds `.git`.
 fn git_root(dir: &Path) -> Option<PathBuf> {
     dir.ancestors().find(|d| d.join(".git").exists()).map(Path::to_path_buf)
+}
+
+/// The voice this program carries, and its rules of how words are said, are templates: written out once to
+/// `~/.config/kleene/voice.json` and `~/.config/kleene/speech.toml`, which are the voice and the rules from then
+/// on. A newer program's template replaces a file its person has not changed; one they changed, put there
+/// themselves or removed is left as it is (`kleene voice reset` puts both templates back).
+const VOICE_TEMPLATES: &[(&str, &str)] =
+    &[("voice.json", include_str!("../voices/default.json")), ("speech.toml", include_str!("../voices/speech.toml"))];
+
+fn config_dir() -> PathBuf {
+    std::env::var_os("HOME").map_or_else(|| PathBuf::from("."), PathBuf::from).join(".config/kleene")
+}
+
+/// Where a person's own voice is: `~/.config/kleene/voice.json`.
+pub fn voice_file() -> PathBuf {
+    config_dir().join("voice.json")
+}
+
+/// Their rules of how words are said: `~/.config/kleene/speech.toml`.
+pub fn speech_file() -> PathBuf {
+    config_dir().join("speech.toml")
+}
+
+/// Writes the voice's templates out (`fresh`: over what is there). What to say of it.
+pub fn install_voice(fresh: bool) -> Result<Vec<String>, String> {
+    install_voice_in(&config_dir(), fresh)
+}
+
+fn install_voice_in(dir: &Path, fresh: bool) -> Result<Vec<String>, String> {
+    use sha2::{Digest, Sha256};
+    let sum = |text: &str| Sha256::digest(text.as_bytes()).iter().fold(String::new(), |hex, b| format!("{hex}{b:02x}"));
+    // (What each file was when this program wrote it: a file that is still that is not its person's yet.)
+    let marks = dir.join(".voice-templates.json");
+    let mut written: std::collections::BTreeMap<String, String> =
+        std::fs::read_to_string(&marks).ok().and_then(|json| serde_json::from_str(&json).ok()).unwrap_or_default();
+    let before = written.clone();
+    let mut said = Vec::new();
+    for (name, template) in VOICE_TEMPLATES {
+        let file = dir.join(name);
+        let failed = |e: std::io::Error| format!("{}: {e}", file.display());
+        let now = std::fs::read_to_string(&file).ok().map(|text| sum(&text));
+        let theirs = match (&now, written.get(*name)) {
+            (None, None) => false,
+            (Some(now), Some(was)) => now != was,
+            // Theirs from before, or removed: left so.
+            (Some(_), None) | (None, Some(_)) => true,
+        };
+        if (theirs && !fresh) || now.as_deref() == Some(&sum(template)) {
+            continue;
+        }
+        std::fs::create_dir_all(dir).map_err(failed)?;
+        std::fs::write(&file, template).map_err(failed)?;
+        written.insert((*name).to_string(), sum(template));
+        said.push(format!("{} is now in {}: it is yours to change.", name, dir.display()));
+    }
+    if written != before {
+        let json = serde_json::to_string_pretty(&written).map_err(|e| e.to_string())?;
+        std::fs::write(&marks, json).map_err(|e| format!("{}: {e}", marks.display()))?;
+    }
+    Ok(said)
+}
+
+/// A person's own workflows: `~/.config/kleene/flows`.
+pub fn flows_dir() -> PathBuf {
+    std::env::var_os("HOME").map_or_else(|| PathBuf::from("."), PathBuf::from).join(".config/kleene/flows")
 }
 
 fn flow_dirs(home: &Path, root: &Path) -> Vec<PathBuf> {

@@ -3,6 +3,8 @@
 # project as files after the work (every asset with its .meta, nothing naming
 # an asset that is not there) and, where the brief names files, measures them.
 name = "unity"
+description = "work in a Unity project: its assets, materials, prefabs, scenes, C# editor scripts, console errors."
+intent = "change"
 system = "unity.md"
 context = ["instructions", "memory"]
 start = "begin"

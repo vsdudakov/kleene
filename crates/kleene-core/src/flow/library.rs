@@ -1,25 +1,34 @@
-//! Where flows and prompt fragments come from: the directories the caller
-//! names, first match wins, then the built-in ones compiled into the binary.
+//! Where flows and prompt fragments come from. The ones compiled into the binary are templates: at a person's
+//! first start they are written out to their own folder ([`install`]), by category, and from then on the flows
+//! there are the flows there are: one removed is gone, one added is chosen like the rest. A project's own folder
+//! comes first. Where nothing was installed (a test, a bench) the templates themselves are used.
 
 use super::{Flow, FlowError, Known, compile};
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-const BUILT_IN_FLOWS: &[(&str, &str)] = &[
-    ("chat", include_str!("../../flows/chat.toml")),
-    ("fix", include_str!("../../flows/fix.toml")),
-    ("implement", include_str!("../../flows/implement.toml")),
-    ("review", include_str!("../../flows/review.toml")),
-    ("self-review", include_str!("../../flows/self-review.toml")),
-    ("service", include_str!("../../flows/service.toml")),
-    ("spike", include_str!("../../flows/spike.toml")),
-    ("model3d", include_str!("../../flows/model3d.toml")),
-    ("texture", include_str!("../../flows/texture.toml")),
-    ("picture", include_str!("../../flows/picture.toml")),
-    ("optimize", include_str!("../../flows/optimize.toml")),
-    ("bake", include_str!("../../flows/bake.toml")),
-    ("render", include_str!("../../flows/render.toml")),
-    ("unity", include_str!("../../flows/unity.toml")),
+/// (category, name, text)
+const BUILT_IN_FLOWS: &[(&str, &str, &str)] = &[
+    ("artist", "bake", include_str!("../../flows/artist/bake.toml")),
+    ("artist", "model3d", include_str!("../../flows/artist/model3d.toml")),
+    ("artist", "optimize", include_str!("../../flows/artist/optimize.toml")),
+    ("artist", "picture", include_str!("../../flows/artist/picture.toml")),
+    ("artist", "render", include_str!("../../flows/artist/render.toml")),
+    ("artist", "texture", include_str!("../../flows/artist/texture.toml")),
+    ("artist", "unity", include_str!("../../flows/artist/unity.toml")),
+    ("developer", "fix", include_str!("../../flows/developer/fix.toml")),
+    ("developer", "implement", include_str!("../../flows/developer/implement.toml")),
+    ("developer", "review", include_str!("../../flows/developer/review.toml")),
+    ("developer", "self-review", include_str!("../../flows/developer/self-review.toml")),
+    ("developer", "spike", include_str!("../../flows/developer/spike.toml")),
+    ("general", "chat", include_str!("../../flows/general/chat.toml")),
+    ("general", "explore", include_str!("../../flows/general/explore.toml")),
+    ("general", "plain", include_str!("../../flows/general/plain.toml")),
+    ("services", "git", include_str!("../../flows/services/git.toml")),
+    ("services", "service", include_str!("../../flows/services/service.toml")),
 ];
 
 const BUILT_IN_FRAGMENTS: &[(&str, &str)] = &[
@@ -45,50 +54,212 @@ const BUILT_IN_FRAGMENTS: &[(&str, &str)] = &[
     ("unity.md", include_str!("../../prompts/unity.md")),
 ];
 
+/// What was written out, and from which template: in the folder the templates were installed to.
+const MANIFEST: &str = ".templates.json";
+/// The folder the prompts are written out to, beside the categories.
+const PROMPTS: &str = "prompts";
+
+/// What a flow's file says of it before its states: when it is chosen.
+#[derive(Deserialize, Default)]
+struct Head {
+    description: Option<String>,
+    intent: Option<String>,
+    #[serde(default)]
+    builtin: bool,
+}
+
+/// A flow there is: what the one who chooses a workflow is told of it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Entry {
+    pub name: String,
+    /// The folder it lies in (`developer`, `artist`); empty for one that lies in none.
+    pub category: String,
+    /// When it is chosen. A flow with none is run by name only.
+    pub description: Option<String>,
+    /// `read`, `change` or `operation`, where it is always one of them.
+    pub intent: Option<String>,
+    /// Its states are in this program, not in its file.
+    pub builtin: bool,
+}
+
 pub struct Library {
     dirs: Vec<PathBuf>,
+    /// Whether the templates stand in for a flow no folder has: not once they were installed.
+    templates: bool,
+}
+
+/// The files of `dir` and of the folders in it (the categories), with the folder each lies in.
+fn files_of(dir: &Path) -> Vec<(String, PathBuf)> {
+    let mut out = Vec::new();
+    let Ok(entries) = fs::read_dir(dir) else { return out };
+    let mut entries: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+    entries.sort();
+    for path in entries {
+        if path.is_dir() {
+            let category = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let Ok(inner) = fs::read_dir(&path) else { continue };
+            let mut inner: Vec<PathBuf> = inner.flatten().map(|e| e.path()).filter(|p| p.is_file()).collect();
+            inner.sort();
+            out.extend(inner.into_iter().map(|p| (category.clone(), p)));
+        } else {
+            out.push((String::new(), path));
+        }
+    }
+    out
+}
+
+fn entry(name: &str, category: &str, text: &str) -> Entry {
+    let head: Head = toml::from_str(text).unwrap_or_default();
+    Entry {
+        name: name.into(),
+        category: category.into(),
+        description: head.description.filter(|d| !d.trim().is_empty()),
+        intent: head.intent,
+        builtin: head.builtin,
+    }
 }
 
 impl Library {
     pub fn new(dirs: Vec<PathBuf>) -> Library {
-        Library { dirs }
+        let templates = !dirs.iter().any(|d| d.join(MANIFEST).exists());
+        Library { dirs, templates }
     }
 
     /// A flow by name, compiled against the tools the registry has.
     pub fn flow(&self, name: &str, tools: &[String]) -> Result<Flow, FlowError> {
-        let text =
-            self.find(&format!("{name}.toml"), BUILT_IN_FLOWS, name).ok_or_else(|| FlowError::Missing(name.into()))?;
+        let text = self.find(&format!("{name}.toml")).ok_or_else(|| FlowError::Missing(name.into()))?;
+        if entry(name, "", &text).builtin {
+            return Err(FlowError::Missing(name.into()));
+        }
         compile(name, &text, &Known { tools, fragment: &|f| self.fragment(f).is_some() })
     }
 
     pub fn fragment(&self, name: &str) -> Option<String> {
-        self.find(name, BUILT_IN_FRAGMENTS, name)
+        self.find(name)
     }
 
-    /// The flows there are, by name.
-    pub fn flow_names(&self) -> Vec<String> {
-        let mut names: Vec<String> = BUILT_IN_FLOWS.iter().map(|(n, _)| (*n).to_string()).collect();
+    /// The flows there are: a project's, then the person's, then (where none were installed) the templates.
+    pub fn catalog(&self) -> Vec<Entry> {
+        let mut all: Vec<Entry> = Vec::new();
         for dir in &self.dirs {
-            let Ok(entries) = fs::read_dir(dir) else { continue };
-            for e in entries.flatten() {
-                let file = e.file_name().to_string_lossy().into_owned();
-                if let Some(n) = file.strip_suffix(".toml").filter(|n| !names.iter().any(|x| x == n)) {
-                    names.push(n.to_string());
+            for (category, path) in files_of(dir) {
+                let Some(name) = path.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_suffix(".toml")) else {
+                    continue;
+                };
+                if all.iter().any(|e| e.name == name) {
+                    continue;
+                }
+                if let Ok(text) = fs::read_to_string(&path) {
+                    all.push(entry(name, &category, &text));
                 }
             }
         }
-        names
+        if self.templates {
+            for (category, name, text) in BUILT_IN_FLOWS {
+                if !all.iter().any(|e| e.name == *name) {
+                    all.push(entry(name, category, text));
+                }
+            }
+        }
+        all
     }
 
-    fn find(&self, file: &str, built_in: &[(&str, &str)], key: &str) -> Option<String> {
+    /// The flows there are to run by their states, by name.
+    pub fn flow_names(&self) -> Vec<String> {
+        self.catalog().into_iter().filter(|e| !e.builtin).map(|e| e.name).collect()
+    }
+
+    /// A file by its name: in a folder or in one of its categories; a prompt falls back to the binary's own.
+    fn find(&self, file: &str) -> Option<String> {
         if file.contains('/') || file.contains("..") {
             return None;
         }
-        self.dirs
-            .iter()
-            .find_map(|d| fs::read_to_string(d.join(file)).ok())
-            .or_else(|| built_in.iter().find(|(n, _)| *n == key).map(|(_, t)| (*t).to_string()))
+        let kept = self.dirs.iter().find_map(|dir| {
+            files_of(dir)
+                .into_iter()
+                .find(|(_, path)| path.file_name().is_some_and(|n| n == file))
+                .and_then(|(_, path)| fs::read_to_string(path).ok())
+        });
+        kept.or_else(|| match file.strip_suffix(".toml") {
+            Some(name) if self.templates => {
+                BUILT_IN_FLOWS.iter().find(|(_, n, _)| *n == name).map(|(_, _, t)| (*t).to_string())
+            }
+            Some(_) => None,
+            None => BUILT_IN_FRAGMENTS.iter().find(|(n, _)| *n == file).map(|(_, t)| (*t).to_string()),
+        })
     }
+}
+
+fn sum(text: &str) -> String {
+    use std::fmt::Write;
+    Sha256::digest(text.as_bytes()).iter().fold(String::new(), |mut hex, b| {
+        let _ = write!(hex, "{b:02x}");
+        hex
+    })
+}
+
+/// The templates, each with the path it is written out to.
+fn templates() -> Vec<(String, &'static str)> {
+    let flows = BUILT_IN_FLOWS.iter().map(|(category, name, text)| (format!("{category}/{name}.toml"), *text));
+    flows.chain(BUILT_IN_FRAGMENTS.iter().map(|(name, text)| (format!("{PROMPTS}/{name}"), *text))).collect()
+}
+
+/// Writes the templates out to `dir`, a person's own folder of flows, and keeps it in step with a newer
+/// program: a template that is new is added; one the person has not changed is replaced by its newer text; one
+/// they changed is theirs and is left; one they removed stays removed. `fresh`: put every template back as it
+/// is here (the person asked). Says what it did, a line each.
+///
+/// # Errors
+/// The folder cannot be written.
+pub fn install(dir: &Path, fresh: bool) -> Result<Vec<String>, String> {
+    let failed = |path: &Path, e: std::io::Error| format!("{}: {e}", path.display());
+    let manifest = dir.join(MANIFEST);
+    let first = !manifest.exists();
+    let mut written: BTreeMap<String, String> =
+        fs::read_to_string(&manifest).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    let mut said = Vec::new();
+    let (mut added, mut updated) = (0, 0);
+    for (path, text) in templates() {
+        let (file, now) = (dir.join(&path), sum(text));
+        let kept = fs::read_to_string(&file).ok();
+        let before = written.get(&path).cloned();
+        let write = match (&kept, &before) {
+            _ if fresh => kept.as_deref() != Some(text),
+            (None, None) => true,
+            // Theirs before anything was installed (a flow they wrote by this name), or removed: it stays so.
+            (Some(_), None) | (None, Some(_)) => false,
+            (Some(kept), Some(before)) => {
+                let theirs = sum(kept) != *before;
+                if theirs && *before != now {
+                    said.push(format!("{path} is yours (changed): its newer template was not written; `kleene flows reset` puts it back"));
+                }
+                !theirs && *before != now
+            }
+        };
+        if write {
+            if let Some(parent) = file.parent() {
+                fs::create_dir_all(parent).map_err(|e| failed(parent, e))?;
+            }
+            fs::write(&file, text).map_err(|e| failed(&file, e))?;
+            if kept.is_some() { updated += 1 } else { added += 1 }
+        }
+        if write || before.is_none() || before.as_deref() != Some(now.as_str()) {
+            // (The template it was last held against: a changed one is not spoken of twice.)
+            written.insert(path, now);
+        }
+    }
+    fs::create_dir_all(dir).map_err(|e| failed(dir, e))?;
+    fs::write(&manifest, serde_json::to_string_pretty(&written).unwrap_or_default())
+        .map_err(|e| failed(&manifest, e))?;
+    if first {
+        said.insert(
+            0,
+            format!("The workflows are now in {} ({added} files): change, remove or add them there.", dir.display()),
+        );
+    } else if added + updated > 0 {
+        said.insert(0, format!("Workflows in {}: {added} new, {updated} updated to this version.", dir.display()));
+    }
+    Ok(said)
 }
 
 #[cfg(test)]
@@ -190,7 +361,7 @@ mod tests {
             }
         }
         let library = Library::new(Vec::new());
-        for (name, _) in BUILT_IN_FLOWS {
+        for name in &Library::new(Vec::new()).flow_names() {
             let flow = library.flow(name, &tools()).unwrap();
             for state in flow.states.keys() {
                 let rules: Vec<_> = flow.rules.iter().filter(|r| &r.from == state).collect();
@@ -211,7 +382,7 @@ mod tests {
 
     #[test]
     fn every_model_state_has_an_input_action_output_contract() {
-        for (name, _) in BUILT_IN_FLOWS {
+        for name in &Library::new(Vec::new()).flow_names() {
             let flow = Library::new(Vec::new()).flow(name, &tools()).unwrap();
             for (state, step) in &flow.states {
                 if let super::super::Step::Model(step) = step {
@@ -396,5 +567,73 @@ mod tests {
         assert_eq!(state(&review.next("validate", &f).unwrap().to), "stuck");
         f.set("review.reported");
         assert_eq!(state(&review.next("validate", &f).unwrap().to), "done");
+    }
+
+    #[test]
+    fn the_templates_are_written_out_once_and_then_the_folder_is_what_there_is() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("flows");
+        let said = install(&dir, false).unwrap();
+        assert!(said[0].contains("The workflows are now in"), "{said:?}");
+        assert!(dir.join("developer/fix.toml").exists() && dir.join("artist/bake.toml").exists());
+        assert!(dir.join("prompts/fix.md").exists() && dir.join("general/plain.toml").exists());
+        assert!(install(&dir, false).unwrap().is_empty(), "nothing to say the second time");
+
+        let library = Library::new(vec![dir.clone()]);
+        let catalog = library.catalog();
+        let fix = catalog.iter().find(|f| f.name == "fix").unwrap();
+        assert_eq!((fix.category.as_str(), fix.intent.as_deref()), ("developer", Some("change")));
+        assert!(fix.description.as_deref().unwrap().starts_with("repair a described bug"));
+        assert!(catalog.iter().find(|f| f.name == "self-review").unwrap().description.is_none());
+        assert!(catalog.iter().find(|f| f.name == "plain").unwrap().builtin);
+        assert!(library.flow("fix", &tools()).is_ok() && library.flow("plain", &tools()).is_err());
+        assert!(!library.flow_names().contains(&"plain".to_string()));
+
+        // One removed is gone, and stays gone; one added is there, in its category.
+        fs::remove_file(dir.join("artist/unity.toml")).unwrap();
+        fs::create_dir_all(dir.join("writer")).unwrap();
+        fs::write(
+            dir.join("writer/letter.toml"),
+            fs::read_to_string(dir.join("general/chat.toml")).unwrap().replace("name = \"chat\"", "name = \"letter\""),
+        )
+        .unwrap();
+        assert!(install(&dir, false).unwrap().is_empty());
+        let library = Library::new(vec![dir.clone()]);
+        assert!(matches!(library.flow("unity", &tools()), Err(FlowError::Missing(_))), "no template stands in for it");
+        assert!(library.catalog().iter().any(|f| f.name == "letter" && f.category == "writer"));
+        assert!(library.flow("letter", &tools()).is_ok());
+
+        // A person's change is theirs; `fresh` puts the template back.
+        let fix = dir.join("developer/fix.toml");
+        let template = fs::read_to_string(&fix).unwrap();
+        fs::write(&fix, template.replace("repair a described bug", "repair any bug")).unwrap();
+        assert!(install(&dir, false).unwrap().is_empty(), "the template has not changed: nothing to say");
+        assert!(fs::read_to_string(&fix).unwrap().contains("repair any bug"));
+        install(&dir, true).unwrap();
+        assert_eq!(fs::read_to_string(&fix).unwrap(), template);
+        assert!(dir.join("artist/unity.toml").exists(), "and what was removed is back");
+    }
+
+    #[test]
+    fn a_newer_template_replaces_only_a_file_its_person_left_alone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("flows");
+        install(&dir, false).unwrap();
+        // As if an older program had written these two: their templates were other texts then.
+        let (left, changed) = (dir.join("developer/spike.toml"), dir.join("developer/review.toml"));
+        fs::write(&left, "old template").unwrap();
+        fs::write(&changed, "theirs").unwrap();
+        let mut written: BTreeMap<String, String> =
+            serde_json::from_str(&fs::read_to_string(dir.join(MANIFEST)).unwrap()).unwrap();
+        written.insert("developer/spike.toml".into(), sum("old template"));
+        written.insert("developer/review.toml".into(), sum("the older template"));
+        fs::write(dir.join(MANIFEST), serde_json::to_string(&written).unwrap()).unwrap();
+
+        let said = install(&dir, false).unwrap();
+        assert!(said[0].contains("0 new, 1 updated"), "{said:?}");
+        assert!(said[1].contains("developer/review.toml is yours"), "{said:?}");
+        assert!(fs::read_to_string(&left).unwrap().contains("name = \"spike\""));
+        assert_eq!(fs::read_to_string(&changed).unwrap(), "theirs");
+        assert!(install(&dir, false).unwrap().is_empty(), "said once");
     }
 }

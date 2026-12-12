@@ -3,6 +3,8 @@
 # picture it came from (its size, what changed and where) and shows both; the
 # model then looks at whether what was asked is what happened.
 name = "picture"
+description = "work on an existing picture: remove an object or clean it, cut the background away, upscale, crop, convert. A question about what a picture shows is chat."
+intent = "change"
 system = "picture.md"
 context = ["instructions", "memory"]
 start = "begin"

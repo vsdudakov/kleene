@@ -92,8 +92,8 @@ fn config(root: &Path, check: &str) -> Config {
     // Exercise implementation stages without the public task coordinator.
     let flows = root.join(".kleene/test-flows");
     fs::create_dir_all(&flows).unwrap();
-    fs::write(flows.join("implement-stage.toml"), include_str!("../flows/implement.toml")).unwrap();
-    fs::write(flows.join("repair.toml"), include_str!("../flows/fix.toml")).unwrap();
+    fs::write(flows.join("implement-stage.toml"), include_str!("../flows/developer/implement.toml")).unwrap();
+    fs::write(flows.join("repair.toml"), include_str!("../flows/developer/fix.toml")).unwrap();
     Config {
         root: root.to_path_buf(),
         languages: std::sync::Arc::new(kleene_core::languages::Registry::default()),
@@ -325,7 +325,7 @@ fn review_session(replies: Vec<Reply>) -> (tempfile::TempDir, Session, Seen) {
     // These tests exercise diff/report validation; scope resolution is tested
     // separately against the unmodified public flow below.
     let (session, seen) = session(tmp.path(), "true", replies);
-    let mut flow: toml::Value = toml::from_str(include_str!("../flows/review.toml")).unwrap();
+    let mut flow: toml::Value = toml::from_str(include_str!("../flows/developer/review.toml")).unwrap();
     flow["start"] = "diff".into();
     let discovery = ["message", "scope", "scope_files", "scope_now"];
     flow["states"].as_table_mut().unwrap().retain(|name, _| !discovery.contains(&name));

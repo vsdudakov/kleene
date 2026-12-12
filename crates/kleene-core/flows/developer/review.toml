@@ -1,4 +1,6 @@
 name = "review"
+description = "inspect code for bugs in its logic without fixing it, not to list items of a kind (strings, usages, files: that is explore); target may be local changes, a GitHub PR, or described existing behavior even with no diff."
+intent = "read"
 system = "review.md"
 context = ["instructions", "repo_map", "memory"]
 start = "message"

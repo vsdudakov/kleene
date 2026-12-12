@@ -8,7 +8,7 @@ pub mod facts;
 mod library;
 pub mod pipeline;
 
-pub use library::Library;
+pub use library::{Entry, Library, install};
 
 /// The fix task that asks for nothing but a passing check; any other task
 /// sets `task.asked`, so a fix whose check already passes still does it.
@@ -304,6 +304,11 @@ pub enum FlowError {
 struct RawFlow {
     pipeline: Option<pipeline::Policy>,
     name: String,
+    /// When the flow is chosen, and what its work always is: read by [`Library::catalog`], not here.
+    #[allow(dead_code)]
+    description: Option<String>,
+    #[allow(dead_code)]
+    intent: Option<String>,
     system: String,
     #[serde(default)]
     context: Vec<String>,

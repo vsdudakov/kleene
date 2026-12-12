@@ -78,10 +78,10 @@ fn config(root: &Path, check: &str) -> Config {
     fs::create_dir_all(&flows).unwrap();
     fs::write(
         flows.join("repair.toml"),
-        include_str!("../flows/fix.toml").replace("name = \"fix\"", "name = \"repair\""),
+        include_str!("../flows/developer/fix.toml").replace("name = \"fix\"", "name = \"repair\""),
     )
     .unwrap();
-    fs::write(flows.join("implement-stage.toml"), include_str!("../flows/implement.toml")).unwrap();
+    fs::write(flows.join("implement-stage.toml"), include_str!("../flows/developer/implement.toml")).unwrap();
     Config {
         root: root.to_path_buf(),
         languages: std::sync::Arc::new(kleene_core::languages::Registry::default()),
@@ -396,7 +396,7 @@ fn the_last_allowed_model_call_can_still_be_verified() {
     fs::write(tmp.path().join("value.txt"), "broken").unwrap();
     let flows = tmp.path().join("flows");
     fs::create_dir(&flows).unwrap();
-    let flow = include_str!("../flows/fix.toml");
+    let flow = include_str!("../flows/developer/fix.toml");
     fs::write(flows.join("repair.toml"), flow).unwrap();
     let repair = Reply {
         tool_calls: vec![call("1", "edit", &json!({"path":"value.txt","old":"broken","new":"fixed"}))],
@@ -482,8 +482,11 @@ fn reproduction_uses_a_typed_role_and_forces_a_check_after_bounded_exploration()
     let flows = tmp.path().join("flows");
     fs::create_dir(&flows).unwrap();
     // Behavior depends on the role, not on a particular prompt filename.
-    fs::write(flows.join("repair.toml"), include_str!("../flows/fix.toml").replace("prompt = \"reproduce.md\"", ""))
-        .unwrap();
+    fs::write(
+        flows.join("repair.toml"),
+        include_str!("../flows/developer/fix.toml").replace("prompt = \"reproduce.md\"", ""),
+    )
+    .unwrap();
     let model = Box::new(Watch {
         inner: Scripted { replies: Mutex::new(replies), seen: Arc::new(Mutex::new(Vec::new())) },
         calls: Mutex::new(0),

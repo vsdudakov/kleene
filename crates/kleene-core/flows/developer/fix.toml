@@ -1,6 +1,8 @@
 # The fix loop: the harness runs the check, gathers the source the failure
 # points at, and re-runs the check after every edit. The model only edits.
 name = "fix"
+description = "repair a described bug or failing check through reproduction, repair, verification and self-review."
+intent = "change"
 system = "fix.md"
 context = ["instructions", "memory"]
 start = "check"

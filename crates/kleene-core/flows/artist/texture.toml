@@ -3,6 +3,8 @@
 # powers of two, the seam where it meets itself) and shows it repeated; the
 # model then looks at it as it would lie on a surface.
 name = "texture"
+description = "make a texture or material map: generate a surface, make it seamless or tileable, a normal map, a texture atlas."
+intent = "change"
 system = "texture.md"
 context = ["instructions", "memory"]
 start = "begin"

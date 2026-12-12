@@ -182,9 +182,41 @@ configured default when its run ends.
 | `bake` | Bake maps for a model (normals, colour, occlusion, roughness, metalness), or bake again |
 | `render` | Render a model or scene: stills, light, a turnaround or a fly-through video |
 | `unity` | Work in a Unity project: assets, materials, prefabs, scenes, editor scripts |
+| `plain` | No workflow fits: Claude Code or Codex does the request on its own, as it was asked |
+
+### The workflows are files of yours
+
+The workflows this program carries are templates. At its first start it writes them out to
+`~/.config/kleene/flows/`, by category, and from then on the workflows there are the workflows there are:
+
+```text
+~/.config/kleene/flows/
+  general/    chat.toml  explore.toml  plain.toml
+  developer/  fix.toml  implement.toml  review.toml  spike.toml  self-review.toml
+  artist/     model3d.toml  texture.toml  picture.toml  optimize.toml  bake.toml  render.toml  unity.toml
+  services/   git.toml  service.toml
+  prompts/    the prompts the workflows name
+```
+
+- **Change one**: edit its file. A newer kleene replaces only the files you have not changed, and says which
+  of yours it left.
+- **Remove one**: delete its file. It is no longer chosen or run, and it does not come back.
+- **Add one**: put a `.toml` in a category folder (a new folder is a new category). With a `description`
+  line it is chosen for requests like any other; without one it is run by name (`/run <name> <task>`).
+- **For one project**: `<project>/.kleene/flows/`, read first.
+
+`description` says when the workflow is chosen, in the words the chooser reads; `intent` (`read`, `change`
+or `operation`) says what its work always is. `kleene flows` lists what there is; `kleene flows reset`
+puts every template back as it came.
+
+A request no workflow is for goes to `plain`: `claude -p` or `codex exec` run in the project with their own
+instructions and tools, the request given as it was asked, nothing of kleene between them and the task (no
+prompt, no tool, no gate; changes and commands in the project go ahead unless kleene was started with
+`--ask`, when the agent only reads). `/plain <request>` and `kleene run --flow plain` ask for it by name.
+Remove `general/plain.toml` and such a request is answered as `chat` again.
 
 The same names are terminal commands (`/review`, `/spike`, `/fix`, `/implement`,
-`/git`, `/service`, `/model3d`, `/texture`, `/picture`, `/optimize`, `/bake`, `/render`, `/unity`) and headless
+`/plain`, `/git`, `/service`, `/model3d`, `/texture`, `/picture`, `/optimize`, `/bake`, `/render`, `/unity`) and headless
 subcommands (the artist's seven through `kleene run --flow <name>`). `/review <description>` reviews
 existing logic even with no diff; `/review --base main` selects changes.
 `kleene mcp` serves Kleene's own tools; it does not run an MCP client request.
@@ -311,7 +343,7 @@ model), and `"vision"` whether an endpoint's model is sent pictures.
 | Model | `KLEENE_MODEL` |
 | User settings | `~/.config/kleene/settings.json` |
 | Project settings | `<project>/.kleene/settings.json` |
-| Custom flows | `<project>/.kleene/flows/`, then `~/.config/kleene/flows/` |
+| Workflows | `<project>/.kleene/flows/`, then `~/.config/kleene/flows/` (the templates are written there at the first start) |
 | Project state | `<project>/.kleene/`: logs, sessions, memory, snapshots |
 | Extra settings file | `KLEENE_SETTINGS`, read after the user's and before the project's |
 | Model profile | `{"models": {"<model>": {"temperature": 0.7, "structured_output": true}}}` in a settings file |

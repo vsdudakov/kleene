@@ -1,9 +1,11 @@
-# A model made lighter for an engine: fewer triangles within a budget, the same
-# size and outline, the same UVs and textures. The harness measures the result
-# with Blender against the model it was made from (its sides, and how much of
-# its outline from four sides is kept) and shows both; the model then looks.
-name = "optimize"
-system = "optimize.md"
+# A 3D model made in Blender: by given sizes, by reference pictures, or by photographs.
+# The model writes a brief (the file, its size, its triangle budget), builds
+# with a Blender script, and the harness measures the file itself and shows
+# it from four sides; then the model compares what it sees with the references.
+name = "model3d"
+description = "make or change a 3D model file (Blender, .blend, .glb, .fbx, .obj): by given sizes, by reference pictures or by photographs."
+intent = "change"
+system = "model3d.md"
 context = ["instructions", "memory"]
 start = "begin"
 
@@ -17,7 +19,7 @@ step = "harness:context"
 # person's words and the pictures they named, and measured by the harness after.
 [states.brief]
 step = "model"
-contract = { inputs = "The person's request, the pictures it names (shown) and the project's files.", action = "Measure the model to be simplified (model_facts) and look at it (model_views). Record the file to write (beside the source, never over it; the same format unless another was asked), with `like` naming the source, the triangle budget asked (or the target's: about 5000 for a prop on a standalone VR headset, 10000 for a building), `uv: true` where the source has UVs, and `max_materials` or `max_texture_px` where the target asks.", outputs = "Looking calls where a file must be seen first, then one asset_brief call, then one line saying what will be made. If a measure the work needs was not given and cannot be seen, ask the person with `ask`; do not invent it." }
+contract = { inputs = "The person's request, the pictures it names (shown) and the project's files.", action = "Record what the model file must be: its path (a .glb unless another format was asked; a .blend beside it only if asked), its size in millimetres where sizes were given or can be worked out from a known measure in a picture, a triangle budget where one was asked or the target (a game engine, print) implies one, whether it stands on the ground, whether it needs UVs. Name the reference pictures. Look at each reference first.", outputs = "Looking calls where a file must be seen first, then one asset_brief call, then one line saying what will be made. If a measure the work needs was not given and cannot be seen, ask the person with `ask`; do not invent it." }
 tools = ["read", "search", "matches", "image_info", "model_facts", "model_views", "asset_brief", "ask", "memory_get"]
 effort = "medium"
 max_tokens = 4096
@@ -27,7 +29,7 @@ step = "harness:asset_brief"
 
 [states.make]
 step = "model"
-contract = { inputs = "The brief, the person's request, the pictures shown, and the harness's measures of what was made so far.", action = "Write a Blender Python script in the project that opens or imports the source, simplifies it to the budget and exports the file the brief names, and run it with `blender`. Remove what is never seen first (inner walls, faces inside other parts, loose leftovers), then reduce what remains, keeping the UVs so that the source's textures still fit. Measure with model_facts and look with model_views beside the source before you answer.", outputs = "Tool calls while work remains; then two or three lines: what was made (files), and anything the person should know. The harness measures the files against the brief after you answer." }
+contract = { inputs = "The brief, the person's request, the pictures shown, and the harness's measures of what was made so far.", action = "Write a Blender Python script in the project that builds the model from nothing and exports the file the brief names, and run it with `blender`. Look at the result with model_views and measure it with model_facts before you answer; compare its proportions with the references view by view and correct the script. Change the script and run it again rather than patching the result.", outputs = "Tool calls while work remains; then two or three lines: what was made (files), and anything the person should know. The harness measures the files against the brief after you answer." }
 tools = ["read", "write", "edit", "blender", "model_facts", "model_views", "model_bake", "model_render", "image_info", "image_compare", "image_edit", "image_generate", "image_atlas", "image_tile", "search", "matches", "shell", "asset_restore", "todo", "ask", "memory_add"]
 max_tokens = 8192
 
@@ -38,7 +40,7 @@ step = "harness:asset_check"
 # references side by side and says so, or says what to change.
 [states.look]
 step = "model"
-contract = { inputs = "The harness's measures, the pictures of the result, and the references where there are any.", action = "Look at the source and the simplified model side by side: the same silhouette and the same parts, no holes where faces were removed, no textures stretched or lost. Say `redo` only for what a person would see at the distance the model is used from.", outputs = "Two or three lines for the person: what was made (files) and how it measures. Then, only if something visible must still change, the changes as a short list. The last line is exactly `Outcome: done` or `Outcome: redo`." }
+contract = { inputs = "The harness's measures, the pictures of the result, and the references where there are any.", action = "Look at the four views of the model against the references and the request: proportions, the parts that should be there, nothing left over. A model made by sizes only is done when its shape is what was asked.", outputs = "Two or three lines for the person: what was made (files) and how it measures. Then, only if something visible must still change, the changes as a short list. The last line is exactly `Outcome: done` or `Outcome: redo`." }
 tools = ["read", "model_views", "model_facts", "image_compare"]
 effort = "medium"
 max_tokens = 2048

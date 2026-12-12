@@ -1,0 +1,134 @@
+//! A person's own voice: `BlueTTS` (`BlueV3`, MIT), which speaks Russian and English with a voice made from a
+//! recording of someone speaking (their voice's file: `~/.config/kleene/voice.json`, as the site that records
+//! one writes it). All of it runs here, on the CPU: the text made ready to be read (numbers in words, stresses,
+//! names respelled: [`text`]; what of it is said at all, and in which sentences: [`spoken`]), its phonemes ([`g2p`]), the model's four graphs ([`graphs`]) and the pacing of
+//! what they make ([`pace`]). The same text gives the sound the site gives, up to the arithmetic of the two
+//! builds of the runtime.
+
+mod files;
+mod g2p;
+mod graphs;
+mod noise;
+// (The names are the JavaScript's; a rate that is not a number is no rate: `!(rate > 1.01)`.)
+#[allow(clippy::many_single_char_names, clippy::neg_cmp_op_on_partial_ord)]
+mod pace;
+mod spoken;
+mod text;
+mod ziggurat;
+
+use std::path::Path;
+
+pub use files::missing;
+
+/// The voice, loaded: about three seconds, and 600 MB of memory.
+pub struct Voice {
+    reader: Reader,
+    graphs: graphs::Graphs,
+    vocab: text::Vocab,
+    print: graphs::Print,
+    speed: f64,
+    live: f64,
+}
+
+/// The reader as the text's side knows it; what it could not read is kept, to be said once.
+struct Reader {
+    inner: g2p::Reader,
+    failed: Option<String>,
+}
+
+impl text::Say for Reader {
+    fn say(&mut self, text: &str, lang: &str) -> String {
+        self.inner.say(text, lang).unwrap_or_else(|e| {
+            self.failed.get_or_insert(e);
+            String::new()
+        })
+    }
+}
+
+impl Voice {
+    /// The voice of the file `print`, its model in `dir` (fetched there the first time: `progress` is told how
+    /// much of it has come, 0 to 1). `speed`: 0.5 to 2; `live`: 0 (the voice as it is) to 1.
+    ///
+    /// # Errors
+    /// The voice's file is not one, the model could not be fetched or loaded.
+    pub fn load(
+        dir: &Path,
+        print: &Path,
+        speed: f64,
+        live: f64,
+        progress: &mut dyn FnMut(f32),
+    ) -> Result<Self, String> {
+        let print = std::fs::read_to_string(print)
+            .map_err(|e| format!("{}: {e}", print.display()))
+            .and_then(|json| graphs::Print::parse(&json))?;
+        files::ensure(dir, progress)?;
+        let named = |names: &[&str]| names.iter().map(|n| ((*n).to_string(), dir.join(n))).collect::<Vec<_>>();
+        let reader = g2p::Reader::load(
+            &dir.join("polyg2p_bg.wasm"),
+            &[("ru", named(files::RUSSIAN)), ("en", named(files::ENGLISH))],
+        )?;
+        let vocab = std::fs::read_to_string(dir.join("vocab.json"))
+            .map_err(|e| format!("the voice's vocab.json: {e}"))
+            .and_then(|json| text::Vocab::parse(&json))?;
+        let graphs = graphs::Graphs::load(
+            &dir.join("duration_predictor_style.onnx"),
+            &dir.join("text_encoder.onnx"),
+            &dir.join("vector_estimator.int8.onnx"),
+            &dir.join("vocoder.onnx"),
+            &dir.join("tts.json"),
+        )?;
+        Ok(Self {
+            reader: Reader { inner: reader, failed: None },
+            graphs,
+            vocab,
+            print,
+            speed: speed.clamp(0.5, 2.0),
+            live: live.clamp(0.0, 1.0),
+        })
+    }
+
+    /// A text as the sentences this voice says one after another (no signs read aloud, a dash or a colon a
+    /// breath, a word or two joined to their neighbour).
+    pub fn sentences(text: &str) -> Vec<String> {
+        // (Names are written as they are said first: «Node.js» is not two sentences.)
+        let lang = lang_of(text);
+        spoken::sentences(&text::respell(text, lang), lang)
+    }
+
+    /// A text said: its sound (mono) and the samples a second it has.
+    ///
+    /// # Errors
+    /// What the reader or the model says of a text it could not say.
+    pub fn say(&mut self, said: &str) -> Result<(Vec<f32>, u32), String> {
+        let lang = lang_of(said);
+        let mut sound = Vec::new();
+        for phrase in text::phrases(said, lang) {
+            let phonemes = text::phonemes(&phrase, lang, &mut self.reader);
+            if let Some(why) = self.reader.failed.take() {
+                return Err(why);
+            }
+            let ids = text::encode_tagged(&phonemes, lang, &self.vocab)?;
+            let piece = graphs::Said { ids: &ids, phrase: &phrase, lang, speed: self.speed, live: self.live };
+            sound.extend(self.graphs.sentence(&piece, &self.print)?);
+        }
+        Ok((sound, self.graphs.rate))
+    }
+}
+
+/// Russian if anything of it is written in Russian letters.
+fn lang_of(text: &str) -> &'static str {
+    if text.chars().any(|c| matches!(c, 'а'..='я' | 'А'..='Я' | 'ё' | 'Ё')) { "ru" } else { "en" }
+}
+
+/// From now on words are said by the rules of this file (the template's, if it is not there or is not one).
+/// What is wrong in it, to be said.
+pub fn rules(file: &Path) -> Vec<String> {
+    let Ok(toml) = std::fs::read_to_string(file) else { return Vec::new() };
+    match text::Rules::parse(&toml) {
+        Ok((rules, wrong)) => {
+            text::set_rules(rules);
+            wrong.into_iter().map(|w| format!("{}: {w}; that rule is left out.", file.display())).collect()
+        }
+        Err(e) => vec![format!("{}: {e}; the rules this program came with are used.", file.display())],
+    }
+}
