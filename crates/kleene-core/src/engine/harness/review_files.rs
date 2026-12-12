@@ -175,27 +175,37 @@ impl Engine<'_> {
         }
         // (Too few for agents of their own: each file is one short call instead, and one conversation
         // checks them all. Unless they do not fit one: then each has an agent, however few they are.)
-        let bytes: usize = code
+        let sizes: Vec<(String, usize)> = code
             .iter()
-            .filter_map(|f| std::fs::metadata(self.config.root.join(&f.path)).ok())
-            .map(|m| usize::try_from(m.len()).unwrap_or(usize::MAX))
-            .sum();
-        let fits = crate::split::one_conversation_holds(bytes, self.review_prompt_budget()?.prompt_tokens());
+            .map(|f| {
+                let size = std::fs::metadata(self.config.root.join(&f.path)).map_or(0, |m| m.len());
+                (f.path.clone(), usize::try_from(size).unwrap_or(usize::MAX))
+            })
+            .collect();
+        let bytes: usize = sizes.iter().map(|(_, size)| size).sum();
+        let room = self.review_prompt_budget()?.prompt_tokens();
+        let fits = crate::split::one_conversation_holds(bytes, room);
         if fits && !crate::split::worth_agents(self.model.name(), code.len(), true) {
             return Ok(false);
         }
         let paths = code.iter().map(|f| f.path.clone()).collect::<Vec<_>>();
         let graph =
             crate::split::graph::Graph::review(&self.config.root, &paths, &code, self.index, &self.config.languages);
-        let units: Vec<Unit> = code
-            .iter()
-            .map(|f| Unit {
+        // (One file each for a served model; neighbours together for an agent, which holds them in one
+        // conversation and is a program that reads the project again for every unit.)
+        let units: Vec<Unit> = crate::split::review_groups(self.model.name(), &sizes, room)
+            .into_iter()
+            .map(|files| Unit {
                 access: Access::Read,
-                name: format!("review: {}", f.path),
+                name: match files.as_slice() {
+                    [one] => format!("review: {one}"),
+                    [first, ..] => format!("review: {first} +{}", files.len() - 1),
+                    [] => "review".into(),
+                },
                 flow: "review".into(),
-                task: format!("{}\nFiles: {}", run.task, f.path),
-                files: vec![f.path.clone()],
-                read_files: graph.review_context(std::slice::from_ref(&f.path)).into_iter().collect(),
+                task: format!("{}\nFiles: {}", run.task, files.join(", ")),
+                read_files: graph.review_context(&files).into_iter().collect(),
+                files,
                 root: Some(self.config.root.clone()),
                 ..Unit::default()
             })
@@ -218,7 +228,11 @@ impl Engine<'_> {
             if r.status == Status::Done && !r.answer.trim().is_empty() {
                 reports.push(r.answer.clone());
             } else {
-                unfinished.push(format!("{} ({})", unit.files[0], r.reason.as_deref().unwrap_or("did not finish")));
+                unfinished.push(format!(
+                    "{} ({})",
+                    unit.files.join(", "),
+                    r.reason.as_deref().unwrap_or("did not finish")
+                ));
             }
         }
         let mut text = merged_report(&reports);
@@ -247,7 +261,7 @@ impl Engine<'_> {
             }
             return Err(Stop::Stuck(reason));
         }
-        let summary = format!("{} of {} files reviewed", reports.len(), units.len());
+        let summary = format!("{} files reviewed", units.iter().map(|u| u.files.len()).sum::<usize>());
         self.publish(run, text, summary);
         Ok(true)
     }

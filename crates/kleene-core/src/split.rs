@@ -108,6 +108,39 @@ pub fn one_conversation_holds(bytes: usize, prompt_tokens: usize) -> bool {
     bytes.saturating_mul(4) <= prompt_tokens.saturating_mul(3)
 }
 
+/// Files one review agent takes at most, however small they are.
+pub const AGENT_FILES: usize = 12;
+
+/// The files of a review in the groups its agents take. A served model takes one file each. An agent
+/// (`claude`, `codex`) takes neighbours together, in the order of their paths, as many as one
+/// conversation holds ([`one_conversation_holds`]) and [`AGENT_FILES`] at most, and a group does not
+/// run on from one folder into the next unless the folder's own files are few. A whole project of
+/// 182 files was 182 programs, each reading the project again.
+pub fn review_groups(model: &str, files: &[(String, usize)], prompt_tokens: usize) -> Vec<Vec<String>> {
+    if crate::model::cli::parse(model).is_none() {
+        return files.iter().map(|(path, _)| vec![path.clone()]).collect();
+    }
+    let folder = |path: &str| path.rsplit_once('/').map_or("", |(folder, _)| folder).to_string();
+    let mut sorted: Vec<&(String, usize)> = files.iter().collect();
+    sorted.sort_by(|a, b| (folder(&a.0), &a.0).cmp(&(folder(&b.0), &b.0)));
+    let (mut groups, mut group, mut bytes): (Vec<Vec<String>>, Vec<String>, usize) = (Vec::new(), Vec::new(), 0);
+    for (path, size) in sorted {
+        // (A few files of one folder do not make a group of their own: they go on with their neighbours.)
+        let apart = group.last().is_some_and(|last| folder(last) != folder(path)) && group.len() >= AGENT_FILES / 3;
+        let full = group.len() >= AGENT_FILES || !one_conversation_holds(bytes + size, prompt_tokens);
+        if !group.is_empty() && (apart || full) {
+            groups.push(std::mem::take(&mut group));
+            bytes = 0;
+        }
+        group.push(path.clone());
+        bytes += size;
+    }
+    if !group.is_empty() {
+        groups.push(group);
+    }
+    groups
+}
+
 /// Groups of items, joined wherever `related(a, b)` holds (union–find).
 pub fn groups(count: usize, related: impl Fn(usize, usize) -> bool) -> Vec<Vec<usize>> {
     let mut parent: Vec<usize> = (0..count).collect();
@@ -286,6 +319,30 @@ fn severity(text: &str) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_agent_reviews_neighbours_together_and_a_served_model_one_file_each() {
+        let files: Vec<(String, usize)> = (0..30)
+            .map(|i| (format!("src/ui/f{i:02}.rs"), 2_000))
+            .chain((0..5).map(|i| (format!("src/voice/v{i}.rs"), 2_000)))
+            .chain([("src/big.rs".to_string(), 500_000), ("Cargo.toml".to_string(), 300)])
+            .collect();
+        let served = review_groups("qwen3-coder", &files, 122_880);
+        assert!(served.len() == files.len() && served.iter().all(|g| g.len() == 1));
+        let groups = review_groups("codex", &files, 122_880);
+        let all: Vec<&String> = groups.iter().flatten().collect();
+        assert_eq!(all.len(), files.len(), "every file is in one group");
+        assert!(groups.len() <= 7, "{} groups", groups.len());
+        assert!(groups.iter().all(|g| g.len() <= AGENT_FILES));
+        // (A file that fills a conversation by itself is a group by itself; a folder's files stay together.)
+        assert!(groups.contains(&vec!["src/big.rs".to_string()]));
+        let voice = groups.iter().find(|g| g.contains(&"src/voice/v0.rs".to_string())).unwrap();
+        assert!((0..5).all(|i| voice.contains(&format!("src/voice/v{i}.rs"))));
+        assert!(!voice.iter().any(|p| p.starts_with("src/ui/")), "{voice:?}");
+        // (Small files of 60 KB each: two hold, a third does not.)
+        let heavy: Vec<(String, usize)> = (0..4).map(|i| (format!("a/h{i}.rs"), 40_000)).collect();
+        assert_eq!(review_groups("claude", &heavy, 122_880).iter().map(Vec::len).collect::<Vec<_>>(), [2, 2]);
+    }
 
     #[test]
     fn a_review_is_one_conversation_s_while_its_files_take_a_quarter_of_the_room_at_most() {
