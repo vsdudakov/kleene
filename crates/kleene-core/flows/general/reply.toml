@@ -1,0 +1,35 @@
+# What `chat` is when it is chosen for a message: one answer from the conversation, with no tool and no looking
+# into the repository (a greeting, a question about what was just done). It has no description, so it is not
+# chosen by itself: `chat` is chosen, and its turn is this file. Remove this file and a message chosen as `chat`
+# is worked on by chat.toml whole, with its tools.
+name = "reply"
+intent = "read"
+system = "chat.md"
+context = ["instructions", "repo_map", "memory"]
+start = "message"
+
+[states.message]
+step = "harness:message"
+
+[states.reply]
+step = "model"
+contract = { inputs = "The latest question and recorded conversation results.", action = "Answer from the conversation; do not restart completed or unfinished workflows.", outputs = "A concise answer in the user's language, with limitations if the record is incomplete." }
+tools = []
+prompt = "reply.md"
+effort = "none"
+max_tokens = 4096
+read_only = true
+
+[[rules]]
+from = "message"
+to = "reply"
+
+[[rules]]
+from = "reply"
+when = "model.answered"
+to = "done"
+
+# No answer came: nothing to go on with.
+[[rules]]
+from = "reply"
+to = "stuck"

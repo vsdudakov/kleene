@@ -1,0 +1,129 @@
+# MkDocs Material configuration for the Kleene documentation site.
+# Built and deployed to GitHub Pages by .github/workflows/docs.yml.
+site_name: Kleene
+site_description: >-
+  Kleene is a terminal coding agent that runs explicit state machines:
+  workflows in TOML that are files of yours, chosen for each request by the
+  model. Works with local OpenAI-compatible models, Claude Code and Codex.
+site_author: Seva D
+# Canonical site URL — drives sitemap.xml, canonical <link> tags and social cards.
+site_url: https://vsdudakov.github.io/kleene/
+repo_name: vsdudakov/kleene
+repo_url: https://github.com/vsdudakov/kleene
+edit_uri: edit/main/docs/
+copyright: Copyright &copy; 2026 Seva D — Apache License 2.0
+
+theme:
+  name: material
+  language: en
+  icon:
+    repo: fontawesome/brands/github
+    logo: material/asterisk
+  palette:
+    # The terminal's own colours (docs/assets/stylesheets/kleene.css); dark first, as the terminal is.
+    - media: "(prefers-color-scheme)"
+      toggle:
+        icon: material/brightness-auto
+        name: Switch to light mode
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/brightness-7
+        name: Switch to dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/brightness-4
+        name: Switch to system preference
+  features:
+    - navigation.instant
+    - navigation.tracking
+    - navigation.sections
+    - navigation.top
+    - navigation.footer
+    - search.suggest
+    - search.highlight
+    - search.share
+    - content.code.copy
+    - content.code.annotate
+    - content.tabs.link
+    - toc.follow
+
+extra_css:
+  - assets/stylesheets/kleene.css
+
+plugins:
+  - search
+  # Generates Open Graph / Twitter social cards per page (needs the
+  # `[imaging]` extra + system Cairo). Enabled only in CI (the docs workflow
+  # installs Cairo); skipped locally so `mkdocs serve` works without it.
+  - social:
+      enabled: !ENV [CI, false]
+
+# Working notes and decision records kept beside the docs (they link into the source), not pages of the site.
+exclude_docs: |
+  adr/
+  design/
+  research-small-model-harness.md
+  requirements.txt
+
+markdown_extensions:
+  - abbr
+  - admonition
+  - attr_list
+  - def_list
+  - footnotes
+  - md_in_html
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.details
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
+  - pymdownx.tabbed:
+      alternate_style: true
+  - pymdownx.highlight:
+      anchor_linenums: true
+  - pymdownx.inlinehilite
+  - pymdownx.snippets:
+      base_path: ["."]
+      check_paths: true
+  - pymdownx.emoji:
+      emoji_index: !!python/name:material.extensions.emoji.twemoji
+      emoji_generator: !!python/name:material.extensions.emoji.to_svg
+
+extra:
+  social:
+    - icon: fontawesome/brands/github
+      link: https://github.com/vsdudakov/kleene
+    - icon: fontawesome/solid/heart
+      link: https://github.com/sponsors/vsdudakov
+      name: Sponsor Kleene
+  generator: false
+
+nav:
+  - Home: index.md
+  - Getting started:
+      - Installation: getting-started/installation.md
+      - Quick start: getting-started/quickstart.md
+  - Guides:
+      - Workflows: guides/workflows.md
+      - Models: guides/models.md
+      - Configuration: guides/configuration.md
+      - MCP clients: guides/mcp.md
+      - Voice: guides/voice.md
+      - An artist's work: guides/artist.md
+      - Benchmarks: guides/benchmarks.md
+      - Rust library: guides/embedding.md
+  - Architecture:
+      - Architecture and workflows: architecture.md
+      - Decisions: https://github.com/vsdudakov/kleene/tree/main/docs/adr
+  - Changelog: changelog.md
+  - Contributing: contributing.md

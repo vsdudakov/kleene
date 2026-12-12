@@ -1,9 +1,14 @@
 # Kleene
 
 [![CI](https://github.com/vsdudakov/kleene/actions/workflows/ci.yml/badge.svg)](https://github.com/vsdudakov/kleene/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/vsdudakov/kleene?include_prereleases&label=release)](https://github.com/vsdudakov/kleene/releases)
+[![Docs](https://img.shields.io/badge/docs-vsdudakov.github.io%2Fkleene-2EC4B6.svg)](https://vsdudakov.github.io/kleene/)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 
-A terminal coding agent and embeddable Rust workflow engine for local language models.
+**A terminal coding agent that runs explicit state machines: workflows in TOML that are files of yours,
+chosen for each request by the model. For local OpenAI-compatible models, Claude Code and Codex.**
+
+📖 **Documentation: [vsdudakov.github.io/kleene](https://vsdudakov.github.io/kleene/)**
 
 Kleene connects to an OpenAI-compatible model server. Explicit workflows gather
 code, propose changes, run checks, review findings, and decide when work is
@@ -17,7 +22,8 @@ passed the project's comparative benchmark acceptance gates. See [TASKS.md](TASK
 [Quick start](#quick-start) · [Workflows](#workflows) ·
 [Architecture and flow diagrams](docs/architecture.md) ·
 [Architecture decisions](docs/adr/README.md) ·
-[Contributing](CONTRIBUTING.md) · [Benchmarks](bench/README.md)
+[Contributing](CONTRIBUTING.md) · [Benchmarks](bench/README.md) ·
+[Changelog](CHANGELOG.md) · [Security](SECURITY.md)
 
 ## Features
 
@@ -144,10 +150,23 @@ or «прочитай целиком» for the whole command; the keyboard answe
 It needs whisper.cpp's `whisper-server` on the path (`brew install whisper-cpp`
 on macOS) and the model
 [`ggml-large-v3-turbo.bin`](https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo.bin)
-in `~/.cache/kleene/voice/` (or `KLEENE_WHISPER_MODEL`). It speaks with the
-system's own voices.
+in `~/.cache/kleene/voice/` (or `KLEENE_WHISPER_MODEL`).
 
-| System | The microphone and the speakers | Speech |
+It speaks with a voice of its own: [BlueTTS](https://huggingface.co/notmax123/BlueV3-onnx) (MIT), Russian and
+English, run on your computer's processor (its model, 220 MB, is fetched once to `~/.cache/kleene/voice/blue/`).
+Two files say how, both written out to `~/.config/kleene/` at the first start and yours from then on:
+
+| File | What it is |
+| --- | --- |
+| `voice.json` | The voice: a print made from a recording of someone speaking. Put another voice's file there to change it; remove it and the system's voice speaks (the table below). `KLEENE_VOICE` names another file. |
+| `speech.toml` | How words are said that would be said wrong: which vowel a word is stressed on («деплОй»), two words written as one («бэкофис»), names written as they are said (`nginx` is "engine X"), numbers in the genitive («до 82 раз»). Read at each start: nothing is built. |
+
+`KLEENE_VOICE_SPEED` (0.5 to 2; 1.1 unless said) is how fast it speaks, `KLEENE_VOICE_LIVE` (0 to 1) how lively.
+`kleene voice say "a text" --out a.wav` says a text into a sound file, to hear a voice or a rule without a
+microphone; `kleene voice reset` puts both files back as they came. A newer kleene replaces only a file you have
+not changed.
+
+| System | The microphone and the speakers | Speech without a voice file |
 | --- | --- | --- |
 | macOS | A small app of kleene's own, built at the first start (Xcode's command line tools); macOS asks permission for it once. What it plays is taken out of what it hears, so you can speak over the voice | `say` |
 | Linux | The default devices (ALSA, or PulseAudio and PipeWire through it) | `espeak-ng` |
@@ -213,6 +232,8 @@ A request no workflow is for goes to `plain`: `claude -p` or `codex exec` run in
 instructions and tools, the request given as it was asked, nothing of kleene between them and the task (no
 prompt, no tool, no gate; changes and commands in the project go ahead unless kleene was started with
 `--ask`, when the agent only reads). `/plain <request>` and `kleene run --flow plain` ask for it by name.
+With a model of an endpoint (`KLEENE_MODEL` that is not `claude` or `codex`) the request is sent to that model
+through its API as it was asked: what was said before and the request, no prompt of kleene's and no tool.
 Remove `general/plain.toml` and such a request is answered as `chat` again.
 
 The same names are terminal commands (`/review`, `/spike`, `/fix`, `/implement`,

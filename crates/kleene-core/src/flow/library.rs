@@ -25,6 +25,7 @@ const BUILT_IN_FLOWS: &[(&str, &str, &str)] = &[
     ("developer", "self-review", include_str!("../../flows/developer/self-review.toml")),
     ("developer", "spike", include_str!("../../flows/developer/spike.toml")),
     ("general", "chat", include_str!("../../flows/general/chat.toml")),
+    ("general", "reply", include_str!("../../flows/general/reply.toml")),
     ("general", "explore", include_str!("../../flows/general/explore.toml")),
     ("general", "plain", include_str!("../../flows/general/plain.toml")),
     ("services", "git", include_str!("../../flows/services/git.toml")),

@@ -184,4 +184,4 @@ The host retains a transition guard; it is not evidence of successful completion
 
 Scripted tests check contracts and adversarial transitions. They do not prove
 model reasoning quality. Real-model evaluation belongs on isolated inputs with
-known outcomes, as specified in [ADR 0006](adr/0006-quality-is-measured-on-isolated-inputs.md).
+known outcomes, as specified in [ADR 0006](https://github.com/vsdudakov/kleene/blob/main/docs/adr/0006-quality-is-measured-on-isolated-inputs.md).

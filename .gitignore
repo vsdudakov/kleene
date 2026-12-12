@@ -10,3 +10,6 @@ __pycache__/
 .DS_Store
 .worktrees/
 /bench/toolchain/node_modules/
+
+# The documentation site as built (mkdocs build)
+/site/

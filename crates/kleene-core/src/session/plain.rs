@@ -1,7 +1,7 @@
 //! A request no workflow fits: given to Claude Code or Codex as it was asked, to do on its own
 //! ([`crate::model::cli::own`]). The session tells what the agent does and keeps the result, and adds nothing.
 
-use super::{Session, ended};
+use super::Session;
 use crate::events::{Event, RunResult, Stats, Status, Tone};
 use crate::model::cli::{CliModel, own::Step};
 use crate::tools::ToolView;
@@ -32,19 +32,54 @@ fn changed(root: &std::path::Path) -> Option<BTreeMap<String, String>> {
 }
 
 impl Session {
-    /// Whether the session's model is an agent that can work on its own (`claude`, `codex`).
-    pub(super) fn has_own_agent(&self) -> bool {
-        crate::model::cli::parse(self.shared.model().name()).is_some()
+    /// The request sent to the endpoint's model as it was asked: what was said before and the request, with no
+    /// prompt of kleene's and no tool. What a model that is no agent has in place of working on its own.
+    fn run_plain_request(&mut self, task: &str, io: &mut dyn Io, interrupt: &Interrupt) -> RunResult {
+        let started = Instant::now();
+        let run = format!(
+            "plain-{}",
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis())
+        );
+        io.emit(Event::RunStarted { run: run.clone(), flow: PLAIN.into() });
+        let mut messages = self.recent_conversation();
+        messages.push(serde_json::json!({"role": "user", "content": task}));
+        let request = crate::model::Request {
+            messages: &messages,
+            tools: &serde_json::json!([]),
+            effort: self.config.effort,
+            max_tokens: 8192,
+            require_tool: false,
+            schema: None,
+        };
+        let reply = self.shared.model().complete(&request, interrupt, &mut |_| {});
+        let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let (status, reason, answer, stats) = match reply {
+            Ok(reply) => {
+                let usage = reply.usage.unwrap_or_default();
+                io.emit(Event::Answer { text: reply.content.clone() });
+                (
+                    if reply.interrupted { Status::Cancelled } else { Status::Done },
+                    reply.interrupted.then(|| "interrupted".to_string()),
+                    reply.content,
+                    Stats {
+                        elapsed_ms,
+                        model_calls: 1,
+                        tokens_sent: usage.prompt,
+                        tokens_received: usage.completion,
+                        ..Stats::default()
+                    },
+                )
+            }
+            Err(e) => (Status::Failed, Some(e.to_string()), String::new(), Stats { elapsed_ms, ..Stats::default() }),
+        };
+        plain_ended(run, status, reason, answer, Vec::new(), stats, io)
     }
 
     pub(super) fn run_plain(&mut self, task: &str, io: &mut dyn Io, interrupt: &Interrupt) -> RunResult {
         interrupt.reset();
         let name = self.shared.model().name().to_string();
         let Some(agent) = CliModel::new(&name) else {
-            let why = format!(
-                "`{name}` is a model, not an agent: only Claude Code and Codex work on their own (--model claude, --model codex)"
-            );
-            return ended(PLAIN, Status::Stuck, &why, io);
+            return self.run_plain_request(task, io, interrupt);
         };
         let writes = io.mode() == Mode::Auto;
         let started = Instant::now();
@@ -111,21 +146,34 @@ impl Session {
             ),
             Err(e) => (Status::Failed, Some(e.to_string()), String::new(), Stats { elapsed_ms, ..Stats::default() }),
         };
-        let result = RunResult {
-            run,
-            flow: PLAIN.into(),
-            status,
-            reason,
-            summary: String::new(),
-            answer,
-            findings: None,
-            checks: Vec::new(),
-            patch: None,
-            files_changed,
-            before: BTreeMap::new(),
-            stats,
-        };
-        io.emit(Event::RunFinished { result: result.clone() });
-        result
+        plain_ended(run, status, reason, answer, files_changed, stats, io)
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn plain_ended(
+    run: String,
+    status: Status,
+    reason: Option<String>,
+    answer: String,
+    files_changed: Vec<String>,
+    stats: Stats,
+    io: &mut dyn Io,
+) -> RunResult {
+    let result = RunResult {
+        run,
+        flow: PLAIN.into(),
+        status,
+        reason,
+        summary: String::new(),
+        answer,
+        findings: None,
+        checks: Vec::new(),
+        patch: None,
+        files_changed,
+        before: BTreeMap::new(),
+        stats,
+    };
+    io.emit(Event::RunFinished { result: result.clone() });
+    result
 }

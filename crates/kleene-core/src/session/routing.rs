@@ -3,7 +3,7 @@
 use super::{Session, Turn, ended, failed, lock};
 use crate::conversation::Conversation;
 use crate::events::{Answer, Event, RunResult, Stats, Status, Tone};
-use crate::flow::{Harness, ModelRole, ModelStep, Rule, Step, Target, expr::Expr};
+use crate::flow::Step;
 use crate::model::{Effort, Model, Reply, Request};
 use crate::{Interrupt, Io, Mode};
 use serde::Deserialize;
@@ -110,9 +110,6 @@ impl Session {
                 // Do not reset an interrupt raised while the classifier was finishing.
                 if interrupt.is_raised() {
                     ended("auto", Status::Cancelled, "Workflow selection interrupted", &mut routed)
-                } else if choice.flow == "plain" && !self.has_own_agent() {
-                    // (A model that is no agent has no way of its own: the nearest workflow, as before.)
-                    self.run("implement", task, &mut routed, interrupt)
                 } else if choice.flow == "chat" {
                     self.run_reply(task, &mut routed, interrupt)
                 } else if choice.flow == "explore" {
@@ -158,52 +155,12 @@ impl Session {
     /// model tries to carry on the preceding task. Explicit chat stays capable
     /// of using tools; the classifier's chat choice is answer-only.
     fn run_reply(&mut self, task: &str, io: &mut dyn Io, interrupt: &Interrupt) -> RunResult {
-        let mut flow = match self.library.flow("chat", &self.tools.names()) {
-            Ok(flow) => flow,
-            Err(e) => return failed("chat", &e.to_string(), io),
+        // The turn is the `reply` workflow's (a file of the person's); with none there, `chat` itself, whole.
+        let Ok(mut flow) = self.library.flow("reply", &self.tools.names()) else {
+            return self.run("chat", task, io, interrupt);
         };
-        flow.pipeline = None;
-        flow.start = "message".into();
-        flow.states = BTreeMap::from([(
-            "reply".into(),
-            Step::Model(ModelStep {
-                contract: Some(crate::flow::StageContract {
-                    inputs: "The latest question and recorded conversation results.".into(),
-                    action: "Answer from the conversation; do not restart completed or unfinished workflows.".into(),
-                    outputs: "A concise answer in the user's language, with limitations if the record is incomplete."
-                        .into(),
-                }),
-                role: ModelRole::Act,
-                tools: Vec::new(),
-                prompt: Some("reply.md".into()),
-                effort: Some(Effort::None),
-                max_tokens: Some(4096),
-                samples: 1,
-                budget: None,
-                read_only: true,
-                diagnostics: false,
-                output: None,
-            }),
-        )]);
-        flow.states.insert("message".into(), Step::Harness(Harness::Message));
-        flow.rules = vec![
-            Rule {
-                from: "message".into(),
-                when: Expr::Fact("true".into()),
-                to: Target::State("reply".into()),
-                effort: None,
-                note: None,
-                require_tool: false,
-            },
-            Rule {
-                from: "reply".into(),
-                when: Expr::Fact("model.answered".into()),
-                to: Target::Done,
-                effort: None,
-                note: None,
-                require_tool: false,
-            },
-        ];
+        // (It is the conversation's turn: kept and continued as chat's are.)
+        flow.name = "chat".into();
         self.run_flow(&flow, task, None, io, interrupt, None)
     }
 

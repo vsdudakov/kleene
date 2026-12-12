@@ -1,0 +1,39 @@
+# Changelog
+
+What changed for someone who uses kleene. Versions follow [semantic versioning](https://semver.org/);
+before 1.0 a minor version may change behaviour.
+
+## Unreleased
+
+### Added
+
+- **Workflows are files of yours.** The workflows kleene carries are templates, written out at the first
+  start to `~/.config/kleene/flows/` by category (`general`, `developer`, `artist`, `services`). One
+  changed, removed or added there is what there is; `description` says when it is chosen. `kleene flows`
+  lists them, `kleene flows reset` puts the templates back.
+- **Plain mode.** A request no workflow is for goes to the model as it was asked: `claude -p` or
+  `codex exec` working on their own in the project, or one request to an endpoint's model, with no prompt
+  or tool of kleene's. `/plain` and `kleene run --flow plain` ask for it by name.
+- **A voice of your own.** BlueTTS (Russian and English) run on your computer; `voice.json` (the voice)
+  and `speech.toml` (stress, compounds, respellings) are files in `~/.config/kleene/`.
+  `kleene voice say` says a text into a sound file, `kleene voice reset` restores the templates.
+- **Claude Code and Codex as the model** (`--model claude`, `--model codex`).
+- **An artist's workflows**: `model3d`, `optimize`, `bake`, `render`, `texture`, `picture`, `unity`,
+  each measured by the harness against a brief.
+- **The voice** on macOS, Linux and Windows: say a model's name and what to do.
+- **MCP clients** in `settings.json`, over stdio and HTTP.
+- **An artist's bench suite** (`bench/suites/artist.toml`), its sources made and results measured by Blender.
+- **Releases** built for macOS, Linux and Windows on a tag `v*`.
+- This documentation site.
+
+### Changed
+
+- Changes and commands go ahead without asking; `--ask`, `"mode": "ask"` or `KLEENE_MODE=ask` to be asked.
+- `chat`, when chosen for a message, runs the `reply` workflow (`general/reply.toml`) instead of states
+  built into kleene.
+- `/model` says which model is in use.
+
+## 0.1.0
+
+The engine, the terminal, the developer's workflows (`fix`, `implement`, `review`, `spike`), sessions,
+memory, permissions, background agents and the bench.

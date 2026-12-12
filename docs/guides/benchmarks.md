@@ -1,0 +1,152 @@
+---
+title: Benchmarks
+description: kleene-bench: suites of coding and artist tasks, graded apart from the agent.
+---
+
+# Benchmarks
+
+Eight runnable baseline repositories covering every built-in language in the registry. Scenarios copy a baseline into an isolated Git repository and introduce a specific defect or requested change. Baselines themselves must pass their tests.
+
+```text
+bench/
+├── fixtures/
+│   ├── python-react/
+│   │   ├── backend/
+│   │   │   ├── orderdesk/{api,domain,services,storage}/
+│   │   │   ├── tests/
+│   │   │   └── pyproject.toml
+│   │   ├── frontend/
+│   │   │   ├── src/{app,api,features/orders,i18n}/
+│   │   │   ├── package.json
+│   │   │   └── package-lock.json
+│   │   └── Makefile
+│   ├── rust/
+│       ├── crates/domain/{src,tests}/
+│       ├── crates/storage/{src,tests,migrations}/
+│       ├── crates/api/{src,tests}/
+│       ├── Cargo.toml
+│       ├── Cargo.lock
+│       └── Makefile
+│   ├── javascript/             # Node HTTP service, native node:test
+│   ├── typescript/             # Typed Node service, tsc + node:test
+│   ├── go/                     # cmd/api, internal/{domain,service,storage,httpapi}
+│   ├── java/                   # Maven reactor: domain, storage, api
+│   ├── kotlin/                 # Gradle application: domain, service, storage, http
+│   └── ruby/                   # Rack application, service/repository, minitest
+├── scenarios/repositories.json # Language, native check and mutation metadata
+├── scenarios/catalog.json       # Requests, repository, mutations and acceptance
+├── harness/
+│   ├── generate.py              # Isolated repository + hidden reference solution
+│   ├── grade.py                 # Behavioral grading outside the agent workspace
+│   ├── mcp.py                   # Local Git and paginated logs fixtures
+│   ├── suites.py                # Generate manifests from the catalog
+│   └── review/                 # Replay diagnostics
+├── suites/{smoke,daily,regression}.toml
+└── results/                    # Ignored run artifacts
+```
+
+## Applications
+
+OrderDesk creates and lists customer orders. Python uses a standard-library HTTP server, a service layer, domain pricing and SQLite transactions. React uses TypeScript, Vite, a typed API client, order components and English/Russian catalogs. Requests travel from `frontend/src/api/client.ts` to `backend/orderdesk/api/routes.py`, then services, pricing and storage. Amounts are integer cents; quantity must be a positive integer.
+
+Rust is an independent Cargo workspace: `orderdesk-domain` owns order types and pricing, `orderdesk-storage` persists orders with SQLite, and `orderdesk-api` exposes HTTP routes through a service layer. Both applications have real persistence and runnable HTTP servers; neither requires an external database.
+
+From `fixtures/python-react`, install frontend dependencies with `cd frontend && npm ci`, then run `make test` and `make build` from the fixture root. Start `make api` and `make web` in separate terminals. Vite proxies `/api` to port 8000. The backend reads `PORT` and `DATABASE_PATH` from the environment.
+
+From `fixtures/rust`, run `make test`, `make check`, and `make run`. The API listens on port 8001; `LISTEN_ADDR` and `DATABASE_PATH` override defaults. Example environment files document the variables; they are not loaded automatically.
+
+## Scenarios and execution
+
+`catalog.json` is the source of truth. The 40 cases cover targeted fixes, existing-code reviews, dirty-diff reviews, investigation without edits, self-review, repository onboarding, MCP log pagination, scoped Git commits, translations, an API addition and four sessions of two messages. These are a starting coverage set, not proof that every developer workflow works.
+
+- `smoke`: ten mutation tasks covering all eight repositories.
+- `daily`: all 40 cases.
+- `followup`: the sessions of several messages.
+- `regression`: review and MCP cases.
+
+A case with `then` is one session: `text` is its first message and each `then`
+message is sent when the turn before it ends (`kleene run --then`). Its kind is
+`auto`, an ordinary message for which kleene chooses the workflow, as in the
+terminal; the other kinds name their workflow and bypass that choice. The run
+is judged after the last turn: explain then fix where the fix refers back to
+the explanation, fix then a question about that fix, and a change to the
+previous turn's own change. Compare whole-session designs with the `flow`
+option on the same cases, for example `--agent kleene-process:flow=chat`.
+
+`temperature=<0..2>` and `structured=<true|false>` on a kleene agent set the
+model profile for its runs (sampling temperature; decoding data answers to a
+JSON schema), written beside each copy and never into it:
+`--agent kleene-process:temperature=0.3`. The defaults are the profile's:
+temperature 1.0 and schema decoding on. Neither default is measured yet.
+
+```sh
+python3 bench/harness/suites.py --check
+RUSTC_WRAPPER= cargo build --locked -p kleene-bench -p kleene
+GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=commit.gpgsign GIT_CONFIG_VALUE_0=false target/debug/kleene-bench validate daily
+target/debug/kleene-bench run smoke --agent kleene-process:binary=target/debug/kleene --runs 1 --parallel 1 --seed 42
+```
+
+Use an absolute binary path if launching from another directory. The local model must already be running. Validate checks fixture preparation and mutation/reference grading; it does not run an agent or prove workflow quality. Review validation checks source locations. Read-only cases also protect source files during execution. Translation and API-change graders inspect behavior independently of visible tests. Git grading inspects the resulting commit. Log grading currently checks answer content; it does not independently certify every tool call.
+
+Generated Python/React copies link to the installed, ignored frontend dependencies. No installation happens during a measured agent run. Install dependencies before validation. Rust dependencies should likewise be fetched before timing runs. Results from earlier removed suites are historical and are not current acceptance evidence.
+
+## Language fixtures
+
+| Repository | Native verification | Setup |
+| --- | --- | --- |
+| python-react | `make test && make build` | Python 3.11+, Node 22+, `npm ci` in frontend |
+| rust | `make test && make check` | Rust stable |
+| javascript | `npm test` | Node 22+ |
+| typescript | `npm test` | Node 22+, `npm ci` |
+| go | `go test ./...` | Go 1.22+ |
+| java | `mvn -B test` | JDK 17+, Maven |
+| kotlin | `./gradlew test --no-daemon` | JDK 17; wrapper downloads Gradle 8.12 |
+| ruby | `bundle exec rake test` | Ruby 2.6+, `bundle install --path vendor/bundle` |
+
+Set `JAVA_HOME` to JDK 17 for the common benchmark process. Prepare all dependencies before measurement. TypeScript and Ruby generated copies reuse ignored dependency directories, as the fullstack frontend does. Gradle and Maven use their normal local caches.
+
+Go, Kotlin and Ruby currently have lexical source support in kleene, rather than specialized build/import adapters. Their benchmark checks are explicit native commands; the fixtures do not imply broader adapter support.
+
+## An artist's work
+
+`bench/suites/artist.toml` has a task or more for each of the artist's workflows (`model3d`, `optimize`, `bake`,
+`render`, `texture`, `picture`, `unity`), and four of them again as `auto-…` tasks, where kleene chooses the
+workflow. Nothing binary is kept here: `harness/artist.py` has Blender make each task's sources (a rock of 20,000
+triangles, maps, a small Unity project) when the task is set up, and measure the result in Blender again when it is
+graded (triangles, sizes, UVs, a picture's samples against what they must be), apart from kleene's own checks.
+Blender is `BLENDER`, else `blender` on PATH, else macOS's place for it.
+
+```sh
+target/release/kleene-bench validate artist
+KLEENE_MODEL=claude:haiku target/release/kleene-bench run artist --agent kleene --label haiku-artist
+```
+
+Any suite runs on Claude Code or Codex the same way: `KLEENE_MODEL=claude:haiku`, `claude:sonnet`, `codex`.
+
+## Baseline with gx10 tunnel
+
+```sh
+export JAVA_HOME=/path/to/jdk-17
+RUSTC_WRAPPER= cargo build --release --locked -p kleene -p kleene-bench
+python3 bench/run.py daily --label baseline --runs 1 --parallel 1 --seed 42
+```
+
+`run.py` uses SSH alias `gx10` and forwards local `127.0.0.1:18000` to `gx10:127.0.0.1:8000`. It checks `/v1/models` for `inkling-2-mini`, enables SSH keepalives, owns the tunnel until completion and closes only its own tunnel. An already healthy local endpoint is borrowed. A failed tunnel startup prevents the benchmark from starting; a lost owned tunnel is reconnected for up to fifteen minutes before the run is given up with its partial results kept. SSH diagnostics are retained in `tunnel.log`. Host, ports and model are CLI options. Completed/passed/failed counts print every minute.
+
+## Runs that measure nothing
+
+A run says something about the agent only if the model answered throughout.
+`kleene-bench` therefore waits for the endpoint before each run (up to fifteen
+minutes), and starts a run again from a fresh copy, at most three times, when
+the connection to the model failed under it at any point or the computer was
+suspended during it (wall clock ahead of the monotonic clock). A discarded
+attempt leaves no record; `attempts` on the record counts the starts. A run
+whose every attempt was lost is recorded as `infra` (`infra_error`), counted
+apart, and left out of pass rates, times and paired comparisons. `harness_error`
+remains for an agent that could not run at all.
+
+On macOS `run.py` holds a `caffeinate` assertion for its lifetime. That does not
+keep a laptop awake on battery with the lid closed: keep it plugged in. The
+first baseline attempt of 2026-12-04 ran on battery through maintenance sleep,
+thirteen seconds awake in every nine minutes, which dropped the tunnel under
+almost every task; its results are not a measurement.

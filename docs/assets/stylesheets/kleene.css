@@ -1,0 +1,92 @@
+/* The colours of kleene's own terminal (crates/kleene/src/theme.rs), in both schemes. */
+:root,
+[data-md-color-scheme="default"] {
+  --md-primary-fg-color: #1f9c91;
+  --md-primary-fg-color--light: #2ec4b6;
+  --md-primary-fg-color--dark: #17756d;
+  --md-accent-fg-color: #17756d;
+  --md-typeset-a-color: #17756d;
+  --kleene-success: #3f8f30;
+  --kleene-error: #cf4441;
+  --kleene-warning: #b5860c;
+}
+
+[data-md-color-scheme="slate"] {
+  /* The terminal as it is: its text on a dark ground, the accent on borders and links. */
+  --md-default-bg-color: #161b1b;
+  --md-default-fg-color: #e3ecea;
+  --md-default-fg-color--light: #b4c0be;
+  --md-default-fg-color--lighter: #7e8c8a;
+  --md-default-fg-color--lightest: #37373744;
+  --md-primary-fg-color: #101414;
+  --md-primary-bg-color: #e3ecea;
+  --md-accent-fg-color: #8fe3d9;
+  --md-typeset-a-color: #2ec4b6;
+  --md-code-bg-color: #1e2525;
+  --md-code-fg-color: #8fe3d9;
+  --md-code-hl-comment-color: #7e8c8a;
+  --md-code-hl-string-color: #8bd17c;
+  --md-code-hl-keyword-color: #2ec4b6;
+  --md-code-hl-function-color: #8fe3d9;
+  --md-code-hl-number-color: #f2c14e;
+  --md-code-hl-constant-color: #f2c14e;
+  --md-code-hl-special-color: #ef6f6c;
+  --md-footer-bg-color: #101414;
+  --md-footer-bg-color--dark: #0c0f0f;
+  --kleene-success: #8bd17c;
+  --kleene-error: #ef6f6c;
+  --kleene-warning: #f2c14e;
+}
+
+[data-md-color-scheme="slate"] .md-header,
+[data-md-color-scheme="slate"] .md-tabs {
+  border-bottom: 1px solid #2ec4b655;
+}
+
+.md-typeset h1 {
+  color: var(--md-typeset-a-color);
+  font-weight: 600;
+}
+
+/* The header's sign, (k)*: the Kleene star on a k. */
+.md-header__button.md-logo {
+  font-family: var(--md-code-font-family);
+  font-weight: 700;
+  color: #2ec4b6;
+}
+
+.md-typeset .admonition.tip,
+.md-typeset details.tip {
+  border-color: var(--kleene-success);
+}
+
+.md-typeset .admonition.warning,
+.md-typeset details.warning {
+  border-color: var(--kleene-warning);
+}
+
+.md-typeset .admonition.danger,
+.md-typeset details.danger {
+  border-color: var(--kleene-error);
+}
+
+/* A terminal's turn, as the chat shows it: what was typed on its grey band, the rest dim. */
+.md-typeset .kleene-term {
+  background: #161b1b;
+  color: #e3ecea;
+  border: 1px solid #2ec4b6;
+  border-radius: 6px;
+  padding: 0.9em 1.1em;
+  font-family: var(--md-code-font-family);
+  font-size: 0.78em;
+  line-height: 1.55;
+  overflow-x: auto;
+  white-space: pre;
+}
+
+.kleene-term .k-accent { color: #2ec4b6; }
+.kleene-term .k-soft { color: #8fe3d9; }
+.kleene-term .k-dim { color: #7e8c8a; }
+.kleene-term .k-ok { color: #8bd17c; }
+.kleene-term .k-warn { color: #f2c14e; }
+.kleene-term .k-user { background: #373737; display: inline-block; padding: 0 0.6em; }

@@ -225,6 +225,30 @@ fn automatic_routing_uses_the_models_choice_instead_of_request_keywords() {
 }
 
 #[test]
+fn a_request_no_workflow_is_for_goes_to_the_model_as_it_was_asked() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut session, seen) = session(
+        tmp.path(),
+        "true",
+        vec![
+            Reply {
+                tool_calls: vec![call("route", "choose_flow", &json!({"flow": "plain", "project": "current"}))],
+                ..Reply::default()
+            },
+            Reply { content: "A sonnet, then.".into(), ..Reply::default() },
+        ],
+    );
+    let mut io = Recorder::default();
+    let result = session.run("auto", "write a sonnet about Tuesdays", &mut io, &Interrupt::default());
+    assert_eq!((result.flow.as_str(), result.answer.as_str()), ("plain", "A sonnet, then."));
+    assert_eq!(result.stats.model_calls, 2, "the choice and the request, nothing else");
+    // Nothing of kleene's between the model and the request: no prompt, no tool.
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen[1].messages, vec![json!({"role": "user", "content": "write a sonnet about Tuesdays"})]);
+    assert_eq!(seen[1].tools, json!([]));
+}
+
+#[test]
 fn a_question_about_the_repository_is_one_turn_with_reading_tools() {
     let tmp = tempfile::tempdir().unwrap();
     fs::write(tmp.path().join("labels.rs"), "pub const SAVE: &str = \"Save\";\n").unwrap();
