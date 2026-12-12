@@ -57,6 +57,9 @@ pub fn sentences(text: &str, lang: &str) -> Vec<String> {
     clean = replace(r"([.!?])\s*,\s*", &clean, |g| all(g, 1) + " ");
     clean = replace(r"([.!?])(\s*\.)+", &clean, |g| all(g, 1));
     clean = replace(r"\s+", &clean, |_| " ".into());
+    // (Not the site's: a quote taken away left its space before the mark, «хорошо .», and the voice
+    // said the end as if more were to come.)
+    clean = replace(r"\s+([.!?…,])", &clean, |g| all(g, 1));
 
     let pieces = Regex::with_flags(r"[^.!?…]+[.!?…]+\s*|[^.!?…]+$", "u").expect("a regular expression");
     let said = Regex::with_flags(r"[а-яёa-z0-9]", "iu").expect("a regular expression");
@@ -94,7 +97,7 @@ pub fn sentences(text: &str, lang: &str) -> Vec<String> {
 mod tests {
     use super::sentences;
 
-    /// What the site's own `spoken.js` gives for the same texts.
+    /// What the site's own `spoken.js` gives for the same texts (but for a space before a mark, taken away here).
     #[test]
     fn a_text_is_cut_as_the_site_cuts_it() {
         for (lang, text, want) in include!("spoken_cases.in") {

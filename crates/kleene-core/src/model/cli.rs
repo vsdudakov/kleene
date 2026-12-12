@@ -308,7 +308,7 @@ impl Model for CliModel {
         let offered = if tools.is_empty() { None } else { Some(stub::serve(tools).map_err(local)?) };
         let dir = nowhere().map_err(local)?;
         if let (Cli::Codex, Some((_, schema))) = (self.cli, request.schema) {
-            std::fs::write(dir.path().join("schema.json"), schema.to_string()).map_err(local)?;
+            std::fs::write(dir.path().join("schema.json"), codex_schema(schema).to_string()).map_err(local)?;
         }
         let mut child = self
             .command(request, &system, offered.as_ref().map(stub::Stub::port), dir.path(), &pictures)
@@ -395,12 +395,108 @@ impl Model for CliModel {
         let _ = writer.join();
         let interrupted = outcome?;
         let mut reply = reading.reply();
+        if let (Cli::Codex, Some(_)) = (self.cli, request.schema) {
+            reply.content = codex_answer(&reply.content);
+        }
         reply.interrupted = interrupted;
         if reply.finish.is_none() && !interrupted {
             reply.finish = Some(if reply.tool_calls.is_empty() { "stop" } else { "tool_calls" }.into());
         }
         Ok(reply)
     }
+}
+
+/// The member an answer is put in when its form is not an object.
+const ANSWER: &str = "answer";
+
+/// `schema` as Codex takes one: an object at its root (a list or a choice of forms is put in a member
+/// of one), every member of an object required (one that may be absent may be null instead), and no
+/// bounds, which it does not take.
+fn codex_schema(schema: &Value) -> Value {
+    fn strict(schema: &Value) -> Value {
+        let Value::Object(map) = schema else { return schema.clone() };
+        let mut out = serde_json::Map::new();
+        let required: Vec<String> = map
+            .get("required")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|r| r.as_str().map(String::from))
+            .collect();
+        for (key, value) in map {
+            match key.as_str() {
+                "minItems" | "maxItems" | "minimum" | "maximum" | "required" => {}
+                "properties" => {
+                    let members: serde_json::Map<String, Value> = value
+                        .as_object()
+                        .into_iter()
+                        .flatten()
+                        .map(|(name, member)| {
+                            let member = strict(member);
+                            let member = if required.contains(name) {
+                                member
+                            } else {
+                                json!({"anyOf": [member, {"type": "null"}]})
+                            };
+                            (name.clone(), member)
+                        })
+                        .collect();
+                    out.insert("required".into(), json!(members.keys().collect::<Vec<_>>()));
+                    out.insert(key.clone(), Value::Object(members));
+                }
+                "items" => {
+                    out.insert(key.clone(), strict(value));
+                }
+                "anyOf" => {
+                    out.insert(
+                        key.clone(),
+                        json!(value.as_array().into_iter().flatten().map(strict).collect::<Vec<_>>()),
+                    );
+                }
+                _ => {
+                    out.insert(key.clone(), value.clone());
+                }
+            }
+        }
+        // (A value that is fixed has no type written, and Codex asks for one.)
+        if !out.contains_key("type") {
+            let kind = match out.get("const") {
+                Some(Value::Bool(_)) => Some("boolean"),
+                Some(Value::String(_)) => Some("string"),
+                Some(Value::Number(_)) => Some("number"),
+                _ => None,
+            };
+            if let Some(kind) = kind {
+                out.insert("type".into(), json!(kind));
+            }
+        }
+        Value::Object(out)
+    }
+    let schema = strict(schema);
+    if schema["type"] == "object" {
+        return schema;
+    }
+    json!({"type": "object", "additionalProperties": false, "required": [ANSWER], "properties": {ANSWER: schema}})
+}
+
+/// The answer as the step reads it: out of the member [`codex_schema`] put it in, and without the
+/// members that were null for absent.
+fn codex_answer(text: &str) -> String {
+    fn bare(value: Value) -> Value {
+        match value {
+            Value::Object(map) => {
+                Value::Object(map.into_iter().filter(|(_, v)| !v.is_null()).map(|(k, v)| (k, bare(v))).collect())
+            }
+            Value::Array(items) => Value::Array(items.into_iter().map(bare).collect()),
+            other => other,
+        }
+    }
+    let Ok(value) = serde_json::from_str::<Value>(text.trim()) else { return text.to_string() };
+    let value = match value {
+        Value::Object(mut map) if map.len() == 1 && map.contains_key(ANSWER) => map.remove(ANSWER).unwrap_or_default(),
+        other => other,
+    };
+    bare(value).to_string()
 }
 
 enum Reading {

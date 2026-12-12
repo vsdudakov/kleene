@@ -425,7 +425,7 @@ impl Talk {
         if self.mode == Mode::Working {
             // Asked how it goes: answered. Anything else said meanwhile is not a second prompt.
             if (named.is_some() || ASKS_HOW.iter().any(|asked| p.contains(asked))) && !self.speaking {
-                let still = format!("Ещё {}. Скажи «отмена», чтобы прервать.", doing(&self.tool));
+                let still = format!("Ещё {}. Для остановки скажи «отмена».", doing(&self.tool));
                 self.say(out, &still);
             }
             return;
@@ -589,6 +589,13 @@ impl Talk {
                 out.play(Sound::Error);
                 let why =
                     if text.trim().is_empty() { "Модель не ответила.".to_string() } else { said(text) };
+                // (An error of a server's is for the screen: its JSON is not read aloud.)
+                let why = match why.find(['{', '[']) {
+                    Some(at) if why[at..].contains('"') => {
+                        format!("{} Подробности на экране.", why[..at].trim_end_matches([' ', ':']).trim())
+                    }
+                    _ => why,
+                };
                 self.say(out, &format!("Не получилось. {}", short(&why, 200)));
             }
         }
@@ -791,7 +798,7 @@ mod tests {
         let (mut talk, mut out, t) = (Talk::new(None), Seen::default(), Instant::now());
         dictate(&mut talk, &mut out, "Клод, почини скидку", t);
         talk.piece(&mut out, "Клод, ты тут?", -20.0, vec![], t);
-        assert_eq!(out.said, ["Ещё работаю. Скажи «отмена», чтобы прервать."]);
+        assert_eq!(out.said, ["Ещё работаю. Для остановки скажи «отмена»."]);
         talk.spoken(&mut out, t);
         // (Asked how it goes: answered. Anything else said meanwhile is not a second prompt.)
         talk.piece(&mut out, "Что ты делаешь сейчас, расскажи.", -20.0, vec![], t);
@@ -849,6 +856,21 @@ mod tests {
         talk.piece(&mut out, "Клод", -20.0, vec![], t);
         talk.tick(&mut out, t + Duration::from_secs(7), false, Duration::from_secs(7), &mut none);
         assert!(!talk.dictating() && out.sounds.last() == Some(&Sound::Off), "a name and nothing after it");
+    }
+
+    #[test]
+    fn a_server_s_error_is_for_the_screen_and_its_json_is_not_read_aloud() {
+        let (mut talk, mut out, t) = (Talk::new(None), Seen::default(), Instant::now());
+        dictate(&mut talk, &mut out, "сделай ревью", t);
+        let error = "the model server reported an error: {\"type\":\"error\",\"status\":400}";
+        talk.result(&mut out, "failed", error, t);
+        assert_eq!(out.said, ["Не получилось. the model server reported an error Подробности на экране."]);
+        assert_eq!(out.sounds.last(), Some(&Sound::Error));
+        // (Words with a bracket in them and no JSON are said as they are.)
+        talk.spoken(&mut out, t);
+        dictate(&mut talk, &mut out, "ещё раз попробуй", t + Duration::from_secs(5));
+        talk.result(&mut out, "stuck", "The check [unit] fails.", t);
+        assert_eq!(out.said.last().unwrap(), "Не получилось. The check [unit] fails.");
     }
 
     #[test]

@@ -88,6 +88,8 @@ pub struct View<'a> {
     pub person: Option<&'a str>,
     pub mode: Mode,
     pub effort: Effort,
+    /// The model in use (`claude`, `codex`, a served model's name); empty before it is known.
+    pub model: &'a str,
     pub help: bool,
     pub popup: usize,
     pub flash: Option<&'a str>,
@@ -292,7 +294,13 @@ fn footer(v: &View<'_>, width: usize) -> Vec<Line> {
     let mut line = left;
     line.push(" ".repeat(gap), style::plain());
     line.push(right, style::dim());
-    vec![line]
+    if v.model.is_empty() {
+        return vec![line];
+    }
+    // (The model, over the effort it is asked with.)
+    let model = format!("model {} ", v.model);
+    let pad = " ".repeat(width.saturating_sub(crate::text::width(&model)));
+    vec![Line::styled(format!("{pad}{model}"), style::dim()).truncated(width), line]
 }
 
 /// The footer's left part; `short` leaves out the explanations.
@@ -337,6 +345,7 @@ mod tests {
             person: None,
             mode: Mode::AcceptEdits,
             effort: Effort::Medium,
+            model: "",
             help: false,
             popup: 0,
             flash: None,
@@ -346,6 +355,19 @@ mod tests {
             tasks: Vec::new(),
             queued: Vec::new(),
         }
+    }
+
+    #[test]
+    fn the_model_is_shown_over_the_effort_at_the_right() {
+        let editor = Editor::default();
+        let mut v = view(&editor);
+        assert_eq!(footer(&v, 40).len(), 1, "not before it is known");
+        v.model = "codex";
+        let rows = footer(&v, 40);
+        let texts: Vec<String> = rows.iter().map(Line::text).collect();
+        assert_eq!(texts.len(), 2);
+        assert!(texts[0].ends_with("model codex ") && texts[1].ends_with("effort medium "), "{texts:?}");
+        assert_eq!((rows[0].width(), rows[1].width()), (40, 40), "both at the right edge");
     }
 
     #[test]
