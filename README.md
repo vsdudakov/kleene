@@ -94,8 +94,8 @@ are stressed and names are said is in `~/.config/kleene/speech.toml`, yours to e
 | Model | How |
 | --- | --- |
 | Claude Code | `kleene --model claude` (`claude:opus`, `claude:sonnet`, `claude:haiku`) |
-| Codex | `kleene --model codex` |
-| A local or remote endpoint | `KLEENE_BASE_URL=http://127.0.0.1:18000/v1 KLEENE_MODEL=<name>` (OpenAI-compatible, with tool calling) |
+| Codex (the default) | `kleene --model codex` |
+| Your own model, behind an OpenAI-compatible API | `KLEENE_BASE_URL=http://127.0.0.1:18000/v1 KLEENE_MODEL=<name>` (OpenAI-compatible, with tool calling) |
 
 A model can be set per workflow in `settings.json`.
 [Models →](https://vsdudakov.github.io/kleene/guides/models/) ·

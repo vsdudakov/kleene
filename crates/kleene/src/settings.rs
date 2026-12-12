@@ -9,7 +9,9 @@ use kleene_core::{Config, Endpoint, Limits, Mode};
 use std::path::{Path, PathBuf};
 
 pub const DEFAULT_BASE_URL: &str = "http://127.0.0.1:18000/v1";
-pub const DEFAULT_MODEL: &str = "inkling-2-mini";
+/// With no model named: Codex, run headless under the person's own login. A model of an
+/// OpenAI-compatible endpoint is named by the person (`KLEENE_MODEL`), never assumed.
+pub const DEFAULT_MODEL: &str = "codex";
 
 #[allow(clippy::struct_excessive_bools)]
 pub struct Choices {

@@ -32,7 +32,7 @@ mod tests {
 
     #[test]
     fn every_line_of_a_box_is_equally_wide() {
-        let title = Line::plain("(k)* kleene · inkling-2-mini · ~/Projects/underdy");
+        let title = Line::plain("(k)* kleene · codex · ~/Projects/underdy");
         let logo: Vec<Line> = crate::theme::LOGO.iter().map(|row| Line::plain(row.concat())).collect();
         assert!(logo.iter().all(|row| row.width() == 9), "{:?}", logo.iter().map(Line::width).collect::<Vec<_>>());
         let lines = boxed(logo, None, style::plain());

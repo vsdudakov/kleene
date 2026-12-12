@@ -27,7 +27,7 @@ struct Cli {
     /// The project to work in.
     #[arg(long, global = true)]
     root: Option<PathBuf>,
-    /// The model: one the endpoint serves, or an agent run headless under your own login: claude, claude:opus, codex, `codex:<model>`. Else `KLEENE_MODEL`.
+    /// The model: one the endpoint serves, or an agent run headless under your own login: claude, claude:opus, codex, `codex:<model>`. Else `KLEENE_MODEL`, else codex.
     #[arg(long, global = true)]
     model: Option<String>,
     /// The model that reviews a finished change in place of the one that made it (`--model claude --reviewer codex`). Else `KLEENE_REVIEWER`.

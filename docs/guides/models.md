@@ -5,14 +5,15 @@ description: Which model works: an OpenAI-compatible endpoint, Claude Code or Co
 
 # Models
 
-Kleene works with a model of an OpenAI-compatible endpoint (a local one, such as llama.cpp, vLLM or Ollama), or
-with Claude Code or Codex, the terminal agents you are signed in to.
+Kleene works with Codex or Claude Code, the terminal agents you are signed in to, or with your own model behind
+an OpenAI-compatible API (a local server such as llama.cpp, vLLM or Ollama, or a remote one). With no model named
+it uses Codex.
 
-## An endpoint
+## Your own model
 
 ```sh
 export KLEENE_BASE_URL=http://127.0.0.1:18000/v1
-export KLEENE_MODEL=inkling-2-mini
+export KLEENE_MODEL=<the name the server serves it under>
 ```
 
 The server must stream chat completions and call tools. `/model` lists what it serves and says which model is in use.
