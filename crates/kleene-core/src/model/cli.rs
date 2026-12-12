@@ -144,7 +144,7 @@ impl CliModel {
                     cmd.args(["--model", model]);
                 }
                 if let Some((_, schema)) = request.schema {
-                    cmd.args(["--json-schema", &schema.to_string()]);
+                    cmd.args(["--json-schema", &claude_schema(schema).to_string()]);
                 }
             }
             Cli::Codex => {
@@ -395,8 +395,12 @@ impl Model for CliModel {
         let _ = writer.join();
         let interrupted = outcome?;
         let mut reply = reading.reply();
-        if let (Cli::Codex, Some(_)) = (self.cli, request.schema) {
-            reply.content = codex_answer(&reply.content);
+        match (self.cli, request.schema) {
+            (Cli::Codex, Some(_)) => reply.content = codex_answer(&reply.content),
+            (Cli::Claude, Some((_, schema))) if schema["type"] != "object" => {
+                reply.content = unwrapped(&reply.content).to_string();
+            }
+            _ => {}
         }
         reply.interrupted = interrupted;
         if reply.finish.is_none() && !interrupted {
@@ -477,6 +481,27 @@ fn codex_schema(schema: &Value) -> Value {
         return schema;
     }
     json!({"type": "object", "additionalProperties": false, "required": [ANSWER], "properties": {ANSWER: schema}})
+}
+
+/// `schema` as Claude Code takes one: the answer is a tool's input, and a tool's input is an object. A
+/// choice of forms or a list at the root (`tools.1.custom.input_schema.type: Field required`) is put in
+/// a member of one, and taken out of it again ([`unwrapped`]).
+fn claude_schema(schema: &Value) -> Value {
+    if schema["type"] == "object" {
+        return schema.clone();
+    }
+    json!({"type": "object", "additionalProperties": false, "required": [ANSWER], "properties": {ANSWER: schema}})
+}
+
+/// An answer out of the member it was put in to be an object.
+fn unwrapped(text: &str) -> Value {
+    match serde_json::from_str::<Value>(text.trim()) {
+        Ok(Value::Object(mut map)) if map.len() == 1 && map.contains_key(ANSWER) => {
+            map.remove(ANSWER).unwrap_or_default()
+        }
+        Ok(other) => other,
+        Err(_) => Value::String(text.to_string()),
+    }
 }
 
 /// The answer as the step reads it: out of the member [`codex_schema`] put it in, and without the

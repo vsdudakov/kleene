@@ -327,3 +327,15 @@ fn codex_itself_takes_every_form_of_an_answer() {
         assert!(output.accepts(&codex_answer(&answer)), "{}: {answer}", output.name());
     }
 }
+
+#[test]
+fn claude_code_is_given_an_object_for_an_answer_that_is_a_choice_of_forms() {
+    let object = json!({"type": "object", "properties": {"a": {"type": "string"}}});
+    assert_eq!(claude_schema(&object), object);
+    let choice = json!({"oneOf": [{"type": "object", "properties": {"files": {"type": "array"}}}, {"type": "null"}]});
+    let given = claude_schema(&choice);
+    assert_eq!(given["type"], "object");
+    assert_eq!(given["properties"]["answer"], choice);
+    assert_eq!(unwrapped(r#"{"answer": {"files": ["a.rs"]}}"#), json!({"files": ["a.rs"]}));
+    assert_eq!(unwrapped(r#"{"files": ["a.rs"]}"#), json!({"files": ["a.rs"]}));
+}

@@ -643,7 +643,12 @@ impl Talk {
                 let why =
                     if text.trim().is_empty() { "Модель не ответила.".to_string() } else { said(text) };
                 // (An error of a server's is for the screen: its JSON is not read aloud.)
+                // (Nor are a server's own words, which are English and of its API: "API Error: 400
+                // tools.1.custom.input_schema.type: Field required" was read out.)
                 let why = match why.find(['{', '[']) {
+                    _ if why.contains("model server reported an error") || why.contains("API Error") => {
+                        "Сервер модели вернул ошибку. Подробности на экране.".to_string()
+                    }
                     Some(at) if why[at..].contains('"') => {
                         format!("{} Подробности на экране.", why[..at].trim_end_matches([' ', ':']).trim())
                     }
@@ -983,7 +988,7 @@ mod tests {
         dictate(&mut talk, &mut out, "сделай ревью", t);
         let error = "the model server reported an error: {\"type\":\"error\",\"status\":400}";
         talk.result(&mut out, "failed", error, t);
-        assert_eq!(out.said, ["Не получилось. the model server reported an error Подробности на экране."]);
+        assert_eq!(out.said, ["Не получилось. Сервер модели вернул ошибку. Подробности на экране."]);
         assert_eq!(out.sounds.last(), Some(&Sound::Error));
         // (Words with a bracket in them and no JSON are said as they are.)
         talk.spoken(&mut out, t);
