@@ -135,6 +135,8 @@ pub struct Talk {
     waiting: Vec<(u64, String, String)>,
     last: Option<(String, String)>,
     tool: String,
+    /// What the application says of the work as a whole (agents done of those at work), when it knows.
+    progress: Option<String>,
     worked_since: Option<Instant>,
     /// The loudness of its user's last named pieces.
     own: Vec<f32>,
@@ -160,6 +162,11 @@ pub fn asks_how(text: &str) -> bool {
     ASKS_HOW.iter().any(|asked| p.contains(asked))
 }
 
+/// How the agents a request was handed out to stand: said to one who asks, and every minute.
+pub fn agents_progress(done: usize, all: usize) -> String {
+    format!("Работают агенты: готово {done} из {all}.")
+}
+
 /// What is said of the work that goes on in the background, to one who asks.
 pub fn background(agents: usize) -> String {
     let word = match (agents % 10, agents % 100) {
@@ -181,6 +188,8 @@ const ASKS_HOW: &[&str] = &[
     "ты тут",
     "статус",
 ];
+/// Said of the work while it goes on: an answer is how it stands.
+const OF_THE_WORK: &[&str] = &["ревью", "процесс", "готово", "закончил", "сколько", "когда", "работаешь", "агент"];
 const REPEAT: &[&str] = &["повтори", "повтори пожалуйста", "еще раз", "повтори еще раз", "repeat", "say it again"];
 const MORE: &[&str] =
     &["подробнее", "подробней", "расскажи подробнее", "прочитай целиком", "читай целиком", "more", "tell me more"];
@@ -367,6 +376,7 @@ impl Talk {
             waiting: Vec::new(),
             last: None,
             tool: String::new(),
+            progress: None,
             worked_since: None,
             own: Vec::new(),
             level,
@@ -458,8 +468,10 @@ impl Talk {
         let named = name(text);
         if self.mode == Mode::Working {
             // Asked how it goes: answered. Anything else said meanwhile is not a second prompt.
-            if (named.is_some() || ASKS_HOW.iter().any(|asked| p.contains(asked))) && !self.speaking {
-                let still = format!("Ещё {}. Для остановки скажи «отмена».", doing(&self.tool));
+            let asks =
+                text.trim_end().ends_with('?') || ASKS_HOW.iter().chain(OF_THE_WORK).any(|asked| p.contains(asked));
+            if (named.is_some() || asks) && !self.speaking {
+                let still = format!("{} Для остановки скажи «отмена».", self.status());
                 self.say(out, &still);
             }
             return;
@@ -533,7 +545,7 @@ impl Talk {
             && self.worked_since.is_some_and(|since| now.duration_since(since) >= STILL_WORKING)
         {
             self.worked_since = Some(now);
-            let still = format!("Ещё {}.", doing(&self.tool));
+            let still = self.status();
             self.say(out, &still);
         }
         if self.asking.as_ref().is_some_and(|a| a.since.is_some_and(|since| now.duration_since(since) >= ASK_WAITS)) {
@@ -610,6 +622,7 @@ impl Talk {
         if self.mode != Mode::Working {
             return;
         }
+        self.progress = None;
         self.mode = Mode::Idle;
         self.worked_since = None;
         self.asking = None;
@@ -645,6 +658,16 @@ impl Talk {
     /// A tool is at work, by its title in the terminal.
     pub fn tool(&mut self, title: &str) {
         self.tool = title.to_string();
+    }
+
+    /// How the work as a whole stands, for the one who asks; `None` when there is nothing to say of it.
+    pub fn progress(&mut self, text: Option<String>) {
+        self.progress = text;
+    }
+
+    /// What it is doing, in a few words.
+    fn status(&self) -> String {
+        self.progress.clone().unwrap_or_else(|| format!("Ещё {}.", doing(&self.tool)))
     }
 
     /// The run wants to do what it may not do by itself: asked aloud, one
@@ -897,6 +920,27 @@ mod tests {
         talk.piece(&mut out, "Клод", -20.0, vec![], t);
         talk.tick(&mut out, t + Duration::from_secs(7), false, Duration::from_secs(7), &mut none);
         assert!(!talk.dictating() && out.sounds.last() == Some(&Sound::Off), "a name and nothing after it");
+    }
+
+    #[test]
+    fn asked_of_the_work_while_it_goes_on_it_says_how_the_agents_stand() {
+        let (mut talk, mut out, t) = (Talk::new(None), Seen::default(), Instant::now());
+        dictate(&mut talk, &mut out, "сделай ревью папки", t);
+        talk.piece(&mut out, "Ты же уже вроде ревьюешь.", -26.0, vec![], t + Duration::from_secs(5));
+        assert_eq!(out.said, ["Ещё работаю. Для остановки скажи «отмена»."]);
+        talk.spoken(&mut out, t);
+        talk.progress(Some(agents_progress(5, 9)));
+        talk.piece(&mut out, "Как происходит процесс ревью?", -28.0, vec![], t + Duration::from_secs(9));
+        assert_eq!(out.said.last().unwrap(), "Работают агенты: готово 5 из 9. Для остановки скажи «отмена».");
+        talk.spoken(&mut out, t);
+        // (Every minute too; and what is no question about the work is still no second prompt.)
+        talk.tick(&mut out, t + Duration::from_secs(70), false, Duration::from_secs(60), &mut none);
+        assert_eq!(out.said.last().unwrap(), "Работают агенты: готово 5 из 9.");
+        talk.spoken(&mut out, t + Duration::from_secs(70));
+        talk.piece(&mut out, "ну ладно", -26.0, vec![], t + Duration::from_secs(80));
+        assert_eq!((out.said.len(), out.heard.len()), (3, 1));
+        talk.result(&mut out, "done", "Готово.", t + Duration::from_secs(90));
+        assert!(talk.progress.is_none());
     }
 
     #[test]

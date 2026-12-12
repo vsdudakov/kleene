@@ -570,6 +570,22 @@ fn picture(root: &Path, full: &Path, wants: &Picture, lines: &mut Lines<'_>) {
                             before.height()
                         ),
                     );
+                } else if before.dimensions() != rgba.dimensions()
+                    && wants.mask.is_none()
+                    && wants.max_changed.is_none()
+                {
+                    // (A crop or a resize of its source: another size is what was asked, and there is
+                    // nothing to compare pixel by pixel. Said, and not a failure: a crop to a square
+                    // failed this for ever, with the right file made at the first call.)
+                    lines.note(format!(
+                        "made from {source} at another size ({}x{}, the source {}x{}): not compared pixel by pixel",
+                        rgba.width(),
+                        rgba.height(),
+                        before.width(),
+                        before.height()
+                    ));
+                    lines.note("shown below: as it was, then as it is");
+                    show(root, &pixels::sheet(&[before, rgba.clone()], 1568), lines.report);
                 } else {
                     let mask = wants.mask.as_deref().map(opened);
                     match (pixels::change(&before, &rgba, mask.as_ref().and_then(|m| m.as_ref().ok())), mask) {
@@ -770,6 +786,42 @@ mod tests {
         // Nothing changed at all is no cleaning.
         pixels::save(&before, &root.join("clean.png")).unwrap();
         assert!(!check(&root, &wants, Duration::from_secs(5), &go).passes);
+    }
+
+    #[test]
+    fn a_crop_or_a_resize_of_its_source_is_not_failed_for_being_another_size() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let before = RgbaImage::from_fn(64, 48, |x, y| Rgba([(x * 4) as u8, (y * 5) as u8, 90, 255]));
+        pixels::save(&before, &root.join("photo.png")).unwrap();
+        let square = RgbaImage::from_fn(48, 48, |x, y| *before.get_pixel(x + 8, y));
+        pixels::save(&square, &root.join("square.png")).unwrap();
+        let picture = |more: Picture| Brief {
+            goal: "the middle square".into(),
+            outputs: vec![Output {
+                path: "square.png".into(),
+                model: None,
+                picture: Some(Picture { source: Some("photo.png".into()), width: Some(48), height: Some(48), ..more }),
+                video: None,
+            }],
+            references: vec![],
+            unity_project: None,
+        };
+        let go = Interrupt::default();
+        let cropped = check(&root, &picture(Picture::default()), Duration::from_secs(5), &go);
+        assert!(
+            cropped.passes && cropped.told().contains("at another size (48x48, the source 64x48)"),
+            "{}",
+            cropped.told()
+        );
+        // (What may change is measured pixel by pixel, and that needs the source's own size.)
+        let cleaned = check(
+            &root,
+            &picture(Picture { max_changed: Some(0.2), ..Picture::default() }),
+            Duration::from_secs(5),
+            &go,
+        );
+        assert!(!cleaned.passes && cleaned.told().contains("the sizes differ"), "{}", cleaned.told());
     }
 
     #[test]

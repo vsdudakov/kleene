@@ -418,6 +418,28 @@ impl App {
         if id == self.main || (self.voice_turn && self.voice_agent == Some(id)) {
             self.tell_voice(e);
         }
+        // (The agents a dictated request was handed out to: how many are done is what the voice says of it.)
+        if self.voice_turn
+            && matches!(e, Event::RunFinished { .. } | Event::Delegated { .. })
+            && let (Some(voice), Some(asked)) = (&self.voice, self.voice_agent)
+        {
+            let list = self.agents.list();
+            let mine: Vec<_> = list.iter().filter(|a| a.parent == Some(asked)).collect();
+            let at_work = mine
+                .iter()
+                .filter(|a| {
+                    matches!(
+                        a.status,
+                        AgentStatus::Running
+                            | AgentStatus::Queued
+                            | AgentStatus::WaitingForYou
+                            | AgentStatus::WaitingForLease
+                    )
+                })
+                .count();
+            let done = mine.len() - at_work;
+            voice.progress((!mine.is_empty()).then(|| voice::talk::agents_progress(done, mine.len())));
+        }
         if let Event::Settings { mode, effort, model } = e {
             if id == self.main {
                 self.model.clone_from(model);

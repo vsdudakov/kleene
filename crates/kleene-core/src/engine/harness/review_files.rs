@@ -283,9 +283,33 @@ impl Engine<'_> {
 }
 
 /// Prose (documentation, notes): reviewed for code defects, it only costs time.
+/// Prose, and data kept beside the code (what tests read, snapshots, lock files): not code to review. A
+/// test's 3 MB of reference JSON was given an agent of its own, which stopped at once, and the whole
+/// review was "not done" for it.
 fn is_prose(path: &str) -> bool {
     let lower = path.to_lowercase();
-    [".md", ".mdx", ".rst", ".txt", ".adoc"].iter().any(|e| lower.ends_with(e))
+    let data = ["testdata/", "fixtures/", "snapshots/", "__snapshots__/"]
+        .iter()
+        .any(|folder| lower.starts_with(folder) || lower.contains(&format!("/{folder}")))
+        && ![".rs", ".py", ".js", ".ts", ".tsx", ".jsx", ".go", ".java", ".kt", ".rb"]
+            .iter()
+            .any(|e| lower.ends_with(e));
+    data || [
+        ".md",
+        ".mdx",
+        ".rst",
+        ".txt",
+        ".adoc",
+        ".lock",
+        "-lock.json",
+        ".snap",
+        ".csv",
+        ".tsv",
+        ".jsonl",
+        ".min.js",
+    ]
+    .iter()
+    .any(|e| lower.ends_with(e))
 }
 
 /// The files' checked reports as one: findings in order of severity, one per
@@ -340,6 +364,21 @@ fn candidates_of(answer: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn data_kept_beside_the_code_is_not_code_to_review() {
+        for data in [
+            "src/voice/text/testdata/ref-text.json",
+            "Cargo.lock",
+            "web/package-lock.json",
+            "tests/__snapshots__/a.snap",
+        ] {
+            assert!(super::is_prose(data), "{data}");
+        }
+        for code in ["bench/fixtures/rust/src/lib.rs", "package.json", "Cargo.toml", "src/data.rs", "tsconfig.json"] {
+            assert!(!super::is_prose(code), "{code}");
+        }
+    }
+
     use super::candidates_of;
 
     #[test]

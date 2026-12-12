@@ -60,6 +60,7 @@ enum Msg {
     Ask(u64, String, String),
     Asked(u64),
     Tool(String),
+    Progress(Option<String>),
     Aside,
     Close,
 }
@@ -120,6 +121,11 @@ impl Voice {
 
     pub fn tool(&self, title: &str) {
         let _ = self.to.send(Msg::Tool(title.into()));
+    }
+
+    /// How the work as a whole stands (agents done of those at work), for the one who asks aloud.
+    pub fn progress(&self, text: Option<String>) {
+        let _ = self.to.send(Msg::Progress(text));
     }
 }
 
@@ -400,6 +406,7 @@ fn work(
             Ok(Msg::Ask(id, title, effect)) => talk.ask(&mut out, id, &title, &effect, now),
             Ok(Msg::Asked(id)) => talk.asked(&mut out, id, now),
             Ok(Msg::Tool(title)) => talk.tool(&title),
+            Ok(Msg::Progress(text)) => talk.progress(text),
             Ok(Msg::Aside) => talk.aside(&mut out),
             Ok(Msg::EarGone(why)) => {
                 speak::last_words("Голос остановился: микрофон закрылся. Включи его снова.");
