@@ -228,6 +228,22 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Some(r) => r.canonicalize().with_context(|| format!("no directory {}", r.display()))?,
         None => std::env::current_dir()?,
     };
+    // (A file is no project: `--root README.md voice reset` reset the voice and said nothing.)
+    anyhow::ensure!(root.is_dir(), "{} is not a directory", root.display());
+    // (What cannot be done is said before anything is moved or written: a mistyped `voice rest` moved
+    // the old settings folder and then failed.)
+    if let Some(Action::Flows { what }) = &cli.command {
+        anyhow::ensure!(
+            matches!(what.as_str(), "list" | "reset"),
+            "`kleene flows {what}`: it is `kleene flows list` or `kleene flows reset`"
+        );
+    }
+    if let Some(Action::Voice { what, text, .. }) = &cli.command {
+        anyhow::ensure!(
+            matches!((what.as_str(), text), ("reset", None) | ("say", Some(_))),
+            "it is `kleene voice reset` or `kleene voice say \"a text\" [--out file.wav]`"
+        );
+    }
     let choices = |check: Option<String>, protect: Vec<String>, mode| settings::Choices {
         root: root.clone(),
         model: cli.model.clone(),
@@ -313,12 +329,12 @@ fn run(cli: Cli) -> Result<ExitCode> {
         }
         Some(Action::Fix { task, check, protect }) => {
             // The fix flow's model only edits; its edits need no question.
-            let mode = if auto { Mode::Auto } else { Mode::AcceptEdits };
+            let mode = unattended(auto, cli.ask);
             let result = headless::run(settings::config(choices(check, protect, mode)), "fix", &task, &[]);
             Ok(exit(result.status))
         }
         Some(Action::Implement { task, check, protect }) => {
-            let mode = if auto { Mode::Auto } else { Mode::AcceptEdits };
+            let mode = unattended(auto, cli.ask);
             let result = headless::run(settings::config(choices(check, protect, mode)), "implement", &task, &[]);
             Ok(exit(result.status))
         }
@@ -381,7 +397,9 @@ fn pick_session(config: &kleene_core::Config) -> Result<Option<String>> {
         println!("No kept conversations.");
         return Ok(None);
     }
-    for (i, s) in list.iter().take(20).enumerate() {
+    // (What may be chosen is what was shown: 21 opened a conversation that was not in the list.)
+    let list = &list[..list.len().min(20)];
+    for (i, s) in list.iter().enumerate() {
         println!("{:>2}. {}  ({} messages, {} model calls)", i + 1, s.title, s.messages, s.model_calls);
     }
     print!("Continue which? ");
@@ -389,6 +407,16 @@ fn pick_session(config: &kleene_core::Config) -> Result<Option<String>> {
     let mut line = String::new();
     std::io::stdin().read_line(&mut line)?;
     Ok(line.trim().parse::<usize>().ok().and_then(|n| list.get(n.wrapping_sub(1))).map(|s| s.id.clone()))
+}
+
+/// How a run with nobody at the screen may act. Its edits need no question, since editing is what was
+/// asked: unless the person wrote `--ask` on this very command line, and then they are asked.
+fn unattended(auto: bool, asked: bool) -> Mode {
+    match (auto, asked) {
+        (true, _) => Mode::Auto,
+        (false, true) => Mode::Ask,
+        (false, false) => Mode::AcceptEdits,
+    }
 }
 
 fn exit(status: Status) -> ExitCode {
@@ -461,6 +489,30 @@ fn run_bench(
 #[cfg(test)]
 mod argument_tests {
     use super::{Action, Cli, Parser};
+
+    #[test]
+    fn a_run_with_nobody_at_the_screen_asks_only_when_told_to_on_its_command_line() {
+        use super::{Mode, unattended};
+        assert!(matches!(unattended(true, true), Mode::Auto));
+        assert!(matches!(unattended(false, true), Mode::Ask));
+        assert!(matches!(unattended(false, false), Mode::AcceptEdits));
+    }
+
+    #[test]
+    fn what_cannot_be_done_is_refused_before_anything_is_moved_or_written() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("README.md");
+        std::fs::write(&file, "a file").unwrap();
+        let at = |args: &[&str]| {
+            let mut all = vec!["kleene", "--root"];
+            all.extend(args);
+            super::run(Cli::try_parse_from(all).unwrap()).unwrap_err().to_string()
+        };
+        assert!(at(&[file.to_str().unwrap(), "voice", "reset"]).contains("is not a directory"));
+        let dir = tmp.path().to_str().unwrap();
+        assert!(at(&[dir, "voice", "rest"]).contains("kleene voice reset"));
+        assert!(at(&[dir, "flows", "rest"]).contains("kleene flows list"));
+    }
 
     #[test]
     fn headless_runs_accept_multiple_protected_globs() {

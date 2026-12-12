@@ -44,6 +44,27 @@ impl std::fmt::Display for Need {
     }
 }
 impl Need {
+    /// As a person reads it: what is asked for, and why. (`Display` is the form the model is given.)
+    pub(super) fn shown(&self) -> String {
+        match self {
+            Self::Legacy(text) => text.clone(),
+            Self::Structured(r) => {
+                let place = match (&r.path, &r.symbol, r.start, r.end) {
+                    (Some(path), _, Some(start), Some(end)) => format!("{path}:{start}-{end}"),
+                    (Some(path), Some(symbol), ..) => format!("{symbol} in {path}"),
+                    (Some(path), ..) => path.clone(),
+                    (None, Some(symbol), ..) => symbol.clone(),
+                    (None, None, ..) => String::new(),
+                };
+                match (place.is_empty(), r.reason.trim()) {
+                    (true, reason) => reason.to_string(),
+                    (false, "") => place,
+                    (false, reason) => format!("{place}: {reason}"),
+                }
+            }
+        }
+    }
+
     pub(super) fn request(&self) -> Result<EvidenceRequest, String> {
         let request = match self {
             Self::Structured(r) => r.clone(),

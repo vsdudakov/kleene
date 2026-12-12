@@ -96,9 +96,12 @@ impl Engine<'_> {
                     let summary = format!("{} findings retained, {} dropped; source citations checked", report.findings.len(), dropped.len());
                     if !report.needs.is_empty() {
                         run.review_report = Some(text.clone());
-                        let requested = report.needs.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ");
-                        self.emit(run, Event::ToolFinished { title: "Check review".into(), ok: false,
-                            view: ToolView::Summary(format!("Missing evidence: {requested}")) });
+                        // (Asking to read more is a step of the review and no failure: it was shown in
+                        // red, as JSON.)
+                        let mut lines = vec!["More source is read before the findings are checked:".to_string()];
+                        lines.extend(report.needs.iter().map(super::review_context::Need::shown));
+                        self.emit(run, Event::ToolFinished { title: "Check review".into(), ok: true,
+                            view: ToolView::Lines(lines) });
                         run.review_context.pending = report.needs;
                         run.conversation.push_reply(&Reply { content: text, ..Reply::default() });
                         run.facts.set("model.needs");
