@@ -260,6 +260,11 @@ fn dependency_room(room: usize) -> usize {
 /// Said once to a review whose pull request is not checked out, when it asks for more source.
 const DIFF_ALONE: &str = "The source you asked for cannot be supplied: the pull request's revision is not checked out here, and its diff above is all there is. Finish on the diff alone: keep the findings it establishes, drop those that depend on code you cannot see, and return needs=[].";
 
+/// Whether the review was already told there is no more source ([`DIFF_ALONE`]).
+pub(super) fn diff_alone_said(run: &Run<'_>) -> bool {
+    run.conversation.messages().iter().any(|m| m["content"].as_str() == Some(DIFF_ALONE))
+}
+
 /// The room left once the dependencies took theirs, `unspent` of their share being left over: what
 /// they took comes off and nothing else. It was cut to the unspent share and the headroom, so
 /// dependencies that filled their half of a large room left the model the headroom alone: a file it
@@ -285,9 +290,8 @@ impl Engine<'_> {
                     "The diff of the files the candidates cite (the pull request's source is not checked out; this is all the source there is):\n```diff\n{}```",
                     super::diff::render(&cited)
                 );
-                if !run.facts.flag("diff.large")
-                    || run.conversation.estimate_tokens() + crate::budget::estimate_tokens(&whole) + 2048
-                        > self.review_prompt_budget()?.prompt_tokens()
+                if run.conversation.estimate_tokens() + crate::budget::estimate_tokens(&whole) + 2048
+                    > self.review_prompt_budget()?.prompt_tokens()
                 {
                     return Err(Stop::Stuck(
                         "The pull request's diff does not fit one conversation and its source is not checked out here: check it out and review the branch, or name fewer files".into(),

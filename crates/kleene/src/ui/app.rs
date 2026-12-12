@@ -355,7 +355,10 @@ impl App {
                         models.join(", ")
                     ),
                 },
-                Err(error) => Event::Note { tone: Tone::Error, text: error.to_string() },
+                Err(error) => {
+                    let text = format!("{error}{}", agents_hint(&on_this_computer()).unwrap_or_default());
+                    Event::Note { tone: Tone::Error, text }
+                }
             };
             let _ = tx.send(event);
         });
@@ -476,6 +479,16 @@ impl App {
         // the background, so the conversation stays free while they work.
         if id == self.main && matches!(e, Event::Delegated { .. }) {
             self.background_main()?;
+        }
+        // (No server to work with, and an agent on this computer that can: said where the failure is.
+        // A person typed `claude` as a request, twice, to a server that was not there.)
+        if let Event::RunFinished { result } = e
+            && id == self.main
+            && result.reason.as_deref().is_some_and(|r| r.starts_with("Cannot reach model server"))
+            && kleene_core::model::cli::parse(&self.model).is_none()
+            && let Some(hint) = agents_hint(&on_this_computer())
+        {
+            self.print(&render::event(&Event::Note { tone: Tone::Info, text: hint.trim().into() }, self.options()))?;
         }
         if let Event::RunFinished { result } = e
             && self.backgrounded.remove(&id)
@@ -1022,8 +1035,35 @@ fn track(ui: &mut AgentUi, e: &Event) {
     }
 }
 
+/// The agents installed on this computer (`claude`, `codex`): the programs of those names on `PATH`.
+fn on_this_computer() -> Vec<&'static str> {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    ["claude", "codex"]
+        .into_iter()
+        .filter(|name| std::env::split_paths(&path).any(|dir| dir.join(name).is_file()))
+        .collect()
+}
+
+/// What to do when the model's server cannot be reached and an agent is installed: the command that
+/// switches to it. Nothing when none is.
+fn agents_hint(installed: &[&str]) -> Option<String> {
+    let commands: Vec<String> = installed.iter().map(|name| format!("/model {name}")).collect();
+    (!commands.is_empty())
+        .then(|| format!(" Or work without a server, with an agent on this computer: {}.", commands.join(" or ")))
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn with_no_server_the_agents_on_this_computer_are_offered_by_their_commands() {
+        assert_eq!(
+            super::agents_hint(&["claude", "codex"]).unwrap(),
+            " Or work without a server, with an agent on this computer: /model claude or /model codex."
+        );
+        assert!(super::agents_hint(&["codex"]).unwrap().ends_with(": /model codex."));
+        assert!(super::agents_hint(&[]).is_none());
+    }
+
     use super::*;
 
     fn app(root: &std::path::Path) -> App {

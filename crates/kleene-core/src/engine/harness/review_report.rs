@@ -94,7 +94,10 @@ impl Engine<'_> {
                 Ok((report, dropped)) => {
                     let text = render(&report, &dropped);
                     let summary = format!("{} findings retained, {} dropped; source citations checked", report.findings.len(), dropped.len());
-                    if !report.needs.is_empty() {
+                    // (Asked again for source there is none of, the review is not stopped: what it has
+                    // is the report, and what it could not check is said in it.)
+                    let no_more = run.no_source.is_some() && super::review_context::diff_alone_said(run);
+                    if !report.needs.is_empty() && !no_more {
                         run.review_report = Some(text.clone());
                         // (Asking to read more is a step of the review and no failure: it was shown in
                         // red, as JSON.)
@@ -340,8 +343,8 @@ fn render(report: &Report, dropped: &[String]) -> String {
     }
     if !report.needs.is_empty() {
         lines.push(format!(
-            "Not verified (would need: {}).",
-            report.needs.iter().map(|n| format!("`{n}`")).collect::<Vec<_>>().join(", ")
+            "Not verified (the source was not at hand): {}.",
+            report.needs.iter().map(super::review_context::Need::shown).collect::<Vec<_>>().join("; ")
         ));
     }
     if !dropped.is_empty() {

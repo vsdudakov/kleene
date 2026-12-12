@@ -1,5 +1,6 @@
-# A Git action through the configured MCP clients: built into kleene, this file says when it is chosen.
+# A Git action, through the configured MCP clients or, without any, with the project's own git: built
+# into kleene, this file says when it is chosen.
 name = "git"
-description = "a requested Git action through configured MCP clients, including commit or push."
+description = "a requested Git action (commit, push, branches, worktrees, history): through configured MCP clients when there are any, else with the project's own git."
 intent = "operation"
 builtin = true
