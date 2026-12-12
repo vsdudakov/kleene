@@ -29,6 +29,14 @@ before 1.0 a minor version may change behaviour.
 
 ### Fixed
 
+- A request to review a pull request and post the result posts it: the finished report becomes a comment on the
+  pull request (`gh pr comment`), after the permission gate. The review ran, posted nothing and ended `done`.
+  Now a review that was to be posted and was not ends `stuck` and says why. In the default mode allow it with a
+  rule, `Shell(gh pr comment:*)`.
+- A review of a pull request by its link reads the instruction files of that pull request's repository (at its
+  base), not those of the folder kleene was started in; a review in a checkout also reads the ones beside the
+  changed files. `CLAUDE.local.md`, `GEMINI.md`, `.cursorrules` and `.github/copilot-instructions.md` are read
+  as `CLAUDE.md` and `AGENTS.md` are.
 - Claude Code and Codex are given agents of their own for large work only (a review of 15 files and more, a task of
   four parts and more): each agent is a program that reads the project again, and a review of seven files sent 2.5M
   tokens. A served model is given them as before.
@@ -40,6 +48,8 @@ before 1.0 a minor version may change behaviour.
 
 ### Changed
 
+- With no model named, kleene uses Codex. Your own model is any behind an OpenAI-compatible API, named with
+  `KLEENE_BASE_URL` and `KLEENE_MODEL`.
 - Changes and commands go ahead without asking; `--ask`, `"mode": "ask"` or `KLEENE_MODE=ask` to be asked.
 - `chat`, when chosen for a message, runs the `reply` workflow (`general/reply.toml`) instead of states
   built into kleene.
