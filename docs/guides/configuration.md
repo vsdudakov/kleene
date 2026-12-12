@@ -25,7 +25,7 @@ variable, a variable over the files.
   },
   "mcp": {
     "tracker": {"url": "https://mcp.example.com/mcp", "headers": {"Authorization": "Bearer $TRACKER_TOKEN"}},
-    "git": {"command": "git-mcp-server", "args": [], "env": {"GIT_TOKEN": "$GIT_TOKEN"}}
+    "logs": {"command": "logs-mcp-server", "args": [], "env": {"LOGS_TOKEN": "$LOGS_TOKEN"}}
   }
 }
 ```

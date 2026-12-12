@@ -406,12 +406,12 @@ impl Session {
             && flow_name == "review"
             && unit.is_none()
             && crate::engine::harness::review::named_pull(task).is_some();
-        // (Git is on the computer whether a connector is or not: without one the request is done with
-        // the project's own git, as any work in the project is. "Remove all worktrees" was "No MCP
-        // tools are connected".)
+        // (Git is a program on this computer, and a request for it is done with it, as any work in
+        // the project is: a connector has nothing to do with it. It went through MCP clients, so
+        // "remove all worktrees" was "No MCP tools are connected", and with a connector of anything
+        // else there it would have gone to tools with no git among them.)
         let primitive = match flow_name {
-            "git" if !connected => "chat",
-            "git" => "service",
+            "git" => "chat",
             _ if remote_review => "service",
             other => other,
         };

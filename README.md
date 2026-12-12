@@ -56,7 +56,8 @@ The harness, not the model, measures the result: triangles, sizes, UVs and pixel
 
 | Workflow | What it does |
 | --- | --- |
-| `git`, `service` | Git and other services through your MCP servers |
+| `git` | Git with the project's own `git`: commits, branches, worktrees, history |
+| `service` | Other services through your MCP servers |
 | `chat`, `explore` | An answer from the conversation; a question the repository answers |
 | `aside` | Speech the microphone heard that asks for nothing: ignored |
 | `plain` | Nothing fits: `claude -p`, `codex exec` or one request to your endpoint, with nothing added |

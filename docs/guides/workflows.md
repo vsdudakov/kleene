@@ -17,7 +17,7 @@ model reads the request and the descriptions of the workflows there are, and nam
 | `spike` | Investigate a bug or explain code using evidence and private experiments |
 | `fix` | Reproduce, repair, verify, self-review, and repair remaining findings |
 | `implement` | Plan, implement with agents when useful, verify, and self-review |
-| `git` | Perform the requested Git operation through configured MCP clients |
+| `git` | Perform the requested Git operation with the project's own `git` |
 | `service` | Query or operate other configured MCP services |
 | `model3d` | Build a 3D model in Blender by sizes, reference pictures or photographs |
 | `texture` | Make a texture: generated, seamless, with a normal map, packed into an atlas |

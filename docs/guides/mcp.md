@@ -14,11 +14,12 @@ written in it. `{"off": true}` in the project's file turns off a server the
 person's file names.
 
 ```json
-{"mcp":{"git":{"command":"/path/to/your/git-mcp-server","args":[]}}}
+{"mcp":{"tracker":{"url":"https://mcp.example.com/mcp","headers":{"Authorization":"Bearer $TRACKER_TOKEN"}}}}
 ```
 
-The Git client must expose the operations you request and mark observational
-tools with `readOnlyHint`. Other services use the same client mechanism. Kleene
-has no Git CLI fallback for these service operations. PR review obtains its diff,
-base/head identifiers and source through MCP; local diff inspection still reads
-the local Git repository.
+A server should mark its observational tools with `readOnlyHint`. Git is not a
+service: a request for it (a commit, a branch, worktrees, history) is done with
+the project's own `git`, whatever is connected. A pull request named by its
+link is reviewed through a connected client when there is one; without one its
+diff is fetched with GitHub's `gh`, and the review is of the diff alone, since
+its source is not checked out.
