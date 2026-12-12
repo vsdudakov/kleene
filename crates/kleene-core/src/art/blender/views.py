@@ -41,6 +41,16 @@ world = bpy.data.worlds.new("kleene")
 world.color = (0.22, 0.22, 0.24)
 scene.world = world
 scene.view_settings.view_transform = "Standard"
+# The outline alone: the model white on black, with no light, texture or edge drawn.
+if "mask" in views:
+    views = [v for v in views if v != "mask"]
+    shading.light = "FLAT"
+    shading.color_type = "SINGLE"
+    shading.single_color = (1, 1, 1)
+    shading.show_cavity = False
+    shading.show_object_outline = False
+    shading.show_shadows = False
+    world.color = (0, 0, 0)
 
 # Where the camera stands (a direction from the middle), and whether it shows the model without perspective.
 SIDES = {

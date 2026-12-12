@@ -1,7 +1,7 @@
 //! What the voice sounds like: the tones of its states, made here, and its
-//! words, said by macOS's own speech (`say`: «Milena» for Russian) into
-//! sound that goes out through the microphone's app, so the voice does not
-//! hear itself.
+//! words, said by the system's own speech into sound that goes out through
+//! the ear, so the voice does not hear itself: macOS's `say` («Milena» for
+//! Russian), `espeak-ng` on Linux, Windows's own synthesizer.
 
 use super::talk::Sound;
 use std::path::Path;
@@ -9,6 +9,7 @@ use std::process::{Command, Stdio};
 
 pub const RATE: usize = 48_000;
 /// Words a minute.
+#[cfg_attr(windows, allow(dead_code))]
 const SPEED: &str = "200";
 
 /// Tones one after another: (Hz, or 0 for quiet; ms; how loud).
@@ -84,11 +85,13 @@ pub fn sentences(text: &str) -> Vec<String> {
     out
 }
 
+#[cfg_attr(windows, allow(dead_code))]
 fn russian(text: &str) -> bool {
     text.chars().any(|c| matches!(c, 'а'..='я' | 'А'..='Я' | 'ё' | 'Ё'))
 }
 
 /// The samples of a WAV file of 32-bit floats, its channels made one.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn wav_f32(bytes: &[u8]) -> Option<Vec<f32>> {
     let mut at = 12;
     let mut channels = 1usize;
@@ -109,7 +112,97 @@ fn wav_f32(bytes: &[u8]) -> Option<Vec<f32>> {
     None
 }
 
+/// The samples of a WAV file of 16-bit numbers and its rate, its channels made one.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+fn wav_i16(bytes: &[u8]) -> Option<(Vec<f32>, u32)> {
+    let mut at = 12;
+    let (mut channels, mut rate) = (1usize, 22_050u32);
+    while at + 8 <= bytes.len() {
+        let size = u32::from_le_bytes(bytes[at + 4..at + 8].try_into().ok()?) as usize;
+        // (A program writing to its output does not know the length yet: the data is then all that follows.)
+        let data = bytes.get(at + 8..(at + 8).saturating_add(size).min(bytes.len()))?;
+        match &bytes[at..at + 4] {
+            b"fmt " => {
+                channels = usize::from(u16::from_le_bytes(data.get(2..4)?.try_into().ok()?)).max(1);
+                rate = u32::from_le_bytes(data.get(4..8)?.try_into().ok()?);
+            }
+            b"data" => {
+                let all: Vec<f32> =
+                    data.as_chunks::<2>().0.iter().map(|c| f32::from(i16::from_le_bytes(*c)) / 32768.0).collect();
+                let mono = all.chunks(channels).map(|frame| frame.iter().sum::<f32>() / channels as f32).collect();
+                return Some((mono, rate));
+            }
+            _ => {}
+        }
+        at = at.saturating_add(8 + size + size % 2);
+    }
+    None
+}
+
+/// Sound brought to [`RATE`], each new sample between the two it lies between.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+fn at_rate(samples: &[f32], rate: u32) -> Vec<f32> {
+    if samples.is_empty() || rate as usize == RATE || rate == 0 {
+        return samples.to_vec();
+    }
+    let count = samples.len() * RATE / rate as usize;
+    (0..count)
+        .map(|i| {
+            let at = i as f64 * f64::from(rate) / RATE as f64;
+            let (a, part) = (at as usize, (at - at.floor()) as f32);
+            let (first, second) = (samples[a.min(samples.len() - 1)], samples[(a + 1).min(samples.len() - 1)]);
+            first + (second - first) * part
+        })
+        .collect()
+}
+
+/// A sentence as sound (mono, [`RATE`]): by `espeak-ng`, which writes it to its output.
+#[cfg(all(unix, not(target_os = "macos")))]
+pub fn speak(text: &str, _dir: &Path) -> Result<Vec<f32>, String> {
+    let voice = if russian(text) { "ru" } else { "en" };
+    let said = ["espeak-ng", "espeak"].iter().find_map(|program| {
+        let out = Command::new(program)
+            .args(["-v", voice, "-s", SPEED, "--stdout", "--", text])
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .ok()?;
+        out.status.success().then_some(out.stdout)
+    });
+    let bytes = said.ok_or("no speech: install espeak-ng (apt install espeak-ng)")?;
+    let (samples, rate) = wav_i16(&bytes).ok_or("espeak-ng wrote no sound")?;
+    Ok(at_rate(&samples, rate))
+}
+
+/// What PowerShell runs to say `KLEENE_SAY_TEXT` with Windows's own synthesizer, into `KLEENE_SAY_FILE` when it is named.
+#[cfg(windows)]
+const SAY: &str = "Add-Type -AssemblyName System.Speech; $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; \
+    if ($env:KLEENE_SAY_FILE) { $s.SetOutputToWaveFile($env:KLEENE_SAY_FILE) }; $s.Speak($env:KLEENE_SAY_TEXT); $s.Dispose()";
+
+/// A sentence as sound (mono, [`RATE`]), made in `dir`: by Windows's own synthesizer.
+#[cfg(windows)]
+pub fn speak(text: &str, dir: &Path) -> Result<Vec<f32>, String> {
+    let file = dir.join(format!("say-{}.wav", std::process::id()));
+    let made = Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", SAY])
+        .env("KLEENE_SAY_TEXT", text)
+        .env("KLEENE_SAY_FILE", &file)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success());
+    if !made {
+        return Err("Windows's speech could not speak".into());
+    }
+    let bytes = std::fs::read(&file).map_err(|e| e.to_string())?;
+    let _ = std::fs::remove_file(&file);
+    let (samples, rate) = wav_i16(&bytes).ok_or("Windows's speech wrote no sound")?;
+    Ok(at_rate(&samples, rate))
+}
+
 /// A sentence as sound (mono, [`RATE`]), made in `dir`.
+#[cfg(target_os = "macos")]
 pub fn speak(text: &str, dir: &Path) -> Result<Vec<f32>, String> {
     let file = dir.join(format!("say-{}.wav", std::process::id()));
     let voice = if russian(text) { "Milena" } else { "Samantha" };
@@ -139,7 +232,25 @@ pub fn speak(text: &str, dir: &Path) -> Result<Vec<f32>, String> {
 
 /// Said when the microphone's app is gone (it is the speakers too): by the system itself.
 pub fn last_words(text: &str) {
-    let _ = Command::new("say").args(["-v", "Milena", text]).stdout(Stdio::null()).stderr(Stdio::null()).status();
+    #[cfg(target_os = "macos")]
+    let mut cmd = {
+        let mut cmd = Command::new("say");
+        cmd.args(["-v", "Milena", text]);
+        cmd
+    };
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let mut cmd = {
+        let mut cmd = Command::new("espeak-ng");
+        cmd.args(["-v", if russian(text) { "ru" } else { "en" }, "--", text]);
+        cmd
+    };
+    #[cfg(windows)]
+    let mut cmd = {
+        let mut cmd = Command::new("powershell");
+        cmd.args(["-NoProfile", "-NonInteractive", "-Command", SAY]).env("KLEENE_SAY_TEXT", text);
+        cmd
+    };
+    let _ = cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
 }
 
 #[cfg(test)]
@@ -152,6 +263,25 @@ mod tests {
         assert_eq!(sentences("Файл a.rs готов"), ["Файл a.rs готов"], "a dot inside a name ends nothing");
         assert!(sentences(" ... ").is_empty());
         assert!(russian("Готово") && !russian("Done"));
+    }
+
+    #[test]
+    fn a_wav_of_16_bit_numbers_is_read_and_brought_to_the_rate() {
+        // What espeak-ng writes to its output: a header that does not know the length, then the samples.
+        let mut wav = b"RIFF\xff\xff\xff\xffWAVEfmt ".to_vec();
+        wav.extend(16u32.to_le_bytes());
+        wav.extend([1, 0, 1, 0]);
+        wav.extend(24_000u32.to_le_bytes());
+        wav.extend([0; 8]);
+        wav.extend(b"data\xff\xff\xff\x7f");
+        for sample in [0i16, 16384, -16384, 32767] {
+            wav.extend(sample.to_le_bytes());
+        }
+        let (samples, rate) = wav_i16(&wav).unwrap();
+        assert_eq!(rate, 24_000);
+        assert_eq!(samples[..3], [0.0, 0.5, -0.5]);
+        assert_eq!(at_rate(&samples, rate).len(), 8);
+        assert_eq!(at_rate(&samples, RATE as u32), samples);
     }
 
     #[test]

@@ -17,7 +17,6 @@ use super::{Delta, Effort, Model, ModelError, Reply, Request, ToolCall, Usage};
 use crate::interrupt::Interrupt;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, mpsc};
@@ -169,7 +168,8 @@ impl CliModel {
                 cmd.arg("-");
             }
         }
-        cmd.current_dir(dir).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0);
+        cmd.current_dir(dir).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        crate::process::own_group(&mut cmd);
         cmd
     }
 }

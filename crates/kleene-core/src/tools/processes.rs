@@ -4,7 +4,6 @@
 use super::{CallContext, Effect, Outcome, ToolProvider, ToolSpec, ToolView};
 use serde_json::{Value, json};
 use std::io::Read;
-use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -39,7 +38,7 @@ impl Processes {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        cmd.process_group(0);
+        crate::process::own_group(&mut cmd);
         let mut child = match cmd.spawn() {
             Ok(child) => child,
             Err(e) => return Outcome::failed(format!("Could not start it: {e}")),
@@ -114,7 +113,7 @@ fn collect(mut stream: Box<dyn Read + Send>, sink: &Mutex<Vec<u8>>) {
 }
 
 fn stop(child: &mut Child) {
-    let _ = Command::new("kill").args(["-TERM", &format!("-{}", child.id())]).status();
+    crate::process::signal_group(child.id(), "TERM");
     let _ = child.kill();
     let _ = child.wait();
 }

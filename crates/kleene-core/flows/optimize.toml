@@ -28,7 +28,7 @@ step = "harness:asset_brief"
 [states.make]
 step = "model"
 contract = { inputs = "The brief, the person's request, the pictures shown, and the harness's measures of what was made so far.", action = "Write a Blender Python script in the project that opens or imports the source, simplifies it to the budget and exports the file the brief names, and run it with `blender`. Remove what is never seen first (inner walls, faces inside other parts, loose leftovers), then reduce what remains, keeping the UVs so that the source's textures still fit. Measure with model_facts and look with model_views beside the source before you answer.", outputs = "Tool calls while work remains; then two or three lines: what was made (files), and anything the person should know. The harness measures the files against the brief after you answer." }
-tools = ["read", "write", "edit", "blender", "model_facts", "model_views", "image_info", "image_compare", "image_edit", "image_generate", "image_atlas", "image_tile", "search", "matches", "shell", "asset_restore", "todo", "ask", "memory_add"]
+tools = ["read", "write", "edit", "blender", "model_facts", "model_views", "model_bake", "model_render", "image_info", "image_compare", "image_edit", "image_generate", "image_atlas", "image_tile", "search", "matches", "shell", "asset_restore", "todo", "ask", "memory_add"]
 max_tokens = 8192
 
 [states.accept]

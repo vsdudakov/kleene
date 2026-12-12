@@ -5,7 +5,6 @@ pub mod probe;
 
 use crate::interrupt::Interrupt;
 use std::io::Read;
-use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, mpsc};
@@ -112,7 +111,8 @@ pub(crate) fn isolate_outputs(cmd: &mut Command, root: &Path) {
 /// output) gets `DRAIN_GRACE` within the deadline, then its group is stopped
 /// (SIGTERM, then SIGKILL), and what was collected is returned.
 pub fn run(mut cmd: Command, timeout: Duration, interrupt: &Interrupt) -> std::io::Result<Output> {
-    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0);
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    own_group(&mut cmd);
     let mut child = cmd.spawn()?;
     let group = child.id();
     let sink = Arc::new(Mutex::new(Vec::new()));
@@ -215,12 +215,69 @@ pub(crate) fn kill_group(group: u32, child: &mut std::process::Child) {
     let _ = child.wait();
 }
 
-fn signal_group(group: u32, signal: &str) {
+/// Gives the process `cmd` starts a group of its own, so that what it starts can be stopped with it.
+pub(crate) fn own_group(cmd: &mut Command) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // CREATE_NEW_PROCESS_GROUP
+        cmd.creation_flags(0x0000_0200);
+    }
+}
+
+/// Asks a process group to end (`TERM`) or ends it (`KILL`).
+#[cfg(unix)]
+pub(crate) fn signal_group(group: u32, signal: &str) {
     let _ = Command::new("kill")
         .args([&format!("-{signal}"), "--", &format!("-{group}")])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status();
+}
+
+/// Asks a process and all it started to end (`TERM`) or ends them (`KILL`): Windows has
+/// no signals, and `taskkill /T` walks the tree.
+#[cfg(windows)]
+pub(crate) fn signal_group(group: u32, signal: &str) {
+    let mut cmd = Command::new("taskkill");
+    cmd.args(["/PID", &group.to_string(), "/T"]);
+    if signal == "KILL" {
+        cmd.arg("/F");
+    }
+    let _ = cmd.stdout(Stdio::null()).stderr(Stdio::null()).status();
+}
+
+/// A file's permission bits (what a snapshot keeps of it); where there are none, a plain file's.
+pub fn mode_of(meta: &std::fs::Metadata) -> u32 {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        meta.permissions().mode() & 0o777
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = meta;
+        0o644
+    }
+}
+
+/// Gives a file the permission bits a snapshot kept of it; nothing where there are none.
+pub fn set_mode(path: &Path, mode: u32) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (path, mode);
+        Ok(())
+    }
 }
 
 #[cfg(test)]

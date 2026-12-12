@@ -1,0 +1,149 @@
+# Maps baked for a model: a detailed model's surface onto a light one (normals,
+# colour, occlusion, roughness, metalness), or a model's own materials into
+# pictures. The harness measures the maps (their size; a normal map's pixels
+# being directions, which rays that missed are not) and shows the light model
+# with them; then the model looks at it beside the detailed one.
+name = "bake"
+system = "bake.md"
+context = ["instructions", "memory"]
+start = "begin"
+
+[states.begin]
+step = "harness:asset_begin"
+
+[states.context]
+step = "harness:context"
+
+# What the work is accepted on, before anything is made: written from the
+# person's words and the pictures they named, and measured by the harness after.
+[states.brief]
+step = "model"
+contract = { inputs = "The person's request, the pictures it names (shown) and the project's files.", action = "Measure and look at the model to bake onto (model_facts, model_views): it must have UVs inside 0-1. Record the maps as picture outputs, each `<prefix>_<map>.png` with its `width` and `height` and `power_of_two: true`, the normal map with `normal_map: true`; and, where the person wants the result to look at or to hand over, the light model with the maps connected as a model output (`closed: false` unless it is a closed surface, `uv: true`). Sizes: what was asked, else 2048.", outputs = "Looking calls where a file must be seen first, then one asset_brief call, then one line saying what will be made. If a measure the work needs was not given and cannot be seen, ask the person with `ask`; do not invent it." }
+tools = ["read", "search", "matches", "image_info", "model_facts", "model_views", "asset_brief", "ask", "memory_get"]
+effort = "medium"
+max_tokens = 4096
+
+[states.briefed]
+step = "harness:asset_brief"
+
+[states.make]
+step = "model"
+contract = { inputs = "The brief, the person's request, the pictures shown, and the harness's measures of what was made so far.", action = "Bake with `model_bake` (not a script of your own): `low`, `high` when there is a detailed model, the maps, the size, `apply` when the brief names a model with the maps connected. To bake again after the person corrected the unwrap or the model, name `low` alone: the rest is as the last bake said it. Look at every map it shows. Rays that missed (black or grey patches in the normal map, a low sound-directions figure): change `cage_mm` and bake again; parts bleeding into each other: lower it, or the models must be moved apart by the person. Maps for an engine (occlusion, roughness and metalness in one file, smoothness in alpha) are packed with image_edit's `channels` after the bake.", outputs = "Tool calls while work remains; then two or three lines: what was made (files), and anything the person should know. The harness measures the files against the brief after you answer." }
+tools = ["read", "write", "edit", "blender", "model_facts", "model_views", "model_bake", "model_render", "image_info", "image_compare", "image_edit", "image_atlas", "image_tile", "search", "matches", "shell", "asset_restore", "todo", "ask", "memory_add"]
+max_tokens = 8192
+
+[states.accept]
+step = "harness:asset_check"
+
+# The measures hold: does it look right? The model sees the result and the
+# references side by side and says so, or says what to change.
+[states.look]
+step = "model"
+contract = { inputs = "The harness's measures, the pictures of the result, and the references where there are any.", action = "Look at the light model with its maps beside the detailed one: the detail reads on the surface, no patches where rays missed, no seams along the UV islands' edges, no detail mirrored or swimming. Say `redo` only for what a person would see.", outputs = "Two or three lines for the person: what was made (files) and how it measures. Then, only if something visible must still change, the changes as a short list. The last line is exactly `Outcome: done` or `Outcome: redo`." }
+tools = ["read", "model_views", "model_facts", "model_render", "image_compare", "image_info"]
+effort = "medium"
+max_tokens = 2048
+
+# The safety limit: the model says what it made and what remains, without tools.
+[states.wrap]
+step = "model"
+contract = { inputs = "The work so far, the harness's last measures and the reason it stopped.", action = "Say what was made and what the brief still asks that the files do not measure.", outputs = "A concise partial result with the blocker; do not claim it is done." }
+tools = []
+max_tokens = 2048
+
+[[rules]]
+from = "begin"
+to = "context"
+
+[[rules]]
+from = "context"
+to = "brief"
+
+[[rules]]
+from = "brief"
+when = "model.called_tools & turns < 16"
+to = "brief"
+
+[[rules]]
+from = "brief"
+to = "briefed"
+
+[[rules]]
+from = "briefed"
+when = "brief.kept"
+to = "make"
+
+# A person asked and not answering, or a brief only described: once more, then stop.
+[[rules]]
+from = "briefed"
+when = "tries < 3"
+to = "brief"
+note = "No brief is recorded. Record it now with asset_brief: the output files and what each must measure."
+require_tool = true
+
+[[rules]]
+from = "briefed"
+to = "stuck"
+
+[[rules]]
+from = "make"
+when = "repeats >= 3 | turns >= 90"
+to = "wrap"
+note = "Stop here. Say what you made and what remains."
+
+[[rules]]
+from = "make"
+when = "loop.detected"
+to = "make"
+note = "You already made that exact call; its result is above. Do something else."
+
+[[rules]]
+from = "make"
+when = "model.called_tools & tool.failed"
+to = "make"
+effort = "high"
+note = "That call failed. Read its message, correct the cause, then go on."
+
+[[rules]]
+from = "make"
+when = "model.called_tools"
+to = "make"
+
+[[rules]]
+from = "make"
+to = "accept"
+
+[[rules]]
+from = "accept"
+when = "asset.passes"
+to = "look"
+
+[[rules]]
+from = "accept"
+when = "asset.fails & tries < 6"
+to = "make"
+effort = "high"
+
+[[rules]]
+from = "accept"
+to = "wrap"
+
+[[rules]]
+from = "look"
+when = "model.called_tools & streak < 6"
+to = "look"
+
+[[rules]]
+from = "look"
+when = "model.outcome:redo & tries < 3"
+to = "make"
+effort = "high"
+note = "Make the changes you listed, then answer again; the harness will measure and show the result once more."
+
+[[rules]]
+from = "look"
+to = "done"
+
+[[rules]]
+from = "wrap"
+to = "stuck"

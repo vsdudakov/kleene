@@ -17,6 +17,9 @@ const BUILT_IN_FLOWS: &[(&str, &str)] = &[
     ("texture", include_str!("../../flows/texture.toml")),
     ("picture", include_str!("../../flows/picture.toml")),
     ("optimize", include_str!("../../flows/optimize.toml")),
+    ("bake", include_str!("../../flows/bake.toml")),
+    ("render", include_str!("../../flows/render.toml")),
+    ("unity", include_str!("../../flows/unity.toml")),
 ];
 
 const BUILT_IN_FRAGMENTS: &[(&str, &str)] = &[
@@ -37,6 +40,9 @@ const BUILT_IN_FRAGMENTS: &[(&str, &str)] = &[
     ("texture.md", include_str!("../../prompts/texture.md")),
     ("picture.md", include_str!("../../prompts/picture.md")),
     ("optimize.md", include_str!("../../prompts/optimize.md")),
+    ("bake.md", include_str!("../../prompts/bake.md")),
+    ("render.md", include_str!("../../prompts/render.md")),
+    ("unity.md", include_str!("../../prompts/unity.md")),
 ];
 
 pub struct Library {
@@ -132,6 +138,10 @@ mod tests {
             "image_cutout",
             "asset_brief",
             "asset_restore",
+            "model_bake",
+            "model_render",
+            "unity_check",
+            "unity_run",
         ]
         .iter()
         .map(|s| (*s).to_string())

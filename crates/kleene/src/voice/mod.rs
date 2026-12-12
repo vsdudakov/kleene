@@ -3,8 +3,14 @@
 //! run ends is said aloud. All of it runs on this computer: the microphone's
 //! app ([`ear`]), the pieces of speech ([`vad`]), their words ([`hear`]:
 //! whisper.cpp), what it does with them ([`talk`]) and its own sound
-//! ([`speak`]: the system's speech). macOS only.
+//! ([`speak`]: the system's speech). On macOS the microphone is an app of
+//! kleene's own, and what it plays is taken out of what it hears; on Linux
+//! and Windows it is the default devices, silent while the voice speaks.
 
+#[cfg(target_os = "macos")]
+mod ear;
+#[cfg(not(target_os = "macos"))]
+#[path = "ear_cpal.rs"]
 mod ear;
 mod hear;
 mod speak;

@@ -3,7 +3,7 @@
 //! before it makes anything; the harness measures the files against it
 //! afterwards, so "done" is the measure's word and not the model's.
 
-use super::{blender, pixels};
+use super::{blender, gltf, pixels, unity, video};
 use crate::interrupt::Interrupt;
 use crate::model::images;
 use schemars::JsonSchema;
@@ -24,6 +24,11 @@ pub struct Brief {
     /// Pictures the result is to look like (paths in the project).
     #[serde(default)]
     pub references: Vec<String>,
+    /// A Unity project the work is in (a folder in the project, `.` for the
+    /// project itself): its files must hold together after the work, every
+    /// asset with its .meta and nothing naming an asset that is not there.
+    #[serde(default)]
+    pub unity_project: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema, PartialEq)]
@@ -37,6 +42,21 @@ pub struct Output {
     /// What a picture must measure.
     #[serde(default)]
     pub picture: Option<Picture>,
+    /// What a video (.mp4, .mov) must measure.
+    #[serde(default)]
+    pub video: Option<Video>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Video {
+    #[serde(default)]
+    pub width: Option<u32>,
+    #[serde(default)]
+    pub height: Option<u32>,
+    /// It lasts at least this long.
+    #[serde(default)]
+    pub min_seconds: Option<f64>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema, PartialEq)]
@@ -79,6 +99,23 @@ pub struct Model {
     /// The most the file may weigh, in megabytes.
     #[serde(default)]
     pub max_file_mb: Option<f64>,
+    /// A glTF file: every piece of it has tangents (a normal map needs them in a web viewer).
+    #[serde(default)]
+    pub tangents: Option<bool>,
+    /// A glTF file: true, its geometry must be compressed with Draco; false, it must not be.
+    #[serde(default)]
+    pub draco: Option<bool>,
+    /// A glTF file: the format all its pictures must have (`webp`, `png`, `jpeg`, `ktx2`).
+    #[serde(default)]
+    pub texture_format: Option<String>,
+    /// At least this part of its faces have four sides, 0 to 1 (a retopology). Not for
+    /// a .glb or an .stl, which keep triangles only: name a .blend, .fbx or .obj.
+    #[serde(default)]
+    pub min_quads: Option<f32>,
+    /// It is to be 3D-printed: one closed surface an object, no faces of no area,
+    /// none pointing inward. (Walls too thin to print and overhangs are not measured.)
+    #[serde(default)]
+    pub printable: Option<bool>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema, PartialEq)]
@@ -109,19 +146,43 @@ pub struct Picture {
     /// With `source`: at least this many times its width and height (an upscale).
     #[serde(default)]
     pub times_source: Option<f32>,
+    /// It is a normal map: its pixels are directions out of the surface (a bake whose rays missed leaves pixels that are not).
+    #[serde(default)]
+    pub normal_map: Option<bool>,
+    /// It is a render: something is seen in it, lit, and none of it is the pink of a missing texture.
+    #[serde(default)]
+    pub rendered: Option<bool>,
 }
 
 impl Brief {
     /// What is wrong with the brief itself, before anything is made.
     pub fn faults(&self, root: &Path) -> Vec<String> {
         let mut faults = Vec::new();
-        if self.outputs.is_empty() {
+        if self.outputs.is_empty() && self.unity_project.is_none() {
             faults.push("name at least one output file".to_string());
+        }
+        if let Some(project) = &self.unity_project {
+            match crate::workspace::paths::contained(root, project) {
+                Ok((_, full)) if !unity::is_project(&full) => {
+                    faults.push(format!("{project}: not a Unity project (no Assets and ProjectSettings folders)"));
+                }
+                Err(why) => faults.push(why),
+                Ok(_) => {}
+            }
         }
         let inside = |path: &str| crate::workspace::paths::contained(root, path).map(|(_, full)| full);
         for o in &self.outputs {
             if let Err(why) = inside(&o.path) {
                 faults.push(why);
+            }
+            if video::is_video(&o.path) {
+                if o.model.is_some() || o.picture.is_some() {
+                    faults.push(format!("{}: a video takes `video`, not `model` or `picture`", o.path));
+                }
+                continue;
+            }
+            if o.video.is_some() {
+                faults.push(format!("{}: not a video file (.mp4, .mov)", o.path));
             }
             let (is_model, is_picture) = (blender::is_model(&o.path), images::named(&o.path));
             match (&o.model, &o.picture) {
@@ -141,6 +202,17 @@ impl Brief {
                 }
                 if m.tolerance.is_some_and(|t| !(0.0..=0.5).contains(&t)) {
                     faults.push(format!("{}: the tolerance is a part between 0 and 0.5", o.path));
+                }
+                let keeps_quads = matches!(o.path.rsplit('.').next(), Some("blend" | "fbx" | "obj"));
+                if m.min_quads.is_some() && !keeps_quads {
+                    faults.push(format!(
+                        "{}: `min_quads` needs a .blend, .fbx or .obj (this format keeps triangles only)",
+                        o.path
+                    ));
+                }
+                let gltf_only = m.tangents.is_some() || m.draco.is_some() || m.texture_format.is_some();
+                if gltf_only && !gltf::is_gltf(Path::new(&o.path)) {
+                    faults.push(format!("{}: `tangents`, `draco` and `texture_format` are of a .glb or .gltf", o.path));
                 }
                 if let Some(like) = &m.like {
                     match inside(like) {
@@ -317,6 +389,66 @@ fn model(root: &Path, full: &Path, wants: &Model, lines: &mut Lines<'_>, timeout
             },
         );
     }
+    if let Some(least) = wants.min_quads {
+        let (quads, faces): (u64, u64) = facts.objects.iter().fold((0, 0), |(q, f), o| (q + o.quads, f + o.faces));
+        let part = if faces == 0 { 0.0 } else { quads as f32 / faces as f32 };
+        lines.need(
+            part >= least,
+            format!("{:.1}% of {faces} faces have four sides, at least {:.0}%", part * 100.0, least * 100.0),
+        );
+    }
+    if wants.printable == Some(true) {
+        let flat: u64 = facts.objects.iter().map(|o| o.flat_faces).sum();
+        lines.need(flat == 0, format!("{flat} faces of no area"));
+        let open: Vec<&str> = facts.objects.iter().filter(|o| !o.closed()).map(|o| o.name.as_str()).collect();
+        let inward: u64 = facts.objects.iter().map(|o| o.inward_faces).sum();
+        lines.need(
+            open.is_empty() && inward == 0,
+            if open.is_empty() && inward == 0 {
+                "watertight: every object one closed surface facing out".into()
+            } else {
+                format!("not watertight: {} open, {inward} faces pointing inward", open.join(", "))
+            },
+        );
+        lines.note("walls too thin to print and overhangs are not measured: look in the slicer");
+    }
+    if wants.tangents.is_some() || wants.draco.is_some() || wants.texture_format.is_some() || gltf::is_gltf(full) {
+        match gltf::read(full) {
+            Err(why) => lines.need(false, why),
+            Ok(found) => {
+                if wants.tangents == Some(true) {
+                    lines.need(
+                        found.without_tangents == 0,
+                        format!("{} of {} primitive(s) without tangents", found.without_tangents, found.primitives),
+                    );
+                }
+                if let Some(asked) = wants.draco {
+                    lines.need(
+                        found.draco == asked,
+                        format!(
+                            "geometry {} with Draco, asked {}",
+                            if found.draco { "compressed" } else { "not compressed" },
+                            if asked { "compressed" } else { "not" }
+                        ),
+                    );
+                }
+                if let Some(format) = &wants.texture_format {
+                    let format = format.to_ascii_lowercase().replace("jpg", "jpeg");
+                    let other: Vec<&str> =
+                        found.pictures.iter().filter(|p| **p != format).map(String::as_str).collect();
+                    lines.need(
+                        other.is_empty(),
+                        if other.is_empty() {
+                            format!("{} picture(s), all {format}", found.pictures.len())
+                        } else {
+                            format!("pictures not {format}: {}", other.join(", "))
+                        },
+                    );
+                }
+                lines.note(found.told());
+            }
+        }
+    }
     if let Some(most) = wants.max_file_mb {
         let weighs = std::fs::metadata(full).map_or(0.0, |m| m.len() as f64 / 1_048_576.0);
         lines.need(weighs <= most, format!("the file weighs {weighs:.2} MB, at most {most}"));
@@ -413,6 +545,14 @@ fn picture(root: &Path, full: &Path, wants: &Picture, lines: &mut Lines<'_>) {
         None => {}
     }
     let rgba = image.to_rgba8();
+    if wants.normal_map == Some(true) {
+        let sound = pixels::normals_sound(&rgba);
+        lines.need(sound >= 0.97, format!("{:.1}% of it are directions out of the surface, at least 97% (the rest is what a bake's rays missed, or not a normal map)", sound * 100.0));
+    }
+    if wants.rendered == Some(true) {
+        let look = pixels::look(&rgba);
+        lines.need(look.rendered(), format!("a render: lightness varies by {:.3} (over 0.02), {:.1}% black, {:.1}% the pink of a missing texture (under 1%)", look.spread, look.dark * 100.0, look.pink * 100.0));
+    }
     let opened = |named: &str| pixels::open(&root.join(named)).map(|i| i.to_rgba8());
     if let Some(source) = &wants.source {
         match opened(source) {
@@ -474,6 +614,35 @@ fn picture(root: &Path, full: &Path, wants: &Picture, lines: &mut Lines<'_>) {
     }
 }
 
+fn clip(root: &Path, full: &Path, wants: &Video, lines: &mut Lines<'_>, interrupt: &Interrupt) {
+    let found = match video::measure(full, interrupt) {
+        Ok(found) => found,
+        Err(why) => return lines.need(false, why),
+    };
+    if let Some(w) = wants.width {
+        lines.need(found.width == w, format!("width {} px, asked {w}", found.width));
+    }
+    if let Some(h) = wants.height {
+        lines.need(found.height == h, format!("height {} px, asked {h}", found.height));
+    }
+    if let Some(least) = wants.min_seconds {
+        lines.need(found.seconds + 0.05 >= least, format!("{:.1} s long, at least {least}", found.seconds));
+    }
+    lines.need(
+        found.seconds > 0.0,
+        format!("{}x{}, {:.1} s at {:.0} frames a second", found.width, found.height, found.seconds, found.fps),
+    );
+    match video::frames(full, &found, 4, interrupt) {
+        Ok(frames) => {
+            let seen = frames.iter().filter(|f| pixels::look(f).rendered()).count();
+            lines.need(seen == frames.len(), format!("{seen} of {} frames along it show something", frames.len()));
+            lines.note("four frames along it shown below, row by row");
+            show(root, &pixels::grid(&frames, 2, 1400), lines.report);
+        }
+        Err(why) => lines.note(format!("its frames could not be read: {why}")),
+    }
+}
+
 /// Measures every output of `brief` in `root`.
 pub fn check(root: &Path, brief: &Brief, timeout: Duration, interrupt: &Interrupt) -> Report {
     let mut report = Report { passes: true, ..Report::default() };
@@ -484,13 +653,27 @@ pub fn check(root: &Path, brief: &Brief, timeout: Duration, interrupt: &Interrup
             lines.need(false, "the file is not there");
             continue;
         }
-        if blender::is_model(&output.path) {
+        if video::is_video(&output.path) {
+            clip(root, &full, &output.video.clone().unwrap_or_default(), &mut lines, interrupt);
+        } else if blender::is_model(&output.path) {
             model(root, &full, &output.model.clone().unwrap_or_default(), &mut lines, timeout, interrupt);
         } else {
             picture(root, &full, &output.picture.clone().unwrap_or_default(), &mut lines);
         }
     }
-    report.passes &= !brief.outputs.is_empty();
+    if let Some(project) = &brief.unity_project {
+        let mut lines = Lines { report: &mut report, path: project };
+        match unity::check(&root.join(project)) {
+            Err(why) => lines.need(false, why),
+            Ok(found) => {
+                lines.need(found.passes(), "the Unity project's files hold together (below)");
+                for line in found.told().lines() {
+                    lines.note(line);
+                }
+            }
+        }
+    }
+    report.passes &= !brief.outputs.is_empty() || brief.unity_project.is_some();
     report
 }
 
@@ -502,8 +685,9 @@ mod tests {
     fn brief(picture: Picture) -> Brief {
         Brief {
             goal: "a texture".into(),
-            outputs: vec![Output { path: "out/wall.png".into(), model: None, picture: Some(picture) }],
+            outputs: vec![Output { path: "out/wall.png".into(), model: None, picture: Some(picture), video: None }],
             references: vec![],
+            unity_project: None,
         }
     }
 
@@ -563,8 +747,10 @@ mod tests {
                     max_changed: Some(0.2),
                     ..Picture::default()
                 }),
+                video: None,
             }],
             references: vec!["photo.png".into()],
+            unity_project: None,
         };
         assert!(wants.faults(&root).is_empty(), "{:?}", wants.faults(&root));
         let go = Interrupt::default();
@@ -593,20 +779,23 @@ mod tests {
         let bad = Brief {
             goal: "x".into(),
             outputs: vec![
-                Output { path: "../out.glb".into(), model: Some(Model::default()), picture: None },
+                Output { path: "../out.glb".into(), model: Some(Model::default()), picture: None, video: None },
                 Output {
                     path: "a.png".into(),
                     model: Some(Model { size_mm: Some([0.0, 1.0, 1.0]), ..Model::default() }),
                     picture: None,
+                    video: None,
                 },
-                Output { path: "b.txt".into(), model: None, picture: None },
+                Output { path: "b.txt".into(), model: None, picture: None, video: None },
                 Output {
                     path: "c.png".into(),
                     model: None,
                     picture: Some(Picture { mask: Some("m.png".into()), ..Picture::default() }),
+                    video: None,
                 },
             ],
             references: vec!["ref.png".into()],
+            unity_project: None,
         };
         let faults = bad.faults(&root);
         assert_eq!(faults.len(), 7, "{faults:#?}");
@@ -637,8 +826,10 @@ mod tests {
                     ..Model::default()
                 }),
                 picture: None,
+                video: None,
             }],
             references: vec![],
+            unity_project: None,
         };
         let right = check(&root, &wants([1200.0, 800.0, 600.0], 100), wait, &go);
         assert!(right.passes && right.shown.len() == 1, "{}", right.told());

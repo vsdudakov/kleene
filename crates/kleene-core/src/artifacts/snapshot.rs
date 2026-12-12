@@ -2,7 +2,6 @@
 //! in an empty directory; identities are SHA-256, not file modification times.
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::os::unix::fs::PermissionsExt;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs, io,
@@ -68,7 +67,7 @@ impl Snapshot {
                 fs::create_dir_all(parent)?;
             }
             fs::write(&full, &entry.bytes)?;
-            fs::set_permissions(&full, fs::Permissions::from_mode(entry.mode))?;
+            crate::process::set_mode(&full, entry.mode)?;
         }
         Ok(())
     }
@@ -144,7 +143,7 @@ fn capture_file(root: &Path, name: &str, files: &mut BTreeMap<String, Entry>) ->
     if !meta.is_file() {
         return Err(io::Error::other(format!("unsupported snapshot input: {name}")));
     }
-    files.insert(name.into(), Entry { bytes: fs::read(&path)?, mode: meta.permissions().mode() & 0o777, link: false });
+    files.insert(name.into(), Entry { bytes: fs::read(&path)?, mode: crate::process::mode_of(&meta), link: false });
     Ok(())
 }
 

@@ -30,6 +30,8 @@ for obj in common.meshes():
             low[i] = min(low[i], o_low[i])
             high[i] = max(high[i], o_high[i])
     triangles = sum(len(f.verts) - 2 for f in bm.faces)
+    faces = len(bm.faces)
+    quads = sum(1 for f in bm.faces if len(f.verts) == 4)
     vertices = len(bm.verts)
     # Exchange formats split a vertex wherever its normal or UV differs: the
     # surface is judged with those joined again, as it lies in space.
@@ -62,6 +64,8 @@ for obj in common.meshes():
         "name": obj.name,
         "vertices": vertices,
         "triangles": triangles,
+        "faces": faces,
+        "quads": quads,
         "size": [(o_high[i] - o_low[i]) * unit if bm.verts else 0.0 for i in range(3)],
         "scale": list(obj.scale),
         "rotation": list(obj.rotation_euler),

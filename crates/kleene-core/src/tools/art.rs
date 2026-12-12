@@ -3,7 +3,7 @@
 //! piece of work is accepted on. The work itself is in [`crate::art`].
 
 use super::{CallContext, Effect, Outcome, ToolProvider, ToolSpec, ToolView};
-use crate::art::{blender, brief, generate, pixels};
+use crate::art::{blender, brief, generate, pixels, unity, video};
 use crate::model::images;
 use crate::workspace::paths::{contained, glob_match};
 use image::RgbaImage;
@@ -95,6 +95,220 @@ impl Art {
                 "{path} is as it was {back} change(s) ago. What it was just now is kept as its latest earlier version."
             ),
             ToolView::Summary(format!("Restored {path} ({back} back)")),
+        ))
+    }
+
+    /// Bakes maps for a model. What is not said is as the last bake of the
+    /// same model said it ("I corrected the unwrap, bake again" is the path alone).
+    fn model_bake(&self, args: &Value, context: &CallContext) -> Result<Outcome, String> {
+        let (low, low_full) = self.existing(text(args, "low"))?;
+        let recipe = self.root.join(".kleene/art/bakes").join(format!("{low}.json"));
+        let last: Value =
+            std::fs::read_to_string(&recipe).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
+        let said = |key: &str| if args[key].is_null() { last[key].clone() } else { args[key].clone() };
+        let maps: Vec<String> = match said("maps").as_array() {
+            Some(maps) if !maps.is_empty() => maps.iter().filter_map(Value::as_str).map(String::from).collect(),
+            _ => return Err(format!("Name the maps to bake: {}.", blender::MAPS.join(", "))),
+        };
+        if let Some(bad) = maps.iter().find(|m| !blender::MAPS.contains(&m.as_str())) {
+            return Err(format!("No map `{bad}`: {}.", blender::MAPS.join(", ")));
+        }
+        let size = said("size").as_u64().unwrap_or(2048);
+        if !(64..=8192).contains(&size) {
+            return Err("A baked map is 64 to 8192 px a side.".into());
+        }
+        let high = match said("high").as_str().filter(|h| !h.is_empty()) {
+            Some(high) => Some(self.existing(high)?),
+            None => None,
+        };
+        let stem = low.rsplit_once('.').map_or(low.as_str(), |(stem, _)| stem).to_string();
+        let prefix = said("output").as_str().filter(|o| !o.is_empty()).map_or(stem, String::from);
+        let mut written = Vec::new();
+        for map in &maps {
+            let (path, full) = self.writable(&format!("{prefix}_{map}.png"))?;
+            self.back_up(&path);
+            written.push((map.clone(), path, full));
+        }
+        let apply = match said("apply").as_str().filter(|a| !a.is_empty()) {
+            Some(apply) => {
+                let (path, full) = self.writable(apply)?;
+                if full == low_full {
+                    return Err("`apply` writes the model with its maps connected to another file, not over the one baked onto.".into());
+                }
+                self.back_up(&path);
+                Some((path, full))
+            }
+            None => None,
+        };
+        let samples =
+            said("samples").as_u64().unwrap_or(if maps.iter().any(|m| m == "ao") { 32 } else { 4 }).clamp(1, 1024);
+        let spec = json!({
+            "high": high.as_ref().map(|(_, full)| full),
+            "maps": maps,
+            "size": size,
+            "prefix": self.root.join(&prefix),
+            "cage": said("cage_mm").as_f64().map(|mm| mm / 1000.0),
+            "margin": said("margin").as_u64().unwrap_or(16).min(64),
+            "samples": samples,
+            "apply": apply.as_ref().map(|(_, full)| full),
+        });
+        // (A bake is minutes where a measure is seconds.)
+        let report = blender::bake(&low_full, &spec, self.timeout * 3, &context.interrupt)?;
+        let kept = json!({"high": high.as_ref().map(|(path, _)| path), "maps": maps, "size": size, "output": prefix,
+            "cage_mm": said("cage_mm"), "margin": said("margin"), "samples": said("samples"), "apply": apply.as_ref().map(|(path, _)| path)});
+        if let Some(dir) = recipe.parent() {
+            let _ = std::fs::create_dir_all(dir);
+            let _ = std::fs::write(&recipe, kept.to_string());
+        }
+        let mut lines = vec![format!(
+            "Baked onto {low}{} ({} object(s)), {size} px, rays from {:.1} mm outside the surface:",
+            high.as_ref().map_or(" from its own materials".to_string(), |(path, _)| format!(" from {path}")),
+            report["onto"].as_array().map_or(0, Vec::len),
+            report["cage"].as_f64().unwrap_or(0.0) * 1000.0
+        )];
+        let mut shown = Vec::new();
+        for (map, path, full) in &written {
+            let image = pixels::open(full)?.to_rgba8();
+            let note = if map == "normal" {
+                let sound = pixels::normals_sound(&image);
+                format!(
+                    ": {:.1}% sound directions{}",
+                    sound * 100.0,
+                    if sound < 0.97 {
+                        " (rays missed: move the cage with `cage_mm`, or the two models do not lie in the same place)"
+                    } else {
+                        ""
+                    }
+                )
+            } else {
+                String::new()
+            };
+            lines.push(format!("- {path}{note}"));
+            shown.push(pixels::within(&image, 512));
+        }
+        if let Some((path, _)) = &apply {
+            lines.push(format!("{path}: the model with these maps connected (occlusion is a file only: an engine reads it, Blender's material does not)."));
+        }
+        lines.push("The maps, in that order:".into());
+        let marker = self.show(&pixels::grid(&shown, shown.len().min(3), 1568))?;
+        Ok(Outcome::done(
+            format!(
+                "{}
+{marker}",
+                lines.join(
+                    "
+"
+                )
+            ),
+            ToolView::Summary(format!("Baked {} map(s) onto {low}", written.len())),
+        ))
+    }
+
+    fn model_render(&self, args: &Value, context: &CallContext) -> Result<Outcome, String> {
+        let (path, full) = self.existing(text(args, "path"))?;
+        let (output, out_full) = self.writable(text(args, "output"))?;
+        let is_video = video::is_video(&output);
+        if !is_video && !images::named(&output) {
+            return Err("Name a .png or .jpg to render a still, or an .mp4 for a turn around the model.".into());
+        }
+        let draft = args["quality"].as_str().unwrap_or("draft") != "final";
+        let engine = args["engine"].as_str().unwrap_or("eevee");
+        if !["eevee", "cycles", "workbench"].contains(&engine) {
+            return Err("The engine is eevee, cycles or workbench.".into());
+        }
+        let light = args["light"].as_str().unwrap_or("scene");
+        if !["scene", "studio", "sun", "warm", "night"].contains(&light) {
+            return Err("The light is scene (the file's own), studio, sun, warm or night.".into());
+        }
+        let side = |key: &str, default: u64| args[key].as_u64().unwrap_or(default).clamp(64, 8192);
+        let (mut width, mut height) = (side("width", 1920), side("height", 1080));
+        if draft {
+            // (A draft is to look at while working: a third of the pixels, a few samples.)
+            let most = width.max(height);
+            if most > 960 {
+                (width, height) = (width * 960 / most, height * 960 / most);
+            }
+        }
+        // (A video's sides are even numbers.)
+        (width, height) = (width / 2 * 2, height / 2 * 2);
+        let samples = match (engine, draft) {
+            ("cycles", true) => 24,
+            ("cycles", false) => 192,
+            (_, true) => 16,
+            (_, false) => 64,
+        };
+        let fps = if draft { 12 } else { 24 };
+        let seconds = args["turn_seconds"].as_f64().unwrap_or(6.0).clamp(1.0, 60.0);
+        let frames = if is_video { (seconds * f64::from(fps)).round() as u64 } else { 0 };
+        self.back_up(&output);
+        let spec = json!({"output": out_full, "view": args["view"].as_str(), "width": width, "height": height,
+            "engine": engine, "samples": samples, "light": light, "wireframe": args["wireframe"] == true, "frames": frames, "fps": fps});
+        blender::render(&full, &spec, self.timeout * 3, &context.interrupt)?;
+        let quality = if draft { "a draft" } else { "final quality" };
+        if is_video {
+            let clip = video::measure(&out_full, &context.interrupt)?;
+            let frames = video::frames(&out_full, &clip, 4, &context.interrupt)?;
+            let marker = self.show(&pixels::grid(&frames, 2, 1400))?;
+            return Ok(Outcome::done(
+                format!("Wrote {output}: one turn around {path}, {}x{}, {:.1} s at {:.0} frames a second, {engine}, {quality}. Four frames along it:
+{marker}", clip.width, clip.height, clip.seconds, clip.fps),
+                ToolView::Summary(format!("Rendered {output} ({:.1} s)", clip.seconds)),
+            ));
+        }
+        let image = pixels::open(&out_full)?.to_rgba8();
+        let look = pixels::look(&image);
+        let marker = self.show(&pixels::within(&image, images::LONG_SIDE))?;
+        Ok(Outcome::done(
+            format!(
+                "Wrote {output}: {path} rendered {}x{}, {engine}, light `{light}`, {quality}.{}
+{marker}",
+                image.width(),
+                image.height(),
+                if look.rendered() {
+                    String::new()
+                } else {
+                    format!(
+                        " It does not look like a render: lightness varies by {:.3}, {:.0}% black, {:.1}% pink (a missing texture).",
+                        look.spread,
+                        look.dark * 100.0,
+                        look.pink * 100.0
+                    )
+                }
+            ),
+            ToolView::Summary(format!("Rendered {output} ({}x{})", image.width(), image.height())),
+        ))
+    }
+
+    fn unity_project(&self, args: &Value) -> Result<(String, PathBuf), String> {
+        let named = args["project"].as_str().filter(|p| !p.is_empty()).unwrap_or(".");
+        let (path, full) = contained(&self.root, named)?;
+        Ok((if path.is_empty() { ".".into() } else { path }, full))
+    }
+
+    fn unity_check(&self, args: &Value) -> Result<Outcome, String> {
+        let (path, full) = self.unity_project(args)?;
+        let found = unity::check(&full)?;
+        let summary =
+            format!("Unity project {path}: {}", if found.passes() { "its files hold together" } else { "broken" });
+        Ok(Outcome::done(
+            format!(
+                "The Unity project at {path}, read as files (Unity was not run):
+{}",
+                found.told()
+            ),
+            ToolView::Summary(summary),
+        ))
+    }
+
+    fn unity_run(&self, args: &Value, context: &CallContext) -> Result<Outcome, String> {
+        let (path, full) = self.unity_project(args)?;
+        let method = args["method"].as_str().filter(|m| !m.is_empty());
+        let more: Vec<String> =
+            args["args"].as_array().into_iter().flatten().filter_map(Value::as_str).map(String::from).collect();
+        let said = unity::run(&full, method, &more, self.timeout * 3, &context.interrupt)?;
+        Ok(Outcome::done(
+            said,
+            ToolView::Summary(format!("Unity ran on {path}{}", method.map_or(String::new(), |m| format!(" ({m})")))),
         ))
     }
 
@@ -456,6 +670,18 @@ impl ToolProvider for Art {
             spec("image_cutout", "Cut out", Change, "output",
                 "Write a picture's subject on a transparent background (a .png), found by the system itself; nothing is generated.",
                 object(json!({"input": s, "output": s}), &["input", "output"])),
+            spec("model_bake", "Bake", Execute, "low",
+                "Bake maps for a model with Blender (Cycles): from a detailed model onto a light one (`high`), or from the model's own materials into pictures (no `high`). `low` must have UVs. `maps`: normal, base_color, ao, roughness, metallic, emission. Writes `<output>_<map>.png` (`output` is a path without an extension; by default beside the model, under its name). `size` in px (2048). `cage_mm`: how far outside the light model's surface the rays start (2% of its size when left out; raise it when details are cut off, lower it when parts bleed into each other). `apply`: also write the light model with the maps connected, to another file (.blend, .glb, .fbx). The two models must lie in the same place. What is left out is as the last bake of this model said it: to bake again after the unwrap was corrected, name `low` alone.",
+                object(json!({"low": s, "high": s, "maps": list, "size": {"type": "integer"}, "output": s, "cage_mm": {"type": "number"}, "margin": {"type": "integer"}, "samples": {"type": "integer"}, "apply": s}), &["low"])),
+            spec("model_render", "Render", Execute, "path",
+                "Render a model or a .blend scene with Blender to a picture (`output` .png or .jpg), or one turn of the camera around it to a video (`output` .mp4, `turn_seconds`, 6 by default). `view`: front, back, right, left, top, bottom or corner; left out, the scene's own camera when it has one, else a corner. `light`: scene (the file's own lights and world; the default), studio, sun, warm, night. `engine`: eevee (default), cycles, workbench. `quality`: draft (default: small and quick, to look at while working) or final (the size asked, more samples: only for what the person will be given). `width`, `height` in px (1920x1080). `wireframe`: the mesh's edges drawn over it. For a camera path, lights or a scene set up your own way, write a script and run it with `blender`.",
+                object(json!({"path": s, "output": s, "view": s, "light": s, "engine": s, "quality": s, "width": {"type": "integer"}, "height": {"type": "integer"}, "wireframe": {"type": "boolean"}, "turn_seconds": {"type": "number"}}), &["path", "output"])),
+            spec("unity_check", "Unity check", Observe, "project",
+                "Read a Unity project as files, without running Unity: assets with no .meta, .meta files of assets that are gone, a GUID two assets have, and scenes, prefabs and materials that name an asset nothing has (what shows as a pink material, a missing prefab or a missing script). `project`: its folder (the one holding Assets), `.` by default.",
+                object(json!({"project": s}), &[])),
+            spec("unity_run", "Unity", Execute, "project",
+                "Run Unity on the project without its window: it imports and compiles, calls `method` when one is given (a static C# method `Class.Method` of an editor script, e.g. a build or an import you wrote), and quits. Its error lines fail the call. `args`: more arguments for Unity's command line. Needs Unity installed; minutes on a large project.",
+                object(json!({"project": s, "method": s, "args": list}), &[])),
             spec("asset_restore", "Restore", Change, "path",
                 "Put a model or picture file back as it was before the last change an artist's tool made to it (`steps`: how many changes back, default 1). The last twelve versions of each file are kept; a restore can itself be undone.",
                 object(json!({"path": s, "steps": {"type": "integer"}}), &["path"])),
@@ -482,6 +708,10 @@ impl ToolProvider for Art {
             "image_atlas" => self.image_atlas(args),
             "image_generate" => self.image_generate(args, context),
             "image_cutout" => self.image_cutout(args, context),
+            "model_bake" => self.model_bake(args, context),
+            "model_render" => self.model_render(args, context),
+            "unity_check" => self.unity_check(args),
+            "unity_run" => self.unity_run(args, context),
             "asset_restore" => self.asset_restore(args),
             "asset_brief" => self.asset_brief(args),
             _ => return None,

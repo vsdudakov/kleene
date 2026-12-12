@@ -1,6 +1,5 @@
 //! Atomic local checkpoints: an interrupted temporary write is never published.
 use serde::{Serialize, de::DeserializeOwned};
-use std::os::unix::fs::OpenOptionsExt;
 use std::{
     fs,
     io::{self, Write},
@@ -11,7 +10,14 @@ pub fn save<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
     let parent = path.parent().ok_or_else(|| io::Error::other("checkpoint requires a parent directory"))?;
     fs::create_dir_all(parent)?;
     let temp = path.with_extension("tmp");
-    let file = fs::OpenOptions::new().create(true).truncate(true).write(true).mode(0o600).open(&temp)?;
+    let mut options = fs::OpenOptions::new();
+    options.create(true).truncate(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let file = options.open(&temp)?;
     // Snapshot bytes serialize as many tiny JSON writes. Buffer them before
     // touching the filesystem; retain the same flush/fsync/rename durability.
     let mut buffered = io::BufWriter::with_capacity(64 * 1024, file);

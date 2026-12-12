@@ -1,7 +1,6 @@
 //! Isolated input trees and optimistic, serial patch publication.
 use crate::artifacts::snapshot::{Entry, Snapshot};
 use serde::{Deserialize, Serialize};
-use std::os::unix::fs::PermissionsExt;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs, io,
@@ -68,7 +67,14 @@ fn copy_dependency_tree(boundary: &Path, from: &Path, to: &Path) -> io::Result<(
         for _ in from.strip_prefix(boundary).map_err(io::Error::other)?.components() {
             target_root.pop();
         }
+        #[cfg(unix)]
         std::os::unix::fs::symlink(target_root.join(relative), to)?;
+        #[cfg(windows)]
+        if resolved.is_dir() {
+            std::os::windows::fs::symlink_dir(target_root.join(relative), to)?;
+        } else {
+            std::os::windows::fs::symlink_file(target_root.join(relative), to)?;
+        }
     } else if meta.is_dir() {
         fs::create_dir_all(to)?;
         for entry in fs::read_dir(from)? {
@@ -144,7 +150,7 @@ impl Patch {
                         fs::create_dir_all(parent)?;
                     }
                     fs::write(&full, &entry.bytes)?;
-                    fs::set_permissions(&full, fs::Permissions::from_mode(entry.mode))?;
+                    crate::process::set_mode(&full, entry.mode)?;
                 } else {
                     fs::remove_file(&full)?;
                 }

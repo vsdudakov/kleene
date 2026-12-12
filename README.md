@@ -33,7 +33,14 @@ passed the project's comparative benchmark acceptance gates. See [TASKS.md](TASK
 
 Requirements: Git, [Rust via rustup](https://rustup.rs/), and an OpenAI-compatible
 server with streaming chat completions and tool calling. Rustup uses the toolchain
-pinned in [rust-toolchain.toml](rust-toolchain.toml). CI runs on Linux and macOS.
+pinned in [rust-toolchain.toml](rust-toolchain.toml). CI runs the tests on Linux and
+macOS and builds for Windows. A tag `v*` is built for macOS (Apple silicon and
+Intel), Linux (x86-64 and arm64) and Windows (x86-64) and published as a
+[release](https://github.com/vsdudakov/kleene/releases) with its checksums.
+
+On Linux, building needs the sound library's headers (`libasound2-dev`). On
+Windows, commands and checks run through `sh`: install Git for Windows and have
+its `sh` on the path. Windows is built, not tested.
 
 ```sh
 git clone https://github.com/vsdudakov/kleene.git
@@ -124,8 +131,8 @@ shown to you either way.
 
 ### Voice
 
-`/voice` (or `kleene --voice`) lets you talk instead of typing; macOS only, and
-everything runs on your computer. Say a model's name, «Клод» or «Кодекс», then
+`/voice` (or `kleene --voice`) lets you talk instead of typing, on macOS, Linux
+and Windows; everything runs on your computer. Say a model's name, «Клод» or «Кодекс», then
 what to do: a tone confirms the name, two tones the prompt once you have been
 quiet for two seconds. The prompt goes to the main conversation, to Claude
 Code or Codex as named, and the result is said aloud. For twenty seconds after
@@ -134,11 +141,21 @@ dictation or stops the run, «повтори», «подробнее» and «н�
 they say after a name. A permission is asked aloud: «да», «да, всегда», «нет»,
 or «прочитай целиком» for the whole command; the keyboard answers it as well.
 
-It needs `whisper-server` (`brew install whisper-cpp`), the model
+It needs whisper.cpp's `whisper-server` on the path (`brew install whisper-cpp`
+on macOS) and the model
 [`ggml-large-v3-turbo.bin`](https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo.bin)
-in `~/.cache/kleene/voice/` (or `KLEENE_WHISPER_MODEL`), and Xcode's command
-line tools: the first start builds a small microphone app there, for which
-macOS asks permission once. It speaks with the system's own voices. Speech
+in `~/.cache/kleene/voice/` (or `KLEENE_WHISPER_MODEL`). It speaks with the
+system's own voices.
+
+| System | The microphone and the speakers | Speech |
+| --- | --- | --- |
+| macOS | A small app of kleene's own, built at the first start (Xcode's command line tools); macOS asks permission for it once. What it plays is taken out of what it hears, so you can speak over the voice | `say` |
+| Linux | The default devices (ALSA, or PulseAudio and PipeWire through it) | `espeak-ng` |
+| Windows | The default devices (WASAPI) | Windows's own synthesizer |
+
+On Linux and Windows nothing takes the voice out of what the microphone hears,
+so the microphone is given silence while the voice speaks: wait for it to
+finish, or stop it from the keyboard. Speech
 quieter than yours by 10 dB is taken for the room's and ignored;
 `KLEENE_VOICE_LEVEL` (dB) fixes that line. Recognition expects Russian with
 English terms.
@@ -162,10 +179,13 @@ configured default when its run ends.
 | `texture` | Make a texture: generated, seamless, with a normal map, packed into an atlas |
 | `picture` | Work on a picture: remove an object, cut the background away, upscale |
 | `optimize` | Make a 3D model lighter for an engine, keeping its size, outline and UVs |
+| `bake` | Bake maps for a model (normals, colour, occlusion, roughness, metalness), or bake again |
+| `render` | Render a model or scene: stills, light, a turnaround or a fly-through video |
+| `unity` | Work in a Unity project: assets, materials, prefabs, scenes, editor scripts |
 
 The same names are terminal commands (`/review`, `/spike`, `/fix`, `/implement`,
-`/git`, `/service`, `/model3d`, `/texture`, `/picture`, `/optimize`) and headless
-subcommands (the artist's four through `kleene run --flow <name>`). `/review <description>` reviews
+`/git`, `/service`, `/model3d`, `/texture`, `/picture`, `/optimize`, `/bake`, `/render`, `/unity`) and headless
+subcommands (the artist's seven through `kleene run --flow <name>`). `/review <description>` reviews
 existing logic even with no diff; `/review --base main` selects changes.
 `kleene mcp` serves Kleene's own tools; it does not run an MCP client request.
 The internal `self-review` stage is used by development tasks. Old workflow
@@ -196,7 +216,7 @@ the last eight pictures of a conversation go with a request.
 
 ### An artist's work
 
-`model3d`, `optimize`, `texture` and `picture` are workflows of their own, with one shape:
+`model3d`, `optimize`, `bake`, `render`, `texture`, `picture` and `unity` are workflows of their own, with one shape:
 the model first records a **brief** (the files the work must leave and what
 each must measure), makes them, and the harness, not the model, measures the
 files against the brief. What fails goes back to the model with the measure;
@@ -208,19 +228,29 @@ picture beside its source) to say whether it also looks right.
 | A model's size in mm, triangles, closed surface, normals, UVs, applied scale, standing on the ground | Blender, with kleene's own script |
 | A simplified model against the one it came from: its size, how much of its outline from four sides it keeps | Blender, both rendered alike |
 | A model's materials, second UV layer, texture sizes, file weight | Blender and the file |
+| A glTF file's tangents, Draco compression, the format of its pictures | the file's own JSON |
+| A retopology's part of four-sided faces; a model for printing being watertight | Blender |
+| A baked normal map: its pixels being directions (rays that missed are not) | its pixels |
+| A render: something seen in it, lit, none of it the pink of a missing texture | its pixels |
+| A video's size and length, and its frames showing something | `ffprobe`, `ffmpeg` |
+| A Unity project: every asset with its `.meta`, nothing naming an asset that is not there | its files, without Unity |
 | A picture's size, powers of two, transparency | its pixels |
 | A texture repeating without a seam | the step and the colour shift where its edges meet |
 | A cleaning changing only its part, or only inside a mask | the difference from the source |
 
-The tools: `model_facts`, `model_views`, `blender` (a Python script of the
+The tools: `model_facts`, `model_views`, `model_bake` (a detailed model onto
+a light one, or a model's own materials into pictures; named with the model
+alone it bakes again as the last time), `model_render` (a still or a turn
+around the model as a video; drafts by default), `unity_check`, `unity_run`
+(Unity without its window, where it is installed: `tools.unity`), `blender` (a Python script of the
 project, run without a window), `image_info`, `image_tile`, `image_compare`,
 `image_edit` (resize, power of two, crop, offset, seamless, normal map, channels
 packed into one file, a channel inverted),
 `image_atlas`, `image_cutout` (macOS's own subject detection) and
 `image_generate`. A file one of these tools writes over, and a .blend a script
 is run in, is kept as it was (the last twelve versions): `asset_restore` puts
-it back. Blender is found in `/Applications`, on the path, or where
-`tools.blender` says. Pictures are generated by Codex's built-in generator
+it back. Blender is found on the path, in `/Applications` (of several, the newest), or
+where `tools.blender` says; its version is said with every measure. Pictures are generated by Codex's built-in generator
 under your own login, or by a command of yours (`tools.imagegen`), run with
 `KLEENE_PROMPT`, `KLEENE_OUTPUT` and `KLEENE_INPUTS` in its environment.
 
@@ -265,7 +295,7 @@ variable, a variable over the files.
 | `model` | Who works: `claude`, `claude:opus`, `codex`, `codex:<model>`, or a model of the endpoint | `--model`, `KLEENE_MODEL`, `/model` |
 | `reviewer` | Who reviews a finished change in place of the model that made it; unset, the same model | `--reviewer`, `KLEENE_REVIEWER` |
 | `flows` | Another model for one workflow, by its name | |
-| `tools` | Where Blender is; a command of yours that generates pictures | `KLEENE_BLENDER`, `KLEENE_IMAGEGEN` |
+| `tools` | Where Blender and Unity are (`blender`, `unity`); a command of yours that generates pictures (`imagegen`) | `KLEENE_BLENDER`, `KLEENE_UNITY`, `KLEENE_IMAGEGEN` |
 | `mcp` | Servers whose tools the model gets: a program to start, or an address | |
 | `models` | A model's profile, by its name (below) | |
 

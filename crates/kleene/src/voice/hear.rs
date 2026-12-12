@@ -1,11 +1,11 @@
-//! Speech to words: whisper.cpp's server (`brew install whisper-cpp`) with
+//! Speech to words: whisper.cpp's server (`whisper-server`) with
 //! large-v3-turbo, kept running with the model in memory, asked over a
-//! socket file (no port is opened). Nothing leaves this computer. The
+//! socket file (no port is opened; on Windows, which has none, over a port
+//! of this computer alone). Nothing leaves this computer. The
 //! language is Russian with English words of the trade in it; the prompt
 //! names the words to expect.
 
 use std::io::{Read, Write};
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -14,8 +14,23 @@ pub const MODEL_FROM: &str = "https://huggingface.co/ggerganov/whisper.cpp/resol
 
 pub struct Hearing {
     server: Child,
+    #[cfg_attr(windows, allow(dead_code))]
     socket: PathBuf,
+    #[cfg_attr(unix, allow(dead_code))]
+    port: u16,
 }
+
+/// How to get whisper.cpp's server on this system.
+const INSTALL: &str = if cfg!(target_os = "macos") {
+    "brew install whisper-cpp"
+} else if cfg!(windows) {
+    "put whisper.cpp's whisper-server.exe on the PATH (github.com/ggml-org/whisper.cpp/releases)"
+} else {
+    "build whisper.cpp and put its whisper-server on the PATH (github.com/ggml-org/whisper.cpp)"
+};
+
+trait Line: Read + Write {}
+impl<T: Read + Write> Line for T {}
 
 fn wav16(samples: &[f32], rate: u32) -> Vec<u8> {
     let bytes = samples.len() as u32 * 2;
@@ -68,19 +83,32 @@ impl Hearing {
         }
         let socket = dir.join(format!("whisper-{}.sock", std::process::id()));
         let _ = std::fs::remove_file(&socket);
-        let mut server = Command::new("whisper-server")
-            .arg("-m")
-            .arg(model)
-            .arg("--host")
-            .arg(&socket)
+        // (No socket files on Windows: a port of this computer alone, free a moment ago.)
+        let port = if cfg!(windows) {
+            let free = std::net::TcpListener::bind(("127.0.0.1", 0)).and_then(|l| l.local_addr());
+            free.map_err(|e| format!("no free port for the recognition: {e}"))?.port()
+        } else {
+            0
+        };
+        let mut server = Command::new("whisper-server");
+        server.arg("-m").arg(model);
+        if cfg!(windows) {
+            server.args(["--host", "127.0.0.1", "--port", &port.to_string()]);
+        } else {
+            server.arg("--host").arg(&socket);
+        }
+        let mut server = server
             .args(["-l", "ru", "-t", "6", "-nt", "-sns", "-nf", "-bs", "5"])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
-            .map_err(|e| format!("no whisper-server ({e}): brew install whisper-cpp"))?;
+            .map_err(|e| format!("no whisper-server ({e}): {INSTALL}"))?;
         let until = Instant::now() + Duration::from_secs(60);
-        while !socket.exists() {
+        let listens = || {
+            if cfg!(windows) { std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() } else { socket.exists() }
+        };
+        while !listens() {
             if let Ok(Some(status)) = server.try_wait() {
                 return Err(format!("whisper-server stopped ({status})"));
             }
@@ -90,7 +118,23 @@ impl Hearing {
             }
             std::thread::sleep(Duration::from_millis(100));
         }
-        Ok(Hearing { server, socket })
+        Ok(Hearing { server, socket, port })
+    }
+
+    fn line(&self) -> std::io::Result<Box<dyn Line>> {
+        let wait = Some(Duration::from_secs(120));
+        #[cfg(unix)]
+        {
+            let stream = std::os::unix::net::UnixStream::connect(&self.socket)?;
+            stream.set_read_timeout(wait)?;
+            Ok(Box::new(stream))
+        }
+        #[cfg(not(unix))]
+        {
+            let stream = std::net::TcpStream::connect(("127.0.0.1", self.port))?;
+            stream.set_read_timeout(wait)?;
+            Ok(Box::new(stream))
+        }
     }
 
     /// Mono 16 kHz to the text said ("" when nothing was).
@@ -109,8 +153,7 @@ impl Hearing {
         form.extend_from_slice(&wav16(samples, 16_000));
         write!(form, "\r\n--{edge}--\r\n").ok();
         let failed = |e: std::io::Error| format!("whisper: {e}");
-        let mut stream = UnixStream::connect(&self.socket).map_err(failed)?;
-        stream.set_read_timeout(Some(Duration::from_secs(120))).map_err(failed)?;
+        let mut stream = self.line().map_err(failed)?;
         write!(
             stream,
             "POST /inference HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Type: multipart/form-data; boundary={edge}\r\nContent-Length: {}\r\n\r\n",

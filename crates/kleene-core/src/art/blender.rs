@@ -12,6 +12,8 @@ use std::time::Duration;
 const COMMON: &str = include_str!("blender/common.py");
 const FACTS: &str = include_str!("blender/facts.py");
 const VIEWS: &str = include_str!("blender/views.py");
+const BAKE: &str = include_str!("blender/bake.py");
+const RENDER: &str = include_str!("blender/render.py");
 
 /// The files Blender opens or imports here.
 pub const MODELS: &[&str] = &["blend", "glb", "gltf", "fbx", "obj", "stl", "ply", "usd", "usda", "usdc", "usdz"];
@@ -42,10 +44,32 @@ pub fn program() -> Result<PathBuf, String> {
     }
     let on_path = std::env::var_os("PATH")
         .and_then(|paths| std::env::split_paths(&paths).map(|dir| dir.join("blender")).find(|p| p.is_file()));
-    let app = PathBuf::from("/Applications/Blender.app/Contents/MacOS/Blender");
-    on_path.or_else(|| app.is_file().then_some(app)).ok_or_else(|| {
+    on_path.or_else(|| newest(Path::new("/Applications"))).ok_or_else(|| {
         "Blender was not found: install it (blender.org), or name its program in settings.json (`tools.blender`) or KLEENE_BLENDER.".to_string()
     })
+}
+
+/// A version as numbers, so that 4.10 is after 4.2.
+fn version(text: &str) -> Vec<u32> {
+    text.split(|c: char| !c.is_ascii_digit()).filter_map(|n| n.parse().ok()).collect()
+}
+
+/// The newest of the Blender apps in `dir` (`Blender.app`, `Blender 4.2.app`, ...), by the
+/// version each app says it is: with several installed, the latest is used unless one is named.
+fn newest(dir: &Path) -> Option<PathBuf> {
+    let apps = std::fs::read_dir(dir).ok()?.flatten().filter_map(|entry| {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let program = entry.path().join("Contents/MacOS/Blender");
+        let is_app = entry.path().extension().is_some_and(|e| e == "app");
+        if !name.starts_with("Blender") || !is_app || !program.is_file() {
+            return None;
+        }
+        let about = std::fs::read_to_string(entry.path().join("Contents/Info.plist")).unwrap_or_default();
+        let said =
+            about.split("<key>CFBundleShortVersionString</key>").nth(1).and_then(|rest| rest.split("<string>").nth(1));
+        Some((version(said.and_then(|s| s.split('<').next()).unwrap_or(&name)), program))
+    });
+    apps.max_by(|a, b| a.0.cmp(&b.0)).map(|(_, program)| program)
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -53,6 +77,11 @@ pub struct Object {
     pub name: String,
     pub vertices: u64,
     pub triangles: u64,
+    /// Its faces as they are modelled, and how many of them have four sides.
+    #[serde(default)]
+    pub faces: u64,
+    #[serde(default)]
+    pub quads: u64,
     /// Metres, along X, Y and Z of the scene.
     pub size: [f64; 3],
     pub scale: [f64; 3],
@@ -238,6 +267,18 @@ pub fn views(
     timeout: Duration,
     interrupt: &Interrupt,
 ) -> Result<Vec<image::RgbaImage>, String> {
+    seen(model, views, pixels, false, timeout, interrupt)
+}
+
+/// [`views`], or with `mask` the model's outline alone: white on black.
+fn seen(
+    model: &Path,
+    views: &[&str],
+    pixels: u32,
+    mask: bool,
+    timeout: Duration,
+    interrupt: &Interrupt,
+) -> Result<Vec<image::RgbaImage>, String> {
     if let Some(bad) = views.iter().find(|v| !VIEW_NAMES.contains(v)) {
         return Err(format!("no view `{bad}`: {}", VIEW_NAMES.join(", ")));
     }
@@ -245,8 +286,41 @@ pub fn views(
     let pixels = pixels.to_string();
     let mut more: Vec<&std::ffi::OsStr> = vec![dir.path().as_os_str(), pixels.as_ref()];
     more.extend(views.iter().map(|v| std::ffi::OsStr::new(*v)));
+    if mask {
+        more.push("mask".as_ref());
+    }
     own(VIEWS, model, &more, timeout, interrupt)?;
     views.iter().map(|v| super::pixels::open(&dir.path().join(format!("{v}.png"))).map(|i| i.to_rgba8())).collect()
+}
+
+/// The maps a bake can make.
+pub const MAPS: &[&str] = &["normal", "base_color", "ao", "roughness", "metallic", "emission"];
+
+/// Bakes maps for the model at `low` as `spec` says (see `blender/bake.py`):
+/// from a detailed model onto it, or from its own materials. Returns what
+/// the script reports: the files written, the objects, the cage.
+pub fn bake(
+    low: &Path,
+    spec: &serde_json::Value,
+    timeout: Duration,
+    interrupt: &Interrupt,
+) -> Result<serde_json::Value, String> {
+    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let (given, report) = (dir.path().join("spec.json"), dir.path().join("report.json"));
+    let mut spec = spec.clone();
+    spec["report"] = report.to_string_lossy().into_owned().into();
+    std::fs::write(&given, spec.to_string()).map_err(|e| e.to_string())?;
+    own(BAKE, low, &[given.as_os_str()], timeout, interrupt)?;
+    let text = std::fs::read_to_string(&report).map_err(|_| "Blender baked nothing.".to_string())?;
+    serde_json::from_str(&text).map_err(|e| format!("the bake's report could not be read: {e}"))
+}
+
+/// Renders the model or scene at `model` as `spec` says (see `blender/render.py`): a still, or a turn around it.
+pub fn render(model: &Path, spec: &serde_json::Value, timeout: Duration, interrupt: &Interrupt) -> Result<(), String> {
+    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let given = dir.path().join("spec.json");
+    std::fs::write(&given, spec.to_string()).map_err(|e| e.to_string())?;
+    own(RENDER, model, &[given.as_os_str()], timeout, interrupt)
 }
 
 /// How alike two models' outlines are, seen from the front, the right, the
@@ -255,17 +329,14 @@ pub fn views(
 /// simplified model must keep of the one it was made from.
 pub fn outline_kept(a: &Path, b: &Path, timeout: Duration, interrupt: &Interrupt) -> Result<f32, String> {
     const SIDES: [&str; 4] = ["front", "right", "top", "corner"];
-    let seen_a = views(a, &SIDES, 256, timeout, interrupt)?;
-    let seen_b = views(b, &SIDES, 256, timeout, interrupt)?;
+    let seen_a = seen(a, &SIDES, 384, true, timeout, interrupt)?;
+    let seen_b = seen(b, &SIDES, 384, true, timeout, interrupt)?;
     Ok(seen_a.iter().zip(&seen_b).map(|(a, b)| shared(a, b)).fold(1.0, f32::min))
 }
 
-/// The part of two pictures' subjects they share: what differs from each picture's own ground (its corner).
+/// The part of two outlines (white on black) they share.
 fn shared(a: &image::RgbaImage, b: &image::RgbaImage) -> f32 {
-    let subject = |image: &image::RgbaImage, x: u32, y: u32| {
-        let (ground, here) = (image.get_pixel(0, 0), image.get_pixel(x, y));
-        (0..3).any(|c| ground[c].abs_diff(here[c]) > 12)
-    };
+    let subject = |image: &image::RgbaImage, x: u32, y: u32| image.get_pixel(x, y)[0] > 127;
     let (mut both, mut either) = (0u32, 0u32);
     for y in 0..a.height().min(b.height()) {
         for x in 0..a.width().min(b.width()) {
@@ -319,9 +390,31 @@ mod tests {
             uv: true,
             uv_layers: 1,
             images: vec![],
+            faces: 6,
+            quads: 6,
             uv_outside: 0,
             materials: vec![],
         }
+    }
+
+    #[test]
+    fn of_several_blenders_the_newest_is_used() {
+        let tmp = tempfile::tempdir().unwrap();
+        for (app, said) in [
+            ("Blender.app", "4.2.3"),
+            ("Blender 5.1.app", "5.1.2"),
+            ("Blender 4.10.app", "4.10.0"),
+            ("Other.app", "9.0"),
+        ] {
+            let inside = tmp.path().join(app).join("Contents");
+            std::fs::create_dir_all(inside.join("MacOS")).unwrap();
+            std::fs::write(inside.join("MacOS/Blender"), "").unwrap();
+            let plist = format!("<key>CFBundleShortVersionString</key>\n\t<string>{said}</string>");
+            std::fs::write(inside.join("Info.plist"), plist).unwrap();
+        }
+        assert!(newest(tmp.path()).unwrap().starts_with(tmp.path().join("Blender 5.1.app")));
+        assert!(version("4.10.0") > version("4.2.3"));
+        assert_eq!(newest(&tmp.path().join("none")), None);
     }
 
     #[test]

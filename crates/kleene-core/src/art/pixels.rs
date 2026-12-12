@@ -245,6 +245,48 @@ pub fn inverted(image: &RgbaImage, which: [bool; 4]) -> RgbaImage {
     out
 }
 
+/// The part of a normal map's pixels that are directions out of the surface:
+/// about one long, and not pointing into it. What a bake's rays missed is
+/// black or grey, and is neither.
+pub fn normals_sound(image: &RgbaImage) -> f32 {
+    let (mut sound, mut all) = (0u64, 0u64);
+    for p in image.pixels().filter(|p| p[3] > 0) {
+        all += 1;
+        let v = [0, 1, 2].map(|c| f32::from(p[c]) / 127.5 - 1.0);
+        let length = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+        sound += u64::from(v[2] > 0.0 && (0.8..=1.2).contains(&length));
+    }
+    if all == 0 { 0.0 } else { sound as f32 / all as f32 }
+}
+
+/// What tells a render from a failed one.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Look {
+    /// How much its lightness varies, 0 (one flat colour) to about 0.5.
+    pub spread: f32,
+    /// The part of it that is the magenta of a missing texture or shader.
+    pub pink: f32,
+    /// The part of it that is black.
+    pub dark: f32,
+}
+
+impl Look {
+    /// Something is seen in it, lit, with its textures.
+    pub fn rendered(&self) -> bool {
+        self.spread > 0.02 && self.pink < 0.01 && self.dark < 0.98
+    }
+}
+
+pub fn look(image: &RgbaImage) -> Look {
+    let count = (image.width() as f32 * image.height() as f32).max(1.0);
+    let light = |p: &Rgba<u8>| (0.299 * f32::from(p[0]) + 0.587 * f32::from(p[1]) + 0.114 * f32::from(p[2])) / 255.0;
+    let mean = image.pixels().map(light).sum::<f32>() / count;
+    let spread = (image.pixels().map(|p| (light(p) - mean).powi(2)).sum::<f32>() / count).sqrt();
+    let pink = image.pixels().filter(|p| p[0] > 200 && p[1] < 80 && p[2] > 200).count() as f32 / count;
+    let dark = image.pixels().filter(|p| light(p) < 0.03).count() as f32 / count;
+    Look { spread, pink, dark }
+}
+
 pub fn resized(image: &RgbaImage, width: u32, height: u32) -> RgbaImage {
     image::imageops::resize(image, width.max(1), height.max(1), FilterType::Lanczos3)
 }
@@ -523,6 +565,19 @@ mod tests {
         assert_eq!(tiled(&slope, 2, 64).dimensions(), (32, 32));
         assert_eq!(sheet(&[slope.clone(), flat], 100).height(), 16);
         assert_eq!(within(&slope, 8).dimensions(), (8, 8));
+        // A normal map of a flat surface is sound; one a bake's rays missed half of is not.
+        let flat = RgbaImage::from_pixel(8, 8, Rgba([128, 128, 255, 255]));
+        assert!(normals_sound(&flat) > 0.999);
+        let missed =
+            RgbaImage::from_fn(8, 8, |x, _| if x < 4 { Rgba([128, 128, 255, 255]) } else { Rgba([0, 0, 0, 255]) });
+        assert!((normals_sound(&missed) - 0.5).abs() < 0.01);
+        // A render shows something; a black frame, a flat one and a pink one do not.
+        assert!(look(&slope).rendered());
+        assert!(!look(&RgbaImage::from_pixel(8, 8, Rgba([0, 0, 0, 255]))).rendered());
+        assert!(!look(&flat).rendered());
+        let pink =
+            RgbaImage::from_fn(8, 8, |x, _| if x < 4 { Rgba([255, 0, 255, 255]) } else { Rgba([40, 90, 40, 255]) });
+        assert!(!look(&pink).rendered() && look(&pink).pink > 0.4);
         // Metalness with smoothness in its alpha, as Unity reads it: roughness turned over.
         let metal = RgbaImage::from_pixel(4, 4, Rgba([255, 255, 255, 255]));
         let rough = RgbaImage::from_pixel(2, 2, Rgba([51, 51, 51, 255]));

@@ -28,6 +28,21 @@ pub const COMMANDS: &[Slash] = &[
         args: "<description>",
         about: "make a 3D model lighter for an engine, keeping its shape and UVs",
     },
+    Slash {
+        name: "/bake",
+        args: "<description>",
+        about: "bake maps for a model: normals, colour, occlusion; or bake again",
+    },
+    Slash {
+        name: "/render",
+        args: "<description>",
+        about: "render a model or scene: stills, light, a turnaround or fly-through",
+    },
+    Slash {
+        name: "/unity",
+        args: "<description>",
+        about: "work in a Unity project: assets, materials, prefabs, scripts, errors",
+    },
     Slash { name: "/picture", args: "<description>", about: "work on a picture: remove an object, cut out, upscale" },
     Slash { name: "/implement", args: "<description>", about: "implement, verify and self-review a feature" },
     Slash { name: "/git", args: "<request>", about: "perform a Git operation through MCP" },
@@ -116,13 +131,13 @@ pub fn parse(text: &str) -> Option<Parsed> {
         },
         "/review" => start("review", rest),
         "/spike" | "/implement" | "/git" | "/service" | "/model3d" | "/texture" | "/picture" | "/optimize"
+        | "/bake" | "/render" | "/unity"
             if rest.is_empty() =>
         {
             Parsed::Usage(format!("Usage: {name} <description>"))
         }
-        "/spike" | "/implement" | "/git" | "/service" | "/model3d" | "/texture" | "/picture" | "/optimize" => {
-            start(&name[1..], rest)
-        }
+        "/spike" | "/implement" | "/git" | "/service" | "/model3d" | "/texture" | "/picture" | "/optimize"
+        | "/bake" | "/render" | "/unity" => start(&name[1..], rest),
         "/run" => match rest.split_once(char::is_whitespace) {
             Some((flow, task)) => start(flow, task.trim()),
             None => Parsed::Usage("Usage: /run <flow> <task>".into()),

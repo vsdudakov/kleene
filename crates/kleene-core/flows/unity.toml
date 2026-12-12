@@ -1,0 +1,148 @@
+# Work in a Unity project: an asset brought in, a material or a prefab put
+# right, an editor script, a console error found. The harness reads the
+# project as files after the work (every asset with its .meta, nothing naming
+# an asset that is not there) and, where the brief names files, measures them.
+name = "unity"
+system = "unity.md"
+context = ["instructions", "memory"]
+start = "begin"
+
+[states.begin]
+step = "harness:asset_begin"
+
+[states.context]
+step = "harness:context"
+
+# What the work is accepted on, before anything is made: written from the
+# person's words and the pictures they named, and measured by the harness after.
+[states.brief]
+step = "model"
+contract = { inputs = "The person's request, the pictures it names (shown) and the project's files.", action = "Find the Unity project (the folder holding Assets and ProjectSettings) and check it as it is now with unity_check, so that what was broken before is known. Record the brief: `unity_project` naming that folder (`.` for the project itself), and as outputs only the model or picture files the work must leave, with what each must measure (none when the work is in scripts, scenes or settings).", outputs = "Looking calls where a file must be seen first, then one asset_brief call, then one line saying what will be made. If a measure the work needs was not given and cannot be seen, ask the person with `ask`; do not invent it." }
+tools = ["read", "search", "matches", "image_info", "model_facts", "model_views", "unity_check", "asset_brief", "ask", "memory_get"]
+effort = "medium"
+max_tokens = 4096
+
+[states.briefed]
+step = "harness:asset_brief"
+
+[states.make]
+step = "model"
+contract = { inputs = "The brief, the person's request, the pictures shown, and the harness's measures of what was made so far.", action = "Do the work in the project's files: C# scripts, materials, prefabs and scenes as text (YAML), assets copied in. An asset moved or renamed takes its .meta with it; a new asset needs no .meta written by hand (Unity writes it), but anything that must name it by GUID does. Models and textures for the project are made with the artist's tools (model_bake, image_edit's `channels` for Unity's metallic with smoothness in alpha). Check with unity_check after every change to assets; where Unity is installed, `unity_run` compiles the scripts and imports the assets and says the console's errors.", outputs = "Tool calls while work remains; then two or three lines: what was made (files), and anything the person should know. The harness measures the files against the brief after you answer." }
+tools = ["read", "write", "edit", "blender", "model_facts", "model_views", "model_bake", "model_render", "image_info", "image_compare", "image_edit", "image_atlas", "image_tile", "search", "matches", "shell", "asset_restore", "todo", "ask", "memory_add", "unity_check", "unity_run"]
+max_tokens = 8192
+
+[states.accept]
+step = "harness:asset_check"
+
+# The measures hold: does it look right? The model sees the result and the
+# references side by side and says so, or says what to change.
+[states.look]
+step = "model"
+contract = { inputs = "The harness's measures, the pictures of the result, and the references where there are any.", action = "Read the harness's check of the project and what you changed once more: nothing names an asset that is not there, nothing was changed that the task did not ask. Say `redo` only for a fault you can name.", outputs = "Two or three lines for the person: what was made (files) and how it measures. Then, only if something visible must still change, the changes as a short list. The last line is exactly `Outcome: done` or `Outcome: redo`." }
+tools = ["read", "search", "unity_check", "model_facts", "image_info"]
+effort = "medium"
+max_tokens = 2048
+
+# The safety limit: the model says what it made and what remains, without tools.
+[states.wrap]
+step = "model"
+contract = { inputs = "The work so far, the harness's last measures and the reason it stopped.", action = "Say what was made and what the brief still asks that the files do not measure.", outputs = "A concise partial result with the blocker; do not claim it is done." }
+tools = []
+max_tokens = 2048
+
+[[rules]]
+from = "begin"
+to = "context"
+
+[[rules]]
+from = "context"
+to = "brief"
+
+[[rules]]
+from = "brief"
+when = "model.called_tools & turns < 16"
+to = "brief"
+
+[[rules]]
+from = "brief"
+to = "briefed"
+
+[[rules]]
+from = "briefed"
+when = "brief.kept"
+to = "make"
+
+# A person asked and not answering, or a brief only described: once more, then stop.
+[[rules]]
+from = "briefed"
+when = "tries < 3"
+to = "brief"
+note = "No brief is recorded. Record it now with asset_brief: the output files and what each must measure."
+require_tool = true
+
+[[rules]]
+from = "briefed"
+to = "stuck"
+
+[[rules]]
+from = "make"
+when = "repeats >= 3 | turns >= 90"
+to = "wrap"
+note = "Stop here. Say what you made and what remains."
+
+[[rules]]
+from = "make"
+when = "loop.detected"
+to = "make"
+note = "You already made that exact call; its result is above. Do something else."
+
+[[rules]]
+from = "make"
+when = "model.called_tools & tool.failed"
+to = "make"
+effort = "high"
+note = "That call failed. Read its message, correct the cause, then go on."
+
+[[rules]]
+from = "make"
+when = "model.called_tools"
+to = "make"
+
+[[rules]]
+from = "make"
+to = "accept"
+
+[[rules]]
+from = "accept"
+when = "asset.passes"
+to = "look"
+
+[[rules]]
+from = "accept"
+when = "asset.fails & tries < 6"
+to = "make"
+effort = "high"
+
+[[rules]]
+from = "accept"
+to = "wrap"
+
+[[rules]]
+from = "look"
+when = "model.called_tools & streak < 6"
+to = "look"
+
+[[rules]]
+from = "look"
+when = "model.outcome:redo & tries < 3"
+to = "make"
+effort = "high"
+note = "Make the changes you listed, then answer again; the harness will measure and show the result once more."
+
+[[rules]]
+from = "look"
+to = "done"
+
+[[rules]]
+from = "wrap"
+to = "stuck"

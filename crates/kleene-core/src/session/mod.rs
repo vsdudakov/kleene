@@ -189,6 +189,7 @@ impl Session {
         let tool = |name: &str| tools[name].as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from);
         crate::art::blender::configure(tool("blender").map(std::path::PathBuf::from));
         crate::art::generate::configure(tool("imagegen"));
+        crate::art::unity::configure(tool("unity").map(std::path::PathBuf::from));
         Session {
             reviewer,
             flow_models: BTreeMap::new(),
@@ -250,6 +251,9 @@ impl Session {
             "texture",
             "picture",
             "optimize",
+            "bake",
+            "render",
+            "unity",
         ]
         .into_iter()
         .map(String::from)
