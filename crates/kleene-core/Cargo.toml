@@ -1,6 +1,6 @@
 [package]
 name = "kleene-core"
-description = "A flow engine for small local coding models: tools, code index, memory, budgets."
+description = "A workflow engine for coding agents: state machines in TOML, tools, code index, memory, budgets."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

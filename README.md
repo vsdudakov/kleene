@@ -10,10 +10,15 @@ chosen for each request by the model. For local OpenAI-compatible models, Claude
 
 📖 **Documentation: [vsdudakov.github.io/kleene](https://vsdudakov.github.io/kleene/)**
 
-Kleene connects to an OpenAI-compatible model server. Explicit workflows gather
-code, propose changes, run checks, review findings, and decide when work is
-complete. The model proposes actions; the engine controls tools, permissions,
-verification, and stopping conditions.
+Most coding agents are one loop: the model calls tools until it says it is done. Kleene puts a state
+machine between the model and the work. A workflow is a TOML file: model steps with the tools each may use,
+harness steps (context, checks, hygiene), and the rules between them. The model proposes; the engine controls
+tools, permissions, verification and stopping conditions.
+
+Kleene runs the workflows in your settings (`~/.config/kleene/flows/`, by category: `general`, `developer`,
+`artist`, `services`). Above them is one chooser: the model reads the request and the workflows' descriptions
+and names one. When none fits, the request goes to the model as it was asked, with nothing of kleene's in
+between.
 
 **Status:** early development, version 0.1. Model weights and inference servers
 are not bundled. Typed task and repair pipelines are experimental and have not
@@ -27,18 +32,24 @@ passed the project's comparative benchmark acceptance gates. See [TASKS.md](TASK
 
 ## Features
 
-- Interactive terminal, headless commands, and JSON events.
-- Model-based workflow selection from the original request and recent conversation.
-- Code navigation, edits, shell commands, checks, and MCP tools.
-- Review reports separated from private drafts and checked against source citations.
-- Reasoning effort chosen per stage and displayed live in the terminal.
-- Sessions, project memory, permissions, background agents, and isolated work units.
-- An embeddable core with replaceable models, tools, indexes, and event consumers.
+- **Workflows that are files of yours**: change, remove or add a state machine in TOML, with no build.
+- **Any model**: a local OpenAI-compatible endpoint, Claude Code or Codex, chosen per workflow if you like.
+- **A developer's workflows**: `fix`, `implement`, `review`, `spike`, ended by a passing check and a
+  review of the change, not by the model saying so.
+- **An artist's workflows**: 3D models, textures, pictures, bakes, renders and Unity projects, measured by
+  the harness against a brief (Blender, the files' own pixels).
+- **Plain mode** for what no workflow is for: `claude -p`, `codex exec` or one request to the endpoint.
+- **A voice**: talk instead of typing, answered aloud in a voice of your own, all on your computer.
+- Interactive terminal, headless commands, and JSON events; MCP clients; sessions, project memory,
+  permissions, background agents, and isolated work units.
+- An embeddable core (`kleene-core`) with replaceable models, tools, indexes, and event consumers.
+- A bench (`kleene-bench`) of coding and artist tasks graded apart from the agent.
 
 ## Quick start
 
-Requirements: Git, [Rust via rustup](https://rustup.rs/), and an OpenAI-compatible
-server with streaming chat completions and tool calling. Rustup uses the toolchain
+Requirements: Git, [Rust via rustup](https://rustup.rs/), and a model: an OpenAI-compatible
+server with streaming chat completions and tool calling, or Claude Code or Codex signed in
+(`kleene --model claude`, [below](#claude-code-and-codex-as-the-model)). Rustup uses the toolchain
 pinned in [rust-toolchain.toml](rust-toolchain.toml). CI runs the tests on Linux and
 macOS and builds for Windows. A tag `v*` is built for macOS (Apple silicon and
 Intel), Linux (x86-64 and arm64) and Windows (x86-64) and published as a
