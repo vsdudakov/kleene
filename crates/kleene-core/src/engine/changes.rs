@@ -8,7 +8,8 @@ use std::path::Path;
 #[derive(Default)]
 pub struct Changes {
     originals: BTreeMap<String, Option<String>>,
-    checkpoint: BTreeMap<String, Option<String>>,
+    /// Bytes, not text: a rollback puts back a file that is not UTF-8 as it was.
+    checkpoint: BTreeMap<String, Option<Vec<u8>>>,
 }
 
 impl Changes {
@@ -23,15 +24,28 @@ impl Changes {
     }
 
     /// Keeps `path` as it is now, before an edit may change it.
+    ///
+    /// Only a file that is not there is kept as absent. Any failure to read it as text was taken
+    /// for that, and a rollback then deleted a person's Latin-1 file in place of restoring it. A
+    /// file that is not text is kept for the rollback and left out of the originals, which are
+    /// text; one that can not be read at all is left out of both, so nothing removes it.
     pub fn keep(&mut self, root: &Path, path: &str) {
-        let now = fs::read_to_string(root.join(path)).ok();
-        self.record_before(path, now);
+        match fs::read(root.join(path)) {
+            Ok(bytes) => match String::from_utf8(bytes) {
+                Ok(text) => self.record_before(path, Some(text)),
+                Err(not_text) => {
+                    self.checkpoint.entry(path.to_string()).or_insert_with(|| Some(not_text.into_bytes()));
+                }
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => self.record_before(path, None),
+            Err(_) => {}
+        }
     }
 
     /// A command changed a file: retain its observed pre-command contents.
     pub fn record_before(&mut self, path: &str, before: Option<String>) {
         self.originals.entry(path.to_string()).or_insert_with(|| before.clone());
-        self.checkpoint.entry(path.to_string()).or_insert(before);
+        self.checkpoint.entry(path.to_string()).or_insert(before.map(String::into_bytes));
     }
 
     /// Puts the files of the last checkpoint back; returns which.
@@ -40,7 +54,7 @@ impl Changes {
         for (path, before) in std::mem::take(&mut self.checkpoint) {
             let full = root.join(&path);
             let done = match &before {
-                Some(text) => fs::write(&full, text).is_ok(),
+                Some(bytes) => fs::write(&full, bytes).is_ok(),
                 None => fs::remove_file(&full).is_ok(),
             };
             if done {
@@ -101,5 +115,25 @@ mod tests {
         assert_eq!(fs::read_to_string(root.join("a.rs")).unwrap(), "one\nTWO\n");
         assert!(!root.join("new.rs").exists());
         assert_eq!(c.changed(root), [("a.rs".to_string(), 1, 1)]);
+    }
+
+    #[test]
+    fn a_file_that_is_not_text_is_put_back_by_a_rollback_and_never_taken_for_a_new_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let latin = b"caf\xe9\n";
+        fs::write(root.join("notes.txt"), latin).unwrap();
+        fs::create_dir(root.join("dir")).unwrap();
+        let mut c = Changes::default();
+        c.new_checkpoint();
+        c.keep(root, "notes.txt");
+        // It can not be read as a file at all, and it is there.
+        c.keep(root, "dir");
+        fs::write(root.join("notes.txt"), "cafe\n").unwrap();
+        assert!(!c.originals().contains_key("notes.txt"), "it existed: it is not a file this run created");
+        assert!(!c.originals().contains_key("dir"));
+        assert_eq!(c.roll_back(root), ["notes.txt"]);
+        assert_eq!(fs::read(root.join("notes.txt")).unwrap(), latin);
+        assert!(root.join("dir").is_dir());
     }
 }

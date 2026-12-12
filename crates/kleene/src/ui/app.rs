@@ -27,6 +27,16 @@ const FLASH_FOR: Duration = Duration::from_secs(3);
 const MAIN: &str = "main";
 const MOST_SUGGESTIONS: usize = 8;
 
+/// A message that waits for its agent to be free.
+#[derive(Debug, PartialEq, Eq)]
+struct Queued {
+    text: String,
+    /// As the input showed it (a paste collapsed).
+    display: String,
+    /// Said, not typed: how its run ends is said aloud, once it is that run's turn.
+    dictated: bool,
+}
+
 /// What the UI keeps per agent.
 #[derive(Default)]
 struct AgentUi {
@@ -35,7 +45,7 @@ struct AgentUi {
     permission: Option<Permission>,
     person: Option<(u64, String)>,
     /// Messages typed while it worked, sent when it is free.
-    queued: Vec<(String, String)>,
+    queued: Vec<Queued>,
     last_task: String,
     /// The model's latest task list in the current run.
     tasks: Vec<(String, bool)>,
@@ -196,9 +206,9 @@ impl App {
     /// for the main conversation, to the model whose name was said.
     fn voice_prompt(&mut self, agent: &str, text: &str) -> Result<()> {
         let main = self.main;
-        self.voice_turn = true;
-        self.voice_agent = Some(main);
         if let Some((id, _)) = self.ui.entry(main).or_default().person.take() {
+            self.voice_turn = true;
+            self.voice_agent = Some(main);
             self.print(&render::user(text))?;
             if let Some(b) = &mut self.ui.entry(main).or_default().busy {
                 b.answered();
@@ -229,9 +239,14 @@ impl App {
         }
         let task = format!("{text}\n\n[{}]", voice::talk::SPOKEN);
         if self.ui.entry(main).or_default().busy.is_some() {
-            self.ui.entry(main).or_default().queued.push((task, text.to_string()));
+            // (The run at work is not this request's: marked as the voice's now,
+            // a typed run's result was said and the dictated one's, later, was not.)
+            let waiting = Queued { text: task, display: text.to_string(), dictated: true };
+            self.ui.entry(main).or_default().queued.push(waiting);
             return Ok(());
         }
+        self.voice_turn = true;
+        self.voice_agent = Some(main);
         if self.view != main {
             self.switch(main)?;
         }
@@ -375,7 +390,7 @@ impl App {
             agents: others,
             suggestions: self.suggestions(),
             tasks: here.filter(|u| u.busy.is_some()).map(|u| u.tasks.clone()).unwrap_or_default(),
-            queued: here.map(|u| u.queued.iter().map(|(_, display)| display.clone()).collect()).unwrap_or_default(),
+            queued: here.map(|u| u.queued.iter().map(|q| q.display.clone()).collect()).unwrap_or_default(),
         }
     }
 
@@ -476,9 +491,18 @@ impl App {
         }
         let free = self.ui.get(&id).is_some_and(|u| u.busy.is_none());
         if free && let Some(next) = self.ui.get_mut(&id).filter(|u| !u.queued.is_empty()).map(|u| u.queued.remove(0)) {
-            self.start_in(id, &next.0, &next.1)?;
+            self.start_queued(id, &next)?;
         }
         Ok(())
+    }
+
+    /// Starts for agent `id` what waited in its queue; a dictated request's run is the voice's from here.
+    fn start_queued(&mut self, id: AgentId, next: &Queued) -> Result<()> {
+        if next.dictated {
+            self.voice_turn = true;
+            self.voice_agent = Some(id);
+        }
+        self.start_in(id, &next.text, &next.display)
     }
 
     /// One line about what a background agent did that needs a look.
@@ -491,8 +515,10 @@ impl App {
             // Shown in full in the main conversation (see `on_core`).
             Event::RunFinished { .. } if self.backgrounded.contains(&id) && self.view == self.main => {}
             Event::RunFinished { result } => {
+                // (One that is done leaves the tray: there is nothing below to open.)
+                let hint = if result.status == kleene_core::Status::Done { "" } else { " — ↓ to inspect" };
                 let text = format!(
-                    "Agent \"{name}\" {} · {:.1}s — ↓ to inspect",
+                    "Agent \"{name}\" {} · {:.1}s{hint}",
                     result.status.word(),
                     result.stats.elapsed_ms as f64 / 1000.0
                 );
@@ -594,8 +620,8 @@ impl App {
             KeyCode::Down if self.editor.is_empty() && self.tray_len() > 0 => self.tray_focus = Some(0),
             // The last queued message comes back to the input while it waits.
             KeyCode::Up if self.editor.is_empty() && self.ui.get(&self.view).is_some_and(|u| !u.queued.is_empty()) => {
-                if let Some((text, _)) = self.here().queued.pop() {
-                    self.editor.set(&text);
+                if let Some(last) = self.here().queued.pop() {
+                    self.editor.set(&last.text);
                 }
             }
             KeyCode::Up => self.editor.up(),
@@ -694,8 +720,8 @@ impl App {
         let name = self.name(old);
         self.print(&[rule(&format!("sent to the background: {name} — ↓ to manage")), Line::default()])?;
         let next = self.ui.get_mut(&self.main).filter(|u| !u.queued.is_empty()).map(|u| u.queued.remove(0));
-        if let Some((text, display)) = next {
-            self.start_in(self.main, &text, &display)?;
+        if let Some(next) = next {
+            self.start_queued(self.main, &next)?;
         }
         Ok(())
     }
@@ -810,7 +836,7 @@ impl App {
             || matches!(slash::parse(&text), None | Some(Parsed::Core(Command::Start { .. })));
         if self.here().busy.is_some() && starts_a_run {
             // Shown above the input as queued; ↑ takes the last one back.
-            self.here().queued.push((text, display));
+            self.here().queued.push(Queued { text, display, dictated: false });
             return Ok(());
         }
         self.start_in(self.view, &text, &display)
@@ -1031,6 +1057,27 @@ mod tests {
         App::new(Agents::new(config, shared), Live::inline(), Mode::Ask, Effort::Medium, root.into(), Vec::new())
     }
 
+    fn typed(text: &str, display: &str) -> Queued {
+        Queued { text: text.into(), display: display.into(), dictated: false }
+    }
+
+    fn result() -> kleene_core::RunResult {
+        kleene_core::RunResult {
+            run: "test".into(),
+            flow: "review".into(),
+            status: kleene_core::Status::Done,
+            reason: None,
+            summary: String::new(),
+            answer: String::new(),
+            findings: None,
+            checks: Vec::new(),
+            patch: None,
+            files_changed: Vec::new(),
+            stats: kleene_core::events::Stats::default(),
+            before: std::collections::BTreeMap::default(),
+        }
+    }
+
     #[test]
     fn a_main_run_that_hands_out_agents_goes_to_the_background_and_frees_the_conversation() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1038,7 +1085,7 @@ mod tests {
         let old = app.main;
         app.here().busy = Some(Busy::new());
         app.here().last_task = "how does export work".into();
-        app.here().queued.push(("what are the agents doing?".into(), "what are the agents doing?".into()));
+        app.here().queued.push(typed("what are the agents doing?", "what are the agents doing?"));
         app.on_core(old, &Event::Delegated { id: 1, units: Vec::new() }).unwrap();
         assert_ne!(app.main, old, "a new main agent continues the conversation");
         assert_eq!(app.view, app.main);
@@ -1074,21 +1121,7 @@ mod tests {
         app.view = app.main;
         track(app.here(), &Event::ModelStarted { effort: Effort::None });
         assert_eq!(app.view().effort, Effort::None);
-        let result = kleene_core::RunResult {
-            run: "test".into(),
-            flow: "review".into(),
-            status: kleene_core::Status::Done,
-            reason: None,
-            summary: String::new(),
-            answer: String::new(),
-            findings: None,
-            checks: Vec::new(),
-            patch: None,
-            files_changed: Vec::new(),
-            stats: kleene_core::events::Stats::default(),
-            before: std::collections::BTreeMap::default(),
-        };
-        track(app.here(), &Event::RunFinished { result });
+        track(app.here(), &Event::RunFinished { result: result() });
         assert_eq!(app.view().effort, Effort::Medium);
         assert_eq!(app.ui[&other].effort, Some(Effort::Low));
     }
@@ -1119,7 +1152,7 @@ mod tests {
         app.here().busy = Some(Busy::new());
         app.editor.insert("/inspect changes");
         app.on_enter().unwrap();
-        assert_eq!(app.here().queued, [("/inspect changes".into(), "/inspect changes".into())]);
+        assert_eq!(app.here().queued, [typed("/inspect changes", "/inspect changes")]);
     }
 
     #[test]
@@ -1131,7 +1164,32 @@ mod tests {
         app.editor.paste("one\ntwo\nthree\nfour");
         app.on_enter().unwrap();
         let queued = &app.here().queued[0];
-        assert_eq!(queued.0, "review this: one\ntwo\nthree\nfour");
-        assert_eq!(queued.1, "review this: [Pasted text · 4 lines]");
+        assert_eq!(queued.text, "review this: one\ntwo\nthree\nfour");
+        assert_eq!(queued.display, "review this: [Pasted text · 4 lines]");
+    }
+
+    #[test]
+    fn a_dictated_request_that_waits_makes_its_own_run_the_voice_s_not_the_one_at_work() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = app(tmp.path());
+        let main = app.main;
+        app.here().busy = Some(Busy::new());
+        app.voice_prompt("", "what is left to do").unwrap();
+        assert!(!app.voice_turn, "the run at work was typed: its result is not the voice's to say");
+        assert!(app.here().queued[0].dictated);
+        assert_eq!(app.here().queued[0].display, "what is left to do");
+        app.on_core(main, &Event::RunFinished { result: result() }).unwrap();
+        assert!(app.here().queued.is_empty() && app.here().busy.is_some(), "the dictated request started");
+        assert!(app.voice_turn, "and how it ends is said");
+        assert_eq!(app.voice_agent, Some(main));
+    }
+
+    #[test]
+    fn a_dictated_request_with_nothing_at_work_is_the_voice_s_run_at_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = app(tmp.path());
+        app.voice_prompt("", "what is left to do").unwrap();
+        assert!(app.voice_turn && app.voice_agent == Some(app.main));
+        assert!(app.here().busy.is_some() && app.here().queued.is_empty());
     }
 }

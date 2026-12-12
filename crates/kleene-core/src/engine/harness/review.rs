@@ -74,13 +74,38 @@ impl Engine<'_> {
             self.check(run)?;
         }
         self.emit(run, Event::ToolStarted { title: "Diff".into() });
+        if let Some((repo, number, url)) = named_pull(&run.task).filter(|_| self.unit.is_none()) {
+            return self.gather_pull(run, &repo, number, &url);
+        }
         let (what, mut files) = {
             let uncommitted = self.git(&["diff", "-U5", "HEAD"]).unwrap_or_default();
             let (what, text) = if uncommitted.trim().is_empty() {
-                let base = named_base(&run.task).unwrap_or_else(|| self.default_branch());
-                let range = format!("{base}...HEAD");
-                let text = self.git(&["diff", "-U5", &range]).unwrap_or_default();
-                (format!("the branch against {base}"), text)
+                // (A base is one git knows: "against the spec" named `the`, the diff failed, and a
+                // failure was read as nothing changed. With no base to compare with, nothing is
+                // compared; a diff that fails against a base there is, is said.)
+                let known = |base: &String| {
+                    self.git(&["rev-parse", "--verify", "--quiet", &format!("{base}^{{commit}}")]).is_some()
+                };
+                let base = named_base(&run.task).filter(known).or_else(|| Some(self.default_branch()).filter(known));
+                match base {
+                    Some(base) => {
+                        let range = format!("{base}...HEAD");
+                        let out = process::run(
+                            process::program("git", &["diff", "-U5", &range], &self.config.root),
+                            self.config.limits.shell_timeout,
+                            self.interrupt,
+                        )
+                        .map_err(|e| Stop::Stuck(format!("git diff {range} could not run: {e}")))?;
+                        if !out.success() {
+                            let why = format!("git diff {range} failed: {}", out.text.trim());
+                            let view = ToolView::Summary(why.clone());
+                            self.emit(run, Event::ToolFinished { title: "Diff".into(), ok: false, view });
+                            return Err(Stop::Stuck(why));
+                        }
+                        (format!("the branch against {base}"), out.text)
+                    }
+                    None => ("the branch (no base to compare it with)".to_string(), String::new()),
+                }
             } else {
                 ("the uncommitted changes".to_string(), uncommitted)
             };
@@ -161,6 +186,41 @@ impl Engine<'_> {
             return Ok(());
         }
         self.present(run, &what, &files);
+        Ok(())
+    }
+
+    /// A pull request named by its link: its diff as GitHub has it, fetched by the person's own `gh`.
+    /// Its source is not what is checked out here, so the diff is all the review has. Without this a
+    /// link was a request for a service, and with no connector it was "No MCP tools are connected".
+    fn gather_pull(&mut self, run: &mut Run<'_>, repo: &str, number: u64, url: &str) -> Result<(), Stop> {
+        let out = process::run(
+            process::program("gh", &["pr", "diff", &number.to_string(), "--repo", repo], &self.config.root),
+            self.config.limits.shell_timeout,
+            self.interrupt,
+        );
+        let text = match out {
+            Ok(out) if out.success() => out.text,
+            failed => {
+                let why = match failed {
+                    Ok(out) => out.text.trim().chars().take(400).collect::<String>(),
+                    Err(e) => format!("{e} (is GitHub's `gh` installed and signed in?)"),
+                };
+                let why = format!("The pull request's diff could not be fetched with `gh pr diff`: {why}");
+                let view = ToolView::Summary(why.clone());
+                self.emit(run, Event::ToolFinished { title: "Diff".into(), ok: false, view });
+                return Err(Stop::Stuck(why));
+            }
+        };
+        let files = diff::parse(&text);
+        if files.iter().all(|f| f.hunks.is_empty()) {
+            let why = format!("{url} has no changes to review.");
+            let view = ToolView::Summary(why.clone());
+            self.emit(run, Event::ToolFinished { title: "Diff".into(), ok: false, view });
+            return Err(Stop::Stuck(why));
+        }
+        run.no_source = Some(url.to_string());
+        run.summary = None;
+        self.present(run, &format!("the pull request {repo}#{number}"), &files);
         Ok(())
     }
 
@@ -268,6 +328,11 @@ impl Engine<'_> {
             run.draft.get_or_insert_with(String::new).push_str(FOREIGN_SOURCE);
             let view = ToolView::Summary("the pull request's source is not checked out here".into());
             self.emit(run, Event::ToolFinished { title: "Context".into(), ok: true, view });
+            // (A diff that one prompt does not hold is reviewed a file at a time, here as anywhere:
+            // a pull request of 38 files stopped as "Remote diff is incomplete".)
+            if self.unit.is_none() && run.all_diff != run.diff {
+                run.facts.set("diff.large");
+            }
             return;
         }
         if let Some(unit) = self.unit {

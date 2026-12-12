@@ -117,8 +117,10 @@ if view is not None:
     camera = bpy.data.objects.new("kleene", data)
     scene.collection.objects.link(camera)
     scene.camera = camera
-    # (A picture wider than tall sees less of a tall model: step back by what the narrower side asks.)
-    back = 1.0 / min(aspect, 1.0)
+    # (The lens and the flat view's scale are both of the picture's longer side, whichever it is, so
+    # the shorter side sees less by the aspect: step back, or widen, by that. Stepping back for a
+    # tall picture only cut a tall model off above and below in a 1920x1080 one.)
+    back = max(aspect, 1.0 / aspect)
     if direction.z > 0.99:
         camera.rotation_euler = (0, 0, 0)
     elif direction.z < -0.99:
@@ -128,7 +130,7 @@ if view is not None:
     data.clip_start, data.clip_end = radius * 0.01, radius * 40
     if flat:
         data.type = "ORTHO"
-        data.ortho_scale = radius * 2.1 * max(aspect, 1.0) * back
+        data.ortho_scale = radius * 2.1 * back
         camera.location = middle + direction * radius * 4
     else:
         data.lens = 50

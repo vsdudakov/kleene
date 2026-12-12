@@ -17,9 +17,13 @@ if not low:
 for obj in low:
     if not obj.data.uv_layers:
         raise SystemExit("kleene: %s has no UVs to bake into: unwrap it first" % obj.name)
-high = []
+# (Everything the detailed model brought with it, not its meshes alone: a .blend comes with its
+# cameras, lights and empties, and they were left in the scene and saved into the result.)
+high, brought = [], []
 if spec.get("high"):
+    before = set(bpy.data.objects)
     high = common.add_model(spec["high"])
+    brought = [o for o in bpy.data.objects if o not in before]
     if not high:
         raise SystemExit("kleene: the detailed model has no mesh")
 
@@ -165,7 +169,7 @@ if spec.get("apply"):
     for obj in low:
         obj.data.materials.clear()
         obj.data.materials.append(material)
-    for obj in high:
+    for obj in brought:
         bpy.data.objects.remove(obj, do_unlink=True)
     common.save_model(spec["apply"])
     applied = spec["apply"]

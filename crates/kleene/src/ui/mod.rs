@@ -171,7 +171,11 @@ fn ignored_by(git: &str, root: &Path) -> Option<bool> {
 
 /// The tip was shown. Where this cannot be kept (a directory not to be written to), it is shown again.
 fn remember_tip(root: &Path) {
-    let _ = std::fs::create_dir_all(root.join(".kleene")).and_then(|()| std::fs::write(root.join(TIP_SHOWN), ""));
+    // (A new file or nothing: a link of the mark's name, as a cloned repository
+    // may carry, is not the mark, and writing through it emptied the file it led to
+    // at every start.)
+    let mark = || std::fs::OpenOptions::new().write(true).create_new(true).open(root.join(TIP_SHOWN));
+    let _ = std::fs::create_dir_all(root.join(".kleene")).and_then(|()| mark());
 }
 
 /// One line: `(k)* kleene · model · cwd`, leaving out the directory, then
@@ -329,6 +333,20 @@ mod tests {
         std::fs::remove_file(dir.path().join(TIP_SHOWN)).unwrap();
         remember_tip(dir.path());
         assert!(!tip_due_by("false", dir.path()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn remembering_the_tip_writes_nothing_through_a_link_of_the_mark_s_name() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join(".kleene")).unwrap();
+        std::fs::write(dir.path().join("README.md"), "kept").unwrap();
+        std::os::unix::fs::symlink("../README.md", dir.path().join(TIP_SHOWN)).unwrap();
+        remember_tip(dir.path());
+        assert_eq!(std::fs::read_to_string(dir.path().join("README.md")).unwrap(), "kept");
+        assert!(tip_due_by("false", dir.path()), "the link is still not the mark");
+        remember_tip(dir.path());
+        assert_eq!(std::fs::read_to_string(dir.path().join("README.md")).unwrap(), "kept");
     }
 
     #[test]

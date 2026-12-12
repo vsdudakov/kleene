@@ -35,6 +35,7 @@ pub const FLAGS: &[&str] = &[
     "model.needs",
     "split.ran",
     "task.asked",
+    "task.pull",
     "task.changes",
     "check.given",
     "task.tests",

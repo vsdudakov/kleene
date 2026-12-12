@@ -63,7 +63,8 @@ fn body(answer: &[u8]) -> Option<(u16, Vec<u8>)> {
         return Some((status, rest.to_vec()));
     }
     let (mut out, mut at) = (Vec::new(), 0);
-    while let Some(end) = rest[at..].windows(2).position(|w| w == b"\r\n") {
+    // (An answer cut off after a chunk's data, the server gone: there is nothing past its end to read.)
+    while let Some(end) = rest.get(at..).and_then(|left| left.windows(2).position(|w| w == b"\r\n")) {
         let size = usize::from_str_radix(String::from_utf8_lossy(&rest[at..at + end]).trim(), 16).ok()?;
         at += end + 2;
         if size == 0 || at + size > rest.len() {
@@ -193,5 +194,13 @@ mod tests {
             b"HTTP/1.1 500 Oops\r\nTransfer-Encoding: chunked\r\n\r\n4\r\n{\"te\r\n9\r\nxt\":\"hi\"}\r\n0\r\n\r\n";
         assert_eq!(body(chunked), Some((500, b"{\"text\":\"hi\"}".to_vec())));
         assert_eq!(wav16(&[0.0, 1.0, -2.0], 16_000).len(), 50);
+    }
+
+    #[test]
+    fn an_answer_cut_off_after_a_chunk_s_data_is_read_as_far_as_it_came() {
+        for cut in ["4\r\n{\"te", "4\r\n{\"te\r"] {
+            let answer = format!("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{cut}");
+            assert_eq!(body(answer.as_bytes()), Some((200, b"{\"te".to_vec())), "{cut:?}");
+        }
     }
 }

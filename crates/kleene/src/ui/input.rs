@@ -181,7 +181,18 @@ impl Editor {
 
     /// Deletes to the start of the line (Ctrl+U).
     pub fn delete_to_start(&mut self) {
-        let start = self.text[..self.cursor].rfind('\n').map_or(0, |i| i + 1);
+        // (The line as it is shown: a collapsed paste is one piece of it, whatever
+        // line breaks it holds. Cut at a break inside it, only its tail went and
+        // the rest of the paste was left in the text, no longer collapsed.)
+        let mut start = self.cursor;
+        loop {
+            start = self.text[..start].rfind('\n').map_or(0, |i| i + 1);
+            let inside = |p: &&std::ops::Range<usize>| p.end <= self.cursor && p.start < start && start <= p.end;
+            match self.pastes.iter().find(inside) {
+                Some(paste) => start = paste.start,
+                None => break,
+            }
+        }
         self.replace(start..self.cursor, "");
     }
 
@@ -312,6 +323,25 @@ mod tests {
         assert_eq!(e.text(), "before prefix ");
         e.paste("short\npaste");
         assert!(!e.has_pastes());
+    }
+
+    #[test]
+    fn deleting_to_the_start_of_the_line_takes_a_collapsed_paste_whole() {
+        let mut e = Editor::default();
+        e.paste("α\nβ\nγ\nδ");
+        e.insert(" please");
+        assert_eq!(e.display_text(), "[Pasted text · 4 lines] please");
+        e.delete_to_start();
+        assert_eq!(e.text(), "", "the one line shown is the whole text");
+        e.insert("review this:\n");
+        e.paste("one\ntwo\nthree\nfour\n");
+        e.delete_to_start();
+        assert_eq!(e.text(), "review this:\n", "a paste that ends with a line break, and the line before it kept");
+        e.paste("one\ntwo\nthree\nfour");
+        e.home();
+        e.right();
+        e.delete_to_start();
+        assert_eq!(e.text(), "review this:\none\ntwo\nthree\nour", "a paste the cursor is inside is shown open");
     }
 
     #[test]

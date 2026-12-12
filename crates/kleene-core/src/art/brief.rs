@@ -203,7 +203,10 @@ impl Brief {
                 if m.tolerance.is_some_and(|t| !(0.0..=0.5).contains(&t)) {
                     faults.push(format!("{}: the tolerance is a part between 0 and 0.5", o.path));
                 }
-                let keeps_quads = matches!(o.path.rsplit('.').next(), Some("blend" | "fbx" | "obj"));
+                // (Whatever the case of its extension, as `blender::is_model` takes it: `Crate.FBX`
+                // was refused here as a format that keeps triangles only.)
+                let ext = o.path.rsplit('.').next().unwrap_or_default().to_ascii_lowercase();
+                let keeps_quads = matches!(ext.as_str(), "blend" | "fbx" | "obj");
                 if m.min_quads.is_some() && !keeps_quads {
                     faults.push(format!(
                         "{}: `min_quads` needs a .blend, .fbx or .obj (this format keeps triangles only)",
@@ -491,7 +494,7 @@ fn model(root: &Path, full: &Path, wants: &Model, lines: &mut Lines<'_>, timeout
         lines.need(facts.low[2].abs() <= 0.001, format!("lowest point at Z {:.1} mm, asked 0", facts.low[2] * 1000.0));
     }
     let turned: Vec<&str> = facts.objects.iter().filter(|o| o.transformed()).map(|o| o.name.as_str()).collect();
-    if full.extension().is_some_and(|e| e == "blend") {
+    if full.extension().is_some_and(|e| e.eq_ignore_ascii_case("blend")) {
         lines.need(
             turned.is_empty(),
             if turned.is_empty() {
@@ -852,6 +855,23 @@ mod tests {
         let faults = bad.faults(&root);
         assert_eq!(faults.len(), 7, "{faults:#?}");
         assert!(Brief::default().faults(&root)[0].contains("at least one output"));
+        // (An extension is the same in capitals: `Crate.FBX` keeps its quads, `Crate.GLB` does not.)
+        let quads = |path: &str| Brief {
+            goal: "a retopology".into(),
+            outputs: vec![Output {
+                path: path.into(),
+                model: Some(Model { min_quads: Some(0.9), ..Model::default() }),
+                picture: None,
+                video: None,
+            }],
+            references: vec![],
+            unity_project: None,
+        };
+        for kept in ["Crate.FBX", "crate.Blend", "crate.obj"] {
+            assert!(quads(kept).faults(&root).is_empty(), "{kept}: {:?}", quads(kept).faults(&root));
+        }
+        let triangles = quads("Crate.GLB").faults(&root);
+        assert!(triangles.len() == 1 && triangles[0].contains("`min_quads` needs"), "{triangles:?}");
         let good = brief(Picture::default());
         good.keep(&root).unwrap();
         assert_eq!(Brief::load(&root), Some(good));

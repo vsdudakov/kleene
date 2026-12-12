@@ -312,15 +312,90 @@ pub fn said(answer: &str) -> String {
     if !blocks.is_empty() {
         return blocks.join(" ");
     }
-    let prose = without_code(answer, " ");
+    if let Some(report) = findings(answer) {
+        return report;
+    }
+    let prose = unmarked(&without_code(answer, " "));
     let first = prose.split("\n\n").map(str::trim).find(|p| p.chars().any(char::is_alphabetic));
     first.map_or_else(|| "Готово.".to_string(), |p| short(&p.split_whitespace().collect::<Vec<_>>().join(" "), 300))
+}
+
+/// A report of findings (a review's), as a person is told of one: how many, in which files, and that
+/// the list is on the screen. The report is the program's, with no words written for the voice, and
+/// was read from its first mark: "- **bug** `crates/kleene/src/settings.rs:254`…".
+fn findings(answer: &str) -> Option<String> {
+    let places: Vec<&str> = answer
+        .lines()
+        .map(|l| l.trim_start().trim_start_matches(['-', '•', '*', ' ']))
+        .filter_map(|l| {
+            let l = l.trim_start_matches("**");
+            let rest = ["bug", "risk", "security", "performance", "test", "style", "question"]
+                .iter()
+                .find_map(|kind| l.strip_prefix(kind))?;
+            let rest = rest.trim_start_matches("**").trim_start().trim_start_matches('`');
+            let place = rest.split(['`', ' ']).next()?;
+            (place.contains('.') || place.contains('/')).then_some(place)
+        })
+        .collect();
+    if places.is_empty() {
+        return None;
+    }
+    let mut files: Vec<&str> = Vec::new();
+    for place in &places {
+        let file = place.split(':').next().unwrap_or(place).rsplit('/').next().unwrap_or(place);
+        if !files.contains(&file) {
+            files.push(file);
+        }
+    }
+    let count = |n: usize, one: &str, few: &str, many: &str| {
+        let word = match (n % 10, n % 100) {
+            (1, r) if r != 11 => one,
+            (2..=4, r) if !(12..=14).contains(&r) => few,
+            _ => many,
+        };
+        format!("{n} {word}")
+    };
+    let named = files.iter().take(3).map(|f| spoken_file(f)).collect::<Vec<_>>().join(", ");
+    let more = if files.len() > 3 { " и других" } else { "" };
+    Some(format!(
+        "Ревью готово: {} в {}. Это {named}{more}. Список на экране; скажи «подробнее», и я прочитаю.",
+        count(places.len(), "замечание", "замечания", "замечаний"),
+        count(files.len(), "файле", "файлах", "файлах"),
+    ))
+}
+
+/// A file's name as it is said: without its extension's dot read as the end of a sentence.
+fn spoken_file(name: &str) -> String {
+    name.replace('.', " точка ").replace('_', " ")
+}
+
+/// Text without the marks of its layout, which are for the eye: `**bold**`, a list's dash, a heading's
+/// hashes, a table's bars, the quotes of code, and a path cut to its file's name.
+fn unmarked(text: &str) -> String {
+    text.lines()
+        .map(|line| {
+            let line = line.trim_start().trim_start_matches(['#', '>', '-', '•', '*']).trim_start();
+            line.split(' ')
+                .map(|word| {
+                    let bare = word.replace("**", "").replace(['`', '|'], "");
+                    match bare.rsplit_once('/') {
+                        Some((_, name)) if !bare.contains("://") && name.contains('.') => {
+                            name.split(':').next().unwrap_or(name).to_string()
+                        }
+                        _ => bare,
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// The whole of an answer as it can be read aloud: code is named, not read.
 fn whole(answer: &str) -> String {
     let (_, rest) = say_blocks(answer);
-    without_code(&rest, " Здесь блок кода. ").replace('`', "").replace('|', ", ").trim().to_string()
+    unmarked(&without_code(&rest, " Здесь блок кода. ")).trim().to_string()
 }
 
 /// A few words on what a tool at work is doing, by its title in the terminal.
@@ -817,9 +892,9 @@ mod tests {
             said("Fixed `a.rs`.\n\n<say>Починил скидку. Запустить тесты?</say>"),
             "Починил скидку. Запустить тесты?"
         );
-        assert_eq!(said("```rust\nfn a() {}\n```\n\nThe bug was in `a`.\n\nMore."), "The bug was in `a`.");
+        assert_eq!(said("```rust\nfn a() {}\n```\n\nThe bug was in `a`.\n\nMore."), "The bug was in a.");
         assert_eq!(said("```\ncode\n```"), "Готово.");
-        assert_eq!(whole("See:\n```\nx\n```\n<say>Готово.</say>"), "See:\n Здесь блок кода.");
+        assert_eq!(whole("See:\n```\nx\n```\n<say>Готово.</say>"), "See:\nЗдесь блок кода.");
         assert_eq!(
             wants("Shell(curl -L --fail https://example.com)", "execute", false),
             "выполнить команду: curl https://example.com"
@@ -980,6 +1055,24 @@ mod tests {
         assert!(!talk.dictating(), "the same word soon after is the echo");
         talk.piece(&mut out, "Привет.", -24.0, vec![], t + Duration::from_secs(9));
         assert!(talk.dictating(), "and later it is said to it");
+    }
+
+    #[test]
+    fn a_review_s_report_is_told_as_a_person_tells_one_and_layout_is_not_read() {
+        let report = "- **bug** `crates/kleene/src/settings.rs:254` — После обновления остаётся старая сумма. Scenario: …\n\
+                      - **bug** `crates/kleene/src/main.rs:321` — Команда разрешает правки.\n\
+                      • bug crates/kleene/src/main.rs:256 — CLI переносит настройки.\n\nOutcome: done";
+        assert_eq!(
+            said(report),
+            "Ревью готово: 3 замечания в 2 файлах. Это settings точка rs, main точка rs. Список на экране; скажи «подробнее», и я прочитаю."
+        );
+        // (Read whole, it is words: no stars, no quotes of code, a file's name for its path.)
+        let read = whole(report);
+        assert!(!read.contains('*') && !read.contains('`') && !read.contains("crates/"), "{read}");
+        assert!(read.contains("bug settings.rs — После обновления"), "{read}");
+        // (An answer with no findings is its first paragraph, without its marks.)
+        assert_eq!(said("## Итог\n\n**Готово**: поправил `a.rs`."), "Итог");
+        assert_eq!(said("**Готово**: поправил `src/a.rs`."), "Готово: поправил a.rs.");
     }
 
     #[test]

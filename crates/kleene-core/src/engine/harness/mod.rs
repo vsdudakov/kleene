@@ -38,6 +38,10 @@ impl Engine<'_> {
         match step {
             Harness::Message => {
                 run.conversation.push_user(&run.task);
+                // (A pull request named by its link is the change to review: nothing here is looked for.)
+                if self.unit.is_none() && review::named_pull(&run.task).is_some() {
+                    run.facts.set("task.pull");
+                }
                 Ok(())
             }
             Harness::Check => self.check(run),

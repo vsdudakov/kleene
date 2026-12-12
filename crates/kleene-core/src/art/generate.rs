@@ -119,21 +119,34 @@ fn cutter() -> Result<PathBuf, String> {
     if program.is_file() && std::fs::read_to_string(&stamp).is_ok_and(|kept| kept == CUTOUT) {
         return Ok(program);
     }
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let _ = std::fs::remove_file(&stamp);
-    let source = dir.join("cutout.build.swift");
+    built(&dir, |source, program| {
+        let made = std::process::Command::new("swiftc")
+            .args(["-O", "-suppress-warnings"])
+            .arg(source)
+            .arg("-o")
+            .arg(program)
+            .output()
+            .map_err(|e| format!("swiftc did not start ({e}): xcode-select --install"))?;
+        if !made.status.success() {
+            return Err(format!("swiftc failed: {}", tail(&String::from_utf8_lossy(&made.stderr))));
+        }
+        Ok(())
+    })
+}
+
+/// The program `compile` makes of the source, put in `dir` as `cutout` with the source it was made
+/// from beside it. Built in a folder of its own and moved into place whole: two calls at once shared
+/// one source file and one program file, so the first deleted the source the second was compiling
+/// ("swiftc failed"), or a half-written program was taken as ready.
+fn built(dir: &Path, compile: impl FnOnce(&Path, &Path) -> Result<(), String>) -> Result<PathBuf, String> {
+    let (program, stamp) = (dir.join("cutout"), dir.join("cutout.swift"));
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let own = tempfile::Builder::new().prefix("cutout.build.").tempdir_in(dir).map_err(|e| e.to_string())?;
+    let (source, made) = (own.path().join("cutout.build.swift"), own.path().join("cutout"));
     std::fs::write(&source, CUTOUT).map_err(|e| e.to_string())?;
-    let built = std::process::Command::new("swiftc")
-        .args(["-O", "-suppress-warnings"])
-        .arg(&source)
-        .arg("-o")
-        .arg(&program)
-        .output()
-        .map_err(|e| format!("swiftc did not start ({e}): xcode-select --install"))?;
-    let _ = std::fs::remove_file(&source);
-    if !built.status.success() {
-        return Err(format!("swiftc failed: {}", tail(&String::from_utf8_lossy(&built.stderr))));
-    }
+    compile(&source, &made)?;
+    // (The program first and the stamp after it: a stamp is only ever beside a whole program.)
+    std::fs::rename(&made, &program).map_err(|e| e.to_string())?;
     std::fs::write(&stamp, CUTOUT).map_err(|e| e.to_string())?;
     Ok(program)
 }
@@ -176,5 +189,43 @@ mod tests {
         let failed = picture("a door", &[source], &out, Duration::from_secs(20), &go).unwrap_err();
         unsafe { std::env::remove_var("KLEENE_IMAGEGEN") };
         assert!(failed.starts_with("the generator command failed"), "{failed}");
+    }
+
+    #[test]
+    fn the_cutter_built_by_several_calls_at_once_is_whole_for_each() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("art");
+        // (In place of swiftc: the source copied in two halves, slowly, as a compiler writes its program.)
+        let compile = |source: &Path, program: &Path| {
+            use std::io::Write;
+            let text = std::fs::read(source).map_err(|e| format!("the source is gone: {e}"))?;
+            let (first, second) = text.split_at(text.len() / 2);
+            let mut file = std::fs::File::create(program).map_err(|e| e.to_string())?;
+            file.write_all(first).map_err(|e| e.to_string())?;
+            std::thread::sleep(Duration::from_millis(30));
+            std::fs::read(source).map_err(|e| format!("the source is gone: {e}"))?;
+            file.write_all(second).map_err(|e| e.to_string())
+        };
+        std::thread::scope(|scope| {
+            let calls: Vec<_> = (0..6)
+                .map(|at| {
+                    let dir = &dir;
+                    scope.spawn(move || {
+                        std::thread::sleep(Duration::from_millis(at * 10));
+                        let program = built(dir, compile)?;
+                        // (Whenever a call has its program, the program is all there.)
+                        std::fs::read_to_string(&program).map(|made| made == CUTOUT).map_err(|e| e.to_string())
+                    })
+                })
+                .collect();
+            for call in calls {
+                assert_eq!(call.join().unwrap(), Ok(true));
+            }
+        });
+        assert_eq!(std::fs::read_to_string(dir.join("cutout.swift")).unwrap(), CUTOUT);
+        let mut left: Vec<_> =
+            std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        left.sort();
+        assert_eq!(left, ["cutout", "cutout.swift"], "nothing of a build is left behind");
     }
 }

@@ -194,6 +194,10 @@ fn supervise(
             refuse(agents, questions);
         }
         if let Some(result) = agents.last_result(root) {
+            // (A question the turn left open is refused with it: kept, it took
+            // the next turn's answer to a question of the same id, and the
+            // agent that then asked went on waiting.)
+            refuse(agents, questions);
             return Ok(result);
         }
         if events.is_empty() && !heard {
@@ -329,6 +333,49 @@ mod tests {
         assert_eq!(lines[1]["type"], "agent_event");
         assert_eq!((lines[1]["agent"].as_u64(), lines[1]["parent"].as_u64()), (Some(3), Some(2)));
         assert_eq!(lines[1]["event"], serde_json::to_value(note()).unwrap());
+    }
+
+    #[test]
+    fn a_question_the_turn_left_open_is_refused_with_it_and_takes_no_answer_of_the_next_turn() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let config = kleene_core::Config {
+            root: root.into(),
+            languages: std::sync::Arc::new(kleene_core::languages::Registry::default()),
+            endpoint: kleene_core::Endpoint { base_url: "http://127.0.0.1:9/v1".into(), model: "test".into() },
+            effort: kleene_core::model::Effort::Medium,
+            budget: kleene_core::budget::Budget::default(),
+            limits: kleene_core::Limits::default(),
+            memory: kleene_core::memory::MemoryDirs::for_project(&root.join("home"), root),
+            flow_dirs: Vec::new(),
+            runs_dir: None,
+            sessions_dir: None,
+            command_dirs: Vec::new(),
+            settings_files: Vec::new(),
+            check: None,
+            protect: Vec::new(),
+            mode: Mode::Ask,
+            instructions: Vec::new(),
+            sandbox: None,
+            samples: None,
+            scratch_dir: None,
+            web: false,
+            replay_reasoning: false,
+            max_agents: 1,
+            reviewer: None,
+            split: kleene_core::config::SplitConfig::default(),
+        };
+        let shared = kleene_core::Shared::new(&config);
+        let mut agents = Agents::new(config, shared);
+        // (A flow there is none of: the turn ends at once, with nothing asked of a model.)
+        let main = agents.start("kleene-test-no-such-flow", "x", None);
+        let child = agents.add("child", Some(main));
+        let (_stdin, commands) = std::sync::mpsc::channel();
+        let mut questions = Questions::default();
+        questions.open.push((child, 1));
+        let result = supervise(&mut agents, main, Mode::Ask, &mut Vec::new(), &commands, &mut questions).unwrap();
+        assert_eq!(result.status, kleene_core::Status::Failed);
+        assert_eq!(questions.take(None, 1), None, "the next turn's answer to id 1 is not the child's");
     }
 
     struct Full;

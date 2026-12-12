@@ -59,6 +59,12 @@ step = "harness:review_files"
 [states.validate]
 step = "harness:audit_review"
 
+# A pull request named by its link: its diff is fetched (`gh`), and that is the review's scope.
+[[rules]]
+from = "message"
+when = "task.pull"
+to = "diff"
+
 [[rules]]
 from = "message"
 to = "scope"

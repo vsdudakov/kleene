@@ -70,13 +70,16 @@ pub fn publication_command(command: &str) -> bool {
                     }))
                 || (program == "curl"
                     && rest.iter().any(|s| {
-                        s == "-X"
+                        // A short flag is told by its start: curl takes the value joined to
+                        // it, and `-XPOST`, `-dbody` and `-Ffile=@a` were let through as reads.
+                        s.starts_with("-X")
                             || s.starts_with("--request")
                             || s.starts_with("--data")
-                            || s == "-d"
+                            || s.starts_with("--json")
+                            || s.starts_with("-d")
                             || s.starts_with("--upload")
-                            || s == "-T"
-                            || s == "-F"
+                            || s.starts_with("-T")
+                            || s.starts_with("-F")
                             || s.starts_with("--form")
                     }))
                 || (program == "wget" && rest.iter().any(|s| s.starts_with("--post") || s.starts_with("--method")))
@@ -110,6 +113,25 @@ mod tests {
             }
             .display();
             assert_eq!(LocalOnly.decide(Operation::Command(&wrapper)), Decision::NeedsPublication, "{wrapper}");
+        }
+    }
+
+    #[test]
+    fn curl_sends_with_a_flag_joined_to_its_value_and_reads_without_one() {
+        for command in [
+            "curl -XPOST https://example.invalid",
+            "curl -dbody https://example.invalid",
+            "curl -Ffile=@a https://example.invalid",
+            "curl -Ta.txt https://example.invalid",
+            "curl --json {} https://example.invalid",
+        ] {
+            assert!(crate::tools::read_only::parts(command).is_some(), "{command}");
+            assert_eq!(LocalOnly.decide(Operation::Command(command)), Decision::NeedsPublication, "{command}");
+        }
+        for command in
+            ["curl -fsSL https://example.invalid", "curl -s -D headers.txt -o page.html https://example.invalid"]
+        {
+            assert_eq!(LocalOnly.decide(Operation::Command(command)), Decision::Allowed, "{command}");
         }
     }
 

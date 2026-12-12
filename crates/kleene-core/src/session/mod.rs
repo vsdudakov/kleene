@@ -399,10 +399,15 @@ impl Session {
         // a stage of a larger task already chose (its coordinator's, the reviewer).
         let named = if model_override.is_none() { self.flow_model(flow_name) } else { None };
         let model_override = model_override.or(named.as_deref());
-        let remote_review =
-            flow_name == "review" && unit.is_none() && crate::engine::harness::review::named_pull(task).is_some();
+        // (A pull request's review is a connector's when one is there; without one the review itself
+        // fetches the diff with `gh`.)
+        let connected = self.tools.names().iter().any(|name| name.contains("__"));
+        let remote_review = connected
+            && flow_name == "review"
+            && unit.is_none()
+            && crate::engine::harness::review::named_pull(task).is_some();
         let primitive = if flow_name == "git" || remote_review { "service" } else { flow_name };
-        if primitive == "service" && !self.tools.names().iter().any(|name| name.contains("__")) {
+        if primitive == "service" && !connected {
             return ended(
                 flow_name,
                 Status::Stuck,

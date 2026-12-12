@@ -257,6 +257,17 @@ fn dependency_room(room: usize) -> usize {
     room.saturating_sub(DEPENDENCY_HEADROOM).min(room / 2)
 }
 
+/// Said once to a review whose pull request is not checked out, when it asks for more source.
+const DIFF_ALONE: &str = "The source you asked for cannot be supplied: the pull request's revision is not checked out here, and its diff above is all there is. Finish on the diff alone: keep the findings it establishes, drop those that depend on code you cannot see, and return needs=[].";
+
+/// The room left once the dependencies took theirs, `unspent` of their share being left over: what
+/// they took comes off and nothing else. It was cut to the unspent share and the headroom, so
+/// dependencies that filled their half of a large room left the model the headroom alone: a file it
+/// then asked for did not fit, and the review stopped on the repeated request.
+fn room_after_dependencies(room: usize, unspent: usize) -> usize {
+    room.saturating_sub(dependency_room(room).saturating_sub(unspent))
+}
+
 impl Engine<'_> {
     pub(super) fn collect_review_context(&mut self, run: &mut Run<'_>) -> Result<(), Stop> {
         self.emit(run, Event::ToolStarted { title: "Collect context".into() });
@@ -264,16 +275,43 @@ impl Engine<'_> {
             run.conversation.push_user(&draft);
         }
         if run.no_source.is_some() {
-            if run.all_diff != run.diff {
-                return Err(Stop::Stuck("Remote diff is incomplete and its source is not checked out".into()));
+            // (Reviewed a file at a time, a large pull request's candidates are checked against the
+            // diff of the files they cite: that diff is the only source there is. All 38 files of one
+            // were reviewed, and then the review stopped as "Remote diff is incomplete".)
+            if run.all_diff != run.diff && !run.review_context.initialized {
+                let draft = run.conversation.last_answer().unwrap_or_default().to_string();
+                let cited: Vec<_> = run.all_diff.iter().filter(|f| draft.contains(&f.path)).cloned().collect();
+                let whole = format!(
+                    "The diff of the files the candidates cite (the pull request's source is not checked out; this is all the source there is):\n```diff\n{}```",
+                    super::diff::render(&cited)
+                );
+                if !run.facts.flag("diff.large")
+                    || run.conversation.estimate_tokens() + crate::budget::estimate_tokens(&whole) + 2048
+                        > self.review_prompt_budget()?.prompt_tokens()
+                {
+                    return Err(Stop::Stuck(
+                        "The pull request's diff does not fit one conversation and its source is not checked out here: check it out and review the branch, or name fewer files".into(),
+                    ));
+                }
+                run.conversation.push_user(&whole);
             }
             if !run.review_context.initialized {
                 run.review_context.initialized = true;
                 return Ok(());
             }
-            return Err(Stop::Stuck(
-                "Requested evidence is unavailable: the reviewed revision is not checked out".into(),
-            ));
+            // (More source was asked for and there is none: said once, and the review is finished on
+            // the diff. A pull request of two files stopped here at its first question.)
+            let told = run.conversation.messages().iter().any(|m| m["content"].as_str() == Some(DIFF_ALONE));
+            if told {
+                return Err(Stop::Stuck(
+                    "Requested evidence is unavailable: the reviewed revision is not checked out".into(),
+                ));
+            }
+            run.review_context.pending.clear();
+            run.conversation.push_user(DIFF_ALONE);
+            let view = ToolView::Summary("no more source: the review is finished on the diff".into());
+            self.emit(run, Event::ToolFinished { title: "Collect context".into(), ok: true, view });
+            return Ok(());
         }
         if !run.review_context.initialized && run.all_diff != run.diff {
             let complete = format!(
@@ -325,7 +363,7 @@ impl Engine<'_> {
                 run.conversation,
                 &mut for_dependencies,
             )?;
-            room = room.min(for_dependencies + DEPENDENCY_HEADROOM);
+            room = room_after_dependencies(room, for_dependencies);
             run.review_context.initialized = true;
         }
         let needs = if run.review_context.pending.is_empty() {
@@ -620,6 +658,11 @@ mod tests {
         assert_eq!(dependency_room(400_000), 200_000, "half, of a large room");
         assert_eq!(dependency_room(40_000), 16_000, "never the headroom, of a small one");
         assert_eq!(dependency_room(10_000), 0);
+        // What is left afterwards is the room less what they took.
+        assert_eq!(room_after_dependencies(400_000, 0), 200_000, "they took all of their half");
+        assert_eq!(room_after_dependencies(400_000, 200_000), 400_000, "they took nothing");
+        assert_eq!(room_after_dependencies(400_000, 150_000), 350_000);
+        assert_eq!(room_after_dependencies(40_000, 0), 24_000);
     }
 
     #[test]

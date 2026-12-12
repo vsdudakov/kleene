@@ -9,17 +9,28 @@ use std::time::Duration;
 pub const MOST_ROWS: usize = 4;
 const SPINNER: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
+/// Finished with nothing left to look at: done, or stopped by the person. It leaves the tray, which is
+/// of what is at work (a review's forty agents stayed under the input for the whole session). One
+/// that did not finish stays, for its reason to be read.
+fn gone(status: AgentStatus) -> bool {
+    matches!(status, AgentStatus::Done | AgentStatus::Cancelled)
+}
+
 /// The tray's rows, in order: the main conversation first (row 0, the way
-/// back), then each agent followed by its children. Empty without agents.
+/// back), then each agent followed by its children. Empty without agents. An agent that is done is
+/// not listed ([`gone`]), unless one of its own is still listed.
 pub fn listed(infos: &[AgentInfo], main: AgentId) -> Vec<&AgentInfo> {
-    let top: Vec<&AgentInfo> = infos.iter().filter(|a| a.id != main && a.parent.is_none_or(|p| p == main)).collect();
+    let stays = |a: &AgentInfo| !gone(a.status) || infos.iter().any(|c| c.parent == Some(a.id) && !gone(c.status));
+    let infos: Vec<&AgentInfo> = infos.iter().filter(|a| a.id == main || stays(a)).collect();
+    let top: Vec<&AgentInfo> =
+        infos.iter().copied().filter(|a| a.id != main && a.parent.is_none_or(|p| p == main)).collect();
     if top.is_empty() {
         return Vec::new();
     }
-    let mut out: Vec<&AgentInfo> = infos.iter().filter(|a| a.id == main).collect();
+    let mut out: Vec<&AgentInfo> = infos.iter().copied().filter(|a| a.id == main).collect();
     for parent in top {
         out.push(parent);
-        out.extend(infos.iter().filter(|a| a.parent == Some(parent.id)));
+        out.extend(infos.iter().copied().filter(|a| a.parent == Some(parent.id)));
     }
     out
 }
@@ -160,7 +171,7 @@ mod tests {
     fn rows_fit_the_width_and_children_sit_under_their_parent() {
         let infos = vec![
             agent(1, "main", AgentStatus::Idle, None),
-            agent(2, "review: Review the changes.", AgentStatus::Done, None),
+            agent(2, "review: Review the changes.", AgentStatus::Stuck, None),
             agent(3, "fix: make the check pass", AgentStatus::WaitingForYou, None),
             agent(4, "fix: unit 1", AgentStatus::Running, Some(3)),
         ];
@@ -169,7 +180,7 @@ mod tests {
         assert_eq!(texts.len(), 4);
         assert!(texts[0].starts_with("● ◆ 0 main conversation"), "{}", texts[0]);
         assert!(texts[0].contains("idle") && !texts[0].contains("shown"), "{}", texts[0]);
-        assert!(texts[1].starts_with("  ✓ 1 review: Review the changes."), "{}", texts[1]);
+        assert!(texts[1].contains(" 1 review: Review the changes."), "{}", texts[1]);
         assert!(texts[2].starts_with("❯ ⏸ 2 fix: make the check pass"), "{}", texts[2]);
         assert!(texts[3].starts_with("    ⠋ 3 fix: unit 1"), "{}", texts[3]);
         assert!(texts[1].ends_with("1m 15s · 2 calls · ↓ 1.2k "), "{}", texts[1]);
@@ -184,11 +195,32 @@ mod tests {
 
     #[test]
     fn many_agents_show_four_and_how_many_more() {
-        let infos: Vec<AgentInfo> = (1..=7).map(|i| agent(i, &format!("chat: {i}"), AgentStatus::Done, None)).collect();
+        let infos: Vec<AgentInfo> =
+            (1..=7).map(|i| agent(i, &format!("chat: {i}"), AgentStatus::Running, None)).collect();
         let texts: Vec<String> = rows(&infos, 1, 1, None, 0, 80).iter().map(Line::text).collect();
         assert_eq!(texts.len(), 5);
         assert_eq!(texts[4].trim(), "+3 more");
         let focused: Vec<String> = rows(&infos, 1, 1, Some(6), 0, 80).iter().map(Line::text).collect();
-        assert!(focused.iter().any(|t| t.starts_with("❯ ✓ 6 chat: 7")), "{focused:?}");
+        assert!(focused.iter().any(|t| t.starts_with("❯ ") && t.contains(" 6 chat: 7")), "{focused:?}");
+    }
+
+    #[test]
+    fn an_agent_that_is_done_leaves_the_tray_and_one_that_did_not_finish_stays() {
+        let infos = vec![
+            agent(1, "main", AgentStatus::Idle, None),
+            agent(2, "review: all", AgentStatus::Done, None),
+            agent(3, "review: a.rs", AgentStatus::Done, Some(2)),
+            agent(4, "review: b.rs", AgentStatus::Running, Some(2)),
+            agent(5, "fix: c", AgentStatus::Stuck, None),
+            agent(6, "chat: d", AgentStatus::Cancelled, None),
+        ];
+        let names = |infos: &[AgentInfo]| listed(infos, 1).iter().map(|a| a.id).collect::<Vec<_>>();
+        // (A parent is listed while one of its own is at work.)
+        assert_eq!(names(&infos), [1, 2, 4, 5]);
+        let mut over = infos.clone();
+        over[3].status = AgentStatus::Done;
+        assert_eq!(names(&over), [1, 5]);
+        over[4].status = AgentStatus::Done;
+        assert!(names(&over).is_empty(), "nothing at work: no tray");
     }
 }
