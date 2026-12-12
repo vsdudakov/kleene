@@ -87,7 +87,22 @@ const OUTPUTS: &[&str] = &[
 ];
 /// Generated trees are not source inputs, even if the project forgot to ignore them.
 pub fn generated_path(path: &str) -> bool {
-    path.split('/').any(|part| OUTPUTS.contains(&part) || part == ".slm")
+    !own_settings(path) && path.split('/').any(|part| OUTPUTS.contains(&part) || part == ".slm")
+}
+
+/// What a person writes in a project's `.kleene` folder: its workflows, its commands and its settings.
+/// The rest of the folder is kleene's (runs, sessions, caches). A project's own workflows, asked to be
+/// checked, were refused as "generated output".
+fn own_settings(path: &str) -> bool {
+    let path = path.trim_start_matches("./");
+    let Some(at) = path.split('/').position(|part| part == ".kleene") else { return false };
+    let mut parts = path.split('/');
+    // (Nothing above it is an output folder, and what follows is one of the person's own.)
+    if parts.by_ref().take(at).any(|part| OUTPUTS.contains(&part)) {
+        return false;
+    }
+    parts.next();
+    matches!(parts.next(), Some("flows" | "commands" | "settings.json")) && !parts.any(|part| OUTPUTS.contains(&part))
 }
 /// Ask Git rather than approximate gitignore patterns. Includes tracked inputs
 /// even when an ignore rule matches them, plus non-ignored untracked files.
@@ -149,6 +164,29 @@ fn capture_file(root: &Path, name: &str, files: &mut BTreeMap<String, Entry>) ->
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_project_s_own_workflows_and_settings_are_source_and_the_rest_of_its_folder_is_not() {
+        for own in [
+            ".kleene/flows/callbear/review.toml",
+            ".kleene/flows",
+            "cb/.kleene/flows/a.toml",
+            ".kleene/settings.json",
+            "./.kleene/commands/ship.md",
+        ] {
+            assert!(!super::generated_path(own), "{own}");
+        }
+        for made in [
+            ".kleene/",
+            ".kleene/runs/1/events.jsonl",
+            ".kleene/sessions",
+            "target/.kleene/flows/a.toml",
+            ".kleene/flows/node_modules/x.js",
+            "node_modules/a.js",
+        ] {
+            assert!(super::generated_path(made), "{made}");
+        }
+    }
+
     use super::*;
 
     fn git(root: &Path, args: &[&str]) {

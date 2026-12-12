@@ -23,7 +23,13 @@ impl ChangePlan {
             // A directory is a scope too: a sweep does not know its files beforehand.
             crate::workspace::paths::contained(root, path).map_err(Error)?;
             if crate::artifacts::snapshot::generated_path(path) {
-                return Err(Error(format!("Task scope must name source, not generated output: {path}")));
+                // (The folder as a whole is mostly kleene's own; what a person keeps in it is named.)
+                let hint = if path.trim_end_matches('/').ends_with(".kleene") {
+                    " (a project's own workflows are in .kleene/flows, its settings in .kleene/settings.json: name those)"
+                } else {
+                    ""
+                };
+                return Err(Error(format!("Task scope must name source, not generated output: {path}{hint}")));
             }
         }
         Ok(())
