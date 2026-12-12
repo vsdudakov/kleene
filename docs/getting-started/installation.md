@@ -31,9 +31,22 @@ cargo install --path crates/kleene --locked --force
 
 ## From a release
 
-A tag `v*` is built for macOS (Apple silicon and Intel), Linux (x86-64 and arm64) and Windows
-(x86-64) and published on the [releases page](https://github.com/vsdudakov/kleene/releases) with its
-checksums. Unpack the archive and put `kleene` on your path.
+Download from the [releases page](https://github.com/vsdudakov/kleene/releases):
+
+| System | File | Then |
+| --- | --- | --- |
+| macOS (Apple silicon) | `kleene-<version>-aarch64-apple-darwin.dmg` | Open the image, right-click **Install kleene.command** and choose **Open** |
+| macOS (Intel) | `kleene-<version>-x86_64-apple-darwin.dmg` | The same |
+| Windows | `kleene-<version>-x86_64-pc-windows-msvc.exe` | Rename it `kleene.exe` and put it on your path |
+| Linux (x86-64, arm64) | `kleene-<version>-<target>` | `chmod +x` it, rename it `kleene`, put it on your path |
+
+Each file has its SHA-256 beside it.
+
+!!! note "macOS: an unidentified developer"
+    kleene is not signed with an Apple developer certificate, so macOS asks before it runs the installer.
+    Right-click **Install kleene.command** and choose **Open**; or, after a refusal, allow it in
+    *System Settings → Privacy & Security → Open Anyway*. The installer copies `kleene` to
+    `/usr/local/bin` and takes the download's quarantine mark off it.
 
 ## What it needs
 
