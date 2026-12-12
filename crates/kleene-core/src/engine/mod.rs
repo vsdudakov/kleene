@@ -64,6 +64,13 @@ pub(crate) struct Run<'c> {
     /// Why a reviewed pull request's source is not this checkout, if it is not:
     /// then no local context is gathered.
     pub no_source: Option<String>,
+    /// The instruction files that speak for the reviewed files and are not in the system prompt
+    /// (`CLAUDE.md`, `AGENTS.md` and the like, beside the changed files or in a pull request's own
+    /// repository): `(path, text)`.
+    pub instructions: Vec<(String, String)>,
+    /// What the review is told of the system prompt's project instructions when they are another
+    /// repository's than the reviewed change's.
+    pub instructions_note: Option<&'static str>,
     pub review_report: Option<String>,
     pub review_context: harness::review_context::ReviewContext,
     pub pipeline: Option<pipeline::Pipeline>,
@@ -104,7 +111,7 @@ pub(crate) struct Run<'c> {
 impl Engine<'_> {
     /// Runs `flow` on `task`, appending to `conversation`.
     pub fn run(&mut self, flow: &Flow, conversation: &mut Conversation, task: &str) -> RunResult {
-        self.run_with_intent(flow, conversation, task, None)
+        self.run_with_intent(flow, conversation, task, None, false)
     }
 
     /// Automatic routing supplies intent separately from the original request.
@@ -114,6 +121,7 @@ impl Engine<'_> {
         conversation: &mut Conversation,
         task: &str,
         intent: Option<crate::config::TaskIntent>,
+        publish: bool,
     ) -> RunResult {
         let started = Instant::now();
         let id = run_id(&flow.name);
@@ -136,6 +144,8 @@ impl Engine<'_> {
                 .all(|m| m.read_only),
             reviewing: flow.states.values().any(|s| matches!(s, Step::Harness(crate::flow::Harness::Audit))),
             no_source: None,
+            instructions: Vec::new(),
+            instructions_note: None,
             review_report: None,
             review_context: harness::review_context::ReviewContext::default(),
             pipeline,
@@ -178,6 +188,8 @@ impl Engine<'_> {
         run.facts.set_if("task.changes", changes);
         run.facts.set_if("check.given", run.check.is_some());
         run.facts.set_if("task.operation", operation);
+        // (Whether the result is to be posted is the chooser's reading of the request, never a word in it.)
+        run.facts.set_if("task.publish", publish && self.unit.is_none());
         run.facts.set_if("task.tests", changes && asked.to_lowercase().contains("test"));
         let started_event = Event::RunStarted { run: run.id.clone(), flow: flow.name.clone() };
         self.emit(&mut run, started_event);

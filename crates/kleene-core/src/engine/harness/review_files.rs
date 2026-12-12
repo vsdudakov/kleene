@@ -30,8 +30,9 @@ impl Engine<'_> {
             .map(|(i, file)| {
                 let others: Vec<&str> = names.iter().copied().filter(|n| *n != file.path).collect();
                 let (context, _) = self.context_of(std::slice::from_ref(file), room / 2);
+                let rules = self.instructions_for(run, &[file.path.as_str()]);
                 let text = format!(
-                    "Current workflow step: review/file.\nInputs: the assigned diff and numbered dependency context below.\nAction: review only this file; do not expand finding scope to siblings.\nRequired output: a concise candidate draft, No findings, or exact Need: requests for missing evidence. No tools are available in this step; the host can reopen reading.\n\nTask: {}\n\nThis change touches {} files; review only `{}` here (part {} of {}). The other changed files, reviewed separately: {}.\n\n```diff\n{}```{}",
+                    "Current workflow step: review/file.\nInputs: the assigned diff and numbered dependency context below.\nAction: review only this file; do not expand finding scope to siblings.\nRequired output: a concise candidate draft, No findings, or exact Need: requests for missing evidence. No tools are available in this step; the host can reopen reading.\n\nTask: {}\n\nThis change touches {} files; review only `{}` here (part {} of {}). The other changed files, reviewed separately: {}.\n\n```diff\n{}```{}{rules}",
                     run.task,
                     files.len(),
                     file.path,

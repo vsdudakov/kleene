@@ -36,6 +36,7 @@ pub const FLAGS: &[&str] = &[
     "split.ran",
     "task.asked",
     "task.pull",
+    "task.publish",
     "task.changes",
     "check.given",
     "task.tests",
@@ -94,8 +95,16 @@ const LASTING: &[&str] = &[
 ];
 
 /// Flags set once, when a run starts, that hold to its end.
-const RUN_LONG: &[&str] =
-    &["task.asked", "task.changes", "check.given", "task.tests", "mutants.ran", "task.operation", "state.shown"];
+const RUN_LONG: &[&str] = &[
+    "task.asked",
+    "task.changes",
+    "check.given",
+    "task.tests",
+    "mutants.ran",
+    "task.operation",
+    "task.publish",
+    "state.shown",
+];
 
 pub fn is_known(name: &str) -> bool {
     name == "true"

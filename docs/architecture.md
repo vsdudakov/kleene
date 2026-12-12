@@ -78,8 +78,13 @@ its scope, then the review phase receives the source. Hashes invalidate line
 coverage when the file changes. The model still receives repeated excerpts when
 needed; they are explicitly marked as already inspected.
 
-PR review uses the common MCP state machine with every model state read-only.
-It does not invoke `gh`, fetch a worktree, or assume local source matches the PR.
+A pull request named by its link is reviewed from its diff (`gh pr diff`) with the instruction files of its
+own repository at its base; when the request also asks for it, the validated report is posted as a comment
+through the permission gate, and a review that was not posted is not done
+([ADR 0008](adr/0008-a-review-posts-its-report-when-asked.md)).
+
+PR review through a connected service uses the common MCP state machine with every model state read-only.
+It does not fetch a worktree or assume local source matches the PR.
 Evidence quotes refer to actual MCP replies; the model must explain revision,
 pagination and logical coverage. These checks establish provenance, not semantic
 proof of a finding. Missing required capabilities produce an incomplete result.

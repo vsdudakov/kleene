@@ -215,3 +215,23 @@ fn unrelated_neighboring_projects_are_not_classifier_choices() {
     assert!(mentioned_project("проверь ~/Projects/neighbor", "neighbor"));
     assert!(!mentioned_project("neighboring code", "neighbor"));
 }
+
+#[test]
+fn whether_the_result_is_to_be_posted_is_the_choosers_answer_and_false_when_it_gives_none() {
+    let projects = BTreeMap::from([("current".to_string(), PathBuf::from("/project"))]);
+    let chosen = |arguments: serde_json::Value| {
+        let reply = Reply {
+            tool_calls: vec![ToolCall {
+                id: "choice".into(),
+                name: "choose_flow".into(),
+                arguments: arguments.to_string(),
+            }],
+            ..Reply::default()
+        };
+        parse_choice(&flows(), &reply, &projects).unwrap()
+    };
+    assert!(!chosen(json!({"flow": "review", "project": "current"})).publish);
+    let posted = chosen(json!({"flow": "review", "project": "current", "intent": "read", "publish": true}));
+    assert!(posted.publish, "posting the report leaves the review's intent a read");
+    assert!(system(&flows()).contains("`publish` is true only when the request also asks"));
+}

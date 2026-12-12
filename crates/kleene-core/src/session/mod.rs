@@ -87,6 +87,8 @@ pub struct Session {
     flow_models: BTreeMap<String, Arc<dyn Model>>,
     config: Config,
     routed_intent: Option<crate::config::TaskIntent>,
+    /// The chooser read the request as asking for its result to be posted where it belongs.
+    routed_publish: bool,
     shared: Shared,
     /// This session's name in the write leases.
     holder: u64,
@@ -201,6 +203,7 @@ impl Session {
             flow_models: BTreeMap::new(),
             config,
             routed_intent: None,
+            routed_publish: false,
             shared: shared.clone(),
             holder: shared.next_holder.fetch_add(1, Ordering::Relaxed),
             tools: ToolRegistry::new(providers),
@@ -561,7 +564,13 @@ impl Session {
             access: &mut access,
         };
         let start = conversation.messages().len();
-        let result = engine.run_with_intent(flow, conversation, &task, self.routed_intent.take());
+        let result = engine.run_with_intent(
+            flow,
+            conversation,
+            &task,
+            self.routed_intent.take(),
+            std::mem::take(&mut self.routed_publish) && unit.is_none(),
+        );
         if !self.permissions.hooks.turn_end.is_empty() {
             let env = [("KLEENE_TOOL", "turn_end"), ("KLEENE_TITLE", flow.name.as_str())];
             match crate::hooks::run(&self.permissions.hooks.turn_end, &self.config.root, &env, interrupt) {

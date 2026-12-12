@@ -63,6 +63,9 @@ pub enum Harness {
     /// Checks that a review's findings cite code it was shown, and tells
     /// the model which do not; sets `review.reported` once the report passes.
     Audit,
+    /// Posts the finished review as a comment on the pull request the request names (`gh pr comment`),
+    /// through the permission gate: the one step of a review that writes outside this computer.
+    PublishReview,
     /// Looks in the lines the run added for what must not be committed (a
     /// key, a debugger's stop, a merge mark, a line crediting an AI); sets
     /// `hygiene.clean` or `hygiene.fails`.
@@ -78,7 +81,7 @@ pub enum Harness {
 }
 
 impl Harness {
-    const ALL: [(&'static str, Harness); 21] = [
+    const ALL: [(&'static str, Harness); 22] = [
         ("check", Harness::Check),
         ("gather", Harness::Gather),
         ("context", Harness::Context),
@@ -96,6 +99,7 @@ impl Harness {
         ("mutants", Harness::Mutants),
         ("git_state", Harness::GitState),
         ("audit_review", Harness::Audit),
+        ("publish_review", Harness::PublishReview),
         ("hygiene", Harness::Hygiene),
         ("asset_begin", Harness::AssetBegin),
         ("asset_brief", Harness::AssetBrief),

@@ -67,6 +67,11 @@ The same names are terminal commands (`/review`, `/spike`, `/fix`, `/implement`,
 `/plain`, `/git`, `/service`, `/model3d`, `/texture`, `/picture`, `/optimize`, `/bake`, `/render`, `/unity`) and headless
 subcommands (the artist's seven through `kleene run --flow <name>`). `/review <description>` reviews
 existing logic even with no diff; `/review --base main` selects changes.
+A request that also asks for a pull request's review to be posted ("review <link> and post a comment") ends
+with the report posted as one comment (`gh pr comment`); it is a publication, so in the default mode it needs
+a permission rule, `Shell(gh pr comment:*)`, and a review that could not be posted ends `stuck`. A review reads
+the instruction files (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `.cursorrules`, `.github/copilot-instructions.md`)
+that speak for the changed files; for a pull request named by its link, those of its own repository.
 `kleene mcp` serves Kleene's own tools; it does not run an MCP client request.
 The internal `self-review` stage is used by development tasks. Old workflow
 aliases and local commit/recovery entrypoints have been removed.

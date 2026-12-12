@@ -1,0 +1,52 @@
+# 0008: A review posts its report when the request asks, and reads the reviewed repository's instructions
+
+Status: accepted
+Date: 2026-12-13
+
+## Context
+
+A request is given to exactly one workflow ([0002](0002-the-model-selects-the-workflow.md)). "Review this
+pull request and post a comment with the results" was given to `review`, whose every state only reads: the
+review ran, the comment was never posted, and the run ended `done`. Half of the request was dropped and
+nothing said so.
+
+The same review was of another repository's pull request, by its link. The system prompt carried the
+instruction files of the folder kleene was started in, and none of the pull request's own repository; nor
+were instruction files that lie beside changed files, below the root, read in a checkout.
+
+## Decision
+
+- The chooser's `choose_flow` answer has `publish`: whether the request also asks for the result to be
+  posted where others read it. It is the model's reading of the request in its own language, never a word
+  matched in it. The workflow's intent is unchanged: a review that is posted is still a `read`.
+- `review` has one state that writes outside this computer, `publish` (`harness:publish_review`), entered
+  after `review.reported` when `task.publish` holds. The engine, not the model, composes the command from
+  the link in the request: `gh pr comment <number> --repo <owner/repo> --body-file <report>`. The body is
+  the validated report ([0004](0004-review-drafts-are-not-final-reports.md)), never a draft.
+- The command passes the same gate a model's shell command would. It is a publication: in automatic mode
+  it is refused unless a permission rule allows it (`Shell(gh pr comment:*)`); when kleene asks, the person
+  is asked.
+- A review that was to be posted and was not (no link in the request, a refusal, `gh` failing) ends
+  `stuck` with the reason. The report remains the run's answer.
+- Instruction files are `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`, `GEMINI.md`, `.cursorrules` and
+  `.github/copilot-instructions.md` (`instructions::NAMES`). Before a review, those that lie in a changed
+  file's directory or above it and are not already in the system prompt are put before the review; a
+  per-file review gets those that speak for its file. For a pull request reviewed by its link they are read
+  from its own repository at the base commit (`gh api`), so a change cannot write the rules it is reviewed
+  by, and when that repository is not the checkout here the review is told that the system prompt's
+  instructions are another repository's.
+
+Code: `engine/harness/review_pull.rs`, `instructions.rs`, `session/routing.rs`,
+`flows/developer/review.toml`. Tests: `tests/flows.rs`, `session/routing_tests.rs`.
+
+## Consequences
+
+- With the default automatic mode a comment is posted only after the person has allowed
+  `gh pr comment` by a rule; until then the run says why it stopped and how to allow it.
+- An explicit `/review <link>` does not go through the chooser and posts nothing.
+- A request to post a review of local changes stops as stuck: the pull request of a branch is not looked up.
+- Instruction files that could not be fetched are a warning; the review goes on without them.
+- Rejected: a chain of workflows chosen for one request (`review`, then `service`). It changes routing,
+  history and status for every workflow to serve one sequence.
+- Not measured with a real model: whether choosers set `publish` reliably. The scripted tests establish
+  the execution path only. The `gh` calls were tried by hand against a real pull request (reads only).

@@ -202,6 +202,91 @@ fn a_plain_review_request_uses_the_diff_harness_and_keeps_the_report_for_followu
     assert!(!io.events.iter().any(|e| matches!(e, Event::ToolStarted { title } if title != "Choose workflow")));
 }
 
+/// A repository with `backend/price.rs` committed and then changed, and an instruction file beside it.
+fn changed_backend() -> tempfile::TempDir {
+    let tmp = tempfile::tempdir().unwrap();
+    fs::create_dir_all(tmp.path().join("backend")).unwrap();
+    fs::write(tmp.path().join("backend/price.rs"), "pub fn price() -> u32 { 10 }\n").unwrap();
+    fs::write(tmp.path().join("backend/AGENTS.md"), "Prices are whole cents, never floats.\n").unwrap();
+    fs::write(tmp.path().join("frontend.md"), "unrelated\n").unwrap();
+    for args in [
+        vec!["init", "-q"],
+        vec!["add", "."],
+        vec![
+            "-c",
+            "user.name=test",
+            "-c",
+            "user.email=test@example.test",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "initial",
+        ],
+    ] {
+        assert!(std::process::Command::new("git").args(args).current_dir(tmp.path()).status().unwrap().success());
+    }
+    fs::write(tmp.path().join("backend/price.rs"), "pub fn price() -> u32 { 12 }\n").unwrap();
+    tmp
+}
+
+#[test]
+fn a_review_that_was_to_be_posted_and_could_not_be_is_not_done_and_keeps_its_report() {
+    let tmp = changed_backend();
+    let (mut session, seen) = session(
+        tmp.path(),
+        "true",
+        vec![
+            Reply {
+                tool_calls: vec![call(
+                    "route",
+                    "choose_flow",
+                    &json!({"flow": "review", "project": "current", "intent": "read", "publish": true}),
+                )],
+                ..Reply::default()
+            },
+            Reply { content: r#"{"changes_only":true}"#.into(), ..Reply::default() },
+            Reply { content: "No findings.".into(), ..Reply::default() },
+            report(json!([]), json!([])),
+        ],
+    );
+    let mut io = Recorder::default();
+    let result =
+        session.run("auto", "review my changes and post the result as a comment", &mut io, &Interrupt::default());
+    assert_eq!(result.flow, "review");
+    assert_eq!(result.status, Status::Stuck, "{result:?}");
+    let reason = result.reason.clone().unwrap_or_default();
+    assert!(reason.contains("its comment was not posted") && reason.contains("names no pull request"), "{reason}");
+    assert!(result.answer.contains("No confirmed findings."), "the report is still the answer: {result:?}");
+    assert!(io.events.iter().any(|e| matches!(e, Event::ToolFinished { title, ok: false, .. } if title == "Comment")));
+    // The instruction file beside the changed file went before the review, under its path.
+    let seen = seen.lock().unwrap();
+    let analysis = seen[2].messages.iter().filter_map(|m| m["content"].as_str()).collect::<Vec<_>>().join("\n");
+    assert!(analysis.contains("## From backend/AGENTS.md\nPrices are whole cents, never floats."), "{analysis}");
+}
+
+#[test]
+fn a_review_nobody_asked_to_post_posts_nothing() {
+    let tmp = changed_backend();
+    let (mut session, _) = session(
+        tmp.path(),
+        "true",
+        vec![
+            Reply {
+                tool_calls: vec![call("route", "choose_flow", &json!({"flow": "review", "project": "current"}))],
+                ..Reply::default()
+            },
+            Reply { content: r#"{"changes_only":true}"#.into(), ..Reply::default() },
+            Reply { content: "No findings.".into(), ..Reply::default() },
+            report(json!([]), json!([])),
+        ],
+    );
+    let mut io = Recorder::default();
+    let result = session.run("auto", "review my changes", &mut io, &Interrupt::default());
+    assert_eq!(result.status, Status::Done, "{result:?}");
+    assert!(!io.events.iter().any(|e| matches!(e, Event::ToolStarted { title } if title == "Comment")));
+}
+
 #[test]
 fn automatic_routing_uses_the_models_choice_instead_of_request_keywords() {
     let tmp = tempfile::tempdir().unwrap();

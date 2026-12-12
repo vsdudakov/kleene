@@ -59,6 +59,12 @@ step = "harness:review_files"
 [states.validate]
 step = "harness:audit_review"
 
+# The request also asked for the review to be posted: the finished report becomes a comment on the
+# pull request it names (`gh pr comment`, after the permission gate). A review that was to be posted
+# and was not ends stuck, with the reason, and never done.
+[states.publish]
+step = "harness:publish_review"
+
 # A pull request named by its link: its diff is fetched (`gh`), and that is the review's scope.
 [[rules]]
 from = "message"
@@ -126,6 +132,11 @@ to = "collect_context"
 
 [[rules]]
 from = "files"
+when = "review.reported & task.publish"
+to = "publish"
+
+[[rules]]
+from = "files"
 when = "review.reported"
 to = "done"
 
@@ -149,9 +160,18 @@ to = "collect_context"
 
 [[rules]]
 from = "validate"
+when = "review.reported & task.publish"
+to = "publish"
+
+[[rules]]
+from = "validate"
 when = "review.reported"
 to = "done"
 
 [[rules]]
 from = "validate"
 to = "stuck"
+
+[[rules]]
+from = "publish"
+to = "done"

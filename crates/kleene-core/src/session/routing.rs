@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 const BEFORE: &str = "Classify the latest request in its original language into exactly one workflow.";
 /// And after them.
 const AFTER: &str = "Recent conversation resolves references but does not authorize repeating work. Questions about a previous result are chat; choose review again only when asked to perform a new review. A missing report is not permission to rerun. `remembered` is what the person asked to keep: where it says how a kind of request is to be read, read it so.\n\
+`publish` is true only when the request also asks for the workflow's result to be posted where others read it (a comment on the pull request it names); a request for the result alone is false, and so is one that only mentions comments. The intent stays the workflow's own.\n\
 Return exactly one choose_flow call, with the intent the workflow names; where it names none, the one the work is (change, operation or read). Do not execute the task.";
 
 /// The instructions for choosing among `flows` (those that say when they are chosen), by their categories.
@@ -49,6 +50,9 @@ struct Choice {
     project: String,
     #[serde(default)]
     intent: Option<crate::config::TaskIntent>,
+    /// The request also asks for the result to be posted (a review's report as a comment on its pull request).
+    #[serde(default)]
+    publish: bool,
 }
 
 impl Session {
@@ -106,6 +110,7 @@ impl Session {
             Ok(choice) => {
                 let named = flows.iter().find(|f| f.name == choice.flow).and_then(intent_of);
                 self.routed_intent = Some(choice.intent.or(named).unwrap_or(crate::config::TaskIntent::Read));
+                self.routed_publish = choice.publish;
                 routed.emit(Event::Note { tone: Tone::Info, text: format!("Workflow: {}", choice.flow) });
                 // Do not reset an interrupt raised while the classifier was finishing.
                 if interrupt.is_raised() {
@@ -123,6 +128,7 @@ impl Session {
             }
         };
         self.routed_intent = None;
+        self.routed_publish = false;
         add_stats(&mut result.stats, &stats);
         if result.flow == "chat" {
             // The chat run already persisted its own usage; add only the classifier.
@@ -271,6 +277,7 @@ fn choose(
             "properties": {
                 "flow": {"type": "string", "enum": flows.iter().map(|f| f.name.as_str()).collect::<Vec<_>>()},
                 "intent": {"type": "string", "enum": ["change", "operation", "read"]},
+                "publish": {"type": "boolean", "description": "The request also asks to post the result where others read it."},
                 "project": {"type": "string", "enum": projects.keys().collect::<Vec<_>>()}
             }}
     }}]);

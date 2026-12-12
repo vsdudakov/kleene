@@ -323,9 +323,13 @@ impl Engine<'_> {
     }
 
     pub(super) fn gather_context(&mut self, run: &mut Run<'_>) {
+        self.gather_instructions(run);
+        let reviewed: Vec<String> = run.diff.iter().map(|f| f.path.clone()).collect();
+        let rules = self.instructions_for(run, &reviewed.iter().map(String::as_str).collect::<Vec<_>>());
         self.emit(run, Event::ToolStarted { title: "Context".into() });
         if run.no_source.is_some() {
             run.draft.get_or_insert_with(String::new).push_str(FOREIGN_SOURCE);
+            run.draft.get_or_insert_with(String::new).push_str(&rules);
             let view = ToolView::Summary("the pull request's source is not checked out here".into());
             self.emit(run, Event::ToolFinished { title: "Context".into(), ok: true, view });
             // (A diff that one prompt does not hold is reviewed a file at a time, here as anywhere:
@@ -365,6 +369,7 @@ impl Engine<'_> {
         if let Some(block) = block {
             run.draft.get_or_insert_with(String::new).push_str(&block);
         }
+        run.draft.get_or_insert_with(String::new).push_str(&rules);
         // Selection is only a prompt budget, never a reduction of review scope.
         // Even a small change needs separate prompts if any hunks were omitted.
         if self.unit.is_none()

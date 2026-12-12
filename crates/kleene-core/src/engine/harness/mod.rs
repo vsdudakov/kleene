@@ -13,6 +13,7 @@ mod hygiene;
 pub mod review;
 pub(super) mod review_context;
 mod review_files;
+mod review_pull;
 mod review_report;
 pub use crate::project::search;
 mod split;
@@ -88,6 +89,7 @@ impl Engine<'_> {
                 Ok(())
             }
             Harness::Audit => self.audit_review(run),
+            Harness::PublishReview => self.publish_review(run),
             Harness::Hygiene => {
                 self.hygiene(run);
                 Ok(())

@@ -1,11 +1,14 @@
-//! Project instructions: `CLAUDE.md` and `AGENTS.md` files, put into the
-//! system prompt within a budget. A file that does not fit is condensed to
+//! Project instructions: `CLAUDE.md`, `AGENTS.md` and the files other agents read for the same
+//! purpose ([`NAMES`]), put into the system prompt within a budget; those that lie beside the files
+//! of a review, or in the repository of a pull request reviewed by its link, go before the review. A file that does not fit is condensed to
 //! its headings and the start of each section, with a note to read the rest.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
-const NAMES: &[&str] = &["CLAUDE.md", "AGENTS.md"];
+/// The files that hold a project's instructions for an agent, by the names agents read them under.
+pub const NAMES: &[&str] =
+    &["CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", "GEMINI.md", ".cursorrules", ".github/copilot-instructions.md"];
 /// The least of a section's text kept when condensing.
 const SECTION_FLOOR: usize = 80;
 
@@ -42,12 +45,69 @@ pub fn section(files: &[PathBuf], root: &Path, budget: usize) -> String {
         })
         .filter(|(_, t)| !t.trim().is_empty())
         .collect();
+    let parts = parts(&texts, budget);
+    if parts.is_empty() {
+        return String::new();
+    }
+    format!("# Project instructions\n\n{parts}")
+}
+
+/// `(name, text)` instruction files as one text of at most `budget` characters, each under its name;
+/// one that does not fit its share is condensed.
+pub fn parts(texts: &[(String, String)], budget: usize) -> String {
+    let texts: Vec<&(String, String)> = texts.iter().filter(|(_, t)| !t.trim().is_empty()).collect();
     if texts.is_empty() || budget == 0 {
         return String::new();
     }
     let share = budget / texts.len();
-    let parts: Vec<String> = texts.iter().map(|(name, text)| file_part(name, text, share)).collect();
-    format!("# Project instructions\n\n{}", parts.join("\n\n"))
+    texts.iter().map(|(name, text)| file_part(name, text, share)).collect::<Vec<_>>().join("\n\n")
+}
+
+/// The directory an instruction file at the repository path `path` speaks for (`""` is the root), or
+/// `None` when `path` is no instruction file.
+pub fn governs(path: &str) -> Option<&str> {
+    NAMES.iter().find_map(|name| {
+        let dir = path.strip_suffix(name)?;
+        (dir.is_empty() || dir.ends_with('/')).then_some(dir)
+    })
+}
+
+/// Whether the instruction file at `path` speaks for `file`: it lies in the file's directory or one above it.
+pub fn applies(path: &str, file: &str) -> bool {
+    governs(path).is_some_and(|dir| file.starts_with(dir))
+}
+
+/// The instruction files in the checkout at `root` that lie beside `changed` files or above them,
+/// the outermost first: `(path from the root, text)`. Those in `known` (already in the system
+/// prompt) are left out.
+pub fn beside(root: &Path, changed: &[String], known: &[PathBuf]) -> Vec<(String, String)> {
+    let mut dirs = std::collections::BTreeSet::from([String::new()]);
+    for file in changed {
+        let mut dir = String::new();
+        let mut parts: Vec<&str> = file.split('/').collect();
+        parts.pop();
+        for part in parts {
+            dir.push_str(part);
+            dir.push('/');
+            dirs.insert(dir.clone());
+        }
+    }
+    let mut out = Vec::new();
+    for dir in dirs {
+        for name in NAMES {
+            let shown = format!("{dir}{name}");
+            let full = root.join(&shown);
+            if known.contains(&full) {
+                continue;
+            }
+            if let Ok(text) = fs::read_to_string(&full)
+                && !text.trim().is_empty()
+            {
+                out.push((shown, text));
+            }
+        }
+    }
+    out
 }
 
 fn file_part(name: &str, text: &str, room: usize) -> String {
@@ -119,6 +179,36 @@ mod tests {
         let found = candidates(root, &root.join("crates/app"), Some(&root.join("user.md")));
         let names: Vec<String> = found.iter().map(|p| p.strip_prefix(root).unwrap().display().to_string()).collect();
         assert_eq!(names, ["user.md", "CLAUDE.md", "crates/app/AGENTS.md"]);
+    }
+
+    #[test]
+    fn an_instruction_file_speaks_for_its_directory_and_below_under_any_agents_name() {
+        assert_eq!(governs("AGENTS.md"), Some(""));
+        assert_eq!(governs("backend/CLAUDE.md"), Some("backend/"));
+        assert_eq!(governs(".github/copilot-instructions.md"), Some(""));
+        assert_eq!(governs("docs/NOT_AGENTS.md"), None);
+        assert_eq!(governs("README.md"), None);
+        assert!(applies("backend/CLAUDE.md", "backend/app/main.py"));
+        assert!(applies("GEMINI.md", "backend/app/main.py"));
+        assert!(!applies("frontend/AGENTS.md", "backend/app/main.py"));
+        assert!(!applies("back/AGENTS.md", "backend/app/main.py"));
+    }
+
+    #[test]
+    fn the_files_beside_a_change_are_found_from_the_root_down_without_those_already_known() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        fs::create_dir_all(root.join("backend/app")).unwrap();
+        fs::create_dir_all(root.join("frontend")).unwrap();
+        fs::write(root.join("CLAUDE.md"), "root").unwrap();
+        fs::write(root.join(".cursorrules"), "cursor").unwrap();
+        fs::write(root.join("backend/AGENTS.md"), "backend").unwrap();
+        fs::write(root.join("backend/app/GEMINI.md"), " \n").unwrap();
+        fs::write(root.join("frontend/AGENTS.md"), "frontend").unwrap();
+        let found = beside(root, &["backend/app/main.py".into()], &[root.join("CLAUDE.md")]);
+        assert_eq!(found, [(".cursorrules".into(), "cursor".into()), ("backend/AGENTS.md".into(), "backend".into())]);
+        assert_eq!(parts(&found, 1_000), "## From .cursorrules\ncursor\n\n## From backend/AGENTS.md\nbackend");
+        assert_eq!(parts(&[], 1_000), "");
     }
 
     #[test]
