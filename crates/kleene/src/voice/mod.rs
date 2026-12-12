@@ -49,7 +49,8 @@ pub struct Setup {
 
 enum Msg {
     Piece(Vec<f32>, f32),
-    Played,
+    /// All given was played; with how many sounds had been given by then, where the speakers count them.
+    Played(Option<u64>),
     /// Sound is about to be given to be played (sent before it is given, so before its `Played`).
     Given,
     /// The speaker has given all of this utterance to be played.
@@ -192,15 +193,24 @@ struct Sounding {
     idle: bool,
     /// The utterance all of which has been given, and not yet all played.
     queued: Option<u64>,
+    /// How many sounds were given to be played.
+    given: u64,
 }
 
 impl Sounding {
     fn given(&mut self) {
         self.idle = false;
+        self.given += 1;
     }
 
     /// All given was played. `true`: the utterance being said (`saying`) has been said.
-    fn played(&mut self, saying: u64) -> bool {
+    /// `of`: how many sounds the speakers had been given when they fell silent, where they count them.
+    /// Fewer than were told here: it is the end of an earlier sound, told while the next was on its way
+    /// to the speakers, and that one still sounds.
+    fn played(&mut self, saying: u64, of: Option<u64>) -> bool {
+        if of.is_some_and(|of| of < self.given) {
+            return false;
+        }
         self.idle = true;
         self.queued.take() == Some(saying)
     }
@@ -268,6 +278,10 @@ fn work(
     let app = ear::built(&setup.dir)?;
     log("loading the recognition…");
     let mut hearing = hear::Hearing::start(&setup.model, &setup.dir)?;
+    // (Turned off while the model loaded: the server is stopped here, and the microphone is not opened.)
+    if closed.load(Ordering::SeqCst) {
+        return Ok(());
+    }
     log("opening the microphone…");
     let shared = Arc::new(Shared::default());
     shared.line.store(NO_LINE, Ordering::Relaxed);
@@ -291,8 +305,13 @@ fn work(
                 heard_by.last_voice.store(started.elapsed().as_millis() as u64, Ordering::Relaxed);
             }
         }
+        #[cfg(target_os = "macos")]
         FromEar::Played => {
-            let _ = mic.send(Msg::Played);
+            let _ = mic.send(Msg::Played(None));
+        }
+        #[cfg(not(target_os = "macos"))]
+        FromEar::Played(given) => {
+            let _ = mic.send(Msg::Played(Some(given)));
         }
         FromEar::Gone(why) => {
             let _ = mic.send(Msg::EarGone(why));
@@ -312,21 +331,25 @@ fn work(
         });
         for (utterance, text) in to_say {
             let current = || mouth_shared.saying() == utterance;
-            for sentence in mouth.sentences(&text) {
-                if !current() {
-                    break;
-                }
-                if let Ok(samples) = mouth.speak(&sentence, &dir)
-                    && !samples.is_empty()
-                {
+            let sentences = mouth.sentences(&text);
+            let failed = utter(
+                &sentences,
+                current,
+                |sentence| mouth.speak(sentence, &dir),
+                |samples| {
                     // (Under the lock a cut takes: an utterance cut short while this sentence was made is not given.)
                     mouth_shared.give(utterance, || {
                         if let Some(ear) = mouth_ear.upgrade() {
                             let _ = mouth_own.send(Msg::Given);
-                            ear.play(&samples);
+                            ear.play(samples);
                         }
                     });
-                }
+                },
+            );
+            // (Once for the utterance, not for each of its sentences: what was not heard is on the screen.)
+            if let Some(why) = failed {
+                let _ =
+                    mouth_say.send(Heard::Log { kind: "error", text: format!("it could not say this aloud ({why})") });
             }
             if current() && mouth_own.send(Msg::Queued(utterance)).is_err() {
                 return;
@@ -340,6 +363,7 @@ fn work(
     if closed.load(Ordering::SeqCst) {
         return Ok(());
     }
+    sounding.given();
     ear.play(&speak::sound(Sound::Ready));
     let _ = say.send(Heard::Ready);
     let ended = loop {
@@ -367,8 +391,8 @@ fn work(
                     talk.spoken(&mut out, now);
                 }
             }
-            Ok(Msg::Played) => {
-                if sounding.played(shared.saying()) {
+            Ok(Msg::Played(of)) => {
+                if sounding.played(shared.saying(), of) {
                     talk.spoken(&mut out, now);
                 }
             }
@@ -398,6 +422,31 @@ fn work(
     shared.cancel(|| ear.hush());
     drop(ear);
     ended
+}
+
+/// Says the sentences of an utterance for as long as it is `current`: each is made into sound by `speak` and
+/// given to be played by `give`. One that could not be made is passed over, and the rest are still said;
+/// why the first of them could not is returned.
+fn utter(
+    sentences: &[String],
+    current: impl Fn() -> bool,
+    mut speak: impl FnMut(&str) -> Result<Vec<f32>, String>,
+    mut give: impl FnMut(&[f32]),
+) -> Option<String> {
+    let mut failed = None;
+    for sentence in sentences {
+        if !current() {
+            break;
+        }
+        match speak(sentence) {
+            Ok(samples) if !samples.is_empty() => give(&samples),
+            Ok(_) => {}
+            Err(why) => {
+                failed.get_or_insert(why);
+            }
+        }
+    }
+    failed
 }
 
 /// A text said into a sound file (16-bit mono WAV), by the voice that would say it aloud: to hear what a voice
@@ -451,27 +500,27 @@ mod tests {
     fn an_utterance_is_said_when_its_last_sound_ended_before_it_was_told_all_was_given() {
         // (The sound ready, long played; then one sentence, played to its end before `Queued` came.)
         let mut sounding = Sounding::default();
-        assert!(!sounding.played(0));
+        assert!(!sounding.played(0, None));
         sounding.given();
-        assert!(!sounding.played(0), "nothing was told to be all given yet");
+        assert!(!sounding.played(0, None), "nothing was told to be all given yet");
         assert!(sounding.queued(0, 0), "said: the notice that it was played came first");
-        assert!(!sounding.played(0), "and is said once");
+        assert!(!sounding.played(0, None), "and is said once");
     }
 
     #[test]
     fn an_utterance_is_not_said_by_the_end_of_a_sound_played_before_its_own() {
         let mut sounding = Sounding::default();
         // (The ready sound ended; a sentence is given and still sounds when all is given.)
-        assert!(!sounding.played(0));
+        assert!(!sounding.played(0, None));
         sounding.given();
         assert!(!sounding.queued(0, 0), "its sound has not ended");
-        assert!(sounding.played(0));
+        assert!(sounding.played(0, None));
         // (A pause between two sentences is not the end either.)
         sounding.given();
-        assert!(!sounding.played(0));
+        assert!(!sounding.played(0, None));
         sounding.given();
         assert!(!sounding.queued(0, 0));
-        assert!(sounding.played(0));
+        assert!(sounding.played(0, None));
     }
 
     #[test]
@@ -479,10 +528,45 @@ mod tests {
         let mut sounding = Sounding::default();
         sounding.given();
         assert!(!sounding.queued(0, 1));
-        assert!(!sounding.played(1));
+        assert!(!sounding.played(1, None));
         sounding.given();
-        assert!(!sounding.played(1));
+        assert!(!sounding.played(1, None));
         assert!(!sounding.queued(0, 1), "played before told, and cut short meanwhile");
+    }
+
+    #[test]
+    fn the_end_of_an_earlier_sound_told_after_the_next_was_given_does_not_say_the_utterance() {
+        // (Where the speakers count what they are given. The ready sound is the first; a sentence is told
+        // here as given, and the ready sound ends before the sentence has reached the speakers.)
+        let mut sounding = Sounding::default();
+        sounding.given();
+        sounding.given();
+        assert!(!sounding.played(0, Some(1)), "the ready sound's end");
+        assert!(!sounding.queued(0, 0), "the sentence still sounds");
+        assert!(sounding.played(0, Some(2)), "its own end");
+        // (And as before where its end is told first.)
+        sounding.given();
+        assert!(!sounding.played(0, Some(2)), "an earlier end, late");
+        assert!(!sounding.played(0, Some(3)));
+        assert!(sounding.queued(0, 0));
+    }
+
+    #[test]
+    fn a_sentence_that_could_not_be_said_is_told_once_and_the_rest_are_still_said() {
+        let sentences: Vec<String> = ["one", "two", "three", "four"].map(String::from).into();
+        let mut given = Vec::new();
+        let speak = |sentence: &str| match sentence {
+            "one" => Err("no speech".to_string()),
+            "three" => Err("another reason".to_string()),
+            "four" => Ok(Vec::new()),
+            _ => Ok(vec![0.5; 3]),
+        };
+        let failed = utter(&sentences, || true, speak, |samples| given.push(samples.len()));
+        assert_eq!(failed.as_deref(), Some("no speech"), "the first reason, once");
+        assert_eq!(given, [3], "the sentence that could be said was");
+        assert_eq!(utter(&sentences[1..2], || true, speak, |_| {}), None);
+        // (An utterance cut short is neither made nor an error.)
+        assert_eq!(utter(&sentences, || false, |_| unreachable!(), |_| unreachable!()), None);
     }
 
     #[test]
@@ -587,7 +671,10 @@ mod tests {
         let ear = ear::open(&app, move |said| {
             let _ = tx.send(match said {
                 FromEar::Mic(samples) => samples.len(),
+                #[cfg(target_os = "macos")]
                 FromEar::Played => 0,
+                #[cfg(not(target_os = "macos"))]
+                FromEar::Played(_) => 0,
                 // (Its end, once the test has let go of it.)
                 FromEar::Gone(_) => return,
             });

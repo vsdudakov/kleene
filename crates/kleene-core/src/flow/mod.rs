@@ -437,6 +437,10 @@ fn step_of(s: &RawState, known: &Known<'_>) -> Result<Step, String> {
             format!("no harness step `{h}` (there are {})", names.join(", "))
         });
     }
+    // Only a model step is told a prompt: on any other it would be read by nothing.
+    if s.prompt.is_some() && matches!(s.step.as_str(), "person" | "handoff") {
+        return Err(format!("a {} step takes no `prompt`", s.step));
+    }
     match s.step.as_str() {
         "model" => model_step(s, known).map(Step::Model),
         "person" => s.ask.clone().map(|ask| Step::Person { ask }).ok_or_else(|| "a person step needs `ask`".into()),
@@ -545,7 +549,8 @@ fn shape_problems(start: &str, states: &BTreeMap<String, Step>, rules: &[Rule]) 
 }
 
 /// The rules that can be taken: of each state, those up to its first
-/// unconditional one ([`Flow::next`] takes the first that holds).
+/// unconditional one ([`Flow::next`] takes the first that holds). A condition
+/// that plainly always holds (`x | !x`) is unconditional too.
 fn live_rules(rules: &[Rule]) -> Vec<&Rule> {
     let mut closed: BTreeSet<&str> = BTreeSet::new();
     let mut live = Vec::new();
@@ -553,12 +558,58 @@ fn live_rules(rules: &[Rule]) -> Vec<&Rule> {
         if closed.contains(r.from.as_str()) {
             continue;
         }
-        if matches!(&r.when, Expr::Fact(name) if name == "true") {
+        if always_holds(&r.when) {
             closed.insert(&r.from);
         }
         live.push(r);
     }
     live
+}
+
+/// Whether `e` holds whatever the facts are, as far as its form shows: `true`,
+/// a condition joined by `|` with its own negation, and what `&`, `|` and `!`
+/// make of those. Not a solver: a tautology of another form is not seen.
+fn always_holds(e: &Expr) -> bool {
+    match e {
+        Expr::Fact(name) => name == "true",
+        Expr::Compare(..) => false,
+        Expr::Not(e) => never(e),
+        Expr::And(a, b) => always_holds(a) && always_holds(b),
+        Expr::Or(a, b) => always_holds(a) || always_holds(b) || opposite(a, b),
+    }
+}
+
+/// Whether `e` plainly never holds: the mirror of [`always_holds`].
+fn never(e: &Expr) -> bool {
+    match e {
+        Expr::Fact(_) | Expr::Compare(..) => false,
+        Expr::Not(e) => always_holds(e),
+        Expr::And(a, b) => never(a) || never(b) || opposite(a, b),
+        Expr::Or(a, b) => never(a) && never(b),
+    }
+}
+
+/// Whether exactly one of the two holds: one is the other negated, or they
+/// compare one counter with one number by opposite operators.
+fn opposite(a: &Expr, b: &Expr) -> bool {
+    use expr::Op;
+    match (a, b) {
+        (Expr::Not(n), other) | (other, Expr::Not(n)) if **n == *other => true,
+        (Expr::Compare(name, op, n), Expr::Compare(other, against, m)) => {
+            name == other
+                && n == m
+                && matches!(
+                    (op, against),
+                    (Op::Lt, Op::Ge)
+                        | (Op::Ge, Op::Lt)
+                        | (Op::Le, Op::Gt)
+                        | (Op::Gt, Op::Le)
+                        | (Op::Eq, Op::Ne)
+                        | (Op::Ne, Op::Eq)
+                )
+        }
+        _ => false,
+    }
 }
 
 fn reachable<'a>(start: &'a str, rules: &[&'a Rule]) -> BTreeSet<&'a str> {
@@ -746,6 +797,52 @@ mod tests {
         to = "done""#,
         );
         assert!(problems(&dead_entry).contains("state `edit` cannot be reached from `check`"));
+    }
+
+    #[test]
+    fn an_end_behind_a_condition_that_always_holds_is_no_way_out() {
+        let shadowed = r#"
+            name = "t"
+            system = "fix.md"
+            start = "check"
+            [states.check]
+            step = "harness:check"
+            [[rules]]
+            from = "check"
+            when = "WHEN"
+            to = "check"
+            [[rules]]
+            from = "check"
+            to = "done"
+        "#;
+        for when in [
+            "check.passes | !check.passes",
+            "!check.passes | check.passes",
+            "check.fails | (check.passes | !check.passes)",
+            "turns < 3 | turns >= 3",
+            "turns == 3 || turns != 3",
+            "!(check.passes & !check.passes)",
+            "(check.passes | !check.passes) & true",
+        ] {
+            let found = problems(&shadowed.replace("WHEN", when));
+            assert!(found.contains("state `check` has no path to `done` or `stuck`"), "{when}: {found}");
+        }
+        // Conditions that only look alike leave the second rule live.
+        for when in ["check.passes | !check.fails", "turns < 3 | turns >= 4", "check.passes & !check.passes"] {
+            check(&shadowed.replace("WHEN", when)).unwrap_or_else(|e| panic!("{when}: {e}"));
+        }
+    }
+
+    #[test]
+    fn a_prompt_on_a_person_or_a_handoff_step_is_refused_by_name() {
+        let asked = format!(
+            "{GOOD}\n[states.ask]\nstep = \"person\"\nask = \"Which one?\"\nprompt = \"fix.md\"\n[[rules]]\nfrom = \"ask\"\nto = \"done\"\n"
+        );
+        assert!(problems(&asked).contains("state `ask`: a person step takes no `prompt`"), "{}", problems(&asked));
+        let passed = asked.replace("step = \"person\"\nask = \"Which one?\"", "step = \"handoff\"");
+        assert!(problems(&passed).contains("state `ask`: a handoff step takes no `prompt`"), "{}", problems(&passed));
+        // The model step keeps its prompt.
+        check(&GOOD.replace("step = \"model\"", "step = \"model\"\nprompt = \"fix.md\"")).unwrap();
     }
 
     #[test]

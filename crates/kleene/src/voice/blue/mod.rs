@@ -132,3 +132,28 @@ pub fn rules(file: &Path) -> Vec<String> {
         Err(e) => vec![format!("{}: {e}; the rules this program came with are used.", file.display())],
     }
 }
+
+#[cfg(test)]
+mod twice {
+    /// The voice is turned off and on in one run of kleene: it loads again and speaks again. Needs the
+    /// voice's model in `~/.cache/kleene/voice/blue`: `cargo test -p kleene loaded_twice -- --ignored`.
+    #[test]
+    #[ignore = "needs the voice's model"]
+    fn the_voice_is_loaded_twice_in_one_process_and_speaks_both_times() {
+        let home = std::path::PathBuf::from(std::env::var("HOME").unwrap());
+        let dir = home.join(".cache/kleene/voice/blue");
+        let print = concat!(env!("CARGO_MANIFEST_DIR"), "/voices/default.json");
+        for round in 0..2 {
+            let handle = std::thread::spawn({
+                let dir = dir.clone();
+                move || {
+                    let mut voice = super::Voice::load(&dir, print.as_ref(), 1.1, 0.0, &mut |_| {})
+                        .unwrap_or_else(|why| panic!("round {round}: {why}"));
+                    let (samples, _) = voice.say("Привет.").unwrap_or_else(|why| panic!("round {round}: {why}"));
+                    assert!(samples.len() > 1000, "round {round}");
+                }
+            });
+            handle.join().unwrap();
+        }
+    }
+}

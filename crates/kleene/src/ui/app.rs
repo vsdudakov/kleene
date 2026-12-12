@@ -210,6 +210,23 @@ impl App {
             self.model.clone_from(&model);
             self.agents.send(main, Command::SetModel { model });
         }
+        // (Asked how it goes while agents work in the background: kleene knows, the model does not.)
+        let working = self
+            .agents
+            .list()
+            .iter()
+            .filter(|a| a.id != main && matches!(a.status, AgentStatus::Running | AgentStatus::Queued))
+            .count();
+        if working > 0 && voice::talk::asks_how(text) && self.ui.entry(main).or_default().busy.is_none() {
+            self.print(&render::user(text))?;
+            let answer = voice::talk::background(working);
+            self.say(&answer)?;
+            self.voice_turn = false;
+            if let Some(voice) = &self.voice {
+                voice.result("done", &answer);
+            }
+            return Ok(());
+        }
         let task = format!("{text}\n\n[{}]", voice::talk::SPOKEN);
         if self.ui.entry(main).or_default().busy.is_some() {
             self.ui.entry(main).or_default().queued.push((task, text.to_string()));

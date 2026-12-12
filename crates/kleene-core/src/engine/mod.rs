@@ -395,8 +395,8 @@ fn run_id(flow: &str) -> String {
 /// Writes one trajectory as `dir/name`, whole or not at all: the text goes
 /// to a temporary file beside it and is renamed. A record already there is
 /// kept as it is; a file there that is not JSON (a write the disk cut short)
-/// is replaced. Something of the wrong kind in the way is an error, not a
-/// saved record.
+/// is replaced. Something of the wrong kind in the way, or a file there that
+/// cannot be read, is an error, not a saved record.
 fn save_trajectory(dir: &std::path::Path, name: &str, text: &str) -> Result<(), String> {
     if dir.exists() && !dir.is_dir() {
         return Err(format!("`{}` is not a directory", dir.display()));
@@ -406,9 +406,12 @@ fn save_trajectory(dir: &std::path::Path, name: &str, text: &str) -> Result<(), 
     if target.is_dir() {
         return Err(format!("`{}` is a directory", target.display()));
     }
-    let kept = std::fs::read(&target).is_ok_and(|kept| serde_json::from_slice::<serde_json::Value>(&kept).is_ok());
-    if kept {
-        return Ok(());
+    match std::fs::read(&target) {
+        Ok(kept) if serde_json::from_slice::<serde_json::Value>(&kept).is_ok() => return Ok(()),
+        Ok(_) => (),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+        // A record that is there and cannot be read may be a whole one: it is not replaced.
+        Err(e) => return Err(format!("`{}` cannot be read: {e}", target.display())),
     }
     let partial = dir.join(format!(".{name}.{}.tmp", std::process::id()));
     let written = std::fs::write(&partial, text).and_then(|()| std::fs::rename(&partial, &target));
@@ -445,6 +448,25 @@ mod trajectory_tests {
         std::fs::write(dir.join("a.json"), &RECORD[..RECORD.len() / 2]).unwrap();
         save_trajectory(&dir, "a.json", RECORD).unwrap();
         assert_eq!(std::fs::read_to_string(dir.join("a.json")).unwrap(), RECORD);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_trajectory_that_cannot_be_read_is_reported_and_not_replaced() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("trajectories");
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("a.json");
+        std::fs::write(&target, RECORD).unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::read(&target).is_ok() {
+            return; // Run as root: every file can be read.
+        }
+        let why = save_trajectory(&dir, "a.json", r#"{"task":"other"}"#).unwrap_err();
+        assert!(why.contains("cannot be read"), "{why}");
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), RECORD);
     }
 
     #[test]

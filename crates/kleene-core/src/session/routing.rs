@@ -355,7 +355,8 @@ fn parse_choice(
     if call.name != "choose_flow" {
         return Err("Unexpected tool; only choose_flow is allowed".into());
     }
-    let choice: Choice = serde_json::from_str(&call.arguments).map_err(|e| format!("Invalid selection schema: {e}"))?;
+    let mut choice: Choice =
+        serde_json::from_str(&call.arguments).map_err(|e| format!("Invalid selection schema: {e}"))?;
     let Some(flow) = flows.iter().find(|f| f.name == choice.flow) else {
         return Err("Unknown workflow".into());
     };
@@ -365,8 +366,10 @@ fn parse_choice(
     {
         return Err("Intent is inconsistent with the selected workflow".into());
     }
+    // (A project it made up, from a word misheard or a name in the request: the one it is in. A request
+    // is not failed for the chooser's guess at where.)
     if !projects.contains_key(&choice.project) {
-        return Err("Unknown project".into());
+        choice.project = "current".into();
     }
     Ok(choice)
 }

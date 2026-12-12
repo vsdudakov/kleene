@@ -28,6 +28,7 @@ use crate::split::Unit;
 use crate::tools::builtin::Builtin;
 use crate::tools::{ToolProvider, ToolRegistry};
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -95,7 +96,8 @@ pub struct Session {
     /// The chat conversation, shared with the session that takes over the
     /// main conversation when a run of this one goes to the background.
     history: SharedHistory,
-    /// What went wrong while starting (an MCP server that did not start), told at the first command.
+    /// What went wrong while starting (an MCP server that did not start) or
+    /// while writing the conversation down, told at the next command.
     startup: Vec<String>,
 }
 
@@ -111,6 +113,9 @@ pub struct History {
     kept: Option<SessionInfo>,
     /// One per chat turn, to go back to.
     turns: Vec<Turn>,
+    /// Counts the conversations this history has held: another one since a
+    /// turn began (a clear, a resume) means the turn's messages are not its.
+    generation: u64,
 }
 
 pub type SharedHistory = Arc<Mutex<History>>;
@@ -302,6 +307,8 @@ impl Session {
                 let mut h = lock(&self.history);
                 h.chat = None;
                 h.kept = None;
+                h.turns.clear();
+                h.generation += 1;
                 drop(h);
                 io.emit(Event::Note { tone: Tone::Info, text: "Started a new conversation.".into() });
             }
@@ -508,8 +515,11 @@ impl Session {
         let system = prompt::system_prompt(flow, &self.library, &memory, &stable);
         // A chat turn works on a copy of the conversation and adds what it
         // said at its end (see [`History`]).
+        let mut began = (0, None);
         let mut conversation = if flow.name == CHAT {
-            lock(&self.history).chat.get_or_insert_with(|| Conversation::new(&system)).clone()
+            let mut h = lock(&self.history);
+            began = (h.generation, h.kept.as_ref().map(|k| k.id.clone()));
+            h.chat.get_or_insert_with(|| Conversation::new(&system)).clone()
         } else {
             let mut conversation = Conversation::new(&system);
             if self.routed_intent.is_some() && unit.is_none() {
@@ -549,37 +559,80 @@ impl Session {
         }
         if flow.name == CHAT {
             let title = sessions::title_of(task.lines().last().unwrap_or_default());
-            let mut h = lock(&self.history);
-            let chat = h.chat.get_or_insert_with(|| Conversation::new(&system));
-            let at = chat.messages().len();
-            chat.extend(&conversation.messages()[start..], &conversation.shown);
-            h.turns.push(Turn { title, conversation: at, before: result.before.clone() });
-            drop(h);
-            self.keep(&task, &result);
+            let said = &conversation.messages()[start..];
+            let history = Arc::clone(&self.history);
+            let mut h = lock(&history);
+            // The conversation the turn began in: the same one, or the same
+            // kept one resumed again. Another one is never added to.
+            let same = h.generation == began.0
+                || began.1.as_deref().is_some_and(|id| h.kept.as_ref().is_some_and(|k| k.id == id));
+            if same {
+                let chat = h.chat.get_or_insert_with(|| Conversation::new(&system));
+                let at = chat.messages().len();
+                chat.extend(said, &conversation.shown);
+                h.turns.push(Turn { title, conversation: at, before: result.before.clone() });
+                if let Err(why) = self.keep_locked(&mut h, &task, &result) {
+                    self.startup.push(why);
+                }
+                drop(h);
+            } else {
+                drop(h);
+                let turn = Turn { title, conversation: 0, before: result.before.clone() };
+                let kept = match (&self.config.sessions_dir, &began.1) {
+                    (Some(dir), Some(id)) => keep_apart(dir, id, said, turn, &result).map(|()| id.as_str()),
+                    _ => Err("it was not kept".to_string()),
+                };
+                io.emit(match kept {
+                    Ok(id) => Event::Note {
+                        tone: Tone::Info,
+                        text: format!(
+                            "The conversation changed while this turn worked: its messages were added to the kept conversation it began in (/resume {id})."
+                        ),
+                    },
+                    Err(why) => Event::Note {
+                        tone: Tone::Warning,
+                        text: format!(
+                            "The conversation changed while this turn worked: its messages were not added to the new one, and the one it began in was not written ({why})."
+                        ),
+                    },
+                });
+            }
+            for text in std::mem::take(&mut self.startup) {
+                io.emit(Event::Note { tone: Tone::Warning, text });
+            }
         }
         result
     }
 
-    /// Writes the chat conversation down after a turn.
+    /// Writes the chat conversation down after a turn. What could not be
+    /// written is told at the next command.
     fn keep(&mut self, task: &str, result: &RunResult) {
-        let mut h = lock(&self.history);
-        let History { chat, kept, turns, .. } = &mut *h;
-        let (Some(dir), Some(chat)) = (&self.config.sessions_dir, chat.as_ref()) else { return };
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
-        let info = kept.get_or_insert_with(|| SessionInfo {
-            id: format!("{now}-{}", self.holder),
-            started: now,
-            updated: now,
-            title: sessions::title_of(task),
-            model_calls: 0,
-            messages: 0,
-        });
-        info.updated = now;
+        let history = Arc::clone(&self.history);
+        let mut h = lock(&history);
+        if let Err(why) = self.keep_locked(&mut h, task, result) {
+            self.startup.push(why);
+        }
+    }
+
+    fn keep_locked(&self, h: &mut History, task: &str, result: &RunResult) -> Result<(), String> {
+        let History { chat, kept, turns, .. } = h;
+        let (Some(dir), Some(chat)) = (&self.config.sessions_dir, chat.as_ref()) else { return Ok(()) };
+        let now = now();
+        if kept.is_none() {
+            let id = reserve_id(dir, now, self.holder)
+                .map_err(|e| format!("The conversation was not saved in {}: {e}", dir.display()))?;
+            *kept = Some(SessionInfo {
+                id,
+                started: now,
+                updated: now,
+                title: sessions::title_of(task),
+                model_calls: 0,
+                messages: 0,
+            });
+        }
+        let Some(info) = kept.as_mut() else { return Ok(()) };
         info.model_calls += result.stats.model_calls;
-        info.messages = chat.messages().len() - 1;
-        let _ = sessions::save(dir, info, &chat.messages()[1..]);
-        let turns = serde_json::to_string(&turns).unwrap_or_default();
-        let _ = std::fs::write(dir.join(format!("{}.turns.json", info.id)), turns);
+        write_kept(dir, info, chat, turns)
     }
 
     /// The chat system prompt, built as for a new conversation.
@@ -609,11 +662,12 @@ impl Session {
             .find(|m| m["role"] == "assistant")
             .and_then(|m| m["content"].as_str())
             .map(String::from);
-        let turns = std::fs::read_to_string(dir.join(format!("{}.turns.json", info.id))).ok();
+        let turns = std::fs::read_to_string(turns_file(&dir, &info.id)).ok();
         let mut h = lock(&self.history);
         h.turns = turns.and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
         h.chat = Some(Conversation::resumed(&system, messages));
         h.kept = Some(info);
+        h.generation += 1;
         drop(h);
         io.emit(Event::Note { tone: Tone::Info, text });
         if let Some(last) = last.filter(|t| !t.trim().is_empty()) {
@@ -647,36 +701,63 @@ impl Session {
             return;
         };
         let undone: Vec<Turn> = h.turns.drain(n - 1..).collect();
-        let mut restored = std::collections::BTreeSet::new();
+        // Each file once, as it was before the earliest turn that changed it.
+        let mut before = BTreeMap::new();
+        for t in &undone {
+            for (path, text) in &t.before {
+                before.entry(path.clone()).or_insert_with(|| text.clone());
+            }
+        }
+        let mut restored = Vec::new();
+        let mut failed = Vec::new();
+        let mut left = BTreeMap::new();
         if code {
-            for t in undone.iter().rev() {
-                for (path, before) in &t.before {
-                    let full = self.config.root.join(path);
-                    let done = match before {
-                        Some(text) => std::fs::write(&full, text).is_ok(),
-                        None => std::fs::remove_file(&full).is_ok(),
-                    };
-                    if done {
-                        restored.insert(path.clone());
+            for (path, text) in before {
+                let full = self.config.root.join(&path);
+                let done = match &text {
+                    Some(text) => std::fs::write(&full, text),
+                    None => std::fs::remove_file(&full),
+                };
+                match done {
+                    Ok(()) => restored.push(path),
+                    // Already not there, as before the turn.
+                    Err(e) if text.is_none() && e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => {
+                        failed.push(format!("{path}: {e}"));
+                        left.insert(path, text);
                     }
                 }
             }
         }
-        if chat && let (Some(c), Some(first)) = (&mut h.chat, undone.first()) {
-            c.truncate(first.conversation);
+        let first = undone.first().map(|t| (t.title.clone(), t.conversation));
+        if chat && let (Some(c), Some((_, at))) = (&mut h.chat, &first) {
+            c.truncate(*at);
         }
-        drop(h);
-        let files = if restored.is_empty() {
-            "no files".to_string()
-        } else {
-            restored.into_iter().collect::<Vec<_>>().join(", ")
+        // What could not be restored stays a turn, to try again.
+        if let (false, Some((title, conversation))) = (left.is_empty(), first) {
+            h.turns.push(Turn { title, conversation, before: left });
+        }
+        let History { chat: kept_chat, kept, turns, .. } = &mut *h;
+        let written = match (&self.config.sessions_dir, kept.as_mut(), kept_chat.as_ref()) {
+            (Some(dir), Some(info), Some(c)) => write_kept(dir, info, c, turns),
+            _ => Ok(()),
         };
+        drop(h);
+        let files = if restored.is_empty() { "no files".to_string() } else { restored.join(", ") };
         let what = match (code, chat) {
             (true, true) => format!("restored {files} and the conversation"),
             (true, false) => format!("restored {files}"),
             _ => "restored the conversation".into(),
         };
-        io.emit(Event::Note { tone: Tone::Info, text: format!("Back to before turn {n}: {what}.") });
+        let mut text = format!("Back to before turn {n}: {what}.");
+        if !failed.is_empty() {
+            text.push_str(&format!("\nNot restored: {}.\n/rewind {n} code tries these again.", failed.join("; ")));
+        }
+        if let Err(why) = &written {
+            text.push_str(&format!("\n{why}"));
+        }
+        let tone = if failed.is_empty() && written.is_ok() { Tone::Info } else { Tone::Warning };
+        io.emit(Event::Note { tone, text });
     }
 
     fn sessions_note(&self) -> Event {
@@ -764,6 +845,77 @@ struct LeaseKeeper {
 }
 
 const TOLD_LINES: usize = 60;
+
+fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
+}
+
+/// An id no other run has: its record is created here and only if it is not
+/// there yet, so two runs that start in one second never share one.
+fn reserve_id(dir: &Path, now: u64, holder: u64) -> std::io::Result<String> {
+    std::fs::create_dir_all(dir)?;
+    let mut id = format!("{now}-{holder}");
+    for n in 2..10_000 {
+        let record = dir.join(format!("{id}.jsonl"));
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(record) {
+            Ok(_) => return Ok(id),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => id = format!("{now}-{holder}-{n}"),
+            Err(e) => return Err(e),
+        }
+    }
+    Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "no free conversation id"))
+}
+
+fn turns_file(dir: &Path, id: &str) -> PathBuf {
+    dir.join(format!("{id}.turns.json"))
+}
+
+/// Writes a kept conversation and its turns as they now are.
+fn write_kept(dir: &Path, info: &mut SessionInfo, chat: &Conversation, turns: &[Turn]) -> Result<(), String> {
+    info.updated = now();
+    info.messages = chat.messages().len() - 1;
+    sessions::save(dir, info, &chat.messages()[1..])
+        .map_err(|e| format!("The conversation was not saved in {}: {e}", dir.display()))?;
+    write_turns(dir, &info.id, turns)
+}
+
+fn write_turns(dir: &Path, id: &str, turns: &[Turn]) -> Result<(), String> {
+    let file = turns_file(dir, id);
+    serde_json::to_string(turns).map_err(std::io::Error::other).and_then(|text| std::fs::write(&file, text)).map_err(
+        |e| {
+            format!(
+                "The turns of the conversation were not saved in {}: {e}. Resumed, it may have no turn to go back to.",
+                file.display()
+            )
+        },
+    )
+}
+
+/// Adds a turn to the kept conversation `id` where it is written, for a turn
+/// that ended after the history went on to another conversation.
+fn keep_apart(
+    dir: &Path,
+    id: &str,
+    said: &[serde_json::Value],
+    mut turn: Turn,
+    result: &RunResult,
+) -> Result<(), String> {
+    let (mut info, mut messages) =
+        sessions::load(dir, id).ok_or_else(|| format!("{id} could not be read in {}", dir.display()))?;
+    let mut turns: Vec<Turn> = std::fs::read_to_string(turns_file(dir, id))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default();
+    // (A turn counts the system prompt, which is not written.)
+    turn.conversation = messages.len() + 1;
+    messages.extend_from_slice(said);
+    turns.push(turn);
+    info.updated = now();
+    info.model_calls += result.stats.model_calls;
+    info.messages = messages.len();
+    sessions::save(dir, &info, &messages).map_err(|e| e.to_string())?;
+    write_turns(dir, id, &turns)
+}
 
 /// `5 min ago`, `3 h ago`, `2 d ago`.
 fn ago(secs: u64) -> String {
@@ -861,4 +1013,307 @@ fn focus_file_review(flow: &mut crate::flow::Flow) {
             require_tool: false,
         },
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::code_index::Hit;
+    use crate::events::Answer;
+    use crate::model::{Delta, ModelError, Reply, Request};
+
+    type Hook = Box<dyn FnOnce() + Send>;
+
+    /// Answers every request with a line of text; `during` runs once, while
+    /// the first request after it was set is answered.
+    #[derive(Default)]
+    struct Scripted {
+        during: Arc<Mutex<Option<Hook>>>,
+    }
+
+    impl Model for Scripted {
+        fn name(&self) -> &'static str {
+            "scripted"
+        }
+        fn complete(&self, _: &Request<'_>, _: &Interrupt, _: &mut dyn FnMut(&Delta)) -> Result<Reply, ModelError> {
+            if let Some(hook) = self.during.lock().unwrap().take() {
+                hook();
+            }
+            Ok(Reply { content: "Done.".into(), ..Reply::default() })
+        }
+    }
+
+    struct NoIndex;
+
+    impl CodeIndex for NoIndex {
+        fn symbol(&self, _: &str) -> Vec<Hit> {
+            Vec::new()
+        }
+        fn usages(&self, _: &str) -> Vec<Hit> {
+            Vec::new()
+        }
+        fn implementations(&self, _: &str) -> Vec<Hit> {
+            Vec::new()
+        }
+        fn outline(&self, _: &str) -> Vec<String> {
+            Vec::new()
+        }
+        fn search(&self, _: &str) -> Vec<Hit> {
+            Vec::new()
+        }
+    }
+
+    #[derive(Default)]
+    struct Recorder {
+        events: Vec<Event>,
+    }
+
+    impl Io for Recorder {
+        fn emit(&mut self, event: Event) {
+            self.events.push(event);
+        }
+        fn answer(&mut self, _: u64) -> Answer {
+            Answer::Yes
+        }
+        fn mode(&mut self) -> Mode {
+            Mode::Ask
+        }
+    }
+
+    impl Recorder {
+        fn warnings(&self) -> Vec<&str> {
+            self.events
+                .iter()
+                .filter_map(|e| match e {
+                    Event::Note { tone: Tone::Warning, text } => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect()
+        }
+    }
+
+    /// A session in `root` that keeps its conversations in `sessions`, and
+    /// what runs while its model answers.
+    fn session(root: &Path, sessions: Option<PathBuf>) -> (Session, Arc<Mutex<Option<Hook>>>) {
+        let config = Config {
+            root: root.to_path_buf(),
+            languages: Arc::new(crate::languages::Registry::default()),
+            endpoint: crate::config::Endpoint { base_url: "http://127.0.0.1:9".into(), model: "scripted".into() },
+            effort: crate::model::Effort::Medium,
+            budget: crate::budget::Budget::default(),
+            limits: crate::config::Limits::default(),
+            memory: crate::memory::MemoryDirs::for_project(&root.join(".home"), root),
+            flow_dirs: Vec::new(),
+            runs_dir: None,
+            check: None,
+            protect: Vec::new(),
+            mode: Mode::Ask,
+            split: crate::config::SplitConfig::default(),
+            instructions: Vec::new(),
+            sessions_dir: sessions,
+            settings_files: Vec::new(),
+            command_dirs: Vec::new(),
+            replay_reasoning: false,
+            web: false,
+            samples: Some(1),
+            sandbox: None,
+            max_agents: 4,
+            reviewer: None,
+            scratch_dir: None,
+        };
+        let model = Scripted::default();
+        let during = Arc::clone(&model.during);
+        (Session::with_parts(config, Box::new(model), Arc::new(NoIndex), Vec::new()), during)
+    }
+
+    fn turn(title: &str, conversation: usize, before: &[(&str, Option<&str>)]) -> Turn {
+        Turn {
+            title: title.into(),
+            conversation,
+            before: before.iter().map(|(path, text)| ((*path).to_string(), text.map(String::from))).collect(),
+        }
+    }
+
+    fn kept_id(session: &Session) -> String {
+        lock(&session.history).kept.as_ref().expect("a kept conversation").id.clone()
+    }
+
+    fn turns_kept(dir: &Path, id: &str) -> Vec<Turn> {
+        serde_json::from_str(&std::fs::read_to_string(turns_file(dir, id)).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn a_rewind_that_cannot_restore_one_file_says_which_and_keeps_it_to_try_again() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("a.txt"), "two\n").unwrap();
+        std::fs::create_dir(root.join("b.txt")).unwrap();
+        let (mut session, _) = session(root, None);
+        lock(&session.history).turns =
+            vec![turn("Change both", 1, &[("a.txt", Some("one\n")), ("b.txt", Some("old\n")), ("gone.txt", None)])];
+        let mut io = Recorder::default();
+        let rewind = || Command::Rewind { turn: Some(1), code: true, chat: true };
+        session.handle(rewind(), &mut io, &Interrupt::default());
+        assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "one\n");
+        let said = io.warnings().join("\n");
+        assert!(said.starts_with("Back to before turn 1: restored a.txt and the conversation."), "{said}");
+        assert!(said.contains("Not restored: b.txt: "), "{said}");
+        let left = lock(&session.history).turns.clone();
+        assert_eq!(left.len(), 1, "the turn stays for what was not restored");
+        assert_eq!(left[0].before.keys().collect::<Vec<_>>(), ["b.txt"]);
+
+        std::fs::remove_dir(root.join("b.txt")).unwrap();
+        let mut io = Recorder::default();
+        session.handle(rewind(), &mut io, &Interrupt::default());
+        assert_eq!(std::fs::read_to_string(root.join("b.txt")).unwrap(), "old\n");
+        assert!(io.warnings().is_empty());
+        assert!(lock(&session.history).turns.is_empty());
+    }
+
+    #[test]
+    fn a_rewind_of_a_kept_conversation_is_written_down_so_a_resume_does_not_bring_the_turn_back() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("sessions");
+        let (mut session, _) = session(tmp.path(), Some(dir.clone()));
+        let mut io = Recorder::default();
+        let interrupt = Interrupt::default();
+        session.run(CHAT, "First question", &mut io, &interrupt);
+        session.run(CHAT, "Second question", &mut io, &interrupt);
+        let id = kept_id(&session);
+        let before = sessions::load(&dir, &id).unwrap().1.len();
+        assert_eq!(turns_kept(&dir, &id).len(), 2);
+        session.handle(Command::Rewind { turn: Some(2), code: true, chat: true }, &mut io, &interrupt);
+        let (info, messages) = sessions::load(&dir, &id).unwrap();
+        assert!(messages.len() < before, "the second turn's messages are gone from the file");
+        assert_eq!(info.messages, messages.len());
+        assert!(!messages.iter().any(|m| m["content"].as_str().is_some_and(|c| c.contains("Second question"))));
+        assert_eq!(turns_kept(&dir, &id).len(), 1);
+        assert!(io.warnings().is_empty(), "{:?}", io.warnings());
+    }
+
+    #[test]
+    fn a_conversation_that_cannot_be_written_down_is_said_and_not_hidden() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("file"), "not a directory").unwrap();
+        let (mut session, _) = session(tmp.path(), Some(tmp.path().join("file/sessions")));
+        let mut io = Recorder::default();
+        session.run(CHAT, "A question", &mut io, &Interrupt::default());
+        let said = io.warnings().join("\n");
+        assert!(said.contains("The conversation was not saved in "), "{said}");
+    }
+
+    #[test]
+    fn turns_that_cannot_be_written_down_are_an_error_that_names_their_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir(turns_file(tmp.path(), "c")).unwrap();
+        let mut info = SessionInfo {
+            id: "c".into(),
+            started: 1,
+            updated: 1,
+            title: "A question".into(),
+            model_calls: 0,
+            messages: 0,
+        };
+        let why = write_kept(tmp.path(), &mut info, &Conversation::new("system"), &[]).unwrap_err();
+        assert!(why.contains("The turns of the conversation were not saved in "), "{why}");
+        assert!(why.contains("c.turns.json"), "{why}");
+        assert!(sessions::load(tmp.path(), "c").is_some(), "the conversation itself is written");
+    }
+
+    #[test]
+    fn clearing_the_conversation_leaves_no_turn_of_the_old_one_to_go_back_to() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("a.txt"), "new\n").unwrap();
+        let (mut session, _) = session(tmp.path(), None);
+        lock(&session.history).turns = vec![turn("Old turn", 1, &[("a.txt", Some("old\n"))])];
+        let mut io = Recorder::default();
+        let interrupt = Interrupt::default();
+        session.handle(Command::Clear, &mut io, &interrupt);
+        assert!(lock(&session.history).turns.is_empty());
+        session.handle(Command::Rewind { turn: Some(1), code: true, chat: true }, &mut io, &interrupt);
+        assert_eq!(std::fs::read_to_string(tmp.path().join("a.txt")).unwrap(), "new\n");
+        assert!(io.events.iter().any(|e| matches!(e, Event::Note { text, .. } if text == "No turns to go back to.")));
+    }
+
+    #[test]
+    fn a_turn_that_ends_after_another_conversation_was_resumed_is_added_to_its_own_kept_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("sessions");
+        let (mut session, during) = session(tmp.path(), Some(dir.clone()));
+        let mut io = Recorder::default();
+        let interrupt = Interrupt::default();
+        session.run(CHAT, "First question", &mut io, &interrupt);
+        let id = kept_id(&session);
+        let first = sessions::load(&dir, &id).unwrap().1.len();
+        // Another agent that shares the history resumes another conversation.
+        let other = SessionInfo {
+            id: "other".into(),
+            started: 1,
+            updated: 1,
+            title: "Another".into(),
+            model_calls: 0,
+            messages: 0,
+        };
+        sessions::save(&dir, &other, &[]).unwrap();
+        let history = session.history();
+        *during.lock().unwrap() = Some(Box::new(move || {
+            let mut h = lock(&history);
+            h.chat = Some(Conversation::new("another system prompt"));
+            h.kept = Some(other);
+            h.turns.clear();
+            h.generation += 1;
+        }));
+        session.run(CHAT, "Second question", &mut io, &interrupt);
+
+        let h = lock(&session.history);
+        assert_eq!(h.chat.as_ref().unwrap().messages().len(), 1, "the other conversation got no message");
+        assert!(h.turns.is_empty(), "nor a turn");
+        assert_eq!(h.kept.as_ref().unwrap().id, "other");
+        drop(h);
+        assert!(sessions::load(&dir, "other").unwrap().1.is_empty(), "nor was it written over");
+        let (info, messages) = sessions::load(&dir, &id).unwrap();
+        assert!(messages.len() > first, "the turn went to the conversation it began in");
+        assert_eq!(info.messages, messages.len());
+        assert!(messages.iter().any(|m| m["content"].as_str().is_some_and(|c| c.contains("Second question"))));
+        let turns = turns_kept(&dir, &id);
+        assert_eq!(turns.len(), 2);
+        assert_eq!(turns[1].conversation, first + 1, "the turn starts where the kept conversation ended");
+        let told = format!("(/resume {id})");
+        assert!(io.events.iter().any(|e| matches!(e, Event::Note { text, .. } if text.contains(&told))));
+    }
+
+    #[test]
+    fn a_turn_that_ends_after_the_conversation_was_cleared_is_not_added_to_the_new_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut session, during) = session(tmp.path(), None);
+        let history = session.history();
+        *during.lock().unwrap() = Some(Box::new(move || {
+            let mut h = lock(&history);
+            h.chat = None;
+            h.kept = None;
+            h.turns.clear();
+            h.generation += 1;
+        }));
+        let mut io = Recorder::default();
+        session.run(CHAT, "A question", &mut io, &Interrupt::default());
+        let h = lock(&session.history);
+        assert!(h.chat.is_none() && h.turns.is_empty());
+        drop(h);
+        assert!(io.warnings().join("\n").contains("were not added to the new one"), "{:?}", io.warnings());
+    }
+
+    #[test]
+    fn two_runs_that_first_save_in_one_second_with_one_number_get_two_conversation_ids() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("sessions");
+        let one = reserve_id(&dir, 1_700_000_000, 1).unwrap();
+        let two = reserve_id(&dir, 1_700_000_000, 1).unwrap();
+        let three = reserve_id(&dir, 1_700_000_000, 1).unwrap();
+        assert_eq!(one, "1700000000-1");
+        assert!(one != two && two != three && one != three, "{one} {two} {three}");
+        for id in [&one, &two, &three] {
+            assert!(dir.join(format!("{id}.jsonl")).exists());
+        }
+        assert!(sessions::list(&dir).is_empty(), "a reserved id is not yet a conversation to list");
+    }
 }

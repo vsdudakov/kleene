@@ -13,7 +13,25 @@ const MOST_NAMES: usize = 15;
 /// Files shown by their words alone, where nothing names one.
 const LOCATED: usize = 3;
 
-static PATH: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"([\w./-]+\.\w+)(?::(\d+))?").expect("valid regex"));
+const PATH_PATTERN: &str = r"[\w./-]+\.\w+)(?::(\d+))?";
+static PATH: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!("({PATH_PATTERN}")).expect("valid regex"));
+
+/// The pattern of a path in a check's output, and its line. A root the plain
+/// pattern would cut (`/tmp/My Project`) is matched whole where a path begins with it.
+fn path_pattern(root: &Path) -> std::borrow::Cow<'static, Regex> {
+    let plain = |root: &Path| root.to_string_lossy().chars().all(|c| c.is_alphanumeric() || "_./-".contains(c));
+    let mut roots = vec![root.to_path_buf()];
+    roots.extend(root.canonicalize().ok().filter(|r| r != root));
+    roots.retain(|r| !plain(r));
+    if roots.is_empty() {
+        return std::borrow::Cow::Borrowed(&PATH);
+    }
+    // The longer root first: one may begin with the other (`/private/tmp/x` and `/tmp/x` do not, `/a b` and `/a b/c` do).
+    roots.sort_by_key(|r| std::cmp::Reverse(r.as_os_str().len()));
+    let roots: Vec<String> = roots.iter().map(|r| regex::escape(r.to_string_lossy().trim_end_matches('/'))).collect();
+    Regex::new(&format!("((?:(?:{})/)?{PATH_PATTERN}", roots.join("|")))
+        .map_or(std::borrow::Cow::Borrowed(&PATH), std::borrow::Cow::Owned)
+}
 static CALL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b([A-Za-z_]\w{2,})\s*[(<]").expect("valid regex"));
 const SKIP: &[&str] = &[
     "assert",
@@ -56,7 +74,7 @@ pub fn named_files(root: &Path, output: &str) -> Vec<String> {
 
 pub fn named_files_with(languages: &crate::languages::Registry, root: &Path, output: &str) -> Vec<String> {
     let mut files = Vec::new();
-    for c in PATH.captures_iter(output) {
+    for c in path_pattern(root).captures_iter(output) {
         if let Some(path) = source_path(languages, root, &c[1])
             && !files.contains(&path)
         {
@@ -123,7 +141,7 @@ impl Gatherer<'_> {
         for path in &asked.paths {
             focus.add(path, None);
         }
-        for c in PATH.captures_iter(output) {
+        for c in path_pattern(root).captures_iter(output) {
             if let Some(path) = source_path(languages, root, &c[1]) {
                 // Generated line numbers do not identify lines in the source.
                 let same_file = root.join(&path).canonicalize().ok() == root.join(&c[1]).canonicalize().ok();
@@ -245,28 +263,45 @@ impl Focus {
             let lines: Vec<&str> = text.lines().collect();
             let spans = self.spans(path, lines.len(), whole_lines);
             let whole = spans == [(1, lines.len())];
-            let mut file_blocks = Vec::new();
-            for (a, b) in spans {
+            let mut windows: Vec<String> = Vec::new();
+            for &(a, b) in &spans {
                 let body = lines[a - 1..b.min(lines.len())].join("\n");
                 let head = if whole {
                     format!("### {path}")
                 } else {
                     format!("### {path}, lines {a}–{b} of {}", lines.len())
                 };
-                file_blocks.push(format!("{head}\n```\n{}\n```", body.trim_end()));
+                windows.push(format!("{head}\n```\n{}\n```", body.trim_end()));
             }
-            let block = file_blocks.join("\n\n");
-            if size + block.len() > max_chars {
-                continue;
+            // A file's windows are taken one at a time, the one asked for first
+            // before the others, while they fit; they are shown in the file's order.
+            let asked = self.ranges.get(path).map_or(&[][..], Vec::as_slice);
+            let first_asked =
+                |&(a, b): &(usize, usize)| asked.iter().position(|&(x, y)| x <= b && a <= y).unwrap_or(usize::MAX);
+            let mut order: Vec<usize> = (0..windows.len()).collect();
+            order.sort_by_key(|&i| first_asked(&spans[i]));
+            let mut fits = vec![false; windows.len()];
+            for i in order {
+                // Every block after the first is parted from the one before it.
+                let cost = windows[i].len() + if size == 0 { 0 } else { SEPARATOR.len() };
+                if size + cost <= max_chars {
+                    size += cost;
+                    fits[i] = true;
+                }
             }
-            size += block.len();
-            blocks.push(block);
-            out.files.push(path.clone());
+            let shown: Vec<String> = windows.into_iter().zip(fits).filter(|(_, fit)| *fit).map(|(w, _)| w).collect();
+            if !shown.is_empty() {
+                blocks.extend(shown);
+                out.files.push(path.clone());
+            }
         }
-        out.source = blocks.join("\n\n");
+        out.source = blocks.join(SEPARATOR);
         out
     }
 }
+
+/// What parts one block of source from the next; it counts toward the budget.
+const SEPARATOR: &str = "\n\n";
 
 /// The files as one text of `### path` blocks, as many as fit.
 pub fn shown(root: &Path, files: Vec<String>, whole_lines: usize, max_chars: usize) -> Gathered {
@@ -282,14 +317,15 @@ pub fn shown(root: &Path, files: Vec<String>, whole_lines: usize, max_chars: usi
             text.trim_end().to_string()
         };
         let block = format!("### {path}\n```\n{body}\n```");
-        if size + block.len() > max_chars {
+        let cost = block.len() + if blocks.is_empty() { 0 } else { SEPARATOR.len() };
+        if size + cost > max_chars {
             break;
         }
-        size += block.len();
+        size += cost;
         blocks.push(block);
         out.files.push(path);
     }
-    out.source = blocks.join("\n\n");
+    out.source = blocks.join(SEPARATOR);
     out
 }
 
@@ -445,5 +481,69 @@ mod tests {
         fs::write(tmp.path().join("short.py"), "pass\npass\n").unwrap();
         let g = gather(tmp.path(), "", "empty.py:1 short.py:999", "", &Index, 1, 40000);
         assert!(g.files.contains(&"short.py".into()));
+    }
+
+    #[test]
+    fn a_root_with_a_space_in_its_name_is_matched_whole_in_the_output() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("My Project (v1.2)");
+        fs::create_dir_all(root.join("src")).unwrap();
+        // A namesake the cut path (`Project/src/big.rs`) must not be taken for.
+        let mut text: Vec<String> = (1..=400).map(|i| format!("// filler {i}")).collect();
+        text[299] = "fn broken() { wrong() }".into();
+        fs::write(root.join("src/big.rs"), text.join("\n")).unwrap();
+        fs::write(root.join("src/small.rs"), "fn small() {}").unwrap();
+        let output = format!(
+            "panicked at {}:300:5\nalso {}:1 and src/small.rs:1",
+            root.join("src/big.rs").display(),
+            root.canonicalize().unwrap().join("src/small.rs").display()
+        );
+        assert_eq!(named_files(&root, &output), ["src/big.rs", "src/small.rs"]);
+        let g = gather(&root, "", &output, "cargo test -q", &Index, 250, 40_000);
+        assert!(g.source.starts_with("### src/big.rs, lines 275–325 of 400"), "{}", &g.source[..80]);
+        assert_eq!(named_files(tmp.path(), "at src/none.rs:1"), Vec::<String>::new());
+    }
+
+    #[test]
+    fn windows_of_one_file_are_added_one_at_a_time_while_they_fit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let text: Vec<String> = (1..=400).map(|i| format!("// filler {i}")).collect();
+        fs::write(tmp.path().join("big.rs"), text.join("\n")).unwrap();
+        let mut focus = Focus::default();
+        // Asked for first: the window around line 300; then one near the top.
+        focus.add("big.rs", Some((290, 310)));
+        focus.add("big.rs", Some((10, 30)));
+        let all = focus.render(tmp.path(), 250, 40_000);
+        let late = all.source.find("### big.rs, lines 290–310").unwrap();
+        assert!(all.source.find("lines 10–30").unwrap() < late, "shown in the file's order");
+        let one = all.source.len() - late;
+        let tight = focus.render(tmp.path(), 250, one);
+        assert_eq!(tight.files, ["big.rs"]);
+        assert!(tight.source.starts_with("### big.rs, lines 290–310 of 400") && !tight.source.contains("lines 10–30"));
+        // What does not fit is passed over for the next that does.
+        let tighter = focus.render(tmp.path(), 250, one - 1);
+        assert!(tighter.source.starts_with("### big.rs, lines 10–30 of 400") && !tighter.source.contains("290–310"));
+        assert_eq!(focus.render(tmp.path(), 250, 20), Gathered::default());
+    }
+
+    #[test]
+    fn the_separators_between_blocks_count_toward_the_budget() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::write(tmp.path().join("a.py"), "a = 1").unwrap();
+        fs::write(tmp.path().join("b.py"), "b = 2").unwrap();
+        let files = || vec!["a.py".to_string(), "b.py".to_string()];
+        let both = shown(tmp.path(), files(), 250, 40_000);
+        let block = "### a.py\n```\na = 1\n```".len();
+        assert_eq!(both.source.len(), 2 * block + 2);
+        for budget in [2 * block, 2 * block + 1] {
+            let tight = shown(tmp.path(), files(), 250, budget);
+            assert_eq!((tight.files, tight.source.len()), (vec!["a.py".to_string()], block));
+        }
+        assert_eq!(shown(tmp.path(), files(), 250, 2 * block + 2), both);
+        let mut focus = Focus::default();
+        focus.add("a.py", None);
+        focus.add("b.py", None);
+        assert_eq!(focus.render(tmp.path(), 250, 2 * block + 1).files, ["a.py"]);
+        assert_eq!(focus.render(tmp.path(), 250, 2 * block + 2), both);
     }
 }

@@ -5,6 +5,7 @@ use super::Builtin;
 use crate::tools::{CallContext, Diff, Outcome, ToolView};
 use serde_json::Value;
 use std::fs;
+use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 
 pub use crate::workspace::paths::{PROTECTED_TESTS, contained, glob_match, is_protected, relative};
@@ -48,9 +49,22 @@ pub fn only_adds(before: &str, after: &str) -> bool {
     before.lines().all(|line| kept.any(|l| l == line))
 }
 
+/// How many places in `text` the piece `old` starts at, the ones that
+/// overlap an earlier one too (`aba` starts twice in `ababa`).
+fn occurrences(text: &str, old: &str) -> usize {
+    let Some(step) = old.chars().next().map(char::len_utf8) else { return 0 };
+    let (mut count, mut from) = (0, 0);
+    while let Some(at) = text[from..].find(old) {
+        count += 1;
+        // The next search starts one character after this match's start.
+        from += at + step;
+    }
+    count
+}
+
 /// `text` with `old` replaced by `new`, when `old` occurs exactly once.
 pub fn apply_edit(text: &str, old: &str, new: &str) -> Result<Applied, usize> {
-    let count = if old.is_empty() { 0 } else { text.matches(old).count() };
+    let count = occurrences(text, old);
     if count != 1 {
         return Err(count);
     }
@@ -68,12 +82,19 @@ pub fn apply_loosely(text: &str, old: &str, new: &str) -> Option<Applied> {
     if wanted.is_empty() || wanted.iter().all(|l| l.is_empty()) {
         return None;
     }
-    let lines: Vec<&str> = text.lines().collect();
+    // Each line with its own separator, so the text outside the edit keeps its.
+    let pieces: Vec<&str> = text.split_inclusive('\n').collect();
+    let bare = |piece: &'_ str| -> usize {
+        let line = piece.strip_suffix('\n').unwrap_or(piece);
+        line.strip_suffix('\r').unwrap_or(line).len()
+    };
+    let lines: Vec<&str> = pieces.iter().map(|p| &p[..bare(p)]).collect();
     let starts: Vec<usize> = (0..lines.len().saturating_sub(wanted.len() - 1))
         .filter(|&i| wanted.iter().enumerate().all(|(k, w)| lines[i + k].trim() == *w))
         .collect();
     let [at] = starts[..] else { return None };
-    let indent = |l: &str| l.len() - l.trim_start().len();
+    // The indentation is counted in characters: a no-break space is two bytes.
+    let indent = |l: &str| l.chars().take_while(|c| c.is_whitespace()).count();
     let first_old = old.lines().next().unwrap_or_default();
     let (have, gave) = (indent(lines[at]), indent(first_old));
     let shifted: Vec<String> = new
@@ -82,19 +103,31 @@ pub fn apply_loosely(text: &str, old: &str, new: &str) -> Option<Applied> {
             if l.trim().is_empty() {
                 String::new()
             } else if have >= gave {
-                format!("{}{l}", &lines[at][..have - gave])
+                let more: String = lines[at].chars().take(have - gave).collect();
+                format!("{more}{l}")
             } else {
                 l.chars().skip((gave - have).min(indent(l))).collect()
             }
         })
         .collect();
-    let mut out: Vec<String> = lines[..at].iter().map(|l| (*l).to_string()).collect();
-    out.extend(shifted);
-    out.extend(lines[at + wanted.len()..].iter().map(|l| (*l).to_string()));
-    let mut joined = out.join("\n");
-    if text.ends_with('\n') {
-        joined.push('\n');
+    let last = at + wanted.len() - 1;
+    let offset = |i: usize| pieces[..i].iter().map(|p| p.len()).sum::<usize>();
+    // The lines found, without the last one's separator: that stays as it is.
+    let (mut from, mut to) = (offset(at), offset(last) + lines[last].len());
+    if shifted.is_empty() {
+        // Nothing comes in their place: the lines go with a separator, the
+        // last one's own, or the one before them when the file ends there.
+        if pieces[last].len() > lines[last].len() {
+            to = offset(last + 1);
+        } else if at > 0 {
+            from = offset(at - 1) + lines[at - 1].len();
+        }
     }
+    // New lines are joined the way the lines found were ended.
+    let ending = |i: usize| &pieces[i][lines[i].len()..];
+    let model = if ending(at).is_empty() && at > 0 { ending(at - 1) } else { ending(at) };
+    let separator = if model == "\r\n" { "\r\n" } else { "\n" };
+    let joined = format!("{}{}{}", &text[..from], shifted.join(separator), &text[to..]);
     Some(Applied { text: joined, line: at + 1 })
 }
 
@@ -105,7 +138,7 @@ pub fn infer_path(root: &Path, shown: &[String], old: &str) -> Option<String> {
         return None;
     }
     let mut holders =
-        shown.iter().filter(|f| fs::read_to_string(root.join(f)).is_ok_and(|t| t.matches(old).count() == 1));
+        shown.iter().filter(|f| fs::read_to_string(root.join(f)).is_ok_and(|t| occurrences(&t, old) == 1));
     let first = holders.next()?;
     holders.next().is_none().then(|| first.clone())
 }
@@ -130,7 +163,147 @@ fn visible_lines(rendered: &str, budget: crate::budget::Budget, headers: usize) 
     rendered.lines().zip(clipped.lines()).take_while(|(a, b)| a == b).count().saturating_sub(headers)
 }
 
+/// The path `rel` names once its links are followed, relative to the root:
+/// the file a change through it lands on. None when that is the same path
+/// (the ordinary case), or cannot be told.
+fn resolved_name(root: &Path, rel: &str) -> Option<String> {
+    let base = root.canonicalize().ok()?;
+    let mut probe = base.join(rel);
+    // A file not yet there: resolve the deepest part that is, keep the rest.
+    let mut rest = Vec::new();
+    while fs::symlink_metadata(&probe).is_err() {
+        rest.push(probe.file_name()?.to_owned());
+        if !probe.pop() {
+            return None;
+        }
+    }
+    let mut real = probe.canonicalize().ok()?;
+    real.extend(rest.iter().rev());
+    let inside = real.strip_prefix(&base).ok()?;
+    let name = inside.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/");
+    (!name.is_empty() && name != rel).then_some(name)
+}
+
+/// The names the rules are asked about: the path given and, when a link
+/// (or a spelling such as `a/./b`) leads elsewhere, the file it leads to.
+fn names_of(root: &Path, path: &str) -> Vec<String> {
+    std::iter::once(path.to_string()).chain(resolved_name(root, path)).collect()
+}
+
+/// An empty file beside `target`, with the mode a plain create gives; it is
+/// removed when dropped unless it was published.
+fn beside(target: &Path) -> io::Result<tempfile::NamedTempFile> {
+    let dir = target.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(".kleene-").suffix(".tmp");
+    #[cfg(unix)]
+    builder.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o666));
+    builder.tempfile_in(dir)
+}
+
+/// A new file at `full` holding `content`: written whole beside it first,
+/// then given its name by an operation that refuses a name already taken
+/// (`AlreadyExists`). A failed write leaves no file at `full`.
+fn publish_new(full: &Path, content: &str) -> io::Result<()> {
+    let mut staged = beside(full)?;
+    staged.write_all(content.as_bytes())?;
+    staged.flush()?;
+    match fs::hard_link(staged.path(), full) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(e),
+        // A file system with no hard links: create the file itself, still
+        // refusing a taken name, and leave nothing partial behind.
+        Err(_) => {
+            let mut file = fs::OpenOptions::new().write(true).create_new(true).open(full)?;
+            file.write_all(content.as_bytes()).and_then(|()| file.flush()).inspect_err(|_| {
+                let _ = fs::remove_file(full);
+            })
+        }
+    }
+}
+
+/// `content` in place of the file at `full`, all of it or none: written
+/// whole beside the real file (the one a link leads to) with that file's
+/// permissions, then renamed over it.
+fn replace_whole(full: &Path, content: &str) -> io::Result<()> {
+    let real = full.canonicalize()?;
+    let permissions = fs::metadata(&real)?.permissions();
+    // A file this process may not write is refused, as a write in place would be.
+    drop(fs::OpenOptions::new().write(true).open(&real)?);
+    let mut staged = match beside(&real) {
+        Ok(staged) => staged,
+        // A directory that takes no new file: only a write in place is left.
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => return fs::write(&real, content),
+        Err(e) => return Err(e),
+    };
+    staged.write_all(content.as_bytes())?;
+    staged.flush()?;
+    fs::set_permissions(staged.path(), permissions)?;
+    staged.persist(&real).map(drop).map_err(|e| e.error)
+}
+
 impl Builtin {
+    /// Why this call may not change the existing file `path`, by the rules
+    /// that hold whatever the change is.
+    fn edit_refusal(&self, path: &str, context: &CallContext) -> Option<Outcome> {
+        if crate::authority::control_path(path) {
+            return Some(Outcome::refused("Agent control files are writable only through the host."));
+        }
+        if context.file_policy == crate::tools::FilePolicy::Documentation && !is_documentation(path) {
+            return Some(Outcome::refused("Documentation subprocess may only change documentation files."));
+        }
+        if context.file_policy == crate::tools::FilePolicy::NewTests
+            && !self.languages.for_path(path).is_some_and(|l| l.is_test_file(path))
+        {
+            return Some(Outcome::refused(
+                "This subprocess may write only test modules, not implementation or shared fixtures.",
+            ));
+        }
+        if context.allow_check_proposal && !PROTECTED_TESTS.iter().any(|g| glob_match(g, path)) {
+            return Some(Outcome::refused(
+                "Reproduction may add a test, but cannot change the implementation before a failing check is accepted.",
+            ));
+        }
+        if context.pinned.iter().any(|p| p == path) {
+            return Some(Outcome::refused(format!(
+                "{path} belongs to an accepted check; explicit re-acceptance is required."
+            )));
+        }
+        let own = context.created.iter().any(|c| c == path);
+        if context.file_policy == crate::tools::FilePolicy::NewTests && !own {
+            return Some(Outcome::refused("Keep existing tests unchanged; write a separate new test module."));
+        }
+        if self.protect.iter().any(|g| glob_match(g, path)) && !own {
+            return Some(Outcome::failed(format!("Refused: {path} is protected.")));
+        }
+        None
+    }
+
+    /// Why this call may not write the new file `path`.
+    fn write_refusal(&self, path: &str, context: &CallContext) -> Option<Outcome> {
+        if crate::authority::control_path(path) {
+            return Some(Outcome::refused("Agent control files are writable only through the host."));
+        }
+        if context.file_policy == crate::tools::FilePolicy::Documentation && !is_documentation(path) {
+            return Some(Outcome::refused("Documentation subprocess may only change documentation files."));
+        }
+        if context.file_policy == crate::tools::FilePolicy::NewTests
+            && !self.languages.for_path(path).is_some_and(|l| l.is_test_file(path))
+        {
+            return Some(Outcome::refused(
+                "This subprocess may write only test modules, not implementation or shared fixtures.",
+            ));
+        }
+        if context.allow_check_proposal && !PROTECTED_TESTS.iter().any(|g| glob_match(g, path)) {
+            return Some(Outcome::refused("Reproduction may write a new test file, not implementation code."));
+        }
+        // A new file changes no test that exists: only the named globs hold.
+        if self.protect.iter().any(|g| glob_match(g, path)) {
+            return Some(Outcome::failed(format!("Refused: {path} is protected.")));
+        }
+        None
+    }
+
     fn existing(&self, path: &str) -> Result<(String, PathBuf), String> {
         let (path, full) = contained(&self.root, path)?;
         let meta = fs::metadata(&full).map_err(|_| format!("No file {path}."))?;
@@ -262,35 +435,10 @@ impl Builtin {
             Ok(found) => found,
             Err(why) => return Outcome::failed(why),
         };
-        if crate::authority::control_path(&path) {
-            return Outcome::refused("Agent control files are writable only through the host.");
-        }
-        if context.file_policy == crate::tools::FilePolicy::Documentation && !is_documentation(&path) {
-            return Outcome::refused("Documentation subprocess may only change documentation files.");
-        }
-        if context.file_policy == crate::tools::FilePolicy::NewTests
-            && !self.languages.for_path(&path).is_some_and(|l| l.is_test_file(&path))
-        {
-            return Outcome::refused(
-                "This subprocess may write only test modules, not implementation or shared fixtures.",
-            );
-        }
-        if context.allow_check_proposal && !PROTECTED_TESTS.iter().any(|g| glob_match(g, &path)) {
-            return Outcome::refused(
-                "Reproduction may add a test, but cannot change the implementation before a failing check is accepted.",
-            );
-        }
-        if context.pinned.contains(&path) {
-            return Outcome::refused(format!(
-                "{path} belongs to an accepted check; explicit re-acceptance is required."
-            ));
-        }
-        if context.file_policy == crate::tools::FilePolicy::NewTests && !context.created.contains(&path) {
-            return Outcome::refused("Keep existing tests unchanged; write a separate new test module.");
-        }
-        let own = context.created.contains(&path);
-        if self.protect.iter().any(|g| glob_match(g, &path)) && !own {
-            return Outcome::failed(format!("Refused: {path} is protected."));
+        // A link is edited through to its target: the rules hold for both names.
+        let names = names_of(&self.root, &path);
+        if let Some(refusal) = names.iter().find_map(|name| self.edit_refusal(name, context)) {
+            return refusal;
         }
         let Ok(text) = fs::read_to_string(&full) else { return Outcome::failed(format!("{path} is not text.")) };
         let applied = match apply_edit(&text, old, new).or_else(|count| apply_loosely(&text, old, new).ok_or(count)) {
@@ -311,16 +459,19 @@ impl Builtin {
         // may change, move or go: adding a test weakens none.
         // A test not yet committed is work in progress: an earlier turn's own
         // test changes with the code it tests. The named globs above still hold.
-        if PROTECTED_TESTS.iter().any(|g| glob_match(g, &path))
-            && !own
-            && !only_adds(&text, &applied.text)
-            && !uncommitted(&self.root, &path)
+        let kept = |name: &String| {
+            PROTECTED_TESTS.iter().any(|g| glob_match(g, name))
+                && !context.created.contains(name)
+                && !uncommitted(&self.root, name)
+        };
+        if !only_adds(&text, &applied.text)
+            && let Some(path) = names.iter().find(|name| kept(name))
         {
             return Outcome::failed(format!(
                 "Refused: you may add tests to {path}, not change existing ones. Keep every line as it is and only insert new ones."
             ));
         }
-        if let Err(e) = fs::write(&full, &applied.text) {
+        if let Err(e) = replace_whole(&full, &applied.text) {
             return Outcome::failed(format!("Could not write {path}: {e}"));
         }
         let diff = Diff { path: path.clone(), first_line: applied.line, removed: lines_of(old), added: lines_of(new) };
@@ -335,30 +486,21 @@ impl Builtin {
         if full.exists() {
             return Outcome::failed(format!("{path} exists; change it with `edit`."));
         }
-        if crate::authority::control_path(&path) {
-            return Outcome::refused("Agent control files are writable only through the host.");
-        }
-        if context.file_policy == crate::tools::FilePolicy::Documentation && !is_documentation(&path) {
-            return Outcome::refused("Documentation subprocess may only change documentation files.");
-        }
-        if context.file_policy == crate::tools::FilePolicy::NewTests
-            && !self.languages.for_path(&path).is_some_and(|l| l.is_test_file(&path))
-        {
-            return Outcome::refused(
-                "This subprocess may write only test modules, not implementation or shared fixtures.",
-            );
-        }
-        if context.allow_check_proposal && !PROTECTED_TESTS.iter().any(|g| glob_match(g, &path)) {
-            return Outcome::refused("Reproduction may write a new test file, not implementation code.");
-        }
-        // A new file changes no test that exists: only the named globs hold.
-        if self.protect.iter().any(|g| glob_match(g, &path)) {
-            return Outcome::failed(format!("Refused: {path} is protected."));
+        // Under a linked directory the file lands elsewhere: the rules hold for both names.
+        if let Some(refusal) = names_of(&self.root, &path).iter().find_map(|name| self.write_refusal(name, context)) {
+            return refusal;
         }
         let content = arg(args, "content");
-        let written = full.parent().map_or(Ok(()), fs::create_dir_all).and_then(|()| fs::write(&full, content));
-        if let Err(e) = written {
+        if let Err(e) = full.parent().map_or(Ok(()), fs::create_dir_all) {
             return Outcome::failed(format!("Could not write {path}: {e}"));
+        }
+        match publish_new(&full, content) {
+            Ok(()) => {}
+            // The file appeared after the check above: it is not this call's to replace.
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                return Outcome::failed(format!("{path} exists; change it with `edit`."));
+            }
+            Err(e) => return Outcome::failed(format!("Could not write {path}: {e}")),
         }
         context.saw(&path);
         let diff = Diff { path: path.clone(), first_line: 1, removed: Vec::new(), added: lines_of(content) };
@@ -767,5 +909,157 @@ mod tests {
         assert!(!out.ok);
         assert!(out.for_model.contains("20 |     total = price * qty"), "{}", out.for_model);
         assert!(!out.for_model.contains(" 2 | line 2\n"), "only around the place: {}", out.for_model);
+    }
+
+    #[test]
+    fn a_piece_that_overlaps_itself_is_counted_at_every_place_it_starts() {
+        assert_eq!(apply_edit("ababa", "aba", "x"), Err(2));
+        assert_eq!(apply_edit("яяя", "яя", "x"), Err(2));
+        assert_eq!(apply_edit("ab ab ab", "ab", "x"), Err(3));
+        assert_eq!(apply_edit("abab", "aba", "x").unwrap().text, "xb");
+        let tmp = tempfile::tempdir().unwrap();
+        fs::write(tmp.path().join("a.txt"), "ababa").unwrap();
+        assert_eq!(infer_path(tmp.path(), &["a.txt".to_string()], "aba"), None);
+    }
+
+    #[test]
+    fn a_loose_edit_of_a_line_indented_by_a_no_break_space_does_not_panic() {
+        let applied = apply_loosely("\u{a0}let x = 1;\nend\n", " let x = 1;", " let x = 2;").unwrap();
+        assert_eq!(applied.text, " let x = 2;\nend\n");
+        let deeper = apply_loosely("\u{a0}\u{a0}let x = 1;\n", " let x = 1;", " let x = 2;").unwrap();
+        assert_eq!(deeper.text, "\u{a0} let x = 2;\n");
+        let shallower =
+            apply_loosely("let x = 1;\n", "\u{a0}\u{a0}let x = 1;", "\u{a0}\u{a0}\u{a0}let x = 2;").unwrap();
+        assert_eq!(shallower.text, "\u{a0}let x = 2;\n");
+    }
+
+    #[test]
+    fn a_loose_edit_keeps_the_line_endings_of_the_file_around_it() {
+        let text = "fn a() {\r\n    let x = 1;\r\n    x + 1\r\n}\r\n";
+        let one = apply_loosely(text, "let x = 1;", "let x = 2;").unwrap();
+        assert_eq!(one.text, "fn a() {\r\n    let x = 2;\r\n    x + 1\r\n}\r\n");
+        let two = apply_loosely(text, "let x = 1;", "let x = 2;\nlet y = 3;").unwrap();
+        assert_eq!(two.text, "fn a() {\r\n    let x = 2;\r\n    let y = 3;\r\n    x + 1\r\n}\r\n");
+        // A file of mixed endings keeps each line's own.
+        let mixed = apply_loosely("a\r\n  b\nc\r\nd", "b", "B").unwrap();
+        assert_eq!(mixed.text, "a\r\n  B\nc\r\nd");
+        // Lines replaced by nothing go whole, as before.
+        assert_eq!(apply_loosely("a\n  b\nc\n", "b", "").unwrap().text, "a\nc\n");
+        assert_eq!(apply_loosely("a\r\n  b\r\nc\r\n", "b", "").unwrap().text, "a\r\nc\r\n");
+        assert_eq!(apply_loosely("a\n  b", "b", "").unwrap().text, "a");
+        assert_eq!(apply_loosely("a\n  b", "b", "B").unwrap().text, "a\n  B");
+        assert_eq!(apply_loosely("a\r\n  b", "b", "B\nC").unwrap().text, "a\r\n  B\r\n  C");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_a_protected_file_is_protected_like_the_file_it_leads_to() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::create_dir_all(tmp.path().join("src")).unwrap();
+        fs::write(tmp.path().join("src/check.ts"), "let a = 1;\n").unwrap();
+        fs::write(tmp.path().join("free.ts"), "let a = 1;\n").unwrap();
+        std::os::unix::fs::symlink("src/check.ts", tmp.path().join("alias.ts")).unwrap();
+        std::os::unix::fs::symlink("free.ts", tmp.path().join("other.ts")).unwrap();
+        std::os::unix::fs::symlink("src", tmp.path().join("lib")).unwrap();
+        let b = tester(tmp.path(), vec!["src/check.ts".into(), "src/new.ts".into()]);
+        let mut cx = CallContext::new(crate::interrupt::Interrupt::default());
+        let change = |path: &str| b.edit(&serde_json::json!({"path": path, "old": "a = 1", "new": "a = 2"}), &cx);
+        for path in ["alias.ts", "lib/check.ts", "src/./check.ts"] {
+            let out = change(path);
+            assert!(!out.ok, "{path}");
+            assert_eq!(out.for_model, "Refused: src/check.ts is protected.", "{path}");
+        }
+        assert_eq!(fs::read_to_string(tmp.path().join("src/check.ts")).unwrap(), "let a = 1;\n");
+        // A link to a free file is edited through, and stays a link.
+        let out = change("other.ts");
+        assert!(out.ok, "{}", out.for_model);
+        assert_eq!(out.for_model, "Edited other.ts.");
+        assert_eq!(fs::read_to_string(tmp.path().join("free.ts")).unwrap(), "let a = 2;\n");
+        assert!(fs::symlink_metadata(tmp.path().join("other.ts")).unwrap().file_type().is_symlink());
+        // A new file under a linked directory lands in the directory it leads to.
+        let out = b.write(&serde_json::json!({"path": "lib/new.ts", "content": "x"}), &mut cx);
+        assert_eq!(out.for_model, "Refused: src/new.ts is protected.");
+        assert!(!tmp.path().join("src/new.ts").exists());
+        assert!(b.write(&serde_json::json!({"path": "lib/fine.ts", "content": "x"}), &mut cx).ok);
+        assert_eq!(fs::read_to_string(tmp.path().join("src/fine.ts")).unwrap(), "x");
+    }
+
+    fn names_in(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> =
+            fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn a_new_file_is_never_published_over_one_that_took_its_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        let full = tmp.path().join("a.txt");
+        // The file another process wrote between the check and the publish.
+        fs::write(&full, "theirs").unwrap();
+        let refused = publish_new(&full, "ours").unwrap_err();
+        assert_eq!(refused.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read_to_string(&full).unwrap(), "theirs");
+        publish_new(&tmp.path().join("b.txt"), "ours").unwrap();
+        assert_eq!(fs::read_to_string(tmp.path().join("b.txt")).unwrap(), "ours");
+        assert_eq!(names_in(tmp.path()), ["a.txt", "b.txt"], "no temporary file is left");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_write_through_a_link_to_nowhere_creates_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink("absent.txt", tmp.path().join("a.txt")).unwrap();
+        let b = tester(tmp.path(), Vec::new());
+        let mut cx = CallContext::new(crate::interrupt::Interrupt::default());
+        let out = b.write(&serde_json::json!({"path": "a.txt", "content": "x"}), &mut cx);
+        assert!(!out.ok, "{}", out.for_model);
+        assert!(!tmp.path().join("absent.txt").exists());
+        assert!(cx.created.is_empty());
+        // The publish itself takes a link for a taken name, whatever it leads to.
+        let refused = publish_new(&tmp.path().join("a.txt"), "x").unwrap_err();
+        assert_eq!(refused.kind(), io::ErrorKind::AlreadyExists);
+        assert!(!tmp.path().join("absent.txt").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_written_file_has_the_mode_of_a_plain_create_and_an_edited_one_keeps_its_own() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let mode = |name: &str| fs::metadata(tmp.path().join(name)).unwrap().permissions().mode() & 0o7777;
+        fs::write(tmp.path().join("plain.txt"), "x").unwrap();
+        fs::write(tmp.path().join("run.sh"), "echo 1\n").unwrap();
+        fs::set_permissions(tmp.path().join("run.sh"), fs::Permissions::from_mode(0o750)).unwrap();
+        let b = tester(tmp.path(), Vec::new());
+        let mut cx = CallContext::new(crate::interrupt::Interrupt::default());
+        let out = b.write(&serde_json::json!({"path": "new.txt", "content": "x"}), &mut cx);
+        assert_eq!(out.for_model, "Wrote new.txt.");
+        assert_eq!(mode("new.txt"), mode("plain.txt"));
+        let out = b.edit(&serde_json::json!({"path": "run.sh", "old": "echo 1", "new": "echo 2"}), &cx);
+        assert_eq!(out.for_model, "Edited run.sh.");
+        assert_eq!(fs::read_to_string(tmp.path().join("run.sh")).unwrap(), "echo 2\n");
+        assert_eq!(mode("run.sh"), 0o750);
+        assert_eq!(names_in(tmp.path()), ["new.txt", "plain.txt", "run.sh"], "no temporary file is left");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_edit_of_a_file_that_may_not_be_written_is_still_refused_and_leaves_it_whole() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let full = tmp.path().join("a.txt");
+        fs::write(&full, "one\n").unwrap();
+        fs::set_permissions(&full, fs::Permissions::from_mode(0o444)).unwrap();
+        if fs::OpenOptions::new().write(true).open(&full).is_ok() {
+            return; // Run as root, which no mode stops.
+        }
+        let b = tester(tmp.path(), Vec::new());
+        let cx = CallContext::new(crate::interrupt::Interrupt::default());
+        let out = b.edit(&serde_json::json!({"path": "a.txt", "old": "one", "new": "two"}), &cx);
+        assert!(!out.ok);
+        assert!(out.for_model.starts_with("Could not write a.txt: "), "{}", out.for_model);
+        assert_eq!(fs::read_to_string(&full).unwrap(), "one\n");
+        assert_eq!(names_in(tmp.path()), ["a.txt"]);
     }
 }

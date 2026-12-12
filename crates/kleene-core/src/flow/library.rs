@@ -176,11 +176,12 @@ impl Library {
         if file.contains('/') || file.contains("..") {
             return None;
         }
+        // The first of the name that can be read, as the catalog shows it: one that cannot is passed over.
         let kept = self.dirs.iter().find_map(|dir| {
             files_of(dir)
                 .into_iter()
-                .find(|(_, path)| path.file_name().is_some_and(|n| n == file))
-                .and_then(|(_, path)| fs::read_to_string(path).ok())
+                .filter(|(_, path)| path.file_name().is_some_and(|n| n == file))
+                .find_map(|(_, path)| fs::read_to_string(path).ok())
         });
         kept.or_else(|| match file.strip_suffix(".toml") {
             Some(name) if self.templates => {
@@ -192,9 +193,9 @@ impl Library {
     }
 }
 
-fn sum(text: &str) -> String {
+fn sum(bytes: &[u8]) -> String {
     use std::fmt::Write;
-    Sha256::digest(text.as_bytes()).iter().fold(String::new(), |mut hex, b| {
+    Sha256::digest(bytes).iter().fold(String::new(), |mut hex, b| {
         let _ = write!(hex, "{b:02x}");
         hex
     })
@@ -212,8 +213,13 @@ fn templates() -> Vec<(String, &'static str)> {
 /// is here (the person asked). Says what it did, a line each.
 ///
 /// # Errors
-/// The folder cannot be written.
+/// The folder cannot be written. What was written before the failure is still recorded, so the next start
+/// does not take this program's own text for the person's change.
 pub fn install(dir: &Path, fresh: bool) -> Result<Vec<String>, String> {
+    install_from(dir, fresh, &templates())
+}
+
+fn install_from(dir: &Path, fresh: bool, templates: &[(String, &str)]) -> Result<Vec<String>, String> {
     let failed = |path: &Path, e: std::io::Error| format!("{}: {e}", path.display());
     let manifest = dir.join(MANIFEST);
     let first = !manifest.exists();
@@ -221,17 +227,26 @@ pub fn install(dir: &Path, fresh: bool) -> Result<Vec<String>, String> {
         fs::read_to_string(&manifest).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
     let mut said = Vec::new();
     let (mut added, mut updated) = (0, 0);
-    for (path, text) in templates() {
-        let (file, now) = (dir.join(&path), sum(text));
-        let kept = fs::read_to_string(&file).ok();
-        let before = written.get(&path).cloned();
-        let write = match (&kept, &before) {
-            _ if fresh => kept.as_deref() != Some(text),
-            (None, None) => true,
-            // Theirs before anything was installed (a flow they wrote by this name), or removed: it stays so.
-            (Some(_), None) | (None, Some(_)) => false,
-            (Some(kept), Some(before)) => {
-                let theirs = sum(kept) != *before;
+    let mut failure = None;
+    for (path, text) in templates {
+        let (file, now) = (dir.join(path), sum(text.as_bytes()));
+        // Its bytes as they are: a file that is there and cannot be read (or is not UTF-8) is still there.
+        let (there, kept) = match fs::read(&file) {
+            Ok(bytes) => (true, Some(bytes)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (false, None),
+            Err(_) => (true, None),
+        };
+        let same = kept.as_deref() == Some(text.as_bytes());
+        let before = written.get(path).cloned();
+        let write = match &before {
+            _ if fresh => !same,
+            // The template itself, whatever the record says of it (a write the record did not outlive).
+            _ if same => false,
+            None => !there,
+            // Removed: it stays so.
+            Some(_) if !there => false,
+            Some(before) => {
+                let theirs = kept.as_deref().map(sum).as_ref() != Some(before);
                 if theirs && *before != now {
                     said.push(format!("{path} is yours (changed): its newer template was not written; `kleene flows reset` puts it back"));
                 }
@@ -239,20 +254,25 @@ pub fn install(dir: &Path, fresh: bool) -> Result<Vec<String>, String> {
             }
         };
         if write {
-            if let Some(parent) = file.parent() {
-                fs::create_dir_all(parent).map_err(|e| failed(parent, e))?;
+            let made = file.parent().map_or(Ok(()), |parent| fs::create_dir_all(parent).map_err(|e| failed(parent, e)));
+            if let Err(why) = made.and_then(|()| fs::write(&file, text).map_err(|e| failed(&file, e))) {
+                failure = Some(why);
+                break;
             }
-            fs::write(&file, text).map_err(|e| failed(&file, e))?;
-            if kept.is_some() { updated += 1 } else { added += 1 }
+            if there { updated += 1 } else { added += 1 }
         }
-        if write || before.is_none() || before.as_deref() != Some(now.as_str()) {
-            // (The template it was last held against: a changed one is not spoken of twice.)
-            written.insert(path, now);
-        }
+        // (The template it was last held against: a changed one is not spoken of twice.)
+        written.insert(path.clone(), now);
     }
-    fs::create_dir_all(dir).map_err(|e| failed(dir, e))?;
-    fs::write(&manifest, serde_json::to_string_pretty(&written).unwrap_or_default())
-        .map_err(|e| failed(&manifest, e))?;
+    // Also after a failure: what was written is recorded as this program's.
+    let recorded = fs::create_dir_all(dir).map_err(|e| failed(dir, e)).and_then(|()| {
+        fs::write(&manifest, serde_json::to_string_pretty(&written).unwrap_or_default())
+            .map_err(|e| failed(&manifest, e))
+    });
+    if let Some(why) = failure {
+        return Err(why);
+    }
+    recorded?;
     if first {
         said.insert(
             0,
@@ -627,8 +647,8 @@ mod tests {
         fs::write(&changed, "theirs").unwrap();
         let mut written: BTreeMap<String, String> =
             serde_json::from_str(&fs::read_to_string(dir.join(MANIFEST)).unwrap()).unwrap();
-        written.insert("developer/spike.toml".into(), sum("old template"));
-        written.insert("developer/review.toml".into(), sum("the older template"));
+        written.insert("developer/spike.toml".into(), sum(b"old template"));
+        written.insert("developer/review.toml".into(), sum(b"the older template"));
         fs::write(dir.join(MANIFEST), serde_json::to_string(&written).unwrap()).unwrap();
 
         let said = install(&dir, false).unwrap();
@@ -637,5 +657,78 @@ mod tests {
         assert!(fs::read_to_string(&left).unwrap().contains("name = \"spike\""));
         assert_eq!(fs::read_to_string(&changed).unwrap(), "theirs");
         assert!(install(&dir, false).unwrap().is_empty(), "said once");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_update_cut_short_records_what_it_wrote_so_the_next_one_does_not_take_it_for_a_change() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("flows");
+        let version =
+            |n: u32| vec![("a/one.toml".to_string(), format!("one {n}")), ("b/two.toml".into(), format!("two {n}"))];
+        let run = |n: u32| {
+            let texts = version(n);
+            let templates: Vec<(String, &str)> = texts.iter().map(|(p, t)| (p.clone(), t.as_str())).collect();
+            install_from(&dir, false, &templates)
+        };
+        run(1).unwrap();
+        // Version 2 writes the first file; the second cannot be written.
+        let second = dir.join("b/two.toml");
+        fs::set_permissions(&second, fs::Permissions::from_mode(0o444)).unwrap();
+        if fs::write(&second, "two 1").is_ok() {
+            return; // Run as root: every file can be written.
+        }
+        assert!(run(2).is_err());
+        assert_eq!(fs::read_to_string(dir.join("a/one.toml")).unwrap(), "one 2");
+        fs::set_permissions(&second, fs::Permissions::from_mode(0o644)).unwrap();
+        let said = run(3).unwrap();
+        assert!(said[0].contains("0 new, 2 updated"), "{said:?}");
+        assert_eq!(fs::read_to_string(dir.join("a/one.toml")).unwrap(), "one 3");
+        assert_eq!(fs::read_to_string(dir.join("b/two.toml")).unwrap(), "two 3");
+    }
+
+    #[test]
+    fn a_file_equal_to_the_template_is_recorded_as_the_template_whatever_the_record_said() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("flows");
+        let run = |text: &str| install_from(&dir, false, &[("a/one.toml".to_string(), text)]);
+        run("one 1").unwrap();
+        // Version 2's text is there and the record still names version 1 (the record was not written).
+        fs::write(dir.join("a/one.toml"), "one 2").unwrap();
+        assert!(run("one 2").unwrap().is_empty(), "the template itself is not spoken of as a change");
+        let said = run("one 3").unwrap();
+        assert!(said[0].contains("0 new, 1 updated"), "{said:?}");
+        assert_eq!(fs::read_to_string(dir.join("a/one.toml")).unwrap(), "one 3");
+    }
+
+    #[test]
+    fn a_first_install_leaves_a_file_it_cannot_read_as_text_where_it_is() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("flows");
+        fs::create_dir_all(dir.join(PROMPTS)).unwrap();
+        // «Чини» in Windows-1251: not UTF-8.
+        let theirs = [0xD7, 0xE8, 0xED, 0xE8];
+        fs::write(dir.join("prompts/fix.md"), theirs).unwrap();
+        install(&dir, false).unwrap();
+        assert_eq!(fs::read(dir.join("prompts/fix.md")).unwrap(), theirs);
+        assert!(dir.join("prompts/review.md").exists(), "the rest is written");
+        assert!(install(&dir, false).unwrap().is_empty());
+        assert_eq!(fs::read(dir.join("prompts/fix.md")).unwrap(), theirs);
+    }
+
+    #[test]
+    fn a_flow_the_catalog_shows_is_found_by_name_past_one_that_cannot_be_read() {
+        let tmp = tempfile::tempdir().unwrap();
+        for category in ["a", "b"] {
+            fs::create_dir_all(tmp.path().join(category)).unwrap();
+        }
+        fs::write(tmp.path().join("a/custom.toml"), [0xFF, 0xFE, 0x00]).unwrap();
+        let text = "name = \"custom\"\ndescription = \"mine\"\nsystem = \"fix.md\"\nstart = \"s\"\n[states.s]\nstep = \"harness:check\"\n[[rules]]\nfrom = \"s\"\nto = \"done\"\n";
+        fs::write(tmp.path().join("b/custom.toml"), text).unwrap();
+        let library = Library::new(vec![tmp.path().to_path_buf()]);
+        let shown = library.catalog().into_iter().find(|e| e.name == "custom").unwrap();
+        assert_eq!((shown.category.as_str(), shown.description.as_deref()), ("b", Some("mine")));
+        assert_eq!(library.flow("custom", &tools()).unwrap().name, "custom");
     }
 }

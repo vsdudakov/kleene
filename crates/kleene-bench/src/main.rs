@@ -146,8 +146,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
             run_pair(&suite, [&a, &b], runs, &label, parallel, seed, only.as_deref(), &out)
         }
         Action::Paired { a, b } => {
-            let (_, first) = exec::read_records(&a)?;
-            let (_, second) = exec::read_records(&b)?;
+            let (ca, first) = exec::read_records(&a)?;
+            let (cb, second) = exec::read_records(&b)?;
+            same_suite(&ca, &cb)?;
             print!("{}", paired::markdown(&paired::paired(&first, &second, 4000, 1)));
             Ok(ExitCode::SUCCESS)
         }
@@ -158,6 +159,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         Action::Report { results, out, html } => {
+            refuse_output_among_inputs(&out, &results)?;
             let summaries = load_all(&results)?;
             let text = if html { report::html(&summaries) } else { report::markdown(&summaries) };
             std::fs::write(&out, text)?;
@@ -243,6 +245,25 @@ fn validate(name: &str) -> Result<ExitCode> {
     }
 }
 
+/// Refuses to compare task by task two results of different suites: tasks
+/// are matched by their ids, and the same id in another suite is another task.
+fn same_suite(a: &Conditions, b: &Conditions) -> Result<()> {
+    if a.suite != b.suite {
+        bail!("the results are of different suites ({:?} and {:?}): their tasks cannot be compared", a.suite, b.suite);
+    }
+    Ok(())
+}
+
+/// Refuses a report written over one of the results it is made from.
+fn refuse_output_among_inputs(out: &Path, inputs: &[PathBuf]) -> Result<()> {
+    // An output that is not there yet is no input.
+    let Ok(target) = out.canonicalize() else { return Ok(()) };
+    if let Some(input) = inputs.iter().find(|input| input.canonicalize().is_ok_and(|p| p == target)) {
+        bail!("--out {} is one of the results to report ({}): name another file", out.display(), input.display());
+    }
+    Ok(())
+}
+
 fn load(path: &Path) -> Result<summary::Summary> {
     let (conditions, records) =
         exec::read_records(path).with_context(|| format!("no results at {}", path.display()))?;
@@ -282,8 +303,7 @@ fn run_suite(
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
     let seed = seed.unwrap_or(now.as_secs() ^ u64::from(now.subsec_nanos()));
     let conditions = conditions(&suite.name, label, runner.as_ref(), runs, parallel, seed, now.as_secs());
-    let (id, checkpoints) =
-        claim(out, &format!("{}-{}-{label}", stamp(now.as_secs()), suite.name), &[""], &[&conditions])?;
+    let (id, checkpoints) = claim(out, &run_name(now.as_secs(), &suite.name, label), &[""], &[&conditions])?;
     let checkpoint = &checkpoints[0];
     let scratch = scratch_dir(&std::env::temp_dir(), "kleene-bench")?;
     let plan = exec::Plan {
@@ -382,12 +402,8 @@ fn run_pair(
         .map(|(runner, label)| conditions(&suite.name, label, runner.as_ref(), runs, parallel, seed, now.as_secs()))
         .collect();
     let sides = ["-a", "-b"];
-    let (id, checkpoints) = claim(
-        out,
-        &format!("{}-{}-{label}", stamp(now.as_secs()), suite.name),
-        &sides,
-        &[&conditions[0], &conditions[1]],
-    )?;
+    let (id, checkpoints) =
+        claim(out, &run_name(now.as_secs(), &suite.name, label), &sides, &[&conditions[0], &conditions[1]])?;
     let scratch = scratch_dir(&std::env::temp_dir(), "kleene-bench")?;
     let plans: Vec<exec::Plan<'_>> = runners
         .iter()
@@ -477,11 +493,42 @@ fn scratch_dir(root: &Path, purpose: &str) -> Result<PathBuf> {
     bail!("no free name for a {purpose} directory in {}", root.display())
 }
 
+/// The name a run's files are made from: one path component whatever the
+/// suite and the label hold (`nightly/linux` is a label, not a directory).
+/// Letters, digits, `-`, `_` and `.` stay; anything else is written as the
+/// `%XX` of its bytes, so two different labels never share a name. The label
+/// itself is kept as given in the results' conditions.
+fn run_name(secs: u64, suite: &str, label: &str) -> String {
+    let mut name = String::new();
+    for c in format!("{}-{suite}-{label}", stamp(secs)).chars() {
+        if c.is_alphanumeric() || matches!(c, '-' | '_' | '.') {
+            name.push(c);
+        } else {
+            for byte in c.encode_utf8(&mut [0; 4]).bytes() {
+                name.push_str(&format!("%{byte:02X}"));
+            }
+        }
+    }
+    name
+}
+
+/// Every final file a run publishes under `id`, the results last.
+fn final_names(id: &str, sides: &[&str]) -> Vec<String> {
+    let mut names: Vec<String> = sides.iter().map(|side| format!("{id}{side}.summary.json")).collect();
+    if sides.len() > 1 {
+        names.push(format!("{id}.paired.md"));
+    }
+    names.extend(sides.iter().map(|side| format!("{id}{side}.jsonl")));
+    names
+}
+
 /// Claims a run's name in `out` and opens a checkpoint for each of its sides
 /// (`""` for a single run, `-a` and `-b` for a pair): `base`, or `base-2`,
 /// `base-3` and so on when a run of that name is already there (the same
-/// suite and label started within the same minute). Every path of the run is
-/// made from the name returned.
+/// suite and label started within the same minute), or any final file the run
+/// would publish (a leftover summary must not cost a whole measurement).
+/// Every path of the run is made from the name returned. A failure leaves
+/// none of this attempt's checkpoints behind.
 fn claim(
     out: &Path,
     base: &str,
@@ -492,12 +539,12 @@ fn claim(
     'names: for n in 1..=1000 {
         let id = if n == 1 { base.to_string() } else { format!("{base}-{n}") };
         let there = |name: String| out.join(name).symlink_metadata().is_ok();
-        if there(staging(&id)) || sides.iter().any(|side| there(format!("{id}{side}.jsonl"))) {
+        if there(staging(&id)) || final_names(&id, sides).into_iter().any(there) {
             continue;
         }
         let paths: Vec<PathBuf> = sides.iter().map(|side| out.join(format!("{id}{side}.partial"))).collect();
         let mut checkpoints = Vec::new();
-        for (path, conditions) in paths.iter().zip(conditions) {
+        for (made, (path, conditions)) in paths.iter().zip(conditions).enumerate() {
             match exec::Checkpoint::new(path, conditions) {
                 Ok(checkpoint) => checkpoints.push(checkpoint),
                 Err(e)
@@ -510,7 +557,16 @@ fn claim(
                     }
                     continue 'names;
                 }
-                Err(e) => return Err(e).with_context(|| format!("cannot write {}", path.display())),
+                Err(e) => {
+                    // Nothing of a failed claim stays to hold the name: the
+                    // checkpoints made so far, and this one if it was made
+                    // before it failed (it was not there: that is the arm above).
+                    drop(checkpoints);
+                    for mine in &paths[..=made] {
+                        let _ = std::fs::remove_file(mine);
+                    }
+                    return Err(e).with_context(|| format!("cannot write {}", path.display()));
+                }
             }
         }
         return Ok((id, checkpoints));
@@ -518,15 +574,19 @@ fn claim(
     bail!("no free name for {base} in {}", out.display())
 }
 
-/// Where a run's final files are written before they are published.
-fn staging(id: &str) -> String {
+/// Where a run's final files are written before they are published. It is
+/// there until the last of them is in place, so a run interrupted between two
+/// of its files is known by it: `exec::read_records` refuses such a run's results.
+pub(crate) fn staging(id: &str) -> String {
     format!(".{id}.staging")
 }
 
 /// Publishes a finished run's final files in `out` together. `write` makes
 /// them in the directory it is given and names them in the order they are to
-/// appear, the results last (a results file says the run is complete). None
-/// appears unless all were written and every name is free.
+/// appear, the results last. None appears unless all were written and every
+/// name is free, and one that cannot be put in place takes back those before
+/// it. The files cannot all appear in one step, so the staging directory is
+/// the sign of a set still being published: it is removed after the last.
 fn publish(out: &Path, id: &str, write: impl FnOnce(&Path) -> Result<Vec<String>>) -> Result<()> {
     let dir = out.join(staging(id));
     std::fs::create_dir(&dir).with_context(|| format!("cannot make {}", dir.display()))?;
@@ -534,9 +594,13 @@ fn publish(out: &Path, id: &str, write: impl FnOnce(&Path) -> Result<Vec<String>
         if let Some(taken) = names.iter().find(|name| out.join(name).symlink_metadata().is_ok()) {
             bail!("{} is already there", out.join(taken).display());
         }
-        for name in &names {
-            std::fs::rename(dir.join(name), out.join(name))
-                .with_context(|| format!("cannot write {}", out.join(name).display()))?;
+        for (n, name) in names.iter().enumerate() {
+            if let Err(e) = std::fs::rename(dir.join(name), out.join(name)) {
+                for published in &names[..n] {
+                    let _ = std::fs::remove_file(out.join(published));
+                }
+                return Err(e).with_context(|| format!("cannot write {}", out.join(name).display()));
+            }
         }
         Ok(())
     });
@@ -740,5 +804,115 @@ id = "parse-money"
         publish(out, "r", write).unwrap();
         assert!(out.join("r.summary.json").is_file() && out.join("r.jsonl").is_file());
         assert!(!out.join(staging("r")).exists());
+    }
+
+    #[test]
+    fn a_final_file_that_cannot_be_put_in_place_takes_back_the_ones_published_before_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let out = tmp.path();
+        // The second file of the set was never written, so its rename fails after the first is in place.
+        let failed = publish(out, "r", |dir| {
+            std::fs::write(dir.join("r-a.jsonl"), "{}\n")?;
+            Ok(vec!["r-a.jsonl".to_string(), "r-b.jsonl".to_string()])
+        });
+        assert!(failed.is_err());
+        assert!(!out.join("r-a.jsonl").exists(), "one side of a pair is not left looking finished");
+        assert!(!out.join(staging("r")).exists());
+    }
+
+    #[test]
+    fn results_of_a_run_interrupted_while_its_files_were_being_published_are_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let out = tmp.path();
+        let conditions = Conditions { suite: "s".into(), ..Conditions::default() };
+        // What a pair killed between its two results files leaves: one side, and the staging directory.
+        exec::write_records(&out.join("r-a.jsonl"), &conditions, &[]).unwrap();
+        exec::write_records(&out.join("r-2.jsonl"), &conditions, &[]).unwrap();
+        std::fs::create_dir(out.join(staging("r"))).unwrap();
+        let refused = exec::read_records(&out.join("r-a.jsonl")).unwrap_err().to_string();
+        assert!(refused.contains("not all published"), "{refused}");
+        // Another run whose name only begins the same way is not that run.
+        exec::read_records(&out.join("r-2.jsonl")).unwrap();
+        std::fs::remove_dir(out.join(staging("r"))).unwrap();
+        assert_eq!(exec::read_records(&out.join("r-a.jsonl")).unwrap().0.suite, "s");
+    }
+
+    #[test]
+    fn a_claim_that_fails_leaves_no_checkpoint_of_its_own_holding_the_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        let out = tmp.path().join("results");
+        let conditions = Conditions::default();
+        // No file can be named with a NUL byte: the second checkpoint cannot be created.
+        let failed = claim(&out, "s-pair", &["-a", "-b\0"], &[&conditions, &conditions]);
+        assert!(failed.is_err());
+        assert!(!out.join("s-pair-a.partial").exists());
+        let (id, _) = claim(&out, "s-pair", &["-a", "-b"], &[&conditions, &conditions]).unwrap();
+        assert_eq!(id, "s-pair");
+    }
+
+    #[test]
+    fn a_name_is_not_claimed_when_any_final_file_of_the_run_is_already_there() {
+        let tmp = tempfile::tempdir().unwrap();
+        let out = tmp.path().join("results");
+        std::fs::create_dir_all(&out).unwrap();
+        let conditions = Conditions::default();
+        std::fs::write(out.join("s-run.summary.json"), "{}").unwrap();
+        assert_eq!(claim(&out, "s-run", &[""], &[&conditions]).unwrap().0, "s-run-2");
+        let both = [&conditions, &conditions];
+        std::fs::write(out.join("s-pair.paired.md"), "").unwrap();
+        std::fs::write(out.join("s-pair-2-b.summary.json"), "{}").unwrap();
+        assert_eq!(claim(&out, "s-pair", &["-a", "-b"], &both).unwrap().0, "s-pair-3");
+        assert_eq!(
+            final_names("r", &["-a", "-b"]),
+            ["r-a.summary.json", "r-b.summary.json", "r.paired.md", "r-a.jsonl", "r-b.jsonl"]
+        );
+        assert_eq!(final_names("r", &[""]), ["r.summary.json", "r.jsonl"]);
+    }
+
+    #[test]
+    fn a_label_with_a_path_separator_names_one_file_not_a_directory() {
+        let name = run_name(0, "toy", "nightly/linux");
+        assert_eq!(name, "19700101-0000-toy-nightly%2Flinux");
+        assert_eq!(Path::new(&name).components().count(), 1);
+        assert_eq!(run_name(0, "toy", "ночь_1.2-x"), "19700101-0000-toy-ночь_1.2-x");
+        // Two labels never share a name: the escape itself is escaped.
+        assert_ne!(run_name(0, "toy", "a%2Fb"), run_name(0, "toy", "a/b"));
+        assert_eq!(run_name(0, "toy", "a\\b c"), "19700101-0000-toy-a%5Cb%20c");
+        // The whole set of such a run is published.
+        let tmp = tempfile::tempdir().unwrap();
+        let out = tmp.path().join("results");
+        let conditions = Conditions { label: "nightly/linux".into(), ..Conditions::default() };
+        let (id, _) = claim(&out, &name, &[""], &[&conditions]).unwrap();
+        publish(&out, &id, |dir| {
+            exec::write_records(&dir.join(format!("{id}.jsonl")), &conditions, &[])?;
+            Ok(vec![format!("{id}.jsonl")])
+        })
+        .unwrap();
+        assert_eq!(exec::read_records(&out.join(format!("{name}.jsonl"))).unwrap().0.label, "nightly/linux");
+    }
+
+    #[test]
+    fn results_of_different_suites_are_not_compared_task_by_task() {
+        let of = |suite: &str| Conditions { suite: suite.into(), ..Conditions::default() };
+        same_suite(&of("fix"), &of("fix")).unwrap();
+        let refused = same_suite(&of("fix"), &of("review")).unwrap_err().to_string();
+        assert!(refused.contains("fix") && refused.contains("review"), "{refused}");
+    }
+
+    #[test]
+    fn a_report_is_not_written_over_one_of_the_results_it_reports() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("results");
+        std::fs::create_dir_all(&dir).unwrap();
+        let inputs = [dir.join("a.jsonl"), dir.join("b.jsonl")];
+        for input in &inputs {
+            std::fs::write(input, "{}\n").unwrap();
+        }
+        refuse_output_among_inputs(&dir.join("report.md"), &inputs).unwrap();
+        // The same file by another spelling of its path.
+        let same = dir.join("../results/b.jsonl");
+        let refused = refuse_output_among_inputs(&same, &inputs).unwrap_err().to_string();
+        assert!(refused.contains("b.jsonl"), "{refused}");
+        assert_eq!(std::fs::read_to_string(&inputs[1]).unwrap(), "{}\n");
     }
 }

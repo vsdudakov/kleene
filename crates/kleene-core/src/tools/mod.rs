@@ -42,6 +42,10 @@ pub struct ToolSpec {
     pub subject: Option<String>,
 }
 
+/// The most of a command a title shows (a compiled check's command ends
+/// with its whole source).
+const TITLE_COMMAND_CHARS: usize = 300;
+
 impl ToolSpec {
     /// Canonical command text for gates; providers still receive the original argv.
     pub fn permission_args(&self, args: &Value) -> Value {
@@ -55,10 +59,19 @@ impl ToolSpec {
         normalized
     }
 
-    /// `Label(subject)` for one call.
+    /// `Label(subject)` for one call. A command is shown whole, its line
+    /// breaks as `\n`: two commands that differ after the first line are not
+    /// one title. Any other subject is its first line.
     pub fn title(&self, args: &Value) -> String {
         let args = self.permission_args(args);
         let subject = self.subject.as_deref().and_then(|key| args.get(key)).map(|v| match v {
+            Value::String(s) if self.effect == Effect::Execute => {
+                let whole = s.trim_end().lines().collect::<Vec<_>>().join("\\n");
+                match whole.char_indices().nth(TITLE_COMMAND_CHARS) {
+                    Some((cut, _)) => format!("{}…", &whole[..cut]),
+                    None => whole,
+                }
+            }
             Value::String(s) => s.lines().next().unwrap_or_default().to_string(),
             other => other.to_string(),
         });
@@ -201,4 +214,40 @@ pub trait ToolProvider: Send {
 
     /// Runs `name`; `None` when the provider has no such tool.
     fn call(&mut self, name: &str, args: &Value, context: &mut CallContext) -> Option<Outcome>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn spec(effect: Effect, subject: &str) -> ToolSpec {
+        ToolSpec {
+            name: "tool".into(),
+            label: "Tool".into(),
+            description: String::new(),
+            parameters: json!({}),
+            effect,
+            subject: Some(subject.into()),
+        }
+    }
+
+    #[test]
+    fn a_command_title_keeps_what_follows_a_line_break_so_two_commands_are_not_one_title() {
+        let shell = spec(Effect::Execute, "command");
+        let one = shell.title(&json!({"command": "grep -e 'a\nb' one.txt\n"}));
+        let two = shell.title(&json!({"command": "grep -e 'a\nb' two.txt"}));
+        assert_eq!(one, "Tool(grep -e 'a\\nb' one.txt)");
+        assert_eq!(two, "Tool(grep -e 'a\\nb' two.txt)");
+        assert!(!one.contains('\n'), "a title is one line");
+        assert_eq!(shell.title(&json!({"command": "ls"})), "Tool(ls)");
+        let long = shell.title(&json!({"command": "é\n".repeat(400)}));
+        assert_eq!(long.chars().count(), "Tool(…)".chars().count() + TITLE_COMMAND_CHARS, "a long command is cut");
+    }
+
+    #[test]
+    fn a_title_of_another_subject_is_still_its_first_line() {
+        let read = spec(Effect::Observe, "text");
+        assert_eq!(read.title(&json!({"text": "first\nsecond"})), "Tool(first)");
+    }
 }

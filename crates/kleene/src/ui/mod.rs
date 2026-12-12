@@ -150,7 +150,9 @@ fn tip_due(root: &Path) -> bool {
 }
 
 fn tip_due_by(git: &str, root: &Path) -> bool {
-    !root.join(TIP_SHOWN).exists() && ignored_by(git, root) == Some(false)
+    // (The file itself: a folder of that name, or a link, is not the mark that it was shown.)
+    let shown = std::fs::symlink_metadata(root.join(TIP_SHOWN)).is_ok_and(|at| at.is_file());
+    !shown && ignored_by(git, root) == Some(false)
 }
 
 /// Whether git ignores `.kleene` in `root`; `None` where git could not be
@@ -312,6 +314,21 @@ mod tests {
         std::fs::write(dir.path().join(".kleene"), "").unwrap();
         remember_tip(dir.path());
         assert!(tip_due_by("false", dir.path()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_or_a_link_where_the_mark_would_be_is_not_the_tip_shown() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join(TIP_SHOWN)).unwrap();
+        assert!(tip_due_by("false", dir.path()), "a folder of the mark's name");
+        std::fs::remove_dir(dir.path().join(TIP_SHOWN)).unwrap();
+        std::fs::write(dir.path().join("elsewhere"), "").unwrap();
+        std::os::unix::fs::symlink(dir.path().join("elsewhere"), dir.path().join(TIP_SHOWN)).unwrap();
+        assert!(tip_due_by("false", dir.path()), "a link of the mark's name");
+        std::fs::remove_file(dir.path().join(TIP_SHOWN)).unwrap();
+        remember_tip(dir.path());
+        assert!(!tip_due_by("false", dir.path()));
     }
 
     #[test]

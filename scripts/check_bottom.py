@@ -5,7 +5,9 @@ Usage: python3 -I scripts/check_bottom.py target/release/kleene <project dir>   
 import os, pty, select, sys, time, struct, fcntl, termios
 import pyte, wcwidth
 
-binary, cwd = sys.argv[1], sys.argv[2]
+# The child changes to the project's directory before it starts the binary,
+# so a relative path to the binary is made absolute here, from this one.
+binary, cwd = os.path.abspath(sys.argv[1]), sys.argv[2]
 for rows, cols in [(24, 80), (34, 100), (50, 132)]:
     screen = pyte.Screen(cols, rows); stream = pyte.ByteStream(screen)
     pid, fd = pty.fork()

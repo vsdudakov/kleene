@@ -400,8 +400,28 @@ impl Checkpoint {
     }
 }
 
-/// A results file: its conditions and records.
+/// The staging directory of the run `path` is a results file of, when it is
+/// still there: the run was interrupted while its final files were being put
+/// in place, so the set (a pair's other side, the summaries) may be incomplete.
+fn unpublished(path: &Path) -> Option<std::path::PathBuf> {
+    let name = path.file_name()?.to_str()?;
+    let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    std::fs::read_dir(dir).ok()?.flatten().map(|entry| entry.path()).find(|entry| {
+        let id = entry.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_prefix('.')?.strip_suffix(".staging"));
+        id.and_then(|id| name.strip_prefix(id)).is_some_and(|rest| [".jsonl", "-a.jsonl", "-b.jsonl"].contains(&rest))
+    })
+}
+
+/// A results file: its conditions and records. A file of a run whose final
+/// files were not all published is refused.
 pub fn read_records(path: &Path) -> Result<(Conditions, Vec<RunRecord>)> {
+    if let Some(staging) = unpublished(path) {
+        anyhow::bail!(
+            "{} is of a run whose files were not all published ({} is still there): its runs are in the .partial files",
+            path.display(),
+            staging.display()
+        );
+    }
     let text = std::fs::read_to_string(path)?;
     let mut lines = text.lines();
     let head: serde_json::Value = serde_json::from_str(lines.next().unwrap_or("{}"))?;

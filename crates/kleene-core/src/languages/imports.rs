@@ -27,8 +27,10 @@ pub fn closure_with(languages: &crate::languages::Registry, root: &Path, entries
         if found.contains(&file) || found.len() == MOST_FILES {
             continue;
         }
+        // A link may lead out of the project: such a file is neither read nor listed.
+        let Ok((_, full)) = crate::workspace::paths::contained(root, &file) else { continue };
         if depth < DEPTH {
-            let text = std::fs::read_to_string(root.join(&file)).unwrap_or_default();
+            let text = std::fs::read_to_string(full).unwrap_or_default();
             queue.extend(imports_with(languages, root, &file, &text).into_iter().map(|f| (f, depth + 1)));
         }
         found.push(file);
@@ -41,9 +43,8 @@ pub fn entry_files(root: &Path, command: &str) -> Vec<String> {
     entry_files_with(&crate::languages::Registry::default(), root, command)
 }
 pub fn entry_files_with(languages: &crate::languages::Registry, root: &Path, command: &str) -> Vec<String> {
-    let words = command.split(|c: char| c.is_whitespace() || matches!(c, '&' | '|' | ';' | '(' | ')'));
     let mut files = Vec::new();
-    for word in words.map(|w| w.trim_matches(['"', '\'']).trim_start_matches("./")) {
+    for word in commands(command).iter().flatten().map(|w| w.trim_start_matches("./")) {
         let is_source = languages.for_path(word).is_some();
         if !is_source {
             continue;
@@ -55,6 +56,44 @@ pub fn entry_files_with(languages: &crate::languages::Registry, root: &Path, com
         }
     }
     files
+}
+
+/// The simple commands of a shell line, each as its words. Quotes and
+/// backslashes keep an argument whole (`node "scripts/smoke check.js"` is two
+/// words); `&`, `|`, `;`, parentheses and line ends part one command from the next.
+pub(crate) fn commands(line: &str) -> Vec<Vec<String>> {
+    let mut all: Vec<Vec<String>> = Vec::new();
+    let mut words: Vec<String> = Vec::new();
+    let mut word: Option<String> = None;
+    let mut quote: Option<char> = None;
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        match (quote, c) {
+            (Some(q), _) if c == q => quote = None,
+            // Inside double quotes a backslash escapes only what stays special there.
+            (Some('"'), '\\') if chars.peek().is_some_and(|n| matches!(n, '"' | '\\' | '$' | '`')) => {
+                word.get_or_insert_default().extend(chars.next());
+            }
+            (None, '"' | '\'') => {
+                quote = Some(c);
+                word.get_or_insert_default();
+            }
+            (None, '\\') => word.get_or_insert_default().extend(chars.next()),
+            (None, '&' | '|' | ';' | '(' | ')' | '\n') => {
+                words.extend(word.take());
+                if !words.is_empty() {
+                    all.push(std::mem::take(&mut words));
+                }
+            }
+            (None, _) if c.is_whitespace() => words.extend(word.take()),
+            _ => word.get_or_insert_default().push(c),
+        }
+    }
+    words.extend(word);
+    if !words.is_empty() {
+        all.push(words);
+    }
+    all
 }
 
 /// `dist/check.js` → `src/check.ts`, by the tsconfig's `outDir` and `rootDir`.
@@ -76,8 +115,10 @@ static JS_IMPORT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?:from\s*|import\s*\(\s*|require\s*\(\s*|^\s*import\s+)['"](\.{1,2}/[^'"]+)['"]"#)
         .expect("valid regex")
 });
-static PY_IMPORT: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?m)^\s*(?:from\s+(\.*[\w.]*)\s+import|import\s+([\w.]+))").expect("valid regex"));
+static PY_IMPORT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?m)^\s*(?:from\s+(\.*[\w.]*)\s+import[ \t]*(\([^)]*\)|[^\n#]*)|import\s+([\w.]+))")
+        .expect("valid regex")
+});
 static RS_MOD: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?m)^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+(\w+)\s*;").expect("valid regex"));
 static RS_USE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\buse\s+crate::(\w+)").expect("valid regex"));
@@ -91,7 +132,7 @@ pub fn imports_with(languages: &crate::languages::Registry, root: &Path, file: &
     let candidates = languages.for_path(file).map_or_else(Vec::new, |l| l.import_candidates(file, text));
     let mut found = Vec::new();
     for options in candidates {
-        let hit = options.into_iter().map(|p| normal(&p)).find(|p| root.join(p).is_file());
+        let hit = options.into_iter().filter_map(|p| normal(&p)).find(|p| root.join(p).is_file());
         if let Some(p) = hit.filter(|p| p != file && !found.contains(p)) {
             found.push(p);
         }
@@ -107,38 +148,65 @@ pub(crate) fn scripts(file: &str, text: &str) -> Vec<Vec<PathBuf>> {
         .collect()
 }
 
+const SCRIPT_EXTENSIONS: &[&str] = &["js", "jsx", "mjs", "cjs", "ts", "tsx", "mts", "cts"];
+
 fn script(dir: &Path, spec: &str) -> Vec<PathBuf> {
     let base = dir.join(spec);
-    let stem = base.with_extension("");
-    let mut out: Vec<PathBuf> = ["ts", "tsx", "js", "jsx", "mts"].iter().map(|e| stem.with_extension(e)).collect();
+    // Only a script's own extension is replaced: `./report.test.js` is
+    // `report.test.ts`, never `report.ts`, and `./report.test` gains one.
+    let written = base.extension().is_some_and(|e| SCRIPT_EXTENSIONS.iter().any(|s| e == *s));
+    let stem = if written { base.with_extension("") } else { base.clone() };
+    let with = |e: &str| {
+        let mut name = stem.clone().into_os_string();
+        name.push(".");
+        name.push(e);
+        PathBuf::from(name)
+    };
+    let mut out: Vec<PathBuf> = ["ts", "tsx", "js", "jsx", "mts"].iter().map(|e| with(e)).collect();
     out.push(base.clone());
     out.extend(["index.ts", "index.tsx", "index.js"].iter().map(|i| base.join(i)));
     out
 }
 
 pub(crate) fn python(dir: &Path, text: &str) -> Vec<Vec<PathBuf>> {
-    PY_IMPORT
-        .captures_iter(text)
-        .filter_map(|c| c.get(1).or_else(|| c.get(2)).map(|m| m.as_str().to_string()))
-        .map(|module| {
-            let dots = module.chars().take_while(|&c| c == '.').count();
-            let mut base = if dots == 0 { PathBuf::new() } else { dir.to_path_buf() };
-            for _ in 1..dots {
-                base.push("..");
-            }
-            let path = base.join(module[dots..].replace('.', "/"));
+    let mut all = Vec::new();
+    for c in PY_IMPORT.captures_iter(text) {
+        let Some(module) = c.get(1).or_else(|| c.get(3)).map(|m| m.as_str()) else { continue };
+        let dots = module.chars().take_while(|&c| c == '.').count();
+        let mut base = if dots == 0 { PathBuf::new() } else { dir.to_path_buf() };
+        for _ in 1..dots {
+            base.push("..");
+        }
+        let package = base.join(module[dots..].replace('.', "/"));
+        let candidates = |path: &Path| {
             let mut candidates = vec![path.with_extension("py"), path.join("__init__.py")];
             if dots == 0 {
                 // Monorepos commonly place a Python package under backend/ or
                 // services/api/, rather than at the Git repository root.
                 for ancestor in dir.ancestors().filter(|p| !p.as_os_str().is_empty()) {
-                    let nested = ancestor.join(&path);
+                    let nested = ancestor.join(path);
                     candidates.extend([nested.with_extension("py"), nested.join("__init__.py")]);
                 }
             }
             candidates
-        })
-        .collect()
+        };
+        if module.len() == dots {
+            // `from . import pricing` names the package by its directory alone.
+            all.push(vec![package.join("__init__.py")]);
+        } else {
+            all.push(candidates(&package));
+        }
+        // What is imported from a package may be its submodule (`from . import pricing`).
+        let names = c.get(2).map_or("", |m| m.as_str());
+        for name in
+            names.split(',').filter_map(|n| n.trim_matches(['(', ')', ' ', '\t', '\n', '\r']).split_whitespace().next())
+        {
+            if name.chars().all(|c| c.is_alphanumeric() || c == '_') {
+                all.push(candidates(&package.join(name)));
+            }
+        }
+    }
+    all
 }
 
 pub(crate) fn rust(file: &str, text: &str) -> Vec<Vec<PathBuf>> {
@@ -159,19 +227,19 @@ fn crate_dir(file: &Path) -> PathBuf {
         .map_or_else(|| PathBuf::from("src"), Path::to_path_buf)
 }
 
-/// `a/./b/../c` → `a/c`.
-fn normal(path: &Path) -> String {
+/// `a/./b/../c` → `a/c`; nothing when a `..` climbs above the project's root.
+fn normal(path: &Path) -> Option<String> {
     let mut parts: Vec<String> = Vec::new();
     for c in path.components() {
         match c {
             Component::ParentDir => {
-                parts.pop();
+                parts.pop()?;
             }
             Component::Normal(p) => parts.push(p.to_string_lossy().into_owned()),
             _ => {}
         }
     }
-    parts.join("/")
+    Some(parts.join("/"))
 }
 
 #[cfg(test)]
@@ -243,5 +311,78 @@ mod tests {
         );
         assert_eq!(imports_of(tmp.path(), "src/cart.rs", "use crate::pricing::discounted;"), ["src/pricing.rs"]);
         assert!(entry_files(tmp.path(), "cargo test -q").is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_a_file_outside_the_project_is_neither_read_nor_listed() {
+        let outside = project(&[("check.py", "import secret\n"), ("secret.py", "")]);
+        let tmp = project(&[("secret.py", ""), ("inner.py", "import secret\n")]);
+        std::os::unix::fs::symlink(outside.path().join("check.py"), tmp.path().join("check.py")).unwrap();
+        std::os::unix::fs::symlink(tmp.path().join("inner.py"), tmp.path().join("linked.py")).unwrap();
+        assert!(entry_closure(tmp.path(), "python3 check.py").is_empty());
+        assert_eq!(entry_closure(tmp.path(), "python3 linked.py"), ["linked.py", "secret.py"]);
+    }
+
+    #[test]
+    fn a_quoted_argument_with_a_space_is_one_entry_file() {
+        let tmp = project(&[("scripts/smoke check.js", ""), ("check.js", ""), ("a b.py", ""), ("it's.py", "")]);
+        assert_eq!(entry_files(tmp.path(), r#"node "scripts/smoke check.js""#), ["scripts/smoke check.js"]);
+        assert_eq!(entry_files(tmp.path(), r"python3 a\ b.py && python3 'it'\''s.py'"), ["a b.py", "it's.py"]);
+        assert_eq!(
+            commands(r#"A=1 npx tsc --noEmit&&(node "./dist/a b.js" 'x;y' | tee "say \"hi\" \n");ls"#),
+            [
+                vec!["A=1", "npx", "tsc", "--noEmit"],
+                vec!["node", "./dist/a b.js", "x;y"],
+                vec!["tee", r#"say "hi" \n"#],
+                vec!["ls"]
+            ]
+        );
+        assert_eq!(commands("printf '' \"\""), [vec!["printf", "", ""]]);
+    }
+
+    #[test]
+    fn a_script_import_keeps_the_dotted_part_of_its_name() {
+        let tmp = project(&[("report.ts", ""), ("report.test.js", ""), ("money.spec.ts", ""), ("data.json", "")]);
+        let text = "import './report.test.js';\nimport './money.spec';\nimport './money.spec.js';\nimport d from './data.json';\nimport './report.js';\n";
+        assert_eq!(
+            imports_of(tmp.path(), "check.js", text),
+            ["report.test.js", "money.spec.ts", "data.json", "report.ts"]
+        );
+    }
+
+    #[test]
+    fn names_imported_from_a_python_package_are_tried_as_its_submodules() {
+        let tmp = project(&[
+            ("pkg/__init__.py", ""),
+            ("pkg/pricing.py", ""),
+            ("pkg/tax.py", ""),
+            ("pkg/rates/__init__.py", ""),
+            ("pkg/sub/deep.py", ""),
+            ("pkg.py", ""),
+            ("app/orders.py", ""),
+            ("app/__init__.py", ""),
+        ]);
+        let text = "from . import pricing, tax as t  # both\nfrom . import (\n    rates,\n    missing,\n)\nfrom .sub import deep\nfrom app import orders, create\n";
+        assert_eq!(
+            imports_of(tmp.path(), "pkg/check.py", text),
+            [
+                "pkg/__init__.py",
+                "pkg/pricing.py",
+                "pkg/tax.py",
+                "pkg/rates/__init__.py",
+                "pkg/sub/deep.py",
+                "app/__init__.py",
+                "app/orders.py"
+            ]
+        );
+    }
+
+    #[test]
+    fn an_import_from_above_the_root_is_not_a_local_file_of_the_same_name() {
+        let tmp = project(&[("shared.js", ""), ("src/util.js", ""), ("shared.py", "")]);
+        assert!(imports_of(tmp.path(), "check.js", "import '../shared.js';\nimport '../../src/util.js';").is_empty());
+        assert_eq!(imports_of(tmp.path(), "src/check.js", "import '../shared.js';"), ["shared.js"]);
+        assert!(imports_of(tmp.path(), "check.py", "from ..shared import x\n").is_empty());
     }
 }

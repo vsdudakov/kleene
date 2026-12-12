@@ -125,7 +125,11 @@ fn an_invalid_choice_is_repaired_once_and_never_executed() {
     assert_eq!(stats.model_calls, 2);
     assert_eq!(stats.tokens_sent, 200);
     assert_eq!(model.requests.lock().unwrap()[1].0.len(), 3);
-    assert!(parse_choice(&flows(), &selection("review", "/arbitrary/path"), &projects).is_err());
+    // (A project it made up, a path or a word misheard, is never where the work goes: the current one is.)
+    for made_up in ["/arbitrary/path", "Codeclaw"] {
+        let choice = parse_choice(&flows(), &selection("review", made_up), &projects).unwrap();
+        assert_eq!((choice.flow.as_str(), choice.project.as_str()), ("review", "current"));
+    }
 }
 
 #[test]

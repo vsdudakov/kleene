@@ -101,9 +101,16 @@ pub enum ModelError {
 /// Whether a run's stop reason is the connection to the model failing (an
 /// endpoint down, a tunnel dropped, a stream cut) and not the agent's work.
 /// Reads the texts of [`ModelError::Unreachable`] and [`ModelError::Stream`],
-/// which reach a nested run's parent only as its reason.
+/// which reach a nested run's parent only as its reason. The wording must
+/// open the reason (after the `subprocess: ` of each nested run), where
+/// kleene's own words stand: further in is text from outside, such as the
+/// body of a reachable server's HTTP 400.
 pub fn is_transport_failure(reason: &str) -> bool {
-    reason.contains("Cannot reach model server:") || reason.contains("the model's stream broke:")
+    let mut own = reason.trim_start();
+    while let Some(inner) = own.strip_prefix("subprocess: ") {
+        own = inner.trim_start();
+    }
+    own.starts_with("Cannot reach model server:") || own.starts_with("the model's stream broke:")
 }
 
 /// A chat model that streams. `on` sees every delta as it arrives.
@@ -222,6 +229,18 @@ mod tests {
         assert!(!is_transport_failure(&nested(ModelError::Limit("task model call limit reached".into()))));
         assert!(!is_transport_failure(&nested(ModelError::Refused { status: 400, body: "bad request".into() })));
         assert!(!is_transport_failure("Required evidence is missing"));
+    }
+
+    #[test]
+    fn a_reachable_server_quoting_the_words_of_a_failed_connection_is_not_a_transport_failure() {
+        let nested = |e: ModelError| format!("subprocess: subprocess: {e}");
+        let quoted = "Cannot reach model server: upstream down; the model's stream broke: eof";
+        assert!(!is_transport_failure(&ModelError::Refused { status: 400, body: quoted.into() }.to_string()));
+        assert!(!is_transport_failure(&nested(ModelError::Refused { status: 502, body: quoted.into() })));
+        assert!(!is_transport_failure(&nested(ModelError::Server(quoted.into()))));
+        assert!(!is_transport_failure(&ModelError::Limit(format!("stopped after: {quoted}")).to_string()));
+        assert!(is_transport_failure(&nested(ModelError::Unreachable("the model answered 400: no".into()))));
+        assert!(is_transport_failure(&ModelError::Stream("connection reset".into()).to_string()));
     }
 
     #[test]

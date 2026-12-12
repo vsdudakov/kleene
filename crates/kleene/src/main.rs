@@ -256,6 +256,12 @@ fn run(cli: Cli) -> Result<ExitCode> {
     let mut moved = settings::migrate(&root);
     // The workflows are a person's own files: the ones this program carries are written out, once.
     let flows = settings::flows_dir();
+    // (These two are answered before a session is made: what the move said, a failure too, is said before them.)
+    if matches!(cli.command, Some(Action::Flows { .. } | Action::Voice { .. })) {
+        for said in &moved {
+            eprintln!("{said}");
+        }
+    }
     if let Some(Action::Flows { what }) = &cli.command {
         return flows_command(what, &flows, &root);
     }
@@ -392,9 +398,24 @@ fn exit(status: Status) -> ExitCode {
 /// The bench's folder of copies, which this run made: removed when the run is over.
 struct Scratch(PathBuf);
 
+impl Scratch {
+    /// Removed now, at the run's ordinary end.
+    ///
+    /// # Errors
+    /// It could not be removed: the folder and why.
+    fn remove(mut self) -> Result<(), String> {
+        // (Taken: its drop has nothing left to remove.)
+        let dir = std::mem::take(&mut self.0);
+        std::fs::remove_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))
+    }
+}
+
 impl Drop for Scratch {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        // (A run that ends early says its own error, not this one.)
+        if !self.0.as_os_str().is_empty() {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
     }
 }
 
@@ -424,7 +445,9 @@ fn run_bench(
             trials.push(t);
         }
     }
-    drop(scratch);
+    if let Err(why) = scratch.remove() {
+        eprintln!("kleene: the bench's folder of copies could not be removed ({why})");
+    }
     println!("\n{:<12} {:>6} {:>8}  model calls", "task", "passed", "mean");
     let mut all_passed = true;
     for (name, passed, total, mean, calls) in bench::tally(&trials) {
@@ -489,5 +512,18 @@ mod argument_tests {
         std::fs::write(made.join("copy"), "x").unwrap();
         drop(scratch);
         assert!(!made.exists() && kept.is_dir());
+    }
+
+    #[test]
+    fn the_benchs_folder_removed_at_the_end_says_a_failure_with_its_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let scratch = super::Scratch(crate::settings::scratch_in(tmp.path()).unwrap());
+        let made = scratch.0.clone();
+        std::fs::write(made.join("copy"), "x").unwrap();
+        assert_eq!(scratch.remove(), Ok(()));
+        assert!(!made.exists() && tmp.path().is_dir());
+        // (Gone already: it cannot be removed, and that is said, not passed over.)
+        let why = super::Scratch(made.clone()).remove().unwrap_err();
+        assert!(why.starts_with(&format!("{}: ", made.display())), "{why}");
     }
 }

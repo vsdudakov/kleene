@@ -24,8 +24,8 @@ const RING: Duration = Duration::from_millis(350);
 pub enum FromEar {
     /// The microphone: mono 16 kHz, every 20 ms.
     Mic(Vec<f32>),
-    /// All that was given to play has been played.
-    Played,
+    /// All that was given to play has been played: so many sounds, counted since it was opened.
+    Played(u64),
     Gone(String),
 }
 
@@ -33,6 +33,8 @@ pub enum FromEar {
 struct Playing {
     /// What waits to be played, at the speakers' own rate.
     waiting: VecDeque<f32>,
+    /// How many sounds were given to play.
+    given: u64,
     sounding: bool,
     quiet_until: Option<Instant>,
 }
@@ -154,14 +156,17 @@ fn devices(playing: Arc<Mutex<Playing>>, on: On) -> Result<(cpal::Stream, cpal::
     let next = move || -> f32 {
         let Ok(mut playing) = from.lock() else { return 0.0 };
         let sample = playing.waiting.pop_front();
-        let ended = sample.is_some() && playing.waiting.is_empty();
-        if ended {
+        // (How many sounds have ended is read with the queue: one given a moment later is not among them.)
+        let ended = (sample.is_some() && playing.waiting.is_empty()).then_some(playing.given);
+        if ended.is_some() {
             playing.sounding = false;
             playing.quiet_until = Some(Instant::now() + RING);
         }
         drop(playing);
-        if ended && let Ok(mut on) = played_by.lock() {
-            on(FromEar::Played);
+        if let Some(given) = ended
+            && let Ok(mut on) = played_by.lock()
+        {
+            on(FromEar::Played(given));
         }
         sample.unwrap_or(0.0)
     };
@@ -229,6 +234,7 @@ impl Ear {
         let own = resampled(samples, PLAYED, self.rate);
         if let Ok(mut playing) = self.playing.lock() {
             playing.waiting.extend(own);
+            playing.given += 1;
             playing.sounding = true;
         }
     }

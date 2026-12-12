@@ -80,6 +80,13 @@ fn failed(e: impl std::fmt::Display) -> String {
     format!("the voice's model: {e}")
 }
 
+/// ONNX Runtime's environment: one is allowed in a process, and the voice is loaded again each time it
+/// is turned on (the second time it was refused, and the system's voice spoke).
+fn environment() -> Result<&'static ort::environment::Environment, String> {
+    static ENV: std::sync::OnceLock<Result<ort::environment::Environment, String>> = std::sync::OnceLock::new();
+    ENV.get_or_init(|| ort::init().build().map_err(failed)).as_ref().map_err(Clone::clone)
+}
+
 fn session(env: &ort::environment::Environment, path: &Path) -> Result<Session, String> {
     let builder = Session::builder(env).map_err(failed)?;
     let mut builder = builder.with_optimization_level(GraphOptimizationLevel::All).map_err(failed)?;
@@ -223,12 +230,12 @@ impl Graphs {
         let compress = number(&cfg["ttl"]["chunk_compress_factor"], "ttl.chunk_compress_factor")?;
         let dim = number(&cfg["ttl"]["latent_dim"], "ttl.latent_dim")? * compress;
         let frame = number(&cfg["ae"]["base_chunk_size"], "ae.base_chunk_size")? * compress;
-        let env = ort::init().build().map_err(failed)?;
+        let env = environment()?;
         Ok(Self {
-            duration: session(&env, duration)?,
-            text: session(&env, text)?,
-            flow: session(&env, flow)?,
-            vocoder: session(&env, vocoder)?,
+            duration: session(env, duration)?,
+            text: session(env, text)?,
+            flow: session(env, flow)?,
+            vocoder: session(env, vocoder)?,
             rate,
             dim: dim as usize,
             frame,

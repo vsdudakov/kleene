@@ -75,10 +75,22 @@ impl Pipeline {
     }
     pub fn pins_match(&self, snapshot: &Snapshot) -> Result<(), Stop> {
         if self.evidence.base_run.is_some() {
-            for (path, entry) in &self.spec()?.pins {
+            let pins = &self.spec()?.pins;
+            for (path, entry) in pins {
                 if snapshot.files.get(path) != Some(entry) {
                     return Err(stuck(format!("accepted check changed: {path}; explicit re-acceptance required")));
                 }
+            }
+            // A configuration file that was not there when the check was accepted can change its result as
+            // well as a changed one can (a new `.env` the command reads). A new test file changes no test
+            // that exists, and a repair may add one, so those are not held here.
+            let added = snapshot.files.keys().find(|p| {
+                !pins.contains_key(*p)
+                    && (is_check_configuration(p) && !is_protected_test(p)
+                        || self.evidence.protected.iter().any(|g| glob_match(g, p)))
+            });
+            if let Some(path) = added {
+                return Err(stuck(format!("accepted check has a new input: {path}; explicit re-acceptance required")));
             }
         }
         Ok(())
@@ -305,10 +317,16 @@ impl Pipeline {
     }
 }
 fn is_check_input(path: &str) -> bool {
+    is_protected_test(path) || is_check_configuration(path)
+}
+fn is_protected_test(path: &str) -> bool {
     PROTECTED_TESTS.iter().any(|g| glob_match(g, path))
-        || std::path::Path::new(path).extension().is_some_and(|ext| {
-            ["toml", "lock", "ini", "cfg", "sh"].iter().any(|wanted| ext.eq_ignore_ascii_case(wanted))
-        })
+}
+/// What a check's command reads besides the code and the tests: build and tool configuration, scripts.
+fn is_check_configuration(path: &str) -> bool {
+    std::path::Path::new(path)
+        .extension()
+        .is_some_and(|ext| ["toml", "lock", "ini", "cfg", "sh"].iter().any(|wanted| ext.eq_ignore_ascii_case(wanted)))
         || path.rsplit('/').next().is_some_and(|n| {
             n.starts_with(".env")
                 || matches!(n, "package.json" | "package-lock.json" | "npm-shrinkwrap.json" | "tsconfig.json")
@@ -393,6 +411,35 @@ mod tests {
             assert!(pipeline.pins_match(&Snapshot::capture(tmp.path()).unwrap()).is_err());
             std::fs::write(tmp.path().join(path), original).unwrap();
         }
+    }
+    #[test]
+    fn a_configuration_file_added_after_the_check_was_accepted_needs_it_accepted_again() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("tests")).unwrap();
+        std::fs::write(tmp.path().join("code.py"), "bad").unwrap();
+        std::fs::write(tmp.path().join("tests/test_code.py"), "assert good").unwrap();
+        let base = Snapshot::capture(tmp.path()).unwrap();
+        let mut p = Pipeline::new(policy(), "env".into(), true);
+        p.evidence.protected = vec!["fixtures/*".into()];
+        p.check(&base, &base, "test", None, &Output { ended: Ended::Exited(1), text: "assert failed".into() }, "fix")
+            .unwrap();
+        assert!(p.evidence.base_run.is_some());
+        // The fix itself, and a new test beside the accepted one, are the repair's own work.
+        std::fs::write(tmp.path().join("code.py"), "good").unwrap();
+        std::fs::write(tmp.path().join("helper.py"), "new").unwrap();
+        std::fs::write(tmp.path().join("tests/test_more.py"), "assert more").unwrap();
+        p.pins_match(&Snapshot::capture(tmp.path()).unwrap()).unwrap();
+        // The command reads an optional `.env`: adding one passes the check with no fix.
+        std::fs::create_dir_all(tmp.path().join("fixtures")).unwrap();
+        for path in [".env", "pytest.ini", "fixtures/data.json"] {
+            std::fs::write(tmp.path().join(path), "SKIP=1").unwrap();
+            let current = Snapshot::capture(tmp.path()).unwrap();
+            let Stop::Stuck(why) = p.pins_match(&current).unwrap_err() else { panic!("{path}: not stuck") };
+            assert!(why.contains(&format!("new input: {path}")), "{why}");
+            assert!(p.success(&current).is_err(), "{path}: the final report sees it too");
+            std::fs::remove_file(tmp.path().join(path)).unwrap();
+        }
+        p.pins_match(&Snapshot::capture(tmp.path()).unwrap()).unwrap();
     }
     #[test]
     fn generated_probe_runtime_errors_do_not_pin_a_false_reproduction() {
