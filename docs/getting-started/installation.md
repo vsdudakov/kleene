@@ -36,11 +36,10 @@ Download from the [releases page](https://github.com/vsdudakov/kleene/releases):
 | System | File | Then |
 | --- | --- | --- |
 | macOS (Apple silicon) | `kleene-<version>-aarch64-apple-darwin.dmg` | Open the image, right-click **Install kleene.command** and choose **Open** |
-| macOS (Intel) | `kleene-<version>-x86_64-apple-darwin.dmg` | The same |
 | Windows | `kleene-<version>-x86_64-pc-windows-msvc.exe` | Rename it `kleene.exe` and put it on your path |
 | Linux (x86-64, arm64) | `kleene-<version>-<target>` | `chmod +x` it, rename it `kleene`, put it on your path |
 
-Each file has its SHA-256 beside it.
+Each file has its SHA-256 beside it. There is no build for Intel Macs: the voice's runtime (ONNX Runtime) is not made for them any more.
 
 !!! note "macOS: an unidentified developer"
     kleene is not signed with an Apple developer certificate, so macOS asks before it runs the installer.

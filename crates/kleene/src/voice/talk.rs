@@ -149,6 +149,18 @@ fn is_one_of(p: &str, phrases: &[&str]) -> bool {
 
 const STOP: &[&str] = &["стоп", "хватит", "тихо", "замолчи", "помолчи", "stop"];
 const CANCEL: &[&str] = &["отмена", "отмени", "отменить", "отбой", "cancel"];
+/// Asked while a run goes on: what it is doing is said.
+const ASKS_HOW: &[&str] = &[
+    "что ты делаешь",
+    "что делаешь",
+    "чем занят",
+    "как дела",
+    "что там",
+    "как успехи",
+    "долго еще",
+    "ты тут",
+    "статус",
+];
 const REPEAT: &[&str] = &["повтори", "повтори пожалуйста", "еще раз", "повтори еще раз"];
 const MORE: &[&str] = &["подробнее", "подробней", "расскажи подробнее", "прочитай целиком", "читай целиком"];
 const NEW: &[&str] = &["новая сессия", "новый разговор", "начни заново", "начни сначала"];
@@ -419,6 +431,10 @@ impl Talk {
             if named.is_some() {
                 let busy = format!("{} ещё работает. Скажи «отмена», чтобы прервать.", self.who());
                 self.say(out, &busy);
+            } else if ASKS_HOW.iter().any(|asked| p.contains(asked)) && !self.speaking {
+                // (Asked how it goes with no name: answered, since nothing else is listened for meanwhile.)
+                let still = format!("Ещё {}.", doing(&self.tool));
+                self.say(out, &still);
             }
             return;
         }
@@ -758,6 +774,11 @@ mod tests {
         talk.piece(&mut out, "Клод, ты тут?", -20.0, vec![], t);
         assert_eq!(out.said, ["Клод ещё работает. Скажи «отмена», чтобы прервать."]);
         talk.spoken(&mut out, t);
+        // (Asked how it goes, with no name: answered too.)
+        talk.piece(&mut out, "Что ты делаешь сейчас, расскажи.", -20.0, vec![], t);
+        assert_eq!(out.said.last().map(String::as_str), Some("Ещё работаю."));
+        talk.spoken(&mut out, t);
+        out.said.pop();
         talk.tool("Shell(cargo test)");
         talk.tick(&mut out, t + Duration::from_secs(64), false, Duration::from_secs(60), &mut none);
         assert_eq!(out.said.last().unwrap(), "Ещё выполняю команды.");

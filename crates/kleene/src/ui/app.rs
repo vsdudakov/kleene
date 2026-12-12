@@ -80,6 +80,8 @@ pub struct App {
     voice: Option<Voice>,
     /// The main conversation's run was dictated: how it ends is said aloud.
     voice_turn: bool,
+    /// The conversation that run is in: it stays the voice's when it goes on in the background.
+    voice_agent: Option<AgentId>,
     /// The model in use, as the session last said.
     model: String,
 }
@@ -121,6 +123,7 @@ impl App {
             voice_setup: None,
             voice: None,
             voice_turn: false,
+            voice_agent: None,
             model: String::new(),
         }
     }
@@ -194,6 +197,7 @@ impl App {
     fn voice_prompt(&mut self, agent: &str, text: &str) -> Result<()> {
         let main = self.main;
         self.voice_turn = true;
+        self.voice_agent = Some(main);
         if let Some((id, _)) = self.ui.entry(main).or_default().person.take() {
             self.print(&render::user(text))?;
             if let Some(b) = &mut self.ui.entry(main).or_default().busy {
@@ -389,7 +393,8 @@ impl App {
 
     fn on_core(&mut self, id: AgentId, e: &Event) -> Result<()> {
         track(self.ui.entry(id).or_default(), e);
-        if id == self.main {
+        // (A dictated run that hands out agents goes on in the background: how it ends is still said.)
+        if id == self.main || (self.voice_turn && self.voice_agent == Some(id)) {
             self.tell_voice(e);
         }
         if let Event::Settings { mode, effort, model } = e {

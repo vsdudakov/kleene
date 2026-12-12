@@ -26,7 +26,7 @@ pub fn event(event: &Event, options: Options) -> Vec<Line> {
     match event {
         Event::Thought { text, seconds } => thought(text, *seconds, options),
         // (What an answer says aloud, where the voice asked for it, reads as its last lines.)
-        Event::Answer { text } => answer(&text.replace("<say>", "").replace("</say>", "")),
+        Event::Answer { text } => answer(&shown(text)),
         Event::ToolFinished { title, ok, view } => tool(title, *ok, view),
         Event::Note { tone, text } => note(*tone, text),
         Event::PersonAsked { question, .. } => answer(question),
@@ -239,6 +239,18 @@ pub fn thousands(n: u64) -> String {
     if n < 1000 { n.to_string() } else { format!("{:.1}K", n as f64 / 1000.0) }
 }
 
+/// An answer as it is shown: what it has for the voice alone (`<say>…</say>`, said and printed as said)
+/// is left out, unless that is all there is.
+fn shown(text: &str) -> String {
+    let (mut out, mut left) = (String::new(), text);
+    while let Some(start) = left.find("<say>") {
+        out.push_str(&left[..start]);
+        left = left[start..].find("</say>").map_or("", |end| &left[start + end + "</say>".len()..]);
+    }
+    out.push_str(left);
+    if out.trim().is_empty() { text.replace("<say>", "").replace("</say>", "") } else { out.trim_end().to_string() }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -293,5 +305,12 @@ mod tests {
         assert_eq!(texts(&thought("a\nb", 3.2, Options { reasoning: true, interactive: true })).len(), 4);
         assert_eq!(thousands(4100), "4.1K");
         assert_eq!(texts(&answer("**Готово**"))[0], "⏺ Готово");
+    }
+
+    #[test]
+    fn what_is_for_the_voice_alone_is_not_shown_twice() {
+        assert_eq!(shown("Fixed `a.rs`.\n\n<say>Починил.</say>"), "Fixed `a.rs`.");
+        assert_eq!(shown("<say>Починил.</say>"), "Починил.", "all there is, is shown");
+        assert_eq!(shown("No voice here."), "No voice here.");
     }
 }

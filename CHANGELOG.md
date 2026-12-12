@@ -3,7 +3,7 @@
 What changed for someone who uses kleene. Versions follow [semantic versioning](https://semver.org/);
 before 1.0 a minor version may change behaviour.
 
-## Unreleased
+## 0.1.0
 
 ### Added
 
@@ -23,8 +23,15 @@ before 1.0 a minor version may change behaviour.
 - **The voice** on macOS, Linux and Windows: say a model's name and what to do.
 - **MCP clients** in `settings.json`, over stdio and HTTP.
 - **An artist's bench suite** (`bench/suites/artist.toml`), its sources made and results measured by Blender.
-- **Releases** built for macOS, Linux and Windows on a tag `v*`.
+- **Releases**: a disk image for macOS (Apple silicon), `kleene.exe` for Windows, a binary for Linux (x86-64, arm64).
 - This documentation site.
+
+### Fixed
+
+- A dictated request that hands out agents goes on in the background: how it ends is said aloud all the same.
+- Asked aloud how it goes («что ты делаешь?») while it works, kleene says what it is doing.
+- What an answer has for the voice alone is no longer shown twice.
+- An agent's own error text is waited for, not lost to a race; a cache count is not reset by a later one.
 
 ### Changed
 
@@ -33,7 +40,7 @@ before 1.0 a minor version may change behaviour.
   built into kleene.
 - `/model` says which model is in use.
 
-## 0.1.0
+### Before
 
 The engine, the terminal, the developer's workflows (`fix`, `implement`, `review`, `spike`), sessions,
 memory, permissions, background agents and the bench.

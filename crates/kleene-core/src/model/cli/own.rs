@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::mpsc;
 use std::time::Duration;
 
 const POLL: Duration = Duration::from_millis(25);
@@ -119,15 +119,13 @@ impl CliModel {
                 let _ = stdin.write_all(input.as_bytes());
             }
         });
-        let said = Arc::new(Mutex::new(String::new()));
+        // What it said of its own failure, given once it has said all of it.
+        let (said_tx, said) = mpsc::channel::<String>();
         if let Some(mut stderr) = child.stderr.take() {
-            let said = Arc::clone(&said);
             std::thread::spawn(move || {
                 let mut text = String::new();
                 let _ = stderr.read_to_string(&mut text);
-                if let Ok(mut said) = said.lock() {
-                    *said = text;
-                }
+                let _ = said_tx.send(text);
             });
         }
         let (tx, lines) = mpsc::channel::<String>();
@@ -156,8 +154,8 @@ impl CliModel {
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
                     let _ = child.wait();
-                    std::thread::sleep(POLL);
-                    let why = said.lock().map(|s| s.clone()).unwrap_or_default();
+                    // (Waited for, not guessed at; a process it left holding the stream is not waited on for long.)
+                    let why = said.recv_timeout(Duration::from_secs(2)).unwrap_or_default();
                     let last: Vec<&str> = why.lines().rev().take(6).collect();
                     let last = last.into_iter().rev().collect::<Vec<_>>().join("\n");
                     break Err(ModelError::Stream(if last.trim().is_empty() {

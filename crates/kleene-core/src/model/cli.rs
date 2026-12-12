@@ -534,7 +534,8 @@ impl Claude {
                     self.reply.usage = Some(Usage {
                         prompt: (n("input_tokens") + cached + n("cache_creation_input_tokens")).max(before.prompt),
                         completion: n("output_tokens").max(before.completion),
-                        cached: Some(cached),
+                        // (A later count that says nothing of the cache does not take it back.)
+                        cached: Some(cached.max(before.cached.unwrap_or(0))),
                     });
                 }
                 if e["delta"]["stop_reason"] == "max_tokens" {
