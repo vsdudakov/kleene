@@ -425,6 +425,13 @@ fn step_of(s: &RawState, known: &Known<'_>) -> Result<Step, String> {
         return Err("only a model step may declare a model role".into());
     }
     if let Some(h) = s.step.strip_prefix("harness:") {
+        // A harness step is code: it reads neither, so naming one is a mistake.
+        if s.prompt.is_some() {
+            return Err("a harness step takes no `prompt`".into());
+        }
+        if s.output.is_some() {
+            return Err("a harness step takes no `output`".into());
+        }
         return Harness::named(h).map(Step::Harness).ok_or_else(|| {
             let names: Vec<_> = Harness::ALL.iter().map(|(n, _)| *n).collect();
             format!("no harness step `{h}` (there are {})", names.join(", "))
@@ -518,23 +525,43 @@ fn context_of(names: &[String], problems: &mut Vec<String>) -> Vec<ContextPart> 
 }
 
 /// States the start cannot reach, and states from which no end can be reached.
+/// A rule that stands after an unconditional rule of its own state is never
+/// taken, so it leads nowhere here either.
 fn shape_problems(start: &str, states: &BTreeMap<String, Step>, rules: &[Rule]) -> Vec<String> {
     let mut problems = Vec::new();
-    let reached = reachable(start, rules);
+    let live = live_rules(rules);
+    let reached = reachable(start, &live);
     for name in states.keys().filter(|n| !reached.contains(n.as_str())) {
         problems.push(format!("state `{name}` cannot be reached from `{start}`"));
     }
     for name in states.keys().filter(|n| reached.contains(n.as_str())) {
         if !rules.iter().any(|r| &r.from == name) {
             problems.push(format!("state `{name}` has no rule out of it"));
-        } else if !reaches_an_end(name, rules) {
+        } else if !reaches_an_end(name, &live) {
             problems.push(format!("state `{name}` has no path to `done` or `stuck`"));
         }
     }
     problems
 }
 
-fn reachable<'a>(start: &'a str, rules: &'a [Rule]) -> BTreeSet<&'a str> {
+/// The rules that can be taken: of each state, those up to its first
+/// unconditional one ([`Flow::next`] takes the first that holds).
+fn live_rules(rules: &[Rule]) -> Vec<&Rule> {
+    let mut closed: BTreeSet<&str> = BTreeSet::new();
+    let mut live = Vec::new();
+    for r in rules {
+        if closed.contains(r.from.as_str()) {
+            continue;
+        }
+        if matches!(&r.when, Expr::Fact(name) if name == "true") {
+            closed.insert(&r.from);
+        }
+        live.push(r);
+    }
+    live
+}
+
+fn reachable<'a>(start: &'a str, rules: &[&'a Rule]) -> BTreeSet<&'a str> {
     let mut seen = BTreeSet::from([start]);
     let mut queue = vec![start];
     while let Some(s) = queue.pop() {
@@ -549,7 +576,7 @@ fn reachable<'a>(start: &'a str, rules: &'a [Rule]) -> BTreeSet<&'a str> {
     seen
 }
 
-fn reaches_an_end(from: &str, rules: &[Rule]) -> bool {
+fn reaches_an_end(from: &str, rules: &[&Rule]) -> bool {
     let reached = reachable(from, rules);
     rules.iter().any(|r| reached.contains(r.from.as_str()) && matches!(r.to, Target::Done | Target::Stuck))
 }
@@ -689,5 +716,43 @@ mod tests {
             );
         assert!(problems(&endless).contains("no path to `done` or `stuck`"));
         assert!(matches!(check("name = 1"), Err(FlowError::Syntax { .. })));
+    }
+
+    #[test]
+    fn an_end_behind_an_earlier_unconditional_rule_of_the_same_state_is_no_way_out() {
+        let shadowed = r#"
+            name = "t"
+            system = "fix.md"
+            start = "check"
+            [states.check]
+            step = "harness:check"
+            [[rules]]
+            from = "check"
+            to = "check"
+            [[rules]]
+            from = "check"
+            to = "done"
+        "#;
+        assert!(problems(shadowed).contains("state `check` has no path to `done` or `stuck`"));
+        // A condition on the first rule leaves the second one live.
+        let guarded = shadowed.replacen("to = \"check\"", "when = \"check.fails\"\n            to = \"check\"", 1);
+        check(&guarded).unwrap();
+        // A state entered only by a shadowed rule is not reached.
+        let dead_entry = GOOD.replace(
+            r#"from = "check"
+        when = "check.passes"
+        to = "done""#,
+            r#"from = "check"
+        to = "done""#,
+        );
+        assert!(problems(&dead_entry).contains("state `edit` cannot be reached from `check`"));
+    }
+
+    #[test]
+    fn a_prompt_or_an_output_on_a_harness_step_is_refused_by_name() {
+        let prompted = GOOD.replace("step = \"harness:check\"", "step = \"harness:check\"\nprompt = \"missing.md\"");
+        assert!(problems(&prompted).contains("state `check`: a harness step takes no `prompt`"));
+        let shaped = GOOD.replace("step = \"harness:check\"", "step = \"harness:check\"\noutput = \"plan\"");
+        assert!(problems(&shaped).contains("state `check`: a harness step takes no `output`"));
     }
 }

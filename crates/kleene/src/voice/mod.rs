@@ -24,7 +24,7 @@ use ear::{Ear, FromEar};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use talk::{Out, Sound, Talk};
 
@@ -50,6 +50,8 @@ pub struct Setup {
 enum Msg {
     Piece(Vec<f32>, f32),
     Played,
+    /// Sound is about to be given to be played (sent before it is given, so before its `Played`).
+    Given,
     /// The speaker has given all of this utterance to be played.
     Queued(u64),
     EarGone(String),
@@ -66,6 +68,8 @@ pub struct Voice {
     heard: Receiver<Heard>,
     /// Closed when its work has ended and what it started is stopped.
     ended: Receiver<()>,
+    /// It was turned off: said apart from `Close`, which a start still under way does not read yet.
+    closed: Arc<AtomicBool>,
 }
 
 impl Voice {
@@ -75,13 +79,15 @@ impl Voice {
         let (say, heard) = mpsc::channel();
         let (end, ended) = mpsc::channel();
         let own = to.clone();
+        let closed = Arc::new(AtomicBool::new(false));
+        let off = Arc::clone(&closed);
         std::thread::spawn(move || {
             let _end = end;
-            if let Err(why) = work(&setup, &own, &from, &say) {
+            if let Err(why) = work(&setup, &own, &from, &say, &off) {
                 let _ = say.send(Heard::Gone(why));
             }
         });
-        Voice { to, heard, ended }
+        Voice { to, heard, ended, closed }
     }
 
     /// What it said since the last look.
@@ -118,6 +124,7 @@ impl Voice {
 
 impl Drop for Voice {
     fn drop(&mut self) {
+        self.closed.store(true, Ordering::SeqCst);
         let _ = self.to.send(Msg::Close);
         // (Waited for: kleene leaving right after must not leave the recognition's server running.)
         let _ = self.ended.recv_timeout(Duration::from_secs(3));
@@ -149,7 +156,71 @@ struct Shared {
     /// When its user was last heard speaking, in ms since the start.
     last_voice: AtomicU64,
     /// The utterance being said; a later one makes an earlier one stale.
-    saying: AtomicU64,
+    /// Held while its sound is given to be played and while it is cut
+    /// short, so that none of a cancelled utterance is given after the cut.
+    saying: Mutex<u64>,
+}
+
+impl Shared {
+    fn saying(&self) -> u64 {
+        *self.saying.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// `play` gives a piece of `utterance` to be played, if it is still the one being said.
+    fn give(&self, utterance: u64, play: impl FnOnce()) -> bool {
+        let saying = self.saying.lock().unwrap_or_else(PoisonError::into_inner);
+        let current = *saying == utterance;
+        if current {
+            play();
+        }
+        current
+    }
+
+    /// The utterance being said is cut short: `hush` drops what waits to be
+    /// played, and nothing more of it is given.
+    fn cancel(&self, hush: impl FnOnce()) {
+        let mut saying = self.saying.lock().unwrap_or_else(PoisonError::into_inner);
+        *saying += 1;
+        hush();
+    }
+}
+
+/// What is known of the sound given to be played, to tell when an utterance has been said.
+#[derive(Default)]
+struct Sounding {
+    /// All that was given has been played, and nothing was given since.
+    idle: bool,
+    /// The utterance all of which has been given, and not yet all played.
+    queued: Option<u64>,
+}
+
+impl Sounding {
+    fn given(&mut self) {
+        self.idle = false;
+    }
+
+    /// All given was played. `true`: the utterance being said (`saying`) has been said.
+    fn played(&mut self, saying: u64) -> bool {
+        self.idle = true;
+        self.queued.take() == Some(saying)
+    }
+
+    /// All of `utterance` was given. `true`: it has been said already (its
+    /// last sound ended before this was told), where it is still the one being said.
+    fn queued(&mut self, utterance: u64, saying: u64) -> bool {
+        if self.idle {
+            self.queued = None;
+            return utterance == saying;
+        }
+        self.queued = Some(utterance);
+        false
+    }
+}
+
+/// How long its user has not been heard, at `now`; both in ms since the
+/// start. The microphone may have moved `last_voice` past a `now` read before it.
+fn quiet(now: u64, last_voice: u64) -> Duration {
+    Duration::from_millis(now.saturating_sub(last_voice))
 }
 
 const NO_LINE: i32 = i32::MIN;
@@ -160,25 +231,35 @@ struct Mouth<'a> {
     shared: &'a Shared,
     speaker: &'a Sender<(u64, String)>,
     say: &'a Sender<Heard>,
+    own: &'a Sender<Msg>,
 }
 
 impl Out for Mouth<'_> {
     fn play(&mut self, sound: Sound) {
-        self.ear.play(&speak::sound(sound));
+        let samples = speak::sound(sound);
+        if !samples.is_empty() {
+            let _ = self.own.send(Msg::Given);
+            self.ear.play(&samples);
+        }
     }
     fn say(&mut self, text: &str) {
-        let _ = self.speaker.send((self.shared.saying.load(Ordering::Relaxed), text.to_string()));
+        let _ = self.speaker.send((self.shared.saying(), text.to_string()));
     }
     fn hush(&mut self) {
-        self.shared.saying.fetch_add(1, Ordering::Relaxed);
-        self.ear.hush();
+        self.shared.cancel(|| self.ear.hush());
     }
     fn emit(&mut self, heard: Heard) {
         let _ = self.say.send(heard);
     }
 }
 
-fn work(setup: &Setup, own: &Sender<Msg>, from: &Receiver<Msg>, say: &Sender<Heard>) -> Result<(), String> {
+fn work(
+    setup: &Setup,
+    own: &Sender<Msg>,
+    from: &Receiver<Msg>,
+    say: &Sender<Heard>,
+    closed: &AtomicBool,
+) -> Result<(), String> {
     let log = |text: &str| {
         let _ = say.send(Heard::Log { kind: "start", text: text.to_string() });
     };
@@ -220,8 +301,9 @@ fn work(setup: &Setup, own: &Sender<Msg>, from: &Receiver<Msg>, say: &Sender<Hea
 
     // The speaker: makes each sentence into sound while the one before it is heard.
     let (speaker, to_say) = mpsc::channel::<(u64, String)>();
+    // (It does not hold the ear: the microphone and the speakers are let go when the voice ends, not when it does.)
     let (mouth_ear, mouth_shared, mouth_own, dir) =
-        (Arc::clone(&ear), Arc::clone(&shared), own.clone(), setup.dir.clone());
+        (Arc::downgrade(&ear), Arc::clone(&shared), own.clone(), setup.dir.clone());
     let (mouth_setup, mouth_say) = (setup.clone(), say.clone());
     std::thread::spawn(move || {
         // (Loaded here, while the first words are still being thought of: a few seconds.)
@@ -229,15 +311,21 @@ fn work(setup: &Setup, own: &Sender<Msg>, from: &Receiver<Msg>, say: &Sender<Hea
             let _ = mouth_say.send(Heard::Log { kind, text });
         });
         for (utterance, text) in to_say {
-            let current = || mouth_shared.saying.load(Ordering::Relaxed) == utterance;
+            let current = || mouth_shared.saying() == utterance;
             for sentence in mouth.sentences(&text) {
                 if !current() {
                     break;
                 }
                 if let Ok(samples) = mouth.speak(&sentence, &dir)
-                    && current()
+                    && !samples.is_empty()
                 {
-                    mouth_ear.play(&samples);
+                    // (Under the lock a cut takes: an utterance cut short while this sentence was made is not given.)
+                    mouth_shared.give(utterance, || {
+                        if let Some(ear) = mouth_ear.upgrade() {
+                            let _ = mouth_own.send(Msg::Given);
+                            ear.play(&samples);
+                        }
+                    });
                 }
             }
             if current() && mouth_own.send(Msg::Queued(utterance)).is_err() {
@@ -247,11 +335,15 @@ fn work(setup: &Setup, own: &Sender<Msg>, from: &Receiver<Msg>, say: &Sender<Hea
     });
 
     let mut talk = Talk::new(setup.level);
-    let mut queued = None;
+    let mut sounding = Sounding::default();
+    // (Turned off while it started, which may have taken long: `Close` waits unread, and no sound says it is ready.)
+    if closed.load(Ordering::SeqCst) {
+        return Ok(());
+    }
     ear.play(&speak::sound(Sound::Ready));
     let _ = say.send(Heard::Ready);
-    loop {
-        let mut out = Mouth { ear: &ear, shared: &shared, speaker: &speaker, say };
+    let ended = loop {
+        let mut out = Mouth { ear: &ear, shared: &shared, speaker: &speaker, say, own };
         let now = Instant::now();
         match from.recv_timeout(Duration::from_millis(100)) {
             Ok(Msg::Piece(audio, db)) => match hearing.words(&audio, talk::EXPECT) {
@@ -264,13 +356,19 @@ fn work(setup: &Setup, own: &Sender<Msg>, from: &Receiver<Msg>, say: &Sender<Hea
                 }
                 Err(why) => {
                     speak::last_words("Распознавание речи остановилось. Включи голос снова.");
-                    return Err(why);
+                    break Err(why);
                 }
             },
-            // (All of an utterance given to be played, and nothing left to play: it has been said.)
-            Ok(Msg::Queued(utterance)) => queued = Some(utterance),
+            // (All of an utterance given to be played, and nothing left to play: it has
+            // been said, whichever of the two is told first.)
+            Ok(Msg::Given) => sounding.given(),
+            Ok(Msg::Queued(utterance)) => {
+                if sounding.queued(utterance, shared.saying()) {
+                    talk.spoken(&mut out, now);
+                }
+            }
             Ok(Msg::Played) => {
-                if queued.take() == Some(shared.saying.load(Ordering::Relaxed)) {
+                if sounding.played(shared.saying()) {
                     talk.spoken(&mut out, now);
                 }
             }
@@ -281,17 +379,25 @@ fn work(setup: &Setup, own: &Sender<Msg>, from: &Receiver<Msg>, say: &Sender<Hea
             Ok(Msg::Aside) => talk.aside(&mut out),
             Ok(Msg::EarGone(why)) => {
                 speak::last_words("Голос остановился: микрофон закрылся. Включи его снова.");
-                return Err(why);
+                break Err(why);
             }
-            Ok(Msg::Close) | Err(RecvTimeoutError::Disconnected) => return Ok(()),
+            Ok(Msg::Close) | Err(RecvTimeoutError::Disconnected) => break Ok(()),
             Err(RecvTimeoutError::Timeout) => {
-                let quiet = started.elapsed().as_millis() as u64 - shared.last_voice.load(Ordering::Relaxed);
+                // (The mark first: read after the time, the microphone could have moved it past that time.)
+                let last_voice = shared.last_voice.load(Ordering::Relaxed);
+                let quiet = quiet(started.elapsed().as_millis() as u64, last_voice);
                 let speaking = shared.speaking.load(Ordering::Relaxed);
                 let mut again = |all: &[f32]| hearing.words(all, talk::EXPECT).ok();
-                talk.tick(&mut out, now, speaking, Duration::from_millis(quiet), &mut again);
+                talk.tick(&mut out, now, speaking, quiet, &mut again);
             }
         }
-    }
+    };
+    // The voice is off: what it was saying is cut short, so that the speaker
+    // gives no more of it, and the microphone and the speakers are let go
+    // before its end is told.
+    shared.cancel(|| ear.hush());
+    drop(ear);
+    ended
 }
 
 /// A text said into a sound file (16-bit mono WAV), by the voice that would say it aloud: to hear what a voice
@@ -333,6 +439,90 @@ mod tests {
         assert_eq!(model_for("codex", "claude:opus"), Some("codex".into()));
         assert_eq!(model_for("claude", "inkling-2-mini"), Some("claude".into()));
         assert_eq!(model_for("someone", "claude"), None);
+    }
+
+    #[test]
+    fn the_silence_is_nothing_when_the_microphone_moved_the_mark_past_the_time_read() {
+        assert_eq!(quiet(1_000, 400), Duration::from_millis(600));
+        assert_eq!(quiet(1_000, 1_020), Duration::ZERO);
+    }
+
+    #[test]
+    fn an_utterance_is_said_when_its_last_sound_ended_before_it_was_told_all_was_given() {
+        // (The sound ready, long played; then one sentence, played to its end before `Queued` came.)
+        let mut sounding = Sounding::default();
+        assert!(!sounding.played(0));
+        sounding.given();
+        assert!(!sounding.played(0), "nothing was told to be all given yet");
+        assert!(sounding.queued(0, 0), "said: the notice that it was played came first");
+        assert!(!sounding.played(0), "and is said once");
+    }
+
+    #[test]
+    fn an_utterance_is_not_said_by_the_end_of_a_sound_played_before_its_own() {
+        let mut sounding = Sounding::default();
+        // (The ready sound ended; a sentence is given and still sounds when all is given.)
+        assert!(!sounding.played(0));
+        sounding.given();
+        assert!(!sounding.queued(0, 0), "its sound has not ended");
+        assert!(sounding.played(0));
+        // (A pause between two sentences is not the end either.)
+        sounding.given();
+        assert!(!sounding.played(0));
+        sounding.given();
+        assert!(!sounding.queued(0, 0));
+        assert!(sounding.played(0));
+    }
+
+    #[test]
+    fn an_utterance_cut_short_is_not_said_when_its_notices_come_late() {
+        let mut sounding = Sounding::default();
+        sounding.given();
+        assert!(!sounding.queued(0, 1));
+        assert!(!sounding.played(1));
+        sounding.given();
+        assert!(!sounding.played(1));
+        assert!(!sounding.queued(0, 1), "played before told, and cut short meanwhile");
+    }
+
+    #[test]
+    fn no_sound_of_an_utterance_is_given_once_it_was_cut_short() {
+        let shared = Shared::default();
+        let utterance = shared.saying();
+        let mut given = 0;
+        assert!(shared.give(utterance, || given += 1));
+        let mut hushed = false;
+        shared.cancel(|| hushed = true);
+        assert!(hushed);
+        assert!(!shared.give(utterance, || given += 1), "made while the cut came: not played");
+        assert_eq!(given, 1);
+        assert!(shared.give(shared.saying(), || given += 1), "the next utterance is");
+        assert_eq!(given, 2);
+    }
+
+    #[test]
+    fn a_cut_waits_for_the_sound_being_given_and_none_is_given_after_it() {
+        // (Many times over: each sound is given either wholly before the cut or not at all.)
+        for _ in 0..200 {
+            let shared = Arc::new(Shared::default());
+            let playing = Arc::new(Mutex::new((0u32, false)));
+            let (theirs, queue) = (Arc::clone(&shared), Arc::clone(&playing));
+            let speaker = std::thread::spawn(move || {
+                for _ in 0..50 {
+                    theirs.give(0, || {
+                        let mut queue = queue.lock().unwrap();
+                        assert!(!queue.1, "given after the cut");
+                        queue.0 += 1;
+                    });
+                }
+            });
+            shared.cancel(|| {
+                let mut queue = playing.lock().unwrap();
+                *queue = (0, true);
+            });
+            speaker.join().unwrap();
+            assert_eq!(playing.lock().unwrap().0, 0, "nothing waits to be played after the cut");
+        }
     }
 
     /// The whole way from sound to a prompt, without the microphone: the

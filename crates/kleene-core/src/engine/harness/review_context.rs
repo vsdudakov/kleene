@@ -228,6 +228,14 @@ impl ReviewContext {
 /// Characters of context a review keeps free of imported source.
 const DEPENDENCY_HEADROOM: usize = 24_000;
 
+/// What the sources a review's files depend on may take of the `room` (characters) left after the
+/// files themselves: half of it at most, and never the headroom. The other half is the model's to
+/// work in: a file that most of the project depends on filled the context to the brim with what it
+/// imports, and the review stopped at the first thing the model read for itself.
+fn dependency_room(room: usize) -> usize {
+    room.saturating_sub(DEPENDENCY_HEADROOM).min(room / 2)
+}
+
 impl Engine<'_> {
     pub(super) fn collect_review_context(&mut self, run: &mut Run<'_>) -> Result<(), Stop> {
         self.emit(run, Event::ToolStarted { title: "Collect context".into() });
@@ -289,7 +297,7 @@ impl Engine<'_> {
             // brim: the notes on what was left out and the step's own
             // instruction still have to fit, or the review stops before it
             // has asked the model anything.
-            let mut for_dependencies = room.saturating_sub(DEPENDENCY_HEADROOM);
+            let mut for_dependencies = dependency_room(room);
             self.supply_review_dependencies(
                 &targets,
                 &mut run.review_context,
@@ -584,6 +592,13 @@ mod tests {
         let mut context = ReviewContext::default();
         assert!(context.supply(&mut history, tmp.path(), "../escape.rs", 1, None, &mut 1000).is_err());
         assert!(context.evidence.is_empty());
+    }
+
+    #[test]
+    fn what_a_file_depends_on_takes_half_the_room_at_most_and_leaves_the_model_the_rest() {
+        assert_eq!(dependency_room(400_000), 200_000, "half, of a large room");
+        assert_eq!(dependency_room(40_000), 16_000, "never the headroom, of a small one");
+        assert_eq!(dependency_room(10_000), 0);
     }
 
     #[test]

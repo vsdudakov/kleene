@@ -48,3 +48,13 @@ by its path is shown with the message. `claude` and `codex` always see; an
 endpoint's model does when its profile says `"vision": true`. A copy no longer
 than 1568 px is kept under `.kleene/images/` and only such a copy is ever sent;
 the last eight pictures of a conversation go with a request.
+
+## Agents in parallel
+
+A large piece of work is handed out to agents that run at once (`--agents N` is how many; `--no-split` keeps
+everything in one). When that happens depends on the model:
+
+| Model | Given agents of their own for |
+| --- | --- |
+| A served model | Any two independent parts, any review of more than a few files: its context is small and its server answers many at once |
+| Claude Code, Codex | A review of 15 files and more, a task of four parts and more: each agent is a program that reads the project again |

@@ -21,6 +21,9 @@ use kleene_core::agents::Agents;
 use kleene_core::{Config, Shared};
 use live::Live;
 use std::io::{self, Write};
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// `inline` keeps the live area right after the output instead of on the
 /// terminal's bottom rows.
@@ -34,12 +37,14 @@ pub fn run(
     moved: &[String],
     voice: (crate::voice::Setup, bool),
 ) -> Result<()> {
-    let mut header = header(&config, inline);
+    let tip = tip_due(&config.root);
+    let mut header = header(&config, inline, tip);
     let at = header.len() - 1;
     for said in moved.iter().rev() {
         header.insert(at, Line::styled(format!("  {said}"), style::dim()));
     }
     let (mode, effort, root) = (config.mode, config.effort, config.root.clone());
+    let tip_root = root.clone();
     let custom = kleene_core::commands::load(&config.command_dirs);
     let shared = Shared::new(&config);
     let endpoint = config.endpoint.clone();
@@ -48,6 +53,10 @@ pub fn run(
     let live = if inline { Live::inline() } else { Live::anchored(&mut io::stdout())? };
     let mut app = App::new(agents, live, mode, effort, root, custom);
     app.print(&header)?;
+    if tip {
+        // (Only now: a start that failed before the tip was on the screen shows it again.)
+        remember_tip(&tip_root);
+    }
     app.set_voice(voice.0, &endpoint.model);
     app.check_connection(endpoint);
     if voice.1 {
@@ -62,26 +71,43 @@ pub fn run(
 /// Raw mode and the terminal's extras for as long as the UI runs.
 struct Terminal {
     enhanced: bool,
+    /// Set by whichever gives the terminal back first, a panic or the end: it is done once.
+    restored: Arc<AtomicBool>,
+}
+
+/// The terminal as it was before the UI, unless that was done already.
+fn restore(enhanced: bool, restored: &AtomicBool) -> bool {
+    if restored.swap(true, Ordering::SeqCst) {
+        return false;
+    }
+    let mut out = io::stdout();
+    if enhanced {
+        let _ = execute!(out, PopKeyboardEnhancementFlags);
+    }
+    let _ = execute!(out, event::DisableBracketedPaste);
+    let _ = terminal::disable_raw_mode();
+    true
 }
 
 impl Terminal {
     fn enter() -> Result<Terminal> {
         terminal::enable_raw_mode()?;
         let enhanced = terminal::supports_keyboard_enhancement().unwrap_or(false);
-        let guard = Terminal { enhanced };
+        let restored = Arc::new(AtomicBool::new(false));
+        let guard = Terminal { enhanced, restored: Arc::clone(&restored) };
         let mut out = io::stdout();
         execute!(out, event::EnableBracketedPaste)?;
         if enhanced {
             execute!(out, PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES))?;
         }
         let previous = std::panic::take_hook();
+        // (Only the UI's own panic ends the UI: an agent's thread that panics
+        // is said as that agent's error, and the UI goes on in the terminal as it has it.)
+        let own = std::thread::current().id();
         std::panic::set_hook(Box::new(move |info| {
-            let mut out = io::stdout();
-            if enhanced {
-                let _ = execute!(out, PopKeyboardEnhancementFlags);
+            if std::thread::current().id() == own {
+                restore(enhanced, &restored);
             }
-            let _ = execute!(out, event::DisableBracketedPaste);
-            let _ = terminal::disable_raw_mode();
             previous(info);
         }));
         Ok(guard)
@@ -90,17 +116,13 @@ impl Terminal {
 
 impl Drop for Terminal {
     fn drop(&mut self) {
-        let mut out = io::stdout();
-        if self.enhanced {
-            let _ = execute!(out, PopKeyboardEnhancementFlags);
-        }
-        let _ = execute!(out, event::DisableBracketedPaste);
-        let _ = terminal::disable_raw_mode();
-        let _ = writeln!(out);
+        restore(self.enhanced, &self.restored);
+        let _ = writeln!(io::stdout());
     }
 }
 
-fn header(config: &Config, inline: bool) -> Vec<Line> {
+/// `tip`: the `.gitignore` tip is due ([`tip_due`]).
+fn header(config: &Config, inline: bool, tip: bool) -> Vec<Line> {
     let columns = terminal::size().map_or(80, |(w, _)| usize::from(w));
     let mut lines = if inline || columns < 40 { title_box(config, columns) } else { icon_box(config, columns) };
     lines.extend([
@@ -108,7 +130,7 @@ fn header(config: &Config, inline: bool) -> Vec<Line> {
         Line::styled("  /help for commands · ? for shortcuts · shift+tab to change mode", style::dim()),
         Line::default(),
     ]);
-    if tip_due(&config.root) {
+    if tip {
         let at = lines.len() - 1;
         lines.insert(
             at,
@@ -120,25 +142,34 @@ fn header(config: &Config, inline: bool) -> Vec<Line> {
 
 const TIP_SHOWN: &str = ".kleene/gitignore-tip-shown";
 
-/// The `.gitignore` tip is shown once per project, and only where git does
-/// not already ignore `.kleene/`. Showing it is remembered in `.kleene/`.
-fn tip_due(root: &std::path::Path) -> bool {
-    if root.join(TIP_SHOWN).exists() {
-        return false;
-    }
-    let ignored = std::process::Command::new("git")
+/// The `.gitignore` tip is shown once per project, and only where git says
+/// it does not already ignore `.kleene/`. Nothing is written here: showing
+/// it is remembered by [`remember_tip`] once it is on the screen.
+fn tip_due(root: &Path) -> bool {
+    tip_due_by("git", root)
+}
+
+fn tip_due_by(git: &str, root: &Path) -> bool {
+    !root.join(TIP_SHOWN).exists() && ignored_by(git, root) == Some(false)
+}
+
+/// Whether git ignores `.kleene` in `root`; `None` where git could not be
+/// run at all (it is not installed), which says nothing of the rules.
+fn ignored_by(git: &str, root: &Path) -> Option<bool> {
+    let status = std::process::Command::new(git)
         .args(["check-ignore", "-q", ".kleene"])
         .current_dir(root)
+        .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .status()
-        .is_ok_and(|s| s.success());
-    if ignored {
-        return false;
-    }
-    let remembered =
-        std::fs::create_dir_all(root.join(".kleene")).and_then(|()| std::fs::write(root.join(TIP_SHOWN), ""));
-    remembered.is_ok()
+        .ok()?;
+    Some(status.success())
+}
+
+/// The tip was shown. Where this cannot be kept (a directory not to be written to), it is shown again.
+fn remember_tip(root: &Path) {
+    let _ = std::fs::create_dir_all(root.join(".kleene")).and_then(|()| std::fs::write(root.join(TIP_SHOWN), ""));
 }
 
 /// One line: `(k)* kleene · model · cwd`, leaving out the directory, then
@@ -204,19 +235,34 @@ fn host_of(url: &str) -> &str {
 }
 
 /// The path with the home directory as `~`, cut from the left to `room` columns.
-fn short_path(path: &std::path::Path, room: usize) -> String {
-    let text = path.display().to_string();
-    let home = std::env::var("HOME").unwrap_or_default();
-    let text = match text.strip_prefix(&home) {
-        Some(rest) if !home.is_empty() => format!("~{rest}"),
-        _ => text,
+fn short_path(path: &Path, room: usize) -> String {
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    shortened(path, home.as_deref(), room)
+}
+
+fn shortened(path: &Path, home: Option<&Path>, room: usize) -> String {
+    // (By whole names: `/home/anna-work` is not inside `/home/anna`.)
+    let inside = home.filter(|home| !home.as_os_str().is_empty()).and_then(|home| path.strip_prefix(home).ok());
+    let text = match inside {
+        Some(rest) if rest.as_os_str().is_empty() => "~".to_string(),
+        Some(rest) => format!("~{}{}", std::path::MAIN_SEPARATOR, rest.display()),
+        None => path.display().to_string(),
     };
-    let chars: Vec<char> = text.chars().collect();
-    if chars.len() <= room {
+    if crate::text::width(&text) <= room {
         return text;
     }
-    let tail: String = chars[chars.len() - (room - 1)..].iter().collect();
-    format!("…{tail}")
+    // (In columns, the ellipsis being one of them: a wide character takes two.)
+    let Some(mut left) = room.checked_sub(1) else { return String::new() };
+    let mut from = text.len();
+    for (at, c) in text.char_indices().rev() {
+        let wide = crate::text::width(c.encode_utf8(&mut [0; 4]));
+        if wide > left {
+            break;
+        }
+        left -= wide;
+        from = at;
+    }
+    format!("…{}", &text[from..])
 }
 
 pub(super) fn help_lines() -> Vec<Line> {
@@ -231,4 +277,73 @@ pub(super) fn help_lines() -> Vec<Line> {
     lines.extend(frame::SHORTCUTS.iter().map(|s| Line::styled(format!("  {s}"), style::dim())));
     lines.push(Line::default());
     lines
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_terminal_is_given_back_once_whether_a_panic_or_the_end_comes_first() {
+        // (Marked as given back already: nothing is written to the test's terminal.)
+        let restored = AtomicBool::new(true);
+        assert!(!restore(true, &restored));
+        assert!(!restore(true, &restored));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_gitignore_tip_stays_due_until_it_is_remembered_as_shown() {
+        // (`false` stands for a git that says "not ignored", `true` for one that says "ignored".)
+        let dir = tempfile::tempdir().unwrap();
+        assert!(tip_due_by("false", dir.path()));
+        assert!(!dir.path().join(".kleene").exists(), "asking whether it is due writes nothing");
+        assert!(tip_due_by("false", dir.path()), "a start that failed before the tip was shown shows it again");
+        assert!(!tip_due_by("true", dir.path()));
+        remember_tip(dir.path());
+        assert!(!tip_due_by("false", dir.path()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_gitignore_tip_is_shown_again_where_showing_it_could_not_be_remembered() {
+        // (A file where the folder would be: the marker cannot be written.)
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(".kleene"), "").unwrap();
+        remember_tip(dir.path());
+        assert!(tip_due_by("false", dir.path()));
+    }
+
+    #[test]
+    fn a_git_that_cannot_be_run_says_nothing_of_the_ignore_rules_and_no_tip_is_due() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(ignored_by("kleene-test-no-such-git", dir.path()), None);
+        assert!(!tip_due_by("kleene-test-no-such-git", dir.path()));
+        assert!(!dir.path().join(".kleene").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_a_path_inside_the_home_directory_is_shown_from_the_tilde() {
+        let home = Some(Path::new("/home/anna"));
+        assert_eq!(shortened(Path::new("/home/anna-work"), home, 40), "/home/anna-work");
+        assert_eq!(shortened(Path::new("/home/anna/work"), home, 40), "~/work");
+        assert_eq!(shortened(Path::new("/home/anna"), home, 40), "~");
+        assert_eq!(shortened(Path::new("/srv/work"), home, 40), "/srv/work");
+        assert_eq!(shortened(Path::new("/srv/work"), Some(Path::new("")), 40), "/srv/work");
+        assert_eq!(shortened(Path::new("/srv/work"), None, 40), "/srv/work");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_shortened_path_fits_the_columns_given_with_wide_characters_counted_as_two() {
+        let path = Path::new("/srv/一二三四五六七");
+        let short = shortened(path, None, 8);
+        assert_eq!(short, "…五六七");
+        assert!(crate::text::width(&short) <= 8);
+        assert_eq!(shortened(Path::new("/srv/project"), None, 8), "…project");
+        assert_eq!(shortened(Path::new("/srv/project"), None, 12), "/srv/project");
+        assert_eq!(shortened(Path::new("/srv/project"), None, 1), "…");
+        assert_eq!(shortened(Path::new("/srv/project"), None, 0), "");
+    }
 }

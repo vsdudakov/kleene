@@ -229,24 +229,28 @@ impl Engine<'_> {
             before: run.changes.originals().clone(),
             stats: run.stats,
         };
-        self.emit(&mut run, Event::RunFinished { result: result.clone() });
         // Kept only on independent success: the configured check passed after
-        // the run's last change (a change forgets the last check).
+        // the run's last change (a change forgets the last check). A record
+        // that cannot be kept is said before the run's end and changes nothing
+        // of its status.
         if result.status == Status::Done
             && run.stats.model_calls > 0
             && run.check.is_some()
             && run.facts.flag("check.passes")
+            && let Err(why) = self.keep_trajectory(flow, &run)
         {
-            self.keep_trajectory(flow, &run);
+            let text = format!("The run's trajectory was not saved: {why}");
+            self.emit(&mut run, Event::Note { tone: Tone::Warning, text });
         }
+        self.emit(&mut run, Event::RunFinished { result: result.clone() });
         result
     }
 
     /// A finished run's conversation and tools, one JSON file in
     /// `<runs dir>/../trajectories/`, in the chat format fine-tuning reads:
     /// the record of a run that worked, for training a model on it later.
-    fn keep_trajectory(&self, flow: &Flow, run: &Run<'_>) {
-        let Some(dir) = self.config.runs_dir.as_deref().and_then(std::path::Path::parent) else { return };
+    fn keep_trajectory(&self, flow: &Flow, run: &Run<'_>) -> Result<(), String> {
+        let Some(dir) = self.config.runs_dir.as_deref().and_then(std::path::Path::parent) else { return Ok(()) };
         let mut offered: Vec<String> = Vec::new();
         for step in flow.states.values() {
             if let crate::flow::Step::Model(m) = step {
@@ -266,10 +270,7 @@ impl Engine<'_> {
         let mut hash = std::collections::hash_map::DefaultHasher::new();
         std::hash::Hash::hash(&record["messages"].to_string(), &mut hash);
         let name = format!("{:016x}.json", std::hash::Hasher::finish(&hash));
-        let dir = dir.join("trajectories");
-        if std::fs::create_dir_all(&dir).is_ok() && !dir.join(&name).exists() {
-            let _ = std::fs::write(dir.join(name), record.to_string());
-        }
+        save_trajectory(&dir.join("trajectories"), &name, &record.to_string())
     }
 
     fn walk(&mut self, flow: &Flow, run: &mut Run<'_>) -> (Status, Option<String>) {
@@ -389,6 +390,82 @@ fn run_id(flow: &str) -> String {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
     let sequence = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     format!("{}-{:03}-{}-{sequence}-{flow}", now.as_secs(), now.subsec_millis(), std::process::id())
+}
+
+/// Writes one trajectory as `dir/name`, whole or not at all: the text goes
+/// to a temporary file beside it and is renamed. A record already there is
+/// kept as it is; a file there that is not JSON (a write the disk cut short)
+/// is replaced. Something of the wrong kind in the way is an error, not a
+/// saved record.
+fn save_trajectory(dir: &std::path::Path, name: &str, text: &str) -> Result<(), String> {
+    if dir.exists() && !dir.is_dir() {
+        return Err(format!("`{}` is not a directory", dir.display()));
+    }
+    std::fs::create_dir_all(dir).map_err(|e| format!("`{}` cannot be made: {e}", dir.display()))?;
+    let target = dir.join(name);
+    if target.is_dir() {
+        return Err(format!("`{}` is a directory", target.display()));
+    }
+    let kept = std::fs::read(&target).is_ok_and(|kept| serde_json::from_slice::<serde_json::Value>(&kept).is_ok());
+    if kept {
+        return Ok(());
+    }
+    let partial = dir.join(format!(".{name}.{}.tmp", std::process::id()));
+    let written = std::fs::write(&partial, text).and_then(|()| std::fs::rename(&partial, &target));
+    written.map_err(|e| {
+        let _ = std::fs::remove_file(&partial);
+        format!("`{}` cannot be written: {e}", target.display())
+    })
+}
+
+#[cfg(test)]
+mod trajectory_tests {
+    use super::save_trajectory;
+
+    const RECORD: &str = r#"{"task":"fix","messages":[]}"#;
+
+    #[test]
+    fn a_trajectory_is_written_whole_once_and_leaves_no_temporary_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("trajectories");
+        save_trajectory(&dir, "a.json", RECORD).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("a.json")).unwrap(), RECORD);
+        // The same conversation again keeps the record that is there.
+        save_trajectory(&dir, "a.json", r#"{"task":"other"}"#).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("a.json")).unwrap(), RECORD);
+        let names: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(names, ["a.json"]);
+    }
+
+    #[test]
+    fn a_truncated_trajectory_left_by_a_failed_write_is_replaced_on_the_next_run() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("trajectories");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.json"), &RECORD[..RECORD.len() / 2]).unwrap();
+        save_trajectory(&dir, "a.json", RECORD).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("a.json")).unwrap(), RECORD);
+    }
+
+    #[test]
+    fn a_file_where_the_trajectories_directory_should_be_is_reported_not_taken_for_success() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("trajectories");
+        std::fs::write(&dir, "not a directory").unwrap();
+        let why = save_trajectory(&dir, "a.json", RECORD).unwrap_err();
+        assert!(why.contains("is not a directory"), "{why}");
+        assert_eq!(std::fs::read_to_string(&dir).unwrap(), "not a directory");
+    }
+
+    #[test]
+    fn a_directory_where_the_trajectory_file_should_be_is_reported_not_taken_for_a_saved_record() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("trajectories");
+        std::fs::create_dir_all(dir.join("a.json")).unwrap();
+        let why = save_trajectory(&dir, "a.json", RECORD).unwrap_err();
+        assert!(why.contains("is a directory"), "{why}");
+        assert!(dir.join("a.json").is_dir());
+    }
 }
 
 #[cfg(test)]

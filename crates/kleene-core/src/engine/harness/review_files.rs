@@ -170,7 +170,8 @@ impl Engine<'_> {
     fn review_agents(&mut self, run: &mut Run<'_>) -> Result<bool, Stop> {
         let (docs, code): (Vec<_>, Vec<_>) =
             run.all_diff.iter().filter(|f| !f.hunks.is_empty()).cloned().partition(|f| is_prose(&f.path));
-        if code.is_empty() {
+        // (Too few for agents of their own: each file is one short call instead.)
+        if code.is_empty() || !crate::split::worth_agents(self.model.name(), code.len(), true) {
             return Ok(false);
         }
         let paths = code.iter().map(|f| f.path.clone()).collect::<Vec<_>>();

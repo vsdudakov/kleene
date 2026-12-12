@@ -2,7 +2,10 @@
 use crate::{paired, record::RunRecord};
 use std::collections::{BTreeMap, BTreeSet};
 
-pub fn evaluate(a: &[RunRecord], b: &[RunRecord], recovery: bool) -> Vec<String> {
+/// `runs` is the number of repeats both results declare: every task must hold
+/// exactly the runs 1 to `runs` on both sides (two results that lost the same
+/// run are not complete because they match).
+pub fn evaluate(a: &[RunRecord], b: &[RunRecord], runs: usize, recovery: bool) -> Vec<String> {
     let mut failures = Vec::new();
     let groups = |rows: &[RunRecord]| {
         let mut groups: BTreeMap<(&str, &str), BTreeSet<usize>> = BTreeMap::new();
@@ -12,6 +15,7 @@ pub fn evaluate(a: &[RunRecord], b: &[RunRecord], recovery: bool) -> Vec<String>
         groups.into_iter().map(|((s, t), runs)| ((s.to_string(), t.to_string()), runs)).collect::<BTreeMap<_, _>>()
     };
     let (ga, gb) = (groups(a), groups(b));
+    let declared: BTreeSet<usize> = (1..=runs).collect();
     if ga.is_empty()
         || ga != gb
         || ga.values().any(|runs| runs.len() < 3)
@@ -19,6 +23,10 @@ pub fn evaluate(a: &[RunRecord], b: &[RunRecord], recovery: bool) -> Vec<String>
         || gb.values().map(BTreeSet::len).sum::<usize>() != b.len()
     {
         failures.push("matching nonempty tasks with at least three distinct paired runs are required".into());
+        return failures;
+    }
+    if ga.values().any(|held| *held != declared) {
+        failures.push(format!("every task needs exactly the {runs} declared runs on both sides"));
         return failures;
     }
     if a.iter().chain(b).any(|r| r.reported_done.is_none()) {
@@ -131,19 +139,19 @@ mod tests {
         baseline[2].reported_done = Some(false);
         let mut candidate = baseline.clone();
         candidate[2].reported_done = Some(true);
-        assert_eq!(evaluate(&baseline, &candidate, true), ["false-done rate increased"]);
+        assert_eq!(evaluate(&baseline, &candidate, 3, true), ["false-done rate increased"]);
     }
     #[test]
     fn acceptance_requires_complete_paired_status_evidence() {
         let baseline = rows();
-        assert!(evaluate(&baseline, &baseline, true).is_empty());
+        assert!(evaluate(&baseline, &baseline, 3, true).is_empty());
         let mut incomplete = baseline.clone();
         incomplete[2].reported_done = None;
-        assert!(evaluate(&baseline, &incomplete, true).iter().any(|e| e.contains("final status")));
+        assert!(evaluate(&baseline, &incomplete, 3, true).iter().any(|e| e.contains("final status")));
         let mut duplicate = baseline.clone();
         duplicate[2].run = 1;
-        assert!(evaluate(&baseline, &duplicate, true).iter().any(|e| e.contains("distinct paired runs")));
-        assert!(evaluate(&baseline, &baseline, false).iter().any(|e| e.contains("interruption")));
+        assert!(evaluate(&baseline, &duplicate, 3, true).iter().any(|e| e.contains("distinct paired runs")));
+        assert!(evaluate(&baseline, &baseline, 3, false).iter().any(|e| e.contains("interruption")));
     }
     #[test]
     fn legacy_status_is_recovered_only_from_one_matching_final_event() {
@@ -168,6 +176,19 @@ mod tests {
     }
     #[test]
     fn empty_measurements_are_not_acceptance() {
-        assert!(!super::evaluate(&[], &[], true).is_empty());
+        assert!(!super::evaluate(&[], &[], 3, true).is_empty());
+    }
+    #[test]
+    fn two_results_that_both_lack_a_declared_run_are_not_acceptance() {
+        let three = rows();
+        assert!(evaluate(&three, &three, 3, true).is_empty());
+        // Both files declare four repeats and hold the same three.
+        assert!(evaluate(&three, &three, 4, true).iter().any(|e| e.contains("4 declared runs")));
+        // Three runs on both sides, but not the runs 1 to 3.
+        let mut shifted = rows();
+        shifted[2].run = 4;
+        assert!(evaluate(&shifted, &shifted, 3, true).iter().any(|e| e.contains("3 declared runs")));
+        // Conditions that declare no repeats (a file without them) are not evidence.
+        assert!(!evaluate(&three, &three, 0, true).is_empty());
     }
 }

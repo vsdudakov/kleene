@@ -84,6 +84,22 @@ pub fn decide(units: usize, config: &SplitConfig) -> Decision {
     Decision::Parallel
 }
 
+/// File reviews an agent of its own (Claude Code, Codex) is given other agents for.
+pub const AGENT_REVIEW_FILES: usize = 15;
+/// Parts of a task such a model is given other agents for.
+pub const AGENT_UNITS: usize = 4;
+
+/// Whether `units` are worth agents of their own to `model`. A served model's context is small and
+/// its server answers many at once, so any two are. An agent (`claude`, `codex`) holds a whole change
+/// in one conversation, and each agent beside it is a program that reads the project again: only a
+/// large piece of work is (`review`: [`AGENT_REVIEW_FILES`] files; else [`AGENT_UNITS`] parts).
+pub fn worth_agents(model: &str, units: usize, review: bool) -> bool {
+    if crate::model::cli::parse(model).is_none() {
+        return units >= 2;
+    }
+    units >= if review { AGENT_REVIEW_FILES } else { AGENT_UNITS }
+}
+
 /// Groups of items, joined wherever `related(a, b)` holds (union–find).
 pub fn groups(count: usize, related: impl Fn(usize, usize) -> bool) -> Vec<Vec<usize>> {
     let mut parent: Vec<usize> = (0..count).collect();
@@ -262,6 +278,21 @@ fn severity(text: &str) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_agent_is_given_other_agents_for_large_work_only_and_a_served_model_for_any_two() {
+        for served in ["qwen3-coder", "gpt-oss:20b"] {
+            assert!(!worth_agents(served, 1, true));
+            assert!(worth_agents(served, 2, true) && worth_agents(served, 2, false));
+        }
+        for agent in ["claude", "claude:haiku", "codex"] {
+            assert!(!worth_agents(agent, 7, true), "seven files are one conversation's");
+            assert!(!worth_agents(agent, AGENT_REVIEW_FILES - 1, true));
+            assert!(worth_agents(agent, AGENT_REVIEW_FILES, true));
+            assert!(!worth_agents(agent, AGENT_UNITS - 1, false));
+            assert!(worth_agents(agent, AGENT_UNITS, false));
+        }
+    }
 
     #[test]
     fn the_gain_decides() {

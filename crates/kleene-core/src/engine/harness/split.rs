@@ -33,6 +33,9 @@ impl Engine<'_> {
         if let Decision::Sequential(why) = split::decide(units.len(), &self.config.split) {
             return self.say(run, &format!("Kept sequential: {why}."));
         }
+        if !split::worth_agents(self.model.name(), units.len(), false) {
+            return self.say(run, &format!("Kept sequential: {} parts are few for agents of their own.", units.len()));
+        }
         // Units that change files work on copies of one snapshot, so their
         // patches merge; units that only read read the checkout in place.
         if units.iter().any(|u| u.access == Access::Write) {

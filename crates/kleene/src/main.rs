@@ -64,7 +64,7 @@ struct Cli {
     #[arg(long, global = true, default_value_t = 24)]
     agents: usize,
     /// Isolated changing branches at once (each in its own copy, merged and checked after).
-    #[arg(long, default_value_t = 4)]
+    #[arg(long, global = true, default_value_t = 4)]
     write_branches: usize,
     /// Maximum model calls in a task, shared by its subprocesses. Tokens are not capped across calls.
     #[arg(long, global = true, default_value = "128")]
@@ -167,8 +167,9 @@ enum Action {
     /// Run a flow on every task folder of a bench directory, several times.
     Bench {
         dir: PathBuf,
-        #[arg(long, default_value_t = 3)]
-        runs: usize,
+        /// How many times each task is run (at least once).
+        #[arg(long, default_value = "3")]
+        runs: std::num::NonZeroUsize,
         #[arg(long, default_value = "fix")]
         flow: String,
         /// The tasks' descriptions (default: <dir>/bench.toml).
@@ -251,6 +252,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             ..Default::default()
         },
     };
+    // (A folder that could not be moved is said with the ones that were: its settings are not read.)
     let mut moved = settings::migrate(&root);
     // The workflows are a person's own files: the ones this program carries are written out, once.
     let flows = settings::flows_dir();
@@ -339,7 +341,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Some(Action::Run { flow, json, check, protect, then, task }) => {
             let config = settings::config(choices(check, protect, asked));
             let result = if json {
-                headless::run_json(config, &flow, &task, &then)
+                headless::run_json(config, &flow, &task, &then).context("the run's JSON output could not be written")?
             } else {
                 let result = headless::run(config, &flow, &task, &then);
                 println!("{}", result.report());
@@ -353,7 +355,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             if tasks.is_empty() {
                 bail!("no task folders in {}", dir.display());
             }
-            run_bench(&tasks, runs, &flow, verbose, &base)
+            run_bench(&tasks, runs.get(), &flow, verbose, &base)
         }
     }
 }
@@ -387,6 +389,15 @@ fn exit(status: Status) -> ExitCode {
     if status == Status::Done { ExitCode::SUCCESS } else { ExitCode::FAILURE }
 }
 
+/// The bench's folder of copies, which this run made: removed when the run is over.
+struct Scratch(PathBuf);
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 fn run_bench(
     tasks: &[bench::BenchTask],
     runs: usize,
@@ -394,13 +405,14 @@ fn run_bench(
     verbose: bool,
     base: &kleene_core::Config,
 ) -> Result<ExitCode> {
-    let scratch = settings::scratch();
+    // (A folder of this run alone, made new: it is removed however the run ends, and nothing else is.)
+    let scratch = Scratch(settings::scratch().context("no folder for the bench's copies")?);
     let mut trials = Vec::new();
     for task in tasks {
         for attempt in 1..=runs {
             let mut io = Printer::new(Mode::AcceptEdits, !verbose);
             let mut show = |_: kleene_core::agents::AgentId, e: &kleene_core::Event| io.emit(e.clone());
-            let t = bench::trial(task, attempt, flow, base, &scratch, &mut show).map_err(anyhow::Error::msg)?;
+            let t = bench::trial(task, attempt, flow, base, &scratch.0, &mut show).map_err(anyhow::Error::msg)?;
             let verdict = if t.passed { "pass" } else { "FAIL" };
             println!(
                 "{:<12} run {attempt}: {verdict} ({:<9}) {:>6.1}s  {} model calls",
@@ -412,7 +424,7 @@ fn run_bench(
             trials.push(t);
         }
     }
-    let _ = std::fs::remove_dir_all(&scratch);
+    drop(scratch);
     println!("\n{:<12} {:>6} {:>8}  model calls", "task", "passed", "mean");
     let mut all_passed = true;
     for (name, passed, total, mean, calls) in bench::tally(&trials) {
@@ -445,5 +457,37 @@ mod argument_tests {
             panic!("expected run");
         };
         assert_eq!(protect, ["tests/*", "schema/*"]);
+    }
+
+    #[test]
+    fn write_branches_is_taken_after_the_subcommand_as_the_bench_runner_passes_it() {
+        let cli = Cli::try_parse_from(["kleene", "run", "--flow", "work", "--json", "--write-branches", "2", "A task"])
+            .unwrap();
+        assert_eq!(cli.write_branches, 2);
+        let cli = Cli::try_parse_from(["kleene", "--write-branches", "3", "run", "A task"]).unwrap();
+        assert_eq!(cli.write_branches, 3);
+        assert_eq!(Cli::try_parse_from(["kleene", "run", "A task"]).unwrap().write_branches, 4);
+    }
+
+    #[test]
+    fn a_bench_of_zero_runs_is_refused_and_three_is_the_number_unless_said() {
+        assert!(Cli::try_parse_from(["kleene", "bench", "tasks", "--runs", "0"]).is_err());
+        let Some(Action::Bench { runs, .. }) = Cli::try_parse_from(["kleene", "bench", "tasks"]).unwrap().command
+        else {
+            panic!("expected bench");
+        };
+        assert_eq!(runs.get(), 3);
+    }
+
+    #[test]
+    fn the_benchs_folder_is_removed_with_its_owner_and_nothing_beside_it_is() {
+        let tmp = tempfile::tempdir().unwrap();
+        let kept = tmp.path().join("kept");
+        std::fs::create_dir(&kept).unwrap();
+        let scratch = super::Scratch(crate::settings::scratch_in(tmp.path()).unwrap());
+        let made = scratch.0.clone();
+        std::fs::write(made.join("copy"), "x").unwrap();
+        drop(scratch);
+        assert!(!made.exists() && kept.is_dir());
     }
 }

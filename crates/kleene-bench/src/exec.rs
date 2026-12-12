@@ -53,8 +53,14 @@ pub fn run(plan: &Plan<'_>, on_record: &(dyn Fn(&RunRecord) + Sync)) -> Vec<RunR
 
 /// Runs several configurations on the same tasks in one session, their runs
 /// shuffled together (so a slow hour or a busy endpoint hits each alike);
-/// each configuration's records, in the order of `plans`.
-pub fn run_together(plans: &[Plan<'_>], seed: u64, on_record: &(dyn Fn(&RunRecord) + Sync)) -> Vec<Vec<RunRecord>> {
+/// each configuration's records, in the order of `plans`. `on_record` sees
+/// each record as it is made, with the index of the plan it belongs to (two
+/// plans may run agents of the same name).
+pub fn run_together(
+    plans: &[Plan<'_>],
+    seed: u64,
+    on_record: &(dyn Fn(usize, &RunRecord) + Sync),
+) -> Vec<Vec<RunRecord>> {
     let mut order: Vec<(usize, usize, usize)> = Vec::new();
     for (p, plan) in plans.iter().enumerate() {
         for t in 0..plan.suite.tasks.len() {
@@ -72,7 +78,7 @@ pub fn run_together(plans: &[Plan<'_>], seed: u64, on_record: &(dyn Fn(&RunRecor
                     let next = queue.lock().ok().and_then(|mut q| q.pop());
                     let Some((p, t, r)) = next else { break };
                     let record = one(&plans[p], &plans[p].suite.tasks[t], r);
-                    on_record(&record);
+                    on_record(p, &record);
                     if let Ok(mut all) = records[p].lock() {
                         all.push(record);
                     }
@@ -523,6 +529,40 @@ mod tests {
         let (back, again) = read_records(&path).unwrap();
         assert_eq!(back.label, "l");
         assert_eq!(again, records);
+    }
+
+    #[test]
+    fn two_plans_with_agents_of_the_same_name_have_each_record_handed_over_with_its_own_plan() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut s = generated(tmp.path());
+        s.tasks.push(Task { id: "two".into(), ..s.tasks[0].clone() });
+        // The baseline does nothing and the candidate fixes; both are called "fake".
+        let runners = [Fake { fixes: false }, Fake { fixes: true }];
+        let plans: Vec<Plan<'_>> = runners
+            .iter()
+            .zip(["a", "b"])
+            .map(|(runner, side)| Plan {
+                suite: &s,
+                runner,
+                runs: 2,
+                parallel: 2,
+                seed: 1,
+                scratch: tmp.path().join("runs").join(side),
+                cache: tmp.path().join("cache"),
+                logs: None,
+            })
+            .collect();
+        let seen = Mutex::new(Vec::new());
+        let records = run_together(&plans, 1, &|plan, r| seen.lock().unwrap().push((plan, r.clone())));
+        let seen = seen.into_inner().unwrap();
+        assert_eq!(seen.len(), 8);
+        for (plan, passed) in [(0, false), (1, true)] {
+            let mine: Vec<&RunRecord> = seen.iter().filter(|(p, _)| *p == plan).map(|(_, r)| r).collect();
+            assert_eq!(mine.len(), 4);
+            assert!(mine.iter().all(|r| r.agent == "fake" && r.passed == passed), "{mine:?}");
+            assert_eq!(records[plan].len(), 4);
+            assert!(records[plan].iter().all(|r| r.passed == passed));
+        }
     }
 
     /// An agent whose endpoint fails under its first `failing` runs.

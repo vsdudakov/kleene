@@ -29,6 +29,10 @@ before 1.0 a minor version may change behaviour.
 
 ### Fixed
 
+- Claude Code and Codex are given agents of their own for large work only (a review of 15 files and more, a task of
+  four parts and more): each agent is a program that reads the project again, and a review of seven files sent 2.5M
+  tokens. A served model is given them as before.
+- Codex takes every form of an answer: a review failed on a list at the root of one.
 - A dictated request that hands out agents goes on in the background: how it ends is said aloud all the same.
 - Asked aloud how it goes while it works, kleene says what it is doing.
 - What an answer has for the voice alone is no longer shown twice.
