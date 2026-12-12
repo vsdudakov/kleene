@@ -14,6 +14,30 @@ pub struct HttpModel {
     profile: super::profile::Profile,
 }
 
+/// The messages with the pictures their tools' results show: a tool's
+/// result is text in this format, so the pictures follow the results of a
+/// turn as a message of the person's.
+fn with_pictures(messages: &[Value]) -> Vec<Value> {
+    let pictures = super::images::of_messages(messages);
+    let mut out = Vec::with_capacity(messages.len());
+    let mut waiting: Vec<Value> = Vec::new();
+    for (i, message) in messages.iter().enumerate() {
+        out.push(message.clone());
+        for picture in &pictures[i] {
+            let Ok(bytes) = std::fs::read(picture) else { continue };
+            let url = format!("data:{};base64,{}", super::images::media_type(picture), super::images::base64(&bytes));
+            waiting.push(json!({"type": "image_url", "image_url": {"url": url}}));
+        }
+        let more_results = messages.get(i + 1).is_some_and(|next| next["role"] == "tool");
+        if !waiting.is_empty() && !more_results {
+            let mut parts = vec![json!({"type": "text", "text": "The pictures the results above show:"})];
+            parts.append(&mut waiting);
+            out.push(json!({"role": "user", "content": parts}));
+        }
+    }
+    out
+}
+
 impl HttpModel {
     pub fn new(base_url: &str, model: &str) -> HttpModel {
         let agent = ureq::AgentBuilder::new()
@@ -53,7 +77,7 @@ impl HttpModel {
         let max_tokens = p.max_tokens.map_or(request.max_tokens, |cap| request.max_tokens.min(cap));
         let mut body = json!({
             "model": self.model,
-            "messages": request.messages,
+            "messages": if p.vision { with_pictures(request.messages) } else { request.messages.to_vec() },
             "max_tokens": max_tokens,
             "stream": true,
             "stream_options": {"include_usage": true},

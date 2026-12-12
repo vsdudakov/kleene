@@ -1,0 +1,617 @@
+//! Claude Code and Codex as models: `claude -p` and `codex exec`, the
+//! terminal agents run headless under the person's own login, one process a
+//! call. The agent is used as a model only. Its own tools are off (Claude) or
+//! of no use (Codex: a read-only sandbox in an empty directory); the step's
+//! tools are offered to it by a server of this process ([`stub`]), so it
+//! calls them as its own. A call it makes is read from its output and the
+//! process is ended: the engine runs the tool, as with any model, and asks
+//! again with the result in the transcript.
+//!
+//! A model is named `claude` or `codex`, with the agent's own model after a
+//! colon where one is wanted: `claude:opus`, `codex:gpt-5.2`.
+//! Checked with Claude Code 2.1.346 and codex-cli 0.176.0.
+
+pub(crate) mod stub;
+
+use super::{Delta, Effort, Model, ModelError, Reply, Request, ToolCall, Usage};
+use crate::interrupt::Interrupt;
+use serde_json::{Value, json};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::process::CommandExt;
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::{Duration, Instant};
+
+/// The server the step's tools are offered under, as the agents name it.
+const SERVER: &str = "kleene";
+const CLAUDE_PREFIX: &str = "mcp__kleene__";
+/// The tool Claude Code answers a `--json-schema` request through.
+const STRUCTURED: &str = "StructuredOutput";
+/// Codex has its calls refused one after another as fast as it makes them;
+/// this long with no further call after one, and its answer was that batch.
+const BATCH_QUIET: Duration = Duration::from_millis(400);
+const POLL: Duration = Duration::from_millis(25);
+
+const PROTOCOL: &str = "\n\n# How you are called\n\
+You are the model inside the Kleene harness, called once for each step of its work. \
+What was said and done so far is given to you as a transcript: <user> messages, <assistant> messages \
+(your own earlier replies, with the <tool_call>s you made) and each <tool_result>. Write only your next reply.\n\
+To act, call the tools of the MCP server `kleene`: a tool these instructions call `read` is that server's `read`. \
+Call them as tools, never as text, several at once when they do not depend on each other, then stop: \
+the harness runs them and calls you again with their results. A call that comes back as not run, refused or \
+cancelled was taken by the harness all the same; do not repeat it and do not comment on it.\n\
+You have no other tools: no shell, no files and no web of your own. Never write the transcript's tags yourself.";
+
+/// Which agent answers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cli {
+    Claude,
+    Codex,
+}
+
+impl Cli {
+    fn program(self) -> &'static str {
+        match self {
+            Cli::Claude => "claude",
+            Cli::Codex => "codex",
+        }
+    }
+}
+
+/// `claude`, `claude:<model>`, `codex`, `codex:<model>`; any other name is
+/// not an agent's (the endpoint's own model).
+pub fn parse(name: &str) -> Option<(Cli, Option<&str>)> {
+    let (agent, model) = match name.split_once(':') {
+        Some((agent, model)) => (agent, Some(model.trim()).filter(|m| !m.is_empty())),
+        None => (name, None),
+    };
+    match agent.trim() {
+        "claude" => Some((Cli::Claude, model)),
+        "codex" => Some((Cli::Codex, model)),
+        _ => None,
+    }
+}
+
+pub struct CliModel {
+    cli: Cli,
+    name: String,
+    model: Option<String>,
+    program: PathBuf,
+}
+
+impl CliModel {
+    /// The model `name` names ([`parse`]), run by the agent's program on `PATH`.
+    pub fn new(name: &str) -> Option<CliModel> {
+        let (cli, model) = parse(name)?;
+        Some(CliModel {
+            cli,
+            name: name.trim().to_string(),
+            model: model.map(String::from),
+            program: cli.program().into(),
+        })
+    }
+
+    /// Another program in the agent's place (a recorded one, in a test).
+    pub fn with_program(mut self, program: impl Into<PathBuf>) -> CliModel {
+        self.program = program.into();
+        self
+    }
+
+    /// The agent's version, where it is installed and runs.
+    pub fn version(&self) -> Result<String, ModelError> {
+        let out = Command::new(&self.program)
+            .arg("--version")
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .map_err(|e| self.missing(&e))?;
+        if !out.status.success() {
+            return Err(ModelError::Server(format!("`{} --version` failed", self.program.display())));
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    }
+
+    fn missing(&self, error: &std::io::Error) -> ModelError {
+        ModelError::Unreachable(format!(
+            "cannot run `{}` ({error}): install it and sign in (`{} login`)",
+            self.program.display(),
+            self.cli.program()
+        ))
+    }
+
+    fn command(
+        &self,
+        request: &Request<'_>,
+        system: &str,
+        port: Option<u16>,
+        dir: &std::path::Path,
+        pictures: &[Vec<std::path::PathBuf>],
+    ) -> Command {
+        let mut cmd = Command::new(&self.program);
+        match self.cli {
+            Cli::Claude => {
+                cmd.args(["-p", "--output-format", "stream-json", "--input-format", "stream-json", "--verbose"]);
+                cmd.args(["--include-partial-messages", "--no-session-persistence", "--disable-slash-commands"]);
+                // No settings of the person's (hooks, plugins, their MCP servers, CLAUDE.md): a model only.
+                cmd.args(["--setting-sources", "", "--tools", "", "--strict-mcp-config"]);
+                if let Some(port) = port {
+                    let servers = json!({"mcpServers": {SERVER: {"type": "http", "url": stub::url(port)}}});
+                    cmd.args(["--mcp-config", &servers.to_string()]);
+                }
+                cmd.args(["--system-prompt", system, "--effort", claude_effort(request.effort)]);
+                if let Some(model) = &self.model {
+                    cmd.args(["--model", model]);
+                }
+                if let Some((_, schema)) = request.schema {
+                    cmd.args(["--json-schema", &schema.to_string()]);
+                }
+            }
+            Cli::Codex => {
+                cmd.args(["exec", "--json", "--sandbox", "read-only", "--skip-git-repo-check", "--ephemeral"]);
+                cmd.args(["--ignore-user-config", "--color", "never"]);
+                // (A JSON string is a TOML basic string.)
+                cmd.args(["-c", &format!("developer_instructions={}", Value::String(system.into()))]);
+                cmd.args(["-c", &format!("model_reasoning_effort=\"{}\"", codex_effort(request.effort))]);
+                if let Some(port) = port {
+                    cmd.args(["-c", &format!("mcp_servers.{SERVER}.url=\"{}\"", stub::url(port))]);
+                }
+                if let Some(model) = &self.model {
+                    cmd.args(["-m", model]);
+                }
+                if request.schema.is_some() {
+                    cmd.arg("--output-schema").arg(dir.join("schema.json"));
+                }
+                // (In the order the conversation names them.)
+                for picture in pictures.iter().flatten() {
+                    cmd.arg(format!("--image={}", picture.display()));
+                }
+                cmd.arg("-");
+            }
+        }
+        cmd.current_dir(dir).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0);
+        cmd
+    }
+}
+
+/// Claude Code's levels begin at `low`.
+fn claude_effort(effort: Effort) -> &'static str {
+    match effort {
+        Effort::None | Effort::Minimal | Effort::Low => "low",
+        Effort::Medium => "medium",
+        Effort::High => "high",
+        Effort::Xhigh => "xhigh",
+        Effort::Max => "max",
+    }
+}
+
+/// Codex's end at `xhigh`.
+fn codex_effort(effort: Effort) -> &'static str {
+    match effort {
+        Effort::None | Effort::Minimal | Effort::Low => "low",
+        Effort::Medium => "medium",
+        Effort::High => "high",
+        Effort::Xhigh | Effort::Max => "xhigh",
+    }
+}
+
+fn text_of(content: &Value) -> String {
+    match content {
+        Value::String(s) => s.clone(),
+        Value::Null => String::new(),
+        Value::Array(parts) => {
+            parts.iter().filter_map(|p| p["text"].as_str().map(String::from)).collect::<Vec<_>>().join("\n")
+        }
+        other => other.to_string(),
+    }
+}
+
+/// The system prompt and the conversation as the agent is given it: one
+/// piece a message, so a conversation that grew by a message begins with the
+/// same pieces (what the agent's provider caches).
+fn transcript(request: &Request<'_>) -> (String, Vec<String>, Vec<Vec<std::path::PathBuf>>) {
+    let mut system = String::new();
+    let mut rest = request.messages;
+    while let Some(first) = rest.first().filter(|m| m["role"] == "system") {
+        if !system.is_empty() {
+            system.push_str("\n\n");
+        }
+        system.push_str(&text_of(&first["content"]));
+        rest = &rest[1..];
+    }
+    system.push_str(PROTOCOL);
+    let mut pieces = Vec::new();
+    // The pictures the tools' results show, beside the piece that names each.
+    let mut pictures = super::images::of_messages(rest);
+    for message in rest {
+        let content = text_of(&message["content"]);
+        pieces.push(match message["role"].as_str().unwrap_or("user") {
+            "assistant" => {
+                let mut piece = format!("<assistant>\n{content}");
+                for call in message["tool_calls"].as_array().into_iter().flatten() {
+                    let f = &call["function"];
+                    piece.push_str(&format!(
+                        "\n<tool_call id=\"{}\" name=\"{}\">{}</tool_call>",
+                        call["id"].as_str().unwrap_or_default(),
+                        f["name"].as_str().unwrap_or_default(),
+                        f["arguments"].as_str().map_or_else(|| f["arguments"].to_string(), String::from)
+                    ));
+                }
+                piece + "\n</assistant>"
+            }
+            "tool" => format!(
+                "<tool_result id=\"{}\">\n{content}\n</tool_result>",
+                message["tool_call_id"].as_str().unwrap_or_default()
+            ),
+            "system" => format!("<system>\n{content}\n</system>"),
+            _ => format!("<user>\n{content}\n</user>"),
+        });
+    }
+    let mut last = String::new();
+    if request.require_tool {
+        last.push_str("Your next reply must call a tool.");
+    }
+    if request.schema.is_some() {
+        last.push_str("Your next reply is data: answer in the required JSON form only.");
+    }
+    if !last.is_empty() {
+        pieces.push(format!("<system>\n{last}\n</system>"));
+    }
+    if pieces.is_empty() {
+        pieces.push("<user>\n\n</user>".into());
+    }
+    pictures.resize(pieces.len(), Vec::new());
+    (system, pieces, pictures)
+}
+
+/// The step's functions as MCP tools.
+fn mcp_tools(tools: &Value) -> Vec<Value> {
+    tools
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|tool| {
+            let f = tool.get("function").unwrap_or(tool);
+            let name = f["name"].as_str()?;
+            let schema = match &f["parameters"] {
+                Value::Object(schema) if schema.get("type").is_some_and(|t| t == "object") => f["parameters"].clone(),
+                _ => json!({"type": "object", "properties": {}}),
+            };
+            Some(json!({"name": name, "description": f["description"].as_str().unwrap_or_default(), "inputSchema": schema}))
+        })
+        .collect()
+}
+
+/// A directory with nothing in it for the agent to stand in.
+fn nowhere() -> std::io::Result<tempfile::TempDir> {
+    tempfile::Builder::new().prefix("kleene-model-").tempdir()
+}
+
+impl Model for CliModel {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn complete(
+        &self,
+        request: &Request<'_>,
+        interrupt: &Interrupt,
+        on: &mut dyn FnMut(&Delta),
+    ) -> Result<Reply, ModelError> {
+        if interrupt.is_raised() {
+            return Ok(Reply { interrupted: true, ..Reply::default() });
+        }
+        let local = |e: std::io::Error| ModelError::Server(format!("cannot prepare the call: {e}"));
+        let (system, pieces, pictures) = transcript(request);
+        let tools = mcp_tools(request.tools);
+        let offered = if tools.is_empty() { None } else { Some(stub::serve(tools).map_err(local)?) };
+        let dir = nowhere().map_err(local)?;
+        if let (Cli::Codex, Some((_, schema))) = (self.cli, request.schema) {
+            std::fs::write(dir.path().join("schema.json"), schema.to_string()).map_err(local)?;
+        }
+        let mut child = self
+            .command(request, &system, offered.as_ref().map(stub::Stub::port), dir.path(), &pictures)
+            .spawn()
+            .map_err(|e| self.missing(&e))?;
+        let group = child.id();
+        let input = match self.cli {
+            Cli::Claude => {
+                let mut content = Vec::new();
+                for (piece, shown) in pieces.iter().zip(&pictures) {
+                    content.push(json!({"type": "text", "text": piece}));
+                    for picture in shown {
+                        let Ok(bytes) = std::fs::read(picture) else { continue };
+                        content.push(json!({"type": "image", "source": {"type": "base64",
+                            "media_type": super::images::media_type(picture), "data": super::images::base64(&bytes)}}));
+                    }
+                }
+                json!({"type": "user", "message": {"role": "user", "content": content}, "parent_tool_use_id": null})
+                    .to_string()
+                    + "\n"
+            }
+            Cli::Codex => pieces.join("\n\n"),
+        };
+        // (Written beside the reading: a long transcript does not fit a pipe.)
+        let mut stdin = child.stdin.take();
+        let writer = std::thread::spawn(move || {
+            if let Some(mut stdin) = stdin.take() {
+                let _ = stdin.write_all(input.as_bytes());
+            }
+        });
+        let said = Arc::new(Mutex::new(String::new()));
+        if let Some(mut stderr) = child.stderr.take() {
+            let said = Arc::clone(&said);
+            std::thread::spawn(move || {
+                let mut text = String::new();
+                let _ = stderr.read_to_string(&mut text);
+                if let Ok(mut said) = said.lock() {
+                    *said = text;
+                }
+            });
+        }
+        let (tx, lines) = mpsc::channel::<String>();
+        if let Some(stdout) = child.stdout.take() {
+            std::thread::spawn(move || {
+                for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                    if tx.send(line).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        let mut reading = match self.cli {
+            Cli::Claude => Reading::Claude(Claude::default()),
+            Cli::Codex => Reading::Codex(Codex::default()),
+        };
+        let outcome = loop {
+            if interrupt.is_raised() {
+                break Ok(true);
+            }
+            match lines.recv_timeout(POLL) {
+                Ok(line) => {
+                    let Ok(event) = serde_json::from_str::<Value>(&line) else { continue };
+                    match reading.event(&event, on) {
+                        Ok(true) => break Ok(false),
+                        Ok(false) => {}
+                        Err(e) => break Err(e),
+                    }
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    if reading.batch_over() {
+                        break Ok(false);
+                    }
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    // (What it wrote on its way out says why.)
+                    let _ = child.wait();
+                    std::thread::sleep(POLL);
+                    let why = said.lock().map(|s| s.clone()).unwrap_or_default();
+                    break Err(reading.ended(why.trim()));
+                }
+            }
+        };
+        crate::process::kill_group(group, &mut child);
+        let _ = writer.join();
+        let interrupted = outcome?;
+        let mut reply = reading.reply();
+        reply.interrupted = interrupted;
+        if reply.finish.is_none() && !interrupted {
+            reply.finish = Some(if reply.tool_calls.is_empty() { "stop" } else { "tool_calls" }.into());
+        }
+        Ok(reply)
+    }
+}
+
+enum Reading {
+    Claude(Claude),
+    Codex(Codex),
+}
+
+impl Reading {
+    /// Takes one line of the agent's output; true when its answer is whole.
+    fn event(&mut self, event: &Value, on: &mut dyn FnMut(&Delta)) -> Result<bool, ModelError> {
+        match self {
+            Reading::Claude(c) => c.event(event, on),
+            Reading::Codex(c) => c.event(event, on),
+        }
+    }
+
+    fn batch_over(&self) -> bool {
+        match self {
+            Reading::Claude(_) => false,
+            Reading::Codex(c) => c.quiet_since.is_some_and(|at| at.elapsed() >= BATCH_QUIET),
+        }
+    }
+
+    /// The output ended with no whole answer.
+    fn ended(&self, said: &str) -> ModelError {
+        if let Reading::Codex(Codex { error: Some(why), .. }) = self {
+            return ModelError::Stream(why.clone());
+        }
+        let last: String =
+            said.lines().rev().take(6).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n");
+        let why = if last.is_empty() { "it ended without an answer".to_string() } else { last };
+        ModelError::Stream(why.chars().take(800).collect())
+    }
+
+    fn reply(self) -> Reply {
+        match self {
+            Reading::Claude(c) => c.reply,
+            Reading::Codex(c) => c.reply,
+        }
+    }
+}
+
+/// `claude -p --output-format stream-json --include-partial-messages`.
+#[derive(Default)]
+struct Claude {
+    reply: Reply,
+    /// The content block being streamed, where it is a call of the step's.
+    call: Option<usize>,
+    structured: bool,
+}
+
+impl Claude {
+    fn event(&mut self, m: &Value, on: &mut dyn FnMut(&Delta)) -> Result<bool, ModelError> {
+        match m["type"].as_str().unwrap_or_default() {
+            "stream_event" => Ok(self.stream(&m["event"], on)),
+            "system" if m["subtype"] == "thinking_tokens" => {
+                on(&Delta::Reasoning(String::new()));
+                Ok(false)
+            }
+            "result" => {
+                if m["is_error"] == true || m["subtype"].as_str().is_some_and(|s| s != "success") {
+                    let why = m["result"].as_str().map_or_else(|| m["subtype"].to_string(), String::from);
+                    return Err(ModelError::Server(why));
+                }
+                if self.reply.content.is_empty() {
+                    self.reply.content = match &m["structured_output"] {
+                        Value::Null => m["result"].as_str().unwrap_or_default().to_string(),
+                        data => data.to_string(),
+                    };
+                }
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
+
+    fn stream(&mut self, e: &Value, on: &mut dyn FnMut(&Delta)) -> bool {
+        match e["type"].as_str().unwrap_or_default() {
+            "content_block_start" => {
+                self.call = None;
+                self.structured = false;
+                let block = &e["content_block"];
+                if block["type"] == "tool_use" {
+                    let name = block["name"].as_str().unwrap_or_default();
+                    if let Some(tool) = name.strip_prefix(CLAUDE_PREFIX) {
+                        self.reply.tool_calls.push(ToolCall {
+                            id: block["id"].as_str().unwrap_or_default().into(),
+                            name: tool.into(),
+                            arguments: String::new(),
+                        });
+                        self.call = Some(self.reply.tool_calls.len() - 1);
+                        on(&Delta::Tool(tool.into()));
+                    } else if name == STRUCTURED {
+                        self.structured = true;
+                        self.reply.content.clear();
+                    }
+                }
+            }
+            "content_block_delta" => {
+                let delta = &e["delta"];
+                match delta["type"].as_str().unwrap_or_default() {
+                    "text_delta" => {
+                        let text = delta["text"].as_str().unwrap_or_default();
+                        self.reply.content.push_str(text);
+                        on(&Delta::Text(text.into()));
+                    }
+                    "thinking_delta" => {
+                        let text = delta["thinking"].as_str().unwrap_or_default();
+                        self.reply.reasoning.push_str(text);
+                        on(&Delta::Reasoning(text.into()));
+                    }
+                    "input_json_delta" => {
+                        let part = delta["partial_json"].as_str().unwrap_or_default();
+                        if let Some(call) = self.call {
+                            self.reply.tool_calls[call].arguments.push_str(part);
+                            on(&Delta::Tool(part.into()));
+                        } else if self.structured {
+                            self.reply.content.push_str(part);
+                            on(&Delta::Text(part.into()));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            "message_start" | "message_delta" => {
+                let usage = if e["type"] == "message_start" { &e["message"]["usage"] } else { &e["usage"] };
+                if usage.is_object() {
+                    let n = |key: &str| usage[key].as_u64().unwrap_or(0);
+                    let cached = n("cache_read_input_tokens");
+                    let before = self.reply.usage.unwrap_or_default();
+                    self.reply.usage = Some(Usage {
+                        prompt: (n("input_tokens") + cached + n("cache_creation_input_tokens")).max(before.prompt),
+                        completion: n("output_tokens").max(before.completion),
+                        cached: Some(cached),
+                    });
+                }
+                if e["delta"]["stop_reason"] == "max_tokens" {
+                    self.reply.finish = Some("length".into());
+                }
+            }
+            // One answer of the model is the reply: what the agent would do
+            // next (run the calls, answer again) is the engine's to do.
+            "message_stop" => return true,
+            _ => {}
+        }
+        false
+    }
+}
+
+/// `codex exec --json`: whole items, no pieces of text as it is written.
+#[derive(Default)]
+struct Codex {
+    reply: Reply,
+    /// When the last call of the step's came back refused, until another begins.
+    quiet_since: Option<Instant>,
+    /// The last error it told of; the reason, if it then ends with no answer.
+    error: Option<String>,
+}
+
+impl Codex {
+    fn event(&mut self, m: &Value, on: &mut dyn FnMut(&Delta)) -> Result<bool, ModelError> {
+        let item = &m["item"];
+        let kind = item["type"].as_str().unwrap_or_default();
+        let ours = kind == "mcp_tool_call" && item["server"] == SERVER;
+        match m["type"].as_str().unwrap_or_default() {
+            "item.started" | "item.completed" if !ours && !self.reply.tool_calls.is_empty() => {
+                // It went on after its calls (to say they did not run): the answer was the calls.
+                return Ok(true);
+            }
+            "item.started" if ours => {
+                self.quiet_since = None;
+                let name = item["tool"].as_str().unwrap_or_default().to_string();
+                on(&Delta::Tool(name.clone()));
+                let arguments = if item["arguments"].is_null() { "{}".into() } else { item["arguments"].to_string() };
+                self.reply.tool_calls.push(ToolCall { id: String::new(), name, arguments });
+            }
+            "item.completed" if ours => self.quiet_since = Some(Instant::now()),
+            "item.completed" if kind == "agent_message" => {
+                let text = item["text"].as_str().unwrap_or_default();
+                if !self.reply.content.is_empty() {
+                    self.reply.content.push_str("\n\n");
+                }
+                self.reply.content.push_str(text);
+                on(&Delta::Text(text.into()));
+            }
+            "item.completed" if kind == "reasoning" => {
+                let text = item["text"].as_str().unwrap_or_default();
+                self.reply.reasoning.push_str(text);
+                on(&Delta::Reasoning(text.into()));
+            }
+            "turn.completed" => {
+                let n = |key: &str| m["usage"][key].as_u64();
+                if let Some(prompt) = n("input_tokens") {
+                    self.reply.usage = Some(Usage {
+                        prompt,
+                        completion: n("output_tokens").unwrap_or(0),
+                        cached: n("cached_input_tokens"),
+                    });
+                }
+                return Ok(true);
+            }
+            "turn.failed" => {
+                let why = m["error"]["message"].as_str().map(String::from).or_else(|| self.error.take());
+                return Err(ModelError::Server(why.unwrap_or_else(|| "the turn failed".into())));
+            }
+            // (Said of each try at reaching its provider too, "Reconnecting... 1/5": it goes on.)
+            "error" => self.error = m["message"].as_str().map(String::from),
+            _ => {}
+        }
+        Ok(false)
+    }
+}
+
+#[cfg(test)]
+mod tests;

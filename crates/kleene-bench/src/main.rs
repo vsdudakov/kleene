@@ -474,9 +474,8 @@ fn conditions(
     let base =
         env("KLEENE_BASE_URL").or_else(|| env("SLM_BASE_URL")).unwrap_or_else(|| "http://127.0.0.1:18000/v1".into());
     let model = env("KLEENE_MODEL").or_else(|| env("SLM_MODEL")).unwrap_or_else(|| "inkling-2-mini".into());
-    let engine = kleene_core::model::http::HttpModel::new(&base, &model)
-        .list()
-        .map_or_else(|e| e.to_string(), |m| format!("serves {}", m.join(", ")));
+    let engine = kleene_core::model::served(&base, &model)
+        .map_or_else(|e| e.to_string(), |(_, m)| format!("serves {}", m.join(", ")));
     let host = kleene_core::process::run(
         kleene_core::process::program("uname", &["-sm"], Path::new(".")),
         std::time::Duration::from_secs(5),

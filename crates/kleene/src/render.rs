@@ -25,7 +25,8 @@ pub struct Options {
 pub fn event(event: &Event, options: Options) -> Vec<Line> {
     match event {
         Event::Thought { text, seconds } => thought(text, *seconds, options),
-        Event::Answer { text } => answer(text),
+        // (What an answer says aloud, where the voice asked for it, reads as its last lines.)
+        Event::Answer { text } => answer(&text.replace("<say>", "").replace("</say>", "")),
         Event::ToolFinished { title, ok, view } => tool(title, *ok, view),
         Event::Note { tone, text } => note(*tone, text),
         Event::PersonAsked { question, .. } => answer(question),

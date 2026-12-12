@@ -50,6 +50,11 @@ max_tokens = 8192
 [states.verify]
 step = "harness:check"
 
+# What the change must not leave behind (a key, a debugger's stop, a merge
+# mark, a line crediting an AI), looked for in the lines it added.
+[states.hygiene]
+step = "harness:hygiene"
+
 # The safety limit: the model says what it did and what remains, without tools.
 [states.wrap]
 step = "model"
@@ -141,6 +146,32 @@ when = "task.changes & !task.operation & edits == 0 & turns < 24"
 to = "work"
 note = "You described the change but did not make it. Make it now with edit or write."
 require_tool = true
+
+# Changes made and not looked over since: what they must not leave behind.
+[[rules]]
+from = "work"
+when = "edits > 0 & !hygiene.clean"
+to = "hygiene"
+
+# Twice told and still there: the run goes on, and the finding stays in what the person was shown.
+[[rules]]
+from = "hygiene"
+when = "hygiene.fails & tries < 3"
+to = "work"
+
+[[rules]]
+from = "hygiene"
+when = "check.given & !check.passes & !check.fails"
+to = "verify"
+
+[[rules]]
+from = "hygiene"
+when = "check.given & check.fails"
+to = "stuck"
+
+[[rules]]
+from = "hygiene"
+to = "done"
 
 # Changes made and not checked since: the check runs.
 [[rules]]

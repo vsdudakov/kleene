@@ -107,6 +107,7 @@ fn agents_config(root: &Path) -> Config {
         samples: Some(1),
         sandbox: None,
         max_agents: 4,
+        reviewer: None,
         scratch_dir: None,
     }
 }

@@ -8,6 +8,7 @@ mod term;
 mod text;
 mod theme;
 mod ui;
+mod voice;
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
@@ -26,11 +27,17 @@ struct Cli {
     /// The project to work in.
     #[arg(long, global = true)]
     root: Option<PathBuf>,
+    /// The model: one the endpoint serves, or an agent run headless under your own login: claude, claude:opus, codex, `codex:<model>`. Else `KLEENE_MODEL`.
+    #[arg(long, global = true)]
+    model: Option<String>,
+    /// The model that reviews a finished change in place of the one that made it (`--model claude --reviewer codex`). Else `KLEENE_REVIEWER`.
+    #[arg(long, global = true)]
+    reviewer: Option<String>,
     /// Default reasoning effort: none, minimal, low, medium, high, xhigh, max. Flows may choose per stage.
     #[arg(long, global = true, default_value = "medium")]
     effort: Effort,
     /// The model's context per request, in tokens.
-    #[arg(long, global = true, default_value_t = 24_000)]
+    #[arg(long, global = true, default_value_t = 120_000)]
     context_tokens: usize,
     /// Edits and commands go ahead without asking.
     #[arg(long, global = true)]
@@ -71,6 +78,9 @@ struct Cli {
     /// Pick a kept conversation to continue.
     #[arg(short = 'r', long)]
     resume: bool,
+    /// Start with the voice on (`/voice` turns it on and off): say a model's name, «Клод» or «Кодекс», then what to do.
+    #[arg(long)]
+    voice: bool,
     /// Keep the input right after the output instead of on the bottom rows.
     #[arg(long)]
     inline: bool,
@@ -171,6 +181,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
     };
     let choices = |check: Option<String>, protect: Vec<String>, mode| settings::Choices {
         root: root.clone(),
+        model: cli.model.clone(),
+        reviewer: cli.reviewer.clone(),
         effort: cli.effort,
         context_tokens: cli.context_tokens,
         check,
@@ -206,7 +218,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             } else {
                 cli.continue_last.then_some(kleene_core::Command::Resume { id: None })
             };
-            ui::run(config, cli.inline, resume, &moved)?;
+            ui::run(config, cli.inline, resume, &moved, (settings::voice(), cli.voice))?;
             Ok(ExitCode::SUCCESS)
         }
         Some(Action::Fix { task, check, protect }) => {

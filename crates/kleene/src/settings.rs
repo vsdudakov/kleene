@@ -15,6 +15,10 @@ pub const DEFAULT_MODEL: &str = "inkling-2-mini";
 pub struct Choices {
     pub limits: Limits,
     pub root: PathBuf,
+    /// The model named on the command line, before the environment's.
+    pub model: Option<String>,
+    /// The model that reviews a finished change, named on the command line; else `KLEENE_REVIEWER`.
+    pub reviewer: Option<String>,
     pub effort: Effort,
     pub context_tokens: usize,
     pub check: Option<String>,
@@ -33,12 +37,27 @@ pub struct Choices {
 pub fn config(choices: Choices) -> Config {
     let home = std::env::var_os("HOME").map_or_else(|| PathBuf::from("."), PathBuf::from);
     let root = choices.root;
+    // `KLEENE_SETTINGS` names one more settings file, read after the user's
+    // and before the project's (which stays the one "don't ask again" writes to).
+    let settings_files: Vec<PathBuf> = [
+        Some(home.join(".config/kleene/settings.json")),
+        variable("SETTINGS").map(PathBuf::from),
+        Some(root.join(".kleene/settings.json")),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    // The command line, then the environment, then the settings files, then the default.
+    let named = |flag: Option<String>, variable_name: &str, key: &str| {
+        flag.or_else(|| variable(variable_name))
+            .filter(|name| !name.trim().is_empty())
+            .or_else(|| kleene_core::config::named(&settings_files, key))
+    };
+    let model = named(choices.model, "MODEL", "model").unwrap_or_else(|| DEFAULT_MODEL.into());
+    let reviewer = named(choices.reviewer, "REVIEWER", "reviewer");
     Config {
         languages: std::sync::Arc::new(kleene_core::languages::Registry::default()),
-        endpoint: Endpoint {
-            base_url: variable("BASE_URL").unwrap_or_else(|| DEFAULT_BASE_URL.into()),
-            model: variable("MODEL").unwrap_or_else(|| DEFAULT_MODEL.into()),
-        },
+        endpoint: Endpoint { base_url: variable("BASE_URL").unwrap_or_else(|| DEFAULT_BASE_URL.into()), model },
         effort: choices.effort,
         budget: Budget { context_tokens: choices.context_tokens, ..Budget::default() },
         limits: choices.limits,
@@ -47,16 +66,7 @@ pub fn config(choices: Choices) -> Config {
         runs_dir: Some(root.join(".kleene/runs")),
         sessions_dir: Some(root.join(".kleene/sessions")),
         command_dirs: vec![root.join(".kleene/commands"), home.join(".config/kleene/commands")],
-        // `KLEENE_SETTINGS` names one more settings file, read after the user's
-        // and before the project's (which stays the one "don't ask again" writes to).
-        settings_files: [
-            Some(home.join(".config/kleene/settings.json")),
-            variable("SETTINGS").map(PathBuf::from),
-            Some(root.join(".kleene/settings.json")),
-        ]
-        .into_iter()
-        .flatten()
-        .collect(),
+        settings_files,
         check: choices.check,
         protect: choices.protect,
         mode: choices.mode,
@@ -66,6 +76,7 @@ pub fn config(choices: Choices) -> Config {
             Some(&home.join(".config/kleene/AGENTS.md")),
         ),
         max_agents: choices.max_agents,
+        reviewer,
         scratch_dir: Some(std::env::temp_dir().join(format!("kleene-samples-{}", std::process::id()))),
         replay_reasoning: choices.replay_reasoning,
         web: choices.web,
@@ -89,6 +100,19 @@ pub fn config(choices: Choices) -> Config {
             ..SplitConfig::default()
         },
         root,
+    }
+}
+
+/// Where the voice keeps its model and its microphone's app: `~/.cache/kleene/voice`;
+/// `KLEENE_WHISPER_MODEL` names another model file, `KLEENE_VOICE_LEVEL` the
+/// loudness (dB) below which speech is the room's.
+pub fn voice() -> crate::voice::Setup {
+    let home = std::env::var_os("HOME").map_or_else(|| PathBuf::from("."), PathBuf::from);
+    let dir = home.join(".cache/kleene/voice");
+    crate::voice::Setup {
+        model: variable("WHISPER_MODEL").map_or_else(|| dir.join("ggml-large-v3-turbo.bin"), PathBuf::from),
+        level: variable("VOICE_LEVEL").and_then(|l| l.trim().parse().ok()),
+        dir,
     }
 }
 

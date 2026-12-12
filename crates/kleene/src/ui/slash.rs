@@ -13,6 +13,22 @@ pub const COMMANDS: &[Slash] = &[
     Slash { name: "/fix", args: "[task]", about: "run the check and fix what fails" },
     Slash { name: "/review", args: "[description | PR | --base ref]", about: "review changes or described code" },
     Slash { name: "/spike", args: "<description>", about: "investigate a bug with evidence and experiments" },
+    Slash {
+        name: "/model3d",
+        args: "<description>",
+        about: "build a 3D model in Blender by sizes, references or photos",
+    },
+    Slash {
+        name: "/texture",
+        args: "<description>",
+        about: "make a texture: generated, seamless, a normal map, an atlas",
+    },
+    Slash {
+        name: "/optimize",
+        args: "<description>",
+        about: "make a 3D model lighter for an engine, keeping its shape and UVs",
+    },
+    Slash { name: "/picture", args: "<description>", about: "work on a picture: remove an object, cut out, upscale" },
     Slash { name: "/implement", args: "<description>", about: "implement, verify and self-review a feature" },
     Slash { name: "/git", args: "<request>", about: "perform a Git operation through MCP" },
     Slash { name: "/service", args: "<request>", about: "query or operate a connected MCP service" },
@@ -32,6 +48,7 @@ pub const COMMANDS: &[Slash] = &[
         about: "default effort; flows choose per stage",
     },
     Slash { name: "/model", args: "[name]", about: "show the models, or switch" },
+    Slash { name: "/voice", args: "", about: "talk instead of typing: turns the voice on or off" },
     Slash { name: "/memory", args: "", about: "show the memory blocks" },
     Slash {
         name: "/remember",
@@ -55,6 +72,8 @@ pub enum Parsed {
     /// A run for a new agent in the background.
     Background(Command),
     Agents,
+    /// Turns the voice on or off.
+    Voice,
 }
 
 /// The commands whose name starts with what is typed so far.
@@ -96,10 +115,14 @@ pub fn parse(text: &str) -> Option<Parsed> {
             None => Parsed::Usage("Usage: /review --base <ref>".into()),
         },
         "/review" => start("review", rest),
-        "/spike" | "/implement" | "/git" | "/service" if rest.is_empty() => {
+        "/spike" | "/implement" | "/git" | "/service" | "/model3d" | "/texture" | "/picture" | "/optimize"
+            if rest.is_empty() =>
+        {
             Parsed::Usage(format!("Usage: {name} <description>"))
         }
-        "/spike" | "/implement" | "/git" | "/service" => start(&name[1..], rest),
+        "/spike" | "/implement" | "/git" | "/service" | "/model3d" | "/texture" | "/picture" | "/optimize" => {
+            start(&name[1..], rest)
+        }
         "/run" => match rest.split_once(char::is_whitespace) {
             Some((flow, task)) => start(flow, task.trim()),
             None => Parsed::Usage("Usage: /run <flow> <task>".into()),
@@ -117,6 +140,7 @@ pub fn parse(text: &str) -> Option<Parsed> {
         },
         "/model" if rest.is_empty() => Parsed::Core(Command::ListModels),
         "/model" => Parsed::Core(Command::SetModel { model: rest.into() }),
+        "/voice" => Parsed::Voice,
         "/memory" => Parsed::Core(Command::ShowMemory),
         "/remember" => {
             let (everywhere, text) = rest.strip_prefix("--me").map_or((false, rest), |text| (true, text.trim()));

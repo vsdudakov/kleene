@@ -11,6 +11,7 @@ use std::path::PathBuf;
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct Profile {
     /// Sent as `temperature`; `null` leaves it to the endpoint.
     pub temperature: Option<f64>,
@@ -30,6 +31,13 @@ pub struct Profile {
     pub max_tokens: Option<u32>,
     /// Whether a reply's reasoning goes back into the history.
     pub replay_reasoning: bool,
+    /// Whether `implement` begins with a planning stage of its own before
+    /// the work. `null`: not for an agent (`claude`, `codex`), which plans
+    /// as it works; yes for an endpoint's model.
+    pub plans: Option<bool>,
+    /// Whether the model takes pictures (`image_url` parts): those a tool
+    /// showed are then sent after its result.
+    pub vision: bool,
 }
 
 impl Default for Profile {
@@ -43,6 +51,8 @@ impl Default for Profile {
             structured_output: true,
             max_tokens: None,
             replay_reasoning: false,
+            plans: None,
+            vision: false,
         }
     }
 }

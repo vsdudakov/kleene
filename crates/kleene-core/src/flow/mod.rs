@@ -63,10 +63,22 @@ pub enum Harness {
     /// Checks that a review's findings cite code it was shown, and tells
     /// the model which do not; sets `review.reported` once the report passes.
     Audit,
+    /// Looks in the lines the run added for what must not be committed (a
+    /// key, a debugger's stop, a merge mark, a line crediting an AI); sets
+    /// `hygiene.clean` or `hygiene.fails`.
+    Hygiene,
+    /// Forgets the brief of an earlier piece of an artist's work.
+    AssetBegin,
+    /// Sets `brief.kept` when the model has recorded what its work is accepted on.
+    AssetBrief,
+    /// Measures the files the brief names (a model with Blender, a picture
+    /// by its pixels) and shows them; sets `asset.passes` or `asset.fails`,
+    /// and `asset.references` when there are pictures to compare with.
+    AssetCheck,
 }
 
 impl Harness {
-    const ALL: [(&'static str, Harness); 17] = [
+    const ALL: [(&'static str, Harness); 21] = [
         ("check", Harness::Check),
         ("gather", Harness::Gather),
         ("context", Harness::Context),
@@ -84,6 +96,10 @@ impl Harness {
         ("mutants", Harness::Mutants),
         ("git_state", Harness::GitState),
         ("audit_review", Harness::Audit),
+        ("hygiene", Harness::Hygiene),
+        ("asset_begin", Harness::AssetBegin),
+        ("asset_brief", Harness::AssetBrief),
+        ("asset_check", Harness::AssetCheck),
     ];
 
     fn named(name: &str) -> Option<Harness> {

@@ -143,7 +143,41 @@ impl Builtin {
         Ok((path, full))
     }
 
+    /// A picture, shown: a copy the model's provider takes is kept, and the
+    /// result names it (see [`crate::model::images`]).
+    fn look(&self, path: &str) -> Outcome {
+        let (path, full) = match contained(&self.root, path) {
+            Ok(found) => found,
+            Err(why) => return Outcome::failed(why),
+        };
+        if !full.is_file() {
+            return Outcome::failed(format!("No file {path}."));
+        }
+        match crate::model::images::keep(&self.root, &full) {
+            Ok(picture) => {
+                let size = if picture.width > 0 {
+                    format!("{}x{}", picture.width, picture.height)
+                } else {
+                    "size unknown".into()
+                };
+                let bytes = fs::metadata(&full).map_or(0, |m| m.len());
+                Outcome::done(
+                    format!(
+                        "{path}: a {} picture, {size} px, {bytes} bytes. It is shown to you with this result (a model that takes no pictures sees only this line).\n{}",
+                        picture.format,
+                        picture.marker()
+                    ),
+                    ToolView::Summary(format!("Looked at {path} ({size})")),
+                )
+            }
+            Err(why) => Outcome::failed(format!("{path}: {why}")),
+        }
+    }
+
     pub(super) fn read(&self, args: &Value, context: &mut CallContext) -> Outcome {
+        if crate::model::images::named(arg(args, "path")) {
+            return self.look(arg(args, "path"));
+        }
         let (path, full) = match self.existing(arg(args, "path")) {
             Ok(found) => found,
             Err(why) => return Outcome::failed(why),

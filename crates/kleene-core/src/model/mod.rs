@@ -1,8 +1,12 @@
 //! The model: request and reply types, and the [`Model`] interface the agent
-//! and the fix harness call. [`http::HttpModel`] is the OpenAI-compatible one.
+//! and the fix harness call. [`http::HttpModel`] is the OpenAI-compatible one;
+//! [`cli::CliModel`] is Claude Code or Codex run headless (`claude -p`,
+//! `codex exec`). [`open`] makes the one a model's name asks for.
 
 pub mod budgeted;
+pub mod cli;
 pub mod http;
+pub mod images;
 pub mod profile;
 pub mod repair;
 pub mod stream;
@@ -112,6 +116,36 @@ pub trait Model: Send + Sync {
         interrupt: &Interrupt,
         on: &mut dyn FnMut(&Delta),
     ) -> Result<Reply, ModelError>;
+}
+
+/// The model `name` names: Claude Code or Codex for `claude[:model]` and
+/// `codex[:model]`, else that model of the endpoint at `base_url`.
+pub fn open(base_url: &str, name: &str, profile: profile::Profile) -> std::sync::Arc<dyn Model> {
+    match cli::CliModel::new(name) {
+        Some(agent) => std::sync::Arc::new(agent),
+        None => std::sync::Arc::new(http::HttpModel::new(base_url, name).with_profile(profile)),
+    }
+}
+
+/// Where `name` is answered and the models to be had there: the endpoint
+/// and what it serves, or the agent's version and its usual models. An error
+/// when the endpoint cannot be reached or the agent is not installed.
+pub fn served(base_url: &str, name: &str) -> Result<(String, Vec<String>), ModelError> {
+    let Some(agent) = cli::CliModel::new(name) else {
+        return Ok((base_url.to_string(), http::HttpModel::new(base_url, name).list()?));
+    };
+    let version = agent.version()?;
+    let mut models = vec![name.trim().to_string()];
+    let usual: &[&str] = match cli::parse(name) {
+        Some((cli::Cli::Claude, _)) => &["claude", "claude:opus", "claude:sonnet", "claude:haiku"],
+        _ => &["codex"],
+    };
+    models.extend(usual.iter().map(ToString::to_string).filter(|m| m != name.trim()));
+    let place = match cli::parse(name) {
+        Some((cli::Cli::Claude, _)) => format!("claude -p ({version})"),
+        _ => format!("codex exec ({version})"),
+    };
+    Ok((place, models))
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

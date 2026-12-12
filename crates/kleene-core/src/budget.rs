@@ -23,7 +23,7 @@ pub struct Budget {
 impl Default for Budget {
     fn default() -> Budget {
         Budget {
-            context_tokens: 24_000,
+            context_tokens: 120_000,
             answer_tokens: 4_096,
             result_lines: 120,
             result_chars: 8_000,

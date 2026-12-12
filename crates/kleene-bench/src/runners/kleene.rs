@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-const KNOWN: &[&str] = &["samples", "effort", "context", "flow", "writers", "temperature", "structured"];
+const KNOWN: &[&str] = &["samples", "effort", "context", "flow", "writers", "temperature", "structured", "reviewer"];
 
 fn check_options(options: &BTreeMap<String, String>) -> Result<()> {
     if let Some(bad) = options.keys().find(|k| !KNOWN.contains(&k.as_str())) {
@@ -121,6 +121,7 @@ impl InProcess {
             sandbox: None,
             samples: self.options.get("samples").and_then(|s| s.parse().ok()),
             max_agents: 4,
+            reviewer: self.options.get("reviewer").cloned(),
             scratch_dir: Some(dir.with_extension("samples")),
             split: kleene_core::config::SplitConfig {
                 write_branches: self.options.get("writers").and_then(|s| s.parse().ok()).unwrap_or(1),
@@ -359,9 +360,9 @@ fn stop_reasons<R: std::borrow::Borrow<kleene_core::events::RunResult>>(
 /// The configured endpoint serves the configured model right now.
 fn endpoint_ready() -> Result<(), String> {
     let Endpoint { base_url, model } = endpoint();
-    match kleene_core::model::http::HttpModel::new(&base_url, &model).list() {
-        Ok(models) if models.contains(&model) => Ok(()),
-        Ok(models) => Err(format!("{base_url} does not serve {model} (it serves: {})", models.join(", "))),
+    match kleene_core::model::served(&base_url, &model) {
+        Ok((_, models)) if models.contains(&model) => Ok(()),
+        Ok((_, models)) => Err(format!("{base_url} does not serve {model} (it serves: {})", models.join(", "))),
         Err(e) => Err(e.to_string()),
     }
 }

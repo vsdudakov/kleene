@@ -13,6 +13,10 @@ const BUILT_IN_FLOWS: &[(&str, &str)] = &[
     ("self-review", include_str!("../../flows/self-review.toml")),
     ("service", include_str!("../../flows/service.toml")),
     ("spike", include_str!("../../flows/spike.toml")),
+    ("model3d", include_str!("../../flows/model3d.toml")),
+    ("texture", include_str!("../../flows/texture.toml")),
+    ("picture", include_str!("../../flows/picture.toml")),
+    ("optimize", include_str!("../../flows/optimize.toml")),
 ];
 
 const BUILT_IN_FRAGMENTS: &[(&str, &str)] = &[
@@ -29,6 +33,10 @@ const BUILT_IN_FRAGMENTS: &[(&str, &str)] = &[
     ("self-review.md", include_str!("../../prompts/self-review.md")),
     ("service.md", include_str!("../../prompts/service.md")),
     ("spike.md", include_str!("../../prompts/spike.md")),
+    ("model3d.md", include_str!("../../prompts/model3d.md")),
+    ("texture.md", include_str!("../../prompts/texture.md")),
+    ("picture.md", include_str!("../../prompts/picture.md")),
+    ("optimize.md", include_str!("../../prompts/optimize.md")),
 ];
 
 pub struct Library {
@@ -112,6 +120,18 @@ mod tests {
             "report_findings",
             "literals",
             "matches",
+            "model_facts",
+            "model_views",
+            "blender",
+            "image_info",
+            "image_tile",
+            "image_compare",
+            "image_edit",
+            "image_atlas",
+            "image_generate",
+            "image_cutout",
+            "asset_brief",
+            "asset_restore",
         ]
         .iter()
         .map(|s| (*s).to_string())
@@ -235,18 +255,44 @@ mod tests {
         facts.put("since_edit", 20);
         assert_eq!(chat.next("work", &facts).unwrap().to, Target::State("work".into()), "reading is not cut short");
         facts.put("loops", 3);
+        assert_eq!(chat.next("work", &facts).unwrap().to, Target::State("work".into()), "nor by looking that repeats");
+        facts.put("repeats", 3);
         assert_eq!(
             chat.next("work", &facts).unwrap().to,
             Target::State("wrap".into()),
             "the safety limit asks for a summary"
         );
-        // Answered after a change: the check runs, once per change.
+        // Answered after a change: what it must not leave behind is looked
+        // for, then the check runs, once per change.
         let mut facts = Facts::default();
         facts.set("check.given");
         facts.count("edits", 1);
+        assert_eq!(chat.next("work", &facts).unwrap().to, Target::State("hygiene".into()));
+        facts.set("hygiene.fails");
+        assert_eq!(chat.next("hygiene", &facts).unwrap().to, Target::State("work".into()), "told, to be removed");
+        facts.put("tries", 3);
+        assert_eq!(
+            chat.next("hygiene", &facts).unwrap().to,
+            Target::State("verify".into()),
+            "told twice, the run goes on"
+        );
+        facts.next_step();
+        facts.set("hygiene.clean");
+        assert_eq!(chat.next("hygiene", &facts).unwrap().to, Target::State("verify".into()));
         assert_eq!(chat.next("work", &facts).unwrap().to, Target::State("verify".into()));
         facts.checked(false);
+        assert!(facts.flag("hygiene.clean"), "a check changes no file");
         assert!(matches!(chat.next("work", &facts).unwrap().to, Target::Stuck), "a failing check is not done");
+        facts.changed();
+        assert_eq!(
+            chat.next("work", &facts).unwrap().to,
+            Target::State("hygiene".into()),
+            "changed again, looked over again"
+        );
+        let mut facts = Facts::default();
+        facts.count("edits", 1);
+        facts.set("hygiene.clean");
+        assert!(matches!(chat.next("hygiene", &facts).unwrap().to, Target::Done), "no check to run: done");
         // A change only described in words is pushed back with the tools.
         let mut facts = Facts::default();
         facts.set("task.changes");

@@ -1,0 +1,148 @@
+# A 3D model made in Blender: by given sizes, by reference pictures, or by photographs.
+# The model writes a brief (the file, its size, its triangle budget), builds
+# with a Blender script, and the harness measures the file itself and shows
+# it from four sides; then the model compares what it sees with the references.
+name = "model3d"
+system = "model3d.md"
+context = ["instructions", "memory"]
+start = "begin"
+
+[states.begin]
+step = "harness:asset_begin"
+
+[states.context]
+step = "harness:context"
+
+# What the work is accepted on, before anything is made: written from the
+# person's words and the pictures they named, and measured by the harness after.
+[states.brief]
+step = "model"
+contract = { inputs = "The person's request, the pictures it names (shown) and the project's files.", action = "Record what the model file must be: its path (a .glb unless another format was asked; a .blend beside it only if asked), its size in millimetres where sizes were given or can be worked out from a known measure in a picture, a triangle budget where one was asked or the target (a game engine, print) implies one, whether it stands on the ground, whether it needs UVs. Name the reference pictures. Look at each reference first.", outputs = "Looking calls where a file must be seen first, then one asset_brief call, then one line saying what will be made. If a measure the work needs was not given and cannot be seen, ask the person with `ask`; do not invent it." }
+tools = ["read", "search", "matches", "image_info", "model_facts", "model_views", "asset_brief", "ask", "memory_get"]
+effort = "medium"
+max_tokens = 4096
+
+[states.briefed]
+step = "harness:asset_brief"
+
+[states.make]
+step = "model"
+contract = { inputs = "The brief, the person's request, the pictures shown, and the harness's measures of what was made so far.", action = "Write a Blender Python script in the project that builds the model from nothing and exports the file the brief names, and run it with `blender`. Look at the result with model_views and measure it with model_facts before you answer; compare its proportions with the references view by view and correct the script. Change the script and run it again rather than patching the result.", outputs = "Tool calls while work remains; then two or three lines: what was made (files), and anything the person should know. The harness measures the files against the brief after you answer." }
+tools = ["read", "write", "edit", "blender", "model_facts", "model_views", "image_info", "image_compare", "image_edit", "image_generate", "image_atlas", "image_tile", "search", "matches", "shell", "asset_restore", "todo", "ask", "memory_add"]
+max_tokens = 8192
+
+[states.accept]
+step = "harness:asset_check"
+
+# The measures hold: does it look right? The model sees the result and the
+# references side by side and says so, or says what to change.
+[states.look]
+step = "model"
+contract = { inputs = "The harness's measures, the pictures of the result, and the references where there are any.", action = "Look at the four views of the model against the references and the request: proportions, the parts that should be there, nothing left over. A model made by sizes only is done when its shape is what was asked.", outputs = "Two or three lines for the person: what was made (files) and how it measures. Then, only if something visible must still change, the changes as a short list. The last line is exactly `Outcome: done` or `Outcome: redo`." }
+tools = ["read", "model_views", "model_facts", "image_compare"]
+effort = "medium"
+max_tokens = 2048
+
+# The safety limit: the model says what it made and what remains, without tools.
+[states.wrap]
+step = "model"
+contract = { inputs = "The work so far, the harness's last measures and the reason it stopped.", action = "Say what was made and what the brief still asks that the files do not measure.", outputs = "A concise partial result with the blocker; do not claim it is done." }
+tools = []
+max_tokens = 2048
+
+[[rules]]
+from = "begin"
+to = "context"
+
+[[rules]]
+from = "context"
+to = "brief"
+
+[[rules]]
+from = "brief"
+when = "model.called_tools & turns < 16"
+to = "brief"
+
+[[rules]]
+from = "brief"
+to = "briefed"
+
+[[rules]]
+from = "briefed"
+when = "brief.kept"
+to = "make"
+
+# A person asked and not answering, or a brief only described: once more, then stop.
+[[rules]]
+from = "briefed"
+when = "tries < 3"
+to = "brief"
+note = "No brief is recorded. Record it now with asset_brief: the output files and what each must measure."
+require_tool = true
+
+[[rules]]
+from = "briefed"
+to = "stuck"
+
+[[rules]]
+from = "make"
+when = "repeats >= 3 | turns >= 90"
+to = "wrap"
+note = "Stop here. Say what you made and what remains."
+
+[[rules]]
+from = "make"
+when = "loop.detected"
+to = "make"
+note = "You already made that exact call; its result is above. Do something else."
+
+[[rules]]
+from = "make"
+when = "model.called_tools & tool.failed"
+to = "make"
+effort = "high"
+note = "That call failed. Read its message, correct the cause, then go on."
+
+[[rules]]
+from = "make"
+when = "model.called_tools"
+to = "make"
+
+[[rules]]
+from = "make"
+to = "accept"
+
+[[rules]]
+from = "accept"
+when = "asset.passes"
+to = "look"
+
+[[rules]]
+from = "accept"
+when = "asset.fails & tries < 6"
+to = "make"
+effort = "high"
+
+[[rules]]
+from = "accept"
+to = "wrap"
+
+[[rules]]
+from = "look"
+when = "model.called_tools & streak < 6"
+to = "look"
+
+[[rules]]
+from = "look"
+when = "model.outcome:redo & tries < 3"
+to = "make"
+effort = "high"
+note = "Make the changes you listed, then answer again; the harness will measure and show the result once more."
+
+[[rules]]
+from = "look"
+to = "done"
+
+[[rules]]
+from = "wrap"
+to = "stuck"

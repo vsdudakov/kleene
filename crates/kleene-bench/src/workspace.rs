@@ -67,6 +67,16 @@ pub fn prepare(task: &Task, dir: &Path, cache: &Path) -> Result<()> {
             }
             ok(&format!("git clone -q --shared {} {}", quote(repo), quote(dir)), cache)?;
             ok(&format!("git checkout -q -f {commit}"), dir)?;
+            // A planted defect must not be readable from history: the copy
+            // starts as its own repository, and the commit's tree is the
+            // reference a validation restores.
+            if task.setup.is_some() {
+                let solution = hidden(dir).join("solution");
+                let _ = std::fs::remove_dir_all(hidden(dir));
+                std::fs::create_dir_all(&solution)?;
+                ok(&format!("git archive {commit} | tar -x -C {}", quote(&solution)), dir)?;
+                std::fs::remove_dir_all(dir.join(".git"))?;
+            }
         }
         Source::Generate { command } => {
             let _ = std::fs::remove_dir_all(hidden(dir));

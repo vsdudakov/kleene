@@ -105,8 +105,11 @@ class Tunnel:
         lost = self.process is not None and self.process.poll() is not None
         if lost:
             code = self.process.returncode
-            self.log.seek(0) if self.log else None
-            detail = self.log.read().strip()[-300:] if self.log else ""
+            # A reconnection that failed has closed its log already.
+            readable = self.log is not None and not self.log.closed
+            if readable:
+                self.log.seek(0)
+            detail = self.log.read().strip()[-300:] if readable else ""
             print(
                 f"SSH tunnel exited ({code}): {detail}. Reconnecting; the interrupted run starts again.",
                 flush=True,

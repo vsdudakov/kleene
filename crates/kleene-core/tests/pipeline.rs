@@ -105,6 +105,7 @@ fn config(root: &Path, check: &str) -> Config {
         samples: Some(1),
         sandbox: None,
         max_agents: 4,
+        reviewer: None,
         scratch_dir: Some(root.join("..").join(format!("{}-samples", root.file_name().unwrap().to_string_lossy()))),
     }
 }

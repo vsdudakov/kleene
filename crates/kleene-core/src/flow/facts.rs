@@ -46,6 +46,12 @@ pub const FLAGS: &[&str] = &[
     "review.reported",
     "mutants.ran",
     "mutant.survived",
+    "hygiene.clean",
+    "hygiene.fails",
+    "brief.kept",
+    "asset.passes",
+    "asset.fails",
+    "asset.references",
 ];
 
 /// Counters the engine keeps for a run.
@@ -61,6 +67,7 @@ pub const COUNTERS: &[&str] = &[
     "edits",
     "checks",
     "loops",
+    "repeats",
     "stalls",
     "since_edit",
     "mutants_attempted",
@@ -81,6 +88,8 @@ const LASTING: &[&str] = &[
     "check.environment",
     "check.external",
     "check.inconclusive",
+    // (What was found clean is so until the files change again.)
+    "hygiene.clean",
 ];
 
 /// Flags set once, when a run starts, that hold to its end.
@@ -144,7 +153,8 @@ impl Facts {
 
     /// A check ran: its flags replace the last check's.
     pub fn checked(&mut self, passes: bool) {
-        self.flags.retain(|f| !LASTING.contains(&f.as_str()));
+        // (A check changes no file: what was found clean stays so.)
+        self.flags.retain(|f| !LASTING.contains(&f.as_str()) || f == "hygiene.clean");
         self.set(if passes { "check.passes" } else { "check.fails" });
     }
 

@@ -1,0 +1,148 @@
+# A model made lighter for an engine: fewer triangles within a budget, the same
+# size and outline, the same UVs and textures. The harness measures the result
+# with Blender against the model it was made from (its sides, and how much of
+# its outline from four sides is kept) and shows both; the model then looks.
+name = "optimize"
+system = "optimize.md"
+context = ["instructions", "memory"]
+start = "begin"
+
+[states.begin]
+step = "harness:asset_begin"
+
+[states.context]
+step = "harness:context"
+
+# What the work is accepted on, before anything is made: written from the
+# person's words and the pictures they named, and measured by the harness after.
+[states.brief]
+step = "model"
+contract = { inputs = "The person's request, the pictures it names (shown) and the project's files.", action = "Measure the model to be simplified (model_facts) and look at it (model_views). Record the file to write (beside the source, never over it; the same format unless another was asked), with `like` naming the source, the triangle budget asked (or the target's: about 5000 for a prop on a standalone VR headset, 10000 for a building), `uv: true` where the source has UVs, and `max_materials` or `max_texture_px` where the target asks.", outputs = "Looking calls where a file must be seen first, then one asset_brief call, then one line saying what will be made. If a measure the work needs was not given and cannot be seen, ask the person with `ask`; do not invent it." }
+tools = ["read", "search", "matches", "image_info", "model_facts", "model_views", "asset_brief", "ask", "memory_get"]
+effort = "medium"
+max_tokens = 4096
+
+[states.briefed]
+step = "harness:asset_brief"
+
+[states.make]
+step = "model"
+contract = { inputs = "The brief, the person's request, the pictures shown, and the harness's measures of what was made so far.", action = "Write a Blender Python script in the project that opens or imports the source, simplifies it to the budget and exports the file the brief names, and run it with `blender`. Remove what is never seen first (inner walls, faces inside other parts, loose leftovers), then reduce what remains, keeping the UVs so that the source's textures still fit. Measure with model_facts and look with model_views beside the source before you answer.", outputs = "Tool calls while work remains; then two or three lines: what was made (files), and anything the person should know. The harness measures the files against the brief after you answer." }
+tools = ["read", "write", "edit", "blender", "model_facts", "model_views", "image_info", "image_compare", "image_edit", "image_generate", "image_atlas", "image_tile", "search", "matches", "shell", "asset_restore", "todo", "ask", "memory_add"]
+max_tokens = 8192
+
+[states.accept]
+step = "harness:asset_check"
+
+# The measures hold: does it look right? The model sees the result and the
+# references side by side and says so, or says what to change.
+[states.look]
+step = "model"
+contract = { inputs = "The harness's measures, the pictures of the result, and the references where there are any.", action = "Look at the source and the simplified model side by side: the same silhouette and the same parts, no holes where faces were removed, no textures stretched or lost. Say `redo` only for what a person would see at the distance the model is used from.", outputs = "Two or three lines for the person: what was made (files) and how it measures. Then, only if something visible must still change, the changes as a short list. The last line is exactly `Outcome: done` or `Outcome: redo`." }
+tools = ["read", "model_views", "model_facts", "image_compare"]
+effort = "medium"
+max_tokens = 2048
+
+# The safety limit: the model says what it made and what remains, without tools.
+[states.wrap]
+step = "model"
+contract = { inputs = "The work so far, the harness's last measures and the reason it stopped.", action = "Say what was made and what the brief still asks that the files do not measure.", outputs = "A concise partial result with the blocker; do not claim it is done." }
+tools = []
+max_tokens = 2048
+
+[[rules]]
+from = "begin"
+to = "context"
+
+[[rules]]
+from = "context"
+to = "brief"
+
+[[rules]]
+from = "brief"
+when = "model.called_tools & turns < 16"
+to = "brief"
+
+[[rules]]
+from = "brief"
+to = "briefed"
+
+[[rules]]
+from = "briefed"
+when = "brief.kept"
+to = "make"
+
+# A person asked and not answering, or a brief only described: once more, then stop.
+[[rules]]
+from = "briefed"
+when = "tries < 3"
+to = "brief"
+note = "No brief is recorded. Record it now with asset_brief: the output files and what each must measure."
+require_tool = true
+
+[[rules]]
+from = "briefed"
+to = "stuck"
+
+[[rules]]
+from = "make"
+when = "repeats >= 3 | turns >= 90"
+to = "wrap"
+note = "Stop here. Say what you made and what remains."
+
+[[rules]]
+from = "make"
+when = "loop.detected"
+to = "make"
+note = "You already made that exact call; its result is above. Do something else."
+
+[[rules]]
+from = "make"
+when = "model.called_tools & tool.failed"
+to = "make"
+effort = "high"
+note = "That call failed. Read its message, correct the cause, then go on."
+
+[[rules]]
+from = "make"
+when = "model.called_tools"
+to = "make"
+
+[[rules]]
+from = "make"
+to = "accept"
+
+[[rules]]
+from = "accept"
+when = "asset.passes"
+to = "look"
+
+[[rules]]
+from = "accept"
+when = "asset.fails & tries < 6"
+to = "make"
+effort = "high"
+
+[[rules]]
+from = "accept"
+to = "wrap"
+
+[[rules]]
+from = "look"
+when = "model.called_tools & streak < 6"
+to = "look"
+
+[[rules]]
+from = "look"
+when = "model.outcome:redo & tries < 3"
+to = "make"
+effort = "high"
+note = "Make the changes you listed, then answer again; the harness will measure and show the result once more."
+
+[[rules]]
+from = "look"
+to = "done"
+
+[[rules]]
+from = "wrap"
+to = "stuck"

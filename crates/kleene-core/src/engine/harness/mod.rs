@@ -9,6 +9,7 @@ pub use crate::project::gather;
 pub use crate::project::imports;
 pub use crate::project::locate;
 pub use crate::project::mutants;
+mod hygiene;
 pub mod review;
 pub(super) mod review_context;
 mod review_files;
@@ -83,6 +84,22 @@ impl Engine<'_> {
                 Ok(())
             }
             Harness::Audit => self.audit_review(run),
+            Harness::Hygiene => {
+                self.hygiene(run);
+                Ok(())
+            }
+            Harness::AssetBegin => {
+                self.asset_begin();
+                Ok(())
+            }
+            Harness::AssetBrief => {
+                self.asset_brief(run);
+                Ok(())
+            }
+            Harness::AssetCheck => {
+                self.asset_check(run);
+                Ok(())
+            }
             Harness::ReviewFiles => self.review_files(run),
         }
     }
@@ -282,7 +299,82 @@ impl Engine<'_> {
         if let Some(language) = context::language(&run.task) {
             message.push_str(&format!("\n\n(Answer in {language}.)"));
         }
+        // The pictures the message names are before the model as the message is.
+        for (path, marker) in crate::model::images::named_in(&self.config.root, &run.task) {
+            message.push_str(&format!("\n\nThe picture {path}, shown:\n{marker}"));
+        }
         run.conversation.push_user(&message);
+    }
+
+    /// What the run's changes must not leave behind (see [`hygiene`]); sets
+    /// `hygiene.clean`, or `hygiene.fails` with the places told to the model.
+    fn hygiene(&mut self, run: &mut Run<'_>) {
+        let mut found = Vec::new();
+        for (path, before) in run.changes.originals() {
+            if let Ok(after) = std::fs::read_to_string(self.config.root.join(path)) {
+                found.extend(hygiene::left_behind(path, before.as_deref().unwrap_or(""), &after));
+            }
+        }
+        if found.is_empty() {
+            run.facts.set("hygiene.clean");
+            return;
+        }
+        run.facts.set("hygiene.fails");
+        let title = "Hygiene".to_string();
+        self.emit(run, Event::ToolStarted { title: title.clone() });
+        run.draft = Some(format!(
+            "Your change leaves behind what must not be committed:\n{}\nRemove each (a secret is read from the environment or a settings file, never written into the code), then answer again. If one is meant to be there, say why in your answer.",
+            found.join("\n")
+        ));
+        self.emit(run, Event::ToolFinished { title, ok: false, view: ToolView::Lines(found) });
+    }
+
+    /// Before an artist's work: the brief of the work before it is not this one's.
+    fn asset_begin(&mut self) {
+        let _ = std::fs::remove_file(self.config.root.join(crate::art::brief::KEPT));
+    }
+
+    /// Whether the model recorded what its work is accepted on; sets `brief.kept`.
+    fn asset_brief(&mut self, run: &mut Run<'_>) {
+        if crate::art::brief::Brief::load(&self.config.root).is_some() {
+            run.facts.set("brief.kept");
+        }
+    }
+
+    /// Measures the work against its brief and puts the measures, the
+    /// pictures of the result and the references before the model; sets
+    /// `asset.passes` or `asset.fails`, and `asset.references` when the
+    /// brief names pictures to compare with.
+    fn asset_check(&mut self, run: &mut Run<'_>) {
+        use crate::art::brief;
+        let title = "Accept".to_string();
+        self.emit(run, Event::ToolStarted { title: title.clone() });
+        let Some(wants) = brief::Brief::load(&self.config.root) else {
+            run.facts.set("asset.fails");
+            run.draft = Some("There is no brief to accept the work on.".into());
+            self.emit(run, Event::ToolFinished { title, ok: false, view: ToolView::Summary("no brief".into()) });
+            return;
+        };
+        let report = brief::check(&self.config.root, &wants, self.config.limits.check_timeout, self.interrupt);
+        run.facts.set(if report.passes { "asset.passes" } else { "asset.fails" });
+        let mut told = if report.passes {
+            format!("The harness measured the work against the brief: every requirement holds.\n{}", report.told())
+        } else {
+            format!(
+                "The harness measured the work against the brief and it is not accepted yet. Correct what FAIL names (the brief stands as it is), then answer again.\n{}",
+                report.told()
+            )
+        };
+        if report.passes && !wants.references.is_empty() {
+            run.facts.set("asset.references");
+            for reference in &wants.references {
+                if let Ok(picture) = crate::model::images::keep(&self.config.root, &self.config.root.join(reference)) {
+                    told.push_str(&format!("\nThe reference {reference}:\n{}", picture.marker()));
+                }
+            }
+        }
+        run.draft = Some(told);
+        self.emit(run, Event::ToolFinished { title, ok: report.passes, view: ToolView::Lines(report.lines) });
     }
 
     /// One mutant per function the task names (at most four), each tried in

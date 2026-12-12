@@ -56,6 +56,10 @@ pub struct Config {
     pub max_agents: usize,
     /// When a task is split into parallel units.
     pub split: SplitConfig,
+    /// The model that reviews a finished change in place of the one that
+    /// made it (`codex` for work done by `claude`): another family misses
+    /// other things. `None`: the same model reviews its own work.
+    pub reviewer: Option<String>,
 }
 
 /// The OpenAI-compatible endpoint.
@@ -80,6 +84,9 @@ pub struct Limits {
     /// Shared task budget; subprocess boundaries do not reset it.
     pub model_calls: usize,
     pub no_progress: usize,
+    /// Model steps of a repair with no edit before it is given up: finding a
+    /// cause far from its failing test takes a few dozen looks.
+    pub repair_idle: usize,
 }
 
 impl Default for Limits {
@@ -93,6 +100,7 @@ impl Default for Limits {
             max_transitions: 256,
             model_calls: 128,
             no_progress: 8,
+            repair_idle: 40,
         }
     }
 }
@@ -130,5 +138,52 @@ impl Mode {
             Mode::Auto => Mode::Plan,
             Mode::Plan => Mode::Ask,
         }
+    }
+}
+
+/// One key of the settings files, the later file's value over the earlier's;
+/// where both hold an object, its keys are merged the same way. A file that
+/// is missing or does not parse says nothing.
+pub fn setting(files: &[PathBuf], key: &str) -> Option<serde_json::Value> {
+    let mut found: Option<serde_json::Value> = None;
+    for file in files {
+        let Ok(text) = std::fs::read_to_string(file) else { continue };
+        let Ok(serde_json::Value::Object(mut all)) = serde_json::from_str::<serde_json::Value>(&text) else { continue };
+        let Some(value) = all.remove(key) else { continue };
+        found = Some(match (found, value) {
+            (Some(serde_json::Value::Object(mut earlier)), serde_json::Value::Object(later)) => {
+                earlier.extend(later);
+                serde_json::Value::Object(earlier)
+            }
+            (_, value) => value,
+        });
+    }
+    found
+}
+
+/// A setting that is a name: text, not empty.
+pub fn named(files: &[PathBuf], key: &str) -> Option<String> {
+    setting(files, key).and_then(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from))
+}
+
+#[cfg(test)]
+mod setting_tests {
+    use super::*;
+
+    #[test]
+    fn the_project_s_settings_are_read_over_the_person_s_key_by_key() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mine, project) = (tmp.path().join("mine.json"), tmp.path().join("project.json"));
+        std::fs::write(
+            &mine,
+            r#"{"model": "claude", "reviewer": " ", "flows": {"review": "codex", "texture": "claude:haiku"}}"#,
+        )
+        .unwrap();
+        std::fs::write(&project, r#"{"flows": {"texture": "claude:sonnet"}, "model": "codex"}"#).unwrap();
+        let files = [mine, tmp.path().join("none.json"), project];
+        assert_eq!(named(&files, "model").as_deref(), Some("codex"));
+        assert_eq!(named(&files, "reviewer"), None, "an empty name is none");
+        assert_eq!(setting(&files, "flows"), Some(serde_json::json!({"review": "codex", "texture": "claude:sonnet"})));
+        assert_eq!(setting(&files, "tools"), None);
     }
 }

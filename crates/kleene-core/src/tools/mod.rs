@@ -2,6 +2,7 @@
 //! [`ToolRegistry`] merges them, offers a set per conversation, applies
 //! permissions and routes calls to built-ins and connected MCP clients.
 
+pub mod art;
 pub mod builtin;
 mod observations;
 pub mod processes;

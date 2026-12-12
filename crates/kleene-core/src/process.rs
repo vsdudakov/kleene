@@ -208,6 +208,13 @@ fn stop_group(group: u32, child: &mut std::process::Child) {
     let _ = child.wait();
 }
 
+/// Ends a process group at once and reaps its leader: for a process whose
+/// answer has been read and whose further work is not wanted.
+pub(crate) fn kill_group(group: u32, child: &mut std::process::Child) {
+    signal_group(group, "KILL");
+    let _ = child.wait();
+}
+
 fn signal_group(group: u32, signal: &str) {
     let _ = Command::new("kill")
         .args([&format!("-{signal}"), "--", &format!("-{group}")])

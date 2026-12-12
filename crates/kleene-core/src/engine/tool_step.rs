@@ -42,8 +42,11 @@ impl Engine<'_> {
         if !call.name.contains("__") && !run.seen_calls.insert(signature(call, &args)) {
             run.facts.set("loop.detected");
             run.facts.count("loops", 1);
+            // The one loop that is certain: the very same call, several times running.
+            run.facts.count("repeats", 1);
             return "You made this exact call before; its result is above.".into();
         }
+        run.facts.put("repeats", 0);
         let spec = self.tools.find(&call.name).cloned();
         if let Some(path) = args.get("path").and_then(Value::as_str) {
             if spec.as_ref().is_some_and(|s| s.effect == Effect::Change) {

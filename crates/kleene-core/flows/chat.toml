@@ -21,6 +21,11 @@ max_tokens = 8192
 [states.verify]
 step = "harness:check"
 
+# What the change must not leave behind (a key, a debugger's stop, a merge
+# mark, a line crediting an AI), looked for in the lines it added.
+[states.hygiene]
+step = "harness:hygiene"
+
 [states.state]
 step = "harness:git_state"
 
@@ -49,16 +54,18 @@ to = "work"
 from = "conclude"
 to = "done"
 
-# A question going round in circles has what it will find: it answers.
+# A question whose looking repeats has what it will find: it answers. Work
+# that changes things is not cut short that way: it stops only on the very
+# same call three times running, or on a count of calls.
 [[rules]]
 from = "work"
-when = "loops >= 3 & !task.changes & !task.operation & edits == 0"
+when = "(loops >= 3 | turns >= 60) & !task.changes & !task.operation & edits == 0"
 to = "conclude"
-note = "Stop looking: you are repeating yourself. Answer the question now from what you found."
+note = "Stop looking. Answer the question now from what you found."
 
 [[rules]]
 from = "work"
-when = "loops >= 3"
+when = "repeats >= 3 | turns >= 60"
 to = "wrap"
 note = "Stop here. Say what you did and what remains."
 
@@ -115,6 +122,37 @@ when = "task.changes & !task.operation & edits == 0 & turns < 24"
 to = "work"
 note = "You described the change but did not make it. Make it now with edit or write."
 require_tool = true
+
+# Changes made and not looked over since: what they must not leave behind.
+[[rules]]
+from = "work"
+when = "edits > 0 & !hygiene.clean"
+to = "hygiene"
+
+# Twice told and still there: the run goes on, and the finding stays in what the person was shown.
+[[rules]]
+from = "hygiene"
+when = "hygiene.fails & tries < 3"
+to = "work"
+
+[[rules]]
+from = "hygiene"
+when = "check.given & !check.passes & !check.fails"
+to = "verify"
+
+[[rules]]
+from = "hygiene"
+when = "check.given & check.fails"
+to = "stuck"
+
+[[rules]]
+from = "hygiene"
+when = "task.operation & !state.shown"
+to = "state"
+
+[[rules]]
+from = "hygiene"
+to = "done"
 
 # Changes made and not checked since: the check runs.
 [[rules]]

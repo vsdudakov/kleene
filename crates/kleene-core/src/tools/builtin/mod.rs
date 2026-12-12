@@ -170,7 +170,7 @@ impl ToolProvider for Builtin {
                 "Read",
                 Observe,
                 Some("path"),
-                "Read a file. Small files come whole; a big one gives its outline. For a range, prefer start and count: start=190, count=80 reads lines 190–269. Alternatively use start and end, where end is the inclusive last line number.",
+                "Read a file. A picture (PNG, JPEG, GIF, WebP and others) is shown to you: read it to look at it. Small files come whole; a big one gives its outline. For a range, prefer start and count: start=190, count=80 reads lines 190–269. Alternatively use start and end, where end is the inclusive last line number.",
                 object(
                     &json!({
                         "path": s,

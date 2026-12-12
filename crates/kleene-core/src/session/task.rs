@@ -30,7 +30,9 @@ impl Session {
         interrupt.reset();
         let started = Instant::now();
         let bounded = interrupt.clone();
-        let model = crate::model::budgeted::Budgeted::new(self.shared.model(), self.config.limits.model_calls);
+        // (The workflow's own model, where the settings name one.)
+        let chosen = self.flow_model(flow).unwrap_or_else(|| self.shared.model());
+        let model = crate::model::budgeted::Budgeted::new(chosen, self.config.limits.model_calls);
         let run = format!(
             "task-{}-{}",
             std::process::id(),
@@ -170,13 +172,15 @@ impl Session {
 
 impl Host<'_> {
     fn child(&mut self, flow: &str, task: &str) -> RunResult {
+        // A review by another model than the one that made the change, where one is named.
+        let reviewer = if flow == "self-review" { self.session.reviewer.clone() } else { None };
         let child = self.session.run_primitive(
             flow,
             task,
             None,
             &mut StageIo { inner: self.io, stage: flow },
             self.interrupt,
-            Some(self.model),
+            Some(reviewer.as_deref().unwrap_or(self.model)),
         );
         absorb(self.result, &child);
         child

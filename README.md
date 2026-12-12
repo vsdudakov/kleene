@@ -51,6 +51,27 @@ These endpoint and model values are also the defaults. For a remote server,
 establish its SSH tunnel first. The terminal checks connectivity and displays
 an error when the endpoint is unavailable.
 
+### Claude Code and Codex as the model
+
+Instead of an endpoint, Kleene can ask the terminal agents you are signed in
+to, run headless (`claude -p`, `codex exec`), one process a model call:
+
+```sh
+kleene --model claude            # Claude Code's own default model
+kleene --model claude:opus       # or KLEENE_MODEL=claude:opus
+kleene --model codex             # Codex's default; codex:<model> names one
+```
+
+`/model claude:sonnet` switches in a running terminal. The agent is used as a
+model only: its own tools, settings, hooks and MCP servers are left out, the
+workflow step's tools are offered to it, and a call it makes is read from its
+output and run by Kleene's engine under Kleene's permissions. Each call sends
+the conversation again as a transcript, so it costs the agent's allowance like
+any use of it. Codex reports no token count for a reply that calls tools, and
+neither agent takes a reply limit: `max_tokens` is not applied. Scripted tests
+cover the agents' recorded output; `cargo test -p kleene-core --test agents_live
+-- --ignored` asks the agents themselves.
+
 To update, run in the Kleene checkout, then restart open Kleene sessions:
 
 ```sh
@@ -91,6 +112,36 @@ about a previous result are answered from conversation without tools.
 | `/resume`, `/rewind` | Resume a session or inspect previous turns |
 | `/effort max` | Set default effort; flow stages may override it |
 | `/model` | List models and check connectivity |
+| `/voice` | Turn the voice on or off |
+
+### What a change must not leave behind
+
+Before a change is checked, the lines it added are looked over for what a
+pre-commit hook refuses: a private key or a token, a debugger's stop
+(`breakpoint()`, `debugger;`, `dbg!`), an unresolved merge mark, a line
+crediting an AI. What is found goes back to the model, twice at most, and is
+shown to you either way.
+
+### Voice
+
+`/voice` (or `kleene --voice`) lets you talk instead of typing; macOS only, and
+everything runs on your computer. Say a model's name, «Клод» or «Кодекс», then
+what to do: a tone confirms the name, two tones the prompt once you have been
+quiet for two seconds. The prompt goes to the main conversation, to Claude
+Code or Codex as named, and the result is said aloud. For twenty seconds after
+an answer a follow-up needs no name. «Стоп» silences it, «отмена» drops a
+dictation or stops the run, «повтори», «подробнее» and «новая сессия» do what
+they say after a name. A permission is asked aloud: «да», «да, всегда», «нет»,
+or «прочитай целиком» for the whole command; the keyboard answers it as well.
+
+It needs `whisper-server` (`brew install whisper-cpp`), the model
+[`ggml-large-v3-turbo.bin`](https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo.bin)
+in `~/.cache/kleene/voice/` (or `KLEENE_WHISPER_MODEL`), and Xcode's command
+line tools: the first start builds a small microphone app there, for which
+macOS asks permission once. It speaks with the system's own voices. Speech
+quieter than yours by 10 dB is taken for the room's and ignored;
+`KLEENE_VOICE_LEVEL` (dB) fixes that line. Recognition expects Russian with
+English terms.
 
 Large pastes appear as `[Pasted text · N lines]`; the model receives the full text.
 The footer shows the actual effort of the agent being viewed and returns to the
@@ -107,9 +158,14 @@ configured default when its run ends.
 | `implement` | Plan, implement with agents when useful, verify, and self-review |
 | `git` | Perform the requested Git operation through configured MCP clients |
 | `service` | Query or operate other configured MCP services |
+| `model3d` | Build a 3D model in Blender by sizes, reference pictures or photographs |
+| `texture` | Make a texture: generated, seamless, with a normal map, packed into an atlas |
+| `picture` | Work on a picture: remove an object, cut the background away, upscale |
+| `optimize` | Make a 3D model lighter for an engine, keeping its size, outline and UVs |
 
 The same names are terminal commands (`/review`, `/spike`, `/fix`, `/implement`,
-`/git`, `/service`) and headless subcommands. `/review <description>` reviews
+`/git`, `/service`, `/model3d`, `/texture`, `/picture`, `/optimize`) and headless
+subcommands (the artist's four through `kleene run --flow <name>`). `/review <description>` reviews
 existing logic even with no diff; `/review --base main` selects changes.
 `kleene mcp` serves Kleene's own tools; it does not run an MCP client request.
 The internal `self-review` stage is used by development tasks. Old workflow
@@ -129,7 +185,94 @@ flowchart LR
     Flow --> Result[Done, incomplete, failed, or interrupted]
 ```
 
+### Pictures
+
+A model that sees is shown pictures: `read` of a picture file (PNG, JPEG, GIF,
+WebP and what macOS's `sips` converts) shows it, and a picture a message names
+by its path is shown with the message. `claude` and `codex` always see; an
+endpoint's model does when its profile says `"vision": true`. A copy no longer
+than 1568 px is kept under `.kleene/images/` and only such a copy is ever sent;
+the last eight pictures of a conversation go with a request.
+
+### An artist's work
+
+`model3d`, `optimize`, `texture` and `picture` are workflows of their own, with one shape:
+the model first records a **brief** (the files the work must leave and what
+each must measure), makes them, and the harness, not the model, measures the
+files against the brief. What fails goes back to the model with the measure;
+what passes is shown to it (a model from four sides, a texture repeated, a
+picture beside its source) to say whether it also looks right.
+
+| Measured | By |
+| --- | --- |
+| A model's size in mm, triangles, closed surface, normals, UVs, applied scale, standing on the ground | Blender, with kleene's own script |
+| A simplified model against the one it came from: its size, how much of its outline from four sides it keeps | Blender, both rendered alike |
+| A model's materials, second UV layer, texture sizes, file weight | Blender and the file |
+| A picture's size, powers of two, transparency | its pixels |
+| A texture repeating without a seam | the step and the colour shift where its edges meet |
+| A cleaning changing only its part, or only inside a mask | the difference from the source |
+
+The tools: `model_facts`, `model_views`, `blender` (a Python script of the
+project, run without a window), `image_info`, `image_tile`, `image_compare`,
+`image_edit` (resize, power of two, crop, offset, seamless, normal map, channels
+packed into one file, a channel inverted),
+`image_atlas`, `image_cutout` (macOS's own subject detection) and
+`image_generate`. A file one of these tools writes over, and a .blend a script
+is run in, is kept as it was (the last twelve versions): `asset_restore` puts
+it back. Blender is found in `/Applications`, on the path, or where
+`tools.blender` says. Pictures are generated by Codex's built-in generator
+under your own login, or by a command of yours (`tools.imagegen`), run with
+`KLEENE_PROMPT`, `KLEENE_OUTPUT` and `KLEENE_INPUTS` in its environment.
+
+```sh
+kleene run --flow model3d 'A shipping crate 1200 x 800 x 600 mm for Unity, under 2000 triangles: crate.glb'
+kleene run --flow texture 'A seamless old plaster texture 1024 with its normal map'
+kleene run --flow picture 'Cut the chair out of chair.png'
+```
+
+Unity is not run: a model is exported for it (glTF or FBX), not imported into a
+project and checked there.
+
 ## Configuration
+
+Everything about models is in one place, `settings.json`: the person's
+(`~/.config/kleene/settings.json`), then the project's
+(`<project>/.kleene/settings.json`), whose keys win. A flag wins over a
+variable, a variable over the files.
+
+```json
+{
+  "model": "claude:sonnet",
+  "reviewer": "codex",
+  "flows": {
+    "texture": "claude:sonnet",
+    "model3d": "claude:opus",
+    "review": "codex"
+  },
+  "tools": {
+    "blender": "/Applications/Blender.app/Contents/MacOS/Blender",
+    "imagegen": "my-imagegen"
+  },
+  "mcp": {
+    "tracker": {"url": "https://mcp.example.com/mcp", "headers": {"Authorization": "Bearer $TRACKER_TOKEN"}},
+    "git": {"command": "git-mcp-server", "args": [], "env": {"GIT_TOKEN": "$GIT_TOKEN"}}
+  }
+}
+```
+
+| Key | What it is | Also |
+| --- | --- | --- |
+| `model` | Who works: `claude`, `claude:opus`, `codex`, `codex:<model>`, or a model of the endpoint | `--model`, `KLEENE_MODEL`, `/model` |
+| `reviewer` | Who reviews a finished change in place of the model that made it; unset, the same model | `--reviewer`, `KLEENE_REVIEWER` |
+| `flows` | Another model for one workflow, by its name | |
+| `tools` | Where Blender is; a command of yours that generates pictures | `KLEENE_BLENDER`, `KLEENE_IMAGEGEN` |
+| `mcp` | Servers whose tools the model gets: a program to start, or an address | |
+| `models` | A model's profile, by its name (below) | |
+
+A profile is for what a model's endpoint wants; an agent needs none.
+`"plans"` says whether `implement` begins with a planning stage of its own
+(off for `claude` and `codex`, which plan as they work; on for an endpoint's
+model), and `"vision"` whether an endpoint's model is sent pictures.
 
 | Setting | Location or value |
 | --- | --- |
@@ -174,7 +317,12 @@ draft must still pass the report stage before becoming visible.
 ### MCP clients
 
 Configure clients in either settings file. Tool names and argument schemas come
-from the server, including all `tools/list` pages:
+from the server, including all `tools/list` pages. A server is a program
+kleene starts (`command`, `args`, `env`) or one that is running already (`url`,
+`headers`: MCP over HTTP). `$NAME` in `args`, `env`, `url` and `headers` is
+taken from kleene's own environment, so a token is named in the file and never
+written in it. `{"off": true}` in the project's file turns off a server the
+person's file names.
 
 ```json
 {"mcp":{"git":{"command":"/path/to/your/git-mcp-server","args":[]}}}

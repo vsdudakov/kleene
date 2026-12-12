@@ -22,11 +22,11 @@ use crate::interrupt::Interrupt;
 use crate::leases::{Lease, Leases, Scope};
 use crate::memory::MemoryStore;
 use crate::model::Model;
-use crate::model::http::HttpModel;
 use crate::sessions::{self, SessionInfo};
 use crate::split::Unit;
 use crate::tools::builtin::Builtin;
 use crate::tools::{ToolProvider, ToolRegistry};
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -55,8 +55,7 @@ impl Shared {
     /// The configured endpoint, with `ast-index` brought up to date in the background.
     pub fn new(config: &Config) -> Shared {
         let profile = crate::model::profile::Profile::load(&config.settings_files, &config.endpoint.model);
-        let model: Arc<dyn Model> =
-            Arc::new(HttpModel::new(&config.endpoint.base_url, &config.endpoint.model).with_profile(profile));
+        let model = crate::model::open(&config.endpoint.base_url, &config.endpoint.model, profile);
         Shared::from_parts(config, model, Arc::new(AstIndex::prepare(&config.root)))
     }
 
@@ -80,6 +79,10 @@ impl Shared {
 }
 
 pub struct Session {
+    /// The model that reviews a finished change, when another than the one that made it.
+    reviewer: Option<Arc<dyn Model>>,
+    /// The models the settings name for single workflows (`flows`), opened once each.
+    flow_models: BTreeMap<String, Arc<dyn Model>>,
     config: Config,
     routed_intent: Option<crate::config::TaskIntent>,
     shared: Shared,
@@ -161,6 +164,12 @@ impl Session {
             Box::new(builtin.with_languages(Arc::clone(&config.languages)).sandboxed(config.sandbox.clone())),
             Box::new(crate::tools::processes::Processes::new(config.root.clone())),
             Box::new(crate::tools::web::Web::new(config.web)),
+            // (Blender builds and renders in minutes where a command answers in seconds.)
+            Box::new(crate::tools::art::Art::new(
+                config.root.clone(),
+                config.protect.clone(),
+                config.limits.shell_timeout.max(std::time::Duration::from_secs(600)),
+            )),
         ];
         for server in crate::mcp::servers_in(&config.settings_files) {
             match crate::mcp::McpClient::start_with_timeout(&server, &config.root, config.limits.shell_timeout) {
@@ -172,7 +181,17 @@ impl Session {
         let library = Library::new(config.flow_dirs.clone());
         let rules = crate::rules::Rules::load(&config.settings_files);
         let hooks = crate::hooks::Hooks::load(&config.settings_files);
+        let reviewer = config.reviewer.as_deref().map(|name| {
+            let profile = crate::model::profile::Profile::load(&config.settings_files, name);
+            crate::model::open(&config.endpoint.base_url, name, profile)
+        });
+        let tools = crate::config::setting(&config.settings_files, "tools").unwrap_or_default();
+        let tool = |name: &str| tools[name].as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from);
+        crate::art::blender::configure(tool("blender").map(std::path::PathBuf::from));
+        crate::art::generate::configure(tool("imagegen"));
         Session {
+            reviewer,
+            flow_models: BTreeMap::new(),
             config,
             routed_intent: None,
             shared: shared.clone(),
@@ -218,10 +237,23 @@ impl Session {
     }
 
     pub fn flows(&self) -> Vec<String> {
-        vec!["auto", "chat", "review", "spike", "fix", "implement", "git", "service"]
-            .into_iter()
-            .map(String::from)
-            .collect()
+        vec![
+            "auto",
+            "chat",
+            "review",
+            "spike",
+            "fix",
+            "implement",
+            "git",
+            "service",
+            "model3d",
+            "texture",
+            "picture",
+            "optimize",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect()
     }
 
     pub fn settings(&self, mode: Mode) -> Event {
@@ -249,7 +281,7 @@ impl Session {
                 self.config.endpoint.model.clone_from(&model);
                 if let Ok(mut shared) = self.shared.model.write() {
                     let profile = crate::model::profile::Profile::load(&self.config.settings_files, &model);
-                    *shared = Arc::new(HttpModel::new(&self.config.endpoint.base_url, &model).with_profile(profile));
+                    *shared = crate::model::open(&self.config.endpoint.base_url, &model, profile);
                 }
                 let mode = io.mode();
                 io.emit(self.settings(mode));
@@ -327,6 +359,19 @@ impl Session {
         self.run_primitive(flow_name, task, unit, io, interrupt, None)
     }
 
+    /// The model the settings name for `flow` (`"flows": {"texture": "claude:sonnet"}`), if any.
+    pub(super) fn flow_model(&mut self, flow: &str) -> Option<Arc<dyn Model>> {
+        if let Some(model) = self.flow_models.get(flow) {
+            return Some(Arc::clone(model));
+        }
+        let flows = crate::config::setting(&self.config.settings_files, "flows")?;
+        let name = flows[flow].as_str().map(str::trim).filter(|s| !s.is_empty())?;
+        let profile = crate::model::profile::Profile::load(&self.config.settings_files, name);
+        let model = crate::model::open(&self.config.endpoint.base_url, name, profile);
+        self.flow_models.insert(flow.to_string(), Arc::clone(&model));
+        Some(model)
+    }
+
     fn run_primitive(
         &mut self,
         flow_name: &str,
@@ -336,6 +381,10 @@ impl Session {
         interrupt: &Interrupt,
         model_override: Option<&dyn Model>,
     ) -> RunResult {
+        // A workflow the settings give a model of its own runs on it, unless
+        // a stage of a larger task already chose (its coordinator's, the reviewer).
+        let named = if model_override.is_none() { self.flow_model(flow_name) } else { None };
+        let model_override = model_override.or(named.as_deref());
         let remote_review =
             flow_name == "review" && unit.is_none() && crate::engine::harness::review::named_pull(task).is_some();
         let primitive = if flow_name == "git" || remote_review { "service" } else { flow_name };
@@ -365,6 +414,20 @@ impl Session {
         } else if flow_name == "review" && unit.is_some() {
             // The parent's accepted plan already resolved this scope.
             flow.start = "diff".into();
+        }
+        // A model that plans as it works is not asked for a plan first: the
+        // stage costs it several calls, and its work looks again anyway.
+        let model_name =
+            model_override.map_or_else(|| self.shared.model().name().to_string(), |m| m.name().to_string());
+        let plans = crate::model::profile::Profile::load(&self.config.settings_files, &model_name)
+            .plans
+            .unwrap_or_else(|| crate::model::cli::parse(&model_name).is_none());
+        if flow_name == "implement" && unit.is_none() && !plans {
+            for rule in &mut flow.rules {
+                if rule.from == "context" && rule.to == crate::flow::Target::State("plan".into()) {
+                    rule.to = crate::flow::Target::State("work".into());
+                }
+            }
         }
         if let Some(unit) = unit {
             // A child already has an accepted plan; do not ask it to plan again.
@@ -646,11 +709,10 @@ impl Session {
     }
 
     fn models_note(&self) -> Event {
-        let endpoint = HttpModel::new(&self.config.endpoint.base_url, &self.config.endpoint.model);
-        match endpoint.list() {
-            Ok(models) => Event::Note {
+        match crate::model::served(&self.config.endpoint.base_url, &self.config.endpoint.model) {
+            Ok((place, models)) => Event::Note {
                 tone: Tone::Info,
-                text: format!("Model: {}\nServed: {}", self.shared.model().name(), models.join(", ")),
+                text: format!("Model: {} · {place}\nServed: {}", self.shared.model().name(), models.join(", ")),
             },
             Err(e) => Event::Note { tone: Tone::Error, text: e.to_string() },
         }

@@ -7,6 +7,7 @@
 //! The core reads no environment and knows no terminal.
 
 pub mod agents;
+pub mod art;
 pub mod artifacts;
 pub mod authority;
 pub mod bench;

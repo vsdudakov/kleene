@@ -10,14 +10,41 @@ use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct McpServerConfig {
     pub name: String,
+    /// The program of a server kleene starts and talks to over its streams.
     pub command: String,
     pub args: Vec<String>,
+    /// Variables the program is started with, beside kleene's own.
+    pub env: Vec<(String, String)>,
+    /// The address of a server that is running already (MCP over HTTP), in place of a program.
+    pub url: Option<String>,
+    /// Headers sent with every request to `url`.
+    pub headers: Vec<(String, String)>,
 }
 
-/// The servers named in settings files: `{"mcp": {"<name>": {"command": "…", "args": […]}}}`.
+/// A value of the settings with `$NAME` or `${NAME}` taken from kleene's own
+/// environment, so that a token is named in the file and never written in it.
+fn from_environment(value: &str) -> String {
+    static NAME: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)").expect("a name")
+    });
+    NAME.replace_all(value, |found: &regex::Captures<'_>| {
+        let name = found.get(1).or_else(|| found.get(2)).map_or("", |m| m.as_str());
+        std::env::var(name).unwrap_or_default()
+    })
+    .into_owned()
+}
+
+fn pairs(value: &Value) -> Vec<(String, String)> {
+    let pairs = value.as_object().into_iter().flatten();
+    pairs.filter_map(|(name, v)| Some((name.clone(), from_environment(v.as_str()?)))).collect()
+}
+
+/// The servers named in settings files, a program to start or an address to reach:
+/// `{"mcp": {"<name>": {"command": "…", "args": […], "env": {…}}, "<name>": {"url": "https://…", "headers": {…}}}}`.
+/// A server with `"off": true` is not connected (a project turning off one of the person's).
 pub fn servers_in(files: &[PathBuf]) -> Vec<McpServerConfig> {
     let mut out: Vec<McpServerConfig> = Vec::new();
     for file in files {
@@ -27,10 +54,22 @@ pub fn servers_in(files: &[PathBuf]) -> Vec<McpServerConfig> {
         };
         let Some(servers) = value["mcp"].as_object() else { continue };
         for (name, s) in servers {
-            let Some(command) = s["command"].as_str() else { continue };
-            let args = s["args"].as_array().into_iter().flatten().filter_map(Value::as_str).map(String::from).collect();
             out.retain(|o| &o.name != name);
-            out.push(McpServerConfig { name: name.clone(), command: command.into(), args });
+            let url = s["url"].as_str().map(from_environment).filter(|u| !u.is_empty());
+            let command = s["command"].as_str().unwrap_or_default();
+            if s["off"] == true || (command.is_empty() && url.is_none()) {
+                continue;
+            }
+            let args =
+                s["args"].as_array().into_iter().flatten().filter_map(Value::as_str).map(from_environment).collect();
+            out.push(McpServerConfig {
+                name: name.clone(),
+                command: command.into(),
+                args,
+                env: pairs(&s["env"]),
+                url,
+                headers: pairs(&s["headers"]),
+            });
         }
     }
     out
@@ -38,7 +77,7 @@ pub fn servers_in(files: &[PathBuf]) -> Vec<McpServerConfig> {
 
 pub struct McpClient {
     name: String,
-    child: Child,
+    child: Option<Child>,
     input: Sender<String>,
     output: Receiver<Result<Value, String>>,
     closed: bool,
@@ -54,45 +93,15 @@ impl McpClient {
     }
 
     pub fn start_with_timeout(config: &McpServerConfig, root: &Path, timeout: Duration) -> Result<McpClient, String> {
-        let mut child = Command::new(&config.command)
-            .args(&config.args)
-            .current_dir(root)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|e| format!("could not start MCP server {}: {e}", config.name))?;
-        let mut stdin = child.stdin.take().ok_or("no stdin")?;
-        let stdout = child.stdout.take().ok_or("no stdout")?;
         let (input, writes) = mpsc::channel::<String>();
         let (replies, output) = mpsc::sync_channel(16);
-        let errors = replies.clone();
-        std::thread::spawn(move || {
-            for line in writes {
-                if let Err(e) = writeln!(stdin, "{line}").and_then(|()| stdin.flush()) {
-                    let _ = errors.send(Err(e.to_string()));
-                    break;
-                }
+        let child = match &config.url {
+            Some(url) => {
+                over_http(url.clone(), config.headers.clone(), timeout, writes, replies);
+                None
             }
-        });
-        std::thread::spawn(move || {
-            let mut reader = BufReader::new(stdout);
-            loop {
-                // Bound a single response even when a server forgets a newline.
-                let mut bytes = Vec::new();
-                let count = std::io::Read::by_ref(&mut reader).take(8 * 1024 * 1024).read_until(b'\n', &mut bytes);
-                let reply = match count {
-                    Ok(0) => Err("MCP server closed".into()),
-                    Ok(_) if bytes.last() != Some(&b'\n') => Err("MCP response exceeds 8 MiB or is incomplete".into()),
-                    Ok(_) => serde_json::from_slice(&bytes).map_err(|e| format!("Invalid MCP response: {e}")),
-                    Err(e) => Err(e.to_string()),
-                };
-                let failed = reply.is_err();
-                if replies.send(reply).is_err() || failed {
-                    break;
-                }
-            }
-        });
+            None => Some(over_streams(config, root, writes, replies)?),
+        };
         let mut client = McpClient {
             name: config.name.clone(),
             child,
@@ -153,7 +162,9 @@ impl McpClient {
         loop {
             if interrupt.is_raised() || started.elapsed() >= self.timeout {
                 self.closed = true;
-                let _ = self.child.kill();
+                if let Some(child) = &mut self.child {
+                    let _ = child.kill();
+                }
                 return Err(format!(
                     "MCP {method} interrupted or timed out. Its effect is unknown; reconcile service state before any retry."
                 ));
@@ -201,9 +212,128 @@ fn spec_of(server: &str, tool: &Value) -> ToolSpec {
 
 impl Drop for McpClient {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        if let Some(child) = &mut self.child {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
     }
+}
+
+type Replies = mpsc::SyncSender<Result<Value, String>>;
+
+/// A server kleene starts: a message a line on its streams.
+fn over_streams(
+    config: &McpServerConfig,
+    root: &Path,
+    writes: Receiver<String>,
+    replies: Replies,
+) -> Result<Child, String> {
+    let mut child = Command::new(&config.command)
+        .args(&config.args)
+        .envs(config.env.iter().map(|(name, value)| (name, value)))
+        .current_dir(root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("could not start MCP server {}: {e}", config.name))?;
+    let mut stdin = child.stdin.take().ok_or("no stdin")?;
+    let stdout = child.stdout.take().ok_or("no stdout")?;
+    let errors = replies.clone();
+    std::thread::spawn(move || {
+        for line in writes {
+            if let Err(e) = writeln!(stdin, "{line}").and_then(|()| stdin.flush()) {
+                let _ = errors.send(Err(e.to_string()));
+                break;
+            }
+        }
+    });
+    std::thread::spawn(move || {
+        let mut reader = BufReader::new(stdout);
+        loop {
+            // Bound a single response even when a server forgets a newline.
+            let mut bytes = Vec::new();
+            let count = std::io::Read::by_ref(&mut reader).take(8 * 1024 * 1024).read_until(b'\n', &mut bytes);
+            let reply = match count {
+                Ok(0) => Err("MCP server closed".into()),
+                Ok(_) if bytes.last() != Some(&b'\n') => Err("MCP response exceeds 8 MiB or is incomplete".into()),
+                Ok(_) => serde_json::from_slice(&bytes).map_err(|e| format!("Invalid MCP response: {e}")),
+                Err(e) => Err(e.to_string()),
+            };
+            let failed = reply.is_err();
+            if replies.send(reply).is_err() || failed {
+                break;
+            }
+        }
+    });
+    Ok(child)
+}
+
+/// The answers in an HTTP reply's body: one JSON message, or a stream of
+/// events whose `data:` lines are messages.
+fn messages_of(body: &str, as_events: bool) -> Vec<Result<Value, String>> {
+    let parse = |text: &str| serde_json::from_str(text).map_err(|e| format!("Invalid MCP response: {e}"));
+    if !as_events {
+        return if body.trim().is_empty() { Vec::new() } else { vec![parse(body)] };
+    }
+    let data = body.lines().filter_map(|line| line.strip_prefix("data:")).map(str::trim);
+    data.filter(|d| !d.is_empty()).map(parse).collect()
+}
+
+/// A server that is running already: each message is a POST to its address
+/// (MCP's streamable HTTP), the session it names kept for the next.
+fn over_http(
+    url: String,
+    headers: Vec<(String, String)>,
+    timeout: Duration,
+    writes: Receiver<String>,
+    replies: Replies,
+) {
+    std::thread::spawn(move || {
+        let agent = ureq::AgentBuilder::new().timeout(timeout.max(Duration::from_secs(30))).build();
+        let mut session: Option<String> = None;
+        for line in writes {
+            let mut request = agent
+                .post(&url)
+                .set("Content-Type", "application/json")
+                .set("Accept", "application/json, text/event-stream")
+                .set("MCP-Protocol-Version", PROTOCOL);
+            for (name, value) in &headers {
+                request = request.set(name, value);
+            }
+            if let Some(id) = &session {
+                request = request.set("Mcp-Session-Id", id);
+            }
+            // (Only a message with an id is answered: a notification is taken with 202.)
+            let asks = serde_json::from_str::<Value>(&line).is_ok_and(|m| m.get("id").is_some());
+            let found = match request.send_string(&line) {
+                Ok(answer) => {
+                    if let Some(id) = answer.header("Mcp-Session-Id") {
+                        session = Some(id.to_string());
+                    }
+                    let as_events = answer.content_type() == "text/event-stream";
+                    let mut body = String::new();
+                    match std::io::Read::take(answer.into_reader(), 8 * 1024 * 1024).read_to_string(&mut body) {
+                        Ok(_) => messages_of(&body, as_events),
+                        Err(e) => vec![Err(e.to_string())],
+                    }
+                }
+                Err(ureq::Error::Status(status, answer)) => {
+                    let said: String = answer.into_string().unwrap_or_default().chars().take(300).collect();
+                    vec![Err(format!("MCP server answered {status}: {said}"))]
+                }
+                Err(e) => vec![Err(format!("MCP server unreachable: {e}"))],
+            };
+            if asks && found.is_empty() {
+                let _ = replies.send(Err("MCP server sent no answer".into()));
+            }
+            for reply in found {
+                if replies.send(reply).is_err() {
+                    return;
+                }
+            }
+        }
+    });
 }
 
 impl ToolProvider for McpClient {
@@ -258,8 +388,12 @@ for line in sys.stdin:
     #[test]
     fn a_stub_server_s_tools_are_listed_and_called() {
         let tmp = tempfile::tempdir().unwrap();
-        let config =
-            McpServerConfig { name: "tracker".into(), command: "python3".into(), args: vec!["-c".into(), STUB.into()] };
+        let config = McpServerConfig {
+            name: "tracker".into(),
+            command: "python3".into(),
+            args: vec!["-c".into(), STUB.into()],
+            ..McpServerConfig::default()
+        };
         let mut client = McpClient::start(&config, tmp.path()).unwrap();
         let specs = client.specs();
         assert_eq!(specs[0].name, "tracker__ticket");
@@ -273,16 +407,63 @@ for line in sys.stdin:
     #[test]
     fn servers_come_from_settings() {
         let tmp = tempfile::tempdir().unwrap();
-        let f = tmp.path().join("s.json");
-        std::fs::write(&f, r#"{"mcp": {"underdy": {"command": "underdy-server", "args": ["mcp"]}}}"#).unwrap();
+        let (mine, project) = (tmp.path().join("mine.json"), tmp.path().join("project.json"));
+        std::fs::write(
+            &mine,
+            r#"{"mcp": {
+                "underdy": {"command": "underdy-server", "args": ["mcp"], "env": {"UNDERDY_MCP_URL": "http://127.0.0.1:3000", "HOME_IS": "$HOME"}},
+                "tracker": {"url": "https://mcp.example.com/mcp", "headers": {"Authorization": "Bearer ${KLEENE_NO_SUCH_TOKEN}"}},
+                "sentry": {"command": "sentry-mcp"},
+                "nothing": {}
+            }}"#,
+        )
+        .unwrap();
+        // The project turns one of the person's off.
+        std::fs::write(&project, r#"{"mcp": {"sentry": {"off": true}}}"#).unwrap();
+        let home = std::env::var("HOME").unwrap_or_default();
         assert_eq!(
-            servers_in(&[f]),
-            vec![McpServerConfig {
-                name: "underdy".into(),
-                command: "underdy-server".into(),
-                args: vec!["mcp".into()]
-            }]
+            servers_in(&[mine, project]),
+            vec![
+                McpServerConfig {
+                    name: "tracker".into(),
+                    url: Some("https://mcp.example.com/mcp".into()),
+                    headers: vec![("Authorization".into(), "Bearer ".into())],
+                    ..McpServerConfig::default()
+                },
+                McpServerConfig {
+                    name: "underdy".into(),
+                    command: "underdy-server".into(),
+                    args: vec!["mcp".into()],
+                    env: vec![("HOME_IS".into(), home), ("UNDERDY_MCP_URL".into(), "http://127.0.0.1:3000".into())],
+                    ..McpServerConfig::default()
+                },
+            ]
         );
+    }
+
+    #[test]
+    fn a_server_that_is_running_already_is_reached_at_its_address() {
+        let tools = vec![json!({"name": "ticket", "description": "A ticket.", "inputSchema": {"type": "object"}})];
+        let served = crate::model::cli::stub::serve(tools).unwrap();
+        let config = McpServerConfig {
+            name: "tracker".into(),
+            url: Some(crate::model::cli::stub::url(served.port())),
+            ..McpServerConfig::default()
+        };
+        let mut client = McpClient::start_with_timeout(&config, Path::new("."), Duration::from_secs(10)).unwrap();
+        assert_eq!(client.specs().iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["tracker__ticket"]);
+        let mut cx = CallContext::new(Interrupt::default());
+        let out = client.call("tracker__ticket", &json!({"key": "PROJ-1"}), &mut cx).unwrap();
+        assert!(out.for_model.contains("Taken by the harness"), "{}", out.for_model);
+        let gone = McpServerConfig {
+            name: "gone".into(),
+            url: Some("http://127.0.0.1:9/mcp".into()),
+            ..McpServerConfig::default()
+        };
+        let failed = McpClient::start_with_timeout(&gone, Path::new("."), Duration::from_secs(5)).err().unwrap();
+        assert!(failed.contains("unreachable"), "{failed}");
+        assert_eq!(messages_of("event: message\ndata: {\"id\":1}\n\ndata:\n", true), vec![Ok(json!({"id": 1}))]);
+        assert!(messages_of("", false).is_empty());
     }
     #[test]
     fn discovery_follows_cursors_and_preserves_structured_results() {
@@ -300,8 +481,12 @@ for line in sys.stdin:
     print(json.dumps({"id":m["id"],"result":r}), flush=True)
 "#;
         let tmp = tempfile::tempdir().unwrap();
-        let config =
-            McpServerConfig { name: "git".into(), command: "python3".into(), args: vec!["-c".into(), stub.into()] };
+        let config = McpServerConfig {
+            name: "git".into(),
+            command: "python3".into(),
+            args: vec!["-c".into(), stub.into()],
+            ..McpServerConfig::default()
+        };
         let mut client = McpClient::start(&config, tmp.path()).unwrap();
         assert_eq!(client.specs().len(), 2);
         let mut context = CallContext::new(Interrupt::default());
@@ -316,7 +501,12 @@ for line in sys.stdin:
             "elif m[\"method\"] == \"tools/call\": __import__(\"time\").sleep(10); r =",
         );
         let tmp = tempfile::tempdir().unwrap();
-        let config = McpServerConfig { name: "git".into(), command: "python3".into(), args: vec!["-c".into(), stub] };
+        let config = McpServerConfig {
+            name: "git".into(),
+            command: "python3".into(),
+            args: vec!["-c".into(), stub],
+            ..McpServerConfig::default()
+        };
         let mut client = McpClient::start(&config, tmp.path()).unwrap();
         let mut context = CallContext::new(Interrupt::default().with_timeout(Duration::from_millis(20)));
         let started = Instant::now();

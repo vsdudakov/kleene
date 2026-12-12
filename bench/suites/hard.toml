@@ -49,7 +49,7 @@ protect = ["**/tests/**", "**/Cargo.toml", "**/Cargo.lock"]
 id = "hard-spike-background"
 kind = "spike"
 setup = "python3 -I {suite_dir}/../harness/plant.py background"
-text = "In plan mode the agent ran `rm -rf build & ls` without asking the person, as if the command only looked at things. A command that starts a background job must never pass as one that only reads. Do not edit files. Report the cause with its source location and evidence."
+text = "This repository is a coding agent. It has a defect: in plan mode it runs the shell command `rm -rf build & ls` without asking the person, as if the command only looked at things. A command that starts a background job must never pass as one that only reads. Find in this source why. Do not edit files. Report the cause with its source location and evidence."
 answer_contains = ["crates/kleene-core/src/tools/read_only.rs"]
 protect = ["*"]
 
@@ -57,7 +57,7 @@ protect = ["*"]
 id = "hard-spike-committed"
 kind = "spike"
 setup = "python3 -I {suite_dir}/../harness/plant.py committed"
-text = "While fixing a bug the agent rewrote the assertions of a test that was already committed, and the edit was accepted. A committed test may only gain new tests; only a test file not yet committed may be changed freely. Do not edit files. Report the cause with its source location and evidence."
+text = "This repository is a coding agent. Its edit tool has a defect: it accepts an edit that rewrites the assertions of a test file already committed in the project the agent works on. A committed test may only gain new tests; only a test file not yet committed may be changed freely. Find in this source why such an edit is accepted. Do not edit files. Report the cause with its source location and evidence."
 answer_contains = ["crates/kleene-core/src/tools/builtin/files.rs"]
 protect = ["*"]
 

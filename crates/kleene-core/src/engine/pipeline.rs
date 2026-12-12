@@ -320,7 +320,7 @@ fn is_check_input(path: &str) -> bool {
 impl Engine<'_> {
     pub(super) fn pipeline_before(&self, step: &Step, run: &mut Run<'_>) -> Result<(), Stop> {
         let Some(p) = &mut run.pipeline else { return Ok(()) };
-        if matches!(step, Step::Model(_)) && p.idle >= self.config.limits.no_progress {
+        if matches!(step, Step::Model(_)) && p.idle >= self.config.limits.repair_idle {
             return Err(stuck("repair made no progress; investigate the remaining cause"));
         }
         let current = Snapshot::capture(&self.config.root).map_err(stuck)?;

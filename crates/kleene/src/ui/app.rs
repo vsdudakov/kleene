@@ -9,6 +9,7 @@ use super::slash::{self, Parsed};
 use super::tray;
 use crate::render::{self, Options};
 use crate::text::{Line, style};
+use crate::voice::{self, Allow, Heard, Voice};
 use anyhow::Result;
 use crossterm::event::{self, Event as TermEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use crossterm::terminal;
@@ -40,6 +41,7 @@ struct AgentUi {
     tasks: Vec<(String, bool)>,
 }
 
+#[allow(clippy::struct_excessive_bools)]
 pub struct App {
     agents: Agents,
     ui: HashMap<AgentId, AgentUi>,
@@ -73,6 +75,13 @@ pub struct App {
     /// Runs of the main conversation that went on in the background: what
     /// they end with is shown in the main conversation.
     backgrounded: std::collections::HashSet<AgentId>,
+    /// Where the voice keeps what it needs, and the voice while it is on.
+    voice_setup: Option<voice::Setup>,
+    voice: Option<Voice>,
+    /// The main conversation's run was dictated: how it ends is said aloud.
+    voice_turn: bool,
+    /// The model in use, as the session last said.
+    model: String,
 }
 
 impl App {
@@ -109,6 +118,131 @@ impl App {
             files: None,
             custom,
             backgrounded: std::collections::HashSet::new(),
+            voice_setup: None,
+            voice: None,
+            voice_turn: false,
+            model: String::new(),
+        }
+    }
+
+    pub fn set_voice(&mut self, setup: voice::Setup, model: &str) {
+        self.voice_setup = Some(setup);
+        self.model = model.to_string();
+    }
+
+    /// `/voice`: starts the voice, or ends it.
+    pub fn toggle_voice(&mut self) -> Result<()> {
+        if self.voice.take().is_some() {
+            self.voice_turn = false;
+            return self.say("Voice off.");
+        }
+        if let Some(setup) = self.voice_setup.clone() {
+            self.voice = Some(Voice::start(setup));
+            self.flash("Starting the voice…");
+        }
+        Ok(())
+    }
+
+    /// What the voice said since the last look; true when anything.
+    fn on_voice(&mut self) -> Result<bool> {
+        let heard = self.voice.as_ref().map(Voice::poll).unwrap_or_default();
+        let any = !heard.is_empty();
+        for message in heard {
+            match message {
+                Heard::Ready => {
+                    self.say("Voice on: say a model's name («Клод», «Кодекс») and what to do. /voice turns it off.")?;
+                }
+                Heard::Log { kind, text } => match kind {
+                    "heard" => self.print(&[Line::styled(format!("  🎙 {text}"), style::dim())])?,
+                    "says" => self.print(&[Line::styled(format!("  🔊 {text}"), style::dim()), Line::default()])?,
+                    "error" => self.say(&format!("Voice: {text}"))?,
+                    "start" | "state" => self.flash(&format!("voice: {text}")),
+                    _ => {}
+                },
+                Heard::Prompt { agent, text } => self.voice_prompt(agent, &text)?,
+                Heard::Stop => self.agents.cancel(self.main),
+                Heard::Fresh => self.agents.send(self.main, Command::Clear),
+                Heard::Answer { id, allow } => {
+                    let main = self.main;
+                    let Some(ui) = self.ui.get_mut(&main) else { continue };
+                    if ui.permission.as_ref().is_none_or(|p| p.id != id) {
+                        continue;
+                    }
+                    ui.permission = None;
+                    if let Some(b) = &mut ui.busy {
+                        b.answered();
+                    }
+                    let answer = match allow {
+                        Allow::Yes => Answer::Yes,
+                        Allow::Always => Answer::Always,
+                        Allow::No => Answer::No { say: None },
+                    };
+                    self.agents.send(main, Command::Answer { id, answer });
+                }
+                Heard::Gone(why) => {
+                    self.voice = None;
+                    self.voice_turn = false;
+                    self.say(&format!("The voice stopped: {why}"))?;
+                }
+            }
+        }
+        Ok(any)
+    }
+
+    /// A dictated prompt: an answer to what the model asked, else a message
+    /// for the main conversation, to the model whose name was said.
+    fn voice_prompt(&mut self, agent: &str, text: &str) -> Result<()> {
+        let main = self.main;
+        self.voice_turn = true;
+        if let Some((id, _)) = self.ui.entry(main).or_default().person.take() {
+            self.print(&render::user(text))?;
+            if let Some(b) = &mut self.ui.entry(main).or_default().busy {
+                b.answered();
+            }
+            self.agents.send(main, Command::Answer { id, answer: Answer::Text { text: text.to_string() } });
+            return Ok(());
+        }
+        if let Some(model) = voice::model_for(agent, &self.model) {
+            self.model.clone_from(&model);
+            self.agents.send(main, Command::SetModel { model });
+        }
+        let task = format!("{text}\n\n[{}]", voice::talk::SPOKEN);
+        if self.ui.entry(main).or_default().busy.is_some() {
+            self.ui.entry(main).or_default().queued.push((task, text.to_string()));
+            return Ok(());
+        }
+        if self.view != main {
+            self.switch(main)?;
+        }
+        self.print(&render::user(text))?;
+        let ui = self.ui.entry(main).or_default();
+        ui.busy = Some(Busy::new());
+        ui.last_task.clone_from(&task);
+        self.agents.run(main, AUTO, &task);
+        Ok(())
+    }
+
+    /// Tells the voice of the main conversation's events it speaks of.
+    fn tell_voice(&mut self, e: &Event) {
+        let Some(voice) = &self.voice else { return };
+        match e {
+            Event::ToolStarted { title } => voice.tool(title),
+            Event::PermissionAsked { id, title, effect, .. } => {
+                let effect = serde_json::to_value(effect).ok().and_then(|v| v.as_str().map(String::from));
+                voice.ask(*id, title, effect.as_deref().unwrap_or_default());
+            }
+            Event::PersonAsked { question, .. } if self.voice_turn => voice.result("done", question),
+            Event::RunFinished { result } if self.voice_turn => {
+                self.voice_turn = false;
+                let text = [&result.answer, &result.summary]
+                    .into_iter()
+                    .find(|t| !t.trim().is_empty())
+                    .cloned()
+                    .or_else(|| result.reason.clone())
+                    .unwrap_or_default();
+                voice.result(result.status.word(), &text);
+            }
+            _ => {}
         }
     }
 
@@ -126,6 +260,7 @@ impl App {
                 self.on_core(id, &e)?;
                 changed = true;
             }
+            changed |= self.on_voice()?;
             if event::poll(TICK)? {
                 changed = true;
                 match event::read()? {
@@ -169,17 +304,14 @@ impl App {
         self.connection = Some(rx);
         self.flash("Checking model connection…");
         std::thread::spawn(move || {
-            let model = kleene_core::model::http::HttpModel::new(&endpoint.base_url, &endpoint.model);
-            let event = match model.list() {
-                Ok(models) if models.contains(&endpoint.model) => Event::Note {
-                    tone: Tone::Info,
-                    text: format!("Connected to {} · {}", endpoint.base_url, endpoint.model),
-                },
-                Ok(models) => Event::Note {
+            let event = match kleene_core::model::served(&endpoint.base_url, &endpoint.model) {
+                Ok((place, models)) if models.contains(&endpoint.model) => {
+                    Event::Note { tone: Tone::Info, text: format!("Connected to {place} · {}", endpoint.model) }
+                }
+                Ok((place, models)) => Event::Note {
                     tone: Tone::Warning,
                     text: format!(
-                        "Connected to {}, but model {} is not listed. Served: {}. Use /model <name> to switch.",
-                        endpoint.base_url,
+                        "Connected to {place}, but model {} is not listed. Served: {}. Use /model <name> to switch.",
                         endpoint.model,
                         models.join(", ")
                     ),
@@ -257,7 +389,13 @@ impl App {
 
     fn on_core(&mut self, id: AgentId, e: &Event) -> Result<()> {
         track(self.ui.entry(id).or_default(), e);
+        if id == self.main {
+            self.tell_voice(e);
+        }
         if let Event::Settings { mode, effort, model } = e {
+            if id == self.main {
+                self.model.clone_from(model);
+            }
             let changed = *effort != self.effort;
             self.mode = *mode;
             self.effort = *effort;
@@ -641,6 +779,7 @@ impl App {
             Some(Parsed::Core(c)) => c,
             Some(Parsed::Help) => return self.print(&super::help_lines()),
             Some(Parsed::Agents) => return self.print(&self.agent_list()),
+            Some(Parsed::Voice) => return self.toggle_voice(),
             Some(Parsed::Exit) => {
                 self.quit = true;
                 return Ok(());
@@ -723,6 +862,11 @@ impl App {
             1 => Answer::Always,
             _ => Answer::No { say: None },
         };
+        if view == self.main
+            && let Some(voice) = &self.voice
+        {
+            voice.asked(p.id);
+        }
         self.agents.send(view, Command::Answer { id: p.id, answer });
     }
 }
@@ -832,6 +976,7 @@ mod tests {
             web: false,
             replay_reasoning: false,
             max_agents: 1,
+            reviewer: None,
             split: kleene_core::config::SplitConfig::default(),
         };
         let shared = kleene_core::Shared::new(&config);

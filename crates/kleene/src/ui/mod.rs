@@ -26,7 +26,14 @@ use std::io::{self, Write};
 /// terminal's bottom rows.
 /// `resume`: continue a kept conversation at start (`Some(None)`: the most recent).
 /// `moved`: what was moved from slm's old folders at this start, said once.
-pub fn run(config: Config, inline: bool, resume: Option<kleene_core::Command>, moved: &[String]) -> Result<()> {
+/// `voice`: where the voice keeps what it needs, and whether it starts now.
+pub fn run(
+    config: Config,
+    inline: bool,
+    resume: Option<kleene_core::Command>,
+    moved: &[String],
+    voice: (crate::voice::Setup, bool),
+) -> Result<()> {
     let mut header = header(&config, inline);
     let at = header.len() - 1;
     for said in moved.iter().rev() {
@@ -41,7 +48,11 @@ pub fn run(config: Config, inline: bool, resume: Option<kleene_core::Command>, m
     let live = if inline { Live::inline() } else { Live::anchored(&mut io::stdout())? };
     let mut app = App::new(agents, live, mode, effort, root, custom);
     app.print(&header)?;
+    app.set_voice(voice.0, &endpoint.model);
     app.check_connection(endpoint);
+    if voice.1 {
+        app.toggle_voice()?;
+    }
     if let Some(command) = resume {
         app.send_main(command);
     }
@@ -157,7 +168,7 @@ fn icon_box(config: &Config, columns: usize) -> Vec<Line> {
     let room = columns.saturating_sub(21).max(10);
     let texts = [
         ("kleene".to_string(), style::bold()),
-        (format!("{} · {}", config.endpoint.model, host_of(&config.endpoint.base_url)), style::dim()),
+        (format!("{} · {}", config.endpoint.model, place_of(&config.endpoint)), style::dim()),
         (short_path(&config.root, room), style::dim()),
     ];
     let rows = crate::theme::LOGO
@@ -175,6 +186,15 @@ fn icon_box(config: &Config, columns: usize) -> Vec<Line> {
         })
         .collect();
     boxes::boxed(rows, None, style::fg(style::accent()))
+}
+
+/// Where the model answers: the endpoint's host, or the agent run headless.
+fn place_of(endpoint: &kleene_core::Endpoint) -> &str {
+    match kleene_core::model::cli::parse(&endpoint.model) {
+        Some((kleene_core::model::cli::Cli::Claude, _)) => "claude -p",
+        Some((kleene_core::model::cli::Cli::Codex, _)) => "codex exec",
+        None => host_of(&endpoint.base_url),
+    }
 }
 
 /// `http://127.0.0.1:18000/v1` → `127.0.0.1:18000`.

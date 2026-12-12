@@ -31,7 +31,7 @@ to = "look"
 
 [[rules]]
 from = "look"
-when = "loops >= 3"
+when = "loops >= 3 | tries >= 40"
 to = "conclude"
 note = "Stop looking: you are repeating yourself. Answer the question now from what you found."
 
@@ -40,12 +40,6 @@ from = "look"
 when = "loop.detected"
 to = "look"
 note = "You already made that exact call; its result is above. Do something else, or answer."
-
-[[rules]]
-from = "look"
-when = "model.called_tools & since_edit >= 40"
-to = "conclude"
-note = "Stop looking. Answer the question now from what you found."
 
 [[rules]]
 from = "look"
