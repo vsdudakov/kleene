@@ -1,6 +1,6 @@
 [package]
 name = "kleene"
-description = "A terminal coding agent that runs state machines: workflows in TOML that are files of yours, for local models, Claude Code and Codex."
+description = "A terminal agent for developers and 3D artists: state machines in TOML that are files of yours, talked to by voice; for local models, Claude Code and Codex."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

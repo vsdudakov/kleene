@@ -5,8 +5,9 @@ description: Kleene is a terminal coding agent whose work is explicit state mach
 
 # Kleene
 
-**A terminal coding agent that runs explicit state machines: workflows in TOML that are files of
-yours, chosen for each request by the model.**
+**A terminal agent for developers and 3D artists. It runs explicit state machines — workflows in TOML
+that are files of yours, chosen for each request by the model — and you can talk to it by voice, so your
+hands stay on your work.**
 
 [![CI](https://github.com/vsdudakov/kleene/actions/workflows/ci.yml/badge.svg)](https://github.com/vsdudakov/kleene/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/vsdudakov/kleene?include_prereleases&label=release)](https://github.com/vsdudakov/kleene/releases)
@@ -47,8 +48,9 @@ failed. That is what makes a small local model usable for real changes, and a la
   [Models →](guides/models.md)
 - **The harness measures, the model does not grade itself.** A fix ends on a passing check; a 3D
   model, a texture or a render is measured against its brief. [An artist's work →](guides/artist.md)
-- **A voice of your own.** Talk instead of typing; it answers aloud in a voice made from a
-  recording, all on your computer. [Voice →](guides/voice.md)
+- **Hands-free.** Talk instead of typing: an artist keeps the pen and the mouse in Blender and says
+  what is needed. It answers aloud in a voice of your own, made from a recording, all on your
+  computer. [Voice →](guides/voice.md)
 - **Embeddable.** The engine is a Rust library with replaceable models, tools and event consumers.
   [Rust library →](guides/embedding.md)
 
@@ -66,8 +68,8 @@ kleene --model claude
 
 | Category | Workflows |
 | --- | --- |
-| `developer` | `fix`, `implement`, `review`, `spike`, `self-review` |
-| `artist` | `model3d`, `optimize`, `bake`, `render`, `texture`, `picture`, `unity` |
+| `developer` (a developer's work) | `fix`, `implement`, `review`, `spike`, `self-review` |
+| `artist` (a 3D artist's work) | `model3d`, `optimize`, `bake`, `render`, `texture`, `picture`, `unity` |
 | `services` | `git`, `service` (through MCP) |
 | `general` | `chat`, `reply`, `explore`, `plain` |
 

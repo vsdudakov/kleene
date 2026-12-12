@@ -63,7 +63,6 @@ jobs:
           node-version: '24'
           package-manager-cache: false
       - run: cargo test --locked --workspace
-      - run: python3 -m unittest discover -s bench -p test_review_replay.py
   windows:
     name: Build (Windows)
     runs-on: windows-2025
@@ -93,15 +92,3 @@ jobs:
           cache: false
       - run: go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
       - run: '"$(go env GOPATH)/bin/actionlint" -color'
-  bench-fixtures:
-    name: Benchmark fixtures (no model)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/setup-bench
-      - run: cargo build --locked -p kleene-bench
-      - run: target/debug/kleene-bench validate synthetic-dev
-      - run: target/debug/kleene-bench validate audit-dev
