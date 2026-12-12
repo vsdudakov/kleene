@@ -404,6 +404,10 @@ fn crashed(name: &str) -> RunResult {
     }
 }
 
+/// What a run without a person says to a change or a command its mode does not allow: what
+/// the model is to tell the person, so that the refusal is not tried around.
+pub const NOBODY_TO_ASK: &str = "Refused: nobody is here to ask, and this run was started with --ask (or `\"mode\": \"ask\"` in the settings), so it may only read. No other tool or command will be allowed either: do not try another way. Stop now and tell the person to start the run again without --ask (changes and commands inside the project then go ahead), or to run kleene interactively, where each one is asked.";
+
 /// How a run without a person answers its questions: by the mode alone.
 /// Auto allows everything; accept-edits allows edits; anything else is refused.
 pub fn headless_answer(mode: Mode, event: &Event) -> Answer {
@@ -412,7 +416,7 @@ pub fn headless_answer(mode: Mode, event: &Event) -> Answer {
         (Mode::AcceptEdits, Event::PermissionAsked { effect, .. }) => *effect == Effect::Change,
         _ => false,
     };
-    if allowed { Answer::Yes } else { Answer::No { say: Some("Not allowed in this mode.".into()) } }
+    if allowed { Answer::Yes } else { Answer::No { say: Some(NOBODY_TO_ASK.into()) } }
 }
 
 #[derive(Default)]

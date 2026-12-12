@@ -211,6 +211,8 @@ impl Asker<'_> {
                 Admission::Allow
             }
             Answer::Results { .. } => Admission::Refuse("The person did not answer.".into()),
+            // (No person refused: the run's mode did, and its words are for the model as they are.)
+            Answer::No { say: Some(say) } if say == crate::agents::NOBODY_TO_ASK => Admission::Refuse(say),
             Answer::No { say } => Admission::Refuse(match say.filter(|s| !s.trim().is_empty()) {
                 Some(say) => format!("The person said no, and: {say}"),
                 None => "The person said no. Stop and wait for what they say next.".into(),

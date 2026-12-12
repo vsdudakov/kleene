@@ -712,14 +712,42 @@ impl Session {
             .join("\n\n")
     }
 
+    /// The model chosen, said first and always; then who reviews, the models
+    /// named for single workflows, and what `/model <name>` can switch to.
     fn models_note(&self) -> Event {
+        let chosen = self.shared.model().name().to_string();
+        let mut lines = Vec::new();
+        let mut names: Vec<String> = Vec::new();
         match crate::model::served(&self.config.endpoint.base_url, &self.config.endpoint.model) {
-            Ok((place, models)) => Event::Note {
-                tone: Tone::Info,
-                text: format!("Model: {} · {place}\nServed: {}", self.shared.model().name(), models.join(", ")),
-            },
-            Err(e) => Event::Note { tone: Tone::Error, text: e.to_string() },
+            Ok((place, models)) => {
+                lines.push(format!("Model: {chosen} (in use) · {place}"));
+                names = models;
+            }
+            Err(e) => lines.push(format!("Model: {chosen} (in use) · its models could not be listed: {e}")),
         }
+        if let Some(reviewer) = &self.config.reviewer {
+            lines.push(format!("Reviewer: {reviewer}"));
+        }
+        let by_flow = crate::config::setting(&self.config.settings_files, "flows").unwrap_or_default();
+        let by_flow: Vec<String> = by_flow
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(flow, model)| Some(format!("{flow}: {}", model.as_str()?)))
+            .collect();
+        if !by_flow.is_empty() {
+            lines.push(format!("By workflow (settings.json): {}", by_flow.join(", ")));
+        }
+        // (The agents are always there to switch to, whatever is in use now.)
+        for agent in ["claude", "claude:opus", "claude:sonnet", "claude:haiku", "codex"] {
+            if !names.iter().any(|n| n == agent) {
+                names.push(agent.to_string());
+            }
+        }
+        let listed: Vec<String> =
+            names.iter().map(|n| if *n == chosen { format!("{n} ✓") } else { n.clone() }).collect();
+        lines.push(format!("Switch with /model <name>: {}", listed.join(", ")));
+        Event::Note { tone: Tone::Info, text: lines.join("\n") }
     }
 }
 

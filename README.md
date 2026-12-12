@@ -297,6 +297,7 @@ variable, a variable over the files.
 | `flows` | Another model for one workflow, by its name | |
 | `tools` | Where Blender and Unity are (`blender`, `unity`); a command of yours that generates pictures (`imagegen`) | `KLEENE_BLENDER`, `KLEENE_UNITY`, `KLEENE_IMAGEGEN` |
 | `mcp` | Servers whose tools the model gets: a program to start, or an address | |
+| `mode` | `"ask"`: ask before every change and every command. Unset, they go ahead | `--ask`, `KLEENE_MODE` |
 | `models` | A model's profile, by its name (below) | |
 
 A profile is for what a model's endpoint wants; an agent needs none.

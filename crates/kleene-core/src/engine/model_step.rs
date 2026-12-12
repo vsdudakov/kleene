@@ -117,6 +117,16 @@ impl Engine<'_> {
             }
             let result = self.call_tool(call, step, run);
             run.conversation.push_tool(&call.id, &result);
+            // A run nobody watches, told to ask: the first change it needs ends it, with what to do.
+            if result.contains(crate::agents::NOBODY_TO_ASK) {
+                for skipped in &reply.tool_calls[i + 1..] {
+                    run.conversation.push_tool(&skipped.id, "(not run)");
+                }
+                return Err(Stop::Stuck(format!(
+                    "`{}` needs a change or a command, and this run was started with --ask (or `\"mode\": \"ask\"` in the settings) with nobody to ask. Start it again without --ask, or run kleene interactively.",
+                    call.name
+                )));
+            }
         }
         if run.context.discovered.len() > discovered {
             run.facts.put("discovery_idle", 0);

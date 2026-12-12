@@ -39,9 +39,12 @@ struct Cli {
     /// The model's context per request, in tokens.
     #[arg(long, global = true, default_value_t = 120_000)]
     context_tokens: usize,
-    /// Edits and commands go ahead without asking.
-    #[arg(long, global = true)]
+    /// Edits and commands go ahead without asking: how kleene starts unless told to ask.
+    #[arg(long, global = true, conflicts_with = "ask")]
     auto: bool,
+    /// Ask before every edit and every command that may change something (also `"mode": "ask"` in settings.json).
+    #[arg(long, global = true)]
+    ask: bool,
     /// Run the model's commands in a sandbox: writes only in the project, temp and caches; no network unless --web.
     #[arg(long, global = true)]
     sandbox: bool,
@@ -209,7 +212,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
             eprintln!("{said}");
         }
     }
-    let asked = if cli.auto { Mode::Auto } else { Mode::Ask };
+    // Changes and commands go ahead unless the person asked to be asked: on the command line, or in the settings.
+    let auto = cli.auto || !(cli.ask || settings::asks(&root));
+    let asked = if auto { Mode::Auto } else { Mode::Ask };
     match cli.command {
         None => {
             let config = settings::config(choices(None, Vec::new(), asked));
@@ -223,12 +228,12 @@ fn run(cli: Cli) -> Result<ExitCode> {
         }
         Some(Action::Fix { task, check, protect }) => {
             // The fix flow's model only edits; its edits need no question.
-            let mode = if cli.auto { Mode::Auto } else { Mode::AcceptEdits };
+            let mode = if auto { Mode::Auto } else { Mode::AcceptEdits };
             let result = headless::run(settings::config(choices(check, protect, mode)), "fix", &task, &[]);
             Ok(exit(result.status))
         }
         Some(Action::Implement { task, check, protect }) => {
-            let mode = if cli.auto { Mode::Auto } else { Mode::AcceptEdits };
+            let mode = if auto { Mode::Auto } else { Mode::AcceptEdits };
             let result = headless::run(settings::config(choices(check, protect, mode)), "implement", &task, &[]);
             Ok(exit(result.status))
         }

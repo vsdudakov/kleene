@@ -34,19 +34,33 @@ pub struct Choices {
     pub split: bool,
 }
 
-pub fn config(choices: Choices) -> Config {
-    let home = std::env::var_os("HOME").map_or_else(|| PathBuf::from("."), PathBuf::from);
-    let root = choices.root;
-    // `KLEENE_SETTINGS` names one more settings file, read after the user's
-    // and before the project's (which stays the one "don't ask again" writes to).
-    let settings_files: Vec<PathBuf> = [
+/// The settings files, the later over the earlier: the person's, the one
+/// `KLEENE_SETTINGS` names, the project's.
+fn files(home: &Path, root: &Path) -> Vec<PathBuf> {
+    [
         Some(home.join(".config/kleene/settings.json")),
         variable("SETTINGS").map(PathBuf::from),
         Some(root.join(".kleene/settings.json")),
     ]
     .into_iter()
     .flatten()
-    .collect();
+    .collect()
+}
+
+/// Whether changes and commands are asked about before they are made:
+/// `KLEENE_MODE=ask`, or `"mode": "ask"` in a settings file. Otherwise they go ahead.
+pub fn asks(root: &Path) -> bool {
+    let home = std::env::var_os("HOME").map_or_else(|| PathBuf::from("."), PathBuf::from);
+    let named = variable("MODE").or_else(|| kleene_core::config::named(&files(&home, root), "mode"));
+    named.is_some_and(|mode| mode.trim().eq_ignore_ascii_case("ask"))
+}
+
+pub fn config(choices: Choices) -> Config {
+    let home = std::env::var_os("HOME").map_or_else(|| PathBuf::from("."), PathBuf::from);
+    let root = choices.root;
+    // `KLEENE_SETTINGS` names one more settings file, read after the user's
+    // and before the project's (which stays the one "don't ask again" writes to).
+    let settings_files = files(&home, &root);
     // The command line, then the environment, then the settings files, then the default.
     let named = |flag: Option<String>, variable_name: &str, key: &str| {
         flag.or_else(|| variable(variable_name))

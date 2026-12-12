@@ -37,7 +37,11 @@ impl Io for Printer {
     }
 
     fn answer(&mut self, _: u64) -> Answer {
-        if self.mode == Mode::Auto { Answer::Yes } else { Answer::No { say: Some("Not allowed in this mode.".into()) } }
+        if self.mode == Mode::Auto {
+            Answer::Yes
+        } else {
+            Answer::No { say: Some(kleene_core::agents::NOBODY_TO_ASK.into()) }
+        }
     }
 
     fn mode(&mut self) -> Mode {
