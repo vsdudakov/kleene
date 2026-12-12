@@ -113,7 +113,23 @@ enum Action {
     },
 }
 
+/// A Java runtime Homebrew installed where the system does not look: on macOS `/usr/bin/java` finds only
+/// what is under `/Library/Java`, so a Gradle wrapper said "Unable to locate a Java Runtime" and the
+/// Kotlin task failed its grading on a machine that has a JDK. `None` where there is none of these.
+fn brewed_java(roots: &[&Path]) -> Option<PathBuf> {
+    roots
+        .iter()
+        .flat_map(|root| ["openjdk@17", "openjdk@21", "openjdk"].map(|name| root.join(name)))
+        .find(|home| home.join("bin/java").is_file())
+}
+
 fn main() -> ExitCode {
+    if std::env::var_os("JAVA_HOME").is_none()
+        && let Some(home) = brewed_java(&[Path::new("/opt/homebrew/opt"), Path::new("/usr/local/opt")])
+    {
+        // SAFETY: nothing else runs yet.
+        unsafe { std::env::set_var("JAVA_HOME", home) };
+    }
     match run(Cli::parse()) {
         Ok(code) => code,
         Err(e) => {
@@ -695,6 +711,16 @@ fn civil(days: i64) -> (i64, u32, u32) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_java_runtime_is_found_where_homebrew_put_it_and_none_is_made_up() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(brewed_java(&[dir.path()]), None);
+        let home = dir.path().join("openjdk");
+        std::fs::create_dir_all(home.join("bin")).unwrap();
+        std::fs::write(home.join("bin/java"), "").unwrap();
+        assert_eq!(brewed_java(&[Path::new("/nowhere"), dir.path()]), Some(home));
+    }
+
     use super::*;
 
     #[test]

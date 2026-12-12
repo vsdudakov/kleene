@@ -170,8 +170,18 @@ impl Engine<'_> {
     fn review_agents(&mut self, run: &mut Run<'_>) -> Result<bool, Stop> {
         let (docs, code): (Vec<_>, Vec<_>) =
             run.all_diff.iter().filter(|f| !f.hunks.is_empty()).cloned().partition(|f| is_prose(&f.path));
-        // (Too few for agents of their own: each file is one short call instead.)
-        if code.is_empty() || !crate::split::worth_agents(self.model.name(), code.len(), true) {
+        if code.is_empty() {
+            return Ok(false);
+        }
+        // (Too few for agents of their own: each file is one short call instead, and one conversation
+        // checks them all. Unless they do not fit one: then each has an agent, however few they are.)
+        let bytes: usize = code
+            .iter()
+            .filter_map(|f| std::fs::metadata(self.config.root.join(&f.path)).ok())
+            .map(|m| usize::try_from(m.len()).unwrap_or(usize::MAX))
+            .sum();
+        let fits = crate::split::one_conversation_holds(bytes, self.review_prompt_budget()?.prompt_tokens());
+        if fits && !crate::split::worth_agents(self.model.name(), code.len(), true) {
             return Ok(false);
         }
         let paths = code.iter().map(|f| f.path.clone()).collect::<Vec<_>>();

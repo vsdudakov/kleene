@@ -100,6 +100,14 @@ pub fn worth_agents(model: &str, units: usize, review: bool) -> bool {
     units >= if review { AGENT_REVIEW_FILES } else { AGENT_UNITS }
 }
 
+/// Whether a review of files of `bytes` in all fits one conversation of `prompt_tokens`. Each file is
+/// there twice (as what changed and as numbered source), beside what it depends on and what the model
+/// reads for itself: a quarter of the room is what the files themselves may take. Eleven files of
+/// 136 KB did not fit 123K tokens, and the review stopped at the last of them.
+pub fn one_conversation_holds(bytes: usize, prompt_tokens: usize) -> bool {
+    bytes.saturating_mul(4) <= prompt_tokens.saturating_mul(3)
+}
+
 /// Groups of items, joined wherever `related(a, b)` holds (union–find).
 pub fn groups(count: usize, related: impl Fn(usize, usize) -> bool) -> Vec<Vec<usize>> {
     let mut parent: Vec<usize> = (0..count).collect();
@@ -278,6 +286,14 @@ fn severity(text: &str) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_review_is_one_conversation_s_while_its_files_take_a_quarter_of_the_room_at_most() {
+        assert!(one_conversation_holds(60_000, 122_880));
+        assert!(one_conversation_holds(92_160, 122_880));
+        assert!(!one_conversation_holds(135_763, 122_880), "the eleven files that did not fit");
+        assert!(!one_conversation_holds(1, 0));
+    }
 
     #[test]
     fn an_agent_is_given_other_agents_for_large_work_only_and_a_served_model_for_any_two() {
