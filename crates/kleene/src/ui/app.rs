@@ -266,6 +266,7 @@ impl App {
         let Some(voice) = &self.voice else { return };
         match e {
             Event::ToolStarted { title } => voice.tool(title),
+            Event::Answer { text } if self.voice_turn => voice.reply(text),
             Event::PermissionAsked { id, title, effect, .. } => {
                 let effect = serde_json::to_value(effect).ok().and_then(|v| v.as_str().map(String::from));
                 voice.ask(*id, title, effect.as_deref().unwrap_or_default());

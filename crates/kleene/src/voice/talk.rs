@@ -34,7 +34,6 @@ const ASK_WAITS: Duration = Duration::from_secs(60);
 const ECHO: Duration = Duration::from_secs(4);
 /// What is recognised this soon after it fell silent was said over its own voice.
 const TAIL: Duration = Duration::from_millis(1500);
-const STILL_WORKING: Duration = Duration::from_secs(60);
 /// Samples (16 kHz) the recognition takes at once.
 pub const LONGEST: usize = 28 * 16_000;
 /// dB below its user's own loudness a piece is still theirs.
@@ -50,7 +49,7 @@ fn a_dictated_message_is_known_as_such_to_the_router() {
 }
 
 /// What a model is told about being talked to by voice.
-pub const SPOKEN: &str = "The user talks to you by voice and does not see the screen: treat them as blind. Their message was dictated and written down by speech recognition, so expect words heard wrong, most of all English terms and file names (written in Cyrillic, or garbled): take what was meant, from the project; where it is truly unclear, ask a short question rather than guess. Do the work as you usually would. End your final answer with a block <say>...</say>: what is said aloud to the user, in the language they spoke (Russian unless they spoke another). One to three short plain sentences: what came of it, and a question if a decision is theirs. In it no code, no paths (a file's name at most), no markdown, no lists, no symbols.";
+pub const SPOKEN: &str = "The user talks to you by voice and does not see the screen: treat them as blind. Their message was dictated and written down by speech recognition, so expect words heard wrong, most of all English terms and file names (written in Cyrillic, or garbled): take what was meant, from the project; where it is truly unclear, ask a short question rather than guess. Do the work as you usually would. Begin your first reply with a block <say>...</say>: one short plain sentence of what you are about to do; nothing else you write while you work is said aloud, so a decision that is theirs mid-way is put to them with `ask`. End your final answer with a block <say>...</say>: what is said aloud to the user, in the language they spoke (Russian unless they spoke another). One to three short plain sentences: what came of it, and a question if a decision is theirs. In it no code, no paths (a file's name at most), no markdown, no lists, no symbols.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Sound {
@@ -143,7 +142,8 @@ pub struct Talk {
     tool: String,
     /// What the application says of the work as a whole (agents done of those at work), when it knows.
     progress: Option<String>,
-    worked_since: Option<Instant>,
+    /// What was said of the work as it began (its first reply's `<say>`), said once a run.
+    begun: Option<String>,
     /// The loudness of its user's last named pieces.
     own: Vec<f32>,
     level: Option<f32>,
@@ -458,7 +458,7 @@ impl Talk {
             last: None,
             tool: String::new(),
             progress: None,
-            worked_since: None,
+            begun: None,
             own: Vec::new(),
             level,
         }
@@ -583,7 +583,7 @@ impl Talk {
     pub fn aside(&mut self, out: &mut dyn Out) {
         self.own.pop();
         self.mode = Mode::Idle;
-        self.worked_since = None;
+        self.begun = None;
         out.emit(Heard::Log { kind: "state", text: "an aside: ignored".into() });
     }
 
@@ -620,15 +620,6 @@ impl Talk {
                 self.send(out, now, hear);
             }
         }
-        if self.mode == Mode::Working
-            && self.asking.is_none()
-            && !self.speaking
-            && self.worked_since.is_some_and(|since| now.duration_since(since) >= STILL_WORKING)
-        {
-            self.worked_since = Some(now);
-            let still = self.status();
-            self.say(out, &still);
-        }
         if self.asking.as_ref().is_some_and(|a| a.since.is_some_and(|since| now.duration_since(since) >= ASK_WAITS)) {
             let again = self.asking.as_mut().is_some_and(|a| {
                 a.times += 1;
@@ -652,7 +643,7 @@ impl Talk {
         }
     }
 
-    fn send(&mut self, out: &mut dyn Out, now: Instant, hear: &mut dyn FnMut(&[f32]) -> Option<String>) {
+    fn send(&mut self, out: &mut dyn Out, _now: Instant, hear: &mut dyn FnMut(&[f32]) -> Option<String>) {
         let Some(dict) = self.dict.take() else { return };
         let mut text = dict.texts.join(" ");
         let samples: usize = dict.pieces.iter().map(Vec::len).sum();
@@ -686,7 +677,7 @@ impl Talk {
         }
         self.mode = Mode::Working;
         self.tool.clear();
-        self.worked_since = Some(now);
+        self.begun = None;
         self.window_until = None;
         out.play(Sound::Sent);
         // (The model that is in use takes it, unless another was named.)
@@ -705,7 +696,7 @@ impl Talk {
         }
         self.progress = None;
         self.mode = Mode::Idle;
-        self.worked_since = None;
+        let begun = self.begun.take();
         self.asking = None;
         self.waiting.clear();
         self.window_after = Some(TALK);
@@ -717,7 +708,10 @@ impl Talk {
                     self.window_after = Some(TALK_ASKED);
                 }
                 self.last = Some((say.clone(), text.to_string()));
-                self.say(out, &say);
+                // (A run of one reply: its words were said as it began, and are not said twice.)
+                if begun.as_deref() != Some(say.as_str()) {
+                    self.say(out, &say);
+                }
             }
             _ => {
                 out.play(Sound::Error);
@@ -739,6 +733,22 @@ impl Talk {
             }
         }
         let _ = now;
+    }
+
+    /// A reply of the run at work, as it is written: the first one's `<say>`
+    /// is said, what the work will be; nothing else is said until the run
+    /// asks something or ends.
+    pub fn reply(&mut self, out: &mut dyn Out, text: &str) {
+        if self.mode != Mode::Working || self.begun.is_some() || self.asking.is_some() {
+            return;
+        }
+        let (blocks, _) = say_blocks(text);
+        if blocks.is_empty() {
+            return;
+        }
+        let say = said(text);
+        self.begun = Some(say.clone());
+        self.say(out, &say);
     }
 
     /// A tool is at work, by its title in the terminal.
@@ -958,8 +968,12 @@ mod tests {
         out.said.pop();
         talk.tool("Shell(cargo test)");
         talk.tick(&mut out, t + Duration::from_secs(64), false, Duration::from_secs(60), &mut none);
-        assert_eq!(out.said.last().unwrap(), "Ещё выполняю команды.");
+        assert_eq!(out.said.len(), 1, "a long run is not told of every minute");
+        talk.reply(&mut out, "Plan:\n1. a\n<say>Чиню скидку и запущу тесты.</say>");
+        assert_eq!(out.said.last().unwrap(), "Чиню скидку и запущу тесты.", "what the work will be, as it begins");
         talk.spoken(&mut out, t);
+        talk.reply(&mut out, "<say>Ещё одно.</say>");
+        assert_eq!(out.said.len(), 2, "only the first reply's words are said");
         let t = t + Duration::from_secs(70);
         talk.result(&mut out, "done", "Changed a.py.\n<say>Починил. Запустить тесты?</say>", t);
         assert_eq!(out.said.last().unwrap(), "Починил. Запустить тесты?");
@@ -1019,12 +1033,11 @@ mod tests {
         talk.piece(&mut out, "Как происходит процесс ревью?", -28.0, vec![], t + Duration::from_secs(9));
         assert_eq!(out.said.last().unwrap(), "Работают агенты: готово 5 из 9. Для остановки скажи «отмена».");
         talk.spoken(&mut out, t);
-        // (Every minute too; and what is no question about the work is still no second prompt.)
+        // (Not every minute, only when asked; and what is no question about the work is still no second prompt.)
         talk.tick(&mut out, t + Duration::from_secs(70), false, Duration::from_secs(60), &mut none);
-        assert_eq!(out.said.last().unwrap(), "Работают агенты: готово 5 из 9.");
-        talk.spoken(&mut out, t + Duration::from_secs(70));
+        assert_eq!(out.said.len(), 2);
         talk.piece(&mut out, "ну ладно", -26.0, vec![], t + Duration::from_secs(80));
-        assert_eq!((out.said.len(), out.heard.len()), (3, 1));
+        assert_eq!((out.said.len(), out.heard.len()), (2, 1));
         talk.result(&mut out, "done", "Готово.", t + Duration::from_secs(90));
         assert!(talk.progress.is_none());
     }

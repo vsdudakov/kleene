@@ -60,6 +60,7 @@ enum Msg {
     Ask(u64, String, String),
     Asked(u64),
     Tool(String),
+    Reply(String),
     Progress(Option<String>),
     Aside,
     Close,
@@ -117,6 +118,11 @@ impl Voice {
     /// The prompt it sent was no request: talk in the room, ignored.
     pub fn aside(&self) {
         let _ = self.to.send(Msg::Aside);
+    }
+
+    /// A reply of the run at work, as it is written: its first `<say>` is said as the work begins.
+    pub fn reply(&self, text: &str) {
+        let _ = self.to.send(Msg::Reply(text.into()));
     }
 
     pub fn tool(&self, title: &str) {
@@ -406,6 +412,7 @@ fn work(
             Ok(Msg::Ask(id, title, effect)) => talk.ask(&mut out, id, &title, &effect, now),
             Ok(Msg::Asked(id)) => talk.asked(&mut out, id, now),
             Ok(Msg::Tool(title)) => talk.tool(&title),
+            Ok(Msg::Reply(text)) => talk.reply(&mut out, &text),
             Ok(Msg::Progress(text)) => talk.progress(text),
             Ok(Msg::Aside) => talk.aside(&mut out),
             Ok(Msg::EarGone(why)) => {
