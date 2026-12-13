@@ -219,10 +219,22 @@ pub(super) fn asks_for_one(task: &str) -> bool {
     if text.contains("/pull/") {
         return false;
     }
-    let named = text
-        .split(|c: char| !c.is_alphanumeric())
-        .any(|word| matches!(word, "pr" | "prs" | "пр" | "пиар" | "пулреквест" | "пулл"));
-    named || text.contains("pull request") || text.contains("pull-request")
+    let text = text.replace("pull request", "pr").replace("pull-request", "pr");
+    let words: Vec<&str> = text.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    // ("Only no PR", "без пиара", "пиар не делай": a pull request refused is none asked for.)
+    let refused = |at: usize| {
+        let before = &words[at.saturating_sub(4)..at];
+        let no = |w: &&str| matches!(*w, "не" | "без" | "no" | "not" | "don" | "dont" | "without" | "never" | "нет");
+        // (After it, only a refusal of making it: "пиар не делай", not "пиар, не трогая тесты".)
+        let after = words.get(at + 1..(at + 3).min(words.len())).unwrap_or_default();
+        let unmade = after.windows(2).any(|pair| {
+            pair[0] == "не" && ["дел", "созд", "откр", "нуж", "надо"].iter().any(|verb| pair[1].starts_with(verb))
+        });
+        before.iter().any(no) || unmade || after.first().is_some_and(|w| matches!(*w, "нет" | "not"))
+    };
+    words.iter().enumerate().any(|(at, word)| {
+        matches!(*word, "pr" | "prs" | "пр" | "пиар" | "пиара" | "пулреквест" | "пулл") && !refused(at)
+    })
 }
 
 /// The commit's and the pull request's title: the change's summary, else the request, on one line.
@@ -260,6 +272,10 @@ mod tests {
         assert!(!asks_for_one("fix https://github.com/acme/api/pull/7 comments"));
         assert!(!asks_for_one("fix the price rounding"));
         assert!(!asks_for_one("improve the prompt"));
+        assert!(!asks_for_one("поправь опечатку Quantiy в сообщении об ошибке, только пиар не делай"));
+        assert!(!asks_for_one("fix it but don't open a PR"));
+        assert!(!asks_for_one("почини без пиара"));
+        assert!(asks_for_one("сделай пиар, не трогая тесты в соседнем модуле и в README"));
     }
 
     #[test]

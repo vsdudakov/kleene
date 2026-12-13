@@ -23,9 +23,13 @@ pub fn named_base(task: &str) -> Option<String> {
 static PULL: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"https?://github\.com/([\w.-]+)/([\w.-]+)/pull/(\d+)").expect("valid regex"));
 
-/// A GitHub pull request a task names by its link: `(owner/repo, number, url)`.
+/// A pull request named the short way GitHub writes it: `acme/orderdesk#12`.
+static SHORT_PULL: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?:^|[\s(])([A-Za-z0-9][\w.-]*)/([\w.-]+)#(\d+)\b").expect("valid regex"));
+
+/// A GitHub pull request a task names by its link or as `owner/repo#n`: `(owner/repo, number, url)`.
 pub fn named_pull(task: &str) -> Option<(String, u64, String)> {
-    let c = PULL.captures(task)?;
+    let c = PULL.captures(task).or_else(|| SHORT_PULL.captures(task))?;
     let repo = format!("{}/{}", &c[1], c[2].trim_end_matches(".git"));
     let number = c[3].parse().ok()?;
     let url = format!("https://github.com/{repo}/pull/{number}");
@@ -829,6 +833,10 @@ mod tests {
             Some(("wiserfunding/backend".into(), 3887, "https://github.com/wiserfunding/backend/pull/3887".into()))
         );
         assert_eq!(named_pull("Review the changes against origin/main."), None);
+        let short = named_pull("review acme/orderdesk#12").unwrap();
+        assert_eq!((short.0.as_str(), short.1), ("acme/orderdesk", 12));
+        assert_eq!(short.2, "https://github.com/acme/orderdesk/pull/12");
+        assert_eq!(named_pull("see notes#3 in the doc"), None, "no owner/repo");
     }
 
     #[test]

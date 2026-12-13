@@ -79,6 +79,7 @@ impl Session {
             model: Arc::clone(&model) as Arc<dyn crate::model::Model>,
             interrupt: interrupt.clone(),
             flows: helpers,
+            request: task.to_string(),
             stats: crate::events::Stats::default(),
             helping: false,
         };
@@ -353,6 +354,8 @@ struct Helpers<'a> {
     model: Arc<dyn crate::model::Model>,
     interrupt: Interrupt,
     flows: Vec<String>,
+    /// The person's request, for a review to find the pull request it names.
+    request: String,
     stats: crate::events::Stats,
     /// A workflow is running for the agent: its start and its end are its own, not the request's.
     helping: bool,
@@ -391,6 +394,15 @@ impl Io for Helpers<'_> {
         self.helping = true;
         let model = Arc::clone(&self.model);
         let interrupt = self.interrupt.clone();
+        // (A review is of what the person named: "review acme/orderdesk#12" handed over as "review the PR" reviewed
+        // the local branch, found nothing changed, and the pull request was never read.)
+        let with_request;
+        let task = if flow == "review" && !task.contains(self.request.trim()) {
+            with_request = format!("{task}\n\n(The person's request: {})", self.request.trim());
+            with_request.as_str()
+        } else {
+            task
+        };
         let result = session.run_primitive(flow, task, None, self, &interrupt, Some(model.as_ref()));
         self.helping = false;
         // (What the person allowed or refused in it holds for the rest of the request.)
@@ -407,8 +419,11 @@ fn account(flow: &str, result: &RunResult) -> String {
         text.push_str(&format!(": {reason}"));
     }
     text.push_str(".\n");
-    if !result.answer.trim().is_empty() {
-        text.push_str(&format!("Its answer:\n{}\n", result.answer.trim()));
+    // (A review that found nothing to review says so in its summary: told only an empty answer, the agent took
+    // the review as lost and made one of its own.)
+    let said = if result.answer.trim().is_empty() { result.summary.trim() } else { result.answer.trim() };
+    if !said.is_empty() {
+        text.push_str(&format!("Its answer:\n{said}\n"));
     }
     if !result.files_changed.is_empty() {
         text.push_str(&format!("Files it changed: {}\n", result.files_changed.join(", ")));

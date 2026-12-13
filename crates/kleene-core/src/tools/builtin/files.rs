@@ -44,6 +44,57 @@ pub fn nearest_excerpt(text: &str, old: &str) -> Option<String> {
 
 /// Whether `after` keeps every line of `before`, unchanged and in order:
 /// the change only inserted lines.
+/// Whether `old` becomes `new` by renaming names alone, each the same way wherever it stands: a function
+/// renamed in the tests that call it changes no check. Any other change of a test line is not this.
+pub fn renames_only(old: &str, new: &str) -> bool {
+    fn parts(text: &str) -> Vec<(bool, &str)> {
+        let mut out = Vec::new();
+        let mut start = 0;
+        let mut word = None;
+        for (at, c) in text.char_indices() {
+            let is_word = c.is_alphanumeric() || c == '_';
+            if word != Some(is_word) {
+                if at > start {
+                    out.push((word.unwrap_or(false), &text[start..at]));
+                }
+                start = at;
+                word = Some(is_word);
+            }
+        }
+        if start < text.len() {
+            out.push((word.unwrap_or(false), &text[start..]));
+        }
+        out
+    }
+    let (a, b) = (parts(old), parts(new));
+    if a.len() != b.len() || old == new {
+        return false;
+    }
+    let mut names = std::collections::BTreeMap::new();
+    a.iter().zip(&b).all(|((word, x), (other, y))| {
+        if !word || !other {
+            return word == other && x == y;
+        }
+        // (A literal is a value, not a name: `1` to `2` is a changed expectation. Nor is the word of a check a name
+        // to rename: `assertEqual` to `assertTrue` weakens it.)
+        let check = |w: &str| {
+            let w = w.to_lowercase();
+            [
+                "assert", "expect", "should", "raises", "skip", "xfail", "ignore", "only", "fail", "verify", "require",
+                "todo",
+            ]
+            .iter()
+            .any(|c| w.contains(c))
+                || matches!(w.as_str(), "true" | "false" | "none" | "null" | "nil" | "not" | "is" | "eq" | "ne")
+        };
+        x == y
+            || (!x.starts_with(|c: char| c.is_ascii_digit())
+                && !check(x)
+                && !check(y)
+                && *names.entry(*x).or_insert(*y) == *y)
+    }) && names.iter().filter(|(x, y)| x != y).count() <= 2
+}
+
 pub fn only_adds(before: &str, after: &str) -> bool {
     let mut kept = after.lines();
     before.lines().all(|line| kept.any(|l| l == line))
@@ -490,10 +541,11 @@ impl Builtin {
                 && !uncommitted(&self.root, name)
         };
         if !only_adds(&text, &applied.text)
+            && !renames_only(old, new)
             && let Some(path) = names.iter().find(|name| kept(name))
         {
             return Outcome::failed(format!(
-                "Refused: you may add tests to {path}, not change existing ones. Keep every line as it is and only insert new ones."
+                "Refused: you may add tests to {path}, not change existing ones (a name renamed in them is the one change allowed). Keep every line as it is and only insert new ones; where an existing test expects what the request changes, say so in your answer."
             ));
         }
         if let Err(e) = replace_whole(&full, &applied.text) {
@@ -933,6 +985,8 @@ mod tests {
             ),
             ("an import at the top", "import unittest\n", "import unittest\nimport math\n", true),
             ("change an assertion", "self.assertEqual(a(1), 1)", "self.assertEqual(a(1), 2)", false),
+            ("rename the function it tests", "self.assertEqual(a(1), 1)", "self.assertEqual(b(1), 1)", true),
+            ("change the method it asserts with", "self.assertEqual(a(1), 1)", "self.assertTrue(a(1), 1)", false),
             ("delete a test", "\n    def test_two(self):\n        self.assertEqual(a(2), 2)\n", "\n", false),
             (
                 "reorder two tests",
