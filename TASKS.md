@@ -206,14 +206,22 @@ If advice falls short, the advice is improved; routing is not restored.
 
 ### Stage 5: no reading of the person's language in code
 
-- [ ] Removed:
-  - `session/pull.rs::asks_for_one`;
-  - `project/context.rs::asks_for_change`, `asks_for_operation`, `asks_for_audit` and their verb lists;
-  - `languages/checks.rs::requests_build_repair`.
+- [x] Removed:
+  - `session/pull.rs::asks_for_one`: a pull request is opened when the reading says the change is to be posted,
+    or when the request links one; with no reading, the agent opens one with `gh` if asked;
+  - `project/context.rs::asks_for_change`, `asks_for_operation`, `asks_for_audit` and their verb lists: related
+    files are given for any message that names none;
+  - `languages/checks.rs::requests_build_repair`: a build error is a reproduction only on the first check run;
+  - and one not listed: `task.tests` was set when the request said "test"; it is now set when the work edits a
+    test file (the language's `is_test_file`).
+  - What the work is, with no reading, is the named workflow file's `intent`; with neither (the general loop),
+    it is unknown: a new fact `task.read` holds the "answer the question now" rules of `chat.toml` to requests
+    read as questions, so unknown work is not cut short as one.
 - [ ] A pull request, push or comment is an ordinary `gh`/`git` call through the gate. The person's refusal
-  reaches the refusal registry from stage 3.
+  reaches the refusal registry from stage 3. Kept for now: kleene still opens the pull request itself when the
+  reading says so (`open_pull_request`); stage 6 judges it as a helper by A/B.
 
-Accepted when `rg 'asks_for_|requests_build_repair' crates` finds nothing, both gates are *accepted*, and the
+Accepted when `rg 'fn asks_for_|requests_build_repair' crates` finds nothing (test names like `asks_for_a_recheck` are not parsers), both gates are *accepted*, and the
 refusal scenarios pass.
 
 ### Stage 6: helpers, after an inventory

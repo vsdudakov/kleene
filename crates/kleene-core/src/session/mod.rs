@@ -463,7 +463,7 @@ impl Session {
         // comments <PR>" is fixed there. A comment saying what was done is posted when it was asked for.)
         let asked = matches!(self.request.publish, crate::engine::Publish::Asked);
         let named = crate::engine::harness::review::named_pull(task).is_some();
-        let pull = change && (asked || named || pull::asks_for_one(task));
+        let pull = change && (asked || named);
         let mut held = pull::HoldEnd::new(io);
         let first = if change {
             self.run_task(task, flow_name, &mut held, interrupt)

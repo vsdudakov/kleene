@@ -41,6 +41,7 @@ pub const FLAGS: &[&str] = &[
     "check.given",
     "task.tests",
     "task.operation",
+    "task.read",
     "shell.tests_failed",
     "check.broken",
     "state.shown",
@@ -102,6 +103,7 @@ const RUN_LONG: &[&str] = &[
     "task.tests",
     "mutants.ran",
     "task.operation",
+    "task.read",
     "task.publish",
     "state.shown",
 ];

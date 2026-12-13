@@ -123,17 +123,6 @@ pub fn severity(output: &str, passes: bool) -> Severity {
     Severity { broken: BROKEN.is_match(output), failures: FAILING.find_iter(output).count().max(1) }
 }
 
-/// A build/import error can itself be the requested failure. This conservative
-/// routing hint is not a claim that a diagnostic proves the full requirement.
-pub fn requests_build_repair(task: &str) -> bool {
-    static REQUEST: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(
-        r"(?i)(importing[^.\n]*fails|does not (build|compile|type-check)|doesn't (build|compile)|broken (build|import)|ошибк[^.\n]*(сборк|импорт)|не (собирается|компилируется))"
-    ).expect("valid regex")
-    });
-    REQUEST.is_match(task)
-}
-
 /// Whether a command run through `shell` is a check whose result says how the work stands.
 /// Told by the program run and its subcommand, by position: `cargo test` and
 /// `./check.sh` are checks, `ls build` and `grep -r test src` are not.

@@ -209,14 +209,22 @@ impl Engine<'_> {
         };
         let asked = task.trim();
         run.facts.set_if("task.asked", !asked.is_empty() && asked != crate::flow::CHECK_ONLY_TASK);
-        let changes = intent.map_or_else(
-            || harness::context::asks_for_change(asked),
-            |intent| intent == crate::config::TaskIntent::Change,
-        );
-        let operation = intent.map_or_else(
-            || harness::context::asks_for_operation(asked),
-            |intent| intent == crate::config::TaskIntent::Operation,
-        );
+        // (What the work is, is the reading's word, or the named workflow's file's: never a word of the request.)
+        // (The general loop's own file says nothing of the request: what it was asked is unknown, not a question.)
+        let intent = intent.or_else(|| {
+            if flow.name == crate::session::CHAT {
+                return None;
+            }
+            self.library.catalog().into_iter().find(|e| e.name == flow.name).and_then(|e| match e.intent.as_deref() {
+                Some("change") => Some(crate::config::TaskIntent::Change),
+                Some("operation") => Some(crate::config::TaskIntent::Operation),
+                Some("read") => Some(crate::config::TaskIntent::Read),
+                _ => None,
+            })
+        });
+        let changes = intent == Some(crate::config::TaskIntent::Change);
+        let operation = intent == Some(crate::config::TaskIntent::Operation);
+        run.facts.set_if("task.read", intent == Some(crate::config::TaskIntent::Read));
         run.facts.set_if("task.changes", changes);
         run.facts.set_if("check.given", run.check.is_some());
         run.facts.set_if("task.operation", operation);
@@ -225,7 +233,6 @@ impl Engine<'_> {
         if let Publish::Kept(report) = publish {
             run.review_report = Some(report);
         }
-        run.facts.set_if("task.tests", changes && asked.to_lowercase().contains("test"));
         let started_event = Event::RunStarted { run: run.id.clone(), flow: flow.name.clone() };
         self.emit(&mut run, started_event);
         let (mut status, mut reason) = Engine {

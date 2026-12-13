@@ -180,6 +180,16 @@ impl Engine<'_> {
             }
         }
         read_outcome(spec.as_ref().map(|s| (s.effect, s.name.as_str())), &args, &outcome, run);
+        // (Tests the work wrote are tried against small mistakes: known by the files changed, not by the request's
+        // words.)
+        let is_test = |path: &str| self.config.languages.for_path(path).is_some_and(|l| l.is_test_file(path));
+        if outcome.ok
+            && !outcome.refused
+            && spec.as_ref().is_some_and(|s| s.effect == Effect::Change)
+            && args.get("path").and_then(Value::as_str).is_some_and(is_test)
+        {
+            run.facts.set("task.tests");
+        }
         // A shell write is progress only when source bytes actually changed.
         // Capture after protected files are restored. Even a failed command may
         // have made a partial change; it invalidates the previous verification.
@@ -198,6 +208,9 @@ impl Engine<'_> {
                     };
                     run.changes.record_before(path, prior);
                     run.conversation.forget_reads_of(path);
+                    if is_test(path) {
+                        run.facts.set("task.tests");
+                    }
                 }
                 run.seen_calls.clear();
                 run.facts.set("edit.applied");

@@ -34,17 +34,15 @@ impl Session {
 
     /// Open work done by the general agent from the start: one budget, the change counted from `base`, done
     /// only on evidence (as after a hand-off), the pull request when one was asked for, the end said once.
-    /// Whether the work `flow` does on `task` ends in a pull request: a change asked to be posted, or naming a
-    /// pull request, or asking for one in words; with no chooser, any request asking for one.
+    /// Whether the work `flow` does on `task` ends in a pull request: a change the reading of the request says is
+    /// to be posted, or one to a pull request the request links. Never a word of the request read in code
+    /// (ADR 0012, stage 5): with no reading, the agent opens one itself with `gh`, through the gate, if asked.
     pub(super) fn goes_to_a_pull_request(&self, flow: &str, task: &str) -> bool {
         let change =
             matches!(flow, "fix" | "implement") || self.request.intent == Some(crate::config::TaskIntent::Change);
         let asked = matches!(self.request.publish, crate::engine::Publish::Asked);
         let named = crate::engine::harness::review::named_pull(task).is_some();
-        // (With no chooser, a pull request the request asks for in words — "fix them in one PR" — is opened from
-        // the change the agent makes, whatever the work was read as.)
-        (change && (asked || named || super::pull::asks_for_one(task)))
-            || (self.request.intent.is_none() && super::pull::asks_for_one(task))
+        change && (asked || named)
     }
 
     pub(super) fn run_led(

@@ -191,14 +191,11 @@ impl Pipeline {
         .map_err(stuck)?;
         self.evidence.ports.extend(report);
         let broken = crate::languages::checks::severity(&output.text, outcome == RunOutcome::Passed).broken;
-        let expected_build_failure = crate::languages::checks::requests_build_repair(task);
         if self.policy.acceptance == Acceptance::Repair
             && self.evidence.base_run.is_none()
             && assessment.failure == Some(crate::checks::FailureClass::Regression)
             && outcome == RunOutcome::Failed
-            && (initial
-                || (!broken && crate::checks::assertion_failed(&output.text))
-                || (broken && expected_build_failure))
+            && (initial || (!broken && crate::checks::assertion_failed(&output.text)))
         {
             self.evidence.base_run = Some(id);
         }
