@@ -1,7 +1,7 @@
 # A conversation turn: the harness attaches what the message names, then the
 # model works with every tool until it answers in words. After changes the
 # project's check runs; done needs it to pass after the last change.
-# Chosen for a message (its description below), its turn is reply.toml: one answer with no tool. Run by name
+# Chosen for a message (its description below), it is advice to the general agent (ADR 0012); run by name
 # (`kleene run --flow chat`, an agent started by another, a command of yours) it is this file, with its tools.
 name = "chat"
 description = "conversation or a short answer from existing conversation, without repository investigation."

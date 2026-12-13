@@ -25,7 +25,6 @@ const BUILT_IN_FLOWS: &[(&str, &str, &str)] = &[
     ("developer", "self-review", include_str!("../../flows/developer/self-review.toml")),
     ("developer", "spike", include_str!("../../flows/developer/spike.toml")),
     ("general", "chat", include_str!("../../flows/general/chat.toml")),
-    ("general", "reply", include_str!("../../flows/general/reply.toml")),
     ("general", "aside", include_str!("../../flows/general/aside.toml")),
     ("general", "explore", include_str!("../../flows/general/explore.toml")),
     ("general", "plain", include_str!("../../flows/general/plain.toml")),
@@ -40,7 +39,6 @@ const BUILT_IN_FRAGMENTS: &[(&str, &str)] = &[
     ("chat.md", include_str!("../../prompts/chat.md")),
     ("fix.md", include_str!("../../prompts/fix.md")),
     ("implement-plan.md", include_str!("../../prompts/implement-plan.md")),
-    ("reply.md", include_str!("../../prompts/reply.md")),
     ("reproduce.md", include_str!("../../prompts/reproduce.md")),
     ("review.md", include_str!("../../prompts/review.md")),
     ("review-scope.md", include_str!("../../prompts/review-scope.md")),
@@ -82,6 +80,13 @@ pub struct Entry {
     pub intent: Option<String>,
     /// Its states are in this program, not in its file.
     pub builtin: bool,
+}
+
+impl Entry {
+    /// The work its file says it always is.
+    pub fn task_intent(&self) -> Option<crate::config::TaskIntent> {
+        self.intent.as_deref().and_then(|i| serde_json::from_value(serde_json::json!(i)).ok())
+    }
 }
 
 pub struct Library {

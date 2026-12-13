@@ -27,10 +27,7 @@ impl Io for StageIo<'_> {
 }
 
 pub(super) fn absorb(parent: &mut RunResult, child: &RunResult) {
-    parent.stats.model_calls += child.stats.model_calls;
-    parent.stats.tool_calls += child.stats.tool_calls;
-    parent.stats.tokens_sent += child.stats.tokens_sent;
-    parent.stats.tokens_received += child.stats.tokens_received;
+    parent.stats.add_calls(&child.stats);
     for (path, before) in &child.before {
         parent.before.entry(path.clone()).or_insert_with(|| before.clone());
     }

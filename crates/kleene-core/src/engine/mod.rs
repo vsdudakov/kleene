@@ -136,11 +136,6 @@ pub(crate) struct Run<'c> {
 }
 
 impl Engine<'_> {
-    /// Runs `flow` on `task`, appending to `conversation`.
-    pub fn run(&mut self, flow: &Flow, conversation: &mut Conversation, task: &str) -> RunResult {
-        self.run_with_intent(flow, conversation, task, None, Publish::No)
-    }
-
     /// Automatic routing supplies intent separately from the original request.
     pub fn run_with_intent(
         &mut self,
@@ -215,12 +210,7 @@ impl Engine<'_> {
             if flow.name == crate::session::CHAT {
                 return None;
             }
-            self.library.catalog().into_iter().find(|e| e.name == flow.name).and_then(|e| match e.intent.as_deref() {
-                Some("change") => Some(crate::config::TaskIntent::Change),
-                Some("operation") => Some(crate::config::TaskIntent::Operation),
-                Some("read") => Some(crate::config::TaskIntent::Read),
-                _ => None,
-            })
+            self.library.catalog().into_iter().find(|e| e.name == flow.name).and_then(|e| e.task_intent())
         });
         let changes = intent == Some(crate::config::TaskIntent::Change);
         let operation = intent == Some(crate::config::TaskIntent::Operation);

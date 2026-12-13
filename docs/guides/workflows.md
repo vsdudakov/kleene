@@ -95,8 +95,9 @@ flowchart LR
 
 ## What is not in the files
 
-Three behaviours have their states in kleene itself, and their files only say when they are chosen
-(`builtin = true`): `explore` (a question the repository answers), `git` (run through `service`), `plain`,
-and `aside` (speech the [voice](voice.md#whose-speech-it-is) heard that asks for nothing: ignored).
+Some files only say when they are chosen (`builtin = true`): `explore` (a question the repository answers),
+`git`, `plain`, and `aside` (speech the [voice](voice.md#whose-speech-it-is) heard that asks for nothing:
+ignored). The workflow a request is read as is advice to the general agent, which does the work (ADR 0012); a
+workflow named with `--flow` runs itself, and the agent carries it on if it stops for kleene's own reason.
 `fix` and `implement` run their files inside kleene's own checks (the reproduction, the review of a finished
-change). `chat`, chosen for a message, runs `general/reply.toml`: one answer from the conversation with no tool.
+change).

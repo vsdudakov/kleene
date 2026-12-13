@@ -32,8 +32,6 @@ impl Session {
             && self.library.flow_names().iter().any(|n| n == "chat")
     }
 
-    /// Open work done by the general agent from the start: one budget, the change counted from `base`, done
-    /// only on evidence (as after a hand-off), the pull request when one was asked for, the end said once.
     /// Whether the work `flow` does on `task` ends in a pull request: a change the reading of the request says is
     /// to be posted, or one to a pull request the request links. Never a word of the request read in code
     /// (ADR 0012, stage 5): with no reading, the agent opens one itself with `gh`, through the gate, if asked.
@@ -45,6 +43,8 @@ impl Session {
         change && (asked || named)
     }
 
+    /// A request done by the general agent from the start: one budget, the change counted from `base`, done only
+    /// on evidence, the pull request when one was asked for, the end said once.
     pub(super) fn run_led(
         &mut self,
         flow: &str,
@@ -163,7 +163,7 @@ impl Session {
         self.request.carrying = false;
         let (refused, stats) = (helping.permissions.refused, helping.stats);
         self.permissions.refused = self.permissions.refused.max(refused);
-        super::routing::add_stats(&mut result.stats, &stats);
+        result.stats.add(&stats);
         if let Ok(now) = Snapshot::capture(&self.config.root) {
             let patch = crate::workspace::Patch::between(base, &now);
             result.files_changed = patch.changes.keys().cloned().collect();
@@ -252,25 +252,15 @@ impl Session {
         {
             return refuse(result, io, why);
         }
-        let open: Vec<String> = result
-            .findings
-            .iter()
-            .flat_map(crate::artifacts::findings::Findings::bugs)
-            .map(|f| format!("{}:{}: {}", f.proposal.path, f.proposal.line, f.proposal.message))
-            .collect();
+        let open: Vec<String> = bugs(result.findings.as_ref());
         if !open.is_empty() {
             let request = format!(
                 "{task}\n\nSelf-review this task change on the current files. An earlier review found these; say for each whether it still holds, and report only those that do:\n- {}",
                 open.join("\n- ")
             );
             let review = self.run_primitive("self-review", &request, None, io, interrupt, None);
-            let still: Vec<String> = review
-                .findings
-                .iter()
-                .flat_map(crate::artifacts::findings::Findings::bugs)
-                .map(|f| format!("{}:{}: {}", f.proposal.path, f.proposal.line, f.proposal.message))
-                .collect();
-            super::routing::add_stats(&mut result.stats, &review.stats);
+            let still: Vec<String> = bugs(review.findings.as_ref());
+            result.stats.add(&review.stats);
             // (A review that reports a finding again ends without being done: what it reported is what holds.)
             if !still.is_empty() {
                 result.findings = review.findings;
@@ -334,7 +324,7 @@ fn keep_from(result: &mut RunResult, first: RunResult) {
         before.entry(path).or_insert(text);
     }
     result.before = before;
-    super::routing::add_stats(&mut result.stats, &first.stats);
+    result.stats.add(&first.stats);
     let said = format!(
         "(The {} workflow stopped — {} — and the general agent carried the request on.)",
         first.flow,
@@ -359,12 +349,7 @@ fn handover(task: &str, first: &RunResult, changed: &[String]) -> String {
             changed.join(", ")
         ));
     }
-    let open: Vec<String> = first
-        .findings
-        .iter()
-        .flat_map(crate::artifacts::findings::Findings::bugs)
-        .map(|f| format!("{}:{}: {}", f.proposal.path, f.proposal.line, f.proposal.message))
-        .collect();
+    let open: Vec<String> = bugs(first.findings.as_ref());
     if !open.is_empty() {
         text.push_str(&format!(
             " Its self-review found these, not repaired; repair each that holds, say why for each that does not:\n- {}\n",
@@ -452,12 +437,21 @@ impl Io for Helpers<'_> {
         self.helping = false;
         // (What the person allowed or refused in it holds for the rest of the request.)
         self.permissions = session.permissions;
-        super::routing::add_stats(&mut self.stats, &result.stats);
+        self.stats.add(&result.stats);
         Some(Ok(account(flow, &result)))
     }
 }
 
 /// A workflow's run as the general agent is told it.
+/// The bugs among `findings`, each as `path:line: message`.
+fn bugs(findings: Option<&crate::artifacts::findings::Findings>) -> Vec<String> {
+    findings
+        .into_iter()
+        .flat_map(crate::artifacts::findings::Findings::bugs)
+        .map(|f| format!("{}:{}: {}", f.proposal.path, f.proposal.line, f.proposal.message))
+        .collect()
+}
+
 /// What a helper workflow is given: the agent's task, and for a review the person's request too.
 ///
 /// A review is of what the person named: "review acme/orderdesk#12" handed over as "review the PR" reviewed the
@@ -470,6 +464,7 @@ fn helper_task(flow: &str, task: &str, request: &str) -> String {
     }
 }
 
+/// What the agent is told of a helper workflow's run: how it ended, its answer, its files, what it found.
 fn account(flow: &str, result: &RunResult) -> String {
     let mut text = format!("The {flow} workflow ended {:?}", result.status).to_lowercase();
     if let Some(reason) = &result.reason {
@@ -485,12 +480,7 @@ fn account(flow: &str, result: &RunResult) -> String {
     if !result.files_changed.is_empty() {
         text.push_str(&format!("Files it changed: {}\n", result.files_changed.join(", ")));
     }
-    let found: Vec<String> = result
-        .findings
-        .iter()
-        .flat_map(crate::artifacts::findings::Findings::bugs)
-        .map(|f| format!("- {}:{}: {}", f.proposal.path, f.proposal.line, f.proposal.message))
-        .collect();
+    let found: Vec<String> = bugs(result.findings.as_ref()).into_iter().map(|b| format!("- {b}")).collect();
     if !found.is_empty() {
         text.push_str(&format!("What it found:\n{}\n", found.join("\n")));
     }

@@ -243,12 +243,12 @@ impl Session {
         }
     }
 
-    /// The chat conversation, for a session that continues it.
     /// The last review of a pull request this conversation kept, from its turns.
     fn kept_review(&self) -> Option<request::KeptReview> {
         lock(&self.history).turns.iter().rev().find_map(|turn| turn.review.clone())
     }
 
+    /// The chat conversation, for a session that continues it.
     pub fn history(&self) -> SharedHistory {
         Arc::clone(&self.history)
     }
@@ -271,36 +271,8 @@ impl Session {
             .register(name, adapter)
     }
 
-    /// The caller has obtained explicit publication authorization for this session.
-    pub fn grant_publication(&mut self) {
-        self.permissions.authority.grant_publication();
-    }
-
     pub fn config(&self) -> &Config {
         &self.config
-    }
-
-    pub fn flows(&self) -> Vec<String> {
-        vec![
-            "auto",
-            "chat",
-            "review",
-            "spike",
-            "fix",
-            "implement",
-            "git",
-            "service",
-            "model3d",
-            "texture",
-            "picture",
-            "optimize",
-            "bake",
-            "render",
-            "unity",
-        ]
-        .into_iter()
-        .map(String::from)
-        .collect()
     }
 
     pub fn settings(&self, mode: Mode) -> Event {
@@ -431,7 +403,8 @@ impl Session {
             if flow_name == plain::PLAIN {
                 self.run_plain(task, io, interrupt)
             } else {
-                self.run_with(flow_name, task, None, io, interrupt)
+                interrupt.reset();
+                self.run_primitive(flow_name, task, None, io, interrupt, None)
             }
         } else {
             self.run_helped(flow_name, task, io, interrupt)
@@ -458,12 +431,11 @@ impl Session {
             return self.run_led(flow_name, task, &base, io, interrupt);
         }
         let change = matches!(flow_name, "fix" | "implement");
-        let prior = if change { self.request.intent.replace(crate::config::TaskIntent::Change) } else { None };
         // (A change to a pull request the request names goes on its branch, pushed: "fix the copilot
         // comments <PR>" is fixed there. A comment saying what was done is posted when it was asked for.)
         let asked = matches!(self.request.publish, crate::engine::Publish::Asked);
-        let named = crate::engine::harness::review::named_pull(task).is_some();
-        let pull = change && (asked || named);
+        let pull = self.goes_to_a_pull_request(flow_name, task);
+        let prior = if change { self.request.intent.replace(crate::config::TaskIntent::Change) } else { None };
         let mut held = pull::HoldEnd::new(io);
         let first = if change {
             self.run_task(task, flow_name, &mut held, interrupt)
@@ -492,18 +464,6 @@ impl Session {
     pub fn run_unit(&mut self, unit: &Unit, io: &mut dyn Io, interrupt: &Interrupt) -> RunResult {
         interrupt.reset();
         self.isolated_unit(unit, io, interrupt)
-    }
-
-    fn run_with(
-        &mut self,
-        flow_name: &str,
-        task: &str,
-        unit: Option<&Unit>,
-        io: &mut dyn Io,
-        interrupt: &Interrupt,
-    ) -> RunResult {
-        interrupt.reset();
-        self.run_primitive(flow_name, task, unit, io, interrupt, None)
     }
 
     /// The model the settings name for `flow` (`"flows": {"texture": "claude:sonnet"}`), if any.

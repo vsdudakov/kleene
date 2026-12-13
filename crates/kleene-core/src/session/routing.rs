@@ -164,7 +164,8 @@ impl Session {
             selection => {
                 let flow = match selection {
                     Ok(choice) => {
-                        let named = flows.iter().find(|f| f.name == choice.flow).and_then(intent_of);
+                        let named =
+                            flows.iter().find(|f| f.name == choice.flow).and_then(crate::flow::Entry::task_intent);
                         self.request.intent = Some(choice.intent.or(named).unwrap_or(crate::config::TaskIntent::Read));
                         self.request.publish = if choice.publish { Publish::Asked } else { Publish::No };
                         routed.emit(Event::Note { tone: Tone::Info, text: format!("Workflow: {}", choice.flow) });
@@ -183,7 +184,7 @@ impl Session {
                 self.run(&flow, task, &mut routed, interrupt)
             }
         };
-        add_stats(&mut result.stats, &stats);
+        result.stats.add(&stats);
         if result.flow != "auto" && result.flow != "aside" {
             self.remember_routed(task, &result);
         }
@@ -266,15 +267,9 @@ pub(super) fn excerpt(text: &str, limit: usize) -> String {
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 /// The flows a request is chosen among: those that say when they are chosen.
 pub(super) fn choosable(library: &crate::flow::Library) -> Vec<crate::flow::Entry> {
     library.catalog().into_iter().filter(|f| f.description.is_some()).collect()
-}
-
-/// The intent a flow's file names, where it names one.
-fn intent_of(flow: &crate::flow::Entry) -> Option<crate::config::TaskIntent> {
-    flow.intent.as_deref().and_then(|i| serde_json::from_value(json!(i)).ok())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -395,7 +390,7 @@ fn parse_choice(
     };
     // (A flow that names no intent takes work of any kind. One that does decides it: an intent that
     // disagrees with the workflow chosen is the chooser's slip, and the workflow is what it chose.)
-    if let (Some(intent), Some(named)) = (choice.intent, intent_of(flow))
+    if let (Some(intent), Some(named)) = (choice.intent, flow.task_intent())
         && intent != named
     {
         choice.intent = Some(named);
@@ -406,13 +401,6 @@ fn parse_choice(
         choice.project = "current".into();
     }
     Ok(choice)
-}
-
-pub(super) fn add_stats(stats: &mut Stats, extra: &Stats) {
-    stats.elapsed_ms += extra.elapsed_ms;
-    stats.model_calls += extra.model_calls;
-    stats.tokens_sent += extra.tokens_sent;
-    stats.tokens_received += extra.tokens_received;
 }
 
 struct RoutedIo<'a> {
@@ -435,7 +423,7 @@ struct Hearing {
 impl Io for RoutedIo<'_> {
     fn emit(&mut self, mut event: Event) {
         if let Event::RunFinished { result } = &mut event {
-            add_stats(&mut result.stats, &self.overhead);
+            result.stats.add(&self.overhead);
         }
         self.inner.emit(event);
     }

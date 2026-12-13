@@ -35,7 +35,9 @@ impl Session {
         let bounded = interrupt.clone();
         // (The workflow's own model, where the settings name one.)
         let chosen = self.flow_model(flow).unwrap_or_else(|| self.shared.model());
-        let model = crate::model::budgeted::Budgeted::new(chosen, self.config.limits.model_calls);
+        // (The request's one budget: what was spent on it before the workflow is not given again.)
+        let left = self.config.limits.model_calls.saturating_sub(self.request.spent).max(1);
+        let model = crate::model::budgeted::Budgeted::new(chosen, left);
         let run = format!(
             "task-{}-{}",
             std::process::id(),

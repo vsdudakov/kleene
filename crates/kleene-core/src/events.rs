@@ -238,6 +238,22 @@ pub struct Stats {
     pub tokens_received: u64,
 }
 
+impl Stats {
+    /// Adds `other`'s calls and tokens: work done inside this run (its time is already in this run's).
+    pub fn add_calls(&mut self, other: &Stats) {
+        self.model_calls += other.model_calls;
+        self.tool_calls += other.tool_calls;
+        self.tokens_sent += other.tokens_sent;
+        self.tokens_received += other.tokens_received;
+    }
+
+    /// Adds all of `other`: a stage run before or after this one.
+    pub fn add(&mut self, other: &Stats) {
+        self.add_calls(other);
+        self.elapsed_ms += other.elapsed_ms;
+    }
+}
+
 /// Why a run that did not finish stopped, set where it was decided (ADR 0010). Only an `Internal` stop is
 /// carried on by the general agent: the others are the person's, their rules', or the world's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]

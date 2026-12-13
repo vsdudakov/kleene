@@ -231,10 +231,7 @@ impl Engine<'_> {
         let mut unfinished = Vec::new();
         run.reviewed.clear();
         for (unit, r) in units.iter().zip(&results) {
-            run.stats.model_calls += r.stats.model_calls;
-            run.stats.tool_calls += r.stats.tool_calls;
-            run.stats.tokens_sent += r.stats.tokens_sent;
-            run.stats.tokens_received += r.stats.tokens_received;
+            run.stats.add_calls(&r.stats);
             if r.status == Status::Done && !r.answer.trim().is_empty() {
                 reports.push(r.answer.clone());
                 run.reviewed.extend(unit.files.iter().cloned());

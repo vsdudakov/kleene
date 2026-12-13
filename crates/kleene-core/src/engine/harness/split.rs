@@ -54,10 +54,7 @@ impl Engine<'_> {
         match self.io.answer(id) {
             Answer::Results { results } if results.len() == units.len() => {
                 for r in &results {
-                    run.stats.model_calls += r.stats.model_calls;
-                    run.stats.tool_calls += r.stats.tool_calls;
-                    run.stats.tokens_sent += r.stats.tokens_sent;
-                    run.stats.tokens_received += r.stats.tokens_received;
+                    run.stats.add_calls(&r.stats);
                 }
                 run.children = units.into_iter().zip(results).collect();
                 run.facts.set("split.ran");
