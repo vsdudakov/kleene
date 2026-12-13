@@ -162,8 +162,14 @@ pub fn comparable(a: &Conditions, b: &Conditions) -> Result<(), String> {
             return Err(format!("the {what} differs ({x} against {y})"));
         }
     }
-    if a.overrides != b.overrides {
-        return Err(format!("the overrides differ ({:?} against {:?})", a.overrides, b.overrides));
+    // (The binary is what is compared: its path and digest differ by design between the two sides.)
+    let options = |c: &Conditions| {
+        let mut o = c.overrides.clone();
+        o.retain(|k, _| !matches!(k.as_str(), "binary" | "binary_sha256"));
+        o
+    };
+    if options(a) != options(b) {
+        return Err(format!("the overrides differ ({:?} against {:?})", options(a), options(b)));
     }
     Ok(())
 }
