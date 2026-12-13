@@ -120,6 +120,10 @@ enum Action {
         /// Record this gate in the protected cases' history (once per gate, after any re-check).
         #[arg(long)]
         remember: bool,
+        /// The candidate ran a suite picked from the reference's (gate-quick from gate): only the protected cases
+        /// it ran are judged, and the suites' names may differ.
+        #[arg(long)]
+        subset: bool,
     },
     /// Fail when the result regresses against the baseline.
     Gate {
@@ -252,22 +256,33 @@ fn run(cli: Cli) -> Result<ExitCode> {
             }
             Ok(ExitCode::SUCCESS)
         }
-        Action::Verdict { reference, candidate, protected, remember } => {
+        Action::Verdict { reference, candidate, protected, remember, subset } => {
             let (ref_conditions, ref_records) = read_merged(&reference)?;
-            let (conditions, records) = read_merged(&candidate)?;
+            let (mut conditions, records) = read_merged(&candidate)?;
             let mut set = protect::Protected::read(&protected)?;
             if set.cases.is_empty() {
                 bail!("{} protects no case: accept a result first (kleene-bench protect)", protected.display());
             }
-            let mut verdict = protect::judge(&set, &ref_records, &records);
-            if let Err(why) = protect::comparable(&ref_conditions, &conditions) {
+            let judged = if subset { set.within(&records) } else { set.clone() };
+            if judged.cases.is_empty() {
+                bail!("the candidate ran none of the protected cases");
+            }
+            let mut verdict = protect::judge(&judged, &ref_records, &records);
+            // (A picked suite has its own name; its cases are the gate's, under the same defaults.)
+            let suite = conditions.suite.clone();
+            if subset {
+                conditions.suite.clone_from(&ref_conditions.suite);
+            }
+            let compared = protect::comparable(&ref_conditions, &conditions);
+            conditions.suite = suite;
+            if let Err(why) = compared {
                 verdict.insufficient.insert(0, format!("not comparable: {why}"));
             }
             println!(
                 "verdict: {} against {} ({} protected case(s); model {}, concurrency {})",
                 conditions.kleene_commit,
                 ref_conditions.kleene_commit,
-                set.cases.len(),
+                judged.cases.len(),
                 conditions.model,
                 conditions.concurrency
             );

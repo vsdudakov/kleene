@@ -25,7 +25,7 @@ pub const HISTORY_GATES: usize = 5;
 /// Failures in the recent gates that are reported even when each gate passed.
 pub const HISTORY_FAILURES: usize = 2;
 
-#[derive(Debug, Default, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct Protected {
     /// Each case, with the result in which it first passed every run.
     #[serde(default)]
@@ -39,6 +39,14 @@ pub struct Protected {
 }
 
 impl Protected {
+    /// The protected cases among those `records` ran, for a candidate that ran a suite picked from the gate.
+    pub fn within(&self, records: &[RunRecord]) -> Self {
+        let ran: std::collections::BTreeSet<&str> = records.iter().map(|r| r.task.as_str()).collect();
+        let mut set = self.clone();
+        set.cases.retain(|case, _| ran.contains(case.as_str()));
+        set
+    }
+
     pub fn read(path: &Path) -> Result<Self> {
         match std::fs::read_to_string(path) {
             Ok(text) => toml::from_str(&text).with_context(|| format!("{} is not valid", path.display())),
@@ -251,6 +259,10 @@ mod tests {
         let v = judge(&p, &base, &runs("a", &[true, true]));
         assert_eq!(v.outcome(), Outcome::InsufficientData);
         assert!(v.insufficient[0].starts_with("b: no result"));
+        // (A quick gate ran a picked suite: only the cases it ran are judged.)
+        let quick = p.within(&runs("a", &[true, true]));
+        assert_eq!(quick.cases.keys().collect::<Vec<_>>(), ["a"]);
+        assert_eq!(judge(&quick, &base, &runs("a", &[true, true])).outcome(), Outcome::Accepted);
     }
 
     #[test]
