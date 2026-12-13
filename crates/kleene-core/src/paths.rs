@@ -126,6 +126,15 @@ pub fn control_path(path: &str) -> bool {
     path.split('/').any(|part| [".git", ".kleene"].contains(&part))
 }
 
+/// Writes `text` as the whole of `path`, at once: a reader sees the old file or the new one, never a part.
+pub fn write_whole(path: &Path, text: &str) -> std::io::Result<()> {
+    let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    std::fs::create_dir_all(dir)?;
+    let mut file = tempfile::NamedTempFile::new_in(dir)?;
+    std::io::Write::write_all(&mut file, text.as_bytes())?;
+    file.persist(path).map(|_| ()).map_err(|e| e.error)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

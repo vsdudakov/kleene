@@ -27,6 +27,11 @@ impl Conversation {
         conversation
     }
 
+    /// Back to its first `count` messages (the system prompt is always kept).
+    pub fn truncate(&mut self, count: usize) {
+        self.messages.truncate(count.max(1));
+    }
+
     pub fn messages(&self) -> &[Value] {
         &self.messages
     }

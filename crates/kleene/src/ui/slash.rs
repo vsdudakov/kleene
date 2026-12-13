@@ -57,6 +57,7 @@ pub const COMMANDS: &[Slash] = &[
     Slash { name: "/agents", args: "", about: "list the agents" },
     Slash { name: "/clear", args: "", about: "start a new conversation" },
     Slash { name: "/resume", args: "[id]", about: "list kept conversations, or continue one" },
+    Slash { name: "/rewind", args: "[n] [code|chat]", about: "go back to before a turn (esc esc lists them)" },
     Slash {
         name: "/effort",
         args: "<none|minimal|low|medium|high|xhigh|max>",
@@ -64,6 +65,12 @@ pub const COMMANDS: &[Slash] = &[
     },
     Slash { name: "/model", args: "[name]", about: "show the models, or switch" },
     Slash { name: "/voice", args: "", about: "talk instead of typing: turns the voice on or off" },
+    Slash { name: "/memory", args: "", about: "show the memory blocks" },
+    Slash {
+        name: "/remember",
+        args: "[--me] <text>",
+        about: "keep a line for this project (--me: for you, in every project)",
+    },
     Slash { name: "/permissions", args: "", about: "show the saved allow and deny rules" },
     Slash { name: "/help", args: "", about: "commands and shortcuts" },
     Slash { name: "/exit", args: "", about: "leave" },
@@ -159,6 +166,21 @@ pub fn parse(text: &str) -> Option<Parsed> {
         "/model" if rest.is_empty() => Parsed::Core(Command::ListModels),
         "/model" => Parsed::Core(Command::SetModel { model: rest.into() }),
         "/voice" => Parsed::Voice,
+        "/rewind" => rewind(rest),
+        "/memory" => Parsed::Core(Command::ShowMemory),
+        "/remember" => {
+            // (The whole word: `/remember --merge-base is main` was kept as
+            // "rge-base is main", in the memory of every project.)
+            let (everywhere, text) = match rest.strip_prefix("--me") {
+                Some(text) if text.is_empty() || text.starts_with(char::is_whitespace) => (true, text.trim()),
+                _ => (false, rest),
+            };
+            if text.is_empty() {
+                Parsed::Usage("Usage: /remember [--me] <text>".into())
+            } else {
+                Parsed::Core(Command::Remember { text: text.into(), everywhere })
+            }
+        }
         "/permissions" => Parsed::Core(Command::ShowPermissions),
         "/help" => Parsed::Help,
         "/exit" | "/quit" => Parsed::Exit,
@@ -166,9 +188,40 @@ pub fn parse(text: &str) -> Option<Parsed> {
     })
 }
 
+/// `/rewind`, `/rewind 3`, `/rewind 3 code`, `/rewind 3 chat`.
+fn rewind(rest: &str) -> Parsed {
+    let mut words = rest.split_whitespace();
+    let turn = words.next().and_then(|w| w.parse().ok());
+    let (code, chat) = match words.next() {
+        Some("code") => (true, false),
+        Some("chat") => (false, true),
+        _ => (true, true),
+    };
+    Parsed::Core(Command::Rewind { turn, code, chat })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rewind_and_remember_are_parsed() {
+        assert_eq!(
+            parse("/remember --me answer in Russian"),
+            Some(Parsed::Core(Command::Remember { text: "answer in Russian".into(), everywhere: true }))
+        );
+        assert_eq!(
+            parse("/remember --merge-base is main"),
+            Some(Parsed::Core(Command::Remember { text: "--merge-base is main".into(), everywhere: false }))
+        );
+        assert!(matches!(parse("/remember"), Some(Parsed::Usage(_))));
+        assert!(matches!(parse("/remember --me"), Some(Parsed::Usage(_))));
+        assert_eq!(
+            parse("/rewind 2 code"),
+            Some(Parsed::Core(Command::Rewind { turn: Some(2), code: true, chat: false }))
+        );
+        assert_eq!(parse("/rewind"), Some(Parsed::Core(Command::Rewind { turn: None, code: true, chat: true })));
+    }
 
     #[test]
     fn commands_parse_with_their_arguments() {

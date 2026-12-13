@@ -10,6 +10,7 @@
 
 pub mod edit;
 pub mod files;
+pub mod memory;
 pub mod search;
 pub mod shell;
 pub mod todo;
@@ -21,6 +22,7 @@ use crate::interrupt::Interrupt;
 use crate::model::Effort;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 /// What a call does to the world: what decides whether the gate asks first.
@@ -131,6 +133,9 @@ pub struct Place {
     /// unless the person's settings name others for it.
     pub model: String,
     pub effort: Effort,
+    /// The person's own words this turn answers (a background agent's: its task): what a workflow is also given,
+    /// for what the caller's summary of it may leave out (a pull request's link).
+    pub request: String,
 }
 
 /// A tool. Each one is an object of its own; it may keep state between calls (`&mut self`).
@@ -154,11 +159,14 @@ pub trait Gate {
 /// The tools of one agent.
 pub struct Toolbox {
     tools: Vec<Box<dyn Tool>>,
+    /// Each file a tool changed since this was last taken, as it was before (`None`: it was not there): what
+    /// `/rewind` puts back.
+    pub touched: BTreeMap<String, Option<String>>,
 }
 
 impl Toolbox {
     pub fn new(tools: Vec<Box<dyn Tool>>) -> Toolbox {
-        Toolbox { tools }
+        Toolbox { tools, touched: BTreeMap::new() }
     }
 
     pub fn add(&mut self, tool: Box<dyn Tool>) {
@@ -196,7 +204,22 @@ impl Toolbox {
         if let Admission::Refuse(why) = gate.admit(&spec, &spec.title(args), args) {
             return Outcome::refused(why);
         }
+        // (The file as it was, when it can be read whole or is not there; kept only when the change was made.)
+        // (The path as the file tools take it: relative to the project, or a full path inside it.)
+        let before = match spec.subject.as_deref().map(|key| files::writable(&place.root, text(args, key))) {
+            Some(Ok((_, full))) if spec.effect == Effect::Change => match std::fs::read_to_string(&full) {
+                Ok(text) => Some((full.to_string_lossy().into_owned(), Some(text))),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some((full.to_string_lossy().into_owned(), None)),
+                Err(_) => None,
+            },
+            _ => None,
+        };
         let mut outcome = self.tools[i].call(args, place, frontend);
+        if outcome.ok
+            && let Some((path, text)) = before
+        {
+            self.touched.entry(path).or_insert(text);
+        }
         outcome.for_model = place.budget.clip(&outcome.for_model, "a narrower call");
         outcome
     }
@@ -253,6 +276,7 @@ mod tests {
             budget: Budget::default(),
             model: String::new(),
             effort: crate::model::Effort::Medium,
+            request: String::new(),
         }
     }
 

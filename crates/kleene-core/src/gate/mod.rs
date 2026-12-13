@@ -160,6 +160,7 @@ impl<'a> TurnGate<'a> {
             preview: preview(args),
             publication,
             agent: 0,
+            open: false,
         });
         match answer {
             Answer::Yes => Admission::Allow,

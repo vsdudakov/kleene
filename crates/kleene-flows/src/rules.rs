@@ -32,13 +32,40 @@ impl Rule {
         if !same_tool(&self.tool, label) {
             return false;
         }
-        match &self.pattern {
+        let matches = |subject: &str| match &self.pattern {
             None => true,
             Some(p) if p.ends_with(":*") => subject.starts_with(&p[..p.len() - 2]),
             Some(p) if p.contains('*') => glob_match(p, subject),
             Some(p) => p == subject,
+        };
+        // (`git -C . push origin main` is the `git push` a rule names: allowed by an allow, refused by a deny.)
+        matches(subject) || without_git_options(subject).is_some_and(|plain| matches(&plain))
+    }
+}
+
+/// A git command without git's own options before its subcommand (`-C <dir>`, `-c <key=value>`, `--git-dir`,
+/// `--work-tree`, `--no-pager`); `None` when it has none.
+fn without_git_options(command: &str) -> Option<String> {
+    let mut words = command.split_whitespace();
+    if words.next() != Some("git") {
+        return None;
+    }
+    let (mut kept, mut dropped) = (vec!["git"], false);
+    while let Some(word) = words.next() {
+        match word {
+            "-C" | "-c" | "--git-dir" | "--work-tree" => {
+                words.next();
+                dropped = true;
+            }
+            "--no-pager" => dropped = true,
+            w if w.starts_with("--git-dir=") || w.starts_with("--work-tree=") => dropped = true,
+            w => {
+                kept.push(w);
+                kept.extend(words.by_ref());
+            }
         }
     }
+    dropped.then(|| kept.join(" "))
 }
 
 impl std::fmt::Display for Rule {

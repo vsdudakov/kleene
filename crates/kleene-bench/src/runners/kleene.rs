@@ -162,6 +162,11 @@ impl Runner for Process {
         let mut cmd = kleene_core::process::program(&self.binary.to_string_lossy(), &refs, dir);
         crate::workspace::build_environment(&mut cmd, dir);
         cmd.env("KLEENE_BASE_URL", base_url());
+        // (A folder of kleene's own, empty, beside the copy: the run reads none of the person's settings, memory or
+        // workflows, and two runs share nothing.)
+        let config = dir.with_extension("config");
+        let _ = std::fs::create_dir_all(&config);
+        cmd.env("KLEENE_CONFIG_DIR", &config);
         if self.options.get("flows").is_some_and(|f| f == "off") {
             cmd.env("KLEENE_NO_FLOWS", "1");
         }

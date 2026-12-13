@@ -188,8 +188,7 @@ fn browser_command(what: &str) -> Result<ExitCode> {
     match what {
         "mcp" => browser::serve(std::io::stdin().lock(), std::io::stdout().lock())?,
         "install" => {
-            let home = std::env::var_os("HOME").map_or_else(|| PathBuf::from("."), PathBuf::from);
-            for said in browser::install(&home.join(".config/kleene/settings.json")).map_err(anyhow::Error::msg)? {
+            for said in browser::install(&settings::config_dir().join("settings.json")).map_err(anyhow::Error::msg)? {
                 println!("{said}");
             }
         }

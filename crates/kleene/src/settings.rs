@@ -29,9 +29,9 @@ pub struct Choices {
 
 /// The settings files, the later over the earlier: the person's, the one
 /// `KLEENE_SETTINGS` names, the project's.
-fn files(home: &Path, root: &Path) -> Vec<PathBuf> {
+fn files(root: &Path) -> Vec<PathBuf> {
     [
-        Some(home.join(".config/kleene/settings.json")),
+        Some(config_dir().join("settings.json")),
         variable("SETTINGS").map(PathBuf::from),
         Some(root.join(".kleene/settings.json")),
     ]
@@ -43,8 +43,7 @@ fn files(home: &Path, root: &Path) -> Vec<PathBuf> {
 /// Whether changes and commands are asked about before they are made:
 /// `KLEENE_MODE=ask`, or `"mode": "ask"` in a settings file. Otherwise they go ahead.
 pub fn asks(root: &Path) -> bool {
-    let home = std::env::var_os("HOME").map_or_else(|| PathBuf::from("."), PathBuf::from);
-    let named = variable("MODE").or_else(|| kleene_flows::config::named(&files(&home, root), "mode"));
+    let named = variable("MODE").or_else(|| kleene_flows::config::named(&files(root), "mode"));
     named.is_some_and(|mode| mode.trim().eq_ignore_ascii_case("ask"))
 }
 
@@ -55,7 +54,7 @@ pub fn flows_config(choices: &Choices) -> Config {
     let root = choices.root.clone();
     // `KLEENE_SETTINGS` names one more settings file, read after the user's
     // and before the project's (which stays the one "don't ask again" writes to).
-    let settings_files = files(&home, &root);
+    let settings_files = files(&root);
     // The command line, then the environment, then the settings files, then the default.
     let named = |flag: Option<String>, variable_name: &str, key: &str| {
         flag.or_else(|| variable(variable_name))
@@ -72,11 +71,11 @@ pub fn flows_config(choices: &Choices) -> Config {
         effort: choices.effort.to_string().parse().unwrap_or(kleene_flows::model::Effort::Medium),
         budget: Budget { context_tokens: choices.context_tokens, ..Budget::default() },
         limits: Limits::default(),
-        memory: MemoryDirs::for_project(&home, &root),
-        flow_dirs: flow_dirs(&home, &root),
+        memory: MemoryDirs { global: config_dir().join("memory"), project: root.join(".kleene/memory") },
+        flow_dirs: flow_dirs(&root),
         runs_dir: Some(root.join(".kleene/runs")),
         sessions_dir: Some(root.join(".kleene/sessions")),
-        command_dirs: vec![root.join(".kleene/commands"), home.join(".config/kleene/commands")],
+        command_dirs: command_dirs(&root),
         settings_files,
         check: None,
         protect: Vec::new(),
@@ -84,7 +83,7 @@ pub fn flows_config(choices: &Choices) -> Config {
         instructions: kleene_flows::instructions::candidates(
             &git_root(&root).unwrap_or_else(|| root.clone()),
             &root,
-            Some(&home.join(".config/kleene/AGENTS.md")),
+            Some(&config_dir().join("AGENTS.md")),
         ),
         max_agents: 4,
         reviewer,
@@ -116,7 +115,7 @@ pub fn flows_config(choices: &Choices) -> Config {
 pub fn setup(choices: &Choices) -> kleene_core::chat::Setup {
     let home = std::env::var_os("HOME").map_or_else(|| PathBuf::from("."), PathBuf::from);
     let root = choices.root.clone();
-    let settings_files = files(&home, &root);
+    let settings_files = files(&root);
     let named = |flag: Option<String>, variable_name: &str, key: &str| {
         flag.or_else(|| variable(variable_name))
             .filter(|name| !name.trim().is_empty())
@@ -157,7 +156,7 @@ pub fn setup(choices: &Choices) -> kleene_core::chat::Setup {
         instructions: kleene_core::instructions::candidates(
             &git_root(&root).unwrap_or_else(|| root.clone()),
             &root,
-            Some(&home.join(".config/kleene/AGENTS.md")),
+            Some(&config_dir().join("AGENTS.md")),
         ),
         sessions_dir: Some(root.join(".kleene/sessions")),
         sandbox: choices.sandbox.then(|| kleene_core::sandbox::Sandbox {
@@ -174,6 +173,8 @@ pub fn setup(choices: &Choices) -> kleene_core::chat::Setup {
             network: choices.web,
         }),
         servers,
+        memory: Some(kleene_core::memory::MemoryDirs::new(&config_dir(), &root)),
+        alone: false,
         settings_files,
         root,
     }
@@ -253,8 +254,18 @@ fn git_root(dir: &Path) -> Option<PathBuf> {
 const VOICE_TEMPLATES: &[(&str, &str)] =
     &[("voice.json", include_str!("../voices/default.json")), ("speech.toml", include_str!("../voices/speech.toml"))];
 
-fn config_dir() -> PathBuf {
-    std::env::var_os("HOME").map_or_else(|| PathBuf::from("."), PathBuf::from).join(".config/kleene")
+/// The person's own folder of kleene: `~/.config/kleene`, or the one `KLEENE_CONFIG_DIR` names (a kleene that must
+/// not read the person's settings, memory and workflows, as the bench's).
+pub fn config_dir() -> PathBuf {
+    match variable("CONFIG_DIR") {
+        Some(dir) if !dir.trim().is_empty() => PathBuf::from(dir),
+        _ => std::env::var_os("HOME").map_or_else(|| PathBuf::from("."), PathBuf::from).join(".config/kleene"),
+    }
+}
+
+/// Where custom commands are: the project's, then the person's.
+pub fn command_dirs(root: &Path) -> Vec<PathBuf> {
+    vec![root.join(".kleene/commands"), config_dir().join("commands")]
 }
 
 /// Their rules of how words are said: `~/.config/kleene/speech.toml`.
@@ -314,11 +325,11 @@ fn marks(dir: &Path) -> std::collections::BTreeMap<String, String> {
 
 /// A person's own workflows: `~/.config/kleene/flows`.
 pub fn flows_dir() -> PathBuf {
-    std::env::var_os("HOME").map_or_else(|| PathBuf::from("."), PathBuf::from).join(".config/kleene/flows")
+    config_dir().join("flows")
 }
 
-fn flow_dirs(home: &Path, root: &Path) -> Vec<PathBuf> {
-    vec![root.join(".kleene/flows"), home.join(".config/kleene/flows")]
+fn flow_dirs(root: &Path) -> Vec<PathBuf> {
+    vec![root.join(".kleene/flows"), config_dir().join("flows")]
 }
 
 /// Whether the terminal shows 24-bit colour, as `COLORTERM` says.

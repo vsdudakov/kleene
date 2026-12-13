@@ -63,7 +63,9 @@ impl Frontend for Printer {
 
 /// Runs `messages` as turns of one chat, each after the one before ends; the last turn's result. A turn that
 /// failed or was stopped by the person ends the run: nobody would go on after it.
-pub fn run(setup: Setup, messages: &[String], json: bool) -> io::Result<TurnResult> {
+pub fn run(mut setup: Setup, messages: &[String], json: bool) -> io::Result<TurnResult> {
+    // (A run with nobody at it: what it asks in its answer is never answered.)
+    setup.alone = true;
     let printer = Arc::new(Printer::new(setup.mode, json));
     let mut chat = Chat::new(setup, Arc::clone(&printer) as Arc<dyn Frontend>);
     let mut last = None;

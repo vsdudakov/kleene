@@ -55,6 +55,7 @@ impl Agent {
         let turn = Turn::new();
         frontend.emit(Event::TurnStarted { turn: turn.id.clone() });
         conversation.push_user(message);
+        self.place.request = message.to_string();
         let mut turn = turn;
         let (status, stop, reason) = self.work(conversation, frontend, &mut turn);
         let result = TurnResult {
@@ -337,6 +338,7 @@ mod tests {
                 budget: Budget::default(),
                 model: String::new(),
                 effort: crate::model::Effort::Medium,
+                request: String::new(),
             },
             permissions: Arc::new(Mutex::new(Permissions::default())),
         }

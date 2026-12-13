@@ -4,6 +4,8 @@
 
 use crate::events::{Answer, Event, Mode};
 use crate::tools::{Effect, View};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 /// A question for the person: whether a call may run.
 #[derive(Clone, Debug, PartialEq)]
@@ -17,6 +19,9 @@ pub struct Question {
     pub publication: bool,
     /// The agent that asks: 0 for the main agent, a background agent's number.
     pub agent: u32,
+    /// A question answered in words (a workflow's question to the person), not a yes or a no: the words come back as
+    /// [`Answer::No`]'s `say`.
+    pub open: bool,
 }
 
 pub trait Frontend: Send + Sync {
@@ -30,27 +35,49 @@ pub trait Frontend: Send + Sync {
     fn said(&self) -> Vec<String>;
 }
 
-/// The frontend of a background agent: its events go out under its number, its questions to the person, and
-/// what the person types goes to the main agent, not to it.
+/// The frontend of one agent's turn: the main agent's (number 0) as the person's frontend is, a background agent's
+/// under its number (its events go out wrapped, its questions name it, and what the person types goes to the main
+/// agent, not to it). A main agent's turn sent to the background takes a number while it runs ([`Tagged::set`]).
 pub struct Tagged {
-    pub agent: u32,
-    pub inner: std::sync::Arc<dyn Frontend>,
+    agent: AtomicU32,
+    inner: Arc<dyn Frontend>,
+}
+
+impl Tagged {
+    pub fn new(agent: u32, inner: Arc<dyn Frontend>) -> Tagged {
+        Tagged { agent: AtomicU32::new(agent), inner }
+    }
+
+    /// From now on, the turn is agent `agent`'s.
+    pub fn set(&self, agent: u32) {
+        self.agent.store(agent, Ordering::SeqCst);
+    }
+
+    fn agent(&self) -> u32 {
+        self.agent.load(Ordering::SeqCst)
+    }
 }
 
 impl Frontend for Tagged {
     fn emit(&self, event: Event) {
-        self.inner.emit(Event::Agent { agent: self.agent, event: Box::new(event) });
+        match self.agent() {
+            0 => self.inner.emit(event),
+            agent => self.inner.emit(Event::Agent { agent, event: Box::new(event) }),
+        }
     }
     fn ask(&self, mut question: Question) -> Answer {
-        question.title = format!("agent {}: {}", self.agent, question.title);
-        question.agent = self.agent;
+        let agent = self.agent();
+        if agent != 0 {
+            question.title = format!("agent {agent}: {}", question.title);
+        }
+        question.agent = agent;
         self.inner.ask(question)
     }
     fn mode(&self) -> Mode {
         self.inner.mode()
     }
     fn said(&self) -> Vec<String> {
-        Vec::new()
+        if self.agent() == 0 { self.inner.said() } else { Vec::new() }
     }
 }
 

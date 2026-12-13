@@ -154,6 +154,7 @@ mod tests {
             budget: Budget::default(),
             model: String::new(),
             effort: crate::model::Effort::Medium,
+            request: String::new(),
         };
         assert_eq!(Glob.call(&json!({"pattern": "*.rs"}), &place, &crate::frontend::Nobody).for_model, "src/a.rs");
         assert_eq!(

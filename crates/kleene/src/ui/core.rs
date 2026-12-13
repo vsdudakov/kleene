@@ -121,6 +121,19 @@ pub enum Command {
     Shell {
         command: String,
     },
+    /// Sends the main agent's turn at work to the background (Ctrl+B).
+    Detach,
+    /// Back to before a turn (`None`: lists them).
+    Rewind {
+        turn: Option<usize>,
+        code: bool,
+        chat: bool,
+    },
+    ShowMemory,
+    Remember {
+        text: String,
+        everywhere: bool,
+    },
 }
 
 pub struct Agents {
@@ -213,6 +226,13 @@ impl Agents {
             Command::Resume { id } => events::Command::Resume { id },
             Command::ListSessions => events::Command::ListSessions,
             Command::ShowPermissions => events::Command::ShowPermissions,
+            Command::Detach => events::Command::Detach,
+            // (The person counts turns from 1.)
+            Command::Rewind { turn, code, chat } => {
+                events::Command::Rewind { turn: turn.map(|n| n.saturating_sub(1)), code, chat }
+            }
+            Command::ShowMemory => events::Command::ShowMemory,
+            Command::Remember { text, everywhere } => events::Command::Remember { text, everywhere },
             Command::ListModels => return self.note(&models_note(&self.base_url, &self.model)),
             Command::Shell { command } => return self.run_shell(&command),
         };
@@ -242,6 +262,14 @@ impl Agents {
         if self.info(id).is_none() {
             self.infos.push(AgentInfo::new(id, format!("agent {id}"), Some(MAIN_ID)));
         }
+        // (The main agent's turn goes on as agent `agent`: listed at once, at work, to be seen and stopped.)
+        if let Event::TurnDetached { agent } = event
+            && self.info(*agent).is_none()
+        {
+            let mut info = AgentInfo::new(*agent, format!("agent {agent}"), Some(MAIN_ID));
+            (info.status, info.started) = (AgentStatus::Running, Some(std::time::Instant::now()));
+            self.infos.push(info);
+        }
         if let Some(info) = self.infos.iter_mut().find(|a| a.id == id) {
             match event {
                 Event::TurnStarted { .. } => (info.started, info.elapsed) = (Some(std::time::Instant::now()), None),
@@ -255,7 +283,7 @@ impl Agents {
         }
         let status = match event {
             Event::TurnStarted { .. } | Event::ToolStarted { .. } | Event::ModelStarted { .. } => AgentStatus::Running,
-            Event::PermissionAsked { .. } => AgentStatus::WaitingForYou,
+            Event::PermissionAsked { .. } | Event::QuestionAsked { .. } => AgentStatus::WaitingForYou,
             Event::TurnFinished { result } => match (result.status, result.stop) {
                 (Status::Done, _) if id == MAIN_ID => AgentStatus::Idle,
                 (Status::Done, _) => AgentStatus::Done,
@@ -263,6 +291,7 @@ impl Agents {
                 (Status::Stopped, _) => AgentStatus::Stuck,
                 (Status::Failed, _) => AgentStatus::Failed,
             },
+            Event::TurnDetached { .. } => AgentStatus::Idle,
             _ => return,
         };
         self.set(id, status);

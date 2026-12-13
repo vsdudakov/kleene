@@ -26,6 +26,8 @@ const FLASH_FOR: Duration = Duration::from_secs(3);
 const MAIN: &str = "main";
 const MOST_SUGGESTIONS: usize = 8;
 
+/// What the model answers to dictated words that were no request to it (talk in the room).
+const ASIDE: &str = "<aside/>";
 /// A message that waits for its agent to be free.
 #[derive(Debug, PartialEq, Eq)]
 struct Queued {
@@ -90,11 +92,14 @@ pub struct App {
     voice_agent: Option<AgentId>,
     /// The model in use, as the session last said.
     model: String,
+    /// The person's own commands: markdown in `.kleene/commands` and their kleene folder's `commands`.
+    custom: Vec<kleene_flows::commands::CustomCommand>,
 }
 
 impl App {
     pub fn new(agents: Agents, live: Live, mode: Mode, effort: Effort, root: std::path::PathBuf) -> App {
         let main = MAIN_ID;
+        let custom = kleene_flows::commands::load(&crate::settings::command_dirs(&root));
         App {
             agents,
             ui: HashMap::new(),
@@ -123,6 +128,7 @@ impl App {
             voice_turn: false,
             voice_agent: None,
             model: String::new(),
+            custom,
         }
     }
 
@@ -253,8 +259,12 @@ impl App {
                 let effect = serde_json::to_value(effect).ok().and_then(|v| v.as_str().map(String::from));
                 voice.ask(*id, title, effect.as_deref().unwrap_or_default());
             }
+            Event::QuestionAsked { question, .. } if self.voice_turn => voice.result("done", question),
             Event::TurnFinished { result } if self.voice_turn => {
                 self.voice_turn = false;
+                if result.answer.trim() == ASIDE {
+                    return voice.aside();
+                }
                 let text = Some(result.answer.clone())
                     .filter(|t| !t.trim().is_empty())
                     .or_else(|| result.reason.clone())
@@ -407,6 +417,13 @@ impl App {
 
     fn on_core(&mut self, id: AgentId, e: &Event) -> Result<()> {
         track(self.ui.entry(id).or_default(), e);
+        // (A dictated request sent to the background: how it ends is still said.)
+        if let Event::TurnDetached { agent } = e
+            && self.voice_turn
+            && self.voice_agent == Some(id)
+        {
+            self.voice_agent = Some(*agent);
+        }
         // (A dictated run that hands out agents goes on in the background: how it ends is still said.)
         if id == self.main || (self.voice_turn && self.voice_agent == Some(id)) {
             self.tell_voice(e);
@@ -469,7 +486,7 @@ impl App {
     fn notify(&mut self, id: AgentId, e: &Event) -> Result<()> {
         let name = self.name(id);
         match e {
-            Event::PermissionAsked { .. } => {
+            Event::PermissionAsked { .. } | Event::QuestionAsked { .. } => {
                 self.flash(&format!("agent {name} needs you — ↓ to answer"));
             }
             Event::TurnFinished { result } => {
@@ -534,6 +551,7 @@ impl App {
             KeyCode::Char('c') if ctrl => self.on_ctrl_c(),
             KeyCode::Char('d') if ctrl && self.editor.is_empty() => self.quit = true,
             KeyCode::Char('d') if ctrl => self.editor.delete(),
+            KeyCode::Char('b') if ctrl => self.send_to_background(),
             KeyCode::Char('r') if ctrl => self.search_history(),
             KeyCode::Char('s') if ctrl => match self.editor.stash() {
                 Some(true) => self.flash("Prompt stashed: ctrl+s on an empty prompt brings it back"),
@@ -701,7 +719,17 @@ impl App {
         }
         let text = self.editor.text();
         if text.starts_with('/') {
-            return slash::suggestions(text);
+            let mut all = slash::suggestions(text);
+            let word = text.split_whitespace().next().unwrap_or(text);
+            if !text.contains(' ') {
+                all.extend(
+                    self.custom
+                        .iter()
+                        .filter(|c| format!("/{}", c.name).starts_with(word))
+                        .map(|c| (format!("/{}", c.name), c.description.clone())),
+                );
+            }
+            return all;
         }
         match (mentions::typed(text), &self.files) {
             (Some((_, query)), Some(files)) => mentions::fuzzy(files, query, MOST_SUGGESTIONS)
@@ -753,7 +781,9 @@ impl App {
             self.popup = None;
         } else if self.last_esc.is_some_and(|at| at.elapsed() < Duration::from_millis(800)) {
             self.last_esc = None;
-            if !self.editor.is_empty() {
+            if self.editor.is_empty() {
+                self.agents.send(Command::Rewind { turn: None, code: true, chat: true });
+            } else {
                 // (With text, as in Claude Code: it is cleared and kept in the history.)
                 self.editor.discard_to_history();
                 self.flash("Cleared: ↑ brings it back");
@@ -762,6 +792,32 @@ impl App {
             self.last_esc = Some(Instant::now());
         }
         Ok(())
+    }
+
+    /// A typed `/name args` as the message of the person's own command `name`: its text, or the workflow its
+    /// `flow:` line names on that text.
+    fn custom_command(&self, text: &str) -> Option<Command> {
+        let rest = text.trim().strip_prefix('/')?;
+        let (name, args) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+        let c = self.custom.iter().find(|c| c.name == name)?;
+        let task = match c.flow.as_str() {
+            "chat" | "agent" | "auto" => c.task(args),
+            flow => slash::workflow(flow, &c.task(args)),
+        };
+        Some(Command::Start { task })
+    }
+
+    /// Ctrl+B: the main agent's turn at work goes on as a background agent, and the main agent is free for the
+    /// next message.
+    fn send_to_background(&mut self) {
+        let main = self.ui.get(&self.main);
+        if self.view != self.main || main.is_none_or(|u| u.busy.is_none()) {
+            self.flash("nothing running to send to the background");
+        } else if main.is_some_and(|u| u.permission.is_some() || u.person.is_some()) {
+            self.flash("answer its question first");
+        } else {
+            self.agents.send(Command::Detach);
+        }
     }
 
     /// Ctrl+R: the latest history entry holding the text typed; again, the one before it.
@@ -856,7 +912,7 @@ impl App {
             self.agents.send(Command::Shell { command: command.trim().to_string() });
             return Ok(());
         }
-        let plain = slash::parse(&text).is_none();
+        let plain = self.custom_command(&text).is_none() && slash::parse(&text).is_none();
         if self.here().busy.is_some() && plain {
             // As in Claude Code: a message typed while it works goes to the run in progress, which reads it
             // at its next step (and asks it next if it ends first).
@@ -864,7 +920,8 @@ impl App {
             self.agents.send(Command::Add { text: text.trim().to_string() });
             return Ok(());
         }
-        let starts_a_run = matches!(slash::parse(&text), None | Some(Parsed::Core(Command::Start { .. })));
+        let starts_a_run = self.custom_command(&text).is_some()
+            || matches!(slash::parse(&text), None | Some(Parsed::Core(Command::Start { .. })));
         if self.here().busy.is_some() && starts_a_run {
             // Shown above the input as queued; ↑ takes the last one back.
             self.here().queued.push(Queued { text, display, dictated: false });
@@ -875,7 +932,11 @@ impl App {
 
     /// Carries out a typed line for agent `id` (the one in view, or one whose queue it waited in).
     fn start_in(&mut self, id: AgentId, text: &str, display: &str) -> Result<()> {
-        let command = match slash::parse(text) {
+        let parsed = match self.custom_command(text) {
+            Some(start) => Some(Parsed::Core(start)),
+            None => slash::parse(text),
+        };
+        let command = match parsed {
             None => Command::Start { task: text.trim().to_string() },
             Some(Parsed::Core(c)) => c,
             Some(Parsed::Help) => return self.print(&super::help_lines()),
@@ -1024,7 +1085,13 @@ fn track(ui: &mut AgentUi, e: &Event) {
                 selected: 0,
             });
         }
-        Event::TurnFinished { .. } => {
+        Event::QuestionAsked { id, question, .. } => {
+            if let Some(b) = &mut ui.busy {
+                b.wait();
+            }
+            ui.person = Some((*id, question.clone()));
+        }
+        Event::TurnFinished { .. } | Event::TurnDetached { .. } => {
             ui.effort = None;
             ui.busy = None;
             ui.permission = None;
@@ -1078,6 +1145,8 @@ mod tests {
             sessions_dir: None,
             sandbox: None,
             servers: Vec::new(),
+            memory: None,
+            alone: false,
         };
         App::new(Agents::new(setup), Live::inline(), Mode::Ask, Effort::Medium, root.into())
     }

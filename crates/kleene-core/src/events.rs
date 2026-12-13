@@ -86,6 +86,17 @@ pub enum Event {
         /// It would push or post outside this computer: no mode answers it, only the person or their rule.
         publication: bool,
     },
+    /// The main agent's turn at work was sent to the background: it goes on as agent `agent`, and the main agent
+    /// waits for the next message.
+    TurnDetached {
+        agent: u32,
+    },
+    /// A question to the person, answered in words (`Answer::No`'s `say`).
+    QuestionAsked {
+        id: u64,
+        title: String,
+        question: String,
+    },
     Note {
         tone: Tone,
         text: String,
@@ -141,6 +152,22 @@ pub enum Command {
     /// Starts an agent in the background on a task, as the main agent's `start_agent` does.
     Background {
         task: String,
+    },
+    /// Sends the main agent's turn at work to the background.
+    Detach,
+    /// Back to before turn `turn` (from 0): the files (`code`), the conversation (`chat`). With no turn, the turns
+    /// are listed.
+    Rewind {
+        turn: Option<usize>,
+        code: bool,
+        chat: bool,
+    },
+    /// Shows the memory blocks.
+    ShowMemory,
+    /// Keeps a line in memory: the project's, or the person's own (`everywhere`).
+    Remember {
+        text: String,
+        everywhere: bool,
     },
     /// Stops a background agent.
     StopAgent {

@@ -91,7 +91,8 @@ impl Tool for McpTool {
 
     fn call(&mut self, args: &Value, place: &Place, frontend: &dyn Frontend) -> Outcome {
         let mode = serde_json::to_value(frontend.mode()).unwrap_or(Value::Null);
-        let meta = json!({"kleene/mode": mode, "kleene/model": place.model, "kleene/effort": place.effort});
+        let meta = json!({"kleene/mode": mode, "kleene/model": place.model, "kleene/effort": place.effort,
+                          "kleene/request": place.request});
         let params = json!({"name": self.tool, "arguments": args, "_meta": meta});
         let mut connection = self.connection.lock().unwrap_or_else(PoisonError::into_inner);
         let mut person = Person { frontend, server: connection.name.clone() };
@@ -141,6 +142,7 @@ impl Handler for Person<'_> {
             preview: serde_json::from_value(meta["kleene/preview"].clone()).ok(),
             publication: meta["kleene/publication"] == true,
             agent: 0,
+            open: meta["kleene/kind"] == "question",
         };
         Ok(match self.frontend.ask(question) {
             Answer::Yes => json!({"action": "accept", "content": {"answer": "yes"}}),
@@ -182,9 +184,12 @@ for line in sys.stdin:
     elif m["method"] == "tools/list": r = {"tools": [{"name": "ticket", "description": "Read a ticket", "inputSchema": {"type": "object"}}]}
     elif m["method"] == "tools/call":
         send({"jsonrpc": "2.0", "method": "notifications/message", "params": {"level": "info", "data": "looking"}})
-        send({"jsonrpc": "2.0", "id": "q1", "method": "elicitation/create", "params": {"message": "May I?", "requestedSchema": {}}})
+        key = m["params"]["arguments"]["key"]
+        meta = {"kleene/kind": "question"} if key.startswith("Q") else {}
+        send({"jsonrpc": "2.0", "id": "q1", "method": "elicitation/create", "params": {"message": "May I?", "requestedSchema": {}, "_meta": meta}})
         answer = json.loads(sys.stdin.readline())
-        said = answer["result"]["content"]["answer"] if answer["result"]["action"] == "accept" else "nobody"
+        content = answer["result"].get("content", {})
+        said = (content.get("say") or content["answer"]) if answer["result"]["action"] == "accept" else "nobody"
         r = {"content": [{"type": "text", "text": "Ticket " + m["params"]["arguments"]["key"] + " (" + said + ", " + m["params"]["_meta"]["kleene/mode"] + ")"}]}
     else: r = {}
     send({"jsonrpc": "2.0", "id": m["id"], "result": r})
@@ -196,8 +201,8 @@ for line in sys.stdin:
         fn emit(&self, event: Event) {
             self.0.lock().unwrap().push(event);
         }
-        fn ask(&self, _: Question) -> Answer {
-            Answer::Yes
+        fn ask(&self, question: Question) -> Answer {
+            if question.open { Answer::No { say: Some("blue".into()) } } else { Answer::Yes }
         }
         fn mode(&self) -> Mode {
             Mode::Auto
@@ -225,6 +230,7 @@ for line in sys.stdin:
             budget: Budget::default(),
             model: String::new(),
             effort: crate::model::Effort::Medium,
+            request: String::new(),
         };
         let person = Yes(Mutex::new(Vec::new()));
         let outcome = tools[0].call(&json!({"key": "PROJ-1"}), &place, &person);
@@ -232,6 +238,9 @@ for line in sys.stdin:
         assert!(matches!(&person.0.lock().unwrap()[0], Event::Note { text, .. } if text == "tracker: looking"));
         let nobody = tools[0].call(&json!({"key": "PROJ-2"}), &place, &crate::frontend::Nobody);
         assert_eq!(nobody.for_model, "Ticket PROJ-2 (nobody, ask)");
+        // (A question in words: the person's words go back.)
+        let asked = tools[0].call(&json!({"key": "Q-3"}), &place, &person);
+        assert_eq!(asked.for_model, "Ticket Q-3 (blue, auto)");
     }
 
     #[test]

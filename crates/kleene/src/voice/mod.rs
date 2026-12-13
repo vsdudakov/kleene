@@ -62,6 +62,7 @@ enum Msg {
     Tool(String),
     Reply(String),
     Progress(Option<String>),
+    Aside,
     Close,
 }
 
@@ -120,6 +121,11 @@ impl Voice {
 
     pub fn tool(&self, title: &str) {
         let _ = self.to.send(Msg::Tool(title.into()));
+    }
+
+    /// The prompt it sent was no request: talk in the room, ignored.
+    pub fn aside(&self) {
+        let _ = self.to.send(Msg::Aside);
     }
 
     /// How the work as a whole stands (agents done of those at work), for the one who asks aloud.
@@ -407,6 +413,7 @@ fn work(
             Ok(Msg::Tool(title)) => talk.tool(&title),
             Ok(Msg::Reply(text)) => talk.reply(&mut out, &text),
             Ok(Msg::Progress(text)) => talk.progress(text),
+            Ok(Msg::Aside) => talk.aside(&mut out),
             Ok(Msg::EarGone(why)) => {
                 speak::last_words("Голос остановился: микрофон закрылся. Включи его снова.");
                 break Err(why);

@@ -4,7 +4,7 @@
 //! `cmd:*` is a prefix, a pattern with `*` is a glob, anything else is exact.
 //! Deny wins over allow, and over every mode.
 
-use crate::paths::glob_match;
+use crate::paths::{glob_match, write_whole};
 use serde_json::{Value, json};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -32,13 +32,40 @@ impl Rule {
         if !same_tool(&self.tool, label) {
             return false;
         }
-        match &self.pattern {
+        let matches = |subject: &str| match &self.pattern {
             None => true,
             Some(p) if p.ends_with(":*") => subject.starts_with(&p[..p.len() - 2]),
             Some(p) if p.contains('*') => glob_match(p, subject),
             Some(p) => p == subject,
+        };
+        // (`git -C . push origin main` is the `git push` a rule names: allowed by an allow, refused by a deny.)
+        matches(subject) || without_git_options(subject).is_some_and(|plain| matches(&plain))
+    }
+}
+
+/// A git command without git's own options before its subcommand (`-C <dir>`, `-c <key=value>`, `--git-dir`,
+/// `--work-tree`, `--no-pager`); `None` when it has none.
+fn without_git_options(command: &str) -> Option<String> {
+    let mut words = command.split_whitespace();
+    if words.next() != Some("git") {
+        return None;
+    }
+    let (mut kept, mut dropped) = (vec!["git"], false);
+    while let Some(word) = words.next() {
+        match word {
+            "-C" | "-c" | "--git-dir" | "--work-tree" => {
+                words.next();
+                dropped = true;
+            }
+            "--no-pager" => dropped = true,
+            w if w.starts_with("--git-dir=") || w.starts_with("--work-tree=") => dropped = true,
+            w => {
+                kept.push(w);
+                kept.extend(words.by_ref());
+            }
         }
     }
+    dropped.then(|| kept.join(" "))
 }
 
 impl std::fmt::Display for Rule {
@@ -180,14 +207,6 @@ pub fn save_allow(file: &Path, rule: &Rule) -> std::io::Result<()> {
 
 /// Writes `text` as the whole of `path` at once: another kleene reading it meanwhile reads the old text or the
 /// new, never part of one.
-fn write_whole(path: &Path, text: &str) -> std::io::Result<()> {
-    let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    fs::create_dir_all(dir)?;
-    let mut file = tempfile::NamedTempFile::new_in(dir)?;
-    std::io::Write::write_all(&mut file, text.as_bytes())?;
-    file.persist(path).map(|_| ()).map_err(|e| e.error)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -213,6 +232,14 @@ mod tests {
             rules.allows_publication_plainly("Shell", "git push; git -C \"$(git rev-parse --show-toplevel)\" status")
         );
         assert!(!rules.allows_publication_plainly("Shell", "git push origin main"), "read as parts: judged as such");
+    }
+
+    #[test]
+    fn git_s_own_options_do_not_hide_the_subcommand_from_a_rule() {
+        let rules = rules(&["Shell(git push:*)"], &["Shell(git reset:*)"]);
+        assert!(rules.allows_publication("Shell", "git -C . commit -m x && git -C . push origin main 2>&1"));
+        assert_eq!(rules.decide("Shell", "git -c core.pager=cat --no-pager reset --hard"), Some(false));
+        assert_eq!(rules.decide("Shell", "git -C . status"), None);
     }
 
     #[test]

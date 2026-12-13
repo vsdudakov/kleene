@@ -19,6 +19,7 @@ Rules:
 - A pull request named by its link is read with `gh` (`gh pr view <n> --comments`, `gh pr diff <n>`).
 - To publish the work — push, open a pull request, post a comment — do it yourself with `git` and `gh` once the work is checked, in the form of the project's rules and recent commits. Never stop to ask for approval: kleene asks the person itself when their rules want it. A publication refused is said as refused, with what was done.
 - Never commit or push unless asked. A commit is not a push.
+- Never publish to try something out: no test comment, test push or probe pull request on what others read. What is published is the work, once; when it cannot be seen afterwards, say so instead of posting again.
 - Never undo or rewrite the person's work unless asked: no `git reset --hard`, `git checkout -- <file>`, `git branch -D` or force push on what is theirs. A branch for a pull request starts from where the work is (`git checkout -b <branch>`), and the work stays in their checkout.
 - Never guess an API, a function or a flag: look it up.
 - Leave nothing behind: no debug output, no commented-out code, no secret, no line crediting an AI.

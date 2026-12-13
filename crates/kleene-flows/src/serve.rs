@@ -50,6 +50,10 @@ pub fn serve(config: &Config, input: impl BufRead, mut output: impl Write) -> st
     Ok(())
 }
 
+/// What a workflow's question to the person is answered when nobody is there to answer it.
+const NOBODY_TO_ANSWER: &str =
+    "Nobody is here to answer. Go on from what is known, take the safer reading, and say what you assumed.";
+
 /// One tool for each workflow: what it is for, as its description says.
 fn tools(config: &Config) -> Vec<Value> {
     let library = Library::new(config.flow_dirs.clone());
@@ -85,6 +89,8 @@ fn call<R: BufRead>(
         return Ok(json!({"content": [{"type": "text", "text": "Give `task`."}], "isError": true}));
     }
     let meta = &params["_meta"];
+    let task = with_request(task, meta["kleene/request"].as_str().unwrap_or_default());
+    let task = task.as_str();
     let mut config = config.clone();
     config.mode = serde_json::from_value(meta["kleene/mode"].clone()).unwrap_or(config.mode);
     let chosen = crate::config::setting(&config.settings_files, "flows").unwrap_or_default();
@@ -149,13 +155,16 @@ impl<R: BufRead> Io for Bridge<'_, R> {
     }
 
     fn answer(&mut self, _: u64) -> Answer {
+        let open = matches!(self.asked, Some(Event::PersonAsked { .. }));
         let (message, meta) = match self.asked.take() {
             Some(Event::PermissionAsked { title, question, effect, preview, publication, .. }) => (
                 question,
                 json!({"kleene/title": format!("{} · {title}", self.flow), "kleene/effect": effect,
                        "kleene/preview": preview, "kleene/publication": publication}),
             ),
-            Some(Event::PersonAsked { question, .. }) => (question, json!({"kleene/title": self.flow})),
+            Some(Event::PersonAsked { question, .. }) => {
+                (question, json!({"kleene/title": self.flow, "kleene/kind": "question"}))
+            }
             _ => return Answer::No { say: None },
         };
         self.next += 1;
@@ -172,10 +181,15 @@ impl<R: BufRead> Io for Bridge<'_, R> {
                 continue;
             }
             let result = &reply["result"];
+            let say = result["content"]["say"].as_str().filter(|s| !s.trim().is_empty()).map(String::from);
+            // (A question is answered in words; with nobody there, the workflow goes on from what it knows.)
+            if open {
+                let text = say.filter(|_| result["action"] == "accept").unwrap_or_else(|| NOBODY_TO_ANSWER.into());
+                return Answer::Text { text };
+            }
             if result["action"] != "accept" {
                 return Answer::No { say: Some(crate::agents::NOBODY_TO_PUBLISH.into()) };
             }
-            let say = result["content"]["say"].as_str().filter(|s| !s.trim().is_empty()).map(String::from);
             return match result["content"]["answer"].as_str() {
                 Some("yes") => Answer::Yes,
                 Some("always") => Answer::Always,
@@ -187,5 +201,29 @@ impl<R: BufRead> Io for Bridge<'_, R> {
 
     fn mode(&mut self) -> Mode {
         self.mode
+    }
+}
+
+/// The task as the caller gave it, and the person's own words when it does not hold them: what the caller's
+/// summary left out (a pull request's link, without which a review searched the whole project) is still there.
+fn with_request(task: &str, request: &str) -> String {
+    let request = request.trim();
+    if request.is_empty() || task.contains(request) {
+        return task.to_string();
+    }
+    format!("{task}\n\nThe person's request, in their words: {request}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_person_s_words_reach_the_workflow_when_the_task_leaves_them_out() {
+        let request = "проревьюй https://github.com/acme/orderdesk/pull/12";
+        let task = with_request("Review PR #12: check the pricing change.", request);
+        assert!(task.ends_with(request), "{task}");
+        assert_eq!(with_request(request, request), request);
+        assert_eq!(with_request("Fix it.", " "), "Fix it.");
     }
 }

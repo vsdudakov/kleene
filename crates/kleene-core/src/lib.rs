@@ -34,6 +34,7 @@ pub mod hooks;
 pub mod instructions;
 pub mod interrupt;
 pub mod mcp;
+pub mod memory;
 pub mod model;
 pub mod paths;
 pub mod process;

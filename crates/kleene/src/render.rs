@@ -26,9 +26,15 @@ pub fn event(event: &Event, options: Options) -> Vec<Line> {
     match event {
         Event::Thought { text, seconds } => thought(text, *seconds, options),
         // (What an answer says aloud, where the voice asked for it, reads as its last lines.)
+        // (Dictated words that were no request: nothing to show but that.)
+        Event::Answer { text } if text.trim() == "<aside/>" => note(Tone::Info, "Not a request: left alone."),
         Event::Answer { text } => answer(&shown(text)),
         Event::ToolFinished { title, ok, view } => tool(title, *ok, view),
         Event::Note { tone, text } => note(*tone, text),
+        Event::QuestionAsked { question, .. } => answer(question),
+        Event::TurnDetached { agent } => {
+            note(Tone::Info, &format!("Sent to the background: agent {agent} — ↓ to see it."))
+        }
         Event::TurnFinished { result } => finished(result),
         // (A background agent's: its finished tools and its end, under its number.)
         Event::Agent { agent, event } => match event.as_ref() {

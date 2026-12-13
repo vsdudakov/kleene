@@ -11,7 +11,7 @@
 //! The dispatcher answers at once what needs no turn: an answer to a question, a stop, the mode, a message typed
 //! while a turn works (the turn takes it at its next step). Everything else goes to the worker, in order.
 
-use crate::chat::{Chat, Setup};
+use crate::chat::{Chat, Detacher, Setup};
 use crate::events::{Answer, Command, Event, Mode, Tone};
 use crate::frontend::{Frontend, Question};
 use std::collections::{BTreeMap, VecDeque};
@@ -36,6 +36,7 @@ pub fn spawn(setup: Setup) -> Handle {
         mode: Mutex::new(setup.mode),
         said: Mutex::new(Vec::new()),
         busy: AtomicBool::new(false),
+        detacher: Mutex::new(None),
     });
     let (work, queue) = mpsc::channel::<Command>();
     let frontend: Arc<dyn Frontend> = Arc::clone(&channel) as Arc<dyn Frontend>;
@@ -54,6 +55,11 @@ pub fn spawn(setup: Setup) -> Handle {
                 }
                 Command::Background { task } => {
                     agents.start(&task);
+                }
+                Command::Detach => {
+                    if let Some(detacher) = channel.detacher.lock().unwrap_or_else(PoisonError::into_inner).take() {
+                        detacher.detach();
+                    }
                 }
                 Command::StopAgent { agent } => {
                     agents.stop(agent);
@@ -105,7 +111,10 @@ fn run(mut chat: Chat, channel: &Channel, queue: &Receiver<Command>) {
         match command {
             Command::Say { text } => {
                 channel.busy.store(true, Ordering::SeqCst);
-                chat.say(&text);
+                let turn = chat.begin(&text);
+                *channel.detacher.lock().unwrap_or_else(PoisonError::into_inner) = Some(turn.detacher());
+                chat.finish(turn);
+                channel.detacher.lock().unwrap_or_else(PoisonError::into_inner).take();
                 // (What the person typed and no model read before the turn ended is a turn of its own, next.)
                 let mut said = channel.said.lock().unwrap_or_else(PoisonError::into_inner);
                 let unheard = std::mem::take(&mut *said);
@@ -140,8 +149,34 @@ fn run(mut chat: Chat, channel: &Channel, queue: &Receiver<Command>) {
                 channel.note(&if list.is_empty() { "No kept conversations.".into() } else { list.join("\n") });
             }
             Command::ShowPermissions => channel.note(&chat.describe_permissions()),
+            Command::ShowMemory => channel.note(&chat.memory()),
+            Command::Remember { text, everywhere } => match chat.remember(&text, everywhere) {
+                Ok(said) => channel.note(&said),
+                Err(why) => channel.emit(Event::Note { tone: Tone::Warning, text: format!("Not remembered: {why}") }),
+            },
+            Command::Rewind { turn: None, .. } => {
+                let turns: Vec<String> = chat
+                    .turns()
+                    .iter()
+                    .enumerate()
+                    .map(|(i, said)| format!("{}  {}", i + 1, first_line(said)))
+                    .collect();
+                channel.note(&if turns.is_empty() {
+                    "No turn to go back to.".into()
+                } else {
+                    format!("{}\n/rewind <n> goes back to before turn n (code|chat: only that).", turns.join("\n"))
+                });
+            }
+            Command::Rewind { turn: Some(turn), code, chat: words } => match chat.rewind(turn, code, words) {
+                Ok(said) => channel.note(&said),
+                Err(why) => channel.emit(Event::Note { tone: Tone::Warning, text: why }),
+            },
             Command::Shutdown => return,
-            Command::Answer { .. } | Command::Cancel | Command::Background { .. } | Command::StopAgent { .. } => {}
+            Command::Answer { .. }
+            | Command::Cancel
+            | Command::Background { .. }
+            | Command::Detach
+            | Command::StopAgent { .. } => {}
         }
     }
 }
@@ -156,6 +191,8 @@ struct Channel {
     said: Mutex<Vec<String>>,
     /// A turn works, or is about to.
     busy: AtomicBool,
+    /// Sends the turn at work to the background.
+    detacher: Mutex<Option<Detacher>>,
 }
 
 impl Channel {
@@ -195,9 +232,15 @@ impl Frontend for Channel {
     fn ask(&self, question: Question) -> Answer {
         let id = self.next_id.fetch_add(1, Ordering::SeqCst) + 1;
         let (answer, wait) = mpsc::channel();
-        let Question { title, question, effect, preview, publication, agent } = question;
+        let Question { title, question, effect, preview, publication, agent, open } = question;
         self.waiting.lock().unwrap_or_else(PoisonError::into_inner).insert(id, (agent, answer));
-        self.emit(Event::PermissionAsked { id, title, question, effect, preview, publication });
+        let asked = if open {
+            Event::QuestionAsked { id, title, question }
+        } else {
+            Event::PermissionAsked { id, title, question, effect, preview, publication }
+        };
+        // (A background agent's question is shown under its number, as its other events are.)
+        self.emit(if agent == 0 { asked } else { Event::Agent { agent, event: Box::new(asked) } });
         wait.recv().unwrap_or(Answer::No { say: None })
     }
 
@@ -208,6 +251,11 @@ impl Frontend for Channel {
     fn said(&self) -> Vec<String> {
         std::mem::take(&mut *self.said.lock().unwrap_or_else(PoisonError::into_inner))
     }
+}
+
+fn first_line(text: &str) -> String {
+    let line = text.lines().next().unwrap_or_default();
+    if line.chars().count() > 80 { format!("{}…", line.chars().take(79).collect::<String>()) } else { line.into() }
 }
 
 #[cfg(test)]
@@ -224,6 +272,7 @@ mod tests {
             mode: Mutex::new(Mode::Ask),
             said: Mutex::new(Vec::new()),
             busy: AtomicBool::new(false),
+            detacher: Mutex::new(None),
         };
         (Arc::new(channel), events)
     }
@@ -237,6 +286,7 @@ mod tests {
             preview: None,
             publication: false,
             agent,
+            open: false,
         };
         std::thread::spawn(move || channel.ask(question))
     }
@@ -245,9 +295,16 @@ mod tests {
     fn a_stopped_agents_question_is_answered_and_the_others_wait_on() {
         let (channel, events) = channel();
         let (main, background) = (ask(&channel, 0), ask(&channel, 2));
+        // (In either order: the main agent's as it is, agent 2's under its number.)
+        let (mut mains, mut agent_2) = (0, 0);
         for _ in 0..2 {
-            assert!(matches!(events.recv().unwrap(), Event::PermissionAsked { .. }));
+            match events.recv().unwrap() {
+                Event::PermissionAsked { .. } => mains += 1,
+                Event::Agent { agent: 2, event } if matches!(*event, Event::PermissionAsked { .. }) => agent_2 += 1,
+                other => panic!("{other:?}"),
+            }
         }
+        assert_eq!((mains, agent_2), (1, 1));
         channel.answer_agent(2, &Answer::No { say: None });
         assert_eq!(background.join().unwrap(), Answer::No { say: None });
         assert!(!main.is_finished(), "the main agent's question still waits");

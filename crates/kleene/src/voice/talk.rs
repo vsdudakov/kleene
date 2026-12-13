@@ -42,7 +42,7 @@ const NEARER: f32 = 10.0;
 pub const EXPECT: &str = "Привет, как дела? Сделай ревью последнего коммита. Запусти тесты. Blender, Unity, git, commit, push, pull request, код-ревью, проревьюй, закоммить, запушь, задеплой, отрефактори, README, JavaScript, TypeScript, Python, React, Node, npm, deploy.";
 
 /// What a model is told about being talked to by voice: the dictated message's note, as the bench gives it too.
-pub const SPOKEN: &str = "The user talks to you by voice and does not see the screen: treat them as blind. Their message was dictated and written down by speech recognition, so expect words heard wrong, most of all English terms and file names (written in Cyrillic, or garbled): take what was meant, from the project; where it is truly unclear, ask a short question rather than guess. Do the work as you usually would. Begin your first reply with a block <say>...</say>: one short plain sentence of what you are about to do; nothing else you write while you work is said aloud, so a decision that is theirs mid-way ends your turn with the question, in a <say> block. End your final answer with a block <say>...</say>: what is said aloud to the user, in the language they spoke (Russian unless they spoke another). One to three short plain sentences: what came of it, and a question if a decision is theirs. In it no code, no paths (a file's name at most), no markdown, no lists, no symbols.";
+pub const SPOKEN: &str = "The user talks to you by voice and does not see the screen: treat them as blind. Their message was dictated and written down by speech recognition, so expect words heard wrong, most of all English terms and file names (written in Cyrillic, or garbled): take what was meant, from the project; where it is truly unclear, ask a short question rather than guess. If what was written down is no request to you at all (talk in the room, words to someone else, noise), do nothing and answer only <aside/>. Otherwise do the work as you usually would. Begin your first reply with a block <say>...</say>: one short plain sentence of what you are about to do; nothing else you write while you work is said aloud, so a decision that is theirs mid-way ends your turn with the question, in a <say> block. End your final answer with a block <say>...</say>: what is said aloud to the user, in the language they spoke (Russian unless they spoke another). One to three short plain sentences: what came of it, and a question if a decision is theirs. In it no code, no paths (a file's name at most), no markdown, no lists, no symbols.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Sound {
@@ -578,6 +578,15 @@ impl Talk {
         self.begin(out, text[rest..].to_string(), audio, named.is_some(), now);
     }
 
+    /// The prompt just sent was no request (talk in the room): its loudness is not its user's, and
+    /// nothing is said of it.
+    pub fn aside(&mut self, out: &mut dyn Out) {
+        self.own.pop();
+        self.mode = Mode::Idle;
+        self.begun = None;
+        out.emit(Heard::Log { kind: "state", text: "an aside: ignored".into() });
+    }
+
     fn begin(&mut self, out: &mut dyn Out, text: String, audio: Vec<f32>, named: bool, now: Instant) {
         self.at_work = self.mode == Mode::Working;
         self.mode = Mode::Dictating;
@@ -925,11 +934,14 @@ mod tests {
     }
 
     #[test]
-    fn what_is_said_is_the_prompt_with_no_name() {
+    fn what_is_said_is_the_prompt_with_no_name_and_an_aside_is_not_its_user_s_voice() {
         let (mut talk, mut out, t) = (Talk::new(None), Seen::default(), Instant::now());
         dictate(&mut talk, &mut out, "запусти тесты", t);
         assert_eq!(out.heard, [Heard::Prompt { agent: "", text: "запусти тесты".into() }], "the model in use takes it");
         assert!((talk.line() - -30.0).abs() < 0.01, "its user's own loudness, less ten");
+        // (Talk in the room that came through: the model says so, and it teaches nothing.)
+        talk.aside(&mut out);
+        assert!(talk.line() == f32::NEG_INFINITY && !talk.dictating());
         dictate(&mut talk, &mut out, "и ещё линтер", t + Duration::from_secs(10));
         assert_eq!(out.heard.len(), 2, "and the next thing said is listened to");
     }

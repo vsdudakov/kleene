@@ -19,8 +19,9 @@ use std::time::Duration;
 /// The most background agents working at once.
 pub const AT_ONCE: usize = 4;
 
-/// Makes a background agent and its system prompt.
-pub type Maker = dyn Fn() -> (Agent, String) + Send + Sync;
+/// Makes a background agent and its system prompt, on the agent's own thread: its own connections to the MCP
+/// servers are opened there (so that two agents never wait for one server), and what fails is said to `frontend`.
+pub type Maker = dyn Fn(&dyn Frontend) -> (Agent, String) + Send + Sync;
 
 /// The background agents of one session.
 #[derive(Clone)]
@@ -54,17 +55,10 @@ impl Agents {
 
     /// Starts an agent on `task`: its number.
     pub fn start(&self, task: &str) -> u32 {
-        let (mut agent, system) = (self.make)();
-        let id = {
-            let mut registry = self.registry();
-            registry.next += 1;
-            let id = registry.next;
-            let entry = Entry { task: task.into(), result: None, interrupt: agent.place.interrupt.clone() };
-            registry.agents.insert(id, entry);
-            id
-        };
-        let (shared, task) = (Arc::clone(&self.shared), task.to_string());
-        let frontend = Tagged { agent: id, inner: Arc::clone(&self.frontend) };
+        let stop = crate::Interrupt::default();
+        let id = self.adopt(task, stop.clone());
+        let (shared, task, make) = (Arc::clone(&self.shared), task.to_string(), Arc::clone(&self.make));
+        let frontend = Tagged::new(id, Arc::clone(&self.frontend));
         std::thread::spawn(move || {
             let (lock, changed) = &*shared;
             // (Its turn to work: at most AT_ONCE at once.)
@@ -75,6 +69,8 @@ impl Agents {
                 }
                 registry.working += 1;
             }
+            let (mut agent, system) = make(&frontend);
+            agent.place.interrupt = stop;
             let result = agent.turn(&mut Conversation::new(&system), &task, &frontend);
             let mut registry = lock.lock().unwrap_or_else(PoisonError::into_inner);
             registry.working -= 1;
@@ -84,6 +80,25 @@ impl Agents {
             changed.notify_all();
         });
         id
+    }
+
+    /// Takes in as agent `task` work that runs on a thread of its own already (the main agent's turn sent to the
+    /// background), stopped by `stop`: its number. [`Agents::finish`] gives its result.
+    pub fn adopt(&self, task: &str, stop: crate::Interrupt) -> u32 {
+        let mut registry = self.registry();
+        registry.next += 1;
+        let id = registry.next;
+        registry.agents.insert(id, Entry { task: task.into(), result: None, interrupt: stop });
+        id
+    }
+
+    /// How agent `id`, taken in with [`Agents::adopt`], ended.
+    pub fn finish(&self, id: u32, result: TurnResult) {
+        let (lock, changed) = &*self.shared;
+        if let Some(entry) = lock.lock().unwrap_or_else(PoisonError::into_inner).agents.get_mut(&id) {
+            entry.result = Some(result);
+        }
+        changed.notify_all();
     }
 
     /// How agent `id` ended; with `wait`, waits for it up to `longest`, or until `stop` is raised. `None` while it
@@ -229,7 +244,7 @@ mod tests {
 
     #[test]
     fn agents_work_in_parallel_and_each_report_is_taken_once_done() {
-        let make: Arc<Maker> = Arc::new(|| {
+        let make: Arc<Maker> = Arc::new(|_: &dyn Frontend| {
             let agent = Agent {
                 model: Arc::new(Echo),
                 effort: Effort::Medium,
@@ -242,6 +257,7 @@ mod tests {
                     budget: Budget::default(),
                     model: String::new(),
                     effort: crate::model::Effort::Medium,
+                    request: String::new(),
                 },
                 permissions: Arc::new(Mutex::new(Permissions::default())),
             };

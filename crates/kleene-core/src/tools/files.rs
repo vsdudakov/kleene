@@ -184,7 +184,7 @@ impl Tool for Write {
 }
 
 /// `path` inside the project and outside the agent's control folders.
-fn writable(root: &Path, path: &str) -> Result<(String, std::path::PathBuf), String> {
+pub(crate) fn writable(root: &Path, path: &str) -> Result<(String, std::path::PathBuf), String> {
     let (path, full) = contained(root, path)?;
     if control_path(&path) {
         return Err(format!("{path} is in a folder no tool writes (.git, .kleene)."));
@@ -225,6 +225,19 @@ fn publish_new(full: &Path, content: &str) -> io::Result<()> {
 }
 
 /// `content` in place of the file at `full` (the file a link leads to), with its permissions: all or nothing.
+/// Puts a file back as it was (`None`: it was not there), as `/rewind` does: a file there now is rewritten as an
+/// edit rewrites it (through a link, its permissions kept); one gone is written anew.
+pub fn put_back(full: &Path, before: Option<&str>) -> io::Result<()> {
+    match before {
+        Some(text) if fs::symlink_metadata(full).is_ok() => replace_whole(full, text),
+        Some(text) => crate::paths::write_whole(full, text),
+        None => match fs::remove_file(full) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            done => done,
+        },
+    }
+}
+
 fn replace_whole(full: &Path, content: &str) -> io::Result<()> {
     let real = full.canonicalize()?;
     let permissions = fs::metadata(&real)?.permissions();
@@ -249,6 +262,7 @@ mod tests {
             budget: Budget::default(),
             model: String::new(),
             effort: crate::model::Effort::Medium,
+            request: String::new(),
         }
     }
 
