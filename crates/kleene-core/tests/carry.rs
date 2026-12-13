@@ -303,6 +303,20 @@ fn a_workflow_that_stops_for_its_own_reason_is_carried_on_once_and_accepted_on_e
 }
 
 #[test]
+fn a_request_carried_on_is_one_result_with_both_stages_in_it() {
+    // (What stage 4 must keep when `combine` goes: the change from before the workflow, the files as they were,
+    // the checks, and the calls of both stages.)
+    let (result, _, calls, _) = run(plan(), Mode::Auto, Answer::Yes, Limits::default());
+    assert_eq!(result.status, Status::Done, "{result:?}");
+    let patch = result.patch.as_ref().expect("the change from before the workflow");
+    assert_eq!(patch.changes.keys().collect::<Vec<_>>(), ["value.txt"]);
+    assert_eq!(result.before.get("value.txt"), Some(&Some("0".to_string())), "{:?}", result.before);
+    assert!(!result.checks.is_empty(), "the request's check is kept");
+    assert!(calls.contains(&"workflow") && calls.contains(&"agent"), "{calls:?}");
+    assert_eq!(usize::try_from(result.stats.model_calls).unwrap(), calls.len(), "{calls:?} {:?}", result.stats);
+}
+
+#[test]
 fn the_persons_no_is_not_carried_on() {
     let plan = Plan { workflow_edit: Some(("0", "1")), ..plan() };
     let (result, io, calls, tmp) = run(plan, Mode::Ask, Answer::No { say: None }, Limits::default());

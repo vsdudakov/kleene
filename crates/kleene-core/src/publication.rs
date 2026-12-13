@@ -12,6 +12,13 @@ use std::time::Duration;
 /// publications can change what they publish: `git tag -f v1 abc && git push origin v1` moves the tag first,
 /// and the tag as it is before the command is not what it pushes.
 pub fn already_done(root: &Path, command: &str) -> Option<String> {
+    already_done_with(root, command, &|args| output(root, "gh", args))
+}
+
+/// What `gh` answers to these arguments, when it answers.
+type Gh<'a> = &'a dyn Fn(&[&str]) -> Option<String>;
+
+fn already_done_with(root: &Path, command: &str, gh: Gh<'_>) -> Option<String> {
     let parts = crate::tools::read_only::parts(command)?;
     let mut done = Vec::new();
     for words in &parts {
@@ -27,8 +34,8 @@ pub fn already_done(root: &Path, command: &str) -> Option<String> {
         let rest: Vec<&str> = words[at + 1..].iter().map(String::as_str).collect();
         let publication = match (program(&words[at]), rest.as_slice()) {
             ("git", ["push", args @ ..]) => Some(pushed(root, args)),
-            ("gh", ["pr", "comment", args @ ..]) => Some(commented(root, args)),
-            ("gh", ["pr", "create", args @ ..]) => Some(opened(root, args)),
+            ("gh", ["pr", "comment", args @ ..]) => Some(commented(root, args, gh)),
+            ("gh", ["pr", "create", args @ ..]) => Some(opened(root, args, gh)),
             ("git", [sub, ..]) if !READS.contains(sub) => return None,
             _ => None,
         };
@@ -123,7 +130,7 @@ fn pushed(root: &Path, args: &[&str]) -> Option<String> {
 }
 
 /// A comment whose text is already on its pull request.
-fn commented(root: &Path, args: &[&str]) -> Option<String> {
+fn commented(root: &Path, args: &[&str], gh: Gh<'_>) -> Option<String> {
     let target = args.iter().find(|a| {
         !a.starts_with('-') && flag(args, &["--body", "-b", "--body-file", "-F", "--repo", "-R"]) != Some(**a)
     })?;
@@ -136,14 +143,14 @@ fn commented(root: &Path, args: &[&str]) -> Option<String> {
     if let Some(repo) = flag(args, &["--repo", "-R"]) {
         view.extend(["--repo", repo]);
     }
-    let listed: serde_json::Value = serde_json::from_str(&output(root, "gh", &view)?).ok()?;
+    let listed: serde_json::Value = serde_json::from_str(&gh(&view)?).ok()?;
     let posted =
         listed["comments"].as_array()?.iter().any(|c| c["body"].as_str().is_some_and(|b| b.trim() == body.trim()));
     posted.then(|| format!("this text is already a comment on {target}"))
 }
 
 /// A pull request already open for the branch.
-fn opened(root: &Path, args: &[&str]) -> Option<String> {
+fn opened(root: &Path, args: &[&str], gh: Gh<'_>) -> Option<String> {
     let head = match flag(args, &["--head", "-H"]) {
         Some(head) => head.to_string(),
         None => output(root, "git", &["rev-parse", "--abbrev-ref", "HEAD"])?,
@@ -152,7 +159,7 @@ fn opened(root: &Path, args: &[&str]) -> Option<String> {
     if let Some(repo) = flag(args, &["--repo", "-R"]) {
         view.extend(["--repo", repo]);
     }
-    let found: serde_json::Value = serde_json::from_str(&output(root, "gh", &view)?).ok()?;
+    let found: serde_json::Value = serde_json::from_str(&gh(&view)?).ok()?;
     let url = found["url"].as_str()?;
     (found["state"].as_str() == Some("OPEN")).then(|| format!("a pull request is already open for {head}: {url}"))
 }
@@ -214,5 +221,34 @@ mod tests {
         git(&work, &["branch", "release"]);
         assert_eq!(already_done(&work, "git push origin main; git push origin release"), None);
         assert!(already_done(&work, "git status && git push origin main").is_some());
+    }
+    #[test]
+    fn a_comment_and_a_pull_request_are_known_by_what_is_on_github_not_by_their_words() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("r.md"), "No confirmed findings.\n").unwrap();
+        let github = |args: &[&str]| -> Option<String> {
+            match args {
+                ["pr", "view", "7", "--json", "comments", ..] => {
+                    Some(r#"{"comments":[{"body":"No confirmed findings."}]}"#.into())
+                }
+                ["pr", "view", "fix/qty", "--json", "url,state", ..] => {
+                    Some(r#"{"url":"https://github.com/acme/api/pull/9","state":"OPEN"}"#.into())
+                }
+                ["pr", "view", "old", "--json", "url,state", ..] => {
+                    Some(r#"{"url":"https://github.com/acme/api/pull/3","state":"MERGED"}"#.into())
+                }
+                _ => None,
+            }
+        };
+        let done = |command: &str| already_done_with(tmp.path(), command, &github);
+        // (The same text posted again, by its body or by its file, is the same comment: not posted twice.)
+        assert!(done("gh pr comment 7 --body-file r.md").is_some_and(|d| d.contains("already a comment on 7")));
+        assert!(done("gh pr comment 7 --body 'No confirmed findings.'").is_some());
+        assert_eq!(done("gh pr comment 7 --body 'Another finding.'"), None, "another text is another comment");
+        assert_eq!(done("gh pr comment 8 --body-file r.md"), None, "another pull request");
+        // (A pull request open for the branch is not opened again; one merged is no reason not to open one.)
+        assert!(done("gh pr create --head fix/qty --fill").is_some_and(|d| d.contains("pull/9")));
+        assert_eq!(done("gh pr create --head old --fill"), None);
+        assert_eq!(done("gh pr create --head new --fill"), None, "gh knows none: let through");
     }
 }

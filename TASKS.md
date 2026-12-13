@@ -168,9 +168,9 @@ Accepted when the refusal scenarios pass with no exception, and both gates are *
   | A refusal is never carried on | `tests/carry.rs::the_persons_no_is_not_carried_on` | moved onto the single path |
   | Acceptance checks the final files | `tests/carry.rs::an_agent_that_says_done_having_done_nothing_is_held_to_the_checks`, `::open_work_the_agent_says_done_without_doing_is_not_done` | moved |
   | What a self-review left open is reviewed again | none found | new |
-  | No publication twice | `publication.rs::a_push_is_known_by_its_commit_on_the_remote_not_by_its_words` (push only) | new for pull request and comment |
-  | Exactly one final event (`pull::HoldEnd`) | partly, `tests/carry.rs::a_workflow_is_a_tool_the_general_agent_runs_and_reads_back` | a new test that counts `RunFinished` events |
-  | The request's result: diff from the snapshot, `before`, checks, open findings, stats, every failure reason (replaces `combine`) | none | new |
+  | No publication twice | `publication.rs::a_push_is_known_by_its_commit_on_the_remote_not_by_its_words`, `::a_comment_and_a_pull_request_are_known_by_what_is_on_github_not_by_their_words` | covered |
+  | Exactly one final event (`pull::HoldEnd`) | `tests/carry.rs`: four tests count `RunFinished` (carried on, routed to the agent, straight to it, a helper's run) | covered |
+  | The request's result: diff from the snapshot, `before`, checks, open findings, stats, every failure reason (replaces `combine`) | `tests/carry.rs::a_request_carried_on_is_one_result_with_both_stages_in_it` (patch, `before`, checks, every model call); `::an_agent_that_fails_too_ends_with_both_reasons_and_is_not_carried_again` (reasons) | open findings: with the re-review test |
   | The helper's context: the original request for the review's target, the PR's worktree, the shared write lease, permissions across calls (today `carry::Helpers`) | none | new |
 
 - [ ] The chooser gives advice in the agent's first message. A failed chooser means no advice, not an error.
