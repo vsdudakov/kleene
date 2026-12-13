@@ -11,6 +11,7 @@
 //! colon where one is wanted: `claude:opus`, `codex:gpt-5.2`.
 //! Checked with Claude Code 2.1.346 and codex-cli 0.176.0.
 
+mod live;
 pub mod own;
 pub(crate) mod stub;
 
@@ -81,6 +82,10 @@ pub struct CliModel {
     /// What the agent adds to every call of its own (its instructions, its tools), in prompt tokens: learned
     /// from the calls whose usage it told, for those it did not (see [`CliModel::account`]).
     overhead: std::sync::Mutex<Option<u64>>,
+    /// Codex's turns kept alive between the calls of a step's work ([`live`]).
+    sessions: live::Sessions,
+    /// Every call its own process, as before sessions (`KLEENE_CODEX_ONE_SHOT=1`; a recorded agent's test).
+    one_shot: bool,
 }
 
 impl CliModel {
@@ -93,12 +98,20 @@ impl CliModel {
             model: model.map(String::from),
             program: cli.program().into(),
             overhead: std::sync::Mutex::new(None),
+            sessions: live::Sessions::default(),
+            one_shot: std::env::var("KLEENE_CODEX_ONE_SHOT").is_ok_and(|v| v == "1"),
         })
     }
 
     /// Another program in the agent's place (a recorded one, in a test).
     pub fn with_program(mut self, program: impl Into<PathBuf>) -> CliModel {
         self.program = program.into();
+        self
+    }
+
+    /// Every call made by a process of its own, never a session.
+    pub fn one_shot(mut self) -> CliModel {
+        self.one_shot = true;
         self
     }
 
@@ -269,6 +282,22 @@ fn transcript(request: &Request<'_>) -> (String, Vec<String>, Vec<Vec<std::path:
     (system, pieces, pictures)
 }
 
+/// The transcript as Claude Code's `stream-json` input: one user message, a piece a part, each picture beside
+/// the piece that names it.
+fn claude_input(pieces: &[String], pictures: &[Vec<std::path::PathBuf>]) -> String {
+    let mut content = Vec::new();
+    for (piece, shown) in pieces.iter().zip(pictures) {
+        content.push(json!({"type": "text", "text": piece}));
+        for picture in shown {
+            let Ok(bytes) = std::fs::read(picture) else { continue };
+            content.push(json!({"type": "image", "source": {"type": "base64",
+                "media_type": super::images::media_type(picture), "data": super::images::base64(&bytes)}}));
+        }
+    }
+    json!({"type": "user", "message": {"role": "user", "content": content}, "parent_tool_use_id": null}).to_string()
+        + "\n"
+}
+
 /// The step's functions as MCP tools.
 fn mcp_tools(tools: &Value) -> Vec<Value> {
     tools
@@ -339,8 +368,12 @@ impl Model for CliModel {
             return Ok(Reply { interrupted: true, ..Reply::default() });
         }
         let local = |e: std::io::Error| ModelError::Server(format!("cannot prepare the call: {e}"));
-        let (system, pieces, pictures) = transcript(request);
         let tools = mcp_tools(request.tools);
+        // (The agent working with tools goes on in one turn across the calls: its context and cache stay.)
+        if request.schema.is_none() && !tools.is_empty() && !self.one_shot {
+            return self.complete_live(request, tools, interrupt, on);
+        }
+        let (system, pieces, pictures) = transcript(request);
         let offered = if tools.is_empty() { None } else { Some(stub::serve(tools).map_err(local)?) };
         let dir = nowhere().map_err(local)?;
         if let (Cli::Codex, Some((_, schema))) = (self.cli, request.schema) {
@@ -352,20 +385,7 @@ impl Model for CliModel {
             .map_err(|e| self.missing(&e))?;
         let group = child.id();
         let input = match self.cli {
-            Cli::Claude => {
-                let mut content = Vec::new();
-                for (piece, shown) in pieces.iter().zip(&pictures) {
-                    content.push(json!({"type": "text", "text": piece}));
-                    for picture in shown {
-                        let Ok(bytes) = std::fs::read(picture) else { continue };
-                        content.push(json!({"type": "image", "source": {"type": "base64",
-                            "media_type": super::images::media_type(picture), "data": super::images::base64(&bytes)}}));
-                    }
-                }
-                json!({"type": "user", "message": {"role": "user", "content": content}, "parent_tool_use_id": null})
-                    .to_string()
-                    + "\n"
-            }
+            Cli::Claude => claude_input(&pieces, &pictures),
             Cli::Codex => pieces.join("\n\n"),
         };
         // (Written beside the reading: a long transcript does not fit a pipe.)

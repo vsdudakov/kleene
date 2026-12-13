@@ -19,7 +19,7 @@ impl External {
         External {
             name: "claude",
             program: "claude",
-            args: &["-p", "--permission-mode", "acceptEdits", "--output-format", "json"],
+            args: &["-p", "--permission-mode", "acceptEdits", "--allowedTools", "Bash", "--output-format", "json"],
         }
     }
 
@@ -66,11 +66,7 @@ impl Runner for External {
         // (The task's stand-ins for services — gh, a Rollbar API — come first on PATH, as they do for kleene.)
         let mut command = kleene_core::process::program(self.program, &args, dir);
         crate::workspace::build_environment(&mut command, dir);
-        match kleene_core::process::run(
-            command,
-            timeout,
-            &kleene_core::Interrupt::default(),
-        ) {
+        match kleene_core::process::run(command, timeout, &kleene_core::Interrupt::default()) {
             Ok(out) => AgentRun {
                 answer: told(&out.text).map_or_else(|| out.text.clone(), |(answer, _)| answer),
                 metrics: told(&out.text).map(|(_, metrics)| metrics).unwrap_or_default(),

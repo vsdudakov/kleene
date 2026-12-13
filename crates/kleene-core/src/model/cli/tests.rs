@@ -89,7 +89,7 @@ fn claude_s_calls_are_read_from_its_stream_and_it_is_not_let_go_on() {
     ];
     // (Left to itself it would answer again that its calls were refused.)
     let program = recorded(tmp.path(), &lines, "sleep 30");
-    let model = CliModel::new("claude:opus").unwrap().with_program(&program);
+    let model = CliModel::new("claude:opus").unwrap().with_program(&program).one_shot();
     let messages = [json!({"role": "system", "content": "S"}), json!({"role": "user", "content": "go"})];
     let tools = tools();
     let started = Instant::now();
@@ -169,7 +169,7 @@ fn codex_s_calls_are_its_batch_and_what_it_says_after_them_is_not_waited_for() {
         r#"{"type":"item.completed","item":{"id":"item_2","type":"mcp_tool_call","server":"kleene","tool":"read","arguments":{"path":"b.rs"},"error":{"message":"MCP tool call cancelled"},"status":"failed"}}"#,
     ];
     let program = recorded(tmp.path(), &lines, "sleep 30");
-    let model = CliModel::new("codex:gpt-x").unwrap().with_program(&program);
+    let model = CliModel::new("codex:gpt-x").unwrap().with_program(&program).one_shot();
     let messages =
         [json!({"role": "system", "content": "S \"quoted\"\nline"}), json!({"role": "user", "content": "go"})];
     let tools = tools();
@@ -338,4 +338,126 @@ fn claude_code_is_given_an_object_for_an_answer_that_is_a_choice_of_forms() {
     assert_eq!(given["properties"]["answer"], choice);
     assert_eq!(unwrapped(r#"{"answer": {"files": ["a.rs"]}}"#), json!({"files": ["a.rs"]}));
     assert_eq!(unwrapped(r#"{"files": ["a.rs"]}"#), json!({"files": ["a.rs"]}));
+}
+
+/// An agent in Codex's place that calls the session's `read` through its MCP server, as Codex does, waits for
+/// the result, and ends its turn saying it: one process for the whole of it.
+fn codex_in_session(dir: &std::path::Path) -> PathBuf {
+    let program = dir.join("agent");
+    let script = format!(
+        r#"#!/bin/sh
+echo started >> '{0}/starts'
+for a in "$@"; do case "$a" in mcp_servers.kleene.url=*) url=$(echo "$a" | sed 's/^[^=]*="\(.*\)"$/\1/');; esac; done
+cat > '{0}/input'
+echo '{{"type":"item.started","item":{{"type":"mcp_tool_call","server":"kleene","tool":"read","arguments":{{"path":"a.rs"}}}}}}'
+result=$(curl -s -X POST "$url" -H 'Content-Type: application/json' -d '{{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{{"name":"read","arguments":{{"path":"a.rs"}}}}}}')
+echo "$result" > '{0}/result'
+echo '{{"type":"item.completed","item":{{"type":"mcp_tool_call","server":"kleene","tool":"read","status":"completed"}}}}'
+echo '{{"type":"item.completed","item":{{"type":"agent_message","text":"Read it."}}}}'
+echo '{{"type":"turn.completed","usage":{{"input_tokens":9000,"cached_input_tokens":8000,"output_tokens":40}}}}'
+"#,
+        dir.display()
+    );
+    std::fs::write(&program, script).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    program
+}
+
+#[test]
+fn codex_goes_on_in_one_turn_and_a_call_s_result_reaches_it_as_the_tool_s() {
+    let tmp = tempfile::tempdir().unwrap();
+    let model = CliModel::new("codex").unwrap().with_program(codex_in_session(tmp.path()));
+    let tools = tools();
+    let mut messages = vec![
+        json!({"role": "system", "content": "S"}),
+        json!({"role": "user", "content": "read a.rs"}),
+        json!({"role": "user", "content": "Step: work."}),
+    ];
+    let first = ask(&model, &request(&messages, &tools)).0.unwrap();
+    assert_eq!(first.tool_calls.len(), 1, "{first:?}");
+    assert_eq!(first.tool_calls[0].args(), json!({"path": "a.rs"}));
+    assert!(first.usage.unwrap().estimated);
+    // (The engine's conversation goes on: its reply, the result, a note, and its instruction again.)
+    messages.pop();
+    let id = first.tool_calls[0].id.clone();
+    messages.push(json!({"role": "assistant", "content": "", "tool_calls": [
+        {"id": id, "type": "function", "function": {"name": "read", "arguments": "{\"path\":\"a.rs\"}"}}]}));
+    messages.push(json!({"role": "tool", "tool_call_id": id, "content": "fn a() {}"}));
+    messages.push(json!({"role": "user", "content": "The person added: in Russian."}));
+    messages.push(json!({"role": "user", "content": "Step: work."}));
+    let second = ask(&model, &request(&messages, &tools)).0.unwrap();
+    assert_eq!(second.content, "Read it.");
+    assert!(second.tool_calls.is_empty());
+    let result = std::fs::read_to_string(tmp.path().join("result")).unwrap();
+    assert!(result.contains("fn a() {}") && result.contains("in Russian"), "{result}");
+    assert!(!result.contains("Step: work."), "an instruction said before is not said again: {result}");
+    assert_eq!(std::fs::read_to_string(tmp.path().join("starts")).unwrap().lines().count(), 1, "one process");
+    let (one, two) = (first.usage.unwrap(), second.usage.unwrap());
+    assert_eq!(one.prompt + two.prompt, 9000, "its own count of the turn is the whole");
+    assert!(!two.estimated);
+}
+
+#[test]
+fn another_conversation_is_a_session_of_its_own() {
+    let tmp = tempfile::tempdir().unwrap();
+    let model = CliModel::new("codex").unwrap().with_program(codex_in_session(tmp.path()));
+    let tools = tools();
+    let a = [json!({"role": "system", "content": "S"}), json!({"role": "user", "content": "one"})];
+    let b = [json!({"role": "system", "content": "S"}), json!({"role": "user", "content": "two"})];
+    assert_eq!(ask(&model, &request(&a, &tools)).0.unwrap().tool_calls.len(), 1);
+    assert_eq!(ask(&model, &request(&b, &tools)).0.unwrap().tool_calls.len(), 1);
+    assert_eq!(std::fs::read_to_string(tmp.path().join("starts")).unwrap().lines().count(), 2);
+}
+
+/// An agent in Claude Code's place, as [`codex_in_session`] is in Codex's: its stream, a call through the MCP
+/// server named in `--mcp-config`, and its result at the end of its turn.
+fn claude_in_session(dir: &std::path::Path) -> PathBuf {
+    let program = dir.join("agent");
+    let script = format!(
+        r#"#!/bin/sh
+echo started >> '{0}/starts'
+printf '%s\n' "$@" > '{0}/args'
+url=$(printf '%s\n' "$@" | grep -o 'http://127.0.0.1:[0-9]*/mcp' | head -1)
+cat > '{0}/input'
+echo '{{"type":"stream_event","event":{{"type":"message_start","message":{{"usage":{{"input_tokens":10,"cache_read_input_tokens":3000,"cache_creation_input_tokens":0,"output_tokens":1}}}}}}}}'
+echo '{{"type":"stream_event","event":{{"type":"content_block_start","content_block":{{"type":"tool_use","name":"mcp__kleene__read"}}}}}}'
+echo '{{"type":"stream_event","event":{{"type":"message_delta","usage":{{"output_tokens":20}}}}}}'
+echo '{{"type":"stream_event","event":{{"type":"message_stop"}}}}'
+result=$(curl -s -X POST "$url" -H 'Content-Type: application/json' -d '{{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{{"name":"read","arguments":{{"path":"a.rs"}}}}}}')
+echo "$result" > '{0}/result'
+echo '{{"type":"stream_event","event":{{"type":"message_start","message":{{"usage":{{"input_tokens":50,"cache_read_input_tokens":3010,"cache_creation_input_tokens":0,"output_tokens":1}}}}}}}}'
+echo '{{"type":"stream_event","event":{{"type":"content_block_start","content_block":{{"type":"text","text":""}}}}}}'
+echo '{{"type":"stream_event","event":{{"type":"content_block_delta","delta":{{"type":"text_delta","text":"Read it."}}}}}}'
+echo '{{"type":"stream_event","event":{{"type":"message_delta","usage":{{"output_tokens":5}}}}}}'
+echo '{{"type":"stream_event","event":{{"type":"message_stop"}}}}'
+echo '{{"type":"result","subtype":"success","is_error":false,"result":"Read it."}}'
+"#,
+        dir.display()
+    );
+    std::fs::write(&program, script).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    program
+}
+
+#[test]
+fn claude_goes_on_in_one_turn_with_its_tokens_told_call_by_call() {
+    let tmp = tempfile::tempdir().unwrap();
+    let model = CliModel::new("claude:haiku").unwrap().with_program(claude_in_session(tmp.path()));
+    let tools = tools();
+    let mut messages = vec![json!({"role": "system", "content": "S"}), json!({"role": "user", "content": "read a.rs"})];
+    let first = ask(&model, &request(&messages, &tools)).0.unwrap();
+    assert_eq!(first.tool_calls.len(), 1, "{first:?}");
+    let args = std::fs::read_to_string(tmp.path().join("args")).unwrap();
+    assert!(args.contains("--allowedTools\nmcp__kleene\n"), "{args}");
+    let id = first.tool_calls[0].id.clone();
+    messages.push(json!({"role": "assistant", "content": "", "tool_calls": [
+        {"id": id, "type": "function", "function": {"name": "read", "arguments": "{\"path\":\"a.rs\"}"}}]}));
+    messages.push(json!({"role": "tool", "tool_call_id": id, "content": "fn a() {}"}));
+    let second = ask(&model, &request(&messages, &tools)).0.unwrap();
+    assert_eq!(second.content, "Read it.");
+    assert!(std::fs::read_to_string(tmp.path().join("result")).unwrap().contains("fn a() {}"));
+    assert_eq!(std::fs::read_to_string(tmp.path().join("starts")).unwrap().lines().count(), 1, "one process");
+    let (one, two) = (first.usage.unwrap(), second.usage.unwrap());
+    assert_eq!((one.prompt, one.cached, one.completion, one.estimated), (3010, Some(3000), 20, false));
+    assert_eq!((two.prompt, two.cached, two.completion), (3060, Some(3010), 5));
 }
