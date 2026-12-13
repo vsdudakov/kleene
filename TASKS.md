@@ -19,15 +19,16 @@ every change. Three tiers:
 | When | What | Time |
 | --- | --- | --- |
 | Every commit | `cargo test`, with the deterministic guarantee tests of stages 2–4 | minutes |
-| Every change of behaviour | `gate-quick` (29 cases: each kind of request, every guarantee, every recent breakage), `--runs 1 --parallel 8`, routed; a failed case is run again at once | about 10–15 min |
-| Accepting a stage | the full `gate`, `--runs 2 --parallel 8`, routed; the explicit-flow mode only at stages that change flows (4 and 6) | about an hour |
+| Every change of behaviour | `gate-quick` (29 cases: each kind of request, every guarantee, every recent breakage), `--runs 2 --parallel 4`, routed; a failed case is run again at once | about 10–15 min |
+| Accepting a stage | the full `gate`, `--runs 2 --parallel 4`, routed; the explicit-flow mode only at stages that change flows (4 and 6) | about an hour |
 
 The quick gate catches a change that breaks another request outright. A failure that comes and goes is left to
 the full gate and to the history in `verdict`.
 
 - [x] `bench/suites/gate-quick.toml` (a `pick` of the gate's cases).
-- [ ] Measure whether Codex holds `--parallel 8`: the same pass rate, and no more runs lost to infrastructure,
-  than at 4. If it does not, the times above are at 4.
+- [x] Measure whether Codex holds `--parallel 8`: it does not. The request's reading (30 s limit) timed out in 15 of
+  43 runs at 8 (gate-quick, 2026-12-13) against 5 of 170 at 4 (the baseline); every protected case lost there had
+  no advice. Gates run at `--parallel 4`, and a gate is compared only with one at the same concurrency.
 
 ### Stage 1: the gate (comes before any change)
 
