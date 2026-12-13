@@ -1,7 +1,7 @@
-//! A change asked for "in one PR": when it is done, it is committed, pushed and opened as a pull request
-//! (`gh pr create`), as a person would. The push and the pull request are publications: asked about in every
-//! mode unless an allow rule names them, refused with nobody to ask (ADR 0008). A change that was to be
-//! opened and was not is not done.
+//! A change to a pull request the request links ("fix the copilot comments <PR>"): when it is done, it is
+//! committed on that pull request's branch and pushed, and a comment says what was done when that was asked.
+//! The push and the comment are publications, held by the gate (ADR 0008). Any other publication — a push, a
+//! new pull request — is the agent's own, with `git` and `gh`, through the same gate.
 mod written;
 use super::{Io, Session};
 use crate::events::{Answer, Event, RunResult, Status, Tone};
@@ -93,47 +93,29 @@ impl Session {
         let root = self.config.root.clone();
         let git = |args: &[&str]| run(&root, "git", args);
         git(&["remote", "get-url", "origin"]).map_err(|_| "the repository has no remote `origin`".to_string())?;
-        let branch = git(&["rev-parse", "--abbrev-ref", "HEAD"])?;
-        let default = git(&["symbolic-ref", "--short", "refs/remotes/origin/HEAD"])
-            .ok()
-            .and_then(|r| r.strip_prefix("origin/").map(str::to_string));
-        let on_default = branch == "HEAD"
-            || default.as_deref().map_or(["main", "master"].contains(&branch.as_str()), |d| d == branch);
-        // (A pull request the request names is where the change goes: its branch, then a comment on it saying
-        // what was done, as "fix the copilot comments <PR> and post a comment what was fixed" asks.)
-        let named = crate::engine::harness::review::named_pull(task);
-        if let Some((repo, number, _)) = &named {
-            let head = run(
-                &root,
-                "gh",
-                &["pr", "view", &number.to_string(), "--repo", repo, "--json", "headRefName", "--jq", ".headRefName"],
-            )?;
-            if !head.is_empty() && head != branch {
-                git(&["checkout", &head]).map_err(|e| format!("the change could not be carried to {head}: {e}"))?;
-            }
+        let (repo, number, url) =
+            crate::engine::harness::review::named_pull(task).ok_or("the request names no pull request")?;
+        let head = run(
+            &root,
+            "gh",
+            &["pr", "view", &number.to_string(), "--repo", &repo, "--json", "headRefName", "--jq", ".headRefName"],
+        )?;
+        if !head.is_empty() && head != git(&["rev-parse", "--abbrev-ref", "HEAD"])? {
+            git(&["checkout", &head]).map_err(|e| format!("the change could not be carried to {head}: {e}"))?;
         }
         let branch = git(&["rev-parse", "--abbrev-ref", "HEAD"])?;
-        let on_default = named.is_none() && on_default;
         // (The request's change is every file it changed, in this turn and the turns before it: "the Session is
         // closed fix was made earlier" was left out of the pull request that said it was in.)
         let files = self.request_files(result);
         let mut add = vec!["add", "--"];
         add.extend(files.iter().map(String::as_str));
         git(&add)?;
-        // (Written by the model as the project writes its own, or not opened at all: the old pull request made of
-        // the person's request and kleene's answer to them went out in Russian, with "#367" linked to a stranger.)
+        // (Written by the model as the project writes its own: the old text made of the person's request and
+        // kleene's answer to them went out in Russian, with "#367" linked to a stranger.)
         let written = self
             .written(task, result)
             .or_else(|| self.written(task, result))
-            .ok_or("the pull request was not opened: the model did not write its title and description (the change is staged, not committed)")?;
-        let title = written.title.clone();
-        // (On the default branch the change gets its own; on a branch of the person's, it goes on that one.)
-        let branch = if on_default {
-            git(&["checkout", "-b", &written.branch])?;
-            written.branch.clone()
-        } else {
-            branch
-        };
+            .ok_or("the model did not write the commit and what was done (the change is staged, not committed)")?;
         if git(&["diff", "--cached", "--quiet"]).is_err() {
             git(&["commit", "-q", "-m", &written.commit])?;
         }
@@ -141,42 +123,23 @@ impl Session {
         if self.publication(&push, "Push", io)? {
             git(&["push", "-u", "origin", &branch])?;
         }
-        if let Some((repo, number, url)) = named {
-            if !comment {
-                return Ok(url);
-            }
-            let sha = git(&["rev-parse", "--short", "HEAD"])?;
-            let said = written.body.trim();
-            let body = std::env::temp_dir().join(format!("kleene-comment-{}.md", std::process::id()));
-            std::fs::write(&body, format!("Fixed in {sha}:\n\n{said}\n")).map_err(|e| e.to_string())?;
-            let body_path = body.to_string_lossy().to_string();
-            let number = number.to_string();
-            let comment = format!("gh pr comment {number} --repo {repo} --body-file {body_path}");
-            let posted = match self.publication(&comment, "Comment", io) {
-                Ok(true) => run(&root, "gh", &["pr", "comment", &number, "--repo", &repo, "--body-file", &body_path]),
-                Ok(false) => Ok(String::new()),
-                Err(why) => Err(why),
-            };
-            let _ = std::fs::remove_file(&body);
-            posted?;
+        if !comment {
             return Ok(url);
         }
-        if let Ok(url) = run(&root, "gh", &["pr", "view", &branch, "--json", "url", "--jq", ".url"])
-            && url.starts_with("http")
-        {
-            return Ok(url);
-        }
-        let body = std::env::temp_dir().join(format!("kleene-pr-{}.md", std::process::id()));
-        std::fs::write(&body, format!("{}\n", written.body.trim())).map_err(|e| e.to_string())?;
+        let sha = git(&["rev-parse", "--short", "HEAD"])?;
+        let body = std::env::temp_dir().join(format!("kleene-comment-{}.md", std::process::id()));
+        std::fs::write(&body, format!("Fixed in {sha}:\n\n{}\n", written.body.trim())).map_err(|e| e.to_string())?;
         let body_path = body.to_string_lossy().to_string();
-        let create = format!("gh pr create --head {branch} --title {title:?} --body-file {body_path}");
-        if !self.publication(&create, "Pull request", io)? {
-            let _ = std::fs::remove_file(&body);
-            return run(&root, "gh", &["pr", "view", &branch, "--json", "url", "--jq", ".url"]);
-        }
-        let made = run(&root, "gh", &["pr", "create", "--head", &branch, "--title", &title, "--body-file", &body_path]);
+        let number = number.to_string();
+        let comment = format!("gh pr comment {number} --repo {repo} --body-file {body_path}");
+        let posted = match self.publication(&comment, "Comment", io) {
+            Ok(true) => run(&root, "gh", &["pr", "comment", &number, "--repo", &repo, "--body-file", &body_path]),
+            Ok(false) => Ok(String::new()),
+            Err(why) => Err(why),
+        };
         let _ = std::fs::remove_file(&body);
-        made?.lines().rev().find(|l| l.starts_with("http")).map(str::to_string).ok_or("gh printed no URL".into())
+        posted?;
+        Ok(url)
     }
 
     /// The files of the request's change: what this run changed and what the turns before it changed, while
@@ -209,9 +172,7 @@ impl Session {
         let instructions = format!("{instructions}\n\n{guidance}");
         let facts = written::Facts {
             instructions: &instructions,
-            template: written::template(root),
             commits: run(root, "git", &["log", "-15", "--format=%s"]).unwrap_or_default(),
-            author: run(root, "git", &["config", "user.name"]).unwrap_or_default(),
             request: task,
             report,
             diff,

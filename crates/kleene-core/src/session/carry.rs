@@ -32,15 +32,15 @@ impl Session {
             && self.library.flow_names().iter().any(|n| n == "chat")
     }
 
-    /// Whether the work `flow` does on `task` ends in a pull request: a change the reading of the request says is
-    /// to be posted, or one to a pull request the request links. Never a word of the request read in code
-    /// (ADR 0012, stage 5): with no reading, the agent opens one itself with `gh`, through the gate, if asked.
+    /// Whether the work `flow` does on `task` goes to a pull request the request links: it is made on that pull
+    /// request's branch and pushed there. Any other publication asked for — a push, a new pull request, to
+    /// whatever branch the person named — is the agent's to do with `git` and `gh`, through the gate: kleene's
+    /// own step pushed its own branch where "push to main and open a PR" was asked, and left main unpushed
+    /// when the pull request was refused (ADR 0012, stage 6).
     pub(super) fn goes_to_a_pull_request(&self, flow: &str, task: &str) -> bool {
         let change =
             matches!(flow, "fix" | "implement") || self.request.intent == Some(crate::config::TaskIntent::Change);
-        let asked = matches!(self.request.publish, crate::engine::Publish::Asked);
-        let named = crate::engine::harness::review::named_pull(task).is_some();
-        change && (asked || named)
+        change && crate::engine::harness::review::named_pull(task).is_some()
     }
 
     /// A request done by the general agent from the start: one budget, the change counted from `base`, done only
@@ -141,7 +141,7 @@ impl Session {
             }
         };
         if pull {
-            request.push_str("\n\n(kleene opens the pull request from your change when you are done: make the change and check it; do not commit, push or open the pull request yourself.)");
+            request.push_str("\n\n(kleene commits your change on the pull request's branch and pushes it when you are done: make the change and check it; do not commit or push it yourself.)");
         }
         let helpers: Vec<String> =
             self.library.flow_names().into_iter().filter(|n| HELPERS.contains(&n.as_str())).collect();
