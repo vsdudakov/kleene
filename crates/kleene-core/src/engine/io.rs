@@ -61,12 +61,20 @@ pub struct Permissions {
     /// The strongest refusal of the current request that was the person's, their rules', or nobody's to
     /// give: what a stop of the request is, rather than kleene's own failure (ADR 0010).
     pub refused: Option<crate::events::StopKind>,
+    /// The publications refused in the current request, by effect (ADR 0012, stage 3).
+    pub refusals: crate::effects::Refusals,
 }
 
 impl Permissions {
     fn refuse(&mut self, kind: crate::events::StopKind, why: String) -> Admission {
         self.refused = self.refused.max(Some(kind));
         Admission::Refuse(why)
+    }
+
+    /// Refuses `command`, and when it publishes, what it publishes for the rest of the request, by any command.
+    fn refuse_publishing(&mut self, kind: crate::events::StopKind, why: String, command: &str) -> Admission {
+        self.refusals.add(command);
+        self.refuse(kind, why)
     }
 }
 
@@ -132,6 +140,28 @@ impl Asker<'_> {
                 "Not done again: {done}. It is already published; say so, and do not repeat it in other words."
             ));
         }
+        // (A refusal is of what a command does: a pull request refused is not opened through `gh api`, `curl` or
+        // a script either, and a deny rule for one way to publish denies the others. ADR 0012, stage 3.)
+        let classes = if spec.effect == Effect::Execute {
+            crate::effects::classes(command)
+        } else {
+            std::collections::BTreeSet::new()
+        };
+        if !classes.is_empty() {
+            if let Some(refusal) = self.permissions.refusals.covering(&classes) {
+                return Admission::Refuse(format!(
+                    "Not run: {refusal} was refused earlier in this request, and it is not done by this command or \
+                     any other. Say that it was not done."
+                ));
+            }
+            if self.permissions.rules.denies_effect(&spec.label, &classes) {
+                return self.permissions.refuse_publishing(
+                    RuleDenied,
+                    format!("Denied by a permission rule for this kind of publication: {title}."),
+                    command,
+                );
+            }
+        }
         if let Some(settled) = self.settled(spec, title, args) {
             return settled;
         }
@@ -184,7 +214,8 @@ impl Asker<'_> {
         }
         let rule = self.permissions.rules.decide(&spec.label, subject.trim());
         if rule == Some(false) {
-            return Some(self.permissions.refuse(RuleDenied, format!("Denied by a permission rule: {title}.")));
+            let why = format!("Denied by a permission rule: {title}.");
+            return Some(self.permissions.refuse_publishing(RuleDenied, why, &command));
         }
         let operation = match spec.effect {
             Effect::Change => Operation::File(args.get("path").and_then(Value::as_str).unwrap_or_default()),
@@ -241,9 +272,13 @@ impl Asker<'_> {
         let answer = self.io.answer(id);
         *self.waited += asked.elapsed();
         match answer {
-            Answer::Text { .. } if crate::authority::publication_command(&command) => self
-                .permissions
-                .refuse(Refused, "Publication requires an explicit affirmative permission answer".into()),
+            Answer::Text { .. } if crate::authority::publication_command(&command) => {
+                self.permissions.refuse_publishing(
+                    Refused,
+                    "Publication requires an explicit affirmative permission answer".into(),
+                    &command,
+                )
+            }
             Answer::Yes | Answer::Text { .. } => Admission::Allow,
             Answer::Always => {
                 if spec.effect == Effect::Execute {
@@ -273,12 +308,13 @@ impl Asker<'_> {
             {
                 self.permissions.refuse(NoOneToAsk, say)
             }
-            Answer::No { say } => self.permissions.refuse(
+            Answer::No { say } => self.permissions.refuse_publishing(
                 Refused,
                 match say.filter(|s| !s.trim().is_empty()) {
                     Some(say) => format!("The person said no, and: {say}"),
                     None => "The person said no. Stop and wait for what they say next.".into(),
                 },
+                &command,
             ),
         }
     }
@@ -390,6 +426,80 @@ mod tests {
         let read = spec("Read", Effect::Observe, "path");
         assert_eq!(admit(Mode::Plan, &[], Some(&mine), true, &read, &a), (Admission::Allow, 0));
     }
+    /// The gate's answer to a command, against these permissions as earlier calls left them; and whether the
+    /// person was asked (the fake person says no).
+    fn command(permissions: &mut Permissions, command: &str) -> (bool, usize) {
+        let mut io = FakeIo { mode: Mode::Auto, asked: 0 };
+        let (mut next_id, mut waited, mut access, interrupt) = (0, Duration::ZERO, Free, Interrupt::default());
+        let mut log = |_: &Event| {};
+        let mut asker = Asker {
+            io: &mut io,
+            permissions,
+            next_id: &mut next_id,
+            waited: &mut waited,
+            read_only: false,
+            scope: None,
+            access: &mut access,
+            interrupt: &interrupt,
+            root: &std::env::temp_dir(),
+            log: &mut log,
+        };
+        let shell = spec("Shell", Effect::Execute, "command");
+        let admitted = asker.admit(&shell, "t", &json!({ "command": command })) == Admission::Allow;
+        (admitted, io.asked)
+    }
+
+    fn with_rules(allow: &[&str], deny: &[&str]) -> Permissions {
+        let rule = |p: &&str| Rule { tool: "Shell".into(), pattern: Some((*p).into()) };
+        let rules = Rules {
+            allow: allow.iter().map(rule).collect(),
+            deny: deny.iter().map(rule).collect(),
+            ..Rules::default()
+        };
+        Permissions { rules, ..Permissions::default() }
+    }
+
+    #[test]
+    fn a_pull_request_the_person_refused_is_not_opened_by_another_command_and_a_push_allowed_apart_goes_ahead() {
+        let mut p = with_rules(&["gh api -X POST:*", "git push:*"], &[]);
+        assert_eq!(command(&mut p, "gh pr create --fill"), (false, 1), "asked, and the person says no");
+        let api = "gh api -X POST repos/acme/api/pulls -f head=fix -f base=main";
+        assert_eq!(
+            command(&mut p, api),
+            (false, 0),
+            "a rule allows `gh api -X POST`, but the pull request was refused"
+        );
+        assert_eq!(command(&mut p, "sh -c 'gh pr create --fill'"), (false, 0));
+        assert_eq!(command(&mut p, "curl -X POST https://api.github.com/repos/acme/api/pulls -d '{}'"), (false, 0));
+        assert_eq!(command(&mut p, "git push origin fix"), (true, 0), "a push is another effect");
+        // (A session working for the same request — a worktree, a helper — holds the same refusals.)
+        let mut helper = p.clone();
+        assert_eq!(command(&mut helper, api), (false, 0));
+        // A new request begins with none.
+        p.refusals.clear();
+        assert_eq!(command(&mut p, api), (true, 0));
+    }
+
+    #[test]
+    fn a_deny_rule_for_one_way_to_publish_denies_the_others_and_not_another_effect() {
+        let mut p = with_rules(&["gh api -X POST:*", "git push:*"], &["gh pr create:*"]);
+        let api = "gh api -X POST repos/acme/api/pulls -f head=fix -f base=main";
+        assert_eq!(command(&mut p, api), (false, 0));
+        assert_eq!(p.refused, Some(crate::events::StopKind::RuleDenied));
+        assert_eq!(command(&mut p, "git push origin fix"), (true, 0));
+        assert_eq!(command(&mut p, "gh api repos/acme/api/pulls/7/comments"), (true, 0), "reading is no publication");
+    }
+
+    #[test]
+    fn a_refused_publication_whose_effect_cannot_be_told_refuses_every_publication() {
+        let mut p = with_rules(&[], &[]);
+        assert_eq!(command(&mut p, "git push origin $(git branch --show-current)"), (false, 1));
+        p.rules = with_rules(&["git push:*", "gh pr comment:*"], &[]).rules;
+        assert_eq!(command(&mut p, "git push origin main"), (false, 0));
+        assert_eq!(command(&mut p, "gh pr comment 7 --body hi"), (false, 0));
+        assert_eq!(command(&mut p, "git status"), (true, 0));
+    }
+
     #[test]
     fn auto_and_a_general_shell_rule_do_not_grant_publication_the_person_is_asked() {
         let shell = spec("Shell", Effect::Execute, "command");

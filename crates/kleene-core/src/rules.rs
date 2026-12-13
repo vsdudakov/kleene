@@ -98,6 +98,18 @@ impl Rules {
         self.allow.iter().any(|r| r.matches(label, subject)).then_some(true)
     }
 
+    /// Whether a deny rule refuses a kind of publication these classes make: `Shell(gh pr create:*)` denies a
+    /// pull request opened through `gh api` or `curl` too, and a command whose effect cannot be told.
+    pub fn denies_effect(&self, label: &str, classes: &std::collections::BTreeSet<crate::effects::Class>) -> bool {
+        self.deny.iter().any(|rule| {
+            same_tool(&rule.tool, label)
+                && rule.pattern.as_deref().is_some_and(|pattern| {
+                    let denied = crate::effects::classes(pattern.strip_suffix(":*").unwrap_or(pattern));
+                    denied.iter().any(|class| crate::effects::Refusal::Class(*class).covers(classes))
+                })
+        })
+    }
+
     /// A broad Shell allow rule is not an explicit publication grant.
     ///
     /// A command of several parts (`git commit -m x && git push`) is allowed when each of its publications is,

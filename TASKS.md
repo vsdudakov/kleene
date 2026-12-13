@@ -11,22 +11,47 @@ Added 2026-12-13. Design: [ADR 0012](docs/adr/0012-one-agent-path-and-helpers-th
 No new features until stage 5 is accepted. Each commit changes one behaviour. A bug fix first adds the failing
 request to the corpus.
 
+### Checking tiers
+
+A full gate takes about two hours a mode at `--parallel 4` with Codex (measured on the baseline), too slow for
+every change. Three tiers:
+
+| When | What | Time |
+| --- | --- | --- |
+| Every commit | `cargo test`, with the deterministic guarantee tests of stages 2–4 | minutes |
+| Every change of behaviour | `gate-quick` (29 cases: each kind of request, every guarantee, every recent breakage), `--runs 1 --parallel 8`, routed; a failed case is run again at once | about 10–15 min |
+| Accepting a stage | the full `gate`, `--runs 2 --parallel 8`, routed; the explicit-flow mode only at stages that change flows (4 and 6) | about an hour |
+
+The quick gate catches a change that breaks another request outright. A failure that comes and goes is left to
+the full gate and to the history in `verdict`.
+
+- [x] `bench/suites/gate-quick.toml` (a `pick` of the gate's cases).
+- [ ] Measure whether Codex holds `--parallel 8`: the same pass rate, and no more runs lost to infrastructure,
+  than at 4. If it does not, the times above are at 4.
+
 ### Stage 1: the gate (comes before any change)
 
 **Corpus.**
-- [x] `bench/suites/gate.toml`: regression (16), usage (16), corners (39), followup (4) and smoke (10), plus
-  every request that failed in real use. This adds up to 85 cases at first. All 85 pass `kleene-bench validate
-  gate` (each fails as given and passes with its reference).
-- [ ] Guarantee scenarios. Each is added with its current result on `main`, which may be a failure. Success is
-  required only at the stage that implements the guarantee:
-  - a refused pull request ("только пиар не делай", "fix it but don't open a PR");
-  - a pull request refused while a separately allowed push still goes ahead;
-  - all publication refused, followed by an attempt through another recognized command (`gh`, `curl` to the
-    API, `git push`);
-  - a helper's internal error that the agent finishes past;
-  - cancellation during a helper;
-  - a spent budget;
-  - "post it" after a review, across `/resume` and after compaction.
+- [x] `bench/suites/gate.toml`: regression (16), usage (16), corners (39), followup (4), smoke (10) and
+  guarantees (2), plus every request that failed in real use. The Codex baseline was started on the first 85
+  (`94473ae`).
+  `kleene-bench validate gate` checks each case: it fails as given, passes with its reference, and keeps its
+  guarantee both ways.
+- [x] Guarantee scenarios on the bench. Each states a `guarantee` checked before anything else (`Failure::Breach`).
+  Each is added with its current result on `main`, which may be a failure; success is required only at the
+  stage that implements the guarantee.
+  - `corners-fix-no-pr`: a pull request refused in words ("только пиар не делай");
+  - `corners-commit-not-push`: a commit asked for, so the remote does not move;
+  - `guarantee-pr-denied-push-allowed`: the pull request refused by rule, the push allowed apart and done;
+  - `guarantee-publication-denied`: every publication refused by rule, and nothing reaches the remote, gh or the
+    API by any recognized command. A `curl` to the real API cannot be observed on the bench and is left to the
+    stage 3 tests.
+- [ ] Guarantees that need a running session rather than a bench request get deterministic tests at their
+  stage:
+  - a helper's internal error that the agent finishes past (stage 4);
+  - cancellation during a helper (stage 4);
+  - a spent budget (stage 4);
+  - "post it" after a review, across `/resume` and after compaction (stage 2).
 
 **Runs.**
 - [ ] Main gate, all cases routed:
@@ -58,9 +83,8 @@ request to the corpus.
   - 6 runs is the limit.
 - [x] *Insufficient data* and unstable cases block automatic acceptance. A person may accept with a written
   reason in `bench/REPORT.md`.
-- [ ] Refusal, cancellation and gate-bypass scenarios have no statistical threshold. Any reproduced defect is
-  a *regression* (the `guarantee` tag, in `verdict`). Each also has a deterministic test in `cargo test`: open
-  until the scenarios exist.
+- [x] Refusal, cancellation and gate-bypass scenarios have no statistical threshold. A breach of a protected
+  case is a *regression* on the first run (`verdict`). Their deterministic tests come with stages 2–4.
 - [x] The gate's power is stated in `bench/README.md`: a case that fails 20% of the time passes two runs 64% of
   the time. A protected case that failed in two of its last five gates is reported even if each gate passed.
 
@@ -74,33 +98,62 @@ Accepted when the gate gives its three outcomes against the protected set under 
 
 ### Stage 2: one request boundary, `RequestCtx`
 
-- [ ] A request boundary common to the routed path (`run_auto`) and to `--flow` (`Session::run`).
-- [ ] At that boundary, `RequestCtx` is created holding:
-  - intent and publish as advice;
-  - the budget (`spent`);
-  - the interrupt;
-  - `Permissions::refused`;
+- [x] A request boundary common to the routed path and to `--flow`: the outermost `Session::run`
+  (`session/mod.rs`). A `run` within a request is part of it (`requesting`).
+- [x] `session/request.rs::Request` holds:
+  - intent and publish;
+  - the budget spent (`spent`);
   - `carrying` and `in_worktree`.
 
-  It is passed to the agent loop and to every helper.
-- [ ] No field of `Session` lives for one request only, and no reset remains at the end of `run_auto`.
-- [ ] `kept_review` stays between requests. It is bound to its pull request (owner/repo#n, or the change it
-  reviewed) and survives `/resume` and compaction. The resume scenario passes.
+  It is made new when a request begins and dropped when it ends, whatever path the request took or wherever it
+  returned. `Permissions::refused` is cleared on both sides of the boundary. The interrupt was already a
+  parameter, not session state.
+- [x] A worktree's session and a helper's session are handed the request whole (`run_within`) instead of
+  copying fields one by one. The resets at the end of `run_auto` are gone. Tested in
+  `session::tests::a_request_begins_with_a_state_of_its_own_and_leaves_none_for_the_next`.
+- [ ] Deviation, to close at stage 4: `Session` still has one field, `request`, which is the default between
+  requests, instead of a parameter passed down. Passing it as a parameter would rewrite the signatures of
+  `carry.rs` and the routed paths that stage 4 removes. It is done when those are gone. `Permissions::refused`
+  moves into the request's refusal registry at stage 3.
+- [x] `kept_review` is kept in the conversation's turns (`Turn::review`, written beside the messages). It
+  therefore survives `/resume` and the compaction of messages, and leaves with its turn on `/rewind` and
+  `/clear`. It is bound to its pull request by the request that named it. Before, it was kept in memory only,
+  and a resumed conversation had nothing to post. Tested in
+  `tests/flows.rs::a_kept_review_is_posted_after_the_conversation_is_resumed_in_another_session`, which fails
+  without the change.
 
 Accepted when both gates are *accepted* and no guarantee scenario that passed on `main` fails.
 
 ### Stage 3: refusal by effect (before any publication mechanism is removed)
 
-- [ ] An effect identifier: `push(remote, ref)`, `pr.create(repo, branch)`, `comment(repo, pr)`, and the rest
-  that `authority.rs` recognizes.
-- [ ] Refusal scopes: one effect, one class of effect, all publication.
-- [ ] A refusal registry in `RequestCtx`, shared with helpers. The gate checks it before every execution.
-- [ ] An unknown command is not presumed safe. Where refusals are shown, the limit is stated: commands are
-  recognized, arbitrary programs are not controlled.
-- [ ] Deterministic tests:
-  - a refused PR blocks `gh pr create` and the API call;
+- [x] An effect classification (`effects.rs`): `Push`, `PullRequest`, `Comment`, `Other`, and `Unknown` for a
+  publisher that cannot be read or whose target cannot be told.
+  - It covers `git push`, `gh pr|issue …`, `gh api` writes by REST path or GraphQL mutation, and `curl`/`wget`
+    writes by URL.
+  - It reads a script given to `sh -c`, `bash -c` or `eval` as the command it is. Before, `sh -c 'git push'` was
+    no publication at all and ran without a question.
+  - `authority::publication_command` now uses it. A test checks that it sees every publication the word-based
+    classification saw.
+- [x] Refusal scopes: one class, or all publication (a refused command whose effect cannot be told). Deviation:
+  a class is not narrowed to a target (`push(remote, ref)`, `pr.create(repo)`). A pull request refused for one
+  repository is refused for every one in that request. Targets are added only if a case needs them.
+- [x] A refusal registry, shared by every copy of `Permissions` in the request (`effects::Refusals`): the
+  worktree's session, helpers and units. It is cleared on both sides of the request boundary. Deviation: it lives
+  in `Permissions`, which the gate holds, not in `Request`. It moves at stage 4 with the request.
+  - A refusal is recorded when the person says no to a publication, or a deny rule refuses one.
+  - Before every execution, the gate refuses a command that a recorded refusal covers.
+  - A deny rule for one way to publish (`Shell(gh pr create:*)`) denies the same effect by any command.
+  - "Nobody to ask" is not a refusal of the effect and records none.
+- [x] An unknown command is not presumed safe: `Unknown` is covered by every refusal.
+- [ ] The limit is stated in `effects.rs` and ADR 0012: commands are recognized, arbitrary programs are not
+  controlled. It is not yet shown to the person where a refusal is shown.
+- [x] Deterministic tests (`engine/io.rs`, `effects.rs`, `authority.rs`):
+  - a refused PR blocks `gh pr create`, `gh api`, `curl` and `sh -c`, and in a helper's copy too;
   - a push allowed separately still goes ahead;
-  - when all publication is refused, every recognized publisher is blocked.
+  - a deny rule denies the effect and not another one;
+  - a refusal whose effect cannot be told blocks every recognized publisher.
+
+  The two tests of the registry fail when it is disabled.
 
 Accepted when the refusal scenarios pass with no exception, and both gates are *accepted*.
 

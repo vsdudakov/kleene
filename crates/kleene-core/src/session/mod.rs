@@ -378,10 +378,12 @@ impl Session {
         // (A request of its own: whatever an earlier one refused or set is not this one's, and nothing of this
         // one is left for the next.)
         self.permissions.refused = None;
+        self.permissions.refusals.clear();
         self.request = request::Request::default();
         let (result, _) = self.run_within(request::Request::default(), flow_name, task, io, interrupt);
         self.request = request::Request::default();
         self.permissions.refused = None;
+        self.permissions.refusals.clear();
         result
     }
 

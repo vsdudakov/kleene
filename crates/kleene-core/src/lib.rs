@@ -31,6 +31,7 @@ pub mod code_index;
 pub mod commands;
 pub mod config;
 pub mod conversation;
+pub mod effects;
 pub mod engine;
 pub mod events;
 pub mod flow;

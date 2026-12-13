@@ -52,7 +52,7 @@ pub fn control_path(path: &str) -> bool {
     path.split('/').any(|part| [".git", ".kleene", ".slm"].contains(&part))
 }
 /// Whether `gh api …` (its words after `gh`) changes something.
-fn gh_api_writes(words: &[String]) -> bool {
+pub(crate) fn gh_api_writes(words: &[String]) -> bool {
     let mut words = words.iter().map(String::as_str).peekable();
     while let Some(word) = words.next() {
         let method = if let Some(m) =
@@ -83,6 +83,12 @@ fn gh_api_writes(words: &[String]) -> bool {
 }
 
 pub fn publication_command(command: &str) -> bool {
+    !crate::effects::classes(command).is_empty()
+}
+
+/// The classification `effects.rs` replaced, kept for its tests' comparison only.
+#[cfg(test)]
+fn publication_command_by_words(command: &str) -> bool {
     let Some(parts) = crate::tools::read_only::parts(command) else {
         // Conservative handling of shell wrappers/substitutions containing known publishers.
         static PUBLISHER: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
@@ -147,6 +153,42 @@ mod tests {
             }
             .display();
             assert_eq!(LocalOnly.decide(Operation::Command(&wrapper)), Decision::NeedsPublication, "{wrapper}");
+        }
+    }
+
+    #[test]
+    fn the_effect_classification_sees_every_publication_the_word_one_saw_and_scripts_given_to_a_shell() {
+        let commands = [
+            "git push origin main",
+            "git -C backend push --force-with-lease",
+            "git commit -qm x && git push",
+            "gh pr create --fill",
+            "gh pr comment 7 --body-file r.md",
+            "gh pr merge 7 --squash",
+            "gh issue create -t x",
+            "gh release upload v1 a.tgz",
+            "gh api -X POST repos/acme/api/issues/7/comments -f body=hi",
+            "gh api repos/acme/api/pulls -f title=x",
+            "gh api graphql -f query=q",
+            "curl -XPOST https://example.invalid",
+            "curl --data body https://example.invalid",
+            "curl -T a.tgz https://example.invalid",
+            "wget --post-data=body https://example.invalid",
+            "git send-email a.patch",
+            "git push $(git rev-parse --abbrev-ref HEAD)",
+            "gh pr view 7",
+            "git status",
+            "gh api repos/acme/api/pulls/7/comments",
+            "curl https://example.invalid",
+        ];
+        for command in commands {
+            if publication_command_by_words(command) {
+                assert!(publication_command(command), "{command}");
+            }
+        }
+        // (Read as words, these were no publication: `git push` was one argument to `sh`.)
+        for script in ["sh -c 'git push origin main'", "bash -lc 'gh pr create --fill'"] {
+            assert!(!publication_command_by_words(script) && publication_command(script), "{script}");
         }
     }
 
