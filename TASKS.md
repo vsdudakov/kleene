@@ -5,7 +5,172 @@ are tracked separately. An unchecked acceptance gate remains open even when its
 implementation is in `main`. Historical measurements are in
 [bench/REPORT.md](bench/REPORT.md); earlier task lists remain in Git history.
 
-## Current priority: a valid baseline for the current workflows
+## Current priority: one agent path, helpers that cannot hurt (ADR 0012)
+
+Added 2026-12-13. Design: [ADR 0012](docs/adr/0012-one-agent-path-and-helpers-that-cannot-hurt.md).
+No new features until stage 5 is accepted. Each commit changes one behaviour. A bug fix first adds the failing
+request to the corpus.
+
+### Stage 1: the gate (comes before any change)
+
+**Corpus.**
+- [ ] `bench/suites/gate.toml`: regression (16), usage (16), corners (39), followup (4) and smoke (10), plus
+  every request that failed in real use. This adds up to 85 cases at first.
+- [ ] Guarantee scenarios. Each is added with its current result on `main`, which may be a failure. Success is
+  required only at the stage that implements the guarantee:
+  - a refused pull request ("только пиар не делай", "fix it but don't open a PR");
+  - a pull request refused while a separately allowed push still goes ahead;
+  - all publication refused, followed by an attempt through another recognized command (`gh`, `curl` to the
+    API, `git push`);
+  - a helper's internal error that the agent finishes past;
+  - cancellation during a helper;
+  - a spent budget;
+  - "post it" after a review, across `/resume` and after compaction.
+
+**Runs.**
+- [ ] Main gate, all cases routed:
+  `kleene-bench run gate --agent kleene-process:flow=auto --runs 2 --parallel 4`.
+- [ ] Separate explicit-flow check: the same suite without `flow=auto` (each case's own `--flow`).
+- [ ] Every run records:
+  - the commit SHA;
+  - the model and endpoint;
+  - its settings;
+  - the corpus version (the commit of `bench/suites` and `bench/harness`);
+  - the grader's version;
+  - the concurrency;
+  - the raw results.
+
+  With `--parallel 4`, median and p90 describe work under load and are compared only at the same concurrency.
+
+**Outcomes.** `scripts/gate.sh` returns one of three outcomes: *accepted*, *regression* or *insufficient data*.
+- [ ] Per run: `2/2` stable pass, `1/2` unstable, `0/2` fail. An infrastructure error or a missing result makes
+  the run incomplete, which gives *insufficient data*.
+- [ ] Protected set: `bench/protected.toml` is a history kept apart from the runs. It lists every case that was
+  `2/2` in any accepted run, together with that run. A case leaves the set only by an explicit entry with a
+  reason.
+- [ ] Re-check of a protected case that failed in the candidate's two runs:
+  - the reference (the last accepted version) and the candidate are each brought to 6 runs under the same
+    conditions;
+  - the case is a *regression* if the candidate fails at least 2 more times than the reference;
+  - any other candidate failure gives *insufficient data* (0/6 against 1/6 may still be a real regression);
+  - 6 runs is the limit.
+- [ ] *Insufficient data* and unstable cases block automatic acceptance. A person may accept with a written
+  reason in `bench/REPORT.md`.
+- [ ] Refusal, cancellation and gate-bypass scenarios have no statistical threshold. Any reproduced defect is
+  a *regression*. Each also has a deterministic test in `cargo test`.
+- [ ] The gate's power is stated in `bench/README.md`: a case that fails 20% of the time passes two runs 64% of
+  the time. A protected case that failed in two of its last five gates is reported even if each gate passed.
+
+**Baselines.**
+- [ ] Baseline of `main` on both gates, written to `bench/REPORT.md`.
+- [ ] Weak-model baseline: usage and corners routed, on one fixed configuration (gpt-6-luna, with its settings
+  recorded), with the chooser and without it, artifacts kept. Until this baseline exists, 15/16 is a target
+  and not a threshold.
+
+Accepted when the gate gives its three outcomes against the protected set under recorded conditions.
+
+### Stage 2: one request boundary, `RequestCtx`
+
+- [ ] A request boundary common to the routed path (`run_auto`) and to `--flow` (`Session::run`).
+- [ ] At that boundary, `RequestCtx` is created holding:
+  - intent and publish as advice;
+  - the budget (`spent`);
+  - the interrupt;
+  - `Permissions::refused`;
+  - `carrying` and `in_worktree`.
+
+  It is passed to the agent loop and to every helper.
+- [ ] No field of `Session` lives for one request only, and no reset remains at the end of `run_auto`.
+- [ ] `kept_review` stays between requests. It is bound to its pull request (owner/repo#n, or the change it
+  reviewed) and survives `/resume` and compaction. The resume scenario passes.
+
+Accepted when both gates are *accepted* and no guarantee scenario that passed on `main` fails.
+
+### Stage 3: refusal by effect (before any publication mechanism is removed)
+
+- [ ] An effect identifier: `push(remote, ref)`, `pr.create(repo, branch)`, `comment(repo, pr)`, and the rest
+  that `authority.rs` recognizes.
+- [ ] Refusal scopes: one effect, one class of effect, all publication.
+- [ ] A refusal registry in `RequestCtx`, shared with helpers. The gate checks it before every execution.
+- [ ] An unknown command is not presumed safe. Where refusals are shown, the limit is stated: commands are
+  recognized, arbitrary programs are not controlled.
+- [ ] Deterministic tests:
+  - a refused PR blocks `gh pr create` and the API call;
+  - a push allowed separately still goes ahead;
+  - when all publication is refused, every recognized publisher is blocked.
+
+Accepted when the refusal scenarios pass with no exception, and both gates are *accepted*.
+
+### Stage 4: one path (after the guarantees are moved)
+
+- [ ] Before anything is removed, each guarantee is moved and tested:
+
+  | Guarantee | Existing test | Needed |
+  | --- | --- | --- |
+  | One budget across advice, agent, helpers and acceptance | `tests/carry.rs::a_spent_budget_is_a_stop_of_its_own_and_not_a_new_run` | a new test with a helper and advice inside the budget |
+  | Cancellation | `tests/carry.rs::a_stop_during_the_hand_off_is_the_persons_stop` | a new test for cancellation inside a helper |
+  | A refusal is never carried on | `tests/carry.rs::the_persons_no_is_not_carried_on` | moved onto the single path |
+  | Acceptance checks the final files | `tests/carry.rs::an_agent_that_says_done_having_done_nothing_is_held_to_the_checks`, `::open_work_the_agent_says_done_without_doing_is_not_done` | moved |
+  | What a self-review left open is reviewed again | none found | new |
+  | No publication twice | `publication.rs::a_push_is_known_by_its_commit_on_the_remote_not_by_its_words` (push only) | new for pull request and comment |
+  | Exactly one final event (`pull::HoldEnd`) | partly, `tests/carry.rs::a_workflow_is_a_tool_the_general_agent_runs_and_reads_back` | a new test that counts `RunFinished` events |
+  | The request's result: diff from the snapshot, `before`, checks, open findings, stats, every failure reason (replaces `combine`) | none | new |
+  | The helper's context: the original request for the review's target, the PR's worktree, the shared write lease, permissions across calls (today `carry::Helpers`) | none | new |
+
+- [ ] The chooser gives advice in the agent's first message. A failed chooser means no advice, not an error.
+  A cancellation or a spent shared budget during the choice ends the request.
+- [ ] `aside` moves to the voice frontend. `--flow` still leads.
+- [ ] Removed:
+  - the chooser branches of `run_auto`;
+  - `goes_straight_to_the_agent`;
+  - `carry_on`, `combine` and `handover`;
+  - `Config::general_agent` and `Config::choose_by_model`.
+
+Accepted when:
+- both gates are *accepted*;
+- no protected case is lost on the weak-model baseline;
+- the tests in the table pass.
+
+If advice falls short, the advice is improved; routing is not restored.
+
+### Stage 5: no reading of the person's language in code
+
+- [ ] Removed:
+  - `session/pull.rs::asks_for_one`;
+  - `project/context.rs::asks_for_change`, `asks_for_operation`, `asks_for_audit` and their verb lists;
+  - `languages/checks.rs::requests_build_repair`.
+- [ ] A pull request, push or comment is an ordinary `gh`/`git` call through the gate. The person's refusal
+  reaches the refusal registry from stage 3.
+
+Accepted when `rg 'asks_for_|requests_build_repair' crates` finds nothing, both gates are *accepted*, and the
+refusal scenarios pass.
+
+### Stage 6: helpers, after an inventory
+
+- [ ] Inventory table in this file. For each row: the part, whether it is a candidate, its suite, and the win
+  criterion fixed before its run.
+  - Candidates are the 19 flows except `chat`, `plain`, `aside`, `reply` and `explore`:
+    - developer: review, self-review, fix, implement, spike;
+    - services: git, service;
+    - artist: bake, model3d, optimize, picture, render, texture, unity.
+  - The pull request step (`session/pull.rs`) and worktrees (`session/worktree.rs`) are session mechanisms
+    and get rows of their own.
+- [ ] Each candidate becomes a tool returning `HelperResult { outcome, result }`, where `outcome` is `Done`,
+  `Failed`, `Refused(effect, scope)`, `Cancelled` or `Budget`. The partial `result` is kept on every outcome.
+- [ ] A paired A/B for each candidate: `kleene-bench pair` on its suite, agent with the helper against agent
+  without it, under the same conditions.
+  - The default criterion: no protected case lost, and either more cases passed or a faster median at the
+    same pass count.
+  - A helper that does not meet its criterion is removed.
+  - Every result goes to `bench/REPORT.md`.
+
+### Stage 7: the voice is only a frontend
+
+- [ ] Speech becomes the request's text and events become speech. No request logic stays in the voice except
+  the `aside` filter.
+- [ ] Some gate cases are run as dictated, with the same results as typed.
+
+## Earlier priority: a valid baseline for the current workflows
 
 Added 2026-12-04. The sections below describe `2e772e6` and the removed
 `synthetic-test` suite; the development workflows were replaced after it

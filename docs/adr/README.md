@@ -17,6 +17,7 @@ these records explain the choices behind them.
 | [0009](0009-the-browser-is-an-mcp-server-the-extension-connects-to.md) | The browser is an MCP server the extension connects to | superseded by 0011 |
 | [0010](0010-the-general-agent-is-the-base-and-a-workflow-is-its-helper.md) | The general agent is the base, and a workflow is its helper that cannot stop the work | accepted |
 | [0011](0011-the-browser-is-built-in-and-deferred.md) | The browser is built in and deferred | accepted |
+| [0012](0012-one-agent-path-and-helpers-that-cannot-hurt.md) | One agent path for every request, and helpers whose absence costs nothing (partly supersedes 0010) | proposed |
 
 ## Maintaining these records
 
