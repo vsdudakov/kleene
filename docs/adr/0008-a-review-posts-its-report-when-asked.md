@@ -53,3 +53,13 @@ Code: `engine/harness/review_pull.rs`, `instructions.rs`, `session/routing.rs`,
   history and status for every workflow to serve one sequence.
 - Not measured with a real model: whether choosers set `publish` reliably. The scripted tests establish
   the execution path only. The `gh` calls were tried by hand against a real pull request (reads only).
+
+## Addendum 2026-12-13: a folder's instructions, and imports
+
+As Claude Code does, an instruction file in a folder below the root reaches the model the first time a tool
+opens a file there (`read`, `edit`, `write`, any built-in tool with a `path`): its text follows that tool's
+result, once a run (`Run::instructions_given`), and the terminal notes it. An instruction file's `@path`
+imports (relative to the file, absolute, or from `~/`) are read after its own text, each file once, to
+depth 5 (`instructions::with_imports`); an `@` in code, inside a word or naming no file is not one. Imports
+are followed in local files only: those of a pull request's repository fetched by `gh` are taken as they are.
+Tests: `instructions.rs`, `tests/flows.rs`.

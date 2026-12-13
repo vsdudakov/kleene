@@ -94,6 +94,13 @@ impl Engine<'_> {
         if !outcome.ok {
             run.facts.set("tool.failed");
         }
+        if outcome.ok
+            && !call.name.contains("__")
+            && spec.as_ref().is_some_and(|s| matches!(s.effect, Effect::Observe | Effect::Change))
+            && let Some(path) = args.get("path").and_then(Value::as_str)
+        {
+            outcome.for_model.push_str(&self.instructions_near(path, run));
+        }
         // The same output a second time, with nothing changed in between, is
         // looking that finds nothing new, however the call was worded (`sed`
         // over the lines `read` showed, a grep with one more filter).
@@ -632,6 +639,30 @@ fn ignored_by_git(root: &std::path::Path, paths: &[String]) -> std::collections:
         |_| std::collections::BTreeSet::default(),
         |o| String::from_utf8_lossy(&o.stdout).split('\0').filter(|p| !p.is_empty()).map(str::to_owned).collect(),
     )
+}
+
+impl Engine<'_> {
+    /// The instruction files of the folders from the root down to `path` that the model has not been given
+    /// yet (`AGENTS.md`, `CLAUDE.md` and the like, with their imports), as text to follow a tool's result:
+    /// a folder's rules reach the model when it first opens a file there, as in Claude Code.
+    fn instructions_near(&mut self, path: &str, run: &mut Run<'_>) -> String {
+        let Ok((path, _)) = crate::workspace::paths::contained(&self.config.root, path) else { return String::new() };
+        let new: Vec<(String, String)> =
+            crate::instructions::beside(&self.config.root, &[path], &self.config.instructions)
+                .into_iter()
+                .filter(|(file, _)| run.instructions_given.insert(file.clone()))
+                .collect();
+        if new.is_empty() {
+            return String::new();
+        }
+        let names: Vec<&str> = new.iter().map(|(file, _)| file.as_str()).collect();
+        let text = format!("Instructions: {}", names.join(", "));
+        self.emit(run, Event::Note { tone: crate::events::Tone::Info, text });
+        format!(
+            "\n\n# Instructions for this folder\n\nThese apply to the files in their folder and below: follow them there.\n\n{}",
+            crate::instructions::parts(&new, self.config.budget.instructions_chars)
+        )
+    }
 }
 
 #[cfg(test)]

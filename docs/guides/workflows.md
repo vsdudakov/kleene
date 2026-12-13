@@ -72,7 +72,9 @@ with the report posted as one comment (`gh pr comment`); it is a publication, so
 `Shell(gh pr comment:*)` as a rule stops the question), and a review that could not be posted ends `stuck`.
 "Post it" after a review posts the report already given. A review reads
 the instruction files (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `.cursorrules`, `.github/copilot-instructions.md`)
-that speak for the changed files; for a pull request named by its link, those of its own repository.
+that speak for the changed files; for a pull request named by its link, those of its own repository. In any
+workflow, a folder's instruction file is given to the model the first time it opens a file in that folder, and
+`@path` imports in instruction files are read, as in Claude Code.
 `kleene mcp` serves Kleene's own tools; it does not run an MCP client request.
 The internal `self-review` stage is used by development tasks. Old workflow
 aliases and local commit/recovery entrypoints have been removed.

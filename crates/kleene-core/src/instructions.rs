@@ -11,6 +11,74 @@ pub const NAMES: &[&str] =
     &["CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", "GEMINI.md", ".cursorrules", ".github/copilot-instructions.md"];
 /// The least of a section's text kept when condensing.
 const SECTION_FLOOR: usize = 80;
+/// How deep `@path` imports are followed: an imported file's own imports count one more.
+pub const IMPORT_DEPTH: usize = 5;
+
+/// The text of the instruction file `file` with the files it imports (`@path`, as Claude Code reads
+/// them: relative to the file, absolute, or from `~/`), each once, under its name, after the file's
+/// own text. An `@` in code or inside a word (an e-mail) is no import, nor is a name that is no file.
+pub fn with_imports(file: &Path, text: &str) -> String {
+    let mut seen: std::collections::BTreeSet<PathBuf> = file.canonicalize().into_iter().collect();
+    let mut out = text.trim_end().to_string();
+    follow(file, text, 1, &mut seen, &mut out);
+    out
+}
+
+fn follow(file: &Path, text: &str, depth: usize, seen: &mut std::collections::BTreeSet<PathBuf>, out: &mut String) {
+    if depth > IMPORT_DEPTH {
+        return;
+    }
+    let dir = file.parent().unwrap_or_else(|| Path::new("."));
+    for named in imports(text) {
+        let path = match named.strip_prefix("~/") {
+            Some(rest) => match std::env::var_os("HOME") {
+                Some(home) => PathBuf::from(home).join(rest),
+                None => continue,
+            },
+            None => dir.join(&named),
+        };
+        let Ok(real) = path.canonicalize() else { continue };
+        if !real.is_file() || !seen.insert(real.clone()) {
+            continue;
+        }
+        let Ok(imported) = fs::read_to_string(&real) else { continue };
+        out.push_str(&format!("\n\n### Imported from @{named}\n{}", imported.trim()));
+        follow(&real, &imported, depth + 1, seen, out);
+    }
+}
+
+/// The `@path` names in `text`, outside code blocks and code spans, in order.
+pub fn imports(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut fenced = false;
+    for line in text.lines() {
+        if line.trim_start().starts_with("```") {
+            fenced = !fenced;
+            continue;
+        }
+        if fenced {
+            continue;
+        }
+        // (Code spans are left out: every other piece between backticks is one.)
+        for piece in line.split('`').step_by(2) {
+            let mut before = ' ';
+            for (at, c) in piece.char_indices() {
+                if c == '@' && (before.is_whitespace() || "([".contains(before)) {
+                    let name: String = piece[at + 1..]
+                        .chars()
+                        .take_while(|c| !c.is_whitespace() && !"()[]<>\"',;`".contains(*c))
+                        .collect();
+                    let name = name.trim_end_matches(['.', ':', '!', '?']);
+                    if !name.is_empty() && !out.iter().any(|n| n == name) {
+                        out.push(name.to_string());
+                    }
+                }
+                before = c;
+            }
+        }
+    }
+    out
+}
 
 /// Where instructions may be: the user's file, then the repository root, then
 /// each directory from the root down to `cwd`. Only files that exist.
@@ -41,7 +109,7 @@ pub fn section(files: &[PathBuf], root: &Path, budget: usize) -> String {
         .iter()
         .filter_map(|f| {
             let shown = f.strip_prefix(root).map_or_else(|_| f.display().to_string(), |p| p.display().to_string());
-            fs::read_to_string(f).ok().map(|t| (shown, t))
+            fs::read_to_string(f).ok().map(|t| (shown, with_imports(f, &t)))
         })
         .filter(|(_, t)| !t.trim().is_empty())
         .collect();
@@ -103,7 +171,7 @@ pub fn beside(root: &Path, changed: &[String], known: &[PathBuf]) -> Vec<(String
             if let Ok(text) = fs::read_to_string(&full)
                 && !text.trim().is_empty()
             {
-                out.push((shown, text));
+                out.push((shown, with_imports(&full, &text)));
             }
         }
     }
@@ -209,6 +277,34 @@ mod tests {
         assert_eq!(found, [(".cursorrules".into(), "cursor".into()), ("backend/AGENTS.md".into(), "backend".into())]);
         assert_eq!(parts(&found, 1_000), "## From .cursorrules\ncursor\n\n## From backend/AGENTS.md\nbackend");
         assert_eq!(parts(&[], 1_000), "");
+    }
+
+    #[test]
+    fn imports_are_followed_once_each_to_their_depth_and_code_and_mail_are_not_imports() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        fs::create_dir_all(root.join("docs/deep")).unwrap();
+        fs::write(
+            root.join("CLAUDE.md"),
+            "Read @docs/rules.md first (and @docs/rules.md again).\nMail me@example.com; see `@docs/code.md`.\n```\n@docs/code.md\n```\n@missing.md\n",
+        )
+        .unwrap();
+        fs::write(root.join("docs/rules.md"), "Rules. Also @deep/more.md.").unwrap();
+        fs::write(root.join("docs/deep/more.md"), "More, and back to @../rules.md").unwrap();
+        fs::write(root.join("docs/code.md"), "code").unwrap();
+        let text = fs::read_to_string(root.join("CLAUDE.md")).unwrap();
+        assert_eq!(imports(&text), ["docs/rules.md", "missing.md"]);
+        let whole = with_imports(&root.join("CLAUDE.md"), &text);
+        assert!(whole.ends_with(
+            "### Imported from @docs/rules.md\nRules. Also @deep/more.md.\n\n### Imported from @deep/more.md\nMore, and back to @../rules.md"
+        ), "{whole}");
+        assert!(!whole.contains("Imported from @docs/code.md"), "{whole}");
+        // Each file imports the next: past the depth, no more is read.
+        for i in 0..8 {
+            fs::write(root.join(format!("c{i}.md")), format!("file {i} @c{}.md", i + 1)).unwrap();
+        }
+        let chain = with_imports(&root.join("c0.md"), "file 0 @c1.md");
+        assert!(chain.contains("file 5") && !chain.contains("file 6"), "{chain}");
     }
 
     #[test]
