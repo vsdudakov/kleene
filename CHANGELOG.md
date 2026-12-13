@@ -33,6 +33,9 @@ before 1.0 a minor version may change behaviour.
   pull request (`gh pr comment`), after the permission gate. The review ran, posted nothing and ended `done`.
   Now a review that was to be posted and was not ends `stuck` and says why. "Post it" after a review posts the
   report already given, without reviewing again.
+- A change kleene cannot scope from the repository alone (it needs a service's records, a file outside the
+  project, a pull request to open) is no longer failed with "Task intake needs concrete files…": with Claude
+  Code or Codex as the model, kleene asks, and on yes the agent does the request on its own (plain mode).
 - A message typed while kleene works goes to the run in progress, as in Claude Code: the model reads it at the
   next step, "and post a comment to the PR" during a review posts the review when it is done, and one no model
   read before the run ended is asked next. Slash commands still wait their turn.

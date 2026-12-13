@@ -354,7 +354,7 @@ impl Session {
             let prior = self.routed_intent.replace(crate::config::TaskIntent::Change);
             let result = self.run_task(task, flow_name, io, interrupt);
             self.routed_intent = prior;
-            result
+            self.unscoped_to_plain(task, result, io, interrupt)
         } else {
             self.run_with(flow_name, task, None, io, interrupt)
         };
@@ -362,6 +362,47 @@ impl Session {
             self.remember_routed(task, &result);
         }
         result
+    }
+
+    /// A change whose scope could not be found in the repository (it needs what is elsewhere: a service's
+    /// records, a file outside the project, a pull request to open) is not failed there: as Claude Code
+    /// would, the agent that is the model (Claude Code, Codex) does the request as it was asked, with its own
+    /// tools. With a model of an endpoint, or with nothing for plain mode, the failure stands.
+    fn unscoped_to_plain(
+        &mut self,
+        task: &str,
+        result: RunResult,
+        io: &mut dyn Io,
+        interrupt: &Interrupt,
+    ) -> RunResult {
+        let agent = crate::model::cli::parse(self.shared.model().name()).is_some();
+        let plain = self.library.flow_names().iter().any(|n| n == plain::PLAIN);
+        let unscoped = result.status != Status::Done
+            && result.files_changed.is_empty()
+            && result.reason.as_deref().is_some_and(intake::unscoped);
+        if !(unscoped && agent && plain) || interrupt.is_raised() {
+            return result;
+        }
+        let name = self.shared.model().name().to_string();
+        // (On its own the agent may also push and open a pull request: it is the person's to allow, as any
+        // post or push is. A run with nobody to ask refuses it.)
+        let id = PLAIN_QUESTIONS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        io.emit(Event::PermissionAsked {
+            id,
+            title: format!("Plain({name})"),
+            question: format!(
+                "kleene could not scope this change from the repository alone (it needs files, criteria and a check it can find here). Let {name} do the request on its own, as it was asked? It may change files, push and open a pull request."
+            ),
+            effect: crate::tools::Effect::Execute,
+            preview: None,
+            publication: true,
+        });
+        if !matches!(io.answer(id), crate::events::Answer::Yes | crate::events::Answer::Always) {
+            return result;
+        }
+        let mut plain = self.run_plain(task, io, interrupt);
+        routing::add_stats(&mut plain.stats, &result.stats);
+        plain
     }
 
     /// Runs one unit of a split: its flow on its task, with its own check,
@@ -1028,6 +1069,9 @@ fn ended(flow: &str, status: Status, why: &str, io: &mut dyn Io) -> RunResult {
     io.emit(Event::RunFinished { result: result.clone() });
     result
 }
+
+/// Ids of the session's own questions (handing a change to the agent), apart from any run's.
+static PLAIN_QUESTIONS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1 << 62);
 
 /// Model calls after which a file's review stops reading and writes.
 const FILE_REVIEW_TURNS: u32 = 10;

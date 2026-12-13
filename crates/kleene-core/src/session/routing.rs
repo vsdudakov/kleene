@@ -406,7 +406,7 @@ fn parse_choice(
     Ok(choice)
 }
 
-fn add_stats(stats: &mut Stats, extra: &Stats) {
+pub(super) fn add_stats(stats: &mut Stats, extra: &Stats) {
     stats.elapsed_ms += extra.elapsed_ms;
     stats.model_calls += extra.model_calls;
     stats.tokens_sent += extra.tokens_sent;
