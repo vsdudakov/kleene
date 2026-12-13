@@ -56,6 +56,12 @@ impl Engine<'_> {
         let no_candidates = explicit_no_findings(&draft);
         let mut input =
             json!({"request":run.task, "evidence":evidence, "untrusted_draft":draft, "candidates_empty":no_candidates});
+        if run.facts.flag("task.publish") {
+            // (The report goes onto the pull request: its readers are the project's, not the person asking.)
+            input["language"] = json!(
+                "This report is posted on the pull request: write it in the language the project's commits and pull requests are written in (English when unsure), not the request's, unless the request explicitly asks for the comment in a language."
+            );
+        }
         if run.no_source.is_some() {
             // (Else a validator told to check findings against source finds none here and keeps nothing.)
             input["source"] = json!(

@@ -99,7 +99,6 @@ impl Session {
             .and_then(|r| r.strip_prefix("origin/").map(str::to_string));
         let on_default = branch == "HEAD"
             || default.as_deref().map_or(["main", "master"].contains(&branch.as_str()), |d| d == branch);
-        let title = title(task, result);
         // (A pull request the request names is where the change goes: its branch, then a comment on it saying
         // what was done, as "fix the copilot comments <PR> and post a comment what was fixed" asks.)
         let named = crate::engine::harness::review::named_pull(task);
@@ -121,19 +120,22 @@ impl Session {
         let mut add = vec!["add", "--"];
         add.extend(files.iter().map(String::as_str));
         git(&add)?;
-        let written = self.written(result);
-        let title = written.as_ref().map_or(title, |w| w.title.clone());
+        // (Written by the model as the project writes its own, or not opened at all: the old pull request made of
+        // the person's request and kleene's answer to them went out in Russian, with "#367" linked to a stranger.)
+        let written = self
+            .written(task, result)
+            .or_else(|| self.written(task, result))
+            .ok_or("the pull request was not opened: the model did not write its title and description (the change is staged, not committed)")?;
+        let title = written.title.clone();
         // (On the default branch the change gets its own; on a branch of the person's, it goes on that one.)
         let branch = if on_default {
-            let name = written.as_ref().map_or_else(|| format!("kleene/{}", slug(&title)), |w| w.branch.clone());
-            git(&["checkout", "-b", &name])?;
-            name
+            git(&["checkout", "-b", &written.branch])?;
+            written.branch.clone()
         } else {
             branch
         };
         if git(&["diff", "--cached", "--quiet"]).is_err() {
-            let message = written.as_ref().map_or(title.as_str(), |w| w.commit.as_str());
-            git(&["commit", "-q", "-m", message])?;
+            git(&["commit", "-q", "-m", &written.commit])?;
         }
         let push = format!("git push -u origin {branch}");
         if self.publication(&push, "Push", io)? {
@@ -144,8 +146,7 @@ impl Session {
                 return Ok(url);
             }
             let sha = git(&["rev-parse", "--short", "HEAD"])?;
-            let answer = if result.answer.trim().is_empty() { result.summary.trim() } else { result.answer.trim() };
-            let said = written.as_ref().map_or(answer, |w| w.body.trim());
+            let said = written.body.trim();
             let body = std::env::temp_dir().join(format!("kleene-comment-{}.md", std::process::id()));
             std::fs::write(&body, format!("Fixed in {sha}:\n\n{said}\n")).map_err(|e| e.to_string())?;
             let body_path = body.to_string_lossy().to_string();
@@ -166,12 +167,7 @@ impl Session {
             return Ok(url);
         }
         let body = std::env::temp_dir().join(format!("kleene-pr-{}.md", std::process::id()));
-        let text = match &written {
-            Some(w) => format!("{}\n", w.body.trim()),
-            None if result.answer.trim().is_empty() => format!("{title}\n"),
-            None => format!("{}\n\nRequest: {task}\n", result.answer.trim()),
-        };
-        std::fs::write(&body, text).map_err(|e| e.to_string())?;
+        std::fs::write(&body, format!("{}\n", written.body.trim())).map_err(|e| e.to_string())?;
         let body_path = body.to_string_lossy().to_string();
         let create = format!("gh pr create --head {branch} --title {title:?} --body-file {body_path}");
         if !self.publication(&create, "Pull request", io)? {
@@ -200,7 +196,7 @@ impl Session {
     }
 
     /// The pull request written by the model as the project writes its own, from what is staged.
-    fn written(&self, result: &RunResult) -> Option<written::Written> {
+    fn written(&self, task: &str, result: &RunResult) -> Option<written::Written> {
         let root = &self.config.root;
         let (files, chars) = (&self.config.instructions, self.config.budget.instructions_chars);
         let instructions = self.shared.instructions.get_or_init(|| crate::instructions::section(files, root, chars));
@@ -214,6 +210,7 @@ impl Session {
             template: written::template(root),
             commits: run(root, "git", &["log", "-15", "--format=%s"]).unwrap_or_default(),
             author: run(root, "git", &["config", "user.name"]).unwrap_or_default(),
+            request: task,
             report,
             diff,
         };
@@ -286,29 +283,6 @@ pub(super) fn asks_for_one(task: &str) -> bool {
     })
 }
 
-/// The commit's and the pull request's title: the change's summary, else the request, on one line.
-fn title(task: &str, result: &RunResult) -> String {
-    let source = result.summary.lines().find(|l| !l.trim().is_empty()).unwrap_or(task);
-    let line: String = source.trim().chars().take(72).collect();
-    if line.is_empty() { "Change by kleene".into() } else { line }
-}
-
-fn slug(title: &str) -> String {
-    let mut out = String::new();
-    for c in title.to_lowercase().chars() {
-        if c.is_ascii_alphanumeric() {
-            out.push(c);
-        } else if !out.ends_with('-') && !out.is_empty() {
-            out.push('-');
-        }
-        if out.len() >= 40 {
-            break;
-        }
-    }
-    let out = out.trim_end_matches('-').to_string();
-    if out.is_empty() { "change".into() } else { out }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -325,11 +299,5 @@ mod tests {
         assert!(!asks_for_one("fix it but don't open a PR"));
         assert!(!asks_for_one("почини без пиара"));
         assert!(asks_for_one("сделай пиар, не трогая тесты в соседнем модуле и в README"));
-    }
-
-    #[test]
-    fn a_branch_is_named_from_the_change_in_plain_ascii() {
-        assert_eq!(slug("Fix order totals: price × quantity"), "fix-order-totals-price-quantity");
-        assert_eq!(slug("исправь"), "change");
     }
 }

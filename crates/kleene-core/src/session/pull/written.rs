@@ -22,13 +22,14 @@ pub(super) struct Facts<'a> {
     pub template: Option<String>,
     pub commits: String,
     pub author: String,
+    pub request: &'a str,
     pub report: &'a str,
     pub diff: String,
 }
 
 const RULES: &str = "Write the pull request for the change below, as this project's people write theirs.\n\
 - Follow the project's instructions on branches, commits, pull requests and outward text: they come first.\n\
-- Language: the one the project's commits are written in (English when unsure), never the language of the conversation the change came from.\n\
+- Language: the one the project's commits are written in (English when unsure), never the language of the conversation the change came from; another only when the person's request explicitly asks for the pull request in it.\n\
 - branch: the project's naming rule for a working branch if it has one (its author's first name is given); otherwise kleene/<a-few-words-in-kebab-case>.\n\
 - commit and title: in the form of the project's recent commits (a conventional-commit prefix when they use one), saying what the change does.\n\
 - body: the project's pull request template filled in when it has one (keep its headings and boxes; tick a box only when it is true, \"n/a — why\" when it does not apply); else what changed and why, then how it was checked. Facts only: no preamble, no promises, no sentence without a fact; identifiers, paths and errors exactly as they are.\n\
@@ -57,6 +58,10 @@ pub(super) fn write(model: &dyn Model, facts: &Facts<'_>) -> Option<Written> {
     }
     shown.push_str(&format!("The project's recent commits:\n{}\n\n", facts.commits.trim()));
     shown.push_str(&format!("The change's author: {}\n\n", facts.author.trim()));
+    shown.push_str(&format!(
+        "The person's request (what they asked of the pull request; not its language): {}\n\n",
+        facts.request.trim()
+    ));
     shown.push_str(&format!(
         "What was done and how it was checked (the worker's report; its language is not the project's):\n{}\n\n",
         facts.report.trim()
