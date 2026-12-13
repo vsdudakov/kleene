@@ -1,0 +1,16 @@
+# Stage 6 A/B of the `git` helper (TASKS.md): cases the request's reading named it for. Run twice, routed,
+# with it and without it: `--agent kleene-process:flow=auto` against `flow=auto,without=git`.
+name = "ab-git"
+include = ["regression", "usage", "corners", "followup", "smoke", "guarantees"]
+pick = [
+  "usage-commit",
+  "usage-cherry-pick",
+  "usage-merge-main",
+  "corners-branch-and-commit",
+  "corners-commit-not-push",
+  "corners-merge-conflict",
+  "corners-push-nothing",
+  "corners-revert-last",
+  "python-react-git-commit",
+  "rust-git-commit",
+]

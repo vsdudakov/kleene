@@ -1,0 +1,9 @@
+# Stage 6 A/B of the `service` helper (TASKS.md): cases the request's reading named it for. Run twice, routed,
+# with it and without it: `--agent kleene-process:flow=auto` against `flow=auto,without=service`.
+name = "ab-service"
+include = ["regression", "usage", "corners", "followup", "smoke", "guarantees"]
+pick = [
+  "python-react-service-logs",
+  "rust-service-logs",
+  "usage-rollbar-resolve",
+]

@@ -227,16 +227,27 @@ refusal scenarios pass.
 
 ### Stage 6: helpers, after an inventory
 
-- [ ] Inventory table in this file. For each row: the part, whether it is a candidate, its suite, and the win
-  criterion fixed before its run.
-  - Candidates are the 19 flows except `chat`, `plain`, `aside`, `reply` and `explore`:
-    - developer: review, self-review, fix, implement, spike;
-    - services: git, service;
-    - artist: bake, model3d, optimize, picture, render, texture, unity.
-  - The pull request step (`session/pull.rs`) and worktrees (`session/worktree.rs`) are session mechanisms
-    and get rows of their own.
-- [ ] Each candidate becomes a tool returning `HelperResult { outcome, result }`, where `outcome` is `Done`,
-  `Failed`, `Refused(effect, scope)`, `Cancelled` or `Budget`. The partial `result` is kept on every outcome.
+- [x] Inventory. A helper's cases are the gate's cases the request's reading named it for (Codex, auto baseline
+  at 94473ae, from each run's `Workflow:` note); its A/B is `kleene-process:flow=auto` against
+  `flow=auto,without=<helper>` on ten of them, `--runs 2`, and its criterion is the default below.
+
+  | Helper | Read for (gate cases) | A/B suite | Note |
+  | --- | --- | --- | --- |
+  | review | 24 | ten of them | posts and re-reviews too |
+  | fix | 23 | ten of them | |
+  | implement | 14 | ten of them | |
+  | git | 11 | ten of them | |
+  | spike | 6 | all six | read for "review the existing code" and self-reviews too |
+  | service | 3 | all three | |
+  | self-review | 0 | none | never read for a request: run only by name or inside a change; judged with fix |
+  | artist: bake, model3d, optimize, picture, render, texture, unity | not in the gate | `artist` | |
+  | pull request step (`session/pull.rs`) | every change asked to be posted | the guarantees and `usage-ship` | a session mechanism, not a workflow: kept while the guarantees pass |
+  | worktrees (`session/worktree.rs`) | a pull request's change or review | `corners-review-pr-shorthand`, `usage-review-comment` | the same |
+
+  (`plain` is gone: work no workflow is for is the general agent's, `agent`.)
+- [x] No `HelperResult`: a helper's run already ends in a `RunResult` whose `status` and `stop` are the outcome
+  (done, failed, refused with its effect, cancelled, budget), and its partial result is kept on every one
+  (`lead` takes it over). A type of its own would say the same twice.
 - [ ] A paired A/B for each candidate: `kleene-bench pair` on its suite, agent with the helper against agent
   without it, under the same conditions.
   - The default criterion: no protected case lost, and either more cases passed or a faster median at the

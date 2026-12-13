@@ -1,0 +1,16 @@
+# Stage 6 A/B of the `fix` helper (TASKS.md): cases the request's reading named it for. Run twice, routed,
+# with it and without it: `--agent kleene-process:flow=auto` against `flow=auto,without=fix`.
+name = "ab-fix"
+include = ["regression", "usage", "corners", "followup", "smoke", "guarantees"]
+pick = [
+  "usage-ci-pasted",
+  "usage-review-comment",
+  "usage-rollbar-fix",
+  "corners-fix-traceback",
+  "corners-fix-keep-dirty",
+  "corners-fix-no-pr",
+  "corners-fix-tests",
+  "corners-fix-unrelated-failing",
+  "python-react-fix-pricing",
+  "rust-fix-pricing",
+]
