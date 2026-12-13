@@ -1291,3 +1291,69 @@ fn maintenance_selects_its_own_check_and_does_not_repair_unrelated_failures() {
     assert!(io.events.iter().any(|e| matches!(e, Event::StateEntered { state } if state == "task-scope / plan")));
     assert!(!io.events.iter().any(|e| matches!(e, Event::ToolStarted { title } if title.contains("cargo test"))));
 }
+
+/// The self-review left a finding its repair could not reproduce; the general agent carries the request on, and
+/// acceptance reviews the finding again on the final files (ADR 0010; what stage 4 of ADR 0012 must keep).
+fn carried_with_a_finding_left_open(again: serde_json::Value) -> kleene_core::RunResult {
+    let tmp = tempfile::tempdir().unwrap();
+    fs::write(tmp.path().join("value.txt"), "0").unwrap();
+    let replies = vec![
+        Reply { content: r#"[{"goal":"Set the value","files":["value.txt"]}]"#.into(), ..Reply::default() },
+        tool_reply("initial", "edit", &json!({"path":"value.txt","old":"0","new":"1"})),
+        Reply { content: "Set the value.".into(), ..Reply::default() },
+        tool_reply(
+            "finding",
+            "report_findings",
+            &json!({"findings":[{"path":"value.txt","line":1,"severity":"bug","message":"A value past 2^63 overflows"}]}),
+        ),
+        tool_reply("repair", "edit", &json!({"path":"value.txt","old":"1","new":"9"})),
+    ];
+    /// The replies in turn, except acceptance's review of the open finding, told by its request.
+    struct Again {
+        then: Scripted,
+        again: serde_json::Value,
+        asked: Mutex<usize>,
+    }
+    impl Model for Again {
+        fn name(&self) -> &'static str {
+            "again"
+        }
+        fn complete(&self, r: &Request<'_>, i: &Interrupt, on: &mut dyn FnMut(&Delta)) -> Result<Reply, ModelError> {
+            let text = serde_json::to_string(r.messages).unwrap();
+            if text.contains("An earlier review found these") && r.tools.to_string().contains("report_findings") {
+                *self.asked.lock().unwrap() += 1;
+                return Ok(tool_reply("again", "report_findings", &json!({ "findings": self.again })));
+            }
+            self.then.complete(r, i, on)
+        }
+    }
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let model = Box::new(Again { then: Scripted { replies: Mutex::new(replies), seen }, again, asked: Mutex::new(0) });
+    let config = Config {
+        general_agent: true,
+        ..config(tmp.path(), "grep -Eq '^[19]$' value.txt || (echo 'FAIL value.txt'; exit 1)")
+    };
+    let mut session = Session::with_parts(config, model, Arc::new(NoIndex), Vec::new());
+    let mut io = Recorder::default();
+    let result = session.run("implement", "Set value.txt", &mut io, &Interrupt::default());
+    let _ = io;
+    result
+}
+
+#[test]
+fn a_finding_left_open_is_reviewed_again_on_the_final_files_and_done_when_it_no_longer_holds() {
+    let result = carried_with_a_finding_left_open(json!([]));
+    assert_eq!(result.status, Status::Done, "{result:?}");
+    assert!(result.findings.as_ref().is_none_or(|f| f.entries.is_empty()), "{:?}", result.findings);
+}
+
+#[test]
+fn a_finding_that_still_holds_on_the_final_files_is_not_done() {
+    let still = json!([{"path":"value.txt","line":1,"severity":"bug","message":"A value past 2^63 overflows"}]);
+    let result = carried_with_a_finding_left_open(still);
+    assert_eq!(result.status, Status::Stuck, "{result:?}");
+    // (The finding is named in the reason. A self-review that reports a bug does not end Done, so acceptance says
+    // it "could not be re-reviewed" rather than that the finding "still holds": its branch for that is not reached.
+    // Stage 4 keeps the guarantee — not done — and words the reason for what happened.)
+    assert!(result.reason.as_deref().unwrap_or_default().contains("2^63 overflows"), "{result:?}");
+}
