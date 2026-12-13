@@ -80,6 +80,7 @@ impl Engine<'_> {
                 )
             }
             "start_agent" => self.start_agent(&args, step, run),
+            "workflow" => self.workflow(&args),
             "agent_result" => self.agent_result(&args, run),
             "ask" if step.tools.iter().any(|t| t == "ask") => self.ask_person(&args, run),
             _ => self.gated_call(call, step, run),
@@ -374,6 +375,23 @@ impl Engine<'_> {
     /// without a question; one that may change files goes through the gate
     /// like a change (plan mode and read-only steps refuse it, ask mode
     /// asks). The agents' supervisor then starts or queues it.
+    /// One of kleene's workflows, run for the model by whoever runs the engine ([`Io::helper`]).
+    fn workflow(&mut self, args: &Value) -> Outcome {
+        let text = |key: &str| args.get(key).and_then(Value::as_str).unwrap_or_default().trim().to_string();
+        let (flow, task) = (text("flow"), text("task"));
+        if flow.is_empty() || task.is_empty() {
+            return Outcome::failed("Give the workflow's flow and its task.");
+        }
+        let publish = args.get("publish").and_then(Value::as_bool).unwrap_or(false);
+        match self.io.helper(&flow, &task, publish) {
+            Some(Ok(account)) => {
+                Outcome::done(account, crate::tools::ToolView::Summary(format!("{flow} workflow done")))
+            }
+            Some(Err(why)) => Outcome::failed(why),
+            None => Outcome::failed("No workflow can be run from here: do the work with your tools."),
+        }
+    }
+
     fn start_agent(&mut self, args: &Value, step: &ModelStep, run: &mut Run<'_>) -> Outcome {
         let task = args.get("task").and_then(Value::as_str).unwrap_or_default().trim().to_string();
         let read_only = args.get("read_only").and_then(Value::as_bool).unwrap_or(false);

@@ -5,21 +5,21 @@
 //! permission gate), with what the workflow already changed kept where it is. The two stages make one
 //! result: the change is the difference from the snapshot taken before the workflow, and the history of both
 //! is kept. The agent saying it is done is not taken for done: acceptance runs the checks on the final
-//! snapshot, re-reviews what the self-review left open, and only then asks the model whether the request is
-//! met, whose word cannot stand in for any of that.
+//! snapshot and re-reviews what the self-review left open: done on these facts, never on a model's word.
 use super::{Interrupt, Io, Session};
 use crate::artifacts::snapshot::Snapshot;
 use crate::events::{Event, RunResult, Status, StopKind, Tone};
-use crate::model::{Effort, Request};
-use serde_json::json;
 use std::sync::Arc;
 
 /// The general loop, under its own name: a fresh conversation, not the person's chat.
 pub(super) const CARRY: &str = "carry";
-/// Model calls kept back from the work for acceptance: a re-review and the judgement.
+/// Model calls kept back from the work for acceptance: a re-review of open findings.
 const ACCEPTANCE_RESERVE: usize = 4;
-/// The workflows for open work: chosen by the chooser, the general agent does it instead (ADR 0010).
-const LED: &[&str] = &["implement", "fix", "spike", "service", "plain"];
+/// Routed work the general agent does not take: git operations keep their own run (the chat loop already).
+const NOT_LED: &[&str] = &["git", CARRY];
+/// The workflows that are the general agent's helpers, as its `workflow` tool: defined jobs it may hand over.
+const HELPERS: &[&str] =
+    &["review", "self-review", "render", "bake", "optimize", "texture", "model3d", "picture", "unity"];
 
 impl Session {
     /// Whether the general agent does `flow`'s work itself: open work the chooser routed there.
@@ -27,7 +27,9 @@ impl Session {
         self.routed_intent.is_some()
             && !self.carrying
             && self.config.general_agent
-            && LED.contains(&flow)
+            && !NOT_LED.contains(&flow)
+            // (A review already given, to be posted as it is, is posted by the review workflow.)
+            && !matches!(self.routed_publish, crate::engine::Publish::Kept(_))
             && self.library.flow_names().iter().any(|n| n == "chat")
     }
 
@@ -41,8 +43,10 @@ impl Session {
         io: &mut dyn Io,
         interrupt: &Interrupt,
     ) -> RunResult {
-        let change = matches!(flow, "fix" | "implement" | "plain")
-            || self.routed_intent == Some(crate::config::TaskIntent::Change);
+        // (Work no workflow is for is what the chooser read it as: "commit, push and deploy" is an operation, and
+        // held to a change it would make the agent invent one.)
+        let change =
+            matches!(flow, "fix" | "implement") || self.routed_intent == Some(crate::config::TaskIntent::Change);
         if change {
             self.routed_intent = Some(crate::config::TaskIntent::Change);
         }
@@ -52,16 +56,35 @@ impl Session {
         let mut held = super::pull::HoldEnd::new(io);
         let left = self.config.limits.model_calls.saturating_sub(self.spent).saturating_sub(ACCEPTANCE_RESERVE).max(1);
         let model = Arc::new(crate::model::budgeted::Budgeted::new(self.shared.model(), left));
-        let request = if pull {
-            format!(
-                "{task}\n\n(kleene opens the pull request from your change when you are done: make the change and check it; do not commit, push or open the pull request yourself.)"
-            )
-        } else {
-            task.to_string()
+        let mut request = task.to_string();
+        if HELPERS.contains(&flow) && self.library.flow_names().iter().any(|n| n == flow) {
+            request.push_str(&format!(
+                "\n\n(kleene's `{flow}` workflow is made for this: run it with the `workflow` tool, then check what it gives back and answer.)"
+            ));
+        }
+        if pull {
+            request.push_str("\n\n(kleene opens the pull request from your change when you are done: make the change and check it; do not commit, push or open the pull request yourself.)");
+        }
+        let helpers: Vec<String> =
+            self.library.flow_names().into_iter().filter(|n| HELPERS.contains(&n.as_str())).collect();
+        let mut helping = Helpers {
+            inner: &mut held,
+            config: self.config.clone(),
+            shared: self.shared.clone(),
+            holder: self.holder,
+            permissions: self.permissions.clone(),
+            model: Arc::clone(&model) as Arc<dyn crate::model::Model>,
+            interrupt: interrupt.clone(),
+            flows: helpers,
+            stats: crate::events::Stats::default(),
+            helping: false,
         };
         self.carrying = true;
-        let mut result = self.run_primitive(CARRY, &request, None, &mut held, interrupt, Some(model.as_ref()));
+        let mut result = self.run_primitive(CARRY, &request, None, &mut helping, interrupt, Some(model.as_ref()));
         self.carrying = false;
+        let (refused, stats) = (helping.permissions.refused, helping.stats);
+        self.permissions.refused = self.permissions.refused.max(refused);
+        super::routing::add_stats(&mut result.stats, &stats);
         if let Ok(now) = Snapshot::capture(&self.config.root) {
             let patch = crate::workspace::Patch::between(base, &now);
             result.files_changed = patch.changes.keys().cloned().collect();
@@ -195,7 +218,7 @@ impl Session {
     }
 
     /// Done only on evidence: the checks pass on the final snapshot, nothing the self-review found is left,
-    /// and the model judges the request met. Any of these failing, or the judgement failing, is not done.
+    /// Done on these facts, never on a model's word.
     fn accept(
         &mut self,
         task: &str,
@@ -248,14 +271,10 @@ impl Session {
                 return refuse(result, io, format!("the self-review's findings still hold: {}", still.join("; ")));
             }
         }
-        match self.judge(task, result, interrupt) {
-            Ok(None) => {
-                result.stop = None;
-                result.reason = None;
-            }
-            Ok(Some(unfinished)) => refuse(result, io, format!("not finished: {unfinished}")),
-            Err(why) => refuse(result, io, format!("acceptance could not be judged: {why}")),
-        }
+        // (Done on facts alone. A model asked whether the request is met refused work that was done — "the CI
+        // failure is not confirmed fixed" of a fix whose tests pass — more often than it caught work that was not.)
+        result.stop = None;
+        result.reason = None;
     }
 
     /// Each check of the request, and the project's when there is none, run now, on the final snapshot.
@@ -285,62 +304,6 @@ impl Session {
         }
         Ok(())
     }
-
-    /// The model's judgement of whether the request is met, from the request, the answer and the change:
-    /// `None` when it is, else what is left. Its word is a judgement of meaning only.
-    fn judge(&self, task: &str, result: &RunResult, interrupt: &Interrupt) -> Result<Option<String>, String> {
-        let schema = json!({
-            "type": "object",
-            "properties": {
-                "done": {"type": "boolean"},
-                "unfinished": {"type": "array", "items": {"type": "string"}}
-            },
-            "required": ["done", "unfinished"],
-            "additionalProperties": false
-        });
-        let text = format!(
-            "Judge whether this request is met by what was done. Answer only with the JSON the schema asks for: done is true only when every part of the request is done; unfinished lists each part that is not, in the request's language.\nJudge only what the request asks for. A step the agent mentions it did not take, which the request did not ask for (a full CI run, a wider check), is not unfinished. Opening the pull request, pushing it or posting its comment, when the request asks for that, is done by kleene after this judgement: it is not unfinished here.\n\nRequest:\n{task}\n\nWhat the agent answered:\n{}\n\nFiles changed: {}",
-            super::routing::excerpt(&result.answer, 6000),
-            if result.files_changed.is_empty() { "none".into() } else { result.files_changed.join(", ") }
-        );
-        let messages = vec![json!({"role": "user", "content": text})];
-        let tools = json!([]);
-        let request = Request {
-            messages: &messages,
-            tools: &tools,
-            effort: Effort::Low,
-            max_tokens: 1024,
-            require_tool: false,
-            schema: Some(("verdict", &schema)),
-        };
-        let reply = self.shared.model().complete(&request, interrupt, &mut |_| {}).map_err(|e| e.to_string())?;
-        let verdict = verdict(&reply.content)
-            .map(Result::err)
-            .ok_or_else(|| format!("no valid verdict in {:?}", super::routing::excerpt(&reply.content, 200)))?;
-        Ok(verdict)
-    }
-}
-
-/// `Ok` when the verdict says done with nothing unfinished; `Err(what is left)` otherwise; no verdict
-/// when the reply is not one.
-fn verdict(reply: &str) -> Option<Result<(), String>> {
-    let start = reply.find('{')?;
-    let end = reply.rfind('}')?;
-    let value: serde_json::Value = serde_json::from_str(reply.get(start..=end)?).ok()?;
-    let done = value.get("done")?.as_bool()?;
-    let unfinished: Vec<String> = value
-        .get("unfinished")?
-        .as_array()?
-        .iter()
-        .filter_map(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from))
-        .collect();
-    Some(if done && unfinished.is_empty() {
-        Ok(())
-    } else if unfinished.is_empty() {
-        Err("the judgement says the request is not met".into())
-    } else {
-        Err(unfinished.join("; "))
-    })
 }
 
 /// What the general agent is told: the request as it was asked, where the workflow stopped, what it changed
@@ -375,20 +338,88 @@ fn handover(task: &str, first: &RunResult, changed: &[String]) -> String {
     text
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+/// The general agent's way to kleene's workflows (its `workflow` tool): each run in a session of its own that
+/// shares the model (within the request's budget), the index, the memory and the write lease, with the
+/// person's permissions as they are, and gives back its account.
+struct Helpers<'a> {
+    inner: &'a mut dyn Io,
+    config: crate::config::Config,
+    shared: super::Shared,
+    holder: u64,
+    permissions: crate::engine::Permissions,
+    model: Arc<dyn crate::model::Model>,
+    interrupt: Interrupt,
+    flows: Vec<String>,
+    stats: crate::events::Stats,
+    /// A workflow is running for the agent: its start and its end are its own, not the request's.
+    helping: bool,
+}
 
-    #[test]
-    fn a_verdict_is_done_only_when_it_says_so_with_nothing_left() {
-        assert_eq!(verdict(r#"{"done":true,"unfinished":[]}"#), Some(Ok(())));
-        assert_eq!(verdict(r#"ok: {"done":true,"unfinished":["the comment"]}"#), Some(Err("the comment".into())));
-        assert_eq!(
-            verdict(r#"{"done":false,"unfinished":[]}"#),
-            Some(Err("the judgement says the request is not met".into()))
-        );
-        assert_eq!(verdict("I think it is done"), None);
-        assert_eq!(verdict(r#"{"done":"yes","unfinished":[]}"#), None);
-        assert_eq!(verdict(r#"{"unfinished":[]}"#), None);
+impl Io for Helpers<'_> {
+    fn emit(&mut self, event: Event) {
+        if self.helping && matches!(event, Event::RunStarted { .. } | Event::RunFinished { .. }) {
+            return;
+        }
+        self.inner.emit(event);
     }
+    fn answer(&mut self, id: u64) -> crate::events::Answer {
+        self.inner.answer(id)
+    }
+    fn mode(&mut self) -> crate::Mode {
+        self.inner.mode()
+    }
+    fn added(&mut self) -> Vec<crate::engine::Added> {
+        self.inner.added()
+    }
+    fn unheard(&mut self, texts: Vec<String>) {
+        self.inner.unheard(texts);
+    }
+    fn helper(&mut self, flow: &str, task: &str, publish: bool) -> Option<Result<String, String>> {
+        if !self.flows.iter().any(|f| f == flow) {
+            return Some(Err(format!("No workflow `{flow}` to run: {}.", self.flows.join(", "))));
+        }
+        let mut session = Session::with_shared(self.config.clone(), &self.shared, Vec::new());
+        session.holder = self.holder;
+        session.permissions = self.permissions.clone();
+        session.carrying = true;
+        if publish {
+            session.routed_publish = crate::engine::Publish::Asked;
+        }
+        self.helping = true;
+        let model = Arc::clone(&self.model);
+        let interrupt = self.interrupt.clone();
+        let result = session.run_primitive(flow, task, None, self, &interrupt, Some(model.as_ref()));
+        self.helping = false;
+        // (What the person allowed or refused in it holds for the rest of the request.)
+        self.permissions = session.permissions;
+        super::routing::add_stats(&mut self.stats, &result.stats);
+        Some(Ok(account(flow, &result)))
+    }
+}
+
+/// A workflow's run as the general agent is told it.
+fn account(flow: &str, result: &RunResult) -> String {
+    let mut text = format!("The {flow} workflow ended {:?}", result.status).to_lowercase();
+    if let Some(reason) = &result.reason {
+        text.push_str(&format!(": {reason}"));
+    }
+    text.push_str(".\n");
+    if !result.answer.trim().is_empty() {
+        text.push_str(&format!("Its answer:\n{}\n", result.answer.trim()));
+    }
+    if !result.files_changed.is_empty() {
+        text.push_str(&format!("Files it changed: {}\n", result.files_changed.join(", ")));
+    }
+    let found: Vec<String> = result
+        .findings
+        .iter()
+        .flat_map(crate::artifacts::findings::Findings::bugs)
+        .map(|f| format!("- {}:{}: {}", f.proposal.path, f.proposal.line, f.proposal.message))
+        .collect();
+    if !found.is_empty() {
+        text.push_str(&format!("What it found:\n{}\n", found.join("\n")));
+    }
+    // (A review that could not open the pull request was given up with it: the agent has the shell and `gh`.)
+    text.push_str("Check it against the request: what it could not do or left out, do yourself with your own tools.");
+    text
 }

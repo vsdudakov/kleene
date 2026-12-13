@@ -13,7 +13,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-const KNOWN: &[&str] = &["samples", "effort", "context", "flow", "writers", "temperature", "structured", "reviewer"];
+const KNOWN: &[&str] =
+    &["samples", "effort", "context", "flow", "writers", "temperature", "structured", "reviewer", "publish"];
 
 fn check_options(options: &BTreeMap<String, String>) -> Result<()> {
     if let Some(bad) = options.keys().find(|k| !KNOWN.contains(&k.as_str())) {
@@ -31,6 +32,9 @@ fn check_options(options: &BTreeMap<String, String>) -> Result<()> {
         && s.parse::<bool>().is_err()
     {
         bail!("structured must be true or false");
+    }
+    if options.get("publish").is_some_and(|p| p != "ask" && p != "allow") {
+        bail!("publish must be allow or ask");
     }
     if let Some(value) = options.get("writers")
         && value.parse::<usize>().ok().is_none_or(|v| !(1..=24).contains(&v))
@@ -56,6 +60,10 @@ pub fn variable(name: &str) -> Option<String> {
 /// The model profile the `temperature` and `structured` options ask for, as
 /// a settings file beside the run's copy (never inside it: the copy is the
 /// task's project). `None` when neither is given.
+/// The publications a bench task may ask for.
+const PUBLICATIONS: &[&str] =
+    &["Shell(git push:*)", "Shell(gh pr comment:*)", "Shell(gh pr create:*)", "Shell(gh pr review:*)"];
+
 fn profile_file(options: &BTreeMap<String, String>, dir: &Path) -> Option<PathBuf> {
     let mut profile = serde_json::Map::new();
     if let Some(t) = options.get("temperature").and_then(|t| t.parse::<f64>().ok()) {
@@ -64,11 +72,21 @@ fn profile_file(options: &BTreeMap<String, String>, dir: &Path) -> Option<PathBu
     if let Some(s) = options.get("structured").and_then(|s| s.parse::<bool>().ok()) {
         profile.insert("structured_output".into(), serde_json::json!(s));
     }
-    if profile.is_empty() {
+    // (Pushes and posts the request asks for go ahead, as Claude Code and Codex are let do them in the bench —
+    // `--allowedTools Bash`, a writable sandbox: a run with nobody to ask refuses them otherwise. `publish=ask`
+    // keeps the refusal.)
+    let publish = options.get("publish").is_none_or(|p| p != "ask");
+    if profile.is_empty() && !publish {
         return None;
     }
     let path = dir.with_extension("profile.json");
-    let settings = serde_json::json!({"models": {endpoint().model: profile}});
+    let mut settings = serde_json::json!({});
+    if !profile.is_empty() {
+        settings["models"] = serde_json::json!({endpoint().model: profile});
+    }
+    if publish {
+        settings["permissions"] = serde_json::json!({"allow": PUBLICATIONS});
+    }
     std::fs::write(&path, settings.to_string()).ok().map(|()| path)
 }
 
@@ -378,13 +396,19 @@ mod tests {
         let dir = tmp.path().join("run");
         let options =
             |pairs: &[(&str, &str)]| pairs.iter().map(|(k, v)| ((*k).to_string(), (*v).to_string())).collect();
-        assert_eq!(profile_file(&options(&[("effort", "high")]), &dir), None);
+        assert_eq!(profile_file(&options(&[("effort", "high"), ("publish", "ask")]), &dir), None);
+        // (Pushes and posts a task asks for are allowed, as the other agents may: a permission rule.)
+        let allowed = profile_file(&options(&[("effort", "high")]), &dir).unwrap();
+        let rules = kleene_core::rules::Rules::load(&[allowed]);
+        assert!(rules.allows_publication("Shell", "git push origin main"));
+        assert!(rules.allows_publication("Shell", "gh pr comment 12 --body-file r.md"));
         let path = profile_file(&options(&[("temperature", "0.3"), ("structured", "false")]), &dir).unwrap();
         assert!(!path.starts_with(&dir), "the copy is the task's project");
         let profile = kleene_core::model::profile::Profile::load(&[path], &endpoint().model);
         assert_eq!((profile.temperature, profile.structured_output), (Some(0.3), false));
         assert!(check_options(&options(&[("temperature", "hot")])).is_err());
         assert!(check_options(&options(&[("structured", "maybe")])).is_err());
+        assert!(check_options(&options(&[("publish", "sometimes")])).is_err());
     }
 
     fn result(status: &str, calls: u32, reason: &str) -> kleene_core::events::RunResult {

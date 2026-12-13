@@ -27,6 +27,11 @@ pub trait Io {
     }
     /// Messages the run took and no model read before it ended: they are requests of their own, next.
     fn unheard(&mut self, _texts: Vec<String>) {}
+    /// Runs one of kleene's workflows for the model, as a tool (`workflow`): its account, or why it could
+    /// not run; none where no workflow can be run from here.
+    fn helper(&mut self, _flow: &str, _task: &str, _publish: bool) -> Option<Result<String, String>> {
+        None
+    }
 }
 
 /// A message typed while a run works.
@@ -192,6 +197,13 @@ impl Asker<'_> {
                 if !self.permissions.rules.allows_publication(&spec.label, &command)
                     && !self.permissions.commands.contains(&command) =>
             {
+                // (A rule allows it, written plainly: "Do not try another way" left a merge unpushed for a
+                // `$(git rev-parse …)` after its push.)
+                if self.permissions.rules.allows_publication_plainly(&spec.label, &command) {
+                    return Some(Admission::Refuse(
+                        "Not run: a command with $(…), backticks or `sh -c` cannot be checked against the permission rules. A rule allows this push or post: run it again as a plain command of its own.".into(),
+                    ));
+                }
                 // (As Claude Code does: whatever the mode, the person is asked. A run with nobody to ask
                 // refuses it: see `agents::headless_answer`.)
                 return None;

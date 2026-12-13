@@ -174,10 +174,15 @@ fn a_second_writing_run_waits_for_the_write_lease() {
     until(&mut agents, &mut events, |ag| {
         !status(ag, a).is_active() && !status(ag, b).is_active() && !status(ag, r).is_active()
     });
-    assert_eq!(
-        agents.last_result(r).unwrap().status,
-        kleene_core::Status::Stuck,
-        "the gated model's generic reply does not establish a review scope"
+    // (The gated model's generic reply establishes no review scope: the review stops, and the general agent
+    // carries the request on — ADR 0010.)
+    assert!(
+        agents
+            .transcript(r)
+            .iter()
+            .any(|e| matches!(e, Event::Note { text, .. } if text.contains("carries the request on"))),
+        "{:?}",
+        agents.last_result(r)
     );
     assert!(agents.transcript(b).iter().any(|e| matches!(e, Event::Waiting { .. })));
 }

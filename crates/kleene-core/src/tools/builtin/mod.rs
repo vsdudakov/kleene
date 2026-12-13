@@ -290,6 +290,14 @@ impl ToolProvider for Builtin {
                 ),
             ),
             spec(
+                "workflow",
+                "Workflow",
+                Observe,
+                Some("flow"),
+                "Run one of kleene's workflows on a part of the work and get its account back: review (a pull request, a branch's or the uncommitted changes, named files or folders; publish: true posts its report on the pull request), self-review (your change so far: findings to repair), and the artist's — render, bake, optimize, texture, model3d, picture, unity. task says what it is to do, in the person's words. Use one when the work is what it is made for; it runs with your permissions and returns its answer, the files it changed and what it found.",
+                object(&json!({"flow": s, "task": s, "publish": {"type": "boolean"}}), &["flow", "task"]),
+            ),
+            spec(
                 "report_findings",
                 "Review findings",
                 Observe,
@@ -386,7 +394,9 @@ impl ToolProvider for Builtin {
             "memory_get" | "memory_set" | "memory_add" | "memory_replace" => self.remember(name, args),
             "ask" => Outcome::failed("There is nobody to ask here; decide and say what you assumed."),
             "todo" => todo(args),
-            "start_agent" | "agent_result" => Outcome::failed("Agents are started by the engine, not here."),
+            "start_agent" | "agent_result" | "workflow" => {
+                Outcome::failed("Agents and workflows are started by the engine, not here.")
+            }
             "literals" | "matches" => self.candidates(name, args),
             _ => return None,
         };

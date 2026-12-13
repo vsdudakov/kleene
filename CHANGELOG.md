@@ -7,15 +7,24 @@ before 1.0 a minor version may change behaviour.
 
 ### Added
 
-- **Work is done by the general agent, as in Claude Code and Codex.** A change, a fix, an inquiry or a
-  service kleene chooses for a request goes to its general loop with every tool from the start; reviews,
-  self-reviews, artist operations and a workflow you name with `--flow` still run as workflows. Missing access
-  is asked for, never searched for; a message you add while it works is answered in your language.
+- **Work is done by the general agent, as in Claude Code and Codex.** Whatever kleene chooses for a request
+  goes to its general loop with every tool from the start (git operations and a workflow you name with
+  `--flow` keep their own run). Reviews, self-reviews and artist operations are the agent's `workflow` tool:
+  it runs the workflow made for the job, reads its result and finishes what it left. Missing access is asked
+  for, never searched for; a message you add while it works is answered in your language.
 - **A workflow cannot stop the work.** A workflow that stops for a reason of kleene's own — a contract, a
   stage, a tool, a failed choice of workflow — hands the request, once, to kleene's general loop with every
   tool, the same model and the same permissions, with what was changed kept. Your "no", your rules, your
   stop and another project are never carried on. Done is taken on evidence: the checks are run again on the
-  final files, what the self-review found is re-reviewed, and the model's judgement is asked last (ADR 0010).
+  final files and what the self-review found is re-reviewed; no model is asked whether the request is met
+  (ADR 0010).
+- **A permission rule judges a compound command part by part**, as Claude Code does: `Shell(git push:*)`
+  allows `git commit -m x && git push`, and no longer `git push && gh pr comment …`. A push a rule allows but
+  written with `$(…)` is refused with a word to run it plainly.
+- **A pull request's review goes to a connector only when it is GitHub's**; with a browser alone connected it
+  fetches the diff with `gh`.
+- **The bench lets kleene push and post what a task asks for**, as Claude Code and Codex are let do it there
+  (`publish=ask` keeps the refusal).
 - **A push, a comment or a pull request already on the remote is not done again**, whatever command repeats
   it; one whose answer was lost is found done.
 - **A review of named code says its coverage**: "reviewed N of the M files the request names", and which not.

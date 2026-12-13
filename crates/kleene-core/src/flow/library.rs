@@ -315,6 +315,7 @@ mod tests {
             "fetch",
             "start_agent",
             "agent_result",
+            "workflow",
             "propose_check",
             "report_findings",
             "literals",

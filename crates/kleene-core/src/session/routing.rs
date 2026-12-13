@@ -226,7 +226,9 @@ impl Session {
         if let Some(Step::Model(work)) = flow.states.get_mut("work") {
             // Nor does it hand the question to other agents: a small model
             // asked to find strings started twenty-nine file reviews.
-            work.tools.retain(|tool| !matches!(tool.as_str(), "edit" | "write" | "start_agent" | "agent_result"));
+            work.tools.retain(|tool| {
+                !matches!(tool.as_str(), "edit" | "write" | "start_agent" | "agent_result" | "workflow")
+            });
         }
         self.run_flow(&flow, task, None, io, interrupt, None)
     }

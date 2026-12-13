@@ -7,23 +7,44 @@ use std::time::Duration;
 
 /// What `command` would publish that is already on the remote, said in a few words; `None` when it is not
 /// there, when the command is no publication known here, or when the remote cannot be asked.
+///
+/// A command is refused only when everything it publishes is already there, and nothing in it before the
+/// publications can change what they publish: `git tag -f v1 abc && git push origin v1` moves the tag first,
+/// and the tag as it is before the command is not what it pushes.
 pub fn already_done(root: &Path, command: &str) -> Option<String> {
     let parts = crate::tools::read_only::parts(command)?;
+    let mut done = Vec::new();
     for words in &parts {
-        let Some(at) = words.iter().position(|w| matches!(program(w), "git" | "gh")) else { continue };
+        let Some(at) = words.iter().position(|w| matches!(program(w), "git" | "gh")) else {
+            // (Some other program before or between: what it does to the tree is not known here.)
+            if done.is_empty()
+                && !words.first().is_some_and(|w| matches!(program(w), "echo" | "true" | "printf" | "cd"))
+            {
+                return None;
+            }
+            continue;
+        };
         let rest: Vec<&str> = words[at + 1..].iter().map(String::as_str).collect();
-        let done = match (program(&words[at]), rest.as_slice()) {
-            ("git", ["push", args @ ..]) => pushed(root, args),
-            ("gh", ["pr", "comment", args @ ..]) => commented(root, args),
-            ("gh", ["pr", "create", args @ ..]) => opened(root, args),
+        let publication = match (program(&words[at]), rest.as_slice()) {
+            ("git", ["push", args @ ..]) => Some(pushed(root, args)),
+            ("gh", ["pr", "comment", args @ ..]) => Some(commented(root, args)),
+            ("gh", ["pr", "create", args @ ..]) => Some(opened(root, args)),
+            ("git", [sub, ..]) if !READS.contains(sub) => return None,
             _ => None,
         };
-        if done.is_some() {
-            return done;
+        match publication {
+            Some(Some(what)) => done.push(what),
+            // (One of its publications is not there yet: the command is let through, whole.)
+            Some(None) => return None,
+            None => {}
         }
     }
-    None
+    (!done.is_empty()).then(|| done.join("; "))
 }
+
+/// Git commands that change no ref and no file, before a publication.
+const READS: &[&str] =
+    &["status", "log", "show", "rev-parse", "ls-remote", "diff", "fetch", "remote", "branch", "describe"];
 
 fn program(word: &str) -> &str {
     Path::new(word).file_name().and_then(|p| p.to_str()).unwrap_or_default()
@@ -142,7 +163,16 @@ mod tests {
 
     fn git(dir: &Path, args: &[&str]) {
         let out = std::process::Command::new("git")
-            .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"])
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "tag.gpgsign=false",
+            ])
             .args(args)
             .current_dir(dir)
             .output()
@@ -174,5 +204,15 @@ mod tests {
         assert_eq!(already_done(&work, "git push"), None);
         assert_eq!(already_done(&work, "git push --tags"), None, "not judged");
         assert_eq!(already_done(&work, "git status"), None);
+        // (A tag on the remote, moved in the same command before it is pushed: what is pushed is the moved tag.)
+        git(&work, &["push", "-q", "origin", "main"]);
+        git(&work, &["tag", "v1", "HEAD~"]);
+        git(&work, &["push", "-q", "origin", "v1"]);
+        assert!(already_done(&work, "git push origin v1").is_some());
+        assert_eq!(already_done(&work, "git tag -f v1 HEAD && git push --force origin v1"), None);
+        // (Part of it not there yet — a branch never pushed — and the whole command goes through.)
+        git(&work, &["branch", "release"]);
+        assert_eq!(already_done(&work, "git push origin main; git push origin release"), None);
+        assert!(already_done(&work, "git status && git push origin main").is_some());
     }
 }

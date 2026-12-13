@@ -66,3 +66,12 @@ no not carried on, a stop during the hand-off, a spent budget, a judgement that 
 says done having done nothing, an agent that fails too. The intake's own hand-off to an agent working on its
 own (ADR 0008's addendum) is replaced by this one. Measured on the bench suites `usage`, `corners` and
 `art_corners` against the version before and against Codex alone.
+
+## Later: workflows as the agent's tool, done on facts alone
+
+Every routed request but git's and a named `--flow` is the general agent's. The workflows made for defined jobs
+(review, self-review, the artist's operations) are its `workflow` tool: each runs in a session of its own that
+shares the model within the request's budget, the index, the memory, the write lease and the permissions, and
+gives back its account (status, answer, files, findings) with a word to finish what it left. The model's
+judgement of whether the request is met was removed from acceptance: it refused work that was done. On the usage
+suite with Claude Haiku this took kleene from 9/16 to 15/16 (Claude Code alone: 14/16).

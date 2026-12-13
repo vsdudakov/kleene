@@ -99,13 +99,39 @@ impl Rules {
     }
 
     /// A broad Shell allow rule is not an explicit publication grant.
+    ///
+    /// A command of several parts (`git commit -m x && git push`) is allowed when each of its publications is,
+    /// as Claude Code judges a compound command part by part: the other parts are the mode's to allow.
     pub fn allows_publication(&self, label: &str, command: &str) -> bool {
-        self.allow.iter().any(|rule| {
-            rule.matches(label, command)
-                && rule.pattern.as_ref().is_some_and(|pattern| {
-                    crate::authority::publication_command(pattern.strip_suffix(":*").unwrap_or(pattern))
-                })
-        })
+        let allowed = |subject: &str| {
+            self.allow.iter().any(|rule| {
+                rule.matches(label, subject)
+                    && rule.pattern.as_ref().is_some_and(|pattern| {
+                        crate::authority::publication_command(pattern.strip_suffix(":*").unwrap_or(pattern))
+                    })
+            })
+        };
+        // (A command with a shell wrapper or a substitution cannot be read as parts: only the whole command counts.
+        // One read as parts is judged by them: `git push:*` does not cover `git push && gh pr comment`.)
+        let Some(parts) = crate::tools::read_only::parts(command) else { return allowed(command) };
+        let publications: Vec<String> = parts
+            .iter()
+            .map(|words| words.join(" "))
+            .filter(|part| crate::authority::publication_command(part))
+            .collect();
+        !publications.is_empty() && publications.iter().all(|part| allowed(part))
+    }
+
+    /// Whether a rule would allow `command`'s publications if it were written plainly: it has a substitution
+    /// or a shell wrapper that keeps it from being read as parts.
+    pub fn allows_publication_plainly(&self, label: &str, command: &str) -> bool {
+        crate::tools::read_only::parts(command).is_none()
+            && self.allow.iter().any(|rule| {
+                same_tool(&rule.tool, label)
+                    && rule.pattern.as_ref().is_some_and(|pattern| {
+                        crate::authority::publication_command(pattern.strip_suffix(":*").unwrap_or(pattern))
+                    })
+            })
     }
 
     pub fn describe(&self) -> String {
@@ -157,6 +183,20 @@ mod tests {
             files: Vec::new(),
             save_to: None,
         }
+    }
+
+    #[test]
+    fn a_compound_command_is_allowed_when_each_of_its_publications_is() {
+        let rules = Rules { allow: vec![Rule::parse("Shell(git push:*)").unwrap()], ..Rules::default() };
+        assert!(rules.allows_publication("Shell", "git push origin main"));
+        assert!(rules.allows_publication("Shell", "git add a && git commit -qm x && git push origin main 2>&1"));
+        assert!(!rules.allows_publication("Shell", "git push origin main && gh pr comment 1 --body x"), "one is not");
+        assert!(!rules.allows_publication("Shell", "git status"), "no publication to allow");
+        assert!(!rules.allows_publication("Shell", "sh -c \"$(echo git push)\""), "not read as parts");
+        assert!(
+            rules.allows_publication_plainly("Shell", "git push; git -C \"$(git rev-parse --show-toplevel)\" status")
+        );
+        assert!(!rules.allows_publication_plainly("Shell", "git push origin main"), "read as parts: judged as such");
     }
 
     #[test]

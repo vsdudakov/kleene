@@ -59,7 +59,7 @@ impl Model for Acting {
                 tool_calls: vec![ToolCall {
                     id: "choose".into(),
                     name: "choose_flow".into(),
-                    arguments: json!({"flow": flow, "project": "current", "intent": "change"}).to_string(),
+                    arguments: json!({"flow": flow, "project": "current", "intent": if flow == "picture" { "operation" } else { "change" }}).to_string(),
                 }],
                 ..Reply::default()
             });
@@ -67,6 +67,26 @@ impl Model for Acting {
         if request.schema.is_some_and(|(name, _)| name == "verdict") {
             calls.push("judge");
             return Ok(Reply { content: self.plan.verdict.into(), ..Reply::default() });
+        }
+        // (The helper's run: the picture workflow's own step.)
+        if text.contains("Current workflow step: picture/draw") {
+            calls.push("helper");
+            return Ok(Reply { content: "Drew a red square.".into(), ..Reply::default() });
+        }
+        if self.plan.choose == Some("picture") {
+            calls.push("agent");
+            return Ok(if acted {
+                Reply { content: "The picture workflow drew a red square.".into(), ..Reply::default() }
+            } else {
+                Reply {
+                    tool_calls: vec![ToolCall {
+                        id: "w".into(),
+                        name: "workflow".into(),
+                        arguments: json!({"flow": "picture", "task": "PICTURE-TASK: a red square"}).to_string(),
+                    }],
+                    ..Reply::default()
+                }
+            });
         }
         if self.plan.choose.is_some() || text.contains("workflow started on this request and stopped") {
             calls.push("agent");
@@ -137,6 +157,30 @@ fn config(root: &Path, check: &str) -> Config {
     )
     .unwrap();
     fs::write(flows.join("implement-stage.toml"), include_str!("../flows/developer/implement.toml")).unwrap();
+    // (A helper the general agent may run with its `workflow` tool: one answer, no tool.)
+    fs::write(
+        flows.join("picture.toml"),
+        r#"name = "picture"
+description = "a picture"
+system = "chat.md"
+start = "draw"
+
+[states.draw]
+step = "model"
+contract = { inputs = "The task.", action = "Draw it.", outputs = "What was drawn." }
+tools = []
+
+[[rules]]
+from = "draw"
+when = "model.answered"
+to = "done"
+
+[[rules]]
+from = "draw"
+to = "stuck"
+"#,
+    )
+    .unwrap();
     Config {
         general_agent: true,
         root: root.to_path_buf(),
@@ -226,7 +270,7 @@ fn a_workflow_that_stops_for_its_own_reason_is_carried_on_once_and_accepted_on_e
     assert_eq!(result.files_changed, ["value.txt"], "the change is counted from before the workflow");
     assert_eq!(result.flow, "fix");
     assert_eq!(carried(&io), 1);
-    assert!(calls.contains(&"judge"));
+    assert!(!calls.contains(&"judge"), "done on facts, not on a model's word");
     assert!(result.summary.contains("the general agent carried the request on"), "{}", result.summary);
     // (One end of the request, after the hand-off and acceptance: a headless run waits for it to exit.)
     let ends: Vec<_> = io
@@ -250,14 +294,6 @@ fn the_persons_no_is_not_carried_on() {
     assert_eq!(carried(&io), 0);
     assert!(!calls.contains(&"agent"));
     assert_eq!(fs::read_to_string(tmp.path().join("value.txt")).unwrap(), "0");
-}
-
-#[test]
-fn a_judgement_that_is_no_verdict_is_not_done() {
-    let plan = Plan { verdict: "Looks complete to me.", ..plan() };
-    let (result, _, _, _) = run(plan, Mode::Auto, Answer::Yes, Limits::default());
-    assert_eq!(result.status, Status::Stuck, "{result:?}");
-    assert!(result.reason.as_deref().unwrap().contains("acceptance could not be judged"), "{result:?}");
 }
 
 #[test]
@@ -310,7 +346,7 @@ fn open_work_the_chooser_routes_is_done_by_the_general_agent_from_the_start() {
     assert_eq!(result.files_changed, ["value.txt"]);
     assert!(!calls.contains(&"workflow"), "{calls:?}");
     assert_eq!(calls.first(), Some(&"choose"));
-    assert_eq!(calls.last(), Some(&"judge"), "done is taken on evidence: {calls:?}");
+    assert!(!calls.contains(&"judge"), "done on facts, not on a model's word: {calls:?}");
     assert_eq!(carried(&io), 0, "nothing stopped, nothing was carried on");
     let ends = io.events.iter().filter(|e| matches!(e, Event::RunFinished { .. })).count();
     assert_eq!(ends, 1);
@@ -336,4 +372,35 @@ fn a_workflow_the_person_names_still_leads() {
     // (`--flow implement` is the person's choice: the workflow runs, the agent only behind it.)
     let (_, _, calls, _) = run_as("implement", plan(), Mode::Auto, Answer::Yes, Limits::default());
     assert_eq!(calls.first(), Some(&"workflow"), "{calls:?}");
+}
+
+#[test]
+fn a_workflow_is_a_tool_the_general_agent_runs_and_reads_back() {
+    // (The chooser saw a picture; the agent does the work, handing the picture to the workflow made for it.)
+    let plan = Plan { choose: Some("picture"), agent_edit: None, ..plan() };
+    let tmp = tempfile::tempdir().unwrap();
+    fs::write(tmp.path().join("value.txt"), "0").unwrap();
+    let interrupt = Interrupt::default();
+    let model = Arc::new(Acting { plan, interrupt: interrupt.clone(), calls: Mutex::new(Vec::new()) });
+    let cfg = config(tmp.path(), "true");
+    let mut session = Session::with_parts(cfg, Box::new(Shared(Arc::clone(&model))), Arc::new(NoIndex), Vec::new());
+    let mut io = Recorder { mode: Mode::Auto, ..Recorder::default() };
+    let result = session.run("auto", "draw a red square", &mut io, &interrupt);
+    let calls = model.calls.lock().unwrap().clone();
+    assert_eq!(result.status, Status::Done, "{result:?} {calls:?}");
+    let finished: Vec<_> = io.events.iter().filter(|e| matches!(e, Event::ToolFinished { .. })).collect();
+    assert_eq!(
+        calls[..4],
+        ["choose", "agent", "helper", "agent"],
+        "the agent, its helper, the agent again: {finished:?}"
+    );
+    assert_eq!(calls.iter().filter(|c| **c == "helper").count(), 1);
+    let told = io
+        .events
+        .iter()
+        .any(|e| matches!(e, Event::ToolFinished { title, ok: true, .. } if title.starts_with("Workflow")));
+    assert!(told, "the workflow ran as the agent's tool");
+    assert!(result.answer.contains("red square"), "{}", result.answer);
+    let ends = io.events.iter().filter(|e| matches!(e, Event::RunFinished { .. })).count();
+    assert_eq!(ends, 1, "the helper's run does not end the request");
 }
