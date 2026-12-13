@@ -185,7 +185,8 @@ impl Session {
                 self.run(&flow, task, &mut routed, interrupt)
             }
         };
-        result.stats.add(&stats);
+        // (What reading the request and the messages typed during it cost: the same as its end said.)
+        result.stats.add(&routed.overhead);
         if result.flow != "auto" && result.flow != "aside" {
             self.remember_routed(task, &result);
         }
