@@ -24,12 +24,12 @@ const HELPERS: &[&str] =
 impl Session {
     /// Whether the general agent does `flow`'s work itself: open work the chooser routed there.
     pub(super) fn agent_leads(&self, flow: &str) -> bool {
-        self.routed_intent.is_some()
-            && !self.carrying
+        self.request.intent.is_some()
+            && !self.request.carrying
             && self.config.general_agent
             && !NOT_LED.contains(&flow)
             // (A review already given, to be posted as it is, is posted by the review workflow.)
-            && !matches!(self.routed_publish, crate::engine::Publish::Kept(_))
+            && !matches!(self.request.publish, crate::engine::Publish::Kept(_))
             && self.library.flow_names().iter().any(|n| n == "chat")
     }
 
@@ -39,13 +39,13 @@ impl Session {
     /// pull request, or asking for one in words; with no chooser, any request asking for one.
     pub(super) fn goes_to_a_pull_request(&self, flow: &str, task: &str) -> bool {
         let change =
-            matches!(flow, "fix" | "implement") || self.routed_intent == Some(crate::config::TaskIntent::Change);
-        let asked = matches!(self.routed_publish, crate::engine::Publish::Asked);
+            matches!(flow, "fix" | "implement") || self.request.intent == Some(crate::config::TaskIntent::Change);
+        let asked = matches!(self.request.publish, crate::engine::Publish::Asked);
         let named = crate::engine::harness::review::named_pull(task).is_some();
         // (With no chooser, a pull request the request asks for in words — "fix them in one PR" — is opened from
         // the change the agent makes, whatever the work was read as.)
         (change && (asked || named || super::pull::asks_for_one(task)))
-            || (self.routed_intent.is_none() && super::pull::asks_for_one(task))
+            || (self.request.intent.is_none() && super::pull::asks_for_one(task))
     }
 
     pub(super) fn run_led(
@@ -59,14 +59,15 @@ impl Session {
         // (Work no workflow is for is what the chooser read it as: "commit, push and deploy" is an operation, and
         // held to a change it would make the agent invent one.)
         let change =
-            matches!(flow, "fix" | "implement") || self.routed_intent == Some(crate::config::TaskIntent::Change);
+            matches!(flow, "fix" | "implement") || self.request.intent == Some(crate::config::TaskIntent::Change);
         if change {
-            self.routed_intent = Some(crate::config::TaskIntent::Change);
+            self.request.intent = Some(crate::config::TaskIntent::Change);
         }
-        let asked = matches!(self.routed_publish, crate::engine::Publish::Asked);
+        let asked = matches!(self.request.publish, crate::engine::Publish::Asked);
         let pull = self.goes_to_a_pull_request(flow, task);
         let mut held = super::pull::HoldEnd::new(io);
-        let left = self.config.limits.model_calls.saturating_sub(self.spent).saturating_sub(ACCEPTANCE_RESERVE).max(1);
+        let left =
+            self.config.limits.model_calls.saturating_sub(self.request.spent).saturating_sub(ACCEPTANCE_RESERVE).max(1);
         let model = Arc::new(crate::model::budgeted::Budgeted::new(self.shared.model(), left));
         let mut request = task.to_string();
         if HELPERS.contains(&flow) && self.library.flow_names().iter().any(|n| n == flow) {
@@ -92,9 +93,9 @@ impl Session {
             stats: crate::events::Stats::default(),
             helping: false,
         };
-        self.carrying = true;
+        self.request.carrying = true;
         let mut result = self.run_primitive(CARRY, &request, None, &mut helping, interrupt, Some(model.as_ref()));
-        self.carrying = false;
+        self.request.carrying = false;
         let (refused, stats) = (helping.permissions.refused, helping.stats);
         self.permissions.refused = self.permissions.refused.max(refused);
         super::routing::add_stats(&mut result.stats, &stats);
@@ -146,12 +147,16 @@ impl Session {
     ) -> RunResult {
         self.classify(&mut first, interrupt);
         let change = matches!(first.flow.as_str(), "fix" | "implement")
-            || self.routed_intent == Some(crate::config::TaskIntent::Change);
+            || self.request.intent == Some(crate::config::TaskIntent::Change);
         let general = self.config.general_agent && self.library.flow_names().iter().any(|n| n == "chat");
-        if first.stop.is_none_or(|kind| !kind.carries_on()) || self.carrying || !general || interrupt.is_raised() {
+        if first.stop.is_none_or(|kind| !kind.carries_on())
+            || self.request.carrying
+            || !general
+            || interrupt.is_raised()
+        {
             return first;
         }
-        let spent = usize::try_from(first.stats.model_calls).unwrap_or(usize::MAX).saturating_add(self.spent);
+        let spent = usize::try_from(first.stats.model_calls).unwrap_or(usize::MAX).saturating_add(self.request.spent);
         let left = self.config.limits.model_calls.saturating_sub(spent);
         if left <= ACCEPTANCE_RESERVE {
             first.stop = Some(StopKind::Budget);
@@ -173,9 +178,9 @@ impl Session {
             .unwrap_or_default();
         let request = handover(task, &first, &changed);
         let model = Arc::new(crate::model::budgeted::Budgeted::new(self.shared.model(), left - ACCEPTANCE_RESERVE));
-        self.carrying = true;
+        self.request.carrying = true;
         let second = self.run_primitive(CARRY, &request, None, io, interrupt, Some(model.as_ref()));
-        self.carrying = false;
+        self.request.carrying = false;
         let first_reason = first.reason.clone();
         let mut result = self.combine(base, first, second);
         if result.status == Status::Done {
@@ -404,13 +409,16 @@ impl Io for Helpers<'_> {
             config.root.clone_from(&tree.root);
         }
         let mut session = Session::with_shared(config, &self.shared, Vec::new());
-        session.in_worktree = true;
         session.holder = self.holder;
         session.permissions = self.permissions.clone();
-        session.carrying = true;
-        if publish {
-            session.routed_publish = crate::engine::Publish::Asked;
-        }
+        // (A request of the agent's own, worked as a helper: never carried on, made no worktree of its own.)
+        session.request = super::request::Request {
+            in_worktree: true,
+            carrying: true,
+            publish: if publish { crate::engine::Publish::Asked } else { crate::engine::Publish::No },
+            ..super::request::Request::default()
+        };
+        session.requesting = true;
         self.helping = true;
         let model = Arc::clone(&self.model);
         let interrupt = self.interrupt.clone();

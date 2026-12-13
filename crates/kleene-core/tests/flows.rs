@@ -338,6 +338,50 @@ fn a_review_given_is_posted_when_asked_after_it_without_reviewing_again() {
 }
 
 #[test]
+fn a_kept_review_is_posted_after_the_conversation_is_resumed_in_another_session() {
+    let _on_path = ON_PATH.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let gh = fake_gh();
+    let path = std::env::var("PATH").unwrap_or_default();
+    // SAFETY: only prepends a folder holding `gh` alone; other tests' programs are still found.
+    unsafe { std::env::set_var("PATH", format!("{}:{path}", gh.path().display())) };
+    let tmp = tempfile::tempdir().unwrap();
+    let kept = tempfile::tempdir().unwrap();
+    let with_kept = |replies: Vec<Reply>| {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let model = Box::new(Scripted { replies: Mutex::new(replies), seen: Arc::clone(&seen) });
+        let config = Config { sessions_dir: Some(kept.path().to_path_buf()), ..config(tmp.path(), "true") };
+        (Session::with_parts(config, model, Arc::new(NoIndex), Vec::new()), seen)
+    };
+    let (mut first, _) = with_kept(vec![
+        Reply {
+            tool_calls: vec![call("route", "choose_flow", &json!({"flow": "review", "project": "current"}))],
+            ..Reply::default()
+        },
+        Reply { content: "No findings.".into(), ..Reply::default() },
+        report(json!([]), json!([])),
+    ]);
+    let mut io = Recorder::default();
+    let review = first.run("auto", "review https://github.com/acme/api/pull/7", &mut io, &Interrupt::default());
+    assert_eq!(review.status, Status::Done, "{review:?}");
+    drop(first);
+    // (The review was kept in memory alone: a resumed conversation had nothing to post.)
+    let (mut second, seen) = with_kept(vec![Reply {
+        tool_calls: vec![call(
+            "again",
+            "choose_flow",
+            &json!({"flow": "service", "project": "current", "intent": "operation", "publish": true}),
+        )],
+        ..Reply::default()
+    }]);
+    second.handle(kleene_core::events::Command::Resume { id: None }, &mut io, &Interrupt::default());
+    let posted = second.run("auto", "please post comment", &mut io, &Interrupt::default());
+    assert_eq!(posted.status, Status::Done, "{posted:?}");
+    assert!(posted.summary.contains("https://github.com/acme/api/pull/7#issuecomment-1"), "{posted:?}");
+    assert!(fs::read_to_string(gh.path().join("posted.md")).unwrap().contains("No confirmed findings."));
+    assert_eq!(seen.lock().unwrap().len(), 1, "the chooser only: the review is not done again");
+}
+
+#[test]
 fn a_review_nobody_asked_to_post_posts_nothing() {
     let tmp = changed_backend();
     let (mut session, _) = session(

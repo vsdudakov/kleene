@@ -9,6 +9,7 @@ mod isolated;
 mod plain;
 pub mod prompt;
 mod pull;
+mod request;
 mod routing;
 mod stages;
 mod task;
@@ -90,18 +91,11 @@ pub struct Session {
     /// The models the settings name for single workflows (`flows`), opened once each.
     flow_models: BTreeMap<String, Arc<dyn Model>>,
     config: Config,
-    routed_intent: Option<crate::config::TaskIntent>,
-    /// The chooser read the request as asking for its result to be posted where it belongs.
-    routed_publish: crate::engine::Publish,
-    /// The last review of a pull request named by its link, with its report: `(request, report)`. A later
-    /// "post it" posts this report.
-    kept_review: Option<(String, String)>,
-    /// The general agent is carrying a request on: what it runs is not carried on again (ADR 0010).
-    carrying: bool,
-    /// This session works a request in a worktree of its own: it makes no other.
-    in_worktree: bool,
-    /// Model calls the current request spent before its workflow (choosing it): part of its one budget.
-    spent: usize,
+    /// The state of the request in progress, made new when it begins and dropped when it ends
+    /// (`request.rs`); the default between requests.
+    request: request::Request,
+    /// A request is in progress: a `run` within it is part of it, not a request of its own.
+    requesting: bool,
     shared: Shared,
     /// This session's name in the write leases.
     holder: u64,
@@ -146,6 +140,9 @@ struct Turn {
     title: String,
     conversation: usize,
     before: std::collections::BTreeMap<String, Option<String>>,
+    /// The review of a pull request this turn gave, kept for a later "post it" (`request::KeptReview`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    review: Option<request::KeptReview>,
 }
 
 impl Session {
@@ -232,12 +229,8 @@ impl Session {
             reviewer,
             flow_models: BTreeMap::new(),
             config,
-            routed_intent: None,
-            routed_publish: crate::engine::Publish::No,
-            kept_review: None,
-            carrying: false,
-            in_worktree: false,
-            spent: 0,
+            request: request::Request::default(),
+            requesting: false,
             shared: shared.clone(),
             holder: shared.next_holder.fetch_add(1, Ordering::Relaxed),
             tools: ToolRegistry::new(providers),
@@ -249,6 +242,11 @@ impl Session {
     }
 
     /// The chat conversation, for a session that continues it.
+    /// The last review of a pull request this conversation kept, from its turns.
+    fn kept_review(&self) -> Option<request::KeptReview> {
+        lock(&self.history).turns.iter().rev().find_map(|turn| turn.review.clone())
+    }
+
     pub fn history(&self) -> SharedHistory {
         Arc::clone(&self.history)
     }
@@ -374,13 +372,45 @@ impl Session {
     /// Runs a flow to its end. The chat flow continues the session's
     /// conversation; any other starts a conversation of its own.
     pub fn run(&mut self, flow_name: &str, task: &str, io: &mut dyn Io, interrupt: &Interrupt) -> RunResult {
+        if self.requesting {
+            return self.run_request(flow_name, task, io, interrupt);
+        }
+        // (A request of its own: whatever an earlier one refused or set is not this one's, and nothing of this
+        // one is left for the next.)
+        self.permissions.refused = None;
+        self.request = request::Request::default();
+        let (result, _) = self.run_within(request::Request::default(), flow_name, task, io, interrupt);
+        self.request = request::Request::default();
+        self.permissions.refused = None;
+        result
+    }
+
+    /// Runs `flow_name` as part of the request whose state is `request`, and gives the state back as the run
+    /// left it: a session working for another one's request (in a worktree, as its helper) is handed its state
+    /// here, never field by field.
+    fn run_within(
+        &mut self,
+        request: request::Request,
+        flow_name: &str,
+        task: &str,
+        io: &mut dyn Io,
+        interrupt: &Interrupt,
+    ) -> (RunResult, request::Request) {
+        let outer = std::mem::replace(&mut self.request, request);
+        let was = std::mem::replace(&mut self.requesting, true);
+        let result = self.run_request(flow_name, task, io, interrupt);
+        self.requesting = was;
+        (result, std::mem::replace(&mut self.request, outer))
+    }
+
+    fn run_request(&mut self, flow_name: &str, task: &str, io: &mut dyn Io, interrupt: &Interrupt) -> RunResult {
         if flow_name == AUTO {
             return self.run_auto(task, io, interrupt);
         }
         // (A change for a pull request, and the review of one, is worked in a worktree beside the repository: the
         // person's checkout was switched to `kleene/pr`, and a review by link read only the diff.)
-        if !self.in_worktree && !self.carrying {
-            let review = flow_name == "review" && !matches!(self.routed_publish, crate::engine::Publish::Kept(_));
+        if !self.request.in_worktree && !self.request.carrying {
+            let review = flow_name == "review" && !matches!(self.request.publish, crate::engine::Publish::Kept(_));
             let pull = self.goes_to_a_pull_request(flow_name, task);
             if let Some(place) = worktree::place(&self.config.root, review, pull, task)
                 && let Some(result) = self.run_in_worktree(&place, flow_name, task, io, interrupt)
@@ -388,10 +418,10 @@ impl Session {
                 return result;
             }
         }
-        let routed = self.routed_intent.is_some();
+        let routed = self.request.intent.is_some();
         // (Work the chooser saw as plain is the general agent's, with kleene's tools and gate: ADR 0010.)
         let led = routed && flow_name == plain::PLAIN && self.config.general_agent;
-        let result = if !led && (flow_name == plain::PLAIN || flow_name == CHAT || self.carrying) {
+        let result = if !led && (flow_name == plain::PLAIN || flow_name == CHAT || self.request.carrying) {
             if flow_name == plain::PLAIN {
                 self.run_plain(task, io, interrupt)
             } else {
@@ -422,10 +452,10 @@ impl Session {
             return self.run_led(flow_name, task, &base, io, interrupt);
         }
         let change = matches!(flow_name, "fix" | "implement");
-        let prior = if change { self.routed_intent.replace(crate::config::TaskIntent::Change) } else { None };
+        let prior = if change { self.request.intent.replace(crate::config::TaskIntent::Change) } else { None };
         // (A change to a pull request the request names goes on its branch, pushed: "fix the copilot
         // comments <PR>" is fixed there. A comment saying what was done is posted when it was asked for.)
-        let asked = matches!(self.routed_publish, crate::engine::Publish::Asked);
+        let asked = matches!(self.request.publish, crate::engine::Publish::Asked);
         let named = crate::engine::harness::review::named_pull(task).is_some();
         let pull = change && (asked || named || pull::asks_for_one(task));
         let mut held = pull::HoldEnd::new(io);
@@ -435,7 +465,7 @@ impl Session {
             self.run_primitive(flow_name, task, None, &mut held, interrupt, None)
         };
         if change {
-            self.routed_intent = prior;
+            self.request.intent = prior;
         }
         let result = match &base {
             Some(base) => self.carry_on(task, base, first, &mut held, interrupt),
@@ -545,10 +575,10 @@ impl Session {
         } else if flow_name == "review" && unit.is_some() {
             // The parent's accepted plan already resolved this scope.
             flow.start = "diff".into();
-        } else if flow_name == "review" && matches!(self.routed_publish, crate::engine::Publish::Kept(_)) {
+        } else if flow_name == "review" && matches!(self.request.publish, crate::engine::Publish::Kept(_)) {
             // A report already given is posted: nothing is reviewed again.
             if !flow.states.contains_key("publish") {
-                self.routed_publish = crate::engine::Publish::No;
+                self.request.publish = crate::engine::Publish::No;
                 return ended(
                     "review",
                     Status::Stuck,
@@ -653,7 +683,7 @@ impl Session {
             let mut conversation = Conversation::new(&system);
             // (The general agent goes on from the conversation, as Claude Code does: "post it" after a review it
             // made is that review's, whether a chooser routed the request or not.)
-            if (self.routed_intent.is_some() || flow.name == carry::CARRY) && unit.is_none() {
+            if (self.request.intent.is_some() || flow.name == carry::CARRY) && unit.is_none() {
                 let recent = self.recent_conversation();
                 if !recent.is_empty() {
                     conversation.push_user(&format!(
@@ -683,8 +713,8 @@ impl Session {
             flow,
             conversation,
             &task,
-            self.routed_intent.take(),
-            if unit.is_none() { std::mem::take(&mut self.routed_publish) } else { crate::engine::Publish::No },
+            self.request.intent.take(),
+            if unit.is_none() { std::mem::take(&mut self.request.publish) } else { crate::engine::Publish::No },
         );
         if !self.permissions.hooks.turn_end.is_empty() {
             let env = [("KLEENE_TOOL", "turn_end"), ("KLEENE_TITLE", flow.name.as_str())];
@@ -707,14 +737,14 @@ impl Session {
                 let chat = h.chat.get_or_insert_with(|| Conversation::new(&system));
                 let at = chat.messages().len();
                 chat.extend(said, &conversation.shown);
-                h.turns.push(Turn { title, conversation: at, before: result.before.clone() });
+                h.turns.push(Turn { title, conversation: at, before: result.before.clone(), review: None });
                 if let Err(why) = self.keep_locked(&mut h, &task, &result) {
                     self.startup.push(why);
                 }
                 drop(h);
             } else {
                 drop(h);
-                let turn = Turn { title, conversation: 0, before: result.before.clone() };
+                let turn = Turn { title, conversation: 0, before: result.before.clone(), review: None };
                 let kept = match (&self.config.sessions_dir, &began.1) {
                     (Some(dir), Some(id)) => keep_apart(dir, id, said, turn, &result).map(|()| id.as_str()),
                     _ => Err("it was not kept".to_string()),
@@ -872,7 +902,7 @@ impl Session {
         }
         // What could not be restored stays a turn, to try again.
         if let (false, Some((title, conversation))) = (left.is_empty(), first) {
-            h.turns.push(Turn { title, conversation, before: left });
+            h.turns.push(Turn { title, conversation, before: left, review: None });
         }
         let History { chat: kept_chat, kept, turns, .. } = &mut *h;
         let written = match (&self.config.sessions_dir, kept.as_mut(), kept_chat.as_ref()) {
@@ -1271,6 +1301,7 @@ mod tests {
             title: title.into(),
             conversation,
             before: before.iter().map(|(path, text)| ((*path).to_string(), text.map(String::from))).collect(),
+            review: None,
         }
     }
 
@@ -1455,5 +1486,30 @@ mod tests {
             assert!(dir.join(format!("{id}.jsonl")).exists());
         }
         assert!(sessions::list(&dir).is_empty(), "a reserved id is not yet a conversation to list");
+    }
+    #[test]
+    fn a_request_begins_with_a_state_of_its_own_and_leaves_none_for_the_next() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut session, _) = session(tmp.path(), None);
+        // What one path of an earlier request left set (ADR 0012: it used to be reset in `run_auto` alone).
+        let left = request::Request {
+            intent: Some(crate::config::TaskIntent::Change),
+            publish: crate::engine::Publish::Asked,
+            spent: 7,
+            carrying: true,
+            in_worktree: true,
+        };
+        session.request = left.clone();
+        session.permissions.refused = Some(crate::events::StopKind::Refused);
+        let mut io = Recorder::default();
+        session.run(CHAT, "hello", &mut io, &Interrupt::default());
+        assert_eq!(session.request, request::Request::default());
+        assert!(!session.requesting && session.permissions.refused.is_none());
+        // A session working for another's request is handed its state and gives it back as the run left it.
+        let (_, back) = session.run_within(left.clone(), CHAT, "hello again", &mut io, &Interrupt::default());
+        // (The flow takes the intent and the publication it was given: they are its, once.)
+        assert_eq!(back, request::Request { intent: None, publish: crate::engine::Publish::No, ..left });
+        assert_eq!(session.request, request::Request::default());
+        assert!(!session.requesting);
     }
 }

@@ -116,7 +116,7 @@ impl Session {
             }),
         };
         // (The request's budget is one: what choosing spent is not given again to the work.)
-        self.spent = usize::try_from(stats.model_calls).unwrap_or(usize::MAX);
+        self.request.spent = usize::try_from(stats.model_calls).unwrap_or(usize::MAX);
         let mut result = match selection {
             // (No workflow chosen is no reason to leave the request: the general agent does it, ADR 0010.)
             Err(error) if !interrupt.is_raised() && base.is_some() => {
@@ -153,8 +153,8 @@ impl Session {
             }
             Ok(choice) => {
                 let named = flows.iter().find(|f| f.name == choice.flow).and_then(intent_of);
-                self.routed_intent = Some(choice.intent.or(named).unwrap_or(crate::config::TaskIntent::Read));
-                self.routed_publish = if choice.publish { Publish::Asked } else { Publish::No };
+                self.request.intent = Some(choice.intent.or(named).unwrap_or(crate::config::TaskIntent::Read));
+                self.request.publish = if choice.publish { Publish::Asked } else { Publish::No };
                 routed.emit(Event::Note { tone: Tone::Info, text: format!("Workflow: {}", choice.flow) });
                 // Do not reset an interrupt raised while the classifier was finishing.
                 if interrupt.is_raised() {
@@ -162,12 +162,12 @@ impl Session {
                 } else if choice.flow == "aside" {
                     // Heard, and no request: said so, and nothing is done or kept of it.
                     ended("aside", Status::Done, "Not a request (talk in the room): ignored.", &mut routed)
-                } else if let Some((asked, report)) = self.kept_review.clone().filter(|_| {
+                } else if let Some(super::request::KeptReview { asked, report }) = self.kept_review().filter(|_| {
                     // (A request to post, naming no pull request of its own: the review just given is posted,
                     // whichever workflow the chooser thought would post it.)
                     choice.publish && crate::engine::harness::review::named_pull(task).is_none()
                 }) {
-                    self.routed_publish = Publish::Kept(report);
+                    self.request.publish = Publish::Kept(report);
                     self.run("review", &asked, &mut routed, interrupt)
                 } else if choice.flow == "chat" {
                     self.run_reply(task, &mut routed, interrupt)
@@ -178,9 +178,6 @@ impl Session {
                 }
             }
         };
-        self.routed_intent = None;
-        self.routed_publish = Publish::No;
-        self.spent = 0;
         add_stats(&mut result.stats, &stats);
         if result.flow == "chat" {
             // The chat run already persisted its own usage; add only the classifier.
@@ -206,7 +203,7 @@ impl Session {
         });
         !self.config.choose_by_model
             && self.config.general_agent
-            && self.kept_review.is_none()
+            && self.kept_review().is_none()
             && !names_another
             // (A dictated message may be talk in the room: the chooser hears it as an aside.)
             && !task.contains(DICTATED)
@@ -265,12 +262,10 @@ impl Session {
 
     pub(super) fn remember_routed(&mut self, task: &str, result: &RunResult) {
         // A review of a pull request named by its link is kept with its report, for a later "post it".
-        if result.flow == "review"
+        let review = (result.flow == "review"
             && !result.answer.trim().is_empty()
-            && crate::engine::harness::review::named_pull(task).is_some()
-        {
-            self.kept_review = Some((task.to_string(), result.answer.clone()));
-        }
+            && crate::engine::harness::review::named_pull(task).is_some())
+        .then(|| super::request::KeptReview { asked: task.to_string(), report: result.answer.clone() });
         let Some(system) = self.chat_system() else { return };
         let mut h = lock(&self.history);
         let chat = h.chat.get_or_insert_with(|| Conversation::new(&system));
@@ -289,6 +284,7 @@ impl Session {
             title: crate::sessions::title_of(task),
             conversation: start,
             before: result.before.clone(),
+            review,
         });
         drop(h);
         self.keep(task, result);

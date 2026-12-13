@@ -242,21 +242,18 @@ impl Session {
         let mut config = self.config.clone();
         config.root.clone_from(&tree.root);
         let mut inner = Session::with_shared(config, &self.shared, Vec::new());
-        inner.in_worktree = true;
         inner.holder = self.holder;
         inner.permissions = self.permissions.clone();
-        inner.routed_intent = self.routed_intent;
-        inner.routed_publish = self.routed_publish.clone();
-        inner.kept_review.clone_from(&self.kept_review);
-        inner.spent = self.spent;
         inner.reviewer.clone_from(&self.reviewer);
         inner.flow_models.clone_from(&self.flow_models);
         inner.continue_history(self.history());
-        let result = inner.run(flow_name, task, io, interrupt);
+        // (The same request, worked there: its state goes in whole, and what the work there decided about
+        // it — what it is, what is to be posted — comes back.)
+        let request = super::request::Request { in_worktree: true, ..self.request.clone() };
+        let (result, back) = inner.run_within(request, flow_name, task, io, interrupt);
         self.permissions = inner.permissions;
-        self.routed_intent = inner.routed_intent;
-        self.routed_publish = inner.routed_publish;
-        self.kept_review = inner.kept_review;
+        self.request.intent = back.intent;
+        self.request.publish = back.publish;
         self.after_worktree(place, &tree, io);
         Some(result)
     }
