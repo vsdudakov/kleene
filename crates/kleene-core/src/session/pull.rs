@@ -2,6 +2,7 @@
 //! (`gh pr create`), as a person would. The push and the pull request are publications: asked about in every
 //! mode unless an allow rule names them, refused with nobody to ask (ADR 0008). A change that was to be
 //! opened and was not is not done.
+mod written;
 use super::{Io, Session};
 use crate::events::{Answer, Event, RunResult, Status, Tone};
 
@@ -114,19 +115,25 @@ impl Session {
         }
         let branch = git(&["rev-parse", "--abbrev-ref", "HEAD"])?;
         let on_default = named.is_none() && on_default;
+        // (The request's change is every file it changed, in this turn and the turns before it: "the Session is
+        // closed fix was made earlier" was left out of the pull request that said it was in.)
+        let files = self.request_files(result);
+        let mut add = vec!["add", "--"];
+        add.extend(files.iter().map(String::as_str));
+        git(&add)?;
+        let written = self.written(result);
+        let title = written.as_ref().map_or(title, |w| w.title.clone());
         // (On the default branch the change gets its own; on a branch of the person's, it goes on that one.)
         let branch = if on_default {
-            let name = format!("kleene/{}", slug(&title));
+            let name = written.as_ref().map_or_else(|| format!("kleene/{}", slug(&title)), |w| w.branch.clone());
             git(&["checkout", "-b", &name])?;
             name
         } else {
             branch
         };
-        let mut add = vec!["add", "--"];
-        add.extend(result.files_changed.iter().map(String::as_str));
-        git(&add)?;
         if git(&["diff", "--cached", "--quiet"]).is_err() {
-            git(&["commit", "-q", "-m", &title])?;
+            let message = written.as_ref().map_or(title.as_str(), |w| w.commit.as_str());
+            git(&["commit", "-q", "-m", message])?;
         }
         let push = format!("git push -u origin {branch}");
         if self.publication(&push, "Push", io)? {
@@ -137,7 +144,8 @@ impl Session {
                 return Ok(url);
             }
             let sha = git(&["rev-parse", "--short", "HEAD"])?;
-            let said = if result.answer.trim().is_empty() { result.summary.trim() } else { result.answer.trim() };
+            let answer = if result.answer.trim().is_empty() { result.summary.trim() } else { result.answer.trim() };
+            let said = written.as_ref().map_or(answer, |w| w.body.trim());
             let body = std::env::temp_dir().join(format!("kleene-comment-{}.md", std::process::id()));
             std::fs::write(&body, format!("Fixed in {sha}:\n\n{said}\n")).map_err(|e| e.to_string())?;
             let body_path = body.to_string_lossy().to_string();
@@ -158,8 +166,12 @@ impl Session {
             return Ok(url);
         }
         let body = std::env::temp_dir().join(format!("kleene-pr-{}.md", std::process::id()));
-        let text = if result.answer.trim().is_empty() { title.clone() } else { result.answer.trim().to_string() };
-        std::fs::write(&body, format!("{text}\n\nRequest: {task}\n")).map_err(|e| e.to_string())?;
+        let text = match &written {
+            Some(w) => format!("{}\n", w.body.trim()),
+            None if result.answer.trim().is_empty() => format!("{title}\n"),
+            None => format!("{}\n\nRequest: {task}\n", result.answer.trim()),
+        };
+        std::fs::write(&body, text).map_err(|e| e.to_string())?;
         let body_path = body.to_string_lossy().to_string();
         let create = format!("gh pr create --head {branch} --title {title:?} --body-file {body_path}");
         if !self.publication(&create, "Pull request", io)? {
@@ -169,6 +181,43 @@ impl Session {
         let made = run(&root, "gh", &["pr", "create", "--head", &branch, "--title", &title, "--body-file", &body_path]);
         let _ = std::fs::remove_file(&body);
         made?.lines().rev().find(|l| l.starts_with("http")).map(str::to_string).ok_or("gh printed no URL".into())
+    }
+
+    /// The files of the request's change: what this run changed and what the turns before it changed, while
+    /// they are still changed in the tree.
+    fn request_files(&self, result: &RunResult) -> Vec<String> {
+        let mut files: Vec<String> = result.files_changed.clone();
+        let earlier: Vec<String> =
+            super::lock(&self.history).turns.iter().flat_map(|t| t.before.keys().cloned()).collect();
+        for file in earlier {
+            let changed =
+                run(&self.config.root, "git", &["status", "--porcelain", "--", &file]).is_ok_and(|s| !s.is_empty());
+            if changed && !files.contains(&file) {
+                files.push(file);
+            }
+        }
+        files
+    }
+
+    /// The pull request written by the model as the project writes its own, from what is staged.
+    fn written(&self, result: &RunResult) -> Option<written::Written> {
+        let root = &self.config.root;
+        let (files, chars) = (&self.config.instructions, self.config.budget.instructions_chars);
+        let instructions = self.shared.instructions.get_or_init(|| crate::instructions::section(files, root, chars));
+        let mut diff = run(root, "git", &["diff", "--cached", "--stat"]).unwrap_or_default();
+        let patch = run(root, "git", &["diff", "--cached"]).unwrap_or_default();
+        diff.push_str("\n\n");
+        diff.push_str(&patch.chars().take(16_000).collect::<String>());
+        let report = if result.answer.trim().is_empty() { result.summary.as_str() } else { result.answer.as_str() };
+        let facts = written::Facts {
+            instructions,
+            template: written::template(root),
+            commits: run(root, "git", &["log", "-15", "--format=%s"]).unwrap_or_default(),
+            author: run(root, "git", &["config", "user.name"]).unwrap_or_default(),
+            report,
+            diff,
+        };
+        written::write(self.shared.model().as_ref(), &facts)
     }
 
     /// The gate for one publication: an allow rule that names it, else the person's yes.
