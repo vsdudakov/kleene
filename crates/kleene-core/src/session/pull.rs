@@ -1,0 +1,238 @@
+//! A change asked for "in one PR": when it is done, it is committed, pushed and opened as a pull request
+//! (`gh pr create`), as a person would. The push and the pull request are publications: asked about in every
+//! mode unless an allow rule names them, refused with nobody to ask (ADR 0008). A change that was to be
+//! opened and was not is not done.
+use super::{Io, Session};
+use crate::events::{Answer, Event, RunResult, Status, Tone};
+
+/// An `Io` that keeps back the end of a run (its `RunFinished`), for the caller to say once, after the steps
+/// that follow it. Every other event and question passes through.
+pub(super) struct HoldEnd<'a> {
+    pub inner: &'a mut dyn Io,
+    pub held: Option<RunResult>,
+}
+
+impl Io for HoldEnd<'_> {
+    fn emit(&mut self, event: Event) {
+        match event {
+            Event::RunFinished { result } => self.held = Some(result),
+            other => self.inner.emit(other),
+        }
+    }
+    fn answer(&mut self, id: u64) -> Answer {
+        self.inner.answer(id)
+    }
+    fn mode(&mut self) -> crate::config::Mode {
+        self.inner.mode()
+    }
+    fn added(&mut self) -> Vec<crate::engine::Added> {
+        self.inner.added()
+    }
+    fn unheard(&mut self, texts: Vec<String>) {
+        self.inner.unheard(texts);
+    }
+}
+
+/// Ids of the questions this step asks, apart from any run's.
+static ASKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new((1 << 62) + (1 << 61));
+
+impl Session {
+    pub(super) fn open_pull_request(
+        &mut self,
+        task: &str,
+        mut result: RunResult,
+        comment: bool,
+        io: &mut dyn Io,
+    ) -> RunResult {
+        if result.status != Status::Done || result.files_changed.is_empty() {
+            return result;
+        }
+        match self.pull_request(task, &result, comment, io) {
+            Ok(url) => {
+                io.emit(Event::Note { tone: Tone::Info, text: format!("Pull request: {url}") });
+                result.answer = format!("{}\n\nPull request: {url}", result.answer.trim_end());
+                result.summary = format!("{}\nPull request: {url}", result.summary.trim_end()).trim().to_string();
+            }
+            Err(why) => {
+                let reason = format!("The change is made, but it was not opened as a pull request: {why}");
+                io.emit(Event::Note { tone: Tone::Warning, text: reason.clone() });
+                result.status = Status::Stuck;
+                result.reason = Some(reason);
+            }
+        }
+        result
+    }
+
+    fn pull_request(
+        &mut self,
+        task: &str,
+        result: &RunResult,
+        comment: bool,
+        io: &mut dyn Io,
+    ) -> Result<String, String> {
+        let root = self.config.root.clone();
+        let git = |args: &[&str]| run(&root, "git", args);
+        git(&["remote", "get-url", "origin"]).map_err(|_| "the repository has no remote `origin`".to_string())?;
+        let branch = git(&["rev-parse", "--abbrev-ref", "HEAD"])?;
+        let default = git(&["symbolic-ref", "--short", "refs/remotes/origin/HEAD"])
+            .ok()
+            .and_then(|r| r.strip_prefix("origin/").map(str::to_string));
+        let on_default = branch == "HEAD"
+            || default.as_deref().map_or(["main", "master"].contains(&branch.as_str()), |d| d == branch);
+        let title = title(task, result);
+        // (A pull request the request names is where the change goes: its branch, then a comment on it saying
+        // what was done, as "fix the copilot comments <PR> and post a comment what was fixed" asks.)
+        let named = crate::engine::harness::review::named_pull(task);
+        if let Some((repo, number, _)) = &named {
+            let head = run(
+                &root,
+                "gh",
+                &["pr", "view", &number.to_string(), "--repo", repo, "--json", "headRefName", "--jq", ".headRefName"],
+            )?;
+            if !head.is_empty() && head != branch {
+                git(&["checkout", &head]).map_err(|e| format!("the change could not be carried to {head}: {e}"))?;
+            }
+        }
+        let branch = git(&["rev-parse", "--abbrev-ref", "HEAD"])?;
+        let on_default = named.is_none() && on_default;
+        // (On the default branch the change gets its own; on a branch of the person's, it goes on that one.)
+        let branch = if on_default {
+            let name = format!("kleene/{}", slug(&title));
+            git(&["checkout", "-b", &name])?;
+            name
+        } else {
+            branch
+        };
+        let mut add = vec!["add", "--"];
+        add.extend(result.files_changed.iter().map(String::as_str));
+        git(&add)?;
+        if git(&["diff", "--cached", "--quiet"]).is_err() {
+            git(&["commit", "-q", "-m", &title])?;
+        }
+        let push = format!("git push -u origin {branch}");
+        self.publication(&push, "Push", io)?;
+        git(&["push", "-u", "origin", &branch])?;
+        if let Some((repo, number, url)) = named {
+            if !comment {
+                return Ok(url);
+            }
+            let sha = git(&["rev-parse", "--short", "HEAD"])?;
+            let said = if result.answer.trim().is_empty() { result.summary.trim() } else { result.answer.trim() };
+            let body = std::env::temp_dir().join(format!("kleene-comment-{}.md", std::process::id()));
+            std::fs::write(&body, format!("Fixed in {sha}:\n\n{said}\n")).map_err(|e| e.to_string())?;
+            let body_path = body.to_string_lossy().to_string();
+            let number = number.to_string();
+            let comment = format!("gh pr comment {number} --repo {repo} --body-file {body_path}");
+            self.publication(&comment, "Comment", io)?;
+            let posted = run(&root, "gh", &["pr", "comment", &number, "--repo", &repo, "--body-file", &body_path]);
+            let _ = std::fs::remove_file(&body);
+            posted?;
+            return Ok(url);
+        }
+        if let Ok(url) = run(&root, "gh", &["pr", "view", &branch, "--json", "url", "--jq", ".url"])
+            && url.starts_with("http")
+        {
+            return Ok(url);
+        }
+        let body = std::env::temp_dir().join(format!("kleene-pr-{}.md", std::process::id()));
+        let text = if result.answer.trim().is_empty() { title.clone() } else { result.answer.trim().to_string() };
+        std::fs::write(&body, format!("{text}\n\nRequest: {task}\n")).map_err(|e| e.to_string())?;
+        let body_path = body.to_string_lossy().to_string();
+        let create = format!("gh pr create --head {branch} --title {title:?} --body-file {body_path}");
+        self.publication(&create, "Pull request", io)?;
+        let made = run(&root, "gh", &["pr", "create", "--head", &branch, "--title", &title, "--body-file", &body_path]);
+        let _ = std::fs::remove_file(&body);
+        made?.lines().rev().find(|l| l.starts_with("http")).map(str::to_string).ok_or("gh printed no URL".into())
+    }
+
+    /// The gate for one publication: an allow rule that names it, else the person's yes.
+    fn publication(&mut self, command: &str, title: &str, io: &mut dyn Io) -> Result<(), String> {
+        if self.permissions.rules.allows_publication("Shell", command) {
+            return Ok(());
+        }
+        let id = ASKED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        io.emit(Event::PermissionAsked {
+            id,
+            title: format!("{title}({command})"),
+            question: format!("Run `{command}`?"),
+            effect: crate::tools::Effect::Execute,
+            preview: None,
+            publication: true,
+        });
+        match io.answer(id) {
+            Answer::Yes | Answer::Always => Ok(()),
+            _ => Err(format!("`{command}` was not allowed")),
+        }
+    }
+}
+
+fn run(root: &std::path::Path, program: &str, args: &[&str]) -> Result<String, String> {
+    let out = std::process::Command::new(program)
+        .args(args)
+        .current_dir(root)
+        .output()
+        .map_err(|e| format!("{program}: {e}"))?;
+    if out.status.success() {
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    } else {
+        let err = String::from_utf8_lossy(&out.stderr);
+        Err(format!("{program} {}: {}", args.join(" "), err.trim()))
+    }
+}
+
+/// Whether a change request asks for a pull request of its own ("fix them in one PR", "open a pull request",
+/// "сделай пиар"), the chooser's word aside. One that names a pull request already open is about that one.
+pub(super) fn asks_for_one(task: &str) -> bool {
+    let text = task.to_lowercase();
+    if text.contains("/pull/") {
+        return false;
+    }
+    let named = text
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|word| matches!(word, "pr" | "prs" | "пр" | "пиар" | "пулреквест" | "пулл"));
+    named || text.contains("pull request") || text.contains("pull-request")
+}
+
+/// The commit's and the pull request's title: the change's summary, else the request, on one line.
+fn title(task: &str, result: &RunResult) -> String {
+    let source = result.summary.lines().find(|l| !l.trim().is_empty()).unwrap_or(task);
+    let line: String = source.trim().chars().take(72).collect();
+    if line.is_empty() { "Change by kleene".into() } else { line }
+}
+
+fn slug(title: &str) -> String {
+    let mut out = String::new();
+    for c in title.to_lowercase().chars() {
+        if c.is_ascii_alphanumeric() {
+            out.push(c);
+        } else if !out.ends_with('-') && !out.is_empty() {
+            out.push('-');
+        }
+        if out.len() >= 40 {
+            break;
+        }
+    }
+    let out = out.trim_end_matches('-').to_string();
+    if out.is_empty() { "change".into() } else { out }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_change_asks_for_a_pull_request_by_naming_one_and_not_one_already_open() {
+        assert!(asks_for_one("please get rollbar issues and fix them in one PR"));
+        assert!(asks_for_one("implement OD-57 and open a pull request"));
+        assert!(asks_for_one("почини и сделай пиар"));
+        assert!(!asks_for_one("fix https://github.com/acme/api/pull/7 comments"));
+        assert!(!asks_for_one("fix the price rounding"));
+        assert!(!asks_for_one("improve the prompt"));
+    }
+
+    #[test]
+    fn a_branch_is_named_from_the_change_in_plain_ascii() {
+        assert_eq!(slug("Fix order totals: price × quantity"), "fix-order-totals-price-quantity");
+        assert_eq!(slug("исправь"), "change");
+    }
+}

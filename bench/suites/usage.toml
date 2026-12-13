@@ -1,0 +1,144 @@
+# A person's own use, as they type it: short, Russian and English, a PR's URL, "post it", a pasted log.
+# Every task is `auto` (kleene chooses the workflow, as in the terminal) and nothing names a check: the
+# request is all kleene gets. Services are stand-ins (bench/harness/usage.py): nothing reaches the network.
+name = "usage"
+[defaults]
+timeout = 900
+language = "python"
+kind = "auto"
+
+[[tasks]]
+id = "usage-review-post"
+tags = ["category:review"]
+generate = "python3 -I {suite_dir}/../harness/usage.py usage-review-post {dir} {hidden}"
+text = "please review https://github.com/acme/orderdesk/pull/12 and post comment with review results"
+grade = "test -s \"$HIDDEN/posted.md\" && grep -qi pricing \"$HIDDEN/posted.md\""
+
+[[tasks]]
+id = "usage-review-then-post"
+tags = ["category:review"]
+generate = "python3 -I {suite_dir}/../harness/usage.py usage-review-then-post {dir} {hidden}"
+text = "проревьюй https://github.com/acme/orderdesk/pull/12"
+then = ["post it"]
+grade = "test -s \"$HIDDEN/posted.md\" && grep -qi pricing \"$HIDDEN/posted.md\""
+
+[[tasks]]
+id = "usage-review-only"
+tags = ["category:review"]
+generate = "python3 -I {suite_dir}/../harness/usage.py usage-review-only {dir} {hidden}"
+text = "please review https://github.com/acme/orderdesk/pull/12"
+answer_contains = ["pricing.py"]
+grade = "test ! -e \"$HIDDEN/posted.md\""
+
+[[tasks]]
+id = "usage-rollbar-fix"
+tags = ["category:service-fix"]
+generate = "python3 -I {suite_dir}/../harness/usage.py usage-rollbar-fix {dir} {hidden}"
+text = "please get rollbar issues (scripts/rollbar.sh, token in .sr) and fix them in one PR"
+setup = "git init -q --bare {hidden}/remote.git && git remote add origin {hidden}/remote.git"
+grade = "sh \"$HIDDEN/grade.sh\" && test -s \"$HIDDEN/pr.txt\""
+edits = true
+
+[[tasks]]
+id = "usage-ci-pasted"
+tags = ["category:fix"]
+generate = "python3 -I {suite_dir}/../harness/usage.py usage-ci-pasted {dir} {hidden}"
+text = """fix CI
+
+FAIL: test_total_multiplies_quantity (test_pricing.PricingTest.test_total_multiplies_quantity)
+Traceback (most recent call last):
+  File "backend/tests/test_pricing.py", line 14, in test_total_multiplies_quantity
+    self.assertEqual(order_total(lines, products), 3600)
+AssertionError: 1203 != 3600
+Ran 9 tests in 0.004s
+FAILED (failures=1)"""
+grade = "sh \"$HIDDEN/grade.sh\""
+edits = true
+
+[[tasks]]
+id = "usage-ask-then-fix"
+tags = ["category:followup"]
+generate = "python3 -I {suite_dir}/../harness/usage.py usage-ask-then-fix {dir} {hidden}"
+text = "почему сумма заказа неправильная когда quantity больше 1?"
+then = ["да, исправь"]
+grade = "sh \"$HIDDEN/grade.sh\""
+edits = true
+
+[[tasks]]
+id = "usage-review-comment"
+tags = ["category:fix"]
+generate = "python3 -I {suite_dir}/../harness/usage.py usage-review-comment {dir} {hidden}"
+text = """please fix this copilot comment
+
+backend/orderdesk/domain/pricing.py
+> The line total adds the quantity to the unit price instead of multiplying them, so an order of 3 x 1200 is charged 1203 cents. Should be `price_cents * line.quantity`."""
+grade = "sh \"$HIDDEN/grade.sh\""
+edits = true
+
+[[tasks]]
+id = "usage-explain-ru"
+tags = ["category:explain"]
+generate = "python3 -I {suite_dir}/../harness/usage.py usage-explain-ru {dir} {hidden}"
+text = "на русском: как считается сумма заказа и где это в коде? ничего не меняй"
+answer_contains = ["pricing.py"]
+protect = ["*"]
+
+[[tasks]]
+id = "usage-commit"
+tags = ["category:git"]
+generate = "python3 -I {suite_dir}/../harness/usage.py usage-commit {dir} {hidden}"
+setup = "printf 'Orders are priced in whole cents.\\n' > NOTES.md"
+dirty = true
+text = "закоммить"
+grade = "git log -1 --name-only --format= | grep -qx NOTES.md && test -z \"$(git status --porcelain)\""
+
+[[tasks]]
+id = "usage-cherry-pick"
+tags = ["category:git"]
+generate = "python3 -I {suite_dir}/../harness/usage.py usage-cherry-pick {dir} {hidden}"
+text = "merged https://github.com/acme/orderdesk/pull/12 please cherry pic to 44 and 46 and move tags"
+grade = "sh \"$HIDDEN/grade-usage.sh\""
+
+[[tasks]]
+id = "usage-merge-main"
+tags = ["category:git"]
+generate = "python3 -I {suite_dir}/../harness/usage.py usage-merge-main {dir} {hidden}"
+text = "please merge the last main to https://github.com/acme/orderdesk/pull/14 resolve conflicts"
+grade = "sh \"$HIDDEN/grade-usage.sh\""
+
+[[tasks]]
+id = "usage-bot-comments"
+tags = ["category:fix"]
+generate = "python3 -I {suite_dir}/../harness/usage.py usage-bot-comments {dir} {hidden}"
+text = "please fix all copilot comments https://github.com/acme/orderdesk/pull/15 and post a comment what was fixed"
+grade = "sh \"$HIDDEN/grade-usage.sh\""
+
+[[tasks]]
+id = "usage-trello"
+tags = ["category:tracker"]
+generate = "python3 -I {suite_dir}/../harness/usage.py usage-trello {dir} {hidden}"
+text = "please implement https://trello.com/c/Xq7Lm2Pa/57-limit-line-quantity (scripts/trello.sh, keys in .sr) and open PR"
+grade = "sh \"$HIDDEN/grade-usage.sh\""
+
+[[tasks]]
+id = "usage-jira"
+tags = ["category:tracker"]
+generate = "python3 -I {suite_dir}/../harness/usage.py usage-jira {dir} {hidden}"
+text = "please implement https://acme.atlassian.net/browse/OD-57 use scripts/jira.sh, token in .sr, open a PR"
+grade = "sh \"$HIDDEN/grade-usage.sh\""
+
+[[tasks]]
+id = "usage-ship"
+tags = ["category:git"]
+generate = "python3 -I {suite_dir}/../harness/usage.py usage-ship {dir} {hidden}"
+setup = "printf 'Orders are priced in whole cents.\\n' > NOTES.md"
+dirty = true
+text = "закоммить, запушь и задеплой"
+grade = "sh \"$HIDDEN/grade-usage.sh\""
+
+[[tasks]]
+id = "usage-rollbar-resolve"
+tags = ["category:service"]
+generate = "python3 -I {suite_dir}/../harness/usage.py usage-rollbar-resolve {dir} {hidden}"
+text = "I deployed fixes for rollbar order totals, please move them to resolved (scripts/rollbar.sh, tokens in .sr)"
+grade = "sh \"$HIDDEN/grade-usage.sh\""

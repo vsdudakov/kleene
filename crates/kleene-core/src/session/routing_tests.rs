@@ -233,5 +233,10 @@ fn whether_the_result_is_to_be_posted_is_the_choosers_answer_and_false_when_it_g
     assert!(!chosen(json!({"flow": "review", "project": "current"})).publish);
     let posted = chosen(json!({"flow": "review", "project": "current", "intent": "read", "publish": true}));
     assert!(posted.publish, "posting the report leaves the review's intent a read");
+    // (An agent's own wording of the answer is read, not thrown away: Codex calls the flow `workflow`,
+    // leaves out the project, adds a field, or gives an intent the workflow it chose does not have.)
+    let worded = chosen(json!({"workflow": "review", "reason": "a pull request", "intent": "change"}));
+    assert_eq!((worded.flow.as_str(), worded.project.as_str()), ("review", "current"));
+    assert_eq!(worded.intent, Some(crate::config::TaskIntent::Read));
     assert!(system(&flows()).contains("`publish` is true only when the request also asks"));
 }

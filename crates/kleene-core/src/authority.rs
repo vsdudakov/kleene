@@ -51,6 +51,37 @@ impl AuthorityPolicy for SessionAuthority {
 pub fn control_path(path: &str) -> bool {
     path.split('/').any(|part| [".git", ".kleene", ".slm"].contains(&part))
 }
+/// Whether `gh api …` (its words after `gh`) changes something.
+fn gh_api_writes(words: &[String]) -> bool {
+    let mut words = words.iter().map(String::as_str).peekable();
+    while let Some(word) = words.next() {
+        let method = if let Some(m) =
+            word.strip_prefix("--method=").or_else(|| word.strip_prefix("-X").filter(|m| !m.is_empty()))
+        {
+            Some(m.to_string())
+        } else if word == "-X" || word == "--method" {
+            words.next().map(str::to_string)
+        } else {
+            None
+        };
+        if method.is_some_and(|m| !m.eq_ignore_ascii_case("GET")) {
+            return true;
+        }
+        if ["-f", "-F", "--field", "--raw-field", "--input"]
+            .iter()
+            .any(|f| word == *f || word.starts_with(&format!("{f}=")))
+            || (word.starts_with("-f") || word.starts_with("-F")) && word.len() > 2 && !word.starts_with("--")
+        {
+            return true;
+        }
+        if word == "graphql" {
+            // (A query reads; a mutation writes, and is told by its word.)
+            return true;
+        }
+    }
+    false
+}
+
 pub fn publication_command(command: &str) -> bool {
     let Some(parts) = crate::tools::read_only::parts(command) else {
         // Conservative handling of shell wrappers/substitutions containing known publishers.
@@ -66,8 +97,11 @@ pub fn publication_command(command: &str) -> bool {
             (program == "git" && rest.iter().any(|s| s == "push" || s == "send-email"))
                 || (program == "gh"
                     && rest.iter().any(|s| {
-                        ["create", "merge", "edit", "api", "comment", "close", "delete", "upload"].contains(&s.as_str())
+                        ["create", "merge", "edit", "comment", "close", "delete", "upload"].contains(&s.as_str())
                     }))
+                // (`gh api` reads unless it is told to write: a method other than GET, or fields, which make
+                // it a POST. Reading a pull request's comments was refused as a post.)
+                || (program == "gh" && rest.first().is_some_and(|s| s == "api") && gh_api_writes(rest))
                 || (program == "curl"
                     && rest.iter().any(|s| {
                         // A short flag is told by its start: curl takes the value joined to
@@ -113,6 +147,27 @@ mod tests {
             }
             .display();
             assert_eq!(LocalOnly.decide(Operation::Command(&wrapper)), Decision::NeedsPublication, "{wrapper}");
+        }
+    }
+
+    #[test]
+    fn gh_api_reads_and_posts_only_with_a_method_or_fields() {
+        for read in [
+            "gh api repos/acme/api/pulls/7/comments",
+            "gh api --paginate repos/acme/api/pulls/7/comments --jq '.[].body'",
+            "gh api -X GET repos/acme/api/issues",
+        ] {
+            assert!(!publication_command(read), "{read}");
+        }
+        for write in [
+            "gh api -X POST repos/acme/api/issues/7/comments -f body=hi",
+            "gh api --method=PATCH repos/acme/api/pulls/7",
+            "gh api repos/acme/api/issues/7/comments -fbody=hi",
+            "gh api repos/acme/api/issues/7/comments --input body.json",
+            "gh api graphql -f query='mutation { x }'",
+            "gh pr comment 7 --body hi",
+        ] {
+            assert!(publication_command(write), "{write}");
         }
     }
 

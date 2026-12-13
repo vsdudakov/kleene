@@ -54,20 +54,35 @@ impl Engine<'_> {
             .collect();
         let draft = run.conversation.last_answer().unwrap_or_default().to_string();
         let no_candidates = explicit_no_findings(&draft);
+        let mut input =
+            json!({"request":run.task, "evidence":evidence, "untrusted_draft":draft, "candidates_empty":no_candidates});
+        if run.no_source.is_some() {
+            // (Else a validator told to check findings against source finds none here and keeps nothing.)
+            input["source"] = json!(
+                "The pull request's source is not checked out here: its diff in the evidence IS the source. Validate each candidate against the diff; cite the new side of its hunks (the lines with + and the context around them), by their line numbers in the new file. A defect the diff itself shows needs no other code."
+            );
+        }
         let mut messages = vec![
             json!({"role":"system", "content": include_str!("../../../prompts/review-report.md")}),
-            json!({"role":"user", "content": json!({"request":run.task, "evidence":evidence, "untrusted_draft":draft, "candidates_empty":no_candidates}).to_string()}),
+            json!({"role":"user", "content": input.to_string()}),
         ];
         let tools = json!([{"type":"function","function":{
             "name":"review_report", "description":"Submit only supported findings, or request missing evidence.",
             "parameters":schemars::schema_for!(Report)
         }}]);
+        // (A draft's candidates all set aside at once, with no reason given, is asked about again, with more
+        // thought: at low effort the validator returned `[]` for "price plus quantity" one review in three.)
+        let mut reconsider = false;
         for attempt in 0..2 {
             let reply = self.ask_once(
                 &Request {
                     messages: &messages,
                     tools: &tools,
-                    effort: if attempt == 0 { Effort::Low } else { Effort::None },
+                    effort: match attempt {
+                        0 => Effort::Low,
+                        _ if reconsider => Effort::Medium,
+                        _ => Effort::None,
+                    },
                     max_tokens: if attempt == 0 { 8192 } else { 4096 },
                     // Some servers suppress reasoning when a tool is forced.
                     // Let the validator reason; schema repair alone forces output.
@@ -85,6 +100,16 @@ impl Engine<'_> {
                 }
                 validate(report, &self.config.root, run)
             }) {
+                Ok((report, dropped))
+                    if attempt == 0
+                        && cites_a_line(&draft)
+                        && report.findings.is_empty()
+                        && report.needs.is_empty()
+                        && dropped.is_empty() =>
+                {
+                    reconsider = true;
+                    messages.push(json!({"role":"user","content":"The draft has candidates and you kept none. Go through each again against the evidence: keep every one the diff or source shows, with its citation; leave out only one that is disproved. Return one review_report call."}));
+                }
                 // Citations that did not hold get one repair, with the reasons.
                 Ok((_, dropped)) if attempt == 0 && !dropped.is_empty() => messages.push(json!({"role":"user","content":format!(
                     "These findings' citations did not hold: {}. Repair them using the source already supplied: {}. Return one review_report call with every finding, each cited at the defective changed line with a verbatim excerpt. Never move a citation to an innocent caller or invent evidence; omit a finding only if the source disproves it.",
@@ -134,6 +159,15 @@ impl Engine<'_> {
         );
         self.emit(run, Event::Answer { text });
     }
+}
+
+/// Whether a draft names a candidate at a line of code (`` `path:17` ``).
+fn cites_a_line(draft: &str) -> bool {
+    draft.split('`').skip(1).step_by(2).any(|code| {
+        code.rsplit_once(':').is_some_and(|(path, line)| {
+            !path.is_empty() && !path.contains(char::is_whitespace) && line.parse::<u32>().is_ok_and(|n| n > 0)
+        })
+    })
 }
 
 fn explicit_no_findings(text: &str) -> bool {

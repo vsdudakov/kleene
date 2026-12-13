@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 const BEFORE: &str = "Classify the latest request in its original language into exactly one workflow.";
 /// And after them.
 const AFTER: &str = "Recent conversation resolves references but does not authorize repeating work. Questions about a previous result are chat; choose review again only when asked to perform a new review. A missing report is not permission to rerun. `remembered` is what the person asked to keep: where it says how a kind of request is to be read, read it so.\n\
-`publish` is true only when the request also asks for the workflow's result to be posted where others read it (a comment on the pull request it names); a request for the result alone is false, and so is one that only mentions comments. A request to post a result already given (\"post it\", \"post the comment\") is publish true, with the workflow that gave it. The intent stays the workflow's own.\n\
+`publish` is true only when the request also asks for the workflow's result to be posted where others read it (a comment on the pull request it names); a request for the result alone is false, and so is one that only mentions comments. A request to post a result already given (\"post it\", \"post the comment\") is publish true, with the workflow that gave it. A change asked to be opened as a pull request (\"in one PR\", \"create a PR\", \"open a pull request\") is publish true too. The intent stays the workflow's own.\n\
 Return exactly one choose_flow call, with the intent the workflow names; where it names none, the one the work is (change, operation or read). Do not execute the task.";
 
 /// The instructions for choosing among `flows` (those that say when they are chosen), by their categories.
@@ -44,16 +44,23 @@ fn system(flows: &[crate::flow::Entry]) -> String {
     text
 }
 
+/// (Read leniently: an agent model answers its own way, `"workflow"` for `"flow"` or a field of its own
+/// beside them, and a choice it made is not thrown away for the wording.)
 #[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Choice {
+    #[serde(alias = "workflow")]
     flow: String,
+    #[serde(default = "current_project")]
     project: String,
     #[serde(default)]
     intent: Option<crate::config::TaskIntent>,
     /// The request also asks for the result to be posted (a review's report as a comment on its pull request).
     #[serde(default)]
     publish: bool,
+}
+
+fn current_project() -> String {
+    "current".into()
 }
 
 impl Session {
@@ -302,7 +309,7 @@ fn choose(
             "properties": {
                 "flow": {"type": "string", "enum": flows.iter().map(|f| f.name.as_str()).collect::<Vec<_>>()},
                 "intent": {"type": "string", "enum": ["change", "operation", "read"]},
-                "publish": {"type": "boolean", "description": "The request also asks to post the result where others read it."},
+                "publish": {"type": "boolean", "description": "The request also asks to post the result where others read it, or to open the change as a pull request."},
                 "project": {"type": "string", "enum": projects.keys().collect::<Vec<_>>()}
             }}
     }}]);
@@ -392,11 +399,12 @@ fn parse_choice(
     let Some(flow) = flows.iter().find(|f| f.name == choice.flow) else {
         return Err("Unknown workflow".into());
     };
-    // (A flow that names no intent takes work of any kind.)
+    // (A flow that names no intent takes work of any kind. One that does decides it: an intent that
+    // disagrees with the workflow chosen is the chooser's slip, and the workflow is what it chose.)
     if let (Some(intent), Some(named)) = (choice.intent, intent_of(flow))
         && intent != named
     {
-        return Err("Intent is inconsistent with the selected workflow".into());
+        choice.intent = Some(named);
     }
     // (A project it made up, from a word misheard or a name in the request: the one it is in. A request
     // is not failed for the chooser's guess at where.)

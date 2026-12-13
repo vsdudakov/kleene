@@ -1160,10 +1160,16 @@ fn a_repeatedly_truncated_tool_call_cannot_change_files() {
 fn a_retracted_draft_is_not_published_or_saved_as_the_final_review() {
     let draft = "bug `price.rs:1` indexes out of bounds. Wait, the index is safe. Not a bug.\nSummary: false alarm";
     let (_tmp, mut session, _) =
-        review_session(vec![Reply { content: draft.into(), ..Reply::default() }, report(json!([]), json!([]))]);
+        // (A draft that cites a line and is set aside whole is asked about once more: still none, it is none.)
+        review_session(vec![
+            Reply { content: draft.into(), ..Reply::default() },
+            report(json!([]), json!([])),
+            report(json!([]), json!([])),
+        ]);
     let mut io = Recorder::default();
     let result = session.run("review", "review changes", &mut io, &Interrupt::default());
     assert_eq!(result.status, Status::Done);
+    assert_eq!(result.stats.model_calls, 3, "the draft, the report, and the report reconsidered");
     assert_eq!(result.answer, "No confirmed findings.\n\nOutcome: done");
     assert!(result.summary.is_empty());
     assert!(!result.report().contains("false alarm"));

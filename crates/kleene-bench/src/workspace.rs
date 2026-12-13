@@ -15,6 +15,17 @@ static SHARED: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Apply the same private Cargo output to warm-up, agent commands and hidden grading.
 pub fn build_environment(command: &mut std::process::Command, dir: &Path) {
+    // A task's stand-ins for the services a person's requests reach (gh, a Rollbar API, …) are put by its
+    // generator in `{hidden}/bin`, outside the agent's copy, and found first on PATH by the agent and graders.
+    let bin = hidden(dir).join("bin");
+    if bin.is_dir() {
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let paths = std::iter::once(bin).chain(std::env::split_paths(&path));
+        if let Ok(joined) = std::env::join_paths(paths) {
+            command.env("PATH", joined);
+        }
+        command.env("BENCH_HIDDEN", hidden(dir));
+    }
     if std::env::var("KLEENE_BENCH_ISOLATED_BUILDS").is_ok_and(|v| v == "1") {
         command.env("CARGO_TARGET_DIR", dir.join(".kleene/bench-target"));
         command.env("CARGO_BUILD_JOBS", "1");
@@ -88,7 +99,9 @@ pub fn prepare(task: &Task, dir: &Path, cache: &Path) -> Result<()> {
     }
     // A review's setup stays uncommitted: it is what is reviewed. A fix's
     // setup is part of the start, so only the agent's changes show.
-    let start = "git add -A && git -c user.name=bench -c user.email=bench@localhost commit -q --allow-empty --no-verify -m bench-start";
+    // (The start is kept as a ref: an agent that commits its work, or moves to a branch of its own for a pull
+    // request, has still changed what it changed.)
+    let start = "git add -A && git -c user.name=bench -c user.email=bench@localhost commit -q --allow-empty --no-verify -m bench-start && git update-ref refs/bench/start HEAD";
     let uncommitted = task.kind == Kind::Review || task.dirty;
     if uncommitted {
         ok(start, dir)?;
@@ -184,8 +197,14 @@ pub fn warm_up(task: &Task, dir: &Path) {
 /// The files the run changed, and how many lines its diff has.
 pub fn changes(dir: &Path) -> (Vec<String>, usize) {
     let _ = sh("git add -A", dir, GIT_TIMEOUT);
-    let names = sh("git diff --cached --name-only", dir, GIT_TIMEOUT).map(|o| o.text).unwrap_or_default();
-    let stat = sh("git diff --cached --numstat", dir, GIT_TIMEOUT).map(|o| o.text).unwrap_or_default();
+    let base = if sh("git rev-parse -q --verify refs/bench/start", dir, GIT_TIMEOUT).is_ok_and(|o| o.success()) {
+        " refs/bench/start"
+    } else {
+        ""
+    };
+    let names =
+        sh(&format!("git diff --cached --name-only{base}"), dir, GIT_TIMEOUT).map(|o| o.text).unwrap_or_default();
+    let stat = sh(&format!("git diff --cached --numstat{base}"), dir, GIT_TIMEOUT).map(|o| o.text).unwrap_or_default();
     let lines = stat
         .lines()
         .filter_map(|l| {

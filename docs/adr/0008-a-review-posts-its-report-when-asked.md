@@ -63,3 +63,12 @@ imports (relative to the file, absolute, or from `~/`) are read after its own te
 depth 5 (`instructions::with_imports`); an `@` in code, inside a word or naming no file is not one. Imports
 are followed in local files only: those of a pull request's repository fetched by `gh` are taken as they are.
 Tests: `instructions.rs`, `tests/flows.rs`.
+
+## Addendum: a change asked for in a pull request
+
+The chooser's `publish` also marks a change asked to be opened as a pull request ("fix them in one PR"). When
+the change is done, the session commits the changed files (on a new `kleene/…` branch when it is on the default
+one, else on the person's branch), pushes and runs `gh pr create`, or answers with the pull request the branch
+already has. The push and `gh pr create` go through the same rule: an allow rule that names them, else the
+person's yes, and never from a run with nobody to ask. A change that was to be opened and was not ends stuck,
+saying why; the change itself stays in the tree.

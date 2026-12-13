@@ -107,6 +107,11 @@ impl Engine<'_> {
                     }
                 };
                 self.count_reply(run, &reply, took);
+                if interrupt.is_raised() {
+                    // (Stopped by the person: an agent's answer cut short is no failed review, and is not
+                    // shown as one, file after file.)
+                    continue;
+                }
                 if reply.interrupted
                     || reply.finish.as_deref() == Some("length")
                     || reply.content.lines().all(|line| line.trim().is_empty() || line.trim().starts_with("Outcome:"))

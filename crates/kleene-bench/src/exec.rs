@@ -326,7 +326,10 @@ fn check_task(task: &Task, dir: &Path, cache: &Path) -> Result<(), String> {
         }
         return Ok(());
     }
-    if !task.pass.answer_contains.is_empty() && matches!(task.kind, Kind::Chat | Kind::Spike | Kind::Service) {
+    // (An `auto` request answered in words is graded by its answer, as a chat is.)
+    if !task.pass.answer_contains.is_empty()
+        && matches!(task.kind, Kind::Chat | Kind::Spike | Kind::Service | Kind::Auto)
+    {
         return Ok(());
     }
     if let Some(list) = &task.pass.list {

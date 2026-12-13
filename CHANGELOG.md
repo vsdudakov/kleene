@@ -33,6 +33,35 @@ before 1.0 a minor version may change behaviour.
   pull request (`gh pr comment`), after the permission gate. The review ran, posted nothing and ended `done`.
   Now a review that was to be posted and was not ends `stuck` and says why. "Post it" after a review posts the
   report already given, without reviewing again.
+- kleene can use your Chrome: `kleene browser install`, then load `extension/` unpacked. Its tools (tabs,
+  open, navigate, read, find, click, type, press, scroll, screenshot, wait, javascript, close) work in kleene's
+  own tab group only, and only the extension can connect to them (ADR 0009).
+- `gh api` that only reads (no method but GET, no fields) is no longer refused as a post: reading a pull
+  request's comments was.
+- A change to a pull request the request names is pushed to that pull request's branch, and a comment saying
+  what was done is posted when the request asks for one ("fix all copilot comments <PR> and post a comment").
+- A change asked for "in one PR" ("create a PR", "open a pull request") is, once done, committed (on a branch
+  of its own when kleene is on the default one), pushed and opened with `gh pr create`; the push and the pull
+  request are asked about as a post is, and a change that was to be opened and was not ends stuck.
+- The workflow chooser reads an agent's own wording of its answer (`"workflow"` for `"flow"`, a field of its
+  own, an intent its workflow does not have) instead of failing the request: Codex's did, every few requests.
+- A review of a pull request that is not checked out kept nothing: its validator was not told the diff is the
+  source. A review stopped by the person no longer lists every file as an incomplete review, and a failure
+  says "subprocess:" no more than once.
+- `bench/suites/usage.toml`: sixteen requests as the author types them (review and post, Rollbar issues in one
+  PR and resolving them, a pasted CI log, "да, исправь", "закоммить", cherry-picks to two releases with their
+  tags moved, main merged into a PR with a conflict, Copilot's comments fixed and answered, a Trello card and a
+  Jira issue implemented as a PR, "закоммить, запушь и задеплой"), every one `auto`, with stand-ins for `gh`,
+  Rollbar, Trello, Jira and a deploy, and a local remote: what was pushed is what is graded.
+- The first step of a change (what to change and how to check it) runs commands, as the mode allows, and
+  edits nothing: it fetches what the request points to (a pull request's comments, a tracker's card, a
+  service's errors) instead of guessing. Its file list is where to start, no longer a limit the change keeps to.
+- A service with no connector for it is done with the project's own tools (its CLI, its scripts) instead of
+  "No MCP tools are connected"; a Git action on shared branches and tags is finished on the remote.
+- A task's end is said once, after the steps that follow it: a headless run exited before the pull request
+  it was asked for was opened.
+- The review validator, when it sets aside every candidate a draft cites, is asked once more, with more
+  thought.
 - A change kleene cannot scope from the repository alone (it needs a service's records, a file outside the
   project, a pull request to open) is no longer failed with "Task intake needs concrete files…": with Claude
   Code or Codex as the model, kleene asks, and on yes the agent does the request on its own (plain mode).

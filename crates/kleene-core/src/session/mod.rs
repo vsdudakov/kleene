@@ -7,6 +7,7 @@ pub(crate) mod intake;
 mod isolated;
 mod plain;
 pub mod prompt;
+mod pull;
 mod routing;
 mod stages;
 mod task;
@@ -352,9 +353,22 @@ impl Session {
             self.run_plain(task, io, interrupt)
         } else if matches!(flow_name, "fix" | "implement") {
             let prior = self.routed_intent.replace(crate::config::TaskIntent::Change);
-            let result = self.run_task(task, flow_name, io, interrupt);
+            // (A change to a pull request the request names goes on its branch, pushed: "fix the copilot
+            // comments <PR>" is fixed there. A comment saying what was done is posted when it was asked for.)
+            let asked = matches!(self.routed_publish, crate::engine::Publish::Asked);
+            let named = crate::engine::harness::review::named_pull(task).is_some();
+            let pull = asked || named || pull::asks_for_one(task);
+            // (The task's end is said once, after what follows it: one who waits for it, as a headless run
+            // does to exit, would else be gone before the agent took over or the pull request was opened.)
+            let mut held = pull::HoldEnd { inner: io, held: None };
+            let result = self.run_task(task, flow_name, &mut held, interrupt);
             self.routed_intent = prior;
-            self.unscoped_to_plain(task, result, io, interrupt)
+            let result = self.unscoped_to_plain(task, result, &mut held, interrupt);
+            let result = if pull { self.open_pull_request(task, result, asked, &mut held) } else { result };
+            if held.held.is_some() {
+                io.emit(Event::RunFinished { result: result.clone() });
+            }
+            result
         } else {
             self.run_with(flow_name, task, None, io, interrupt)
         };
@@ -384,21 +398,28 @@ impl Session {
             return result;
         }
         let name = self.shared.model().name().to_string();
-        // (On its own the agent may also push and open a pull request: it is the person's to allow, as any
-        // post or push is. A run with nobody to ask refuses it.)
-        let id = PLAIN_QUESTIONS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        io.emit(Event::PermissionAsked {
-            id,
-            title: format!("Plain({name})"),
-            question: format!(
-                "kleene could not scope this change from the repository alone (it needs files, criteria and a check it can find here). Let {name} do the request on its own, as it was asked? It may change files, push and open a pull request."
-            ),
-            effect: crate::tools::Effect::Execute,
-            preview: None,
-            publication: true,
-        });
-        if !matches!(io.answer(id), crate::events::Answer::Yes | crate::events::Answer::Always) {
-            return result;
+        let question = format!(
+            "kleene could not scope this change from the repository alone (it needs files, criteria and a check it can find here). Let {name} do the request on its own, as it was asked?"
+        );
+        if io.mode() == crate::config::Mode::Auto {
+            // (Auto: as Claude Code in its own auto mode, the request is carried on, not asked about again.)
+            io.emit(Event::Note {
+                tone: Tone::Info,
+                text: format!("Not scoped from the repository alone: {name} does the request as it was asked."),
+            });
+        } else {
+            let id = PLAIN_QUESTIONS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            io.emit(Event::PermissionAsked {
+                id,
+                title: format!("Plain({name})"),
+                question,
+                effect: crate::tools::Effect::Execute,
+                preview: None,
+                publication: false,
+            });
+            if !matches!(io.answer(id), crate::events::Answer::Yes | crate::events::Answer::Always) {
+                return result;
+            }
         }
         let mut plain = self.run_plain(task, io, interrupt);
         routing::add_stats(&mut plain.stats, &result.stats);
@@ -461,26 +482,33 @@ impl Session {
         // the project is: a connector has nothing to do with it. It went through MCP clients, so
         // "remove all worktrees" was "No MCP tools are connected", and with a connector of anything
         // else there it would have gone to tools with no git among them.)
+        // (A service with no connector for it is reached as a person reaches one: its CLI, the project's
+        // script, an API with the token the project keeps. "Move the Rollbar items to resolved" ended
+        // "No MCP tools are connected" while `scripts/rollbar.sh` was there.)
         let primitive = match flow_name {
             "git" => "chat",
             _ if remote_review => "service",
+            "service" if !connected => "chat",
             other => other,
         };
-        if primitive == "service" && !connected {
-            return ended(
-                flow_name,
-                Status::Stuck,
-                "No MCP tools are connected. Configure a client with the capabilities needed for this request in settings.json.",
-                io,
-            );
-        }
         let mut flow = match self.library.flow(primitive, &self.tools.names()) {
             Ok(flow) => flow,
             Err(e) => return failed(flow_name, &e.to_string(), io),
         };
-        if flow_name == "git" {
-            flow.name = "git".into();
+        if flow_name == "git" || (flow_name == "service" && primitive == "chat") {
+            flow.name = flow_name.into();
         }
+        // (As a person means it: a cherry-pick to release branches and tags moved are for the others who use
+        // them. "cherry pick to 44 and 46 and move tags" was done on this computer alone.)
+        let with_remote;
+        let task = if flow_name == "git" {
+            with_remote = format!(
+                "{task}\n\n(A Git action on what others share — a release branch, a tag, a pull request's branch, main — is finished on the remote too, when the repository has one: push what you changed, a moved tag with --force. Find the branches and tags by what the request calls them. Run the push yourself: kleene asks the person first when their rules want it, so do not stop to ask.)"
+            );
+            with_remote.as_str()
+        } else {
+            task
+        };
         if remote_review {
             flow.name = "review".into();
             flow.system = "review-remote.md".into();

@@ -57,7 +57,15 @@ impl Session {
         let completed = self.execute_task(request, only_plan, io, &bounded, &model, &mut result);
         match completed {
             Ok(()) => result.status = Status::Done,
-            Err(error) => result.reason = Some(error.to_string()),
+            // (Each nesting of a subprocess said its prefix again: "subprocess: subprocess: …" is said once.)
+            Err(error) => {
+                let text = error.to_string();
+                let mut own = text.as_str();
+                while let Some(inner) = own.strip_prefix("subprocess: ") {
+                    own = inner;
+                }
+                result.reason = Some(own.to_string());
+            }
         }
         if bounded.is_raised() {
             result.status = Status::Cancelled;
@@ -361,7 +369,7 @@ impl Executor for Host<'_> {
                     },
                 };
                 let request = receipt.plan.as_ref().map_or_else(|| task.requirement.clone(), |plan| format!(
-                    "{}\n\nAccepted scope: {}\nAcceptance: {}\nTargeted verification: {}\nKeep unrelated failures and user changes outside this task. Do not broaden the repair to make unrelated tests pass.", task.requirement, plan.files.join(", "), plan.acceptance.join("; "), plan.check));
+                    "{}\n\nWhere to start (found while reading, not a limit: change any file the request needs, the source a test exercises included): {}\nAcceptance: {}\nTargeted verification: {}\nKeep unrelated failures and user changes outside this task. Do not broaden the repair to make unrelated tests pass.", task.requirement, plan.files.join(", "), plan.acceptance.join("; "), plan.check));
                 let previous = self.session.config.check.clone();
                 self.session.config.check = receipt.required.first().map(|c| c.command.clone());
                 let child = self.child(flow, &request);

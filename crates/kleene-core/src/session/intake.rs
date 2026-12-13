@@ -68,12 +68,19 @@ impl Session {
         }
         for step in flow.states.values_mut() {
             if let Step::Model(step) = step {
-                step.read_only = true;
+                // (It edits nothing: there is no tool for it. But it runs commands, as the mode allows them:
+                // what the change is may be outside the repository, in a pull request's comments (`gh api`),
+                // a tracker's card (the project's `scripts/jira.sh`), a service's errors. Read-only, it could
+                // not look, and guessed: Copilot's comments on pricing were scoped to the frontend's i18n.)
+                step.read_only = false;
+                if !step.tools.is_empty() && !step.tools.iter().any(|t| t == "shell") {
+                    step.tools.push("shell".into());
+                }
                 step.prompt = None;
                 step.output = Some(crate::flow::Output::ChangePlan);
                 step.contract = Some(StageContract {
                     inputs: "Original request and actual repository evidence, including existing tests and scripts.".into(),
-                    action: "Locate the task, define its acceptance criteria and select a check for those criteria. Do not run or fix an unrelated project-wide test.".into(),
+                    action: "Locate the task, define its acceptance criteria and select a check for those criteria. When the request points outside the repository (a pull request's comments, a tracker's card or issue, a service's errors), fetch it first with shell: gh, the project's own scripts, the tokens it keeps. Do not edit files, and do not run or fix an unrelated project-wide test.".into(),
                     outputs: "Read-only discovery calls, then exactly one ChangePlan JSON object: files, acceptance, check, approach (repair or change), reason. Repair is a specific reproducible bug; change covers translations, refactoring, docs, bulk maintenance and features.".into(),
                 });
             }

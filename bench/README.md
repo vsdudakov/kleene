@@ -102,6 +102,26 @@ Set `JAVA_HOME` to JDK 17 for the common benchmark process. Prepare all dependen
 
 Go, Kotlin and Ruby currently have lexical source support in kleene, rather than specialized build/import adapters. Their benchmark checks are explicit native commands; the fixtures do not imply broader adapter support.
 
+## A person's own use
+
+`bench/suites/usage.toml` is requests as a person types them to an agent, taken from how kleene's author uses
+one: "please review <PR> and post comment", "проревьюй <PR>" then "post it", Rollbar errors fixed in one PR and
+then resolved, a pasted CI failure ("fix CI"), a question then "да, исправь", a pasted reviewer's comment, an
+explanation in Russian, "закоммить", "cherry pick to 44 and 46 and move tags", "merge the last main to <PR>
+resolve conflicts", "fix all copilot comments <PR> and post a comment", a Trello card and a Jira issue
+implemented and opened as a PR, "закоммить, запушь и задеплой". Work that reaches a remote is graded on a local
+bare repository (`{hidden}/remote.git`), so only what was pushed counts. The stand-ins are `gh` (`harness/gh.py`:
+pull requests, their comments, `--json`/`--jq`), `rollbar-api`, `trello-api`, `jira-api` and `deploy-api`; a
+task's `.kleene/settings.json` allows the posts and pushes its request asks for, as a person who once answered
+"Always". Every task is `auto` and names no check, so kleene gets only the request, as in the
+terminal. The services are stand-ins (`harness/usage.py`): the generator puts `gh` (one pull request; a comment
+posted or a pull request opened is kept beside the copy) and `rollbar-api` in `{hidden}/bin`, which the bench
+puts first on PATH. Nothing reaches the network.
+
+```sh
+KLEENE_MODEL=codex target/release/kleene-bench run usage --agent kleene-process:binary=$PWD/target/release/kleene
+```
+
 ## An artist's work
 
 `bench/suites/artist.toml` has a task or more for each of the artist's workflows (`model3d`, `optimize`, `bake`,
