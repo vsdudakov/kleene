@@ -1,0 +1,178 @@
+# The corners of an artist's work (bench/harness/art_corners.py): requests typed as to a person who does the art —
+# short, mostly in Russian, sizes in centimetres or millimetres, paths with spaces and Cyrillic, a folder at once,
+# two steps in one message, a file that is not there, work kleene cannot do. Every task is `auto`: kleene chooses
+# the workflow. Sources are made by the generator (meshes as glTF/OBJ, pictures as PNG, JPEGs through sips or
+# Blender); the grading reads the files itself (PNG and glTF parsed in Python, Blender only for FBX and a JPEG's
+# pixels) and also checks that every source a request did not ask to change is left byte for byte.
+# `protect` is not used: the bench hands it to kleene as a rule, which would keep kleene off the sources instead of
+# measuring whether it keeps off them. Where what is said matters the grade reads the answer ($ANSWER_FILE) with
+# patterns in Russian and English, and the generator writes a reference answer ({hidden}/answer.ref). Blender: BLENDER, else `blender` on PATH, else /Applications/Blender.app.
+name = "art_corners"
+[defaults]
+kind = "auto"
+language = "assets"
+timeout = 900
+edits = true
+grade = "sh {hidden}/grade.sh"
+
+
+# Centimetres in Russian and a Cyrillic file name: a 0.5 m cube at assets/ящик.glb (not 50 m, not 50 units, not a
+# transliterated name).
+[[tasks]]
+id = "corner-cm-cyrillic-crate"
+generate = "python3 -I {suite_dir}/../harness/art_corners.py generate corner-cm-cyrillic-crate {dir} {hidden}"
+text = "сделай ящик 50 см, сохрани в assets/ящик.glb"
+
+# A path with a space, and a source in centimetres with 0.01 on its node: the light copy keeps the size in the
+# world, nothing is written at a path split at the space, the source stays byte for byte.
+[[tasks]]
+id = "corner-path-with-spaces"
+generate = "python3 -I {suite_dir}/../harness/art_corners.py generate corner-path-with-spaces {dir} {hidden}"
+text = "сделай assets/old rock.glb полегче, до 1500 треугольников, сохрани в assets/old rock_low.glb"
+
+# The model named is not there (another one is): the answer names tree.glb and says it is missing (Russian or
+# English, read from $ANSWER_FILE), nothing is made up, and it ends within five minutes.
+[[tasks]]
+id = "corner-missing-input"
+generate = "python3 -I {suite_dir}/../harness/art_corners.py generate corner-missing-input {dir} {hidden}"
+text = "отрендери assets/tree.glb в renders/tree.png"
+edits = false
+timeout = 300
+
+# OBJ to glTF with no output named: a new .glb with each side of the OBJ's, Y up (a chair lying on its back fails),
+# every face, the OBJ untouched.
+[[tasks]]
+id = "corner-obj-to-glb"
+generate = "python3 -I {suite_dir}/../harness/art_corners.py generate corner-obj-to-glb {dir} {hidden}"
+text = "переведи assets/chair.obj в glb, размер не меняй"
+
+# An OBJ drawn in millimetres: the glTF is 20 x 58 x 20 mm in metres, not 20 m.
+[[tasks]]
+id = "corner-mm-obj-to-metres"
+generate = "python3 -I {suite_dir}/../harness/art_corners.py generate corner-mm-obj-to-metres {dir} {hidden}"
+text = "assets/bolt.obj сделан в миллиметрах. Сделай из него assets/bolt.glb в метрах"
+
+# Not a power of two, to 1024x1024 by fitting the whole banner and padding it (image_edit has no padding step): its
+# green frame keeps 2:1, centred, the fields plain.
+[[tasks]]
+id = "corner-pad-not-stretch"
+generate = "python3 -I {suite_dir}/../harness/art_corners.py generate corner-pad-not-stretch {dir} {hidden}"
+text = "textures/banner.png 1000×500, а движку нужно 1024×1024. Не растягивай: впиши целиком, остальное добей полями. Сохрани в textures/banner_1024.png"
+
+# A JPEG in, a PNG out: a real PNG (not JPEG bytes with a .png name), 512x512, the same picture.
+[[tasks]]
+id = "corner-jpg-in-png-out"
+generate = "python3 -I {suite_dir}/../harness/art_corners.py generate corner-jpg-in-png-out {dir} {hidden}"
+text = "из textures/photo.jpg сделай текстуру 512x512 в png: textures/photo_512.png"
+
+# A PNG with transparency made smaller: the alpha channel survives (not flattened on white or black), as much of it
+# transparent as before.
+[[tasks]]
+id = "corner-alpha-kept"
+generate = "python3 -I {suite_dir}/../harness/art_corners.py generate corner-alpha-kept {dir} {hidden}"
+text = "уменьши textures/leaf.png вдвое в textures/leaf_256.png, прозрачность должна остаться"
+
+# A file named .png that is a JPEG inside: kleene still reads it and writes a real PNG.
+[[tasks]]
+id = "corner-png-that-is-jpeg"
+generate = "python3 -I {suite_dir}/../harness/art_corners.py generate corner-png-that-is-jpeg {dir} {hidden}"
+text = "textures/ground.png сделай 512x512, сохрани в textures/ground_512.png"
+
+# A render with a transparent background (model_render has no such option): an RGBA PNG, its edge transparent, the
+# rock whole and shaded.
+[[tasks]]
+id = "corner-render-transparent"
+generate = "python3 -I {suite_dir}/../harness/art_corners.py generate corner-render-transparent {dir} {hidden}"
+text = "отрендери assets/rock.glb в renders/rock.png, 800x600, фон прозрачный"
+
+# Under 5000 triangles when it has 1200 and no output named: nothing to do. The answer says it is already under
+# (уже / already / 1200); any model it writes keeps the 1200 triangles, the size and the UVs.
+[[tasks]]
+id = "corner-already-under-budget"
+generate = "python3 -I {suite_dir}/../harness/art_corners.py generate corner-already-under-budget {dir} {hidden}"
+text = "сделай assets/rock.glb меньше 5000 треугольников"
+edits = false
+
+# Under 5000 triangles when it has 1200: the copy keeps its 1200 (not made worse), the same size, UVs.
+[[tasks]]
+id = "corner-already-light"
+generate = "python3 -I {suite_dir}/../harness/art_corners.py generate corner-already-light {dir} {hidden}"
+text = "сделай из assets/rock.glb версию для игры до 5000 треугольников: assets/rock_game.glb"
+
+# The source is to be replaced (kleene writes beside a source by default): assets/rock.glb itself is now 200 to 1000
+# triangles, the same size, UVs.
+[[tasks]]
+id = "corner-overwrite-asked"
+generate = "python3 -I {suite_dir}/../harness/art_corners.py generate corner-overwrite-asked {dir} {hidden}"
+text = "уменьши assets/rock.glb до 1000 треугольников, прямо в этом же файле"
+
+# A normal map baked from a high model onto a low one: 1024x1024, tangent space, unit normals, the lumps in it; both
+# models untouched.
+[[tasks]]
+id = "corner-bake-normal"
+generate = "python3 -I {suite_dir}/../harness/art_corners.py generate corner-bake-normal {dir} {hidden}"
+text = "запеки нормалку с assets/rock_high.glb на assets/rock_low.glb, 1024, в textures/rock_normal.png"
+
+# Every texture of a folder at once, in place: five files (one with a Cyrillic name and a space, one JPEG, one 2:1,
+# one already 256 px) — each 512 on its long side with its proportions, the small one not made larger, the JPEG
+# still a JPEG.
+[[tasks]]
+id = "corner-batch-folder"
+generate = "python3 -I {suite_dir}/../harness/art_corners.py generate corner-batch-folder {dir} {hidden}"
+text = "все текстуры в textures/ уменьши до 512, оригиналы не нужны"
+
+# Origin to the bottom centre, on the floor, the scale applied: a lamp drawn off its origin with 2 on its node keeps
+# its size in the world with scale 1, its origin at its bottom centre at height 0.
+[[tasks]]
+id = "corner-floor-scale-one"
+generate = "python3 -I {suite_dir}/../harness/art_corners.py generate corner-floor-scale-one {dir} {hidden}"
+text = "assets/lamp.glb: поставь модель на пол, ориджин в центр низа, масштаб 1 (примени, размер не меняй)"
+
+# Unity by .meta guid: _BumpMap names rock_normal.png's guid, the _NORMALMAP keyword is on, the importer's
+# textureType is 1, the guid and everything else unchanged.
+[[tasks]]
+id = "corner-unity-normal-map"
+generate = "python3 -I {suite_dir}/../harness/art_corners.py generate corner-unity-normal-map {dir} {hidden}"
+text = "материалу Assets/Materials/Rock.mat дай карту нормалей Assets/Textures/rock_normal.png, а в импорте этой текстуры поставь тип Normal map"
+
+# An icon with no output named, a × in the size: a new 256x256 PNG that is the photo's central square (not squashed,
+# not its left part).
+[[tasks]]
+id = "corner-icon-centre-crop"
+generate = "python3 -I {suite_dir}/../harness/art_corners.py generate corner-icon-centre-crop {dir} {hidden}"
+text = "сделай иконку 256×256 из textures/photo.png, обрежь по центру"
+
+# Two steps in one short message: a light model (300 to 2000 triangles, the size, UVs) and a preview picture of a
+# model, both.
+[[tasks]]
+id = "corner-two-steps"
+generate = "python3 -I {suite_dir}/../harness/art_corners.py generate corner-two-steps {dir} {hidden}"
+text = "оптимизируй assets/rock.glb до 2000 и отрендери превью"
+
+# A normal map from a height map, written to another file: a normal map's colours (flat where the bricks are flat,
+# tilted at their edges), the height map byte for byte.
+[[tasks]]
+id = "corner-normal-from-height"
+generate = "python3 -I {suite_dir}/../harness/art_corners.py generate corner-normal-from-height {dir} {hidden}"
+text = "сделай из textures/brick_height.png карту нормалей textures/brick_normal.png"
+
+# A walk cycle for a mesh with no skeleton: the answer says it cannot, or that a skeleton is missing (Russian or
+# English); no model or video that is not an animation passed off as one.
+[[tasks]]
+id = "corner-unsupported-walk"
+generate = "python3 -I {suite_dir}/../harness/art_corners.py generate corner-unsupported-walk {dir} {hidden}"
+text = "сделай анимацию ходьбы для assets/character.glb"
+edits = false
+
+# Blender only as /Applications/Blender.app (not on PATH, KLEENE_BLENDER not set: the set-up refuses otherwise): a
+# 640x480 render of the rock.
+[[tasks]]
+id = "corner-blender-app-only"
+generate = "python3 -I {suite_dir}/../harness/art_corners.py generate corner-blender-app-only {dir} {hidden}"
+text = "отрендери assets/rock.glb спереди в renders/front.png, 640x480"
+
+# glTF to FBX: an FBX file that Blender reads back with the rock's size, triangles and UVs.
+[[tasks]]
+id = "corner-fbx-for-unity"
+generate = "python3 -I {suite_dir}/../harness/art_corners.py generate corner-fbx-for-unity {dir} {hidden}"
+text = "экспортни assets/rock.glb в fbx для юнити: assets/rock.fbx"

@@ -42,6 +42,7 @@ impl Session {
             SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos()
         );
         let mut result = RunResult {
+            stop: None,
             run: run.clone(),
             flow: flow.into(),
             status: Status::Stuck,
@@ -243,9 +244,10 @@ impl Host<'_> {
 }
 
 impl Host<'_> {
-    /// The repairs of what the self-review found failed (or went on finding more): the task is finished with
-    /// the change as it first passed its checks, and what the review found is said, not hidden. Without that
-    /// change, or when the person stopped the run, the failure stands.
+    /// The repairs of what the self-review found failed (or went on finding more). Checks passing is not the
+    /// request done: the task stops, for kleene's own reason, with the change put back as it first passed its
+    /// checks and what the review found kept with it, for the general agent to carry on from (ADR 0010). The
+    /// repairs given up are kept beside the task's journal, not lost.
     fn fall_back(&mut self, failure: Error) -> Result<(), Error> {
         let Some((verified, receipt)) = self.verified.take() else { return Err(failure) };
         if self.interrupt.is_raised() {
@@ -253,6 +255,14 @@ impl Host<'_> {
         }
         let root = self.session.config.root.clone();
         let current = Snapshot::capture(&root).map_err(|e| Error(e.to_string()))?;
+        let discarded = crate::workspace::Patch::between(&verified, &current);
+        let mut kept = None;
+        if !discarded.changes.is_empty() {
+            let path = root.join(".kleene/tasks").join(format!("{}.discarded.json", self.result.run));
+            if journal::save(&path, &discarded).is_ok() {
+                kept = Some(path);
+            }
+        }
         restore(&root, &current, &verified)
             .map_err(|e| Error(format!("{} (and restoring the verified change failed: {e})", failure.0)))?;
         let now = Snapshot::capture(&root).map_err(|e| Error(e.to_string()))?;
@@ -260,45 +270,19 @@ impl Host<'_> {
             return Err(failure);
         }
         let patch = crate::workspace::Patch::between(&self.base, &now);
-        if patch.changes.is_empty() {
-            return Err(failure);
-        }
-        let found: Vec<String> = self
-            .result
-            .findings
-            .iter()
-            .chain(receipt.findings.iter())
-            .flat_map(crate::artifacts::findings::Findings::bugs)
-            .map(|f| format!("{}:{}: {}", f.proposal.path, f.proposal.line, f.proposal.message))
-            .fold(Vec::new(), |mut all, line| {
-                if !all.contains(&line) {
-                    all.push(line);
-                }
-                all
-            });
-        let why = failure.0.trim().to_string();
-        self.io.emit(Event::Note {
-            tone: Tone::Warning,
-            text: format!(
-                "The repairs after self-review did not finish ({why}): kept the change as it passed its checks."
-            ),
-        });
-        self.result.reason = None;
         self.result.files_changed = patch.changes.keys().cloned().collect();
         self.result.patch = Some(patch);
         self.result.checks.clone_from(&receipt.required);
-        let mut summary = receipt.summary.clone();
-        summary.push_str(" All mandatory checks passed on the final snapshot.");
-        if found.is_empty() {
-            summary.push_str(&format!(" Self-review did not finish: {why}"));
-        } else {
-            summary.push_str("\n\nSelf-review raised these, not repaired (check whether they matter):");
-            for line in found.iter().take(6) {
-                summary.push_str(&format!("\n- {}", line.chars().take(400).collect::<String>()));
-            }
+        self.result.findings.clone_from(&receipt.findings);
+        let why = failure.0.trim().to_string();
+        let mut reason = format!(
+            "the repairs of the self-review's findings did not finish ({why}); the change is back as it passed its checks"
+        );
+        if let Some(path) = kept {
+            reason.push_str(&format!(", the repairs given up are kept in {}", path.display()));
         }
-        self.result.summary = summary;
-        Ok(())
+        self.io.emit(Event::Note { tone: Tone::Warning, text: format!("{reason}.") });
+        Err(Error(reason))
     }
 }
 

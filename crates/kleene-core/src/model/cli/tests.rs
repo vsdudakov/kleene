@@ -100,7 +100,7 @@ fn claude_s_calls_are_read_from_its_stream_and_it_is_not_let_go_on() {
     let calls: Vec<_> = reply.tool_calls.iter().map(|c| (c.id.as_str(), c.name.as_str(), c.args())).collect();
     assert_eq!(calls, [("toolu_1", "read", json!({"path": "a.rs"})), ("toolu_2", "read", json!({"path": "b.rs"}))]);
     assert_eq!(reply.finish.as_deref(), Some("tool_calls"));
-    assert_eq!(reply.usage, Some(Usage { prompt: 1002, completion: 40, cached: Some(900) }));
+    assert_eq!(reply.usage, Some(Usage { estimated: false, prompt: 1002, completion: 40, cached: Some(900) }));
     assert_eq!(seen[0], Delta::Text("Reading ".into()));
     assert!(seen.contains(&Delta::Tool("read".into())));
     let args = std::fs::read_to_string(tmp.path().join("args")).unwrap();
@@ -199,7 +199,7 @@ fn codex_s_answer_ends_with_its_turn_and_a_failed_turn_is_an_error() {
     let none = json!([]);
     let reply = ask(&model, &request(&messages, &none)).0.unwrap();
     assert_eq!((reply.content.as_str(), reply.finish.as_deref()), ("hi", Some("stop")));
-    assert_eq!(reply.usage, Some(Usage { prompt: 100, completion: 7, cached: Some(60) }));
+    assert_eq!(reply.usage, Some(Usage { estimated: false, prompt: 100, completion: 7, cached: Some(60) }));
     let args = std::fs::read_to_string(tmp.path().join("args")).unwrap();
     assert!(!args.contains("mcp_servers") && !args.contains("\n-m\n"));
 

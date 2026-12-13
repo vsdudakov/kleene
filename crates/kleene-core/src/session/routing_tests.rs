@@ -47,7 +47,7 @@ fn selection(flow: &str, project: &str) -> Reply {
             name: "choose_flow".into(),
             arguments: json!({"flow": flow, "project": project}).to_string(),
         }],
-        usage: Some(crate::model::Usage { prompt: 100, completion: 10, cached: None }),
+        usage: Some(crate::model::Usage { estimated: false, prompt: 100, completion: 10, cached: None }),
         ..Reply::default()
     }
 }

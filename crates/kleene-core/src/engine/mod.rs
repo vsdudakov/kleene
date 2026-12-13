@@ -91,6 +91,10 @@ pub(crate) struct Run<'c> {
     /// Messages the person added while the run worked that no model call has read yet.
     pub unheard: Vec<String>,
     pub review_report: Option<String>,
+    /// The files a review of named code is to cover, fixed before any is left out (for space, size or a
+    /// review that did not finish), and those it did cover: the report says the one against the other.
+    pub expected: Vec<String>,
+    pub reviewed: BTreeSet<String>,
     pub review_context: harness::review_context::ReviewContext,
     pub pipeline: Option<pipeline::Pipeline>,
     pub id: String,
@@ -172,6 +176,8 @@ impl Engine<'_> {
             instructions_given: BTreeSet::new(),
             unheard: Vec::new(),
             review_report: None,
+            expected: Vec::new(),
+            reviewed: BTreeSet::new(),
             review_context: harness::review_context::ReviewContext::default(),
             pipeline,
             log: RunLog::open(self.config.runs_dir.as_deref(), &id),
@@ -240,13 +246,20 @@ impl Engine<'_> {
             status = Status::Stuck;
             reason = Some("pipeline task deadline exhausted".into());
         }
-        if !run.unheard.is_empty() {
+        if !run.unheard.is_empty() && status == Status::Cancelled {
+            // (The person stopped the run: what they had added is not sent on its own as the next request —
+            // they say again what they still want, and it is not answered twice.)
+            let texts = std::mem::take(&mut run.unheard);
+            let text = format!("Not sent, the run was stopped: {}", texts.join(" · "));
+            self.emit(&mut run, Event::Note { tone: Tone::Info, text });
+        } else if !run.unheard.is_empty() {
             // (Added after the last model call: no model read them. They are asked next, in order.)
             self.io.unheard(std::mem::take(&mut run.unheard));
         }
         run.stats.elapsed_ms = started.elapsed().saturating_sub(run.waited).as_millis() as u64;
         run.conversation.shown = std::mem::take(&mut run.context.shown);
         let result = RunResult {
+            stop: None,
             run: run.id.clone(),
             flow: flow.name.clone(),
             status,
@@ -329,7 +342,10 @@ impl Engine<'_> {
                 self.emit(run, Event::Note { tone: Tone::Info, text });
                 continue;
             }
-            run.conversation.push_user(&format!("The person added while you worked: {}", added.text));
+            run.conversation.push_user(&format!(
+                "The person added while you worked (answer it at your next step, in their language, then go on): {}",
+                added.text
+            ));
             run.unheard.push(added.text);
         }
     }

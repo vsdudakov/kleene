@@ -5,17 +5,36 @@
 use super::{Io, Session};
 use crate::events::{Answer, Event, RunResult, Status, Tone};
 
-/// An `Io` that keeps back the end of a run (its `RunFinished`), for the caller to say once, after the steps
-/// that follow it. Every other event and question passes through.
+/// An `Io` that keeps back the end of the outermost runs (their `RunFinished`), for the caller to say once,
+/// after the steps that follow them. The ends of runs inside them (a stage's, an agent's), every other event
+/// and every question pass through.
 pub(super) struct HoldEnd<'a> {
     pub inner: &'a mut dyn Io,
     pub held: Option<RunResult>,
+    depth: usize,
+}
+
+impl<'a> HoldEnd<'a> {
+    pub(super) fn new(inner: &'a mut dyn Io) -> Self {
+        HoldEnd { inner, held: None, depth: 0 }
+    }
 }
 
 impl Io for HoldEnd<'_> {
     fn emit(&mut self, event: Event) {
         match event {
-            Event::RunFinished { result } => self.held = Some(result),
+            Event::RunStarted { .. } => {
+                self.depth += 1;
+                self.inner.emit(event);
+            }
+            Event::RunFinished { result } if self.depth <= 1 => {
+                self.depth = 0;
+                self.held = Some(result);
+            }
+            Event::RunFinished { result } => {
+                self.depth -= 1;
+                self.inner.emit(Event::RunFinished { result });
+            }
             other => self.inner.emit(other),
         }
     }
@@ -110,8 +129,9 @@ impl Session {
             git(&["commit", "-q", "-m", &title])?;
         }
         let push = format!("git push -u origin {branch}");
-        self.publication(&push, "Push", io)?;
-        git(&["push", "-u", "origin", &branch])?;
+        if self.publication(&push, "Push", io)? {
+            git(&["push", "-u", "origin", &branch])?;
+        }
         if let Some((repo, number, url)) = named {
             if !comment {
                 return Ok(url);
@@ -123,8 +143,11 @@ impl Session {
             let body_path = body.to_string_lossy().to_string();
             let number = number.to_string();
             let comment = format!("gh pr comment {number} --repo {repo} --body-file {body_path}");
-            self.publication(&comment, "Comment", io)?;
-            let posted = run(&root, "gh", &["pr", "comment", &number, "--repo", &repo, "--body-file", &body_path]);
+            let posted = match self.publication(&comment, "Comment", io) {
+                Ok(true) => run(&root, "gh", &["pr", "comment", &number, "--repo", &repo, "--body-file", &body_path]),
+                Ok(false) => Ok(String::new()),
+                Err(why) => Err(why),
+            };
             let _ = std::fs::remove_file(&body);
             posted?;
             return Ok(url);
@@ -139,16 +162,25 @@ impl Session {
         std::fs::write(&body, format!("{text}\n\nRequest: {task}\n")).map_err(|e| e.to_string())?;
         let body_path = body.to_string_lossy().to_string();
         let create = format!("gh pr create --head {branch} --title {title:?} --body-file {body_path}");
-        self.publication(&create, "Pull request", io)?;
+        if !self.publication(&create, "Pull request", io)? {
+            let _ = std::fs::remove_file(&body);
+            return run(&root, "gh", &["pr", "view", &branch, "--json", "url", "--jq", ".url"]);
+        }
         let made = run(&root, "gh", &["pr", "create", "--head", &branch, "--title", &title, "--body-file", &body_path]);
         let _ = std::fs::remove_file(&body);
         made?.lines().rev().find(|l| l.starts_with("http")).map(str::to_string).ok_or("gh printed no URL".into())
     }
 
     /// The gate for one publication: an allow rule that names it, else the person's yes.
-    fn publication(&mut self, command: &str, title: &str, io: &mut dyn Io) -> Result<(), String> {
+    /// Whether `command` is to be run: `false` when what it publishes is already on the remote (said, and
+    /// not done twice), an error when it was not allowed.
+    fn publication(&mut self, command: &str, title: &str, io: &mut dyn Io) -> Result<bool, String> {
+        if let Some(done) = crate::publication::already_done(&self.config.root, command) {
+            io.emit(Event::Note { tone: Tone::Info, text: format!("Not done again: {done}.") });
+            return Ok(false);
+        }
         if self.permissions.rules.allows_publication("Shell", command) {
-            return Ok(());
+            return Ok(true);
         }
         let id = ASKED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         io.emit(Event::PermissionAsked {
@@ -160,7 +192,7 @@ impl Session {
             publication: true,
         });
         match io.answer(id) {
-            Answer::Yes | Answer::Always => Ok(()),
+            Answer::Yes | Answer::Always => Ok(true),
             _ => Err(format!("`{command}` was not allowed")),
         }
     }

@@ -161,6 +161,7 @@ fn plain_ended(
     io: &mut dyn Io,
 ) -> RunResult {
     let result = RunResult {
+        stop: None,
         run,
         flow: PLAIN.into(),
         status,

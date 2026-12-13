@@ -24,7 +24,7 @@ impl External {
     }
 
     pub fn codex() -> External {
-        External { name: "codex", program: "codex", args: &["exec", "--full-auto"] }
+        External { name: "codex", program: "codex", args: &["exec", "--json", "--full-auto", "--skip-git-repo-check"] }
     }
 }
 
@@ -74,7 +74,41 @@ impl Runner for External {
 /// Claude Code's own account of a run (`--output-format json`): its answer and what it spent, counted
 /// as kleene counts its own (what was sent is the new, the written and the read of the cache together).
 /// Without it a run beside kleene's had no tokens to compare.
+/// What Codex's `exec --json` says of its run: its last message, its turns and its tokens, summed.
+fn codex_told(output: &str) -> Option<(String, Metrics)> {
+    let mut answer = None;
+    let mut metrics = Metrics::default();
+    let mut turns = 0;
+    for line in output.lines() {
+        let Ok(event) = serde_json::from_str::<serde_json::Value>(line) else { continue };
+        match event["type"].as_str() {
+            Some("item.completed") if event["item"]["type"] == "agent_message" => {
+                answer = event["item"]["text"].as_str().map(String::from);
+            }
+            Some("turn.completed") => {
+                turns += 1;
+                let count = |key: &str| event["usage"][key].as_u64().unwrap_or(0);
+                metrics.prompt_tokens += count("input_tokens");
+                metrics.cached_tokens += count("cached_input_tokens");
+                metrics.completion_tokens += count("output_tokens");
+            }
+            Some("item.completed")
+                if matches!(event["item"]["type"].as_str(), Some("command_execution" | "file_change")) =>
+            {
+                let kind = event["item"]["type"].as_str().unwrap_or_default().to_string();
+                *metrics.tool_calls.entry(kind).or_default() += 1;
+            }
+            _ => {}
+        }
+    }
+    metrics.model_calls = turns;
+    (turns > 0).then(|| (answer.unwrap_or_default(), metrics))
+}
+
 fn told(output: &str) -> Option<(String, Metrics)> {
+    if let Some(told) = codex_told(output) {
+        return Some(told);
+    }
     let said: serde_json::Value = output.lines().rev().find_map(|l| serde_json::from_str(l.trim()).ok())?;
     let said = said.as_array().and_then(|all| all.iter().rev().find(|m| m["type"] == "result")).unwrap_or(&said);
     if said["type"] != "result" {
@@ -103,5 +137,23 @@ mod tests {
         assert_eq!((metrics.model_calls, metrics.prompt_tokens, metrics.cached_tokens), (4, 5320, 5000));
         assert_eq!(metrics.completion_tokens, 70);
         assert!(super::told("Fixed the price.").is_none());
+    }
+
+    #[test]
+    fn codex_s_account_of_a_run_is_its_last_message_and_its_tokens_summed() {
+        let output = [
+            r#"{"type":"thread.started"}"#,
+            r#"{"type":"item.completed","item":{"type":"command_execution","command":"ls"}}"#,
+            r#"{"type":"item.completed","item":{"type":"agent_message","text":"Fixed."}}"#,
+            r#"{"type":"turn.completed","usage":{"input_tokens":12128,"cached_input_tokens":9472,"output_tokens":5}}"#,
+        ]
+        .join("\n");
+        let (answer, metrics) = super::told(&output).unwrap();
+        assert_eq!(answer, "Fixed.");
+        assert_eq!(
+            (metrics.model_calls, metrics.prompt_tokens, metrics.cached_tokens, metrics.completion_tokens),
+            (1, 12128, 9472, 5)
+        );
+        assert_eq!(metrics.tool_calls["command_execution"], 1);
     }
 }

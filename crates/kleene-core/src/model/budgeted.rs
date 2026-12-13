@@ -11,6 +11,11 @@ impl Budgeted {
     pub fn new(model: Arc<dyn Model>, calls: usize) -> Self {
         Self { model, remaining: Mutex::new(calls) }
     }
+
+    /// Whether every call of the budget is spent.
+    pub fn exhausted(&self) -> bool {
+        self.remaining.lock().map_or(true, |r| *r == 0)
+    }
 }
 impl Model for Budgeted {
     fn name(&self) -> &str {

@@ -48,6 +48,7 @@ impl Accumulator {
         let mut out = Vec::new();
         if let Some(usage) = chunk.get("usage").filter(|u| u.is_object()) {
             self.reply.usage = Some(Usage {
+                estimated: false,
                 prompt: usage["prompt_tokens"].as_u64().unwrap_or(0),
                 completion: usage["completion_tokens"].as_u64().unwrap_or(0),
                 cached: usage["prompt_tokens_details"]["cached_tokens"].as_u64(),
@@ -151,7 +152,7 @@ mod tests {
         assert_eq!(reply.tool_calls[0].name, "read");
         assert_eq!(reply.tool_calls[0].args()["path"], "a");
         assert_eq!(reply.finish.as_deref(), Some("tool_calls"));
-        assert_eq!(reply.usage, Some(Usage { prompt: 23, completion: 5, cached: None }));
+        assert_eq!(reply.usage, Some(Usage { estimated: false, prompt: 23, completion: 5, cached: None }));
         let message = reply.message();
         assert_eq!(message["tool_calls"][0]["function"]["name"], "read");
         assert!(message.get("reasoning").is_none());

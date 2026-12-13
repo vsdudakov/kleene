@@ -114,9 +114,23 @@ pub fn prepare(task: &Task, dir: &Path, cache: &Path) -> Result<()> {
 
 /// Runs the hidden grading (`true` when there is none to run).
 pub fn grade(task: &Task, dir: &Path) -> bool {
+    grade_with(task, dir, None)
+}
+
+/// Runs the hidden grading with the agent's answer, which it reads from `$ANSWER_FILE` (beside the copy,
+/// never inside it): a grade can judge what was said ("it says there is nothing to commit", in any wording),
+/// not only what was left in the files.
+pub fn grade_with(task: &Task, dir: &Path, answer: Option<&str>) -> bool {
     let Some(grade) = &task.pass.grade else { return true };
     let mut cmd = process::shell(&fill(grade, dir), dir);
     cmd.env("HIDDEN", hidden(dir));
+    if let Some(answer) = answer {
+        let file = hidden(dir).join("answer.txt");
+        if std::fs::write(&file, answer).is_err() {
+            return false;
+        }
+        cmd.env("ANSWER_FILE", file);
+    }
     build_environment(&mut cmd, dir);
     process::run(cmd, Duration::from_secs(task.timeout_secs), &Interrupt::default()).is_ok_and(|o| o.success())
 }
@@ -251,7 +265,7 @@ pub fn judge(task: &Task, dir: &Path, answer: &str, files: &[String], before: &[
     {
         return Some(Failure::CheckFails);
     }
-    if task.pass.grade.is_some() && !grade(task, dir) {
+    if task.pass.grade.is_some() && !grade_with(task, dir, Some(answer)) {
         return Some(Failure::GradeFails);
     }
     if let Some(command) = &task.pass.command

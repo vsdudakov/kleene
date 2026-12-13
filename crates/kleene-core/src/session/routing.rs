@@ -71,6 +71,7 @@ impl Session {
         // What the person said to remember also says how to read a request.
         let remembered = self.shared.memory.lock().map(|m| m.remembered()).unwrap_or_default();
         let mut stats = Stats::default();
+        let base = crate::artifacts::snapshot::Snapshot::capture(&self.config.root).ok();
         io.emit(Event::ToolStarted { title: "Choose workflow".into() });
         let flows = choosable(&self.library);
         let selection = choose(
@@ -104,7 +105,19 @@ impl Session {
                 interrupt: interrupt.clone(),
             }),
         };
+        // (The request's budget is one: what choosing spent is not given again to the work.)
+        self.spent = usize::try_from(stats.model_calls).unwrap_or(usize::MAX);
         let mut result = match selection {
+            // (No workflow chosen is no reason to leave the request: the general agent does it, ADR 0010.)
+            Err(error) if !interrupt.is_raised() && base.is_some() => {
+                self.permissions.refused = None;
+                let mut held = super::pull::HoldEnd::new(&mut routed);
+                let first = ended("auto", Status::Failed, &format!("no workflow was chosen: {error}"), &mut held);
+                let result =
+                    self.carry_on(task, base.as_ref().unwrap_or_else(|| unreachable!()), first, &mut held, interrupt);
+                routed.emit(Event::RunFinished { result: result.clone() });
+                result
+            }
             Err(error) => ended(
                 "auto",
                 if interrupt.is_raised() { Status::Cancelled } else { Status::Failed },
@@ -113,7 +126,7 @@ impl Session {
             ),
             Ok(choice) if choice.project != "current" => {
                 let target = &projects[&choice.project];
-                ended(
+                let mut other = ended(
                     "auto",
                     Status::Stuck,
                     &format!(
@@ -123,7 +136,10 @@ impl Session {
                         target.display()
                     ),
                     &mut routed,
-                )
+                );
+                // (Another project is the world's answer, not kleene's failure: nothing is carried on.)
+                other.stop = Some(crate::events::StopKind::External);
+                other
             }
             Ok(choice) => {
                 let named = flows.iter().find(|f| f.name == choice.flow).and_then(intent_of);
@@ -154,6 +170,7 @@ impl Session {
         };
         self.routed_intent = None;
         self.routed_publish = Publish::No;
+        self.spent = 0;
         add_stats(&mut result.stats, &stats);
         if result.flow == "chat" {
             // The chat run already persisted its own usage; add only the classifier.
@@ -260,7 +277,7 @@ fn projects(root: &Path) -> BTreeMap<String, PathBuf> {
     projects
 }
 
-fn excerpt(text: &str, limit: usize) -> String {
+pub(super) fn excerpt(text: &str, limit: usize) -> String {
     let chars: Vec<char> = text.chars().collect();
     if chars.len() <= limit {
         return text.into();

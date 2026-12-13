@@ -78,6 +78,9 @@ pub struct CliModel {
     name: String,
     model: Option<String>,
     program: PathBuf,
+    /// What the agent adds to every call of its own (its instructions, its tools), in prompt tokens: learned
+    /// from the calls whose usage it told, for those it did not (see [`CliModel::account`]).
+    overhead: std::sync::Mutex<Option<u64>>,
 }
 
 impl CliModel {
@@ -89,6 +92,7 @@ impl CliModel {
             name: name.trim().to_string(),
             model: model.map(String::from),
             program: cli.program().into(),
+            overhead: std::sync::Mutex::new(None),
         })
     }
 
@@ -288,6 +292,38 @@ fn nowhere() -> std::io::Result<tempfile::TempDir> {
     tempfile::Builder::new().prefix("kleene-model-").tempdir()
 }
 
+impl CliModel {
+    /// The call's usage, told or counted. An agent ended at its first tool call (as kleene ends it, to run the
+    /// tool itself) never says its usage, which it says only at the end of its turn: such a call is counted
+    /// here — the transcript and tools sent, plus what the agent adds of its own, learned from the calls that
+    /// did say — and marked as counted.
+    fn account(&self, reply: &mut Reply, request: &Request<'_>) {
+        let sent = crate::budget::estimate_tokens(&serde_json::to_string(request.messages).unwrap_or_default())
+            + crate::budget::estimate_tokens(&request.tools.to_string());
+        let sent = sent as u64;
+        let mut overhead = self.overhead.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        match reply.usage {
+            Some(told) if told.prompt > 0 => {
+                *overhead = Some(told.prompt.saturating_sub(sent));
+            }
+            _ => {
+                let mut said = reply.content.clone();
+                for call in &reply.tool_calls {
+                    said.push_str(&call.name);
+                    said.push_str(&call.arguments);
+                }
+                reply.usage = Some(Usage {
+                    // (Before any call said, what an empty request costs Codex 0.176 and Claude Code 2.1.)
+                    prompt: sent + overhead.unwrap_or(12_000),
+                    completion: crate::budget::estimate_tokens(&said) as u64,
+                    cached: None,
+                    estimated: true,
+                });
+            }
+        }
+    }
+}
+
 impl Model for CliModel {
     fn name(&self) -> &str {
         &self.name
@@ -402,6 +438,7 @@ impl Model for CliModel {
             }
             _ => {}
         }
+        self.account(&mut reply, request);
         reply.interrupted = interrupted;
         if reply.finish.is_none() && !interrupted {
             reply.finish = Some(if reply.tool_calls.is_empty() { "stop" } else { "tool_calls" }.into());
@@ -653,6 +690,7 @@ impl Claude {
                     let cached = n("cache_read_input_tokens");
                     let before = self.reply.usage.unwrap_or_default();
                     self.reply.usage = Some(Usage {
+                        estimated: false,
                         prompt: (n("input_tokens") + cached + n("cache_creation_input_tokens")).max(before.prompt),
                         completion: n("output_tokens").max(before.completion),
                         // (A later count that says nothing of the cache does not take it back.)
@@ -717,6 +755,7 @@ impl Codex {
                 let n = |key: &str| m["usage"][key].as_u64();
                 if let Some(prompt) = n("input_tokens") {
                     self.reply.usage = Some(Usage {
+                        estimated: false,
                         prompt,
                         completion: n("output_tokens").unwrap_or(0),
                         cached: n("cached_input_tokens"),

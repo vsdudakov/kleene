@@ -95,6 +95,7 @@ fn config(root: &Path, check: &str) -> Config {
     fs::write(flows.join("implement-stage.toml"), include_str!("../flows/developer/implement.toml")).unwrap();
     fs::write(flows.join("repair.toml"), include_str!("../flows/developer/fix.toml")).unwrap();
     Config {
+        general_agent: false,
         root: root.to_path_buf(),
         languages: std::sync::Arc::new(kleene_core::languages::Registry::default()),
         endpoint: Endpoint { base_url: "http://127.0.0.1:9".into(), model: "scripted".into() },
@@ -486,6 +487,8 @@ struct Typing {
     looks: usize,
     at: Vec<(usize, &'static str)>,
     unheard: Vec<String>,
+    /// Stops the run when a message is typed (as one who types, then presses Esc).
+    stop: Option<Interrupt>,
 }
 
 impl Io for Typing {
@@ -501,6 +504,9 @@ impl Io for Typing {
     fn added(&mut self) -> Vec<kleene_core::engine::Added> {
         self.looks += 1;
         let looks = self.looks;
+        if let Some(stop) = self.stop.as_ref().filter(|_| self.at.iter().any(|(at, _)| *at == looks)) {
+            stop.raise();
+        }
         self.at
             .iter()
             .filter(|(at, _)| *at == looks)
@@ -537,7 +543,7 @@ fn a_message_typed_while_the_run_works_is_read_by_its_next_model_call() {
     assert_eq!(result.status, Status::Done, "{result:?}");
     let seen = seen.lock().unwrap();
     let said = seen[2].messages.iter().filter_map(|m| m["content"].as_str()).collect::<Vec<_>>().join("\n");
-    assert!(said.contains("The person added while you worked: only the labels, please"), "{said}");
+    assert!(said.contains("The person added while you worked") && said.contains(": only the labels, please"), "{said}");
     assert!(io.unheard.is_empty(), "the model read it");
 }
 
@@ -1754,7 +1760,7 @@ fn every_sampled_answer_is_counted_with_its_tokens() {
     fs::write(tmp.path().join("a.txt"), "state = broken\n").unwrap();
     let edit = |id: &str, new: &str| Reply {
         tool_calls: vec![call(id, "edit", &json!({"path": "a.txt", "old": "broken", "new": new}))],
-        usage: Some(kleene_core::model::Usage { prompt: 100, completion: 10, cached: Some(50) }),
+        usage: Some(kleene_core::model::Usage { estimated: false, prompt: 100, completion: 10, cached: Some(50) }),
         ..Reply::default()
     };
     // The first edit misses; the second call samples three answers.
@@ -2373,4 +2379,20 @@ fn reviewing_a_component_supplies_its_caller_http_route_and_nested_python_depend
     let text = serde_json::to_string(&requests[0].messages).unwrap();
     assert!(text.contains("return price * quantity"), "Backend implementation was not supplied");
     assert!(text.contains("Review source backend/orderdesk/api/routes.py"));
+}
+
+#[test]
+fn a_message_typed_before_the_person_stops_the_run_is_not_sent_on_its_own() {
+    // (They say again what they still want: a message left over from a stopped run answered by itself
+    // would be answered twice.)
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut session, _) = session(tmp.path(), "true", vec![Reply { content: "Looking.".into(), ..Reply::default() }]);
+    let interrupt = Interrupt::default();
+    let mut io = Typing { at: vec![(1, "answer in Russian")], stop: Some(interrupt.clone()), ..Typing::default() };
+    let result = session.run("chat", "what is in here?", &mut io, &interrupt);
+    assert_eq!(result.status, Status::Cancelled, "{result:?}");
+    assert!(io.unheard.is_empty(), "{:?}", io.unheard);
+    assert!(io.inner.events.iter().any(
+        |e| matches!(e, Event::Note { text, .. } if text.contains("Not sent") && text.contains("answer in Russian"))
+    ));
 }

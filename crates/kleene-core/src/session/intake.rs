@@ -11,10 +11,6 @@ pub(super) use crate::artifacts::task::{Approach, ChangePlan};
 pub(super) const NO_SCOPE: &str =
     "Task intake needs concrete files, acceptance criteria, a targeted check and its relevance";
 
-/// Whether `reason` is the intake's: the change could not be scoped from the repository.
-pub(super) fn unscoped(reason: &str) -> bool {
-    [NO_SCOPE, "Task scope was not established", "Invalid task plan"].iter().any(|r| reason.contains(r))
-}
 impl ChangePlan {
     pub fn validate(&self, root: &std::path::Path) -> Result<(), Error> {
         if self.files.is_empty()
@@ -101,13 +97,6 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn an_intake_that_found_no_scope_is_told_from_other_failures_however_deep_it_is() {
-        assert!(unscoped(&format!("subprocess: subprocess: {NO_SCOPE}")));
-        assert!(unscoped("Invalid task plan: missing field `files`"));
-        assert!(!unscoped("subprocess: the check failed"));
-    }
 
     #[test]
     fn a_scope_may_name_a_directory_and_never_generated_output() {

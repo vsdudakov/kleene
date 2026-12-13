@@ -97,6 +97,7 @@ impl InProcess {
             budget.context_tokens = c;
         }
         Config {
+            general_agent: true,
             root: dir.to_path_buf(),
             languages: std::sync::Arc::new(kleene_core::languages::Registry::default()),
             endpoint: endpoint(),

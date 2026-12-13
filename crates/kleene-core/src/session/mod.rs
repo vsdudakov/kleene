@@ -2,6 +2,7 @@
 //! and the chat conversation that continues from message to message.
 //! [`spawn`] puts it on a thread driven by commands and answering with events.
 
+mod carry;
 mod channel;
 pub(crate) mod intake;
 mod isolated;
@@ -93,6 +94,10 @@ pub struct Session {
     /// The last review of a pull request named by its link, with its report: `(request, report)`. A later
     /// "post it" posts this report.
     kept_review: Option<(String, String)>,
+    /// The general agent is carrying a request on: what it runs is not carried on again (ADR 0010).
+    carrying: bool,
+    /// Model calls the current request spent before its workflow (choosing it): part of its one budget.
+    spent: usize,
     shared: Shared,
     /// This session's name in the write leases.
     holder: u64,
@@ -209,6 +214,8 @@ impl Session {
             routed_intent: None,
             routed_publish: crate::engine::Publish::No,
             kept_review: None,
+            carrying: false,
+            spent: 0,
             shared: shared.clone(),
             holder: shared.next_holder.fetch_add(1, Ordering::Relaxed),
             tools: ToolRegistry::new(providers),
@@ -349,28 +356,16 @@ impl Session {
             return self.run_auto(task, io, interrupt);
         }
         let routed = self.routed_intent.is_some();
-        let result = if flow_name == plain::PLAIN {
-            self.run_plain(task, io, interrupt)
-        } else if matches!(flow_name, "fix" | "implement") {
-            let prior = self.routed_intent.replace(crate::config::TaskIntent::Change);
-            // (A change to a pull request the request names goes on its branch, pushed: "fix the copilot
-            // comments <PR>" is fixed there. A comment saying what was done is posted when it was asked for.)
-            let asked = matches!(self.routed_publish, crate::engine::Publish::Asked);
-            let named = crate::engine::harness::review::named_pull(task).is_some();
-            let pull = asked || named || pull::asks_for_one(task);
-            // (The task's end is said once, after what follows it: one who waits for it, as a headless run
-            // does to exit, would else be gone before the agent took over or the pull request was opened.)
-            let mut held = pull::HoldEnd { inner: io, held: None };
-            let result = self.run_task(task, flow_name, &mut held, interrupt);
-            self.routed_intent = prior;
-            let result = self.unscoped_to_plain(task, result, &mut held, interrupt);
-            let result = if pull { self.open_pull_request(task, result, asked, &mut held) } else { result };
-            if held.held.is_some() {
-                io.emit(Event::RunFinished { result: result.clone() });
+        // (Work the chooser saw as plain is the general agent's, with kleene's tools and gate: ADR 0010.)
+        let led = routed && flow_name == plain::PLAIN && self.config.general_agent;
+        let result = if !led && (flow_name == plain::PLAIN || flow_name == CHAT || self.carrying) {
+            if flow_name == plain::PLAIN {
+                self.run_plain(task, io, interrupt)
+            } else {
+                self.run_with(flow_name, task, None, io, interrupt)
             }
-            result
         } else {
-            self.run_with(flow_name, task, None, io, interrupt)
+            self.run_helped(flow_name, task, io, interrupt)
         };
         if !routed && flow_name != CHAT {
             self.remember_routed(task, &result);
@@ -378,52 +373,46 @@ impl Session {
         result
     }
 
-    /// A change whose scope could not be found in the repository (it needs what is elsewhere: a service's
-    /// records, a file outside the project, a pull request to open) is not failed there: as Claude Code
-    /// would, the agent that is the model (Claude Code, Codex) does the request as it was asked, with its own
-    /// tools. With a model of an endpoint, or with nothing for plain mode, the failure stands.
-    fn unscoped_to_plain(
-        &mut self,
-        task: &str,
-        result: RunResult,
-        io: &mut dyn Io,
-        interrupt: &Interrupt,
-    ) -> RunResult {
-        let agent = crate::model::cli::parse(self.shared.model().name()).is_some();
-        let plain = self.library.flow_names().iter().any(|n| n == plain::PLAIN);
-        let unscoped = result.status != Status::Done
-            && result.files_changed.is_empty()
-            && result.reason.as_deref().is_some_and(intake::unscoped);
-        if !(unscoped && agent && plain) || interrupt.is_raised() {
-            return result;
+    /// A workflow as a helper of the general agent (ADR 0010): a snapshot before it, the general agent after
+    /// it when it stops for kleene's own reason, the pull request when one was asked for, and the run's end
+    /// said once, after all of that (one who waits for it, as a headless run does to exit, would else be gone
+    /// before the rest was done).
+    fn run_helped(&mut self, flow_name: &str, task: &str, io: &mut dyn Io, interrupt: &Interrupt) -> RunResult {
+        interrupt.reset();
+        self.permissions.refused = None;
+        let base = crate::artifacts::snapshot::Snapshot::capture(&self.config.root).ok();
+        // (Open work the chooser routed — a change, a fix, an inquiry, a service — is done by the general agent
+        // from the start, as Claude Code and Codex do it; a workflow named by the person, or one for a defined
+        // job (a review, an artist's operation), still leads, with the general agent behind it.)
+        if let Some(base) = base.as_ref().filter(|_| self.agent_leads(flow_name)) {
+            let base = base.clone();
+            return self.run_led(flow_name, task, &base, io, interrupt);
         }
-        let name = self.shared.model().name().to_string();
-        let question = format!(
-            "kleene could not scope this change from the repository alone (it needs files, criteria and a check it can find here). Let {name} do the request on its own, as it was asked?"
-        );
-        if io.mode() == crate::config::Mode::Auto {
-            // (Auto: as Claude Code in its own auto mode, the request is carried on, not asked about again.)
-            io.emit(Event::Note {
-                tone: Tone::Info,
-                text: format!("Not scoped from the repository alone: {name} does the request as it was asked."),
-            });
+        let change = matches!(flow_name, "fix" | "implement");
+        let prior = if change { self.routed_intent.replace(crate::config::TaskIntent::Change) } else { None };
+        // (A change to a pull request the request names goes on its branch, pushed: "fix the copilot
+        // comments <PR>" is fixed there. A comment saying what was done is posted when it was asked for.)
+        let asked = matches!(self.routed_publish, crate::engine::Publish::Asked);
+        let named = crate::engine::harness::review::named_pull(task).is_some();
+        let pull = change && (asked || named || pull::asks_for_one(task));
+        let mut held = pull::HoldEnd::new(io);
+        let first = if change {
+            self.run_task(task, flow_name, &mut held, interrupt)
         } else {
-            let id = PLAIN_QUESTIONS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            io.emit(Event::PermissionAsked {
-                id,
-                title: format!("Plain({name})"),
-                question,
-                effect: crate::tools::Effect::Execute,
-                preview: None,
-                publication: false,
-            });
-            if !matches!(io.answer(id), crate::events::Answer::Yes | crate::events::Answer::Always) {
-                return result;
-            }
+            self.run_primitive(flow_name, task, None, &mut held, interrupt, None)
+        };
+        if change {
+            self.routed_intent = prior;
         }
-        let mut plain = self.run_plain(task, io, interrupt);
-        routing::add_stats(&mut plain.stats, &result.stats);
-        plain
+        let result = match &base {
+            Some(base) => self.carry_on(task, base, first, &mut held, interrupt),
+            None => first,
+        };
+        let result = if pull { self.open_pull_request(task, result, asked, &mut held) } else { result };
+        if held.held.is_some() {
+            io.emit(Event::RunFinished { result: result.clone() });
+        }
+        result
     }
 
     /// Runs one unit of a split: its flow on its task, with its own check,
@@ -486,7 +475,7 @@ impl Session {
         // script, an API with the token the project keeps. "Move the Rollbar items to resolved" ended
         // "No MCP tools are connected" while `scripts/rollbar.sh` was there.)
         let primitive = match flow_name {
-            "git" => "chat",
+            "git" | carry::CARRY => "chat",
             _ if remote_review => "service",
             "service" if !connected => "chat",
             other => other,
@@ -495,7 +484,7 @@ impl Session {
             Ok(flow) => flow,
             Err(e) => return failed(flow_name, &e.to_string(), io),
         };
-        if flow_name == "git" || (flow_name == "service" && primitive == "chat") {
+        if flow_name == "git" || flow_name == carry::CARRY || (flow_name == "service" && primitive == "chat") {
             flow.name = flow_name.into();
         }
         // (As a person means it: a cherry-pick to release branches and tags moved are for the others who use
@@ -1081,6 +1070,7 @@ fn failed(flow: &str, why: &str, io: &mut dyn Io) -> RunResult {
 /// A run that ended before its flow started.
 fn ended(flow: &str, status: Status, why: &str, io: &mut dyn Io) -> RunResult {
     let result = RunResult {
+        stop: None,
         run: String::new(),
         flow: flow.to_string(),
         status,
@@ -1097,9 +1087,6 @@ fn ended(flow: &str, status: Status, why: &str, io: &mut dyn Io) -> RunResult {
     io.emit(Event::RunFinished { result: result.clone() });
     result
 }
-
-/// Ids of the session's own questions (handing a change to the agent), apart from any run's.
-static PLAIN_QUESTIONS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1 << 62);
 
 /// Model calls after which a file's review stops reading and writes.
 const FILE_REVIEW_TURNS: u32 = 10;
@@ -1210,6 +1197,7 @@ mod tests {
     fn session(root: &Path, sessions: Option<PathBuf>) -> (Session, Arc<Mutex<Option<Hook>>>) {
         let config = Config {
             root: root.to_path_buf(),
+            general_agent: true,
             languages: Arc::new(crate::languages::Registry::default()),
             endpoint: crate::config::Endpoint { base_url: "http://127.0.0.1:9".into(), model: "scripted".into() },
             effort: crate::model::Effort::Medium,

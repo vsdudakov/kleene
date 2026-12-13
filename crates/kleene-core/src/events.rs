@@ -238,6 +238,34 @@ pub struct Stats {
     pub tokens_received: u64,
 }
 
+/// Why a run that did not finish stopped, set where it was decided (ADR 0010). Only an `Internal` stop is
+/// carried on by the general agent: the others are the person's, their rules', or the world's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StopKind {
+    /// A step of kleene's own failed: a workflow's contract, a stage, a tool.
+    Internal,
+    /// The request's shared budget is spent.
+    Budget,
+    /// A confirmed obstacle outside kleene: another project, access a service refused.
+    External,
+    /// A question was needed and there was nobody to ask.
+    NoOneToAsk,
+    /// The person stopped the run.
+    Cancelled,
+    /// A rule of the person's (a deny rule, a hook, a forbidden path) refused a step.
+    RuleDenied,
+    /// The person answered no.
+    Refused,
+}
+
+impl StopKind {
+    /// Whether the general agent carries the request on after a stop of this kind.
+    pub fn carries_on(self) -> bool {
+        self == StopKind::Internal
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunResult {
     pub run: String,
@@ -245,6 +273,9 @@ pub struct RunResult {
     pub status: Status,
     /// Why it stopped, when it did not finish.
     pub reason: Option<String>,
+    /// What kind of stop that was, when it is known (see [`StopKind`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop: Option<StopKind>,
     pub summary: String,
     /// The model's last words in this run (a review, an answer).
     #[serde(default)]
@@ -308,6 +339,7 @@ mod tests {
     #[test]
     fn the_report_ends_with_the_outcome() {
         let r = RunResult {
+            stop: None,
             run: "r".into(),
             flow: "fix".into(),
             status: Status::Done,

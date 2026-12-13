@@ -326,7 +326,26 @@ fn check_task(task: &Task, dir: &Path, cache: &Path) -> Result<(), String> {
         }
         return Ok(());
     }
-    // (An `auto` request answered in words is graded by its answer, as a chat is.)
+    // (A request answered in words is graded by its answer. With a reference answer beside it
+    // (`{hidden}/answer.ref`), that grading is checked as a fix's is: the reference passes it, an answer
+    // that says nothing does not, and every `answer_contains` is in the reference. Without one, only the
+    // answer is judged, as a chat's is.)
+    let reference = workspace::hidden(dir).join("answer.ref");
+    if reference.is_file() {
+        let said = std::fs::read_to_string(&reference).map_err(|e| e.to_string())?;
+        if let Some(missing) = task.pass.answer_contains.iter().find(|e| !said.contains(e.as_str())) {
+            return Err(format!("the reference answer lacks `{missing}`"));
+        }
+        if task.pass.grade.is_some() {
+            if workspace::grade_with(task, dir, Some("")) {
+                return Err("an empty answer passes its grading".into());
+            }
+            if !workspace::grade_with(task, dir, Some(&said)) {
+                return Err("the reference answer fails its grading".into());
+            }
+        }
+        return Ok(());
+    }
     if !task.pass.answer_contains.is_empty()
         && matches!(task.kind, Kind::Chat | Kind::Spike | Kind::Service | Kind::Auto)
     {

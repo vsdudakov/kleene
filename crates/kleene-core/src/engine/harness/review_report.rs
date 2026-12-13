@@ -150,6 +150,10 @@ impl Engine<'_> {
     }
 
     pub(super) fn publish(&mut self, run: &mut Run<'_>, text: String, summary: String) {
+        let text = match coverage(&run.expected, &run.reviewed) {
+            Some(line) => format!("{}\n\n{line}", text.trim_end()),
+            None => text,
+        };
         run.review_report = Some(text.clone());
         run.facts.set("review.reported");
         run.conversation.push_reply(&Reply { content: text.clone(), ..Reply::default() });
@@ -388,8 +392,39 @@ fn render(report: &Report, dropped: &[String]) -> String {
     lines.join("\n\n")
 }
 
+/// What a review of named code covered, against what it was to cover, said in its report: `None` when no
+/// code was named (a diff's review covers its diff).
+fn coverage(expected: &[String], reviewed: &std::collections::BTreeSet<String>) -> Option<String> {
+    if expected.is_empty() {
+        return None;
+    }
+    let left: Vec<&str> = expected.iter().filter(|p| !reviewed.contains(*p)).map(String::as_str).collect();
+    let done = expected.len() - left.len();
+    let mut line = format!("Coverage: reviewed {done} of the {} files the request names.", expected.len());
+    if !left.is_empty() {
+        let shown: Vec<&str> = left.iter().take(30).copied().collect();
+        line.push_str(&format!(" Not reviewed: {}", shown.join(", ")));
+        if left.len() > shown.len() {
+            line.push_str(&format!(" and {} more", left.len() - shown.len()));
+        }
+        line.push('.');
+    }
+    Some(line)
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn coverage_is_said_against_what_was_to_be_covered() {
+        let expected: Vec<String> = ["a.rs", "b.rs", "big.rs"].map(String::from).to_vec();
+        let reviewed = ["a.rs", "b.rs"].map(String::from).into_iter().collect();
+        assert_eq!(
+            super::coverage(&expected, &reviewed).unwrap(),
+            "Coverage: reviewed 2 of the 3 files the request names. Not reviewed: big.rs."
+        );
+        assert_eq!(super::coverage(&[], &reviewed), None, "a diff's review covers its diff");
+    }
+
     use super::explicit_no_findings;
 
     #[test]

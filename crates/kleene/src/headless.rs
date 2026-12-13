@@ -267,6 +267,7 @@ pub fn run(config: kleene_core::Config, flow: &str, task: &str, then: &[String])
         };
         let answer = &mut |e: &Event| kleene_core::agents::headless_answer(mode, e);
         let result = agents.wait(root, &mut show, answer).unwrap_or_else(|| kleene_core::RunResult {
+            stop: None,
             run: String::new(),
             flow: flow.to_string(),
             status: kleene_core::Status::Failed,
@@ -347,6 +348,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
         let config = kleene_core::Config {
+            general_agent: true,
             root: root.into(),
             languages: std::sync::Arc::new(kleene_core::languages::Registry::default()),
             endpoint: kleene_core::Endpoint { base_url: "http://127.0.0.1:9/v1".into(), model: "test".into() },

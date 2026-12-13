@@ -69,6 +69,7 @@ impl Engine<'_> {
         let mut failed = None;
         let mut unfinished = Vec::new();
         let mut needs = Vec::new();
+        let mut reviewed = Vec::new();
         std::thread::scope(|scope| {
             let (done, results) = std::sync::mpsc::channel();
             // A pool, not batches: a file that takes long holds up no other.
@@ -137,6 +138,7 @@ impl Engine<'_> {
                 let title = format!("Review({})", names[i]);
                 self.emit(run, Event::ToolFinished { title, ok: true, view: ToolView::Summary(summary) });
                 found[i] = Some(candidates);
+                reviewed.push(names[i].to_string());
             }
         });
         if interrupt.is_raised() {
@@ -145,6 +147,7 @@ impl Engine<'_> {
         if let Some(error) = failed {
             return Err(Stop::Failed(error));
         }
+        run.reviewed = reviewed.into_iter().collect();
         if !unfinished.is_empty() {
             return Err(Stop::Stuck(format!("Review incomplete for: {}", unfinished.join(", "))));
         }
@@ -226,6 +229,7 @@ impl Engine<'_> {
         }
         let mut reports = Vec::new();
         let mut unfinished = Vec::new();
+        run.reviewed.clear();
         for (unit, r) in units.iter().zip(&results) {
             run.stats.model_calls += r.stats.model_calls;
             run.stats.tool_calls += r.stats.tool_calls;
@@ -233,6 +237,7 @@ impl Engine<'_> {
             run.stats.tokens_received += r.stats.tokens_received;
             if r.status == Status::Done && !r.answer.trim().is_empty() {
                 reports.push(r.answer.clone());
+                run.reviewed.extend(unit.files.iter().cloned());
             } else {
                 unfinished.push(format!(
                     "{} ({})",

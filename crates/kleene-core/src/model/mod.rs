@@ -177,6 +177,8 @@ pub struct Usage {
     pub completion: u64,
     /// Prompt tokens the engine served from its prefix cache, when it says.
     pub cached: Option<u64>,
+    /// Counted by kleene, not told by the model's provider (an agent ended before it said its usage).
+    pub estimated: bool,
 }
 
 /// One model answer, put together from its stream.

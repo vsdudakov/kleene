@@ -1,0 +1,339 @@
+//! The general agent as the base and a workflow as its helper (ADR 0010): a workflow that stops for kleene's
+//! own reason is carried on, once, by the general loop with the same gate; the person's, their rules' and
+//! the world's stops are not; done is taken on evidence, not on the agent's word.
+
+use kleene_core::budget::Budget;
+use kleene_core::code_index::{CodeIndex, Hit};
+use kleene_core::config::{Config, Endpoint, Limits, Mode};
+use kleene_core::events::{Answer, Event, Status};
+use kleene_core::memory::MemoryDirs;
+use kleene_core::model::{Delta, Effort, Model, ModelError, Reply, Request, ToolCall};
+use kleene_core::{Interrupt, Io, Session, StopKind};
+use serde_json::json;
+use std::fs;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+
+/// What the model does in each part of a request: in the workflow, in the general agent, and as the judge.
+#[derive(Clone)]
+struct Plan {
+    /// The workflow's calls: an edit it tries first (refused or not), then nothing useful.
+    workflow_edit: Option<(&'static str, &'static str)>,
+    /// The general agent's edit (`old`, `new`) before it answers, or none.
+    agent_edit: Option<(&'static str, &'static str)>,
+    /// The judge's reply.
+    verdict: &'static str,
+    /// Raise the interrupt when the general agent is first called.
+    stop_in_agent: bool,
+    /// The workflow the chooser picks, for a request routed by it (`auto`); the work is then the agent's.
+    choose: Option<&'static str>,
+}
+
+struct Acting {
+    plan: Plan,
+    interrupt: Interrupt,
+    calls: Mutex<Vec<&'static str>>,
+}
+
+impl Model for Acting {
+    fn name(&self) -> &'static str {
+        "scripted"
+    }
+    fn complete(&self, request: &Request<'_>, _: &Interrupt, _: &mut dyn FnMut(&Delta)) -> Result<Reply, ModelError> {
+        let text = serde_json::to_string(request.messages).unwrap();
+        let acted = text.contains("\"role\":\"tool\"");
+        let edit = |id: &str, (old, new): (&str, &str)| Reply {
+            tool_calls: vec![ToolCall {
+                id: id.into(),
+                name: "edit".into(),
+                arguments: json!({"path":"value.txt","old":old,"new":new}).to_string(),
+            }],
+            ..Reply::default()
+        };
+        let mut calls = self.calls.lock().unwrap();
+        if let Some(flow) = self.plan.choose
+            && request.tools.to_string().contains("choose_flow")
+        {
+            calls.push("choose");
+            return Ok(Reply {
+                tool_calls: vec![ToolCall {
+                    id: "choose".into(),
+                    name: "choose_flow".into(),
+                    arguments: json!({"flow": flow, "project": "current", "intent": "change"}).to_string(),
+                }],
+                ..Reply::default()
+            });
+        }
+        if request.schema.is_some_and(|(name, _)| name == "verdict") {
+            calls.push("judge");
+            return Ok(Reply { content: self.plan.verdict.into(), ..Reply::default() });
+        }
+        if self.plan.choose.is_some() || text.contains("workflow started on this request and stopped") {
+            calls.push("agent");
+            if self.plan.stop_in_agent {
+                self.interrupt.raise();
+                return Ok(Reply { content: "Stopped.".into(), interrupted: true, ..Reply::default() });
+            }
+            return Ok(match self.plan.agent_edit {
+                Some(change) if !acted => edit("agent", change),
+                _ => Reply { content: "Set value.txt to 1; the check passes.".into(), ..Reply::default() },
+            });
+        }
+        calls.push("workflow");
+        Ok(match self.plan.workflow_edit {
+            Some(change) if !acted && calls.iter().filter(|c| **c == "workflow").nth(1).is_none() => {
+                edit("workflow", change)
+            }
+            _ => Reply { content: "Nothing more.".into(), ..Reply::default() },
+        })
+    }
+}
+
+struct NoIndex;
+
+impl CodeIndex for NoIndex {
+    fn symbol(&self, _: &str) -> Vec<Hit> {
+        Vec::new()
+    }
+    fn usages(&self, _: &str) -> Vec<Hit> {
+        Vec::new()
+    }
+    fn implementations(&self, _: &str) -> Vec<Hit> {
+        Vec::new()
+    }
+    fn outline(&self, _: &str) -> Vec<String> {
+        Vec::new()
+    }
+    fn search(&self, _: &str) -> Vec<Hit> {
+        Vec::new()
+    }
+}
+
+#[derive(Default)]
+struct Recorder {
+    events: Vec<Event>,
+    reply: Option<Answer>,
+    mode: Mode,
+}
+
+impl Io for Recorder {
+    fn emit(&mut self, event: Event) {
+        self.events.push(event);
+    }
+    fn answer(&mut self, _: u64) -> Answer {
+        self.reply.clone().unwrap_or(Answer::Yes)
+    }
+    fn mode(&mut self) -> Mode {
+        self.mode
+    }
+}
+
+fn config(root: &Path, check: &str) -> Config {
+    let flows = root.join(".kleene/test-flows");
+    fs::create_dir_all(&flows).unwrap();
+    fs::write(
+        flows.join("repair.toml"),
+        include_str!("../flows/developer/fix.toml").replace("name = \"fix\"", "name = \"repair\""),
+    )
+    .unwrap();
+    fs::write(flows.join("implement-stage.toml"), include_str!("../flows/developer/implement.toml")).unwrap();
+    Config {
+        general_agent: true,
+        root: root.to_path_buf(),
+        languages: std::sync::Arc::new(kleene_core::languages::Registry::default()),
+        endpoint: Endpoint { base_url: "http://127.0.0.1:9".into(), model: "scripted".into() },
+        effort: Effort::Medium,
+        budget: Budget::default(),
+        limits: Limits::default(),
+        memory: MemoryDirs::for_project(&root.join(".home"), root),
+        flow_dirs: vec![flows],
+        runs_dir: Some(root.join(".kleene/runs")),
+        check: Some(check.into()),
+        protect: Vec::new(),
+        mode: Mode::Ask,
+        split: kleene_core::config::SplitConfig::default(),
+        instructions: Vec::new(),
+        sessions_dir: None,
+        settings_files: Vec::new(),
+        command_dirs: Vec::new(),
+        replay_reasoning: false,
+        web: false,
+        samples: Some(1),
+        sandbox: None,
+        max_agents: 4,
+        reviewer: None,
+        scratch_dir: Some(root.join("..").join(format!("{}-samples", root.file_name().unwrap().to_string_lossy()))),
+    }
+}
+
+struct Shared(Arc<Acting>);
+impl Model for Shared {
+    fn name(&self) -> &'static str {
+        "scripted"
+    }
+    fn complete(&self, r: &Request<'_>, i: &Interrupt, on: &mut dyn FnMut(&Delta)) -> Result<Reply, ModelError> {
+        self.0.complete(r, i, on)
+    }
+}
+
+fn run(
+    plan: Plan,
+    mode: Mode,
+    answer: Answer,
+    limits: Limits,
+) -> (kleene_core::RunResult, Recorder, Vec<&'static str>, tempfile::TempDir) {
+    run_as("fix", plan, mode, answer, limits)
+}
+
+fn run_as(
+    flow: &str,
+    plan: Plan,
+    mode: Mode,
+    answer: Answer,
+    limits: Limits,
+) -> (kleene_core::RunResult, Recorder, Vec<&'static str>, tempfile::TempDir) {
+    let tmp = tempfile::tempdir().unwrap();
+    fs::write(tmp.path().join("value.txt"), "0").unwrap();
+    let interrupt = Interrupt::default();
+    let model = Arc::new(Acting { plan, interrupt: interrupt.clone(), calls: Mutex::new(Vec::new()) });
+    let mut cfg = config(tmp.path(), "grep -qx 1 value.txt || (echo 'FAIL value.txt'; exit 1)");
+    cfg.limits = limits;
+    let mut session = Session::with_parts(cfg, Box::new(Shared(Arc::clone(&model))), Arc::new(NoIndex), Vec::new());
+    let mut io = Recorder { mode, reply: Some(answer), ..Recorder::default() };
+    let result = session.run(flow, "value.txt must be 1", &mut io, &interrupt);
+    let calls = model.calls.lock().unwrap().clone();
+    (result, io, calls, tmp)
+}
+
+fn carried(io: &Recorder) -> usize {
+    io.events
+        .iter()
+        .filter(|e| matches!(e, Event::Note { text, .. } if text.contains("carries the request on")))
+        .count()
+}
+
+const DONE: &str = r#"{"done":true,"unfinished":[]}"#;
+
+fn plan() -> Plan {
+    Plan { workflow_edit: None, agent_edit: Some(("0", "1")), verdict: DONE, stop_in_agent: false, choose: None }
+}
+
+#[test]
+fn a_workflow_that_stops_for_its_own_reason_is_carried_on_once_and_accepted_on_evidence() {
+    let (result, io, calls, tmp) = run(plan(), Mode::Auto, Answer::Yes, Limits::default());
+    assert_eq!(result.status, Status::Done, "{result:?}");
+    assert_eq!(fs::read_to_string(tmp.path().join("value.txt")).unwrap(), "1");
+    assert_eq!(result.files_changed, ["value.txt"], "the change is counted from before the workflow");
+    assert_eq!(result.flow, "fix");
+    assert_eq!(carried(&io), 1);
+    assert!(calls.contains(&"judge"));
+    assert!(result.summary.contains("the general agent carried the request on"), "{}", result.summary);
+    // (One end of the request, after the hand-off and acceptance: a headless run waits for it to exit.)
+    let ends: Vec<_> = io
+        .events
+        .iter()
+        .filter_map(|e| match e {
+            Event::RunFinished { result } if result.flow == "fix" => Some(result),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ends.len(), 1, "{ends:?}");
+    assert_eq!(ends[0].status, Status::Done);
+}
+
+#[test]
+fn the_persons_no_is_not_carried_on() {
+    let plan = Plan { workflow_edit: Some(("0", "1")), ..plan() };
+    let (result, io, calls, tmp) = run(plan, Mode::Ask, Answer::No { say: None }, Limits::default());
+    assert_ne!(result.status, Status::Done, "{result:?}");
+    assert_eq!(result.stop, Some(StopKind::Refused), "{result:?}");
+    assert_eq!(carried(&io), 0);
+    assert!(!calls.contains(&"agent"));
+    assert_eq!(fs::read_to_string(tmp.path().join("value.txt")).unwrap(), "0");
+}
+
+#[test]
+fn a_judgement_that_is_no_verdict_is_not_done() {
+    let plan = Plan { verdict: "Looks complete to me.", ..plan() };
+    let (result, _, _, _) = run(plan, Mode::Auto, Answer::Yes, Limits::default());
+    assert_eq!(result.status, Status::Stuck, "{result:?}");
+    assert!(result.reason.as_deref().unwrap().contains("acceptance could not be judged"), "{result:?}");
+}
+
+#[test]
+fn an_agent_that_says_done_having_done_nothing_is_held_to_the_checks() {
+    // (The judge is told done: the check on the final files says otherwise, and that stands.)
+    let plan = Plan { agent_edit: None, ..plan() };
+    let (result, _, _, tmp) = run(plan, Mode::Auto, Answer::Yes, Limits::default());
+    assert_ne!(result.status, Status::Done, "{result:?}");
+    assert!(result.reason.as_deref().unwrap().contains("fails"), "{result:?}");
+    assert_eq!(fs::read_to_string(tmp.path().join("value.txt")).unwrap(), "0");
+}
+
+#[test]
+fn a_stop_during_the_hand_off_is_the_persons_stop() {
+    let plan = Plan { stop_in_agent: true, ..plan() };
+    let (result, _, calls, _) = run(plan, Mode::Auto, Answer::Yes, Limits::default());
+    assert_eq!(result.status, Status::Cancelled, "{result:?}");
+    assert_eq!(result.stop, Some(StopKind::Cancelled));
+    assert!(!calls.contains(&"judge"));
+}
+
+#[test]
+fn a_spent_budget_is_a_stop_of_its_own_and_not_a_new_run() {
+    let limits = Limits { model_calls: 6, ..Limits::default() };
+    let (result, io, calls, _) = run(plan(), Mode::Auto, Answer::Yes, limits);
+    assert_ne!(result.status, Status::Done, "{result:?}");
+    assert_eq!(result.stop, Some(StopKind::Budget), "{result:?}");
+    assert_eq!(carried(&io), 0);
+    assert!(!calls.contains(&"agent"));
+}
+
+#[test]
+fn an_agent_that_fails_too_ends_with_both_reasons_and_is_not_carried_again() {
+    let plan = Plan { agent_edit: Some(("9", "1")), ..plan() };
+    let (result, io, calls, _) = run(plan, Mode::Auto, Answer::Yes, Limits::default());
+    assert_ne!(result.status, Status::Done, "{result:?}");
+    assert_eq!(carried(&io), 1, "once");
+    let reason = result.reason.as_deref().unwrap();
+    assert!(reason.contains("then the general agent"), "{reason}");
+    assert!(calls.iter().filter(|c| **c == "agent").count() >= 1);
+}
+
+#[test]
+fn open_work_the_chooser_routes_is_done_by_the_general_agent_from_the_start() {
+    // (As Claude Code and Codex do it: no workflow stands between the request and the agent.)
+    let plan = Plan { choose: Some("implement"), ..plan() };
+    let (result, io, calls, tmp) = run_as("auto", plan, Mode::Auto, Answer::Yes, Limits::default());
+    assert_eq!(result.status, Status::Done, "{result:?}");
+    assert_eq!(fs::read_to_string(tmp.path().join("value.txt")).unwrap(), "1");
+    assert_eq!(result.files_changed, ["value.txt"]);
+    assert!(!calls.contains(&"workflow"), "{calls:?}");
+    assert_eq!(calls.first(), Some(&"choose"));
+    assert_eq!(calls.last(), Some(&"judge"), "done is taken on evidence: {calls:?}");
+    assert_eq!(carried(&io), 0, "nothing stopped, nothing was carried on");
+    let ends = io.events.iter().filter(|e| matches!(e, Event::RunFinished { .. })).count();
+    assert_eq!(ends, 1);
+}
+
+#[test]
+fn open_work_the_agent_says_done_without_doing_is_not_done() {
+    let plan = Plan { choose: Some("implement"), agent_edit: None, ..plan() };
+    let (result, io, calls, tmp) = run_as("auto", plan, Mode::Auto, Answer::Yes, Limits::default());
+    assert_eq!(
+        result.status,
+        Status::Stuck,
+        "{result:?} {calls:?} {:?}",
+        io.events.iter().filter(|e| matches!(e, Event::Note { .. })).collect::<Vec<_>>()
+    );
+    assert_eq!(result.stop, Some(StopKind::Internal));
+    assert!(result.reason.as_deref().unwrap().contains("not accepted"), "{result:?}");
+    assert_eq!(fs::read_to_string(tmp.path().join("value.txt")).unwrap(), "0");
+}
+
+#[test]
+fn a_workflow_the_person_names_still_leads() {
+    // (`--flow implement` is the person's choice: the workflow runs, the agent only behind it.)
+    let (_, _, calls, _) = run_as("implement", plan(), Mode::Auto, Answer::Yes, Limits::default());
+    assert_eq!(calls.first(), Some(&"workflow"), "{calls:?}");
+}

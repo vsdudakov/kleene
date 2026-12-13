@@ -389,6 +389,7 @@ impl Agents {
 
 fn crashed(name: &str) -> RunResult {
     RunResult {
+        stop: None,
         run: String::new(),
         flow: name.to_string(),
         status: Status::Failed,

@@ -268,17 +268,25 @@ impl Engine<'_> {
             self.emit(run, Event::Note { tone: crate::events::Tone::Info, text });
         }
         let mut files = Vec::new();
+        run.expected = paths.iter().filter(|p| !crate::artifacts::snapshot::generated_path(p)).cloned().collect();
+        let mut too_big = Vec::new();
         for path in paths {
             if crate::artifacts::snapshot::generated_path(&path) {
                 continue;
             }
             let full = self.config.root.join(&path);
             let metadata = std::fs::metadata(&full).map_err(|e| Stop::Stuck(format!("Cannot inspect {path}: {e}")))?;
+            // (A file too big to read is left out and said, not the end of the review of the rest.)
             if metadata.len() > self.config.limits.max_file_bytes {
-                return Err(Stop::Stuck(format!("Review file {path} exceeds max_file_bytes; scope is incomplete")));
+                too_big.push(path);
+                continue;
             }
             let source = std::fs::read_to_string(&full).map_err(|e| Stop::Stuck(format!("Cannot read {path}: {e}")))?;
             files.push(whole_file(&path, &source));
+        }
+        if !too_big.is_empty() {
+            let text = format!("Too big to read, left out of the review: {}", too_big.join(", "));
+            self.emit(run, Event::Note { tone: crate::events::Tone::Warning, text });
         }
         if files.is_empty() {
             run.summary = None;
@@ -323,6 +331,7 @@ impl Engine<'_> {
         for file in &shown {
             run.context.saw(&file.path);
         }
+        run.reviewed = shown.iter().map(|f| f.path.clone()).collect();
         run.diff = shown;
         run.draft = Some(message);
     }

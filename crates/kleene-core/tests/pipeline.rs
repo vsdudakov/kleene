@@ -83,6 +83,7 @@ fn config(root: &Path, check: &str) -> Config {
     .unwrap();
     fs::write(flows.join("implement-stage.toml"), include_str!("../flows/developer/implement.toml")).unwrap();
     Config {
+        general_agent: false,
         root: root.to_path_buf(),
         languages: std::sync::Arc::new(kleene_core::languages::Registry::default()),
         endpoint: Endpoint { base_url: "http://127.0.0.1:9".into(), model: "scripted".into() },
@@ -1225,7 +1226,7 @@ fn a_feature_s_repair_cycle_carries_the_latest_receipt_and_every_check() {
 }
 
 #[test]
-fn a_repair_that_fails_after_self_review_keeps_the_verified_change_and_says_what_was_found() {
+fn a_repair_that_fails_after_self_review_stops_with_the_verified_change_and_its_findings() {
     // (The change asked for passed its checks; the self-review then raised something the repair could not
     // reproduce. That was a stuck task with nothing kept: a PR's comments fixed and checked, never pushed.)
     let tmp = tempfile::tempdir().unwrap();
@@ -1246,12 +1247,15 @@ fn a_repair_that_fails_after_self_review_keeps_the_verified_change_and_says_what
         session(tmp.path(), "grep -Eq '^[19]$' value.txt || (echo 'FAIL value.txt'; exit 1)", replies);
     let mut io = Recorder::default();
     let result = session.run("implement", "Set value.txt", &mut io, &Interrupt::default());
-    assert_eq!(result.status, Status::Done, "{result:?}");
-    assert_eq!(fs::read_to_string(tmp.path().join("value.txt")).unwrap(), "1", "the verified change is kept");
+    // (Checks passing is not the request done: the workflow stops, for kleene's own reason, with the change
+    // back as it passed its checks and the finding kept, for the general agent to carry on from.)
+    assert_eq!(result.status, Status::Stuck, "{result:?}");
+    assert_eq!(fs::read_to_string(tmp.path().join("value.txt")).unwrap(), "1", "the verified change is back");
     assert_eq!(result.files_changed, ["value.txt"]);
-    assert!(result.summary.contains("A value past 2^63 overflows"), "{}", result.summary);
+    let findings = format!("{:?}", result.findings);
+    assert!(findings.contains("A value past 2^63 overflows"), "{findings}");
+    assert_eq!(result.stop, Some(kleene_core::StopKind::Internal));
     assert!(io.events.iter().any(|e| matches!(e, Event::StateEntered { state } if state=="repair-finding")));
-    assert!(io.events.iter().any(|e| matches!(e, Event::Note { text, .. } if text.contains("kept the change"))));
 }
 
 #[test]

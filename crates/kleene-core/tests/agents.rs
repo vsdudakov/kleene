@@ -85,6 +85,7 @@ fn agents(root: &Path, cap: usize) -> (Agents, Arc<Gated>) {
 
 fn agents_config(root: &Path) -> Config {
     Config {
+        general_agent: true,
         root: root.to_path_buf(),
         languages: std::sync::Arc::new(kleene_core::languages::Registry::default()),
         endpoint: Endpoint { base_url: "http://127.0.0.1:9".into(), model: "gated".into() },

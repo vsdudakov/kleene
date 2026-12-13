@@ -1192,6 +1192,7 @@ mod tests {
 
     fn app(root: &std::path::Path) -> App {
         let config = kleene_core::Config {
+            general_agent: true,
             root: root.into(),
             languages: std::sync::Arc::new(kleene_core::languages::Registry::default()),
             endpoint: kleene_core::Endpoint { base_url: "http://127.0.0.1:9/v1".into(), model: "test".into() },
@@ -1227,6 +1228,7 @@ mod tests {
 
     fn result() -> kleene_core::RunResult {
         kleene_core::RunResult {
+            stop: None,
             run: "test".into(),
             flow: "review".into(),
             status: kleene_core::Status::Done,

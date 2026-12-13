@@ -44,6 +44,7 @@ pub mod memory;
 pub mod model;
 pub mod process;
 pub mod project;
+pub mod publication;
 pub mod rules;
 pub mod sandbox;
 pub mod session;
@@ -55,6 +56,6 @@ pub mod workspace;
 
 pub use config::{Config, Endpoint, Limits, Mode};
 pub use engine::Io;
-pub use events::{Answer, Command, Event, RunResult, Stats, Status};
+pub use events::{Answer, Command, Event, RunResult, Stats, Status, StopKind};
 pub use interrupt::Interrupt;
 pub use session::{Handle, Session, Shared, spawn};

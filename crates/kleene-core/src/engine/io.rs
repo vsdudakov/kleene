@@ -3,6 +3,7 @@
 
 use crate::authority::{AuthorityPolicy, Decision, Operation};
 use crate::config::Mode;
+use crate::events::StopKind::{Cancelled, NoOneToAsk, Refused, RuleDenied};
 use crate::events::{Answer, Event};
 use crate::interrupt::Interrupt;
 use crate::rules::{Rule, Rules, save_allow};
@@ -52,6 +53,16 @@ pub struct Permissions {
     pub edits: bool,
     pub rules: Rules,
     pub hooks: crate::hooks::Hooks,
+    /// The strongest refusal of the current request that was the person's, their rules', or nobody's to
+    /// give: what a stop of the request is, rather than kleene's own failure (ADR 0010).
+    pub refused: Option<crate::events::StopKind>,
+}
+
+impl Permissions {
+    fn refuse(&mut self, kind: crate::events::StopKind, why: String) -> Admission {
+        self.refused = self.refused.max(Some(kind));
+        Admission::Refuse(why)
+    }
 }
 
 /// One call's gate: the mode, the lasting yeses, else the person.
@@ -84,14 +95,14 @@ impl Gate for Asker<'_> {
         if admission == Admission::Allow && !self.permissions.hooks.before_tool.is_empty() {
             let env = [("KLEENE_TOOL", spec.label.as_str()), ("KLEENE_TITLE", title)];
             if let Err(why) = crate::hooks::run(&self.permissions.hooks.before_tool, self.root, &env, self.interrupt) {
-                admission = Admission::Refuse(format!("Blocked by a hook: {why}"));
+                admission = self.permissions.refuse(RuleDenied, format!("Blocked by a hook: {why}"));
             }
         }
         let command = args.get("command").and_then(Value::as_str).unwrap_or_default().trim();
         let writes =
             spec.effect == Effect::Change || (spec.effect == Effect::Execute && !read_only::is_read_only(command));
         if admission == Admission::Allow && writes && !self.access.ensure(&mut *self.io, self.interrupt) {
-            return Admission::Refuse("Cancelled while waiting for the write lease.".into());
+            return self.permissions.refuse(Cancelled, "Cancelled while waiting for the write lease.".into());
         }
         admission
     }
@@ -106,6 +117,16 @@ impl Asker<'_> {
     /// removes a question; it never lifts a restriction. Protected files and
     /// the sandbox are held by the tools themselves, after this.
     pub(super) fn decide(&mut self, spec: &ToolSpec, title: &str, args: &Value) -> Admission {
+        // (A publication already on the remote is not done again, by whatever command: ADR 0010.)
+        let command = args.get("command").and_then(Value::as_str).unwrap_or_default().trim();
+        if spec.effect == Effect::Execute
+            && crate::authority::publication_command(command)
+            && let Some(done) = crate::publication::already_done(self.root, command)
+        {
+            return Admission::Refuse(format!(
+                "Not done again: {done}. It is already published; say so, and do not repeat it in other words."
+            ));
+        }
         if let Some(settled) = self.settled(spec, title, args) {
             return settled;
         }
@@ -137,7 +158,8 @@ impl Asker<'_> {
                 }));
             }
             if self.io.mode() == Mode::Plan {
-                return Some(Admission::Refuse(
+                return Some(self.permissions.refuse(
+                    RuleDenied,
                     "Plan mode: nothing may be changed and only read-only commands run. Answer with the plan.".into(),
                 ));
             }
@@ -157,7 +179,7 @@ impl Asker<'_> {
         }
         let rule = self.permissions.rules.decide(&spec.label, subject.trim());
         if rule == Some(false) {
-            return Some(Admission::Refuse(format!("Denied by a permission rule: {title}.")));
+            return Some(self.permissions.refuse(RuleDenied, format!("Denied by a permission rule: {title}.")));
         }
         let operation = match spec.effect {
             Effect::Change => Operation::File(args.get("path").and_then(Value::as_str).unwrap_or_default()),
@@ -165,7 +187,7 @@ impl Asker<'_> {
             Effect::Observe => Operation::File(""),
         };
         match self.permissions.authority.decide(operation) {
-            Decision::Forbidden(why) => return Some(Admission::Refuse(why.into())),
+            Decision::Forbidden(why) => return Some(self.permissions.refuse(RuleDenied, why.into())),
             Decision::NeedsPublication
                 if !self.permissions.rules.allows_publication(&spec.label, &command)
                     && !self.permissions.commands.contains(&command) =>
@@ -207,9 +229,9 @@ impl Asker<'_> {
         let answer = self.io.answer(id);
         *self.waited += asked.elapsed();
         match answer {
-            Answer::Text { .. } if crate::authority::publication_command(&command) => {
-                Admission::Refuse("Publication requires an explicit affirmative permission answer".into())
-            }
+            Answer::Text { .. } if crate::authority::publication_command(&command) => self
+                .permissions
+                .refuse(Refused, "Publication requires an explicit affirmative permission answer".into()),
             Answer::Yes | Answer::Text { .. } => Admission::Allow,
             Answer::Always => {
                 if spec.effect == Effect::Execute {
@@ -232,17 +254,20 @@ impl Asker<'_> {
                 }
                 Admission::Allow
             }
-            Answer::Results { .. } => Admission::Refuse("The person did not answer.".into()),
+            Answer::Results { .. } => self.permissions.refuse(NoOneToAsk, "The person did not answer.".into()),
             // (No person refused: the run's mode did, and its words are for the model as they are.)
             Answer::No { say: Some(say) }
                 if say == crate::agents::NOBODY_TO_ASK || say == crate::agents::NOBODY_TO_PUBLISH =>
             {
-                Admission::Refuse(say)
+                self.permissions.refuse(NoOneToAsk, say)
             }
-            Answer::No { say } => Admission::Refuse(match say.filter(|s| !s.trim().is_empty()) {
-                Some(say) => format!("The person said no, and: {say}"),
-                None => "The person said no. Stop and wait for what they say next.".into(),
-            }),
+            Answer::No { say } => self.permissions.refuse(
+                Refused,
+                match say.filter(|s| !s.trim().is_empty()) {
+                    Some(say) => format!("The person said no, and: {say}"),
+                    None => "The person said no. Stop and wait for what they say next.".into(),
+                },
+            ),
         }
     }
 }
@@ -324,7 +349,7 @@ mod tests {
             scope,
             access: &mut access,
             interrupt: &interrupt,
-            root: std::path::Path::new("."),
+            root: &std::env::temp_dir(),
             log: &mut log,
         };
         let admission = asker.admit(spec, "t", args);
@@ -393,7 +418,7 @@ mod tests {
             scope: None,
             access: &mut access,
             interrupt: &interrupt,
-            root: std::path::Path::new("."),
+            root: &std::env::temp_dir(),
             log: &mut log,
         };
         let post = json!({"command": "gh pr comment 7 --repo acme/api --body-file /tmp/a.md"});
