@@ -245,20 +245,48 @@ pub fn span(text: impl Into<String>, style: ContentStyle) -> Span {
 }
 
 /// Tabs have a stable width; terminal controls from pasted text or tool output
-/// are shown as glyphs instead of moving the cursor or executing ANSI escapes.
+/// never reach the terminal: ANSI escape sequences are removed whole and other
+/// control characters are dropped, so nothing can move the cursor and no
+/// control glyphs are shown. A carriage return is resolved the way a terminal
+/// would show it: progress output that rewrites its line keeps only the last
+/// rewrite, and a trailing `\r` (a CRLF ending) is dropped.
 pub fn visible_text(text: &str) -> String {
+    let text = text.trim_end_matches('\r');
+    let text = text.rsplit('\r').next().unwrap_or(text);
     let mut visible = String::with_capacity(text.len());
-    for c in text.chars() {
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
         match c {
             '\t' => visible.push_str("    "),
-            c if c.is_ascii_control() && c != '\u{7f}' => {
-                visible.push(char::from_u32(0x2400 + u32::from(c)).unwrap());
-            }
-            c if c.is_control() => visible.push('�'),
+            '\x1b' => skip_escape(&mut chars),
+            c if c.is_control() => {}
             c => visible.push(c),
         }
     }
     visible
+}
+
+/// Consumes the rest of an escape sequence whose ESC was already read: CSI
+/// (`ESC [ … final`), OSC/DCS/PM/APC strings (ended by BEL or `ESC \`), or a
+/// two-character escape.
+fn skip_escape(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
+    match chars.next() {
+        Some('[') => {
+            for c in chars.by_ref() {
+                if ('\u{40}'..='\u{7e}').contains(&c) {
+                    break;
+                }
+            }
+        }
+        Some(']' | 'P' | '^' | '_') => {
+            while let Some(c) = chars.next() {
+                if c == '\x07' || (c == '\x1b' && chars.next_if_eq(&'\\').is_some()) {
+                    break;
+                }
+            }
+        }
+        _ => {}
+    }
 }
 
 pub fn width(text: &str) -> usize {
@@ -341,9 +369,15 @@ mod tests {
 
     #[test]
     fn output_controls_are_visible_and_cannot_move_the_terminal_cursor() {
-        let line = Line::plain("\x1b[2Jred\ttext\r");
-        assert_eq!(line.text(), "␛[2Jred    text␍");
+        let line = Line::plain("\x1b[2J\x1b[31mred\x1b[0m\ttext\x07\x1b]0;title\x07!\r");
+        assert_eq!(line.text(), "red    text!");
         assert!(!line.text().chars().any(char::is_control));
+    }
+
+    #[test]
+    fn carriage_return_progress_keeps_only_the_last_rewrite() {
+        let line = Line::plain("Updating files:  97% (7361/7556)\rUpdating files: 100% (7556/7556), done.\r");
+        assert_eq!(line.text(), "Updating files: 100% (7556/7556), done.");
     }
 
     #[test]

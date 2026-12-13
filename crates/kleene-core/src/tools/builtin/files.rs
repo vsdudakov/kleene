@@ -733,6 +733,39 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_worktree_of_the_same_repository_is_inside() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("repo");
+        fs::create_dir_all(&root).unwrap();
+        let git = |args: &[&str]| {
+            let ok = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&root)
+                .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"])
+                .args(args)
+                .output()
+                .unwrap()
+                .status
+                .success();
+            assert!(ok, "git {args:?}");
+        };
+        git(&["init", "-q"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "init"]);
+        git(&["worktree", "add", "-q", "../wt", "-b", "wt"]);
+        fs::create_dir_all(tmp.path().join("other")).unwrap();
+        let wt = tmp.path().join("wt").canonicalize().unwrap();
+
+        let (name, full) = contained(&root, "../wt/src/new.py").unwrap();
+        assert_eq!(full, wt.join("src/new.py"), "a new file in the worktree, by `..`");
+        assert_eq!(name, wt.join("src/new.py").to_string_lossy());
+        assert!(contained(&root, wt.join("a.py").to_str().unwrap()).is_ok(), "by its absolute path");
+        let inside = root.canonicalize().unwrap().join("src/a.rs");
+        assert_eq!(contained(&root, inside.to_str().unwrap()).unwrap().0, "src/a.rs", "the root's own, relative");
+        assert!(contained(&root, "../other/x.py").is_err(), "a folder that is no worktree");
+        assert!(contained(&root, "../wt").is_err(), "the worktree itself is no file");
+    }
+
     fn tester(root: &Path, protect: Vec<String>) -> Builtin {
         let index: std::sync::Arc<dyn crate::code_index::CodeIndex> = std::sync::Arc::new(NoIndex);
         let memory = std::sync::Arc::new(std::sync::Mutex::new(crate::memory::MemoryStore::open(

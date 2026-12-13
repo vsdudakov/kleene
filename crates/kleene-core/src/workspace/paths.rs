@@ -20,8 +20,16 @@ pub fn relative(path: &str) -> Result<String, String> {
 /// `path` as a path inside `root`, and the full path: relative, no `..`,
 /// and — links resolved — still under `root`. The one test every file
 /// change passes, the edit tool's and a sampled edit's alike.
+///
+/// An absolute or `..` path is taken too when it lands in the project or in
+/// another worktree of the same Git repository (`git worktree add ../x`), as
+/// Claude Code lets an agent work in the worktree it made: inside the root it
+/// comes back relative, in a worktree under its absolute name.
 pub fn contained(root: &Path, path: &str) -> Result<(String, PathBuf), String> {
-    let rel = relative(path)?;
+    let rel = match relative(path) {
+        Ok(rel) => rel,
+        Err(why) => return in_worktree(root, path).ok_or(why),
+    };
     let outside = || format!("`{path}` is not a path inside the project.");
     let base = root.canonicalize().map_err(|_| outside())?;
     let full = root.join(&rel);
@@ -37,6 +45,61 @@ pub fn contained(root: &Path, path: &str) -> Result<(String, PathBuf), String> {
         return Err(outside());
     }
     Ok((rel, full))
+}
+
+/// An absolute or `..` path, links resolved, that lands under the root or
+/// under a worktree of the root's repository.
+fn in_worktree(root: &Path, path: &str) -> Option<(String, PathBuf)> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let full = root.join(trimmed);
+    let resolved = resolve_existing(&full)?;
+    let base = root.canonicalize().ok()?;
+    if let Ok(inside) = resolved.strip_prefix(&base) {
+        let rel = inside.to_string_lossy().into_owned();
+        return (!rel.is_empty()).then(|| (rel.clone(), root.join(rel)));
+    }
+    let worktree = worktrees(root).into_iter().find(|w| resolved.starts_with(w))?;
+    (resolved != worktree).then(|| (resolved.to_string_lossy().into_owned(), resolved))
+}
+
+/// `full` with its links and `..` resolved, through the deepest part that
+/// exists: a new file's path resolves through its folder.
+fn resolve_existing(full: &Path) -> Option<PathBuf> {
+    let mut probe = full.to_path_buf();
+    let mut rest = Vec::new();
+    while fs::symlink_metadata(&probe).is_err() {
+        rest.push(probe.file_name()?.to_os_string());
+        probe.pop();
+    }
+    let mut resolved = probe.canonicalize().ok()?;
+    for part in rest.iter().rev() {
+        if part == ".." || part == "." {
+            return None;
+        }
+        resolved.push(part);
+    }
+    Some(resolved)
+}
+
+/// The worktrees of the Git repository `root` is in, resolved; none outside Git.
+fn worktrees(root: &Path) -> Vec<PathBuf> {
+    let Ok(out) = std::process::Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["worktree", "list", "--porcelain"])
+        .stderr(std::process::Stdio::null())
+        .output()
+    else {
+        return Vec::new();
+    };
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| l.strip_prefix("worktree "))
+        .filter_map(|w| Path::new(w).canonicalize().ok())
+        .collect()
 }
 
 /// `fnmatch`-style matching: `*` is any run of characters (slashes too), `?` one.
