@@ -173,14 +173,21 @@ Accepted when the refusal scenarios pass with no exception, and both gates are *
   | The request's result: diff from the snapshot, `before`, checks, open findings, stats, every failure reason (replaces `combine`) | `tests/carry.rs::a_request_carried_on_is_one_result_with_both_stages_in_it` (patch, `before`, checks, every model call); `::an_agent_that_fails_too_ends_with_both_reasons_and_is_not_carried_again` (reasons) | open findings: with the re-review test |
   | The helper's context: the original request for the review's target, the PR's worktree, the shared write lease, permissions across calls (today `carry::Helpers`) | none | new |
 
-- [ ] The chooser gives advice in the agent's first message. A failed chooser means no advice, not an error.
-  A cancellation or a spent shared budget during the choice ends the request.
+- [x] The chooser gives advice in the agent's first message. A failed chooser means no advice, not an error.
+  A cancellation or a spent shared budget during the choice ends the request. (Step 4a: `run_auto` reads the
+  request, then every request it does not end goes to `run_led`; tests `tests/carry.rs::the_reading_of_a_request_is_advice_the_general_agent_is_given`,
+  `::a_request_that_could_not_be_read_is_done_by_the_general_agent_without_advice`, `::a_stop_while_the_request_is_read_ends_it`,
+  `::a_budget_spent_on_reading_the_request_ends_it`.)
+  - Decided by the reading alone, being no work: an aside, another project, a kept review posted as it was given.
+  - Given up: a routed `chat` reply had no tools and `explore` no edit tools. Now both are the agent's, told
+    "read so, change no file unless asked". The followup suite on the gate says whether that holds.
+  - `general_agent: false` stays a test seam (a workflow watched alone) until step 4b.
 - [ ] `aside` moves to the voice frontend. `--flow` still leads.
 - [ ] Removed:
-  - the chooser branches of `run_auto`;
-  - `goes_straight_to_the_agent`;
+  - [x] the chooser branches of `run_auto` (with `run_reply` and `run_exploration`);
+  - [x] `goes_straight_to_the_agent`;
   - `carry_on`, `combine` and `handover`;
-  - `Config::general_agent` and `Config::choose_by_model`.
+  - `Config::general_agent` and [x] `Config::choose_by_model` (with `KLEENE_CHOOSE_BY_MODEL`).
 
 Accepted when:
 - both gates are *accepted*;

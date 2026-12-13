@@ -27,8 +27,8 @@ struct Plan {
     stop_in_agent: bool,
     /// The workflow the chooser picks, for a request routed by it (`auto`); the work is then the agent's.
     choose: Option<&'static str>,
-    /// No chooser: the request goes straight to the general agent (`choose_by_model` off).
-    straight: bool,
+    /// How the reading of a request goes wrong: `"fail"`, no choice made; `"stop"`, the person stops it.
+    reading: Option<&'static str>,
 }
 
 struct Acting {
@@ -53,6 +53,17 @@ impl Model for Acting {
             ..Reply::default()
         };
         let mut calls = self.calls.lock().unwrap();
+        if request.tools.to_string().contains("choose_flow") && self.plan.reading.is_some() {
+            calls.push("choose");
+            if self.plan.reading == Some("stop") {
+                self.interrupt.raise();
+                return Ok(Reply { interrupted: true, ..Reply::default() });
+            }
+            return Ok(Reply { content: "I cannot tell.".into(), ..Reply::default() });
+        }
+        if text.contains("kleene read this request first") {
+            calls.push("advised");
+        }
         if let Some(flow) = self.plan.choose
             && request.tools.to_string().contains("choose_flow")
         {
@@ -95,7 +106,10 @@ impl Model for Acting {
                 }
             });
         }
-        if self.plan.choose.is_some() || text.contains("workflow started on this request and stopped") {
+        if self.plan.choose.is_some()
+            || self.plan.reading.is_some()
+            || text.contains("workflow started on this request and stopped")
+        {
             calls.push("agent");
             if self.plan.stop_in_agent {
                 self.interrupt.raise();
@@ -190,7 +204,6 @@ to = "stuck"
     .unwrap();
     Config {
         general_agent: true,
-        choose_by_model: true,
         root: root.to_path_buf(),
         languages: std::sync::Arc::new(kleene_core::languages::Registry::default()),
         endpoint: Endpoint { base_url: "http://127.0.0.1:9".into(), model: "scripted".into() },
@@ -247,11 +260,9 @@ fn run_as(
     let tmp = tempfile::tempdir().unwrap();
     fs::write(tmp.path().join("value.txt"), "0").unwrap();
     let interrupt = Interrupt::default();
-    let straight = plan.straight;
     let model = Arc::new(Acting { plan, interrupt: interrupt.clone(), calls: Mutex::new(Vec::new()) });
     let mut cfg = config(tmp.path(), "grep -qx 1 value.txt || (echo 'FAIL value.txt'; exit 1)");
     cfg.limits = limits;
-    cfg.choose_by_model = !straight;
     let mut session = Session::with_parts(cfg, Box::new(Shared(Arc::clone(&model))), Arc::new(NoIndex), Vec::new());
     let mut io = Recorder { mode, reply: Some(answer), ..Recorder::default() };
     let result = session.run(flow, "value.txt must be 1", &mut io, &interrupt);
@@ -275,7 +286,7 @@ fn plan() -> Plan {
         verdict: DONE,
         stop_in_agent: false,
         choose: None,
-        straight: false,
+        reading: None,
     }
 }
 
@@ -384,29 +395,14 @@ fn open_work_the_chooser_routes_is_done_by_the_general_agent_from_the_start() {
 }
 
 #[test]
-fn a_request_with_nothing_to_choose_goes_straight_to_the_general_agent() {
-    // (No model call to choose a workflow before the work: the agent takes the request as it is.)
-    let plan = Plan { choose: Some("implement"), straight: true, ..plan() };
-    let (result, io, calls, tmp) = run_as("auto", plan, Mode::Auto, Answer::Yes, Limits::default());
-    assert_eq!(result.status, Status::Done, "{result:?} {calls:?}");
-    assert_eq!(fs::read_to_string(tmp.path().join("value.txt")).unwrap(), "1");
-    assert_eq!(calls.first(), Some(&"agent"), "{calls:?}");
-    assert!(!calls.contains(&"choose"), "{calls:?}");
-    assert!(!io.events.iter().any(|e| matches!(e, Event::ToolStarted { title } if title == "Choose workflow")));
-    let ends = io.events.iter().filter(|e| matches!(e, Event::RunFinished { .. })).count();
-    assert_eq!(ends, 1);
-}
-
-#[test]
 fn the_general_agent_goes_on_from_the_conversation() {
     // ("post it" after a review the agent made is that review's: the agent is told what came before.)
     let tmp = tempfile::tempdir().unwrap();
     fs::write(tmp.path().join("value.txt"), "0").unwrap();
     let interrupt = Interrupt::default();
-    let plan = Plan { choose: Some("implement"), straight: true, ..plan() };
+    let plan = Plan { choose: Some("implement"), ..plan() };
     let model = Arc::new(Acting { plan, interrupt: interrupt.clone(), calls: Mutex::new(Vec::new()) });
-    let mut cfg = config(tmp.path(), "true");
-    cfg.choose_by_model = false;
+    let cfg = config(tmp.path(), "true");
     let mut session = Session::with_parts(cfg, Box::new(Shared(Arc::clone(&model))), Arc::new(NoIndex), Vec::new());
     let mut io = Recorder { mode: Mode::Auto, ..Recorder::default() };
     assert_eq!(session.run("auto", "value.txt must be 1", &mut io, &interrupt).status, Status::Done);
@@ -449,7 +445,7 @@ fn a_workflow_is_a_tool_the_general_agent_runs_and_reads_back() {
     let mut session = Session::with_parts(cfg, Box::new(Shared(Arc::clone(&model))), Arc::new(NoIndex), Vec::new());
     let mut io = Recorder { mode: Mode::Auto, ..Recorder::default() };
     let result = session.run("auto", "draw a red square", &mut io, &interrupt);
-    let calls = model.calls.lock().unwrap().clone();
+    let calls: Vec<_> = model.calls.lock().unwrap().iter().copied().filter(|c| *c != "advised").collect();
     assert_eq!(result.status, Status::Done, "{result:?} {calls:?}");
     let finished: Vec<_> = io.events.iter().filter(|e| matches!(e, Event::ToolFinished { .. })).collect();
     assert_eq!(
@@ -466,4 +462,44 @@ fn a_workflow_is_a_tool_the_general_agent_runs_and_reads_back() {
     assert!(result.answer.contains("red square"), "{}", result.answer);
     let ends = io.events.iter().filter(|e| matches!(e, Event::RunFinished { .. })).count();
     assert_eq!(ends, 1, "the helper's run does not end the request");
+}
+
+#[test]
+fn the_reading_of_a_request_is_advice_the_general_agent_is_given() {
+    let plan = Plan { choose: Some("implement"), ..plan() };
+    let (result, _, calls, _) = run_as("auto", plan, Mode::Auto, Answer::Yes, Limits::default());
+    assert_eq!(result.status, Status::Done, "{result:?}");
+    assert_eq!(calls[..3], ["choose", "advised", "agent"], "{calls:?}");
+}
+
+#[test]
+fn a_request_that_could_not_be_read_is_done_by_the_general_agent_without_advice() {
+    let plan = Plan { reading: Some("fail"), ..plan() };
+    let (result, io, calls, tmp) = run_as("auto", plan, Mode::Auto, Answer::Yes, Limits::default());
+    assert_eq!(result.status, Status::Done, "{result:?} {calls:?}");
+    assert_eq!(fs::read_to_string(tmp.path().join("value.txt")).unwrap(), "1");
+    assert!(calls.contains(&"agent") && !calls.contains(&"advised"), "{calls:?}");
+    assert_eq!(carried(&io), 0, "one path: nothing failed to be carried on");
+    let ends = io.events.iter().filter(|e| matches!(e, Event::RunFinished { .. })).count();
+    assert_eq!(ends, 1);
+}
+
+#[test]
+fn a_stop_while_the_request_is_read_ends_it() {
+    let plan = Plan { reading: Some("stop"), ..plan() };
+    let (result, _, calls, tmp) = run_as("auto", plan, Mode::Auto, Answer::Yes, Limits::default());
+    assert_eq!(result.status, Status::Cancelled, "{result:?}");
+    assert_eq!(result.stop, Some(StopKind::Cancelled));
+    assert_eq!(calls, ["choose"]);
+    assert_eq!(fs::read_to_string(tmp.path().join("value.txt")).unwrap(), "0");
+}
+
+#[test]
+fn a_budget_spent_on_reading_the_request_ends_it() {
+    let plan = Plan { choose: Some("implement"), ..plan() };
+    let limits = Limits { model_calls: 1, ..Limits::default() };
+    let (result, _, calls, tmp) = run_as("auto", plan, Mode::Auto, Answer::Yes, limits);
+    assert_eq!(result.stop, Some(StopKind::Budget), "{result:?}");
+    assert_eq!(calls, ["choose"]);
+    assert_eq!(fs::read_to_string(tmp.path().join("value.txt")).unwrap(), "0");
 }

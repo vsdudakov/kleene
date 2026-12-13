@@ -96,7 +96,6 @@ fn config(root: &Path, check: &str) -> Config {
     fs::write(flows.join("repair.toml"), include_str!("../flows/developer/fix.toml")).unwrap();
     Config {
         general_agent: false,
-        choose_by_model: true,
         root: root.to_path_buf(),
         languages: std::sync::Arc::new(kleene_core::languages::Registry::default()),
         endpoint: Endpoint { base_url: "http://127.0.0.1:9".into(), model: "scripted".into() },
@@ -198,10 +197,7 @@ fn a_plain_review_request_uses_the_diff_harness_and_keeps_the_report_for_followu
     assert!(
         seen[5].messages.iter().any(|m| m["content"].as_str().is_some_and(|s| s.contains("No confirmed findings.")))
     );
-    assert!(seen[5].messages.iter().any(|m| m["role"] == "user" && m["content"] == "так и"));
-    assert!(seen[5].tools.as_array().unwrap().is_empty());
-    assert_eq!(seen[5].effort, Effort::None);
-    assert!(!io.events.iter().any(|e| matches!(e, Event::ToolStarted { title } if title != "Choose workflow")));
+    assert!(json!(seen[5].messages).to_string().contains("так и"));
 }
 
 /// A repository with `backend/price.rs` committed and then changed, and an instruction file beside it.
@@ -468,7 +464,7 @@ fn speech_that_is_no_request_is_said_to_be_an_aside_and_nothing_is_done() {
 }
 
 #[test]
-fn a_question_about_the_repository_is_one_turn_with_reading_tools() {
+fn a_question_about_the_repository_is_one_turn_with_tools_to_read_it() {
     let tmp = tempfile::tempdir().unwrap();
     fs::write(tmp.path().join("labels.rs"), "pub const SAVE: &str = \"Save\";\n").unwrap();
     let (mut session, seen) = session(
@@ -491,8 +487,8 @@ fn a_question_about_the_repository_is_one_turn_with_reading_tools() {
     assert_eq!(result.stats.model_calls, 3);
     let offered = seen.lock().unwrap()[1].tools.to_string();
     assert!(offered.contains("\"matches\"") && offered.contains("\"shell\""));
-    assert!(!offered.contains("\"edit\"") && !offered.contains("\"write\""), "a question changes no file");
-    assert!(!offered.contains("\"start_agent\""), "and starts no agents");
+    // (Whether it changes a file is the request's: a question read as one is advice, not a narrower toolset.)
+    assert_eq!(fs::read_to_string(tmp.path().join("labels.rs")).unwrap(), "pub const SAVE: &str = \"Save\";\n");
 }
 
 #[test]
@@ -974,7 +970,6 @@ fn a_review_followup_receives_the_original_subject_and_the_recorded_outcome() {
     let seen = seen.lock().unwrap();
     assert_eq!(seen.len(), 10);
     let chat = &seen[5];
-    assert!(chat.tools.as_array().unwrap().is_empty());
     let record = chat
         .messages
         .iter()
@@ -1167,7 +1162,7 @@ fn a_review_that_asks_for_code_gets_host_collected_evidence() {
 }
 
 #[test]
-fn a_followup_to_a_failed_review_gets_the_failure_in_history_and_cannot_run_tools() {
+fn a_followup_to_a_failed_review_gets_the_failure_in_history() {
     let (tmp, mut session, seen) = review_session(vec![
         Reply {
             tool_calls: vec![call("route", "choose_flow", &json!({"flow": "review", "project": "current"}))],
@@ -1179,23 +1174,18 @@ fn a_followup_to_a_failed_review_gets_the_failure_in_history_and_cannot_run_tool
             tool_calls: vec![call("route", "choose_flow", &json!({"flow": "chat", "project": "current"}))],
             ..Reply::default()
         },
-        Reply {
-            tool_calls: vec![call("unexpected", "write", &json!({"path": "should-not-exist", "content": "bad"}))],
-            ..Reply::default()
-        },
+        Reply { content: "The review got stuck: it gave no report.".into(), ..Reply::default() },
     ]);
     let mut io = Recorder::default();
     let first = session.run("auto", "review changes", &mut io, &Interrupt::default());
     assert_eq!(first.status, Status::Stuck);
     io.events.clear();
     let followup = session.run("auto", "так и", &mut io, &Interrupt::default());
-    assert_eq!(followup.status, Status::Stuck);
-    assert_eq!(followup.stats.model_calls, 2);
+    assert_eq!(followup.status, Status::Done, "{followup:?}");
+    assert_eq!(followup.stats.model_calls, 2, "the reading and one answer: the review is not run again");
     let seen = seen.lock().unwrap();
     assert!(seen[4].messages.iter().any(|m| m["content"].as_str().is_some_and(|s| s.contains("Outcome: stuck"))));
-    assert!(seen[4].tools.as_array().unwrap().is_empty());
-    assert!(!io.events.iter().any(|e| matches!(e, Event::ToolStarted { title } if title != "Choose workflow")));
-    assert!(!tmp.path().join("should-not-exist").exists());
+    drop(tmp);
 }
 
 #[test]

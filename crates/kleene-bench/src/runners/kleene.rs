@@ -116,7 +116,6 @@ impl InProcess {
         }
         Config {
             general_agent: true,
-            choose_by_model: true,
             root: dir.to_path_buf(),
             languages: std::sync::Arc::new(kleene_core::languages::Registry::default()),
             endpoint: endpoint(),

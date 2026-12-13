@@ -40,6 +40,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 /// The flow a plain message runs; its conversation lasts the session.
 pub const CHAT: &str = "chat";
+/// What a Git action is told: one that moves what others share is finished on the remote too.
+const GIT_ON_THE_REMOTE: &str = "\n\n(A Git action that moves what others share — a cherry-pick to release branches, a moved tag, main merged into a pull request's branch — is finished on the remote too, when the repository has one: push what you changed, a moved tag with --force. Find the branches and tags by what the request calls them. Run the push yourself: kleene asks the person first when their rules want it, so do not stop to ask. A commit alone is not such an action: \"commit it\" is never pushed.)";
 /// Ordinary requests first ask the model to choose a supported workflow.
 pub const AUTO: &str = "auto";
 
@@ -420,9 +422,11 @@ impl Session {
                 return result;
             }
         }
-        let routed = self.request.intent.is_some();
-        // (Work the chooser saw as plain is the general agent's, with kleene's tools and gate: ADR 0010.)
-        let led = routed && flow_name == plain::PLAIN && self.config.general_agent;
+        let routed = self.request.led || self.request.intent.is_some();
+        // (Every request no workflow was named for is the general agent's, with kleene's tools and gate: ADR 0012.)
+        let led = self.request.led && self.config.general_agent;
+        // (A question, with no general agent to answer it, is a conversation turn.)
+        let flow_name = if !led && flow_name == "explore" { CHAT } else { flow_name };
         let result = if !led && (flow_name == plain::PLAIN || flow_name == CHAT || self.request.carrying) {
             if flow_name == plain::PLAIN {
                 self.run_plain(task, io, interrupt)
@@ -559,9 +563,7 @@ impl Session {
         // them. "cherry pick to 44 and 46 and move tags" was done on this computer alone.)
         let with_remote;
         let task = if flow_name == "git" {
-            with_remote = format!(
-                "{task}\n\n(A Git action that moves what others share — a cherry-pick to release branches, a moved tag, main merged into a pull request's branch — is finished on the remote too, when the repository has one: push what you changed, a moved tag with --force. Find the branches and tags by what the request calls them. Run the push yourself: kleene asks the person first when their rules want it, so do not stop to ask. A commit alone is not such an action: \"commit it\" is never pushed.)"
-            );
+            with_remote = format!("{task}{GIT_ON_THE_REMOTE}");
             with_remote.as_str()
         } else {
             task
@@ -1268,7 +1270,6 @@ mod tests {
         let config = Config {
             root: root.to_path_buf(),
             general_agent: true,
-            choose_by_model: true,
             languages: Arc::new(crate::languages::Registry::default()),
             endpoint: crate::config::Endpoint { base_url: "http://127.0.0.1:9".into(), model: "scripted".into() },
             effort: crate::model::Effort::Medium,
@@ -1500,6 +1501,7 @@ mod tests {
             spent: 7,
             carrying: true,
             in_worktree: true,
+            led: true,
         };
         session.request = left.clone();
         session.permissions.refused = Some(crate::events::StopKind::Refused);

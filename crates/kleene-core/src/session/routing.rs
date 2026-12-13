@@ -1,10 +1,9 @@
 //! Model-based routing for ordinary requests. Explicit flows bypass this step.
 
-use super::{Session, Turn, ended, failed, lock};
+use super::{Session, Turn, ended, lock};
 use crate::conversation::Conversation;
 use crate::engine::Publish;
 use crate::events::{Answer, Event, RunResult, Stats, Status, Tone};
-use crate::flow::Step;
 use crate::model::{Effort, Model, Reply, Request};
 use crate::{Interrupt, Io, Mode};
 use serde::Deserialize;
@@ -67,6 +66,10 @@ fn current_project() -> String {
 }
 
 impl Session {
+    /// A request with no workflow named (ADR 0012, one path): a model reads it first, and its reading is advice
+    /// to the general agent, which does the work. What the reading decides alone is only what is not work: talk
+    /// in the room, another project, a review already given to be posted as it is. A reading that fails is no
+    /// advice; a stop or a spent budget while it is read ends the request.
     pub(super) fn run_auto(&mut self, task: &str, io: &mut dyn Io, interrupt: &Interrupt) -> RunResult {
         interrupt.reset();
         let projects = projects(&self.config.root);
@@ -74,14 +77,6 @@ impl Session {
         // What the person said to remember also says how to read a request.
         let remembered = self.shared.memory.lock().map(|m| m.remembered()).unwrap_or_default();
         let mut stats = Stats::default();
-        let base = crate::artifacts::snapshot::Snapshot::capture(&self.config.root).ok();
-        if let Some(base) = base.as_ref().filter(|_| self.goes_straight_to_the_agent(task, &projects)) {
-            let base = base.clone();
-            let mut result = self.run_led(super::plain::PLAIN, task, &base, io, interrupt);
-            self.remember_routed(task, &result);
-            result.flow = super::plain::PLAIN.into();
-            return result;
-        }
         io.emit(Event::ToolStarted { title: "Choose workflow".into() });
         let flows = choosable(&self.library);
         let selection = choose(
@@ -118,22 +113,22 @@ impl Session {
         // (The request's budget is one: what choosing spent is not given again to the work.)
         self.request.spent = usize::try_from(stats.model_calls).unwrap_or(usize::MAX);
         let mut result = match selection {
-            // (No workflow chosen is no reason to leave the request: the general agent does it, ADR 0010.)
-            Err(error) if !interrupt.is_raised() && base.is_some() => {
-                self.permissions.refused = None;
-                let mut held = super::pull::HoldEnd::new(&mut routed);
-                let first = ended("auto", Status::Failed, &format!("no workflow was chosen: {error}"), &mut held);
-                let result =
-                    self.carry_on(task, base.as_ref().unwrap_or_else(|| unreachable!()), first, &mut held, interrupt);
-                routed.emit(Event::RunFinished { result: result.clone() });
-                result
+            // (Do not reset an interrupt raised while the request was read: the person's stop ends it.)
+            _ if interrupt.is_raised() => {
+                let mut stopped = ended("auto", Status::Cancelled, "Workflow selection interrupted", &mut routed);
+                stopped.stop = Some(crate::events::StopKind::Cancelled);
+                stopped
             }
-            Err(error) => ended(
-                "auto",
-                if interrupt.is_raised() { Status::Cancelled } else { Status::Failed },
-                &error,
-                &mut routed,
-            ),
+            _ if self.request.spent >= self.config.limits.model_calls => {
+                let mut spent = ended(
+                    "auto",
+                    Status::Failed,
+                    &format!("the request's model budget was spent reading it: {} calls", self.request.spent),
+                    &mut routed,
+                );
+                spent.stop = Some(crate::events::StopKind::Budget);
+                spent
+            }
             Ok(choice) if choice.project != "current" => {
                 let target = &projects[&choice.project];
                 let mut other = ended(
@@ -151,63 +146,48 @@ impl Session {
                 other.stop = Some(crate::events::StopKind::External);
                 other
             }
-            Ok(choice) => {
-                let named = flows.iter().find(|f| f.name == choice.flow).and_then(intent_of);
-                self.request.intent = Some(choice.intent.or(named).unwrap_or(crate::config::TaskIntent::Read));
-                self.request.publish = if choice.publish { Publish::Asked } else { Publish::No };
-                routed.emit(Event::Note { tone: Tone::Info, text: format!("Workflow: {}", choice.flow) });
-                // Do not reset an interrupt raised while the classifier was finishing.
-                if interrupt.is_raised() {
-                    ended("auto", Status::Cancelled, "Workflow selection interrupted", &mut routed)
-                } else if choice.flow == "aside" {
-                    // Heard, and no request: said so, and nothing is done or kept of it.
-                    ended("aside", Status::Done, "Not a request (talk in the room): ignored.", &mut routed)
-                } else if let Some(super::request::KeptReview { asked, report }) = self.kept_review().filter(|_| {
-                    // (A request to post, naming no pull request of its own: the review just given is posted,
-                    // whichever workflow the chooser thought would post it.)
+            // Heard, and no request: said so, and nothing is done or kept of it.
+            Ok(choice) if choice.flow == "aside" => {
+                ended("aside", Status::Done, "Not a request (talk in the room): ignored.", &mut routed)
+            }
+            Ok(choice)
+                if let Some(super::request::KeptReview { asked, report }) = self.kept_review().filter(|_| {
+                    // (A request to post, naming no pull request of its own: the review just given is posted as it
+                    // was given, whichever workflow the reading thought would post it.)
                     choice.publish && crate::engine::harness::review::named_pull(task).is_none()
-                }) {
-                    self.request.publish = Publish::Kept(report);
-                    self.run("review", &asked, &mut routed, interrupt)
-                } else if choice.flow == "chat" {
-                    self.run_reply(task, &mut routed, interrupt)
-                } else if choice.flow == "explore" {
-                    self.run_exploration(task, &mut routed, interrupt)
-                } else {
-                    self.run(&choice.flow, task, &mut routed, interrupt)
-                }
+                }) =>
+            {
+                self.request.intent = Some(crate::config::TaskIntent::Read);
+                self.request.publish = Publish::Kept(report);
+                self.run("review", &asked, &mut routed, interrupt)
+            }
+            selection => {
+                let flow = match selection {
+                    Ok(choice) => {
+                        let named = flows.iter().find(|f| f.name == choice.flow).and_then(intent_of);
+                        self.request.intent = Some(choice.intent.or(named).unwrap_or(crate::config::TaskIntent::Read));
+                        self.request.publish = if choice.publish { Publish::Asked } else { Publish::No };
+                        routed.emit(Event::Note { tone: Tone::Info, text: format!("Workflow: {}", choice.flow) });
+                        choice.flow
+                    }
+                    // (No reading is no reason to leave the request: the general agent takes it as it was asked.)
+                    Err(error) => {
+                        routed.emit(Event::Note {
+                            tone: Tone::Info,
+                            text: format!("No workflow chosen ({error}): the general agent takes the request."),
+                        });
+                        super::plain::PLAIN.into()
+                    }
+                };
+                self.request.led = true;
+                self.run(&flow, task, &mut routed, interrupt)
             }
         };
         add_stats(&mut result.stats, &stats);
-        if result.flow == "chat" {
-            // The chat run already persisted its own usage; add only the classifier.
-            let mut overhead = result.clone();
-            overhead.stats = stats;
-            self.keep(task, &overhead);
-        } else if result.flow != "auto" && result.flow != "aside" {
+        if result.flow != "auto" && result.flow != "aside" {
             self.remember_routed(task, &result);
         }
         result
-    }
-
-    /// A request with nothing for the chooser to decide: the general agent takes it as it is (see
-    /// `Config::choose_by_model`).
-    fn goes_straight_to_the_agent(&self, task: &str, projects: &BTreeMap<String, PathBuf>) -> bool {
-        let lower = task.to_lowercase();
-        let names_another = projects.keys().filter(|name| name.as_str() != "current").any(|name| {
-            let name = name.to_lowercase();
-            lower.match_indices(&name).any(|(at, _)| {
-                let word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '-');
-                !word(lower[..at].chars().next_back()) && !word(lower[at + name.len()..].chars().next())
-            })
-        });
-        !self.config.choose_by_model
-            && self.config.general_agent
-            && self.kept_review().is_none()
-            && !names_another
-            // (A dictated message may be talk in the room: the chooser hears it as an aside.)
-            && !task.contains(DICTATED)
-            && self.library.flow_names().iter().any(|n| n == "chat")
     }
 
     /// Reference context shared by routing and the selected workflow. Never
@@ -227,37 +207,6 @@ impl Session {
             .into_iter()
             .rev()
             .collect()
-    }
-
-    /// A conversational reply cannot restart repository work, even if the
-    /// model tries to carry on the preceding task. Explicit chat stays capable
-    /// of using tools; the classifier's chat choice is answer-only.
-    fn run_reply(&mut self, task: &str, io: &mut dyn Io, interrupt: &Interrupt) -> RunResult {
-        // The turn is the `reply` workflow's (a file of the person's); with none there, `chat` itself, whole.
-        let Ok(mut flow) = self.library.flow("reply", &self.tools.names()) else {
-            return self.run("chat", task, io, interrupt);
-        };
-        // (It is the conversation's turn: kept and continued as chat's are.)
-        flow.name = "chat".into();
-        self.run_flow(&flow, task, None, io, interrupt, None)
-    }
-
-    /// A question the repository answers runs as one conversation turn: the
-    /// model looks with every reading tool until it answers, with no plan to
-    /// file evidence under. It changes no file: a question asks for none.
-    fn run_exploration(&mut self, task: &str, io: &mut dyn Io, interrupt: &Interrupt) -> RunResult {
-        let mut flow = match self.library.flow("chat", &self.tools.names()) {
-            Ok(flow) => flow,
-            Err(e) => return failed("chat", &e.to_string(), io),
-        };
-        if let Some(Step::Model(work)) = flow.states.get_mut("work") {
-            // Nor does it hand the question to other agents: a small model
-            // asked to find strings started twenty-nine file reviews.
-            work.tools.retain(|tool| {
-                !matches!(tool.as_str(), "edit" | "write" | "start_agent" | "agent_result" | "workflow")
-            });
-        }
-        self.run_flow(&flow, task, None, io, interrupt, None)
     }
 
     pub(super) fn remember_routed(&mut self, task: &str, result: &RunResult) {

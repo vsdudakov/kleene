@@ -15,19 +15,18 @@ use std::sync::Arc;
 pub(super) const CARRY: &str = "carry";
 /// Model calls kept back from the work for acceptance: a re-review of open findings.
 const ACCEPTANCE_RESERVE: usize = 4;
-/// Routed work the general agent does not take: git operations keep their own run (the chat loop already).
-const NOT_LED: &[&str] = &["git", CARRY];
 /// The workflows that are the general agent's helpers, as its `workflow` tool: defined jobs it may hand over.
 const HELPERS: &[&str] =
     &["review", "self-review", "render", "bake", "optimize", "texture", "model3d", "picture", "unity"];
 
 impl Session {
-    /// Whether the general agent does `flow`'s work itself: open work the chooser routed there.
+    /// Whether the general agent does `flow`'s work itself: every request no workflow was named for.
     pub(super) fn agent_leads(&self, flow: &str) -> bool {
-        self.request.intent.is_some()
+        self.request.led
             && !self.request.carrying
+            // (Off only to watch a workflow alone, in its tests: the workflow read is then run by itself.)
             && self.config.general_agent
-            && !NOT_LED.contains(&flow)
+            && flow != CARRY
             // (A review already given, to be posted as it is, is posted by the review workflow.)
             && !matches!(self.request.publish, crate::engine::Publish::Kept(_))
             && self.library.flow_names().iter().any(|n| n == "chat")
@@ -75,6 +74,10 @@ impl Session {
                 "\n\n(kleene's `{flow}` workflow is made for this: run it with the `workflow` tool, then check what it gives back and answer.)"
             ));
         }
+        request.push_str(&self.advice(flow));
+        if flow == "git" {
+            request.push_str(super::GIT_ON_THE_REMOTE);
+        }
         if pull {
             request.push_str("\n\n(kleene opens the pull request from your change when you are done: make the change and check it; do not commit, push or open the pull request yourself.)");
         }
@@ -118,6 +121,24 @@ impl Session {
             io.emit(Event::RunFinished { result: result.clone() });
         }
         result
+    }
+
+    /// What the reading of the request says to the general agent: which workflow it was read as, for what, and
+    /// that this is a guess to check, not an order. Nothing when no workflow was read.
+    fn advice(&self, flow: &str) -> String {
+        if flow == super::plain::PLAIN {
+            return String::new();
+        }
+        let Some(entry) = self.library.catalog().into_iter().find(|e| e.name == flow) else { return String::new() };
+        let what = entry.description.as_deref().unwrap_or_default().trim().trim_end_matches('.');
+        let mut text = format!(
+            "\n\n(kleene read this request first, as a guess for you to check, not an order: it is `{flow}` work — {what}."
+        );
+        if self.request.intent == Some(crate::config::TaskIntent::Read) {
+            text.push_str(" Read so, it asks for an answer: change no file unless the request asks for a change.");
+        }
+        text.push(')');
+        text
     }
 
     /// Sets what kind of stop `result` is, from where it was decided: the person's stop, a refusal the gate

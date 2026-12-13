@@ -23,6 +23,8 @@ pub(super) struct Request {
     pub carrying: bool,
     /// The request is worked in a worktree already: no other is made for it.
     pub in_worktree: bool,
+    /// The general agent leads the request: no workflow was named for it (ADR 0012, one path).
+    pub led: bool,
 }
 
 /// A review kept with its report, for a later "post it" in the same conversation. It is kept in the
