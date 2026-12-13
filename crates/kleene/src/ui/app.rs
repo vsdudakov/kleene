@@ -77,6 +77,8 @@ pub struct App {
     quit: bool,
     /// When Esc was last pressed on an empty input: twice lists the turns to rewind to.
     last_esc: Option<Instant>,
+    /// Ctrl+R: the text searched for in the history and the entry found last, while searching.
+    search: Option<(String, Option<usize>)>,
     root: std::path::PathBuf,
     /// The project's files, read at the first `@`.
     files: Option<Vec<String>>,
@@ -126,6 +128,7 @@ impl App {
             tick: 0,
             quit: false,
             last_esc: None,
+            search: None,
             root,
             files: None,
             custom,
@@ -567,11 +570,54 @@ impl App {
         if !(ctrl && key.code == KeyCode::Char('c')) {
             self.exit_armed = None;
         }
+        let alt = key.modifiers.contains(KeyModifiers::ALT);
+        if let Some((query, _)) = self.search.clone() {
+            match key.code {
+                KeyCode::Char('r') if ctrl => {}
+                // (Esc or Ctrl+C: the text as it was before the search.)
+                KeyCode::Esc => {
+                    self.search = None;
+                    self.editor.set(&query);
+                    return Ok(());
+                }
+                KeyCode::Char('c') if ctrl => {
+                    self.search = None;
+                    self.editor.set(&query);
+                    return Ok(());
+                }
+                _ => self.search = None,
+            }
+        }
         match key.code {
             KeyCode::Char('c') if ctrl => self.on_ctrl_c(),
             KeyCode::Char('d') if ctrl && self.editor.is_empty() => self.quit = true,
+            KeyCode::Char('d') if ctrl => self.editor.delete(),
             KeyCode::Char('b') if ctrl => self.send_to_background()?,
-            KeyCode::Char('r') if ctrl => {
+            KeyCode::Char('r') if ctrl => self.search_history(),
+            KeyCode::Char('s') if ctrl => match self.editor.stash() {
+                Some(true) => self.flash("Prompt stashed: ctrl+s on an empty prompt brings it back"),
+                Some(false) => self.flash("Stashed prompt restored"),
+                None => self.flash("Nothing stashed"),
+            },
+            KeyCode::Char('l') if ctrl => self.redraw()?,
+            KeyCode::Char('k') if ctrl => self.editor.delete_to_end(),
+            KeyCode::Char('y') if ctrl => self.editor.yank(),
+            KeyCode::Char('_' | '7' | '-') if ctrl => {
+                if !self.editor.undo() {
+                    self.flash("Nothing to undo");
+                }
+            }
+            KeyCode::Char('g') if ctrl => self.edit_outside()?,
+            KeyCode::Char('z') if ctrl => self.suspend()?,
+            KeyCode::Char('n') if ctrl => self.editor.down(),
+            KeyCode::Char('b') if alt => self.editor.word_left(),
+            KeyCode::Char('f') if alt => self.editor.word_right(),
+            KeyCode::Char('d') if alt => self.editor.delete_word_forward(),
+            KeyCode::Char('p') if alt => {
+                self.editor.set("/model ");
+                self.flash("Name a model, or ⏎ to list them");
+            }
+            KeyCode::Char('o') if ctrl => {
                 self.reasoning = !self.reasoning;
                 if self.reasoning {
                     let latest = self
@@ -589,7 +635,9 @@ impl App {
                 self.flash(&format!("Reasoning {state} from the next answer"));
             }
             KeyCode::Char('u') if ctrl => self.editor.delete_to_start(),
-            KeyCode::Char('p') if ctrl => self.editor.expand_pastes(),
+            // (A collapsed paste is opened first; with none, ↑ through the history, as in Claude Code.)
+            KeyCode::Char('p') if ctrl && self.editor.has_pastes() => self.editor.expand_pastes(),
+            KeyCode::Char('p') if ctrl => self.editor.up(),
             KeyCode::Char('w') if ctrl => self.editor.delete_word(),
             KeyCode::Char('a') if ctrl => self.editor.home(),
             KeyCode::Char('e') if ctrl => self.editor.end(),
@@ -806,15 +854,83 @@ impl App {
             self.help = false;
         } else if self.popup_open() {
             self.popup = None;
-        } else if self.editor.is_empty() {
-            if self.last_esc.is_some_and(|at| at.elapsed() < Duration::from_millis(800)) {
-                self.last_esc = None;
+        } else if self.last_esc.is_some_and(|at| at.elapsed() < Duration::from_millis(800)) {
+            self.last_esc = None;
+            if self.editor.is_empty() {
                 self.agents.send(self.view, Command::Rewind { turn: None, code: true, chat: true });
             } else {
-                self.last_esc = Some(Instant::now());
+                // (With text, as in Claude Code: it is cleared and kept in the history.)
+                self.editor.discard_to_history();
+                self.flash("Cleared: ↑ brings it back");
             }
+        } else {
+            self.last_esc = Some(Instant::now());
         }
         Ok(())
+    }
+
+    /// Ctrl+R: the latest history entry holding the text typed; again, the one before it.
+    fn search_history(&mut self) {
+        let (query, before) = self.search.clone().unwrap_or_else(|| (self.editor.text().to_string(), None));
+        if let Some((at, found)) = self.editor.search(&query, before) {
+            self.editor.set(&found);
+            self.search = Some((query.clone(), Some(at)));
+            self.flash(&format!("history: \u{201c}{query}\u{201d} · ctrl+r for older · esc to cancel"));
+        } else {
+            self.search = Some((query.clone(), before));
+            self.flash(&format!("no older entry holds \u{201c}{query}\u{201d}"));
+        }
+    }
+
+    /// Ctrl+L: the screen drawn again, input and history kept.
+    fn redraw(&mut self) -> Result<()> {
+        self.live.clear(&mut self.out)?;
+        self.out.flush()?;
+        self.draw()
+    }
+
+    /// Ctrl+G: the prompt in `$VISUAL` or `$EDITOR` (else `vi`), pasted text in full; what is saved comes back.
+    fn edit_outside(&mut self) -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("kleene-prompt-{}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        let file = dir.join("prompt.md");
+        std::fs::write(&file, self.editor.text())?;
+        let editor = std::env::var("VISUAL")
+            .or_else(|_| std::env::var("EDITOR"))
+            .ok()
+            .filter(|e| !e.trim().is_empty())
+            .unwrap_or_else(|| "vi".into());
+        self.live.clear(&mut self.out)?;
+        self.out.flush()?;
+        let ran = super::outside(|| {
+            let mut words = editor.split_whitespace();
+            let program = words.next().unwrap_or("vi");
+            std::process::Command::new(program).args(words).arg(&file).status()
+        });
+        match ran {
+            Ok(status) if status.success() => {
+                let text = std::fs::read_to_string(&file).unwrap_or_default();
+                self.editor.set(text.trim_end_matches('\n'));
+            }
+            Ok(status) => self.flash(&format!("{editor} ended with {status}: the prompt is as it was")),
+            Err(e) => self.flash(&format!("{editor} did not start: {e}")),
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        self.draw()
+    }
+
+    /// Ctrl+Z: kleene stops and the shell has the terminal; `fg` brings it back.
+    fn suspend(&mut self) -> Result<()> {
+        if cfg!(not(unix)) {
+            self.flash("ctrl+z suspends on Unix only");
+            return Ok(());
+        }
+        self.live.clear(&mut self.out)?;
+        self.out.flush()?;
+        super::outside(|| {
+            let _ = std::process::Command::new("kill").arg("-TSTP").arg(std::process::id().to_string()).status();
+        });
+        self.redraw()
     }
 
     fn on_enter(&mut self) -> Result<()> {
@@ -843,6 +959,14 @@ impl App {
         if let Some(command) = text.trim().strip_prefix('!') {
             self.print(&render::user(display.trim()))?;
             self.agents.send(self.view, Command::Shell { command: command.trim().to_string() });
+            return Ok(());
+        }
+        let plain = self.custom_command(&text).is_none() && slash::parse(&text).is_none();
+        if self.here().busy.is_some() && plain {
+            // As in Claude Code: a message typed while it works goes to the run in progress, which reads it
+            // at its next step (and asks it next if it ends first).
+            self.print(&render::user(&display))?;
+            self.agents.send(self.view, Command::Add { text: text.trim().to_string() });
             return Ok(());
         }
         let starts_a_run = self.custom_command(&text).is_some()
@@ -1200,12 +1324,16 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let mut app = app(tmp.path());
         app.here().busy = Some(Busy::new());
-        app.editor.insert("review this: ");
+        app.editor.insert("/review this: ");
         app.editor.paste("one\ntwo\nthree\nfour");
         app.on_enter().unwrap();
         let queued = &app.here().queued[0];
-        assert_eq!(queued.text, "review this: one\ntwo\nthree\nfour");
-        assert_eq!(queued.display, "review this: [Pasted text · 4 lines]");
+        assert_eq!(queued.text, "/review this: one\ntwo\nthree\nfour");
+        assert_eq!(queued.display, "/review this: [Pasted text · 4 lines]");
+        // A plain message is not queued: it goes to the run at work, as in Claude Code.
+        app.editor.insert("and post a comment");
+        app.on_enter().unwrap();
+        assert_eq!(app.here().queued.len(), 1);
     }
 
     #[test]

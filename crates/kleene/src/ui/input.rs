@@ -12,7 +12,16 @@ pub struct Editor {
     browsing: Option<(usize, String)>,
     /// Full pasted text stays in `text`; only its presentation is collapsed.
     pastes: Vec<std::ops::Range<usize>>,
+    /// The text the last Ctrl+K, Ctrl+U, Ctrl+W or Alt+D cut, for Ctrl+Y.
+    killed: String,
+    /// The texts before each edit, the latest last, for Ctrl+_.
+    undo: Vec<(String, usize, Vec<std::ops::Range<usize>>)>,
+    /// A prompt put aside with Ctrl+S, brought back by Ctrl+S on an empty one.
+    stash: Option<(String, usize, Vec<std::ops::Range<usize>>)>,
 }
+
+/// The most edits Ctrl+_ goes back through.
+const MOST_UNDO: usize = 200;
 
 impl Editor {
     pub fn text(&self) -> &str {
@@ -52,6 +61,7 @@ impl Editor {
     }
 
     fn replace(&mut self, range: std::ops::Range<usize>, replacement: &str) {
+        self.remember();
         self.pastes = self
             .pastes
             .drain(..)
@@ -90,6 +100,108 @@ impl Editor {
         }
         text.push_str(&self.text[previous..]);
         (text, cursor)
+    }
+
+    /// The text as it is, for Ctrl+_ to go back to.
+    fn remember(&mut self) {
+        let now = (self.text.clone(), self.cursor, self.pastes.clone());
+        if self.undo.last() != Some(&now) {
+            self.undo.push(now);
+            if self.undo.len() > MOST_UNDO {
+                self.undo.remove(0);
+            }
+        }
+    }
+
+    /// Ctrl+_: the text as it was before the last edit.
+    pub fn undo(&mut self) -> bool {
+        let Some((text, cursor, pastes)) = self.undo.pop() else { return false };
+        (self.text, self.cursor, self.pastes) = (text, cursor, pastes);
+        self.browsing = None;
+        true
+    }
+
+    /// Ctrl+S: a prompt with text is put aside and cleared; on an empty one, what was put aside comes back.
+    /// Says which it did: `Some(true)` stashed, `Some(false)` restored, `None` nothing to do.
+    pub fn stash(&mut self) -> Option<bool> {
+        if !self.text.is_empty() {
+            self.remember();
+            let text = std::mem::take(&mut self.text);
+            self.stash = Some((text, self.cursor, std::mem::take(&mut self.pastes)));
+            self.cursor = 0;
+            self.browsing = None;
+            return Some(true);
+        }
+        let (text, cursor, pastes) = self.stash.take()?;
+        (self.text, self.cursor, self.pastes) = (text, cursor, pastes);
+        Some(false)
+    }
+
+    /// Ctrl+K: deletes from the cursor to the end of its line, kept for Ctrl+Y.
+    pub fn delete_to_end(&mut self) {
+        let end = self.text[self.cursor..].find('\n').map_or(self.text.len(), |i| self.cursor + i);
+        // (At a line's end it takes the line break, as readline does.)
+        let end = if end == self.cursor && end < self.text.len() { end + 1 } else { end };
+        self.kill(self.cursor..end);
+    }
+
+    /// Ctrl+Y: puts back what was cut last.
+    pub fn yank(&mut self) {
+        if !self.killed.is_empty() {
+            let killed = self.killed.clone();
+            self.insert(&killed);
+        }
+    }
+
+    fn kill(&mut self, range: std::ops::Range<usize>) {
+        if !range.is_empty() {
+            self.killed = self.text[range.clone()].to_string();
+            self.replace(range, "");
+        }
+    }
+
+    /// Where the word before the cursor starts (Alt+B): punctuation (`_ . /` and the like) parts words.
+    fn word_start(&self) -> usize {
+        let before = &self.text[..self.cursor];
+        let word = |c: char| c.is_alphanumeric();
+        let end = before.char_indices().rev().find(|(_, c)| word(*c)).map_or(0, |(i, c)| i + c.len_utf8());
+        before[..end].char_indices().rev().find(|(_, c)| !word(*c)).map_or(0, |(i, c)| i + c.len_utf8())
+    }
+
+    /// Where the word after the cursor ends (Alt+F).
+    fn word_end(&self) -> usize {
+        let after = &self.text[self.cursor..];
+        let word = |c: char| c.is_alphanumeric();
+        let start = after.char_indices().find(|(_, c)| word(*c)).map_or(after.len(), |(i, _)| i);
+        let end = after[start..].char_indices().find(|(_, c)| !word(*c)).map_or(after.len(), |(i, _)| start + i);
+        self.cursor + end
+    }
+
+    /// Alt+B: a word back.
+    pub fn word_left(&mut self) {
+        self.cursor = self.word_start();
+    }
+
+    /// Alt+F: a word forward.
+    pub fn word_right(&mut self) {
+        self.cursor = self.word_end();
+    }
+
+    /// Alt+D: deletes to the end of the word, kept for Ctrl+Y.
+    pub fn delete_word_forward(&mut self) {
+        self.kill(self.cursor..self.word_end());
+    }
+
+    /// Ctrl+R: the latest history entry before entry `before` (from the end with `None`) that holds
+    /// `query`, with its index.
+    pub fn search(&self, query: &str, before: Option<usize>) -> Option<(usize, String)> {
+        let end = before.unwrap_or(self.history.len()).min(self.history.len());
+        self.history[..end].iter().enumerate().rev().find(|(_, h)| h.contains(query)).map(|(i, h)| (i, h.clone()))
+    }
+
+    /// Esc Esc with text: the text is cleared and kept in the history (↑ brings it back).
+    pub fn discard_to_history(&mut self) {
+        let _ = self.take();
     }
 
     pub fn set(&mut self, s: &str) {
@@ -171,12 +283,12 @@ impl Editor {
         self.cursor = self.text[self.cursor..].find('\n').map_or(self.text.len(), |i| self.cursor + i);
     }
 
-    /// Deletes the word before the cursor (Ctrl+W).
+    /// Deletes back to the whitespace before the cursor (Ctrl+W: a whole path or `--flag=value`).
     pub fn delete_word(&mut self) {
         let before = &self.text[..self.cursor];
         let trimmed = before.trim_end();
         let start = trimmed.char_indices().rev().find(|(_, c)| c.is_whitespace()).map_or(0, |(i, c)| i + c.len_utf8());
-        self.replace(start..self.cursor, "");
+        self.kill(start..self.cursor);
     }
 
     /// Deletes to the start of the line (Ctrl+U).
@@ -193,7 +305,7 @@ impl Editor {
                 None => break,
             }
         }
-        self.replace(start..self.cursor, "");
+        self.kill(start..self.cursor);
     }
 
     /// The cursor's line and its column in display cells.
@@ -271,6 +383,52 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cut_paste_back_undo_and_stash_work_as_in_claude_code() {
+        let mut e = Editor::default();
+        e.insert("fix src/main.rs now");
+        e.home();
+        e.word_right();
+        assert_eq!(&e.text()[e.cursor..], " src/main.rs now");
+        e.delete_word_forward();
+        assert_eq!(e.text(), "fix/main.rs now");
+        e.yank();
+        assert_eq!(e.text(), "fix src/main.rs now");
+        assert!(e.undo());
+        assert_eq!(e.text(), "fix/main.rs now");
+        e.end();
+        e.word_left();
+        e.delete_to_end();
+        assert_eq!(e.text(), "fix/main.rs ");
+        assert_eq!(e.stash(), Some(true));
+        assert!(e.is_empty());
+        e.insert("other");
+        e.clear();
+        assert_eq!(e.stash(), Some(false));
+        assert_eq!(e.text(), "fix/main.rs ");
+        assert_eq!(e.stash(), Some(true));
+        assert_eq!(e.stash(), Some(false));
+        e.clear();
+        assert_eq!(e.stash(), None);
+    }
+
+    #[test]
+    fn the_history_is_searched_back_from_the_latest_and_a_cleared_prompt_is_kept_in_it() {
+        let mut e = Editor::default();
+        for text in ["review the pr", "fix a bug", "review it again"] {
+            e.insert(text);
+            let _ = e.take();
+        }
+        assert_eq!(e.search("review", None), Some((2, "review it again".into())));
+        assert_eq!(e.search("review", Some(2)), Some((0, "review the pr".into())));
+        assert_eq!(e.search("review", Some(0)), None);
+        e.insert("half a thought");
+        e.discard_to_history();
+        assert!(e.is_empty());
+        e.up();
+        assert_eq!(e.text(), "half a thought");
+    }
 
     #[test]
     fn deleting_a_word_after_unicode_whitespace_keeps_utf8_boundaries() {

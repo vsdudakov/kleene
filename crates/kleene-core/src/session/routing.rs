@@ -86,7 +86,17 @@ impl Session {
                 Err(error) => error.clone(),
             }),
         });
-        let mut routed = RoutedIo { inner: io, overhead: stats };
+        let mut routed = RoutedIo {
+            inner: io,
+            overhead: stats,
+            hearing: Some(Hearing {
+                flows: flows.clone(),
+                model: self.shared.model(),
+                root: self.config.root.clone(),
+                task: task.to_string(),
+                interrupt: interrupt.clone(),
+            }),
+        };
         let mut result = match selection {
             Err(error) => ended(
                 "auto",
@@ -406,6 +416,18 @@ fn add_stats(stats: &mut Stats, extra: &Stats) {
 struct RoutedIo<'a> {
     inner: &'a mut dyn Io,
     overhead: Stats,
+    hearing: Option<Hearing>,
+}
+
+/// What reads a message typed while a routed run works: the chooser, asked whether it also asks for the
+/// result to be posted ("and post a comment to the PR"). Nothing else of the choice is taken: the run in
+/// progress is not replaced.
+struct Hearing {
+    flows: Vec<crate::flow::Entry>,
+    model: std::sync::Arc<dyn Model>,
+    root: PathBuf,
+    task: String,
+    interrupt: Interrupt,
 }
 
 impl Io for RoutedIo<'_> {
@@ -420,6 +442,31 @@ impl Io for RoutedIo<'_> {
     }
     fn mode(&mut self) -> Mode {
         self.inner.mode()
+    }
+    fn added(&mut self) -> Vec<crate::engine::Added> {
+        let mut added = self.inner.added();
+        let Some(hearing) = &self.hearing else { return added };
+        let projects = BTreeMap::from([("current".to_string(), hearing.root.clone())]);
+        let recent = [json!({"role": "user", "content": excerpt(&hearing.task, 1500)})];
+        for message in &mut added {
+            let choice = choose(
+                &hearing.flows,
+                hearing.model.as_ref(),
+                &message.text,
+                &hearing.root,
+                &projects,
+                &recent,
+                "",
+                &mut *self.inner,
+                &hearing.interrupt,
+                &mut self.overhead,
+            );
+            message.publish = choice.is_ok_and(|c| c.publish);
+        }
+        added
+    }
+    fn unheard(&mut self, texts: Vec<String>) {
+        self.inner.unheard(texts);
     }
 }
 

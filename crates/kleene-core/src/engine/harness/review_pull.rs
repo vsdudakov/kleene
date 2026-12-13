@@ -28,6 +28,7 @@ impl Engine<'_> {
         }
         if run.no_source.is_none() {
             run.instructions = instructions::beside(&self.config.root, &changed, &self.config.instructions);
+            run.instructions_given.extend(run.instructions.iter().map(|(path, _)| path.clone()));
             return;
         }
         let Some((repo, number, _)) = named_pull(&run.task) else { return };

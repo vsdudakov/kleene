@@ -11,7 +11,7 @@ pub mod pipeline;
 mod samples;
 mod tool_step;
 
-pub use io::{Io, Permissions, WriteAccess};
+pub use io::{Added, Io, Permissions, WriteAccess};
 
 use crate::code_index::CodeIndex;
 use crate::config::Config;
@@ -85,6 +85,11 @@ pub(crate) struct Run<'c> {
     /// What the review is told of the system prompt's project instructions when they are another
     /// repository's than the reviewed change's.
     pub instructions_note: Option<&'static str>,
+    /// Instruction files below the root the model has been given in this run (paths from the root), so a
+    /// folder's are given once, the first time a file in it is opened.
+    pub instructions_given: BTreeSet<String>,
+    /// Messages the person added while the run worked that no model call has read yet.
+    pub unheard: Vec<String>,
     pub review_report: Option<String>,
     pub review_context: harness::review_context::ReviewContext,
     pub pipeline: Option<pipeline::Pipeline>,
@@ -160,6 +165,8 @@ impl Engine<'_> {
             no_source: None,
             instructions: Vec::new(),
             instructions_note: None,
+            instructions_given: BTreeSet::new(),
+            unheard: Vec::new(),
             review_report: None,
             review_context: harness::review_context::ReviewContext::default(),
             pipeline,
@@ -227,6 +234,10 @@ impl Engine<'_> {
         if bounded.remaining().is_some_and(|r| r.is_zero()) && !self.interrupt.is_raised() {
             status = Status::Stuck;
             reason = Some("pipeline task deadline exhausted".into());
+        }
+        if !run.unheard.is_empty() {
+            // (Added after the last model call: no model read them. They are asked next, in order.)
+            self.io.unheard(std::mem::take(&mut run.unheard));
         }
         run.stats.elapsed_ms = started.elapsed().saturating_sub(run.waited).as_millis() as u64;
         run.conversation.shown = std::mem::take(&mut run.context.shown);
@@ -302,6 +313,23 @@ impl Engine<'_> {
         save_trajectory(&dir.join("trajectories"), &name, &record.to_string())
     }
 
+    /// Takes in what the person typed while the run works, as Claude Code does: at the next step, the
+    /// model reads it with the conversation. A request to post a pull request's review being made is
+    /// the run's own: the review is posted when it is done.
+    fn hear(&mut self, run: &mut Run<'_>) {
+        for added in self.io.added() {
+            if added.publish && run.reviewing && self.unit.is_none() && harness::review::named_pull(&run.task).is_some()
+            {
+                run.facts.set("task.publish");
+                let text = "The review will be posted as a comment on the pull request when it is done.".to_string();
+                self.emit(run, Event::Note { tone: Tone::Info, text });
+                continue;
+            }
+            run.conversation.push_user(&format!("The person added while you worked: {}", added.text));
+            run.unheard.push(added.text);
+        }
+    }
+
     fn walk(&mut self, flow: &Flow, run: &mut Run<'_>) -> (Status, Option<String>) {
         let mut state = flow.start.clone();
         let mut visits: BTreeMap<String, i64> = BTreeMap::new();
@@ -311,6 +339,7 @@ impl Engine<'_> {
             if self.interrupt.is_raised() {
                 return (Status::Cancelled, None);
             }
+            self.hear(run);
             let tries = visits.entry(state.clone()).or_default();
             *tries += 1;
             run.facts.put("tries", *tries);

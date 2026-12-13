@@ -18,6 +18,22 @@ pub trait Io {
     fn answer(&mut self, id: u64) -> Answer;
     /// The mode now; the person may change it while a run works.
     fn mode(&mut self) -> Mode;
+    /// The messages the person typed for the run in progress since it last asked ([`Command::Add`]).
+    ///
+    /// [`Command::Add`]: crate::events::Command::Add
+    fn added(&mut self) -> Vec<Added> {
+        Vec::new()
+    }
+    /// Messages the run took and no model read before it ended: they are requests of their own, next.
+    fn unheard(&mut self, _texts: Vec<String>) {}
+}
+
+/// A message typed while a run works.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Added {
+    pub text: String,
+    /// It asks for the run's result to be posted (as the chooser reads it).
+    pub publish: bool,
 }
 
 /// The right to change files, taken at the first change a run makes (so a

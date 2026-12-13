@@ -40,13 +40,28 @@ about a previous result are answered from conversation without tools.
 
 ## Terminal controls
 
+The keys are Claude Code's.
+
 | Control | Action |
 | --- | --- |
 | `/help`, `?` | Commands and shortcuts |
+| Enter while it works | The message goes to the run in progress, read at its next step; a slash command waits its turn |
 | Shift+Tab | Change permission mode |
-| Ctrl+R | Show latest reasoning; toggle expanded reasoning |
-| Ctrl+P | Expand a collapsed paste for editing |
 | Escape | Dismiss completion or interrupt the run |
+| Escape Escape | With text, clear it (↑ brings it back); on an empty prompt, rewind |
+| ↑ ↓, Ctrl+P Ctrl+N | History (Ctrl+P first opens a collapsed paste) |
+| Ctrl+R | Search the history for the text typed; again for older |
+| Ctrl+O | Show latest reasoning; toggle expanded reasoning |
+| Ctrl+B | Send the running turn to the background |
+| Ctrl+S | Stash the prompt; on an empty prompt, bring it back |
+| Ctrl+G | Edit the prompt in `$VISUAL` / `$EDITOR` |
+| Ctrl+K, Ctrl+U, Ctrl+W, Alt+D / Ctrl+Y | Cut to line end, line start, previous space, word end / paste back |
+| Alt+B, Alt+F, Ctrl+A, Ctrl+E | Word back, word forward, line start, line end |
+| Ctrl+_ | Undo the last edit |
+| Ctrl+L | Redraw the screen |
+| Ctrl+Z | Suspend (Unix); `fg` resumes |
+| Alt+P | Switch model |
+| Ctrl+C, Ctrl+D | Clear, interrupt or exit; Ctrl+D with text deletes forward |
 | `/resume`, `/rewind` | Resume a session or inspect previous turns |
 | `/effort max` | Set default effort; flow stages may override it |
 | `/model` | List models and check connectivity |

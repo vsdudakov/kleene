@@ -183,6 +183,11 @@ pub enum Command {
     },
     /// Reports the endpoint's models as a note.
     ListModels,
+    /// A message the person typed while a run works: the run in progress takes it at its next step, as
+    /// Claude Code does; with none running it is a request of its own.
+    Add {
+        text: String,
+    },
     Shutdown,
 }
 

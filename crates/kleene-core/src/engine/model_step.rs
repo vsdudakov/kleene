@@ -286,6 +286,8 @@ impl Engine<'_> {
     /// Recover once from an incomplete response. Reasoning-only answers
     /// need finalization, not a fresh, even longer reasoning pass.
     fn ask(&mut self, step: &ModelStep, run: &mut Run<'_>) -> Result<Reply, Stop> {
+        // (What the person added is in the conversation this call sends: it is heard.)
+        run.unheard.clear();
         let effort = run.effort.take().or(step.effort).unwrap_or(self.config.effort);
         let tools = self.tools.schemas(&step.tools);
         let messages = Self::step_messages(step, run, &tools);

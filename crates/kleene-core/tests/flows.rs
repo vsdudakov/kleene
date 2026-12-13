@@ -444,6 +444,150 @@ fn a_question_about_the_repository_is_one_turn_with_reading_tools() {
     assert!(!offered.contains("\"start_agent\""), "and starts no agents");
 }
 
+#[test]
+fn a_folders_instructions_reach_the_model_once_when_it_first_opens_a_file_there() {
+    let tmp = tempfile::tempdir().unwrap();
+    fs::create_dir_all(tmp.path().join("backend/docs")).unwrap();
+    fs::write(tmp.path().join("backend/a.rs"), "pub fn a() {}\n").unwrap();
+    fs::write(tmp.path().join("backend/b.rs"), "pub fn b() {}\n").unwrap();
+    fs::write(tmp.path().join("backend/AGENTS.md"), "Backend rules: see @docs/style.md\n").unwrap();
+    fs::write(tmp.path().join("backend/docs/style.md"), "Use u32 for prices.\n").unwrap();
+    let (mut session, seen) = session(
+        tmp.path(),
+        "true",
+        vec![
+            Reply {
+                tool_calls: vec![call("route", "choose_flow", &json!({"flow": "explore", "project": "current"}))],
+                ..Reply::default()
+            },
+            Reply { tool_calls: vec![call("one", "read", &json!({"path": "backend/a.rs"}))], ..Reply::default() },
+            Reply { tool_calls: vec![call("two", "read", &json!({"path": "backend/b.rs"}))], ..Reply::default() },
+            Reply { content: "Two functions.".into(), ..Reply::default() },
+        ],
+    );
+    let mut io = Recorder::default();
+    let result = session.run("auto", "what is in the backend?", &mut io, &Interrupt::default());
+    assert_eq!(result.status, Status::Done, "{result:?}");
+    let seen = seen.lock().unwrap();
+    let said = |i: usize| seen[i].messages.iter().filter_map(|m| m["content"].as_str()).collect::<Vec<_>>().join("\n");
+    let first = said(2);
+    assert!(first.contains("## From backend/AGENTS.md\nBackend rules: see @docs/style.md"), "{first}");
+    assert!(first.contains("### Imported from @docs/style.md\nUse u32 for prices."), "{first}");
+    assert_eq!(said(3).matches("Backend rules").count(), 1, "given once, not again for b.rs");
+    assert!(
+        io.events.iter().any(|e| matches!(e, Event::Note { text, .. } if text == "Instructions: backend/AGENTS.md"))
+    );
+}
+
+/// A person who types messages while the run works: the `n`th time the run looks, the messages for it.
+#[derive(Default)]
+struct Typing {
+    inner: Recorder,
+    looks: usize,
+    at: Vec<(usize, &'static str)>,
+    unheard: Vec<String>,
+}
+
+impl Io for Typing {
+    fn emit(&mut self, event: Event) {
+        self.inner.emit(event);
+    }
+    fn answer(&mut self, id: u64) -> Answer {
+        self.inner.answer(id)
+    }
+    fn mode(&mut self) -> Mode {
+        Mode::Ask
+    }
+    fn added(&mut self) -> Vec<kleene_core::engine::Added> {
+        self.looks += 1;
+        let looks = self.looks;
+        self.at
+            .iter()
+            .filter(|(at, _)| *at == looks)
+            .map(|(_, text)| kleene_core::engine::Added { text: (*text).into(), publish: false })
+            .collect()
+    }
+    fn unheard(&mut self, texts: Vec<String>) {
+        self.unheard.extend(texts);
+    }
+}
+
+#[test]
+fn a_message_typed_while_the_run_works_is_read_by_its_next_model_call() {
+    let tmp = tempfile::tempdir().unwrap();
+    fs::write(tmp.path().join("labels.rs"), "pub const SAVE: &str = \"Save\";\n").unwrap();
+    let (mut session, seen) = session(
+        tmp.path(),
+        "true",
+        vec![
+            Reply {
+                tool_calls: vec![call("route", "choose_flow", &json!({"flow": "explore", "project": "current"}))],
+                ..Reply::default()
+            },
+            // The chooser reads the added message: nothing to post.
+            Reply {
+                tool_calls: vec![call("hear", "choose_flow", &json!({"flow": "chat", "project": "current"}))],
+                ..Reply::default()
+            },
+            Reply { content: "Only labels.rs: \"Save\".".into(), ..Reply::default() },
+        ],
+    );
+    let mut io = Typing { at: vec![(1, "only the labels, please")], ..Typing::default() };
+    let result = session.run("auto", "what is in here?", &mut io, &Interrupt::default());
+    assert_eq!(result.status, Status::Done, "{result:?}");
+    let seen = seen.lock().unwrap();
+    let said = seen[2].messages.iter().filter_map(|m| m["content"].as_str()).collect::<Vec<_>>().join("\n");
+    assert!(said.contains("The person added while you worked: only the labels, please"), "{said}");
+    assert!(io.unheard.is_empty(), "the model read it");
+}
+
+#[test]
+fn and_post_a_comment_typed_while_a_review_works_posts_it_when_it_is_done() {
+    let gh = fake_gh();
+    let path = std::env::var("PATH").unwrap_or_default();
+    // SAFETY: only prepends a folder holding `gh` alone; other tests' programs are still found.
+    unsafe { std::env::set_var("PATH", format!("{}:{path}", gh.path().display())) };
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut session, _) = session(
+        tmp.path(),
+        "true",
+        vec![
+            Reply {
+                tool_calls: vec![call("route", "choose_flow", &json!({"flow": "review", "project": "current"}))],
+                ..Reply::default()
+            },
+            Reply {
+                tool_calls: vec![call(
+                    "hear",
+                    "choose_flow",
+                    &json!({"flow": "review", "project": "current", "intent": "read", "publish": true}),
+                )],
+                ..Reply::default()
+            },
+            Reply { content: "No findings.".into(), ..Reply::default() },
+            report(json!([]), json!([])),
+        ],
+    );
+    let mut io = Typing { at: vec![(1, "and post comment to PR")], ..Typing::default() };
+    let result = session.run("auto", "review https://github.com/acme/api/pull/7", &mut io, &Interrupt::default());
+    assert_eq!(result.status, Status::Done, "{result:?}");
+    assert!(fs::read_to_string(gh.path().join("posted.md")).unwrap().contains("No confirmed findings."));
+    assert!(io.unheard.is_empty(), "the request was the run's own");
+}
+
+#[test]
+fn a_message_no_model_call_read_before_the_run_ended_is_asked_next() {
+    let (_tmp, mut session, _) = review_session(vec![
+        Reply { content: "No findings.\nOutcome: done".into(), ..Reply::default() },
+        report(json!([]), json!([])),
+    ]);
+    // Looks: diff, context, evidence, analysis, validation: added at the last, which reads no conversation.
+    let mut io = Typing { at: vec![(5, "then fix it")], ..Typing::default() };
+    let result = session.run("review", "Review the changes", &mut io, &Interrupt::default());
+    assert_eq!(result.status, Status::Done, "{result:?}");
+    assert_eq!(io.unheard, ["then fix it"]);
+}
+
 /// A person who answers a question with these words.
 struct Answering(Recorder, &'static str);
 

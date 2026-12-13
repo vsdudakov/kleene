@@ -33,6 +33,15 @@ before 1.0 a minor version may change behaviour.
   pull request (`gh pr comment`), after the permission gate. The review ran, posted nothing and ended `done`.
   Now a review that was to be posted and was not ends `stuck` and says why. "Post it" after a review posts the
   report already given, without reviewing again.
+- A message typed while kleene works goes to the run in progress, as in Claude Code: the model reads it at the
+  next step, "and post a comment to the PR" during a review posts the review when it is done, and one no model
+  read before the run ended is asked next. Slash commands still wait their turn.
+- Claude Code's keys in the terminal: Ctrl+R searches the history (reasoning moved to Ctrl+O), Ctrl+S stashes
+  the prompt, Ctrl+G edits it in `$EDITOR`, Ctrl+K/Ctrl+Y cut and paste back, Ctrl+_ undoes, Alt+B/F/D move and
+  cut by word, Ctrl+P/Ctrl+N walk the history, Ctrl+L redraws, Ctrl+Z suspends, Alt+P switches model, Esc Esc
+  with text clears it into the history, Ctrl+D with text deletes forward.
+- A folder's `AGENTS.md`/`CLAUDE.md` reaches the model the first time it opens a file in that folder, as in
+  Claude Code, and `@path` imports in instruction files are read (to depth 5).
 - A post or a push (`gh pr comment`, `git push`) is asked about in the terminal in every mode, automatic
   included, as Claude Code does; "always" allows its kind (`Shell(gh pr comment:*)`). `kleene run` refuses one
   no rule allows.

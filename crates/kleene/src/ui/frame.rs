@@ -326,10 +326,13 @@ fn mode_line(text: &str, tone: crossterm::style::ContentStyle) -> Line {
 }
 
 pub const SHORTCUTS: &[&str] = &[
-    "/ for commands          shift+tab to cycle modes      ctrl+r to show reasoning",
-    "\\⏎ or shift+⏎ for a new line   ↑ for history          esc to interrupt",
-    "ctrl+c to clear or exit  ctrl+d to exit",
-    "ctrl+p to expand pasted text",
+    "/ for commands          shift+tab to cycle modes      ! for a shell command",
+    "\\⏎ or shift+⏎ for a new line   ↑ ctrl+p ctrl+n for history   ctrl+r to search it",
+    "esc to interrupt        esc esc to clear or rewind    ⏎ while it works: added to the run",
+    "ctrl+b to background    ctrl+o to show reasoning      ctrl+g to edit in $EDITOR",
+    "ctrl+s to stash         ctrl+_ to undo                ctrl+k ctrl+y to cut and paste back",
+    "ctrl+l to redraw        ctrl+z to suspend             alt+p to switch model",
+    "ctrl+c to clear or exit  ctrl+d to exit               ctrl+p to expand pasted text",
 ];
 
 #[cfg(test)]

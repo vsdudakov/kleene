@@ -68,6 +68,25 @@ pub fn run(
     app.main_loop()
 }
 
+/// Runs `f` with the terminal as a program outside the UI expects it (no raw mode, no bracketed paste):
+/// an editor for Ctrl+G, the shell for Ctrl+Z. The UI's terminal is put back after.
+pub(crate) fn outside<T>(f: impl FnOnce() -> T) -> T {
+    let enhanced = terminal::supports_keyboard_enhancement().unwrap_or(false);
+    let mut out = io::stdout();
+    if enhanced {
+        let _ = execute!(out, PopKeyboardEnhancementFlags);
+    }
+    let _ = execute!(out, event::DisableBracketedPaste);
+    let _ = terminal::disable_raw_mode();
+    let result = f();
+    let _ = terminal::enable_raw_mode();
+    let _ = execute!(out, event::EnableBracketedPaste);
+    if enhanced {
+        let _ = execute!(out, PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES));
+    }
+    result
+}
+
 /// Raw mode and the terminal's extras for as long as the UI runs.
 struct Terminal {
     enhanced: bool,

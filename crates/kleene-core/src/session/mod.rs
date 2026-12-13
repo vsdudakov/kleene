@@ -286,6 +286,9 @@ impl Session {
             Command::Start { flow, task } => {
                 self.run(&flow, &task, io, interrupt);
             }
+            Command::Add { text } => {
+                self.run(AUTO, &text, io, interrupt);
+            }
             Command::StartUnit { unit } => {
                 self.run_unit(&unit, io, interrupt);
             }
