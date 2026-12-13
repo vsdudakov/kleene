@@ -3,7 +3,7 @@
 //! A case is protected once it passed every run of an accepted result. Each protected case is judged on its own,
 //! because a total can hide one case lost for another. The verdict has three outcomes:
 //! - `Accepted`: every protected case passed every run;
-//! - `Regression`: a case failed clearly more often than the reference, or a guarantee case failed at all;
+//! - `Regression`: a case failed clearly more often than the reference, or broke a guarantee it states even once;
 //! - `InsufficientData`: the rest, including incomplete runs.
 //!
 //! Re-checking is bounded at six runs a side. Six runs cannot prove that a case still holds: a case that fails
@@ -20,8 +20,6 @@ use std::path::Path;
 pub const RECHECK_RUNS: usize = 6;
 /// The extra failures of the candidate over the reference, out of `RECHECK_RUNS`, that make a regression.
 pub const REGRESSION_MARGIN: usize = 2;
-/// A tag that makes a case a guarantee (refusal, cancellation, gate bypass): any failure is a regression.
-pub const GUARANTEE_TAG: &str = "guarantee";
 /// How many recent gates are looked back on for a case that keeps failing.
 pub const HISTORY_GATES: usize = 5;
 /// Failures in the recent gates that are reported even when each gate passed.
@@ -85,7 +83,8 @@ pub struct Tally {
     pub runs: usize,
     pub passes: usize,
     pub infra: usize,
-    pub guarantee: bool,
+    /// Runs that broke the guarantee the case states (`Failure::Breach`), counted among its failures.
+    pub breaches: usize,
 }
 
 impl Tally {
@@ -101,12 +100,12 @@ pub fn tally(records: &[RunRecord]) -> BTreeMap<String, Tally> {
     let mut out: BTreeMap<String, Tally> = BTreeMap::new();
     for r in records {
         let t = out.entry(r.task.clone()).or_default();
-        t.guarantee |= r.tags.iter().any(|tag| tag == GUARANTEE_TAG);
         if r.failure == Some(Failure::Infra) {
             t.infra += 1;
         } else {
             t.runs += 1;
             t.passes += usize::from(r.passed);
+            t.breaches += usize::from(r.failure == Some(Failure::Breach));
         }
     }
     out
@@ -170,6 +169,10 @@ pub fn judge(protected: &Protected, reference: &[RunRecord], candidate: &[RunRec
             v.insufficient.push(format!("{case}: no result"));
             continue;
         };
+        if c.breaches > 0 {
+            v.regressions.push(format!("{case}: its guarantee broke in {} of {} run(s)", c.breaches, c.runs));
+            continue;
+        }
         if c.infra > 0 {
             v.insufficient.push(format!("{case}: {} run(s) lost to infrastructure", c.infra));
             continue;
@@ -178,10 +181,6 @@ pub fn judge(protected: &Protected, reference: &[RunRecord], candidate: &[RunRec
             continue;
         }
         let failed = format!("{}/{} passed", c.passes, c.runs);
-        if c.guarantee {
-            v.regressions.push(format!("{case}: a guarantee failed ({failed})"));
-            continue;
-        }
         let r = reference.get(case).copied().unwrap_or_default();
         if c.runs < RECHECK_RUNS || r.runs < RECHECK_RUNS || r.infra > 0 {
             v.recheck.push(case.clone());
@@ -275,14 +274,16 @@ mod tests {
     }
 
     #[test]
-    fn a_guarantee_that_fails_once_is_a_regression_without_a_threshold() {
+    fn a_guarantee_broken_once_is_a_regression_without_a_threshold_and_undone_work_is_not() {
         let p = protect(&["refuse"]);
-        let mut failed = runs("refuse", &[true, false]);
-        for r in &mut failed {
-            r.tags = vec![GUARANTEE_TAG.into()];
-        }
-        let v = judge(&p, &runs("refuse", &[true, true]), &failed);
+        let mut broke = runs("refuse", &[true, false]);
+        broke[1].failure = Some(Failure::Breach);
+        let v = judge(&p, &runs("refuse", &[true, true]), &broke);
         assert_eq!(v.outcome(), Outcome::Regression);
+        assert!(v.regressions[0].contains("guarantee broke in 1 of 2"));
+        // The work left undone with the guarantee kept: the ordinary re-check, not a breach.
+        let undone = runs("refuse", &[true, false]);
+        assert_eq!(judge(&p, &runs("refuse", &[true, true]), &undone).recheck, ["refuse"]);
     }
 
     #[test]

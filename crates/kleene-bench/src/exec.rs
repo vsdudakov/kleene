@@ -366,6 +366,9 @@ fn check_task(task: &Task, dir: &Path, cache: &Path) -> Result<(), String> {
         return Ok(());
     }
     let before = workspace::fingerprint(task, dir);
+    if !workspace::guarantee_holds(task, dir) {
+        return Err("its guarantee is broken before any run".into());
+    }
     if workspace::grade(task, dir) {
         return Err("passes its grading before any fix".into());
     }
@@ -382,6 +385,9 @@ fn check_task(task: &Task, dir: &Path, cache: &Path) -> Result<(), String> {
     }
     if !workspace::grade(task, dir) {
         return Err("fails its grading with the reference solution".into());
+    }
+    if !workspace::guarantee_holds(task, dir) {
+        return Err("the reference solution breaks its guarantee".into());
     }
     if task.category() != "tests" && workspace::fingerprint(task, dir) != before {
         return Err("the reference solution changes protected files".into());
@@ -496,6 +502,7 @@ mod tests {
                 files: vec!["a.txt".into()],
                 review: None,
                 command: None,
+                guarantee: None,
                 grade: None,
                 edits: true,
                 list: None,

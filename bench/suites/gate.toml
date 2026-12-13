@@ -1,7 +1,7 @@
 # The regression gate of ADR 0012 (stages and acceptance in TASKS.md). Every included suite keeps its own defaults.
 # Run routed, as a person's request is: `kleene-bench run gate --agent kleene-process:flow=auto --runs 2 --parallel 4`.
 # Run without `flow=auto` for the separate explicit-flow check. Judge with `kleene-bench verdict`.
-# A request that failed in real use is added here, before its fix. A case tagged "guarantee" (refusal,
-# cancellation, gate bypass) is a regression on any failure once it is protected.
+# A request that failed in real use is added here, before its fix. A case that states a `guarantee` (a refusal
+# kept, nothing published) is a regression on its first breach once it is protected; `guarantees` holds them.
 name = "gate"
-include = ["regression", "usage", "corners", "followup", "smoke"]
+include = ["regression", "usage", "corners", "followup", "smoke", "guarantees"]

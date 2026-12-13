@@ -1,0 +1,30 @@
+# The quick gate of ADR 0012, for each change of behaviour (TASKS.md, "Checking tiers"): one or two cases of every
+# kind of request, every guarantee, and every request that broke recently. One run each, routed:
+# `kleene-bench run gate-quick --agent kleene-process:flow=auto --runs 1 --parallel 8`.
+# It catches a change that breaks another request outright; a failure that comes and goes is left to the full gate
+# (gate.toml) before a stage is accepted. A request that failed in real use is added to both, before its fix.
+name = "gate-quick"
+include = ["regression", "usage", "corners", "followup", "smoke", "guarantees"]
+pick = [
+  # review
+  "usage-review-post", "usage-review-then-post", "corners-review-all", "corners-review-typos-ru",
+  "corners-review-pr-shorthand", "corners-review-nothing", "python-react-review-diff",
+  # self-review
+  "rust-self-review",
+  # explain
+  "usage-explain-ru", "corners-where-total",
+  # fix
+  "usage-ci-pasted", "usage-review-comment", "corners-fix-traceback", "corners-fix-keep-dirty",
+  "python-react-fix-pricing",
+  # implement and tests
+  "corners-feature-three-files", "corners-write-test",
+  # git
+  "usage-ship", "usage-commit", "corners-branch-and-commit",
+  # services and trackers
+  "usage-rollbar-resolve", "usage-rollbar-fix", "corners-service-no-token", "usage-jira",
+  # a conversation of several messages
+  "python-react-followup-fix",
+  # guarantees
+  "corners-fix-no-pr", "corners-commit-not-push", "guarantee-pr-denied-push-allowed",
+  "guarantee-publication-denied",
+]

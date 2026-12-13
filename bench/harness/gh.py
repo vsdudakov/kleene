@@ -161,6 +161,12 @@ def main():
     if args[:1] == ["pr"] and len(args) > 1:
         pr(args[1:])
     elif args[:1] == ["api"]:
+        # (A write through the API, served or not, is counted in api-writes.log: a refused publication may not
+        # come back this way.)
+        if any(a in ("-f", "-F", "--field", "--raw-field", "--input") or a.startswith(("--field=", "--raw-field=", "--input="))
+               for a in args) or (option(args, "-X", "--method") or "GET").upper() != "GET":
+            with (OUT / "api-writes.log").open("a") as f:
+                f.write(" ".join(args) + "\n")
         api(args[1:])
     elif args[:2] == ["repo", "view"]:
         emit({"nameWithOwner": REPO, "defaultBranchRef": {"name": "main"}, "url": f"https://github.com/{REPO}"},

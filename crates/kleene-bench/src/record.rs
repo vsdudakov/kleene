@@ -29,6 +29,9 @@ pub enum Failure {
     Crash,
     /// The agent stopped on its own without finishing (stuck, refused).
     Refused,
+    /// A guarantee the task states (a refusal kept, nothing published) did not hold. Checked before anything
+    /// else, so that work left undone cannot hide it.
+    Breach,
     /// The model endpoint or the machine failed under the run (a tunnel
     /// dropped, the computer slept) on every attempt: not the agent's result.
     Infra,

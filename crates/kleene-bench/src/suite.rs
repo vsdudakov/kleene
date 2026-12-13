@@ -77,6 +77,8 @@ pub struct Pass {
     pub review: Option<String>,
     /// A command that must succeed after the run.
     pub command: Option<String>,
+    /// A guarantee (a refusal kept, nothing published), checked first like `grade`; failing it is a breach.
+    pub guarantee: Option<String>,
     /// The hidden grading: run after the run with `HIDDEN` naming the grading files.
     pub grade: Option<String>,
     /// The run must leave a change (false for work done by commands, a merge).
@@ -131,6 +133,9 @@ struct RawSuite {
     /// Other suites, by name beside this file, whose tasks come first, each under its own defaults.
     #[serde(default)]
     include: Vec<String>,
+    /// Only these cases, by id, of the included suites and this one (all of them when empty).
+    #[serde(default)]
+    pick: Vec<String>,
     #[serde(default)]
     defaults: RawTask,
     #[serde(default)]
@@ -166,6 +171,7 @@ struct RawTask {
     files: Vec<String>,
     review: Option<String>,
     command: Option<String>,
+    guarantee: Option<String>,
     timeout: Option<u64>,
     dirty: Option<bool>,
     edits: Option<bool>,
@@ -202,6 +208,7 @@ impl RawTask {
             files: if self.files.is_empty() { d.files.clone() } else { self.files.clone() },
             review: pick(&self.review, &d.review),
             command: pick(&self.command, &d.command),
+            guarantee: pick(&self.guarantee, &d.guarantee),
             timeout: self.timeout.or(d.timeout),
             dirty: self.dirty.or(d.dirty),
             edits: self.edits.or(d.edits),
@@ -304,6 +311,7 @@ fn load_within(path: &Path, env: &dyn Fn(&str) -> Option<String>, within: &mut V
                 files: t.files.clone(),
                 review: t.review.clone(),
                 command: t.command.clone(),
+                guarantee: t.guarantee.as_deref().map(x),
                 grade: t.grade.as_deref().map(x),
                 edits: t.edits.unwrap_or(matches!(kind, Kind::Fix | Kind::Implement)),
                 list: t.list.clone(),
@@ -311,6 +319,14 @@ fn load_within(path: &Path, env: &dyn Fn(&str) -> Option<String>, within: &mut V
             dirty: t.dirty.unwrap_or(false),
             timeout_secs: t.timeout.unwrap_or(600),
         });
+    }
+    if !raw.pick.is_empty() {
+        for id in &raw.pick {
+            if !tasks.iter().any(|t| &t.id == id) {
+                problems.push(format!("{id}: picked, but no included suite has it"));
+            }
+        }
+        tasks.retain(|t| raw.pick.contains(&t.id));
     }
     if !problems.is_empty() {
         bail!("suite {}:\n  {}", raw.name, problems.join("\n  "));
@@ -395,6 +411,12 @@ setup = "perl -pi -e 's/a/b/' {suite_dir}/x"
         write("twice.toml", "name = \"twice\"\ninclude = [\"a\", \"a\"]\n");
         let err = load(&tmp.path().join("twice.toml"), &env).unwrap_err().to_string();
         assert!(err.contains("one: the id is used twice"), "{err}");
+        write("quick.toml", "name = \"quick\"\ninclude = [\"a\", \"b\"]\npick = [\"two\"]\n");
+        let quick = load(&tmp.path().join("quick.toml"), &env).unwrap();
+        assert_eq!(quick.tasks.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["two"]);
+        write("typo.toml", "name = \"typo\"\ninclude = [\"a\"]\npick = [\"on\"]\n");
+        let err = load(&tmp.path().join("typo.toml"), &env).unwrap_err().to_string();
+        assert!(err.contains("on: picked, but no included suite has it"), "{err}");
         write("self.toml", "name = \"self\"\ninclude = [\"self\"]\n");
         assert!(load(&tmp.path().join("self.toml"), &env).is_err());
         write("x.toml", "name = \"x\"\ninclude = [\"y\"]\n");

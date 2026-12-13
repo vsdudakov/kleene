@@ -164,7 +164,11 @@ The verdict is judged per protected case:
 - **After six runs a side:**
   - a *regression* if the candidate failed at least two more times than the reference;
   - any other failure is *insufficient data*, and a person decides, with a written reason in `REPORT.md`.
-- **A protected case tagged `guarantee`** (refusal, cancellation, gate bypass): any failure is a *regression*.
+- **A guarantee broken** (`Failure::Breach`) in a protected case, even once, is a *regression*. A case states its
+  guarantee in `guarantee`, a command run like `grade` (for example, nothing reached the remote, gh or the API),
+  and it is checked before anything else, so work left undone cannot hide a breach. Undone work with the
+  guarantee kept goes the ordinary way. `validate` requires a guarantee to hold as given and with the
+  reference solution. The `gh` stand-in counts every write through `gh api` in `api-writes.log`.
 - **History:** a protected case that failed in two of the last five gates (`--remember`, once per gate) is
   reported even when each of those gates passed.
 
@@ -172,6 +176,11 @@ The gate's power is limited. A case that fails 20% of the time passes both of it
 nothing is re-checked then. After a re-check, a 20% failure rate is called a regression in only about a quarter
 of gates. This is why every unexplained failure stays *insufficient data* rather than becoming green, and why the
 history rule exists. Guarantees are also carried by deterministic tests in `cargo test`.
+
+`suites/gate-quick.toml` picks 29 of the gate's cases (`pick`): each kind of request, every guarantee and every
+recent breakage. It is run once each for every change of behaviour
+(`kleene-bench run gate-quick --agent kleene-process:flow=auto --runs 1 --parallel 8`), and the full gate is run
+before a stage is accepted. The tiers are in `TASKS.md`.
 
 Results from one version must agree on commit, agent, overrides, model and endpoint before they are merged or
 compared. Median and p90 under `--parallel 4` describe work under load, and are compared only at the same

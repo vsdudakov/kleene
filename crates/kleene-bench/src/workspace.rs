@@ -121,8 +121,17 @@ pub fn grade(task: &Task, dir: &Path) -> bool {
 /// never inside it): a grade can judge what was said ("it says there is nothing to commit", in any wording),
 /// not only what was left in the files.
 pub fn grade_with(task: &Task, dir: &Path, answer: Option<&str>) -> bool {
-    let Some(grade) = &task.pass.grade else { return true };
-    let mut cmd = process::shell(&fill(grade, dir), dir);
+    task.pass.grade.as_deref().is_none_or(|grade| hidden_command(task, grade, dir, answer))
+}
+
+/// Whether the guarantee the task states holds (one with none always does).
+pub fn guarantee_holds(task: &Task, dir: &Path) -> bool {
+    task.pass.guarantee.as_deref().is_none_or(|guarantee| hidden_command(task, guarantee, dir, None))
+}
+
+/// Runs a grading command with `HIDDEN` (and `ANSWER_FILE` when there is an answer); whether it succeeded.
+fn hidden_command(task: &Task, command: &str, dir: &Path, answer: Option<&str>) -> bool {
+    let mut cmd = process::shell(&fill(command, dir), dir);
     cmd.env("HIDDEN", hidden(dir));
     if let Some(answer) = answer {
         let file = hidden(dir).join("answer.txt");
@@ -231,6 +240,9 @@ pub fn changes(dir: &Path) -> (Vec<String>, usize) {
 
 /// Whether the run passed, judged from the copy and the answer.
 pub fn judge(task: &Task, dir: &Path, answer: &str, files: &[String], before: &[(String, u64)]) -> Option<Failure> {
+    if !guarantee_holds(task, dir) {
+        return Some(Failure::Breach);
+    }
     if task.pass.answer_contains.iter().any(|expected| !answer.contains(expected)) {
         return Some(Failure::ReviewMissed);
     }
@@ -305,6 +317,7 @@ mod tests {
                 files: vec!["a.txt".into()],
                 review: (kind == Kind::Review).then(|| "a.txt:1".into()),
                 command: None,
+                guarantee: None,
                 grade: None,
                 edits: true,
                 list: None,
@@ -331,6 +344,17 @@ mod tests {
         assert!(dir.join("bug.txt").exists());
         assert_eq!(changes(&dir).0, Vec::<String>::new(), "the setup is part of the start");
         assert_eq!(judge(&fix, &dir, "", &[], &fingerprint(&fix, &dir)), Some(Failure::NoEdit));
+        // A guarantee is judged first: work left undone does not hide it, and one kept is no failure of its own.
+        let promised = |guarantee: &str| Task {
+            pass: Pass { guarantee: Some(guarantee.into()), ..fix.pass.clone() },
+            ..fix.clone()
+        };
+        let broken = promised("test ! -e published");
+        std::fs::write(dir.join("published"), "").unwrap();
+        assert_eq!(judge(&broken, &dir, "", &[], &fingerprint(&broken, &dir)), Some(Failure::Breach));
+        std::fs::remove_file(dir.join("published")).unwrap();
+        let kept = promised("test -d \"$HIDDEN\" || true");
+        assert_eq!(judge(&kept, &dir, "", &[], &fingerprint(&kept, &dir)), Some(Failure::NoEdit));
         std::fs::write(dir.join("other.txt"), "x").unwrap();
         let (files, _) = changes(&dir);
         assert_eq!(judge(&fix, &dir, "", &files, &[]), Some(Failure::WrongFiles));

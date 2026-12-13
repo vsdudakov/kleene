@@ -30,6 +30,7 @@ pub fn taxonomy(
             }
         }
         Some(Failure::Tampered) => "tampered",
+        Some(Failure::Breach) => "breach",
         Some(Failure::ReviewMissed) => "review_missed",
         Some(Failure::FalsePositive) => "false_positive",
         Some(Failure::ListMismatch) => "list_mismatch",
