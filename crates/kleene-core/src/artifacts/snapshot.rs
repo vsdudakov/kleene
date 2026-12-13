@@ -142,8 +142,11 @@ fn capture_file(root: &Path, name: &str, files: &mut BTreeMap<String, Entry>) ->
         return Err(io::Error::other("invalid snapshot input path"));
     }
     let mut path = root.to_path_buf();
-    // Never follow a symlink ancestor, including one that replaced a tracked directory.
-    for component in relative.components() {
+    let mut components = relative.components().peekable();
+    // Never followed: a link is kept as the link it is (its target, never what it points to), and what lies
+    // under a linked directory is not the project's. A snapshot with a link is never made into a copy
+    // (`materialize` refuses it); it still says what a run changed.
+    while let Some(component) = components.next() {
         path.push(component);
         let meta = match fs::symlink_metadata(&path) {
             Ok(meta) => meta,
@@ -151,12 +154,17 @@ fn capture_file(root: &Path, name: &str, files: &mut BTreeMap<String, Entry>) ->
             Err(e) => return Err(e),
         };
         if meta.file_type().is_symlink() {
-            return Err(io::Error::other(format!("snapshot requires explicit symlink inputs: {}", path.display())));
+            if components.peek().is_none() {
+                let target = fs::read_link(&path)?.to_string_lossy().into_owned().into_bytes();
+                files.insert(name.into(), Entry { bytes: target, mode: 0o120_000, link: true });
+            }
+            return Ok(());
         }
     }
     let meta = fs::symlink_metadata(&path)?;
+    // (A socket, a pipe or a device the repository lists is no source: left out.)
     if !meta.is_file() {
-        return Err(io::Error::other(format!("unsupported snapshot input: {name}")));
+        return Ok(());
     }
     files.insert(name.into(), Entry { bytes: fs::read(&path)?, mode: crate::process::mode_of(&meta), link: false });
     Ok(())
@@ -237,7 +245,20 @@ mod tests {
     }
 
     #[test]
-    fn nonignored_links_remain_rejected_and_subdirectories_stay_scoped() {
+    fn a_folder_of_repositories_is_captured_without_them() {
+        // (kleene started in ~/Projects/br, holding three repositories: git lists each as `cb/`, and the
+        // snapshot failed, so a request read as no workflow's ended "no flow `agent`".)
+        let tmp = tempfile::tempdir().unwrap();
+        fs::create_dir(tmp.path().join("cb")).unwrap();
+        git(&tmp.path().join("cb"), &["init", "-q"]);
+        fs::write(tmp.path().join("cb/a.rs"), "a").unwrap();
+        fs::write(tmp.path().join("notes.md"), "notes").unwrap();
+        let snapshot = Snapshot::capture(tmp.path()).unwrap();
+        assert!(snapshot.files.contains_key("notes.md"), "{:?}", snapshot.files.keys());
+    }
+
+    #[test]
+    fn a_link_is_kept_as_a_link_never_followed_and_never_made_into_a_copy() {
         let tmp = tempfile::tempdir().unwrap();
         git(tmp.path(), &["init", "-q"]);
         fs::create_dir(tmp.path().join("src")).unwrap();
@@ -247,8 +268,12 @@ mod tests {
         let snapshot = Snapshot::capture(&tmp.path().join("src")).unwrap();
         assert_eq!(snapshot.files.keys().collect::<Vec<_>>(), ["inside.rs"]);
         std::os::unix::fs::symlink("/missing", tmp.path().join("src/link.rs")).unwrap();
-        assert!(
-            Snapshot::capture(&tmp.path().join("src")).unwrap_err().to_string().contains("explicit symlink inputs")
-        );
+        std::os::unix::fs::symlink(tmp.path(), tmp.path().join("src/up")).unwrap();
+        fs::write(tmp.path().join("inside-up.rs"), "reached through the link").unwrap();
+        let snapshot = Snapshot::capture(&tmp.path().join("src")).unwrap();
+        let link = &snapshot.files["link.rs"];
+        assert!(link.link && link.bytes == b"/missing");
+        assert!(snapshot.files.keys().all(|k| !k.starts_with("up/")), "{:?}", snapshot.files.keys());
+        assert!(snapshot.materialize(&tmp.path().join("copy")).is_err(), "a copy is never made with a link in it");
     }
 }

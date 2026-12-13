@@ -423,14 +423,23 @@ impl Session {
     fn run_helped(&mut self, flow_name: &str, task: &str, io: &mut dyn Io, interrupt: &Interrupt) -> RunResult {
         interrupt.reset();
         self.permissions.refused = None;
-        let base = crate::artifacts::snapshot::Snapshot::capture(&self.config.root).ok();
+        let base = crate::artifacts::snapshot::Snapshot::capture(&self.config.root);
         // (Open work the chooser routed — a change, a fix, an inquiry, a service — is done by the general agent
         // from the start, as Claude Code and Codex do it; a workflow named by the person, or one for a defined
         // job (a review, an artist's operation), still leads, with the general agent behind it.)
-        if let Some(base) = base.as_ref().filter(|_| self.agent_leads(flow_name)) {
-            let base = base.clone();
-            return self.run_led(flow_name, task, &base, io, interrupt);
+        if self.agent_leads(flow_name) {
+            return match base {
+                Ok(base) => self.run_led(flow_name, task, &base, io, interrupt),
+                // (Never another path instead: a request read as no workflow's failed as "no flow `agent`".)
+                Err(why) => {
+                    let why = format!("The project's files could not be read to follow the work: {why}");
+                    let mut result = ended(flow_name, Status::Failed, &why, io);
+                    result.stop = Some(crate::events::StopKind::Internal);
+                    result
+                }
+            };
         }
+        let base = base.ok();
         let change = matches!(flow_name, "fix" | "implement");
         // (A change to a pull request the request names goes on its branch, pushed: "fix the copilot
         // comments <PR>" is fixed there. A comment saying what was done is posted when it was asked for.)

@@ -11,6 +11,7 @@ First rules:
 - A request to review — a pull request, a change, named code — is the `review` workflow's: run it (with `publish` true when the review is also to be posted), then check and answer.
 - A pull request named by its link is read with `gh`: `gh pr view <n> --comments`, `gh pr diff <n>`, its review comments with `gh api repos/<owner>/<repo>/pulls/<n>/comments`. Do not open it in a browser or fetch the page.
 - A request to move what others share — a cherry-pick to release branches, tags moved, main merged into a pull request's branch — is finished on the remote too, when there is one: push what you changed, a moved tag with --force, as a plain command of its own (kleene asks the person when their rules want it). A commit is not that: "commit it" is a commit, never a push.
+- A request to publish the work — push it, open a pull request, post a comment — is done by you with `git` and `gh` once the work is checked: commit what the request changed, in the form of the project's rules and recent commits, on the branch it names or, for a new pull request, on a branch named by the project's rules (else like its recent branches); push; `gh pr create`. Never stop to ask for approval: kleene asks the person itself when their rules want it, and a publication refused is said as refused, with what was done.
 - A message the person adds while you work comes first: answer it at your next step, briefly and in their language, then go on.
 
 How to work:

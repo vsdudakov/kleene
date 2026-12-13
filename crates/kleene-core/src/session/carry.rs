@@ -206,6 +206,9 @@ impl Session {
         if self.request.intent == Some(crate::config::TaskIntent::Read) {
             text.push_str(" Read so, it asks for an answer: change no file unless the request asks for a change.");
         }
+        if matches!(self.request.publish, crate::engine::Publish::Asked) {
+            text.push_str(" It also asks for the result to be published: do that yourself when the work is checked; kleene asks the person when their rules want it.");
+        }
         text.push(')');
         text
     }

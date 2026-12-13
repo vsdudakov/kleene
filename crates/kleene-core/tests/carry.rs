@@ -518,6 +518,15 @@ fn the_reading_of_a_request_is_advice_the_general_agent_is_given() {
 }
 
 #[test]
+fn a_request_read_as_no_workflows_work_is_done_by_the_general_agent_without_advice() {
+    let plan = Plan { choose: Some("agent"), ..plan() };
+    let (result, _, calls, tmp) = run_as("auto", plan, Mode::Auto, Answer::Yes, Limits::default());
+    assert_eq!(result.status, Status::Done, "{result:?} {calls:?}");
+    assert_eq!(fs::read_to_string(tmp.path().join("value.txt")).unwrap(), "1");
+    assert!(calls.contains(&"agent") && !calls.contains(&"advised"), "{calls:?}");
+}
+
+#[test]
 fn a_request_that_could_not_be_read_is_done_by_the_general_agent_without_advice() {
     let plan = Plan { reading: Some("fail"), ..plan() };
     let (result, io, calls, tmp) = run_as("auto", plan, Mode::Auto, Answer::Yes, Limits::default());
