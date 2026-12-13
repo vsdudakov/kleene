@@ -539,7 +539,6 @@ mod tests {
         let mut permissions = Permissions::default();
         permissions.refusals.add("gh pr create --fill");
         assert!(!admit(&mut permissions, "gh pr create --head b --title t --body-file f"));
-        drop(admit);
         assert_eq!(io.asked, 0, "refused before anyone is asked");
     }
 
