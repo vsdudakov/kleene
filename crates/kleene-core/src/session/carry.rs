@@ -299,7 +299,7 @@ impl Session {
             "additionalProperties": false
         });
         let text = format!(
-            "Judge whether this request is met by what was done. Answer only with the JSON the schema asks for: done is true only when every part of the request is done; unfinished lists each part that is not, in the request's language.\n\nRequest:\n{task}\n\nWhat the agent answered:\n{}\n\nFiles changed: {}",
+            "Judge whether this request is met by what was done. Answer only with the JSON the schema asks for: done is true only when every part of the request is done; unfinished lists each part that is not, in the request's language.\nJudge only what the request asks for. A step the agent mentions it did not take, which the request did not ask for (a full CI run, a wider check), is not unfinished. Opening the pull request, pushing it or posting its comment, when the request asks for that, is done by kleene after this judgement: it is not unfinished here.\n\nRequest:\n{task}\n\nWhat the agent answered:\n{}\n\nFiles changed: {}",
             super::routing::excerpt(&result.answer, 6000),
             if result.files_changed.is_empty() { "none".into() } else { result.files_changed.join(", ") }
         );

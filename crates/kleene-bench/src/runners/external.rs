@@ -24,13 +24,22 @@ impl External {
     }
 
     pub fn codex() -> External {
-        External { name: "codex", program: "codex", args: &["exec", "--json", "--full-auto", "--skip-git-repo-check"] }
+        External {
+            name: "codex",
+            program: "codex",
+            args: &["exec", "--json", "--sandbox", "workspace-write", "--skip-git-repo-check"],
+        }
     }
 }
 
 impl Runner for External {
     fn name(&self) -> String {
         self.name.into()
+    }
+
+    /// (Each run is its own process in its own copy, given the task's environment as kleene's is.)
+    fn isolated_process(&self) -> bool {
+        true
     }
 
     fn available(&self) -> Result<(), String> {
@@ -54,8 +63,11 @@ impl Runner for External {
             args.extend(["--model", model]);
         }
         args.push(&text);
+        // (The task's stand-ins for services — gh, a Rollbar API — come first on PATH, as they do for kleene.)
+        let mut command = kleene_core::process::program(self.program, &args, dir);
+        crate::workspace::build_environment(&mut command, dir);
         match kleene_core::process::run(
-            kleene_core::process::program(self.program, &args, dir),
+            command,
             timeout,
             &kleene_core::Interrupt::default(),
         ) {

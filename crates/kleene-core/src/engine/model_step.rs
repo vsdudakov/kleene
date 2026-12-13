@@ -104,6 +104,10 @@ impl Engine<'_> {
         let discovered = run.context.discovered.len();
         run.changes.new_checkpoint();
         let mut checkpointed = false;
+        // (A repeat is a reply made only of calls made before: several searches sent at once, one of them
+        // sent before, are not three repeats.)
+        let repeats = run.facts.counter("repeats");
+        let mut all_repeated = true;
         for (i, call) in reply.tool_calls.iter().enumerate() {
             if self.interrupt.is_raised() {
                 for skipped in &reply.tool_calls[i..] {
@@ -116,6 +120,7 @@ impl Engine<'_> {
                 checkpointed = true;
             }
             let result = self.call_tool(call, step, run);
+            all_repeated &= result == super::tool_step::REPEATED;
             run.conversation.push_tool(&call.id, &result);
             // A run nobody watches, told to ask: the first change it needs ends it, with what to do.
             if result.contains(crate::agents::NOBODY_TO_ASK) {
@@ -128,6 +133,7 @@ impl Engine<'_> {
                 )));
             }
         }
+        run.facts.put("repeats", if all_repeated { repeats + 1 } else { 0 });
         if run.context.discovered.len() > discovered {
             run.facts.put("discovery_idle", 0);
         } else {

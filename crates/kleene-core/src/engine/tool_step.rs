@@ -30,6 +30,9 @@ fn search_of(command: &str) -> Option<String> {
     (first[0] != "sed").then(|| format!("{} {operand}", first[0]))
 }
 
+/// What the model is told of a call it made before.
+pub(super) const REPEATED: &str = "You made this exact call before; its result is above.";
+
 /// Questions one request may put to the person.
 const MOST_QUESTIONS: u32 = 2;
 
@@ -42,11 +45,10 @@ impl Engine<'_> {
         if !call.name.contains("__") && !run.seen_calls.insert(signature(call, &args)) {
             run.facts.set("loop.detected");
             run.facts.count("loops", 1);
-            // The one loop that is certain: the very same call, several times running.
-            run.facts.count("repeats", 1);
-            return "You made this exact call before; its result is above.".into();
+            // (`repeats`, the one loop that is certain — replies of only such calls, several running — is
+            // counted by the reply.)
+            return REPEATED.into();
         }
-        run.facts.put("repeats", 0);
         let spec = self.tools.find(&call.name).cloned();
         if let Some(path) = args.get("path").and_then(Value::as_str) {
             if spec.as_ref().is_some_and(|s| s.effect == Effect::Change) {

@@ -450,5 +450,13 @@ fn todo(args: &Value) -> Outcome {
         return Outcome::failed("Give `items`: each with `text` and `done`.");
     }
     let done = items.iter().filter(|(_, d)| *d).count();
-    Outcome::done(format!("Task list kept: {done} of {} done.", items.len()), crate::tools::ToolView::Checklist(items))
+    // (A list all done is the work's end: said so, a model does not send it again and again instead of answering.)
+    let text = if done == items.len() {
+        format!(
+            "Task list kept: all {done} done. Do not send the list again: give your final answer now, in words, with no tool call."
+        )
+    } else {
+        format!("Task list kept: {done} of {} done.", items.len())
+    };
+    Outcome::done(text, crate::tools::ToolView::Checklist(items))
 }
