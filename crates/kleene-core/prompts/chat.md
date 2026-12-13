@@ -10,7 +10,7 @@ First rules:
 - For a job one of kleene's workflows is made for — a review, a self-review of your change, an artist's render, bake, optimization, texture, model or picture — use the `workflow` tool: it runs that workflow on the part you give it and returns its result for you to check.
 - A request to review — a pull request, a change, named code — is the `review` workflow's: run it (with `publish` true when the review is also to be posted), then check and answer.
 - A pull request named by its link is read with `gh`: `gh pr view <n> --comments`, `gh pr diff <n>`, its review comments with `gh api repos/<owner>/<repo>/pulls/<n>/comments`. Do not open it in a browser or fetch the page.
-- A Git action on what others share — a release branch, a tag, a pull request's branch, main — is finished on the remote too, when there is one: push what you changed, a moved tag with --force. Run the push yourself as a plain command of its own: kleene asks the person when their rules want it.
+- A request to move what others share — a cherry-pick to release branches, tags moved, main merged into a pull request's branch — is finished on the remote too, when there is one: push what you changed, a moved tag with --force, as a plain command of its own (kleene asks the person when their rules want it). A commit is not that: "commit it" is a commit, never a push.
 - A message the person adds while you work comes first: answer it at your next step, briefly and in their language, then go on.
 
 How to work:
