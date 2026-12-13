@@ -153,6 +153,19 @@ impl Mode {
 /// One key of the settings files, the later file's value over the earlier's;
 /// where both hold an object, its keys are merged the same way. A file that
 /// is missing or does not parse says nothing.
+/// Writes `text` as the whole of `path` at once: another kleene reading it meanwhile reads the old text or the
+/// new, never part of one.
+///
+/// # Errors
+/// The folder or the file cannot be written.
+pub fn write_whole(path: &std::path::Path, text: &str) -> std::io::Result<()> {
+    let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(std::path::Path::new("."));
+    std::fs::create_dir_all(dir)?;
+    let mut file = tempfile::NamedTempFile::new_in(dir)?;
+    std::io::Write::write_all(&mut file, text.as_bytes())?;
+    file.persist(path).map(|_| ()).map_err(|e| e.error)
+}
+
 pub fn setting(files: &[PathBuf], key: &str) -> Option<serde_json::Value> {
     let mut found: Option<serde_json::Value> = None;
     for file in files {

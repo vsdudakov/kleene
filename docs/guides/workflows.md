@@ -30,8 +30,8 @@ model reads the request and the descriptions of the workflows there are, and nam
 
 ## The workflows are files of yours
 
-The workflows this program carries are templates. At its first start it writes them out to
-`~/.config/kleene/flows/`, by category, and from then on the workflows there are the workflows there are:
+The workflows this program carries are in it. `kleene flows reset` writes them out to
+`~/.config/kleene/flows/`, by category, for you to change (kleene itself never writes there):
 
 ```text
 ~/.config/kleene/flows/
@@ -42,8 +42,9 @@ The workflows this program carries are templates. At its first start it writes t
   prompts/    the prompts the workflows name
 ```
 
-- **Change one**: edit its file. A newer kleene replaces only the files you have not changed, and says which
-  of yours it left.
+- **Change one**: edit its file: it is yours, whatever version of kleene runs it. A file you have not changed
+  is not: each kleene runs its own text of it, so kleene of two versions running side by side never change
+  each other's workflows.
 - **Remove one**: delete its file. It is no longer chosen or run, and it does not come back.
 - **Add one**: put a `.toml` in a category folder (a new folder is a new category). With a `description`
   line it is chosen for requests like any other; without one it is run by name (`/run <name> <task>`).
@@ -51,7 +52,7 @@ The workflows this program carries are templates. At its first start it writes t
 
 `description` says when the workflow is chosen, in the words the chooser reads; `intent` (`read`, `change`
 or `operation`) says what its work always is. `kleene flows` lists what there is; `kleene flows reset`
-puts every template back as it came.
+writes every template out again as this kleene has it.
 
 ## No workflow fits: plain
 

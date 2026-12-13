@@ -73,7 +73,8 @@ cd /path/to/your/project
 kleene
 ```
 
-The first start writes its templates out to `~/.config/kleene/`, and they are yours from then on:
+kleene writes nothing to `~/.config/kleene/` by itself. To change its templates, write them out there:
+`kleene flows reset` and `kleene voice reset`. A file you change is yours from then on:
 
 | Written | What it is |
 | --- | --- |

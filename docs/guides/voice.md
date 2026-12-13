@@ -48,7 +48,8 @@ in `~/.cache/kleene/voice/` (or `KLEENE_WHISPER_MODEL`).
 
 It speaks with a voice of its own: [BlueTTS](https://huggingface.co/notmax123/BlueV3-onnx) (MIT), Russian and
 English, run on your computer's processor (its model, 220 MB, is fetched once to `~/.cache/kleene/voice/blue/`).
-Two files say how, both written out to `~/.config/kleene/` at the first start and yours from then on:
+Two files say how. kleene carries both; `kleene voice reset` writes them out to `~/.config/kleene/`, where a
+file you change is yours and one you leave as written stays kleene's own (each version speaks with its own):
 
 | File | What it is |
 | --- | --- |
@@ -57,8 +58,7 @@ Two files say how, both written out to `~/.config/kleene/` at the first start an
 
 `KLEENE_VOICE_SPEED` (0.5 to 2; 1.1 unless said) is how fast it speaks, `KLEENE_VOICE_LIVE` (0 to 1) how lively.
 `kleene voice say "a text" --out a.wav` says a text into a sound file, to hear a voice or a rule without a
-microphone; `kleene voice reset` puts both files back as they came. A newer kleene replaces only a file you have
-not changed.
+microphone; `kleene voice reset` writes both files out again as this kleene has them.
 
 | System | The microphone and the speakers | Speech without a voice file |
 | --- | --- | --- |

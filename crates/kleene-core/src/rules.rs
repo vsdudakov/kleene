@@ -178,10 +178,7 @@ pub fn save_allow(file: &Path, rule: &Rule) -> std::io::Result<()> {
         allow.push(Value::String(text));
         value["permissions"]["allow"] = Value::Array(allow);
     }
-    if let Some(dir) = file.parent() {
-        fs::create_dir_all(dir)?;
-    }
-    fs::write(file, serde_json::to_string_pretty(&value).unwrap_or_default() + "\n")
+    crate::config::write_whole(file, &(serde_json::to_string_pretty(&value).unwrap_or_default() + "\n"))
 }
 
 #[cfg(test)]

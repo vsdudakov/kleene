@@ -60,22 +60,29 @@ pub fn built(dir: &Path) -> Result<PathBuf, String> {
         return Err("the voice needs macOS (its microphone is an app of the system's sound)".into());
     }
     let io = |e: std::io::Error| format!("cannot build the microphone's app: {e}");
-    let _ = std::fs::remove_file(&stamp);
-    let _ = std::fs::remove_dir_all(&app);
-    std::fs::create_dir_all(app.join("Contents/MacOS")).map_err(io)?;
-    let source = dir.join("mic.swift");
+    // (Built in a folder of its own and then put in place: another kleene may be building it, or using the one
+    // there.)
+    std::fs::create_dir_all(dir).map_err(io)?;
+    let work = dir.join(format!(".mic-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&work);
+    let made = work.join(format!("{NAME}.app"));
+    std::fs::create_dir_all(made.join("Contents/MacOS")).map_err(io)?;
+    let source = work.join("mic.swift");
     std::fs::write(&source, SOURCE).map_err(io)?;
     run(
         Command::new("swiftc")
             .args(["-O", "-suppress-warnings"])
             .arg(&source)
             .arg("-o")
-            .arg(app.join("Contents/MacOS/voice")),
+            .arg(made.join("Contents/MacOS/voice")),
         "swiftc (xcode-select --install)",
     )?;
-    std::fs::write(app.join("Contents/Info.plist"), PLIST).map_err(io)?;
-    run(Command::new("codesign").args(["--force", "-s", "-"]).arg(&app), "codesign")?;
-    let _ = std::fs::remove_file(&source);
+    std::fs::write(made.join("Contents/Info.plist"), PLIST).map_err(io)?;
+    run(Command::new("codesign").args(["--force", "-s", "-"]).arg(&made), "codesign")?;
+    let _ = std::fs::remove_file(&stamp);
+    let _ = std::fs::remove_dir_all(&app);
+    std::fs::rename(&made, &app).map_err(io)?;
+    let _ = std::fs::remove_dir_all(&work);
     // (Written last: a build cut short is built again.)
     std::fs::write(&stamp, SOURCE).map_err(io)?;
     Ok(app)

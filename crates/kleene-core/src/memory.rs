@@ -85,7 +85,7 @@ impl MemoryStore {
     }
 
     pub fn replace(&mut self, name: &str, old: &str, new: &str) -> Result<(), MemoryError> {
-        let current = self.get(name)?;
+        let current = self.fresh(name)?;
         let count = if old.is_empty() { 0 } else { current.matches(old).count() };
         if count != 1 {
             return Err(MemoryError::NotUnique(count));
@@ -99,7 +99,7 @@ impl MemoryStore {
     pub fn add(&mut self, name: &str, line: &str) -> Result<(), MemoryError> {
         let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
         let line = line.trim_start_matches(['-', '*', ' ']);
-        let current = self.get(name)?;
+        let current = self.fresh(name)?;
         if line.is_empty() || current.lines().any(|l| l.trim().trim_start_matches(['-', '*', ' ']) == line) {
             return Ok(());
         }
@@ -157,6 +157,13 @@ impl MemoryStore {
         self.blocks.iter().find(|b| b.name == name).ok_or_else(|| MemoryError::Unknown(name.into()))
     }
 
+    /// A block as its file is now: another kleene may have changed it since this one read it.
+    fn fresh(&mut self, name: &str) -> Result<String, MemoryError> {
+        let block = self.find_mut(name)?;
+        block.text = fs::read_to_string(&block.path).unwrap_or_default();
+        Ok(block.text.clone())
+    }
+
     fn find_mut(&mut self, name: &str) -> Result<&mut Block, MemoryError> {
         self.blocks.iter_mut().find(|b| b.name == name).ok_or_else(|| MemoryError::Unknown(name.into()))
     }
@@ -180,10 +187,7 @@ fn stems(text: &str) -> std::collections::BTreeSet<String> {
 }
 
 fn write(path: &Path, text: &str) -> io::Result<()> {
-    if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir)?;
-    }
-    fs::write(path, text)
+    crate::config::write_whole(path, text)
 }
 
 #[cfg(test)]

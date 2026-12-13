@@ -134,8 +134,13 @@ pub fn voice() -> crate::voice::Setup {
     crate::voice::Setup {
         model: variable("WHISPER_MODEL").map_or_else(|| dir.join("ggml-large-v3-turbo.bin"), PathBuf::from),
         level: variable("VOICE_LEVEL").and_then(|l| l.trim().parse().ok()),
-        print: variable("VOICE").map(PathBuf::from).or_else(|| Some(voice_file())).filter(|file| file.is_file()),
-        speech: speech_file(),
+        print: match variable("VOICE") {
+            Some(file) => std::fs::read_to_string(file).ok(),
+            // (Written out and then removed: the system's voice speaks.)
+            None if removed(&config_dir(), "voice.json") => None,
+            None => Some(persons(&config_dir(), "voice.json").unwrap_or_else(|| template("voice.json").into())),
+        },
+        speech: persons(&config_dir(), "speech.toml").map(|_| speech_file()),
         speed: variable("VOICE_SPEED").and_then(|s| s.trim().parse().ok()).unwrap_or(1.1),
         live: variable("VOICE_LIVE").and_then(|s| s.trim().parse().ok()).unwrap_or(0.0),
         dir,
@@ -196,75 +201,59 @@ fn config_dir() -> PathBuf {
     std::env::var_os("HOME").map_or_else(|| PathBuf::from("."), PathBuf::from).join(".config/kleene")
 }
 
-/// Where a person's own voice is: `~/.config/kleene/voice.json`.
-pub fn voice_file() -> PathBuf {
-    config_dir().join("voice.json")
-}
-
 /// Their rules of how words are said: `~/.config/kleene/speech.toml`.
 pub fn speech_file() -> PathBuf {
     config_dir().join("speech.toml")
 }
 
-/// Writes the voice's templates out (`fresh`: over what is there). What to say of it.
-pub fn install_voice(fresh: bool) -> Result<Vec<String>, String> {
-    install_voice_in(&config_dir(), fresh)
+/// Writes the voice's templates out as this program has them (`kleene voice reset`), and records what it wrote:
+/// a file left as written stays this program's own (each version speaks with its own), one the person changes is
+/// theirs. Nothing writes there otherwise: kleene running does not. What to say of it.
+pub fn install_voice() -> Result<Vec<String>, String> {
+    install_voice_in(&config_dir())
 }
 
-fn install_voice_in(dir: &Path, fresh: bool) -> Result<Vec<String>, String> {
-    use sha2::{Digest, Sha256};
-    let sum = |bytes: &[u8]| Sha256::digest(bytes).iter().fold(String::new(), |hex, b| format!("{hex}{b:02x}"));
-    // (What each file was when this program wrote it: a file that is still that is not its person's yet.)
-    let marks = dir.join(".voice-templates.json");
-    let mut written: std::collections::BTreeMap<String, String> =
-        std::fs::read_to_string(&marks).ok().and_then(|json| serde_json::from_str(&json).ok()).unwrap_or_default();
-    let before = written.clone();
-    let mut said = Vec::new();
-    let mut marks_checked = false;
-    for (name, template) in VOICE_TEMPLATES {
+fn install_voice_in(dir: &Path) -> Result<Vec<String>, String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let mut written = std::collections::BTreeMap::new();
+    for (name, text) in VOICE_TEMPLATES {
         let file = dir.join(name);
-        let failed = |e: std::io::Error| format!("{}: {e}", file.display());
-        // (Its bytes, whatever they spell: a file that cannot be read is there, and is not written over.)
-        let now = match std::fs::read(&file) {
-            Ok(bytes) => Some(sum(&bytes)),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(e) => return Err(failed(e)),
-        };
-        let current = sum(template.as_bytes());
-        if now.as_ref() == Some(&current) {
-            // The template as it is now, whoever wrote it: marked so, for the next program's template to replace
-            // it (a reset of an unchanged file, or a file whose mark could not be written before).
-            written.insert((*name).to_string(), current);
-            continue;
-        }
-        let theirs = match (&now, written.get(*name)) {
-            (None, None) => false,
-            (Some(now), Some(was)) => now != was,
-            // Theirs from before, or removed: left so.
-            (Some(_), None) | (None, Some(_)) => true,
-        };
-        if theirs && !fresh {
-            continue;
-        }
-        std::fs::create_dir_all(dir).map_err(failed)?;
-        if !marks_checked {
-            // (No template is written where its mark could not be: it would be taken for its person's own.)
-            std::fs::OpenOptions::new()
-                .append(true)
-                .create(true)
-                .open(&marks)
-                .map_err(|e| format!("{}: {e}", marks.display()))?;
-            marks_checked = true;
-        }
-        std::fs::write(&file, template).map_err(failed)?;
-        written.insert((*name).to_string(), current);
-        said.push(format!("{} is now in {}: it is yours to change.", name, dir.display()));
+        std::fs::write(&file, text).map_err(|e| format!("{}: {e}", file.display()))?;
+        written.insert((*name).to_string(), sum(text.as_bytes()));
     }
-    if written != before {
-        let json = serde_json::to_string_pretty(&written).map_err(|e| e.to_string())?;
-        std::fs::write(&marks, json).map_err(|e| format!("{}: {e}", marks.display()))?;
-    }
-    Ok(said)
+    let marks = dir.join(VOICE_MARKS);
+    let json = serde_json::to_string_pretty(&written).map_err(|e| e.to_string())?;
+    std::fs::write(&marks, json).map_err(|e| format!("{}: {e}", marks.display()))?;
+    Ok(vec![format!("The voice and its rules are in {}, as they came: yours to change.", dir.display())])
+}
+
+/// What was written out, and from which template.
+const VOICE_MARKS: &str = ".voice-templates.json";
+
+fn sum(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes).iter().fold(String::new(), |hex, b| format!("{hex}{b:02x}"))
+}
+
+/// The template this program carries for `name`.
+fn template(name: &str) -> &'static str {
+    VOICE_TEMPLATES.iter().find(|(n, _)| *n == name).map_or("", |(_, t)| t)
+}
+
+/// A file of `dir` that is the person's own: there, and not a template left as it was written out.
+fn persons(dir: &Path, name: &str) -> Option<String> {
+    let text = std::fs::read_to_string(dir.join(name)).ok()?;
+    (marks(dir).get(name) != Some(&sum(text.as_bytes()))).then_some(text)
+}
+
+/// A template that was written out to `dir` and that the person removed.
+fn removed(dir: &Path, name: &str) -> bool {
+    marks(dir).contains_key(name) && !dir.join(name).exists()
+}
+
+/// What `kleene voice reset` wrote, file by file.
+fn marks(dir: &Path) -> std::collections::BTreeMap<String, String> {
+    std::fs::read_to_string(dir.join(VOICE_MARKS)).ok().and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default()
 }
 
 /// A person's own workflows: `~/.config/kleene/flows`.
@@ -339,77 +328,28 @@ mod tests {
         assert!(old.is_dir(), "the folder that could not be moved is where it was");
     }
 
-    fn template(name: &str) -> &'static str {
-        VOICE_TEMPLATES.iter().find(|(n, _)| *n == name).unwrap().1
-    }
-
-    fn marks(dir: &Path) -> std::collections::BTreeMap<String, String> {
-        serde_json::from_str(&std::fs::read_to_string(dir.join(".voice-templates.json")).unwrap()).unwrap()
-    }
-
     #[test]
-    fn the_voices_templates_are_written_once_and_a_changed_one_is_kept_until_a_reset() {
+    fn the_voices_templates_written_out_are_this_programs_own_until_the_person_changes_them() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("kleene");
-        assert_eq!(install_voice_in(&dir, false).unwrap().len(), 2);
+        assert_eq!(persons(&dir, "voice.json"), None, "nothing there: this program's own");
+        install_voice_in(&dir).unwrap();
         assert_eq!(std::fs::read_to_string(dir.join("voice.json")).unwrap(), template("voice.json"));
-        assert!(install_voice_in(&dir, false).unwrap().is_empty());
+        assert_eq!(persons(&dir, "voice.json"), None, "left as written: still this program's own");
+        // Another version's template, recorded as it wrote it: not the person's either.
+        let mut marks: std::collections::BTreeMap<String, String> =
+            serde_json::from_str(&std::fs::read_to_string(dir.join(VOICE_MARKS)).unwrap()).unwrap();
+        std::fs::write(dir.join("voice.json"), "{\"older\": 1}").unwrap();
+        marks.insert("voice.json".into(), sum(b"{\"older\": 1}"));
+        std::fs::write(dir.join(VOICE_MARKS), serde_json::to_string(&marks).unwrap()).unwrap();
+        assert_eq!(persons(&dir, "voice.json"), None);
         std::fs::write(dir.join("speech.toml"), "# mine\n").unwrap();
-        assert!(install_voice_in(&dir, false).unwrap().is_empty());
-        assert_eq!(std::fs::read_to_string(dir.join("speech.toml")).unwrap(), "# mine\n");
-        assert_eq!(install_voice_in(&dir, true).unwrap().len(), 1);
+        assert_eq!(persons(&dir, "speech.toml").as_deref(), Some("# mine\n"));
+        std::fs::remove_file(dir.join("voice.json")).unwrap();
+        assert!(removed(&dir, "voice.json") && !removed(&dir, "speech.toml"));
+        install_voice_in(&dir).unwrap();
         assert_eq!(std::fs::read_to_string(dir.join("speech.toml")).unwrap(), template("speech.toml"));
-    }
-
-    #[test]
-    fn a_file_that_is_not_utf8_and_has_no_checksum_is_its_persons_and_is_not_written_over() {
-        let tmp = tempfile::tempdir().unwrap();
-        let utf16: Vec<u8> =
-            [0xff, 0xfe].into_iter().chain("a = 1".encode_utf16().flat_map(u16::to_le_bytes)).collect();
-        std::fs::write(tmp.path().join("speech.toml"), &utf16).unwrap();
-        let said = install_voice_in(tmp.path(), false).unwrap();
-        assert_eq!(said.len(), 1, "only the voice is written: {said:?}");
-        assert_eq!(std::fs::read(tmp.path().join("speech.toml")).unwrap(), utf16);
-        assert!(!marks(tmp.path()).contains_key("speech.toml"));
-    }
-
-    #[test]
-    fn a_file_that_is_there_and_cannot_be_read_is_an_error_and_not_an_absent_file() {
-        let tmp = tempfile::tempdir().unwrap();
-        std::fs::create_dir(tmp.path().join("voice.json")).unwrap();
-        let error = install_voice_in(tmp.path(), false).unwrap_err();
-        assert!(error.contains("voice.json"), "{error}");
-        assert!(tmp.path().join("voice.json").is_dir());
-    }
-
-    #[test]
-    fn a_reset_of_a_file_that_is_the_template_already_records_the_templates_checksum() {
-        let tmp = tempfile::tempdir().unwrap();
-        install_voice_in(tmp.path(), false).unwrap();
-        let right = marks(tmp.path());
-        // The mark of an older program's template: the file was since made the same as this one's.
-        let mut old = right.clone();
-        old.insert("voice.json".into(), "0".repeat(64));
-        std::fs::write(tmp.path().join(".voice-templates.json"), serde_json::to_string(&old).unwrap()).unwrap();
-        assert!(install_voice_in(tmp.path(), true).unwrap().is_empty(), "nothing is written anew");
-        assert_eq!(marks(tmp.path()), right);
-    }
-
-    #[test]
-    fn templates_whose_checksums_could_not_be_written_are_not_written_and_ones_left_unmarked_are_marked_later() {
-        let tmp = tempfile::tempdir().unwrap();
-        let manifest = tmp.path().join(".voice-templates.json");
-        std::fs::create_dir(&manifest).unwrap();
-        let error = install_voice_in(tmp.path(), false).unwrap_err();
-        assert!(error.contains(".voice-templates.json"), "{error}");
-        assert!(!tmp.path().join("voice.json").exists() && !tmp.path().join("speech.toml").exists());
-        // What an earlier program left: both templates written, no mark of either.
-        std::fs::remove_dir(&manifest).unwrap();
-        for (name, text) in VOICE_TEMPLATES {
-            std::fs::write(tmp.path().join(name), text).unwrap();
-        }
-        assert!(install_voice_in(tmp.path(), false).unwrap().is_empty());
-        assert_eq!(marks(tmp.path()).len(), 2, "both are this program's templates again");
+        assert!(!removed(&dir, "voice.json"));
     }
 
     #[test]

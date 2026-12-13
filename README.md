@@ -64,7 +64,8 @@ The harness, not the model, measures the result: triangles, sizes, UVs and pixel
 
 ### They are files of yours
 
-The first start writes the workflows to `~/.config/kleene/flows/`, one folder per category:
+The workflows kleene carries are in it. `kleene flows reset` writes them out to `~/.config/kleene/flows/`,
+one folder per category, for you to change:
 
 ```text
 ~/.config/kleene/flows/
@@ -72,7 +73,9 @@ The first start writes the workflows to `~/.config/kleene/flows/`, one folder pe
 ```
 
 Edit a file to change a workflow, delete it to remove one, add a `.toml` to make your own (a new folder
-is a new category). No build. `kleene flows` lists them, `kleene flows reset` restores the originals.
+is a new category). No build. A file you left as it was written is not yours: each kleene, of whatever
+version, runs its own text of it, so two kleene running side by side never change each other's workflows.
+kleene itself never writes there. `kleene flows` lists them, `kleene flows reset` restores the originals.
 [Workflows guide →](https://vsdudakov.github.io/kleene/guides/workflows/)
 
 ## Your browser

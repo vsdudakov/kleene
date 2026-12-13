@@ -51,16 +51,8 @@ impl Voice {
     ///
     /// # Errors
     /// The voice's file is not one, the model could not be fetched or loaded.
-    pub fn load(
-        dir: &Path,
-        print: &Path,
-        speed: f64,
-        live: f64,
-        progress: &mut dyn FnMut(f32),
-    ) -> Result<Self, String> {
-        let print = std::fs::read_to_string(print)
-            .map_err(|e| format!("{}: {e}", print.display()))
-            .and_then(|json| graphs::Print::parse(&json))?;
+    pub fn load(dir: &Path, print: &str, speed: f64, live: f64, progress: &mut dyn FnMut(f32)) -> Result<Self, String> {
+        let print = graphs::Print::parse(print).map_err(|e| format!("the voice: {e}"))?;
         files::ensure(dir, progress)?;
         let named = |names: &[&str]| names.iter().map(|n| ((*n).to_string(), dir.join(n))).collect::<Vec<_>>();
         let reader = g2p::Reader::load(
@@ -142,12 +134,12 @@ mod twice {
     fn the_voice_is_loaded_twice_in_one_process_and_speaks_both_times() {
         let home = std::path::PathBuf::from(std::env::var("HOME").unwrap());
         let dir = home.join(".cache/kleene/voice/blue");
-        let print = concat!(env!("CARGO_MANIFEST_DIR"), "/voices/default.json");
+        let print = include_str!("../../../voices/default.json");
         for round in 0..2 {
             let handle = std::thread::spawn({
                 let dir = dir.clone();
                 move || {
-                    let mut voice = super::Voice::load(&dir, print.as_ref(), 1.1, 0.0, &mut |_| {})
+                    let mut voice = super::Voice::load(&dir, print, 1.1, 0.0, &mut |_| {})
                         .unwrap_or_else(|why| panic!("round {round}: {why}"));
                     let (samples, _) = voice.say("Привет.").unwrap_or_else(|why| panic!("round {round}: {why}"));
                     assert!(samples.len() > 1000, "round {round}");

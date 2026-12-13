@@ -39,7 +39,7 @@ failed. That is what makes a small local model usable for real changes, and a la
 - **State machines, not a loop.** A workflow is a TOML file: model steps with the tools each may
   use, harness steps (context, checks, hygiene), and the rules between them.
   [Workflows →](guides/workflows.md)
-- **The workflows are yours.** They are written out to `~/.config/kleene/flows/` by category
+- **The workflows are yours.** `kleene flows reset` writes them out to `~/.config/kleene/flows/` by category
   (`general`, `developer`, `artist`, `services`). Change one, delete one, add your own: no build.
 - **One chooser above them.** The model reads your request and the workflows' descriptions and names
   one. When none fits, the request goes to the model as it was asked, with nothing of kleene's in

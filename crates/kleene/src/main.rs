@@ -191,15 +191,10 @@ enum Action {
 fn flows_command(what: &str, dir: &std::path::Path, root: &std::path::Path) -> anyhow::Result<ExitCode> {
     match what {
         "reset" => {
-            for said in kleene_core::flow::install(dir, true).map_err(anyhow::Error::msg)? {
-                println!("{said}");
-            }
+            kleene_core::flow::install(dir).map_err(anyhow::Error::msg)?;
             println!("The templates are in {} as they came.", dir.display());
         }
         "list" => {
-            for said in kleene_core::flow::install(dir, false).map_err(anyhow::Error::msg)? {
-                println!("{said}");
-            }
             let library = kleene_core::flow::Library::new(vec![root.join(".kleene/flows"), dir.to_path_buf()]);
             let mut category = None;
             for flow in library.catalog() {
@@ -290,8 +285,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
         },
     };
     // (A folder that could not be moved is said with the ones that were: its settings are not read.)
-    let mut moved = settings::migrate(&root);
-    // The workflows are a person's own files: the ones this program carries are written out, once.
+    let moved = settings::migrate(&root);
+    // (The workflows this program carries are in it; a person's own, and the templates they asked for, are here.)
     let flows = settings::flows_dir();
     // (These two are answered before a session is made: what the move said, a failure too, is said before them.)
     if matches!(cli.command, Some(Action::Flows { .. } | Action::Voice { .. })) {
@@ -305,14 +300,11 @@ fn run(cli: Cli) -> Result<ExitCode> {
     if let Some(Action::Voice { what, text, out }) = &cli.command {
         match (what.as_str(), text) {
             ("reset", None) => {
-                for said in settings::install_voice(true).map_err(anyhow::Error::msg)? {
+                for said in settings::install_voice().map_err(anyhow::Error::msg)? {
                     println!("{said}");
                 }
             }
             ("say", Some(text)) => {
-                for said in settings::install_voice(false).map_err(anyhow::Error::msg)? {
-                    println!("{said}");
-                }
                 voice::say_to(&settings::voice(), text, out, &mut |said| println!("{said}"))
                     .map_err(anyhow::Error::msg)?;
                 println!("{}", out.display());
@@ -320,14 +312,6 @@ fn run(cli: Cli) -> Result<ExitCode> {
             _ => anyhow::bail!("it is `kleene voice reset` or `kleene voice say \"a text\" [--out file.wav]`"),
         }
         return Ok(ExitCode::SUCCESS);
-    }
-    match settings::install_voice(false) {
-        Ok(said) => moved.extend(said),
-        Err(e) => moved.push(format!("The voice could not be written out ({e}).")),
-    }
-    match kleene_core::flow::install(&flows, false) {
-        Ok(said) => moved.extend(said),
-        Err(e) => moved.push(format!("The workflows could not be written out ({e}): the built-in ones are used.")),
     }
     if cli.command.is_some() {
         for said in &moved {

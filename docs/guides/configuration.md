@@ -51,7 +51,7 @@ model), and `"vision"` whether an endpoint's model is sent pictures.
 | Model | `KLEENE_MODEL` |
 | User settings | `~/.config/kleene/settings.json` |
 | Project settings | `<project>/.kleene/settings.json` |
-| Workflows | `<project>/.kleene/flows/`, then `~/.config/kleene/flows/` (the templates are written there at the first start) |
+| Workflows | `<project>/.kleene/flows/`, then `~/.config/kleene/flows/` (`kleene flows reset` writes the templates there), then the ones kleene carries |
 | Project state | `<project>/.kleene/`: logs, sessions, memory, snapshots |
 | Extra settings file | `KLEENE_SETTINGS`, read after the user's and before the project's |
 | Model profile | `{"models": {"<model>": {"temperature": 0.7, "structured_output": true}}}` in a settings file |

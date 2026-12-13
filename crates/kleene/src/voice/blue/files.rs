@@ -88,7 +88,8 @@ impl File {
     fn fetch(&self, dir: &Path, got: &mut dyn FnMut(u64)) -> Result<(), String> {
         let agent = ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(20)).build();
         let answer = agent.get(&self.url()).call().map_err(|e| format!("{}: {e}", self.url()))?;
-        let part = dir.join(format!("{}.part", self.name));
+        // (Its own: another kleene may be fetching the same file.)
+        let part = dir.join(format!("{}.{}.part", self.name, std::process::id()));
         let mut out = std::fs::File::create(&part).map_err(|e| format!("{}: {e}", part.display()))?;
         let mut hash = Sha256::new();
         // (No more than the file is: an answer that goes on is not it.)

@@ -37,10 +37,10 @@ pub struct Setup {
     pub dir: PathBuf,
     /// Speech quieter than this (dB) is the room's; `None` learns the line from its user.
     pub level: Option<f32>,
-    /// The file of the person's own voice, where they have one: it speaks, not the system's.
-    pub print: Option<PathBuf>,
-    /// Their rules of how words are said (`speech.toml`).
-    pub speech: PathBuf,
+    /// The voice that speaks (its JSON): the person's own, else the one this program carries; none, the system's.
+    pub print: Option<String>,
+    /// Their rules of how words are said (`speech.toml`), where they have their own: else this program's.
+    pub speech: Option<PathBuf>,
     /// How fast their own voice speaks (0.5 to 2).
     pub speed: f64,
     /// How lively (0, the voice as it is, to 1).

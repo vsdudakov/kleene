@@ -244,7 +244,7 @@ impl Mouth {
         if size > 0 {
             log("start", format!("fetching your voice's model ({} MB, once)…", size / 1_000_000));
         }
-        for wrong in super::blue::rules(&setup.speech) {
+        for wrong in setup.speech.iter().flat_map(|file| super::blue::rules(file)) {
             log("error", wrong);
         }
         let mut told = 0u32;
