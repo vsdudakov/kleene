@@ -138,6 +138,45 @@ KLEENE_MODEL=claude:haiku target/release/kleene-bench run artist --agent kleene 
 
 Any suite runs on Claude Code or Codex the same way: `KLEENE_MODEL=claude:haiku`, `claude:sonnet`, `codex`.
 
+## The regression gate (ADR 0012)
+
+`suites/gate.toml` includes `regression`, `usage`, `corners`, `followup` and `smoke`, each under its own
+defaults, and every request that failed in real use. Its cases are judged one by one against
+`bench/protected.toml`: the set of cases that passed every run of an accepted result. A total pass rate can hide
+one case lost for another, which is why the older `gate` subcommand is not used for this.
+
+```sh
+# The candidate, routed as a person's request is, and the explicit-flow check:
+kleene-bench run gate --agent kleene-process:flow=auto --runs 2 --parallel 4 --label gate-auto
+kleene-bench run gate --agent kleene-process --runs 2 --parallel 4 --label gate-flow
+# The verdict against the last accepted version (exit 0 accepted, 1 regression, 2 insufficient data):
+kleene-bench verdict --reference <accepted>.jsonl -- <candidate>.jsonl
+# For each case it lists, bring both sides to six runs with --only and judge them together:
+kleene-bench verdict --reference <accepted>.jsonl <accepted-recheck>.jsonl -- <candidate>.jsonl <candidate-recheck>.jsonl --remember
+# An accepted result protects every case it passed in all runs (committed versions only):
+kleene-bench protect <candidate>.jsonl
+```
+
+The verdict is judged per protected case:
+- **Two out of two:** the case passed.
+- **A run lost to infrastructure, or a missing result:** *insufficient data*.
+- **A failure in fewer than six runs a side:** *insufficient data*, and both sides are re-checked to six runs.
+- **After six runs a side:**
+  - a *regression* if the candidate failed at least two more times than the reference;
+  - any other failure is *insufficient data*, and a person decides, with a written reason in `REPORT.md`.
+- **A protected case tagged `guarantee`** (refusal, cancellation, gate bypass): any failure is a *regression*.
+- **History:** a protected case that failed in two of the last five gates (`--remember`, once per gate) is
+  reported even when each of those gates passed.
+
+The gate's power is limited. A case that fails 20% of the time passes both of its two runs 64% of the time, and
+nothing is re-checked then. After a re-check, a 20% failure rate is called a regression in only about a quarter
+of gates. This is why every unexplained failure stays *insufficient data* rather than becoming green, and why the
+history rule exists. Guarantees are also carried by deterministic tests in `cargo test`.
+
+Results from one version must agree on commit, agent, overrides, model and endpoint before they are merged or
+compared. Median and p90 under `--parallel 4` describe work under load, and are compared only at the same
+concurrency.
+
 ## Baseline with gx10 tunnel
 
 ```sh

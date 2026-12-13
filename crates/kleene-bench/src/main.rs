@@ -3,6 +3,7 @@
 mod exec;
 mod paired;
 mod pipeline_gate;
+mod protect;
 mod record;
 mod report;
 mod runners;
@@ -98,6 +99,27 @@ enum Action {
         out: PathBuf,
         #[arg(long)]
         html: bool,
+    },
+    /// Protect every case an accepted result passed in all its runs (ADR 0012).
+    Protect {
+        /// The accepted result's files (bench/results/*.jsonl), of one run of the gate.
+        results: Vec<PathBuf>,
+        #[arg(long, default_value = "bench/protected.toml")]
+        protected: PathBuf,
+    },
+    /// Judge a candidate case by protected case: accepted (exit 0), regression (exit 1), insufficient data (exit 2).
+    Verdict {
+        /// The last accepted version's result files, a re-check's included.
+        #[arg(long, required = true, num_args = 1..)]
+        reference: Vec<PathBuf>,
+        /// The candidate's result files, a re-check's included.
+        #[arg(required = true)]
+        candidate: Vec<PathBuf>,
+        #[arg(long, default_value = "bench/protected.toml")]
+        protected: PathBuf,
+        /// Record this gate in the protected cases' history (once per gate, after any re-check).
+        #[arg(long)]
+        remember: bool,
     },
     /// Fail when the result regresses against the baseline.
     Gate {
@@ -215,6 +237,75 @@ fn run(cli: Cli) -> Result<ExitCode> {
             }
             Ok(if failures.is_empty() { ExitCode::SUCCESS } else { ExitCode::FAILURE })
         }
+        Action::Protect { results, protected } => {
+            let (conditions, records) = read_merged(&results)?;
+            let mut set = protect::Protected::read(&protected)?;
+            let label = results.first().map(|p| p.display().to_string()).unwrap_or_default();
+            let added = set.accept(&format!("{label} @ {}", conditions.kleene_commit), &records);
+            if conditions.kleene_dirty {
+                bail!("{label} was run on a dirty tree: only a committed version can be accepted");
+            }
+            set.write(&protected)?;
+            println!("protect: {} case(s) added, {} protected", added.len(), set.cases.len());
+            for case in added {
+                println!("  + {case}");
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        Action::Verdict { reference, candidate, protected, remember } => {
+            let (ref_conditions, ref_records) = read_merged(&reference)?;
+            let (conditions, records) = read_merged(&candidate)?;
+            let mut set = protect::Protected::read(&protected)?;
+            if set.cases.is_empty() {
+                bail!("{} protects no case: accept a result first (kleene-bench protect)", protected.display());
+            }
+            let mut verdict = protect::judge(&set, &ref_records, &records);
+            if let Err(why) = protect::comparable(&ref_conditions, &conditions) {
+                verdict.insufficient.insert(0, format!("not comparable: {why}"));
+            }
+            println!(
+                "verdict: {} against {} ({} protected case(s); model {}, concurrency {})",
+                conditions.kleene_commit,
+                ref_conditions.kleene_commit,
+                set.cases.len(),
+                conditions.model,
+                conditions.concurrency
+            );
+            for line in &verdict.regressions {
+                println!("  regression: {line}");
+            }
+            for line in &verdict.insufficient {
+                println!("  insufficient: {line}");
+            }
+            for line in &verdict.recurring {
+                println!("  recurring: {line}");
+            }
+            if !verdict.recheck.is_empty() {
+                println!(
+                    "  re-check both sides to {} runs: --only {}",
+                    protect::RECHECK_RUNS,
+                    verdict.recheck.join(",")
+                );
+            }
+            if remember {
+                set.remember(&records);
+                set.write(&protected)?;
+            }
+            Ok(match verdict.outcome() {
+                protect::Outcome::Accepted => {
+                    println!("verdict: accepted");
+                    ExitCode::SUCCESS
+                }
+                protect::Outcome::Regression => {
+                    println!("verdict: regression");
+                    ExitCode::from(1)
+                }
+                protect::Outcome::InsufficientData => {
+                    println!("verdict: insufficient data");
+                    ExitCode::from(2)
+                }
+            })
+        }
         Action::Gate { baseline, result, max_drop, max_slowdown } => {
             let number =
                 |s: &str| s.trim_end_matches(['%', 'p']).parse::<f64>().with_context(|| format!("not a number: {s}"));
@@ -284,6 +375,27 @@ fn load(path: &Path) -> Result<summary::Summary> {
     let (conditions, records) =
         exec::read_records(path).with_context(|| format!("no results at {}", path.display()))?;
     Ok(summary::summarize(&conditions, &records))
+}
+
+/// The records of several result files of one version (a gate and its re-checks), whose conditions agree.
+fn read_merged(paths: &[PathBuf]) -> Result<(record::Conditions, Vec<record::RunRecord>)> {
+    let mut merged: Option<record::Conditions> = None;
+    let mut all = Vec::new();
+    for path in paths {
+        let (conditions, records) =
+            exec::read_records(path).with_context(|| format!("no results at {}", path.display()))?;
+        if let Some(first) = &merged {
+            if first.kleene_commit != conditions.kleene_commit {
+                bail!("{} is of {}, not {}", path.display(), conditions.kleene_commit, first.kleene_commit);
+            }
+            protect::comparable(first, &conditions).map_err(|why| anyhow::anyhow!("{}: {why}", path.display()))?;
+        } else {
+            merged = Some(conditions);
+        }
+        all.extend(records);
+    }
+    let conditions = merged.context("name result files (bench/results/*.jsonl)")?;
+    Ok((conditions, all))
 }
 
 fn load_all(paths: &[PathBuf]) -> Result<Vec<summary::Summary>> {

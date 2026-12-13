@@ -128,6 +128,9 @@ pub struct Suite {
 #[serde(deny_unknown_fields)]
 struct RawSuite {
     name: String,
+    /// Other suites, by name beside this file, whose tasks come first, each under its own defaults.
+    #[serde(default)]
+    include: Vec<String>,
     #[serde(default)]
     defaults: RawTask,
     #[serde(default)]
@@ -229,12 +232,32 @@ pub fn expand(text: &str, suite_dir: &Path, env: &dyn Fn(&str) -> Option<String>
 
 /// Reads and checks a suite file; every problem is reported at once.
 pub fn load(path: &Path, env: &dyn Fn(&str) -> Option<String>) -> Result<Suite> {
+    load_within(path, env, &mut Vec::new())
+}
+
+/// `within`: the suites that include this one, to refuse a cycle of includes.
+fn load_within(path: &Path, env: &dyn Fn(&str) -> Option<String>, within: &mut Vec<PathBuf>) -> Result<Suite> {
     let text = std::fs::read_to_string(path).with_context(|| format!("no suite {}", path.display()))?;
     let raw: RawSuite = toml::from_str(&text).with_context(|| format!("suite {} is not valid", path.display()))?;
     let dir = path.parent().map(|d| d.canonicalize().unwrap_or_else(|_| d.to_path_buf())).unwrap_or_default();
     let x = |s: &str| expand(s, &dir, env);
     let mut problems = Vec::new();
-    let mut tasks = Vec::new();
+    let mut tasks: Vec<Task> = Vec::new();
+    let here = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    if within.contains(&here) {
+        bail!("suite {} includes itself", raw.name);
+    }
+    within.push(here);
+    for name in &raw.include {
+        let file = dir.join(format!("{name}.toml"));
+        for task in load_within(&file, env, within)?.tasks {
+            if tasks.iter().any(|o| o.id == task.id) {
+                problems.push(format!("{}: the id is used twice", task.id));
+            }
+            tasks.push(task);
+        }
+    }
+    within.pop();
     for (i, t) in raw.tasks.iter().enumerate() {
         let t = t.over(&raw.defaults);
         let id = t.id.clone().unwrap_or_else(|| format!("task {}", i + 1));
@@ -350,5 +373,33 @@ setup = "perl -pi -e 's/a/b/' {suite_dir}/x"
         std::fs::write(&bad, "name = \"b\"\n[[tasks]]\nid = \"a\"\nkind = \"review\"\nfolder = \"x\"\narchive = \"y\"\n[[tasks]]\nid = \"b\"\nkind = \"fix\"\n").unwrap();
         let err = load(&bad, &env).unwrap_err().to_string();
         assert!(err.contains("a: a review task needs") && err.contains("b: give `generate`"), "{err}");
+    }
+    #[test]
+    fn a_suite_includes_others_each_under_its_own_defaults_and_ids_stay_unique() {
+        let tmp = tempfile::tempdir().unwrap();
+        let write = |name: &str, text: &str| std::fs::write(tmp.path().join(name), text).unwrap();
+        write(
+            "a.toml",
+            "name = \"a\"\n[defaults]\nkind = \"auto\"\ntimeout = 900\n[[tasks]]\nid = \"one\"\ngenerate = \"g\"\n",
+        );
+        write("b.toml", "name = \"b\"\n[[tasks]]\nid = \"two\"\nkind = \"chat\"\ngenerate = \"g\"\n");
+        write(
+            "gate.toml",
+            "name = \"gate\"\ninclude = [\"a\", \"b\"]\n[[tasks]]\nid = \"three\"\nkind = \"auto\"\ngenerate = \"g\"\n",
+        );
+        let gate = load(&tmp.path().join("gate.toml"), &env).unwrap();
+        let ids: Vec<&str> = gate.tasks.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids, ["one", "two", "three"]);
+        assert_eq!((gate.tasks[0].kind, gate.tasks[0].timeout_secs), (Kind::Auto, 900));
+        assert_eq!((gate.tasks[1].kind, gate.tasks[1].timeout_secs), (Kind::Chat, 600));
+        write("twice.toml", "name = \"twice\"\ninclude = [\"a\", \"a\"]\n");
+        let err = load(&tmp.path().join("twice.toml"), &env).unwrap_err().to_string();
+        assert!(err.contains("one: the id is used twice"), "{err}");
+        write("self.toml", "name = \"self\"\ninclude = [\"self\"]\n");
+        assert!(load(&tmp.path().join("self.toml"), &env).is_err());
+        write("x.toml", "name = \"x\"\ninclude = [\"y\"]\n");
+        write("y.toml", "name = \"y\"\ninclude = [\"x\"]\n");
+        let err = load(&tmp.path().join("x.toml"), &env).unwrap_err().to_string();
+        assert!(err.contains("includes itself"), "{err}");
     }
 }

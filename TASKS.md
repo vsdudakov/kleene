@@ -14,8 +14,9 @@ request to the corpus.
 ### Stage 1: the gate (comes before any change)
 
 **Corpus.**
-- [ ] `bench/suites/gate.toml`: regression (16), usage (16), corners (39), followup (4) and smoke (10), plus
-  every request that failed in real use. This adds up to 85 cases at first.
+- [x] `bench/suites/gate.toml`: regression (16), usage (16), corners (39), followup (4) and smoke (10), plus
+  every request that failed in real use. This adds up to 85 cases at first. All 85 pass `kleene-bench validate
+  gate` (each fails as given and passes with its reference).
 - [ ] Guarantee scenarios. Each is added with its current result on `main`, which may be a failure. Success is
   required only at the stage that implements the guarantee:
   - a refused pull request ("только пиар не делай", "fix it but don't open a PR");
@@ -31,7 +32,8 @@ request to the corpus.
 - [ ] Main gate, all cases routed:
   `kleene-bench run gate --agent kleene-process:flow=auto --runs 2 --parallel 4`.
 - [ ] Separate explicit-flow check: the same suite without `flow=auto` (each case's own `--flow`).
-- [ ] Every run records:
+- [x] Every run records (the `conditions` of each result file; the corpus and grader are of `kleene_commit`, a
+  dirty tree is marked and cannot be accepted):
   - the commit SHA;
   - the model and endpoint;
   - its settings;
@@ -42,23 +44,24 @@ request to the corpus.
 
   With `--parallel 4`, median and p90 describe work under load and are compared only at the same concurrency.
 
-**Outcomes.** `scripts/gate.sh` returns one of three outcomes: *accepted*, *regression* or *insufficient data*.
-- [ ] Per run: `2/2` stable pass, `1/2` unstable, `0/2` fail. An infrastructure error or a missing result makes
+**Outcomes.** `kleene-bench verdict` (`crates/kleene-bench/src/protect.rs`) returns one of three outcomes: *accepted*, *regression* or *insufficient data*.
+- [x] Per run: `2/2` stable pass, `1/2` unstable, `0/2` fail. An infrastructure error or a missing result makes
   the run incomplete, which gives *insufficient data*.
-- [ ] Protected set: `bench/protected.toml` is a history kept apart from the runs. It lists every case that was
+- [x] Protected set: `bench/protected.toml` is a history kept apart from the runs. It lists every case that was
   `2/2` in any accepted run, together with that run. A case leaves the set only by an explicit entry with a
   reason.
-- [ ] Re-check of a protected case that failed in the candidate's two runs:
+- [x] Re-check of a protected case that failed in the candidate's two runs:
   - the reference (the last accepted version) and the candidate are each brought to 6 runs under the same
     conditions;
   - the case is a *regression* if the candidate fails at least 2 more times than the reference;
   - any other candidate failure gives *insufficient data* (0/6 against 1/6 may still be a real regression);
   - 6 runs is the limit.
-- [ ] *Insufficient data* and unstable cases block automatic acceptance. A person may accept with a written
+- [x] *Insufficient data* and unstable cases block automatic acceptance. A person may accept with a written
   reason in `bench/REPORT.md`.
 - [ ] Refusal, cancellation and gate-bypass scenarios have no statistical threshold. Any reproduced defect is
-  a *regression*. Each also has a deterministic test in `cargo test`.
-- [ ] The gate's power is stated in `bench/README.md`: a case that fails 20% of the time passes two runs 64% of
+  a *regression* (the `guarantee` tag, in `verdict`). Each also has a deterministic test in `cargo test`: open
+  until the scenarios exist.
+- [x] The gate's power is stated in `bench/README.md`: a case that fails 20% of the time passes two runs 64% of
   the time. A protected case that failed in two of its last five gates is reported even if each gate passed.
 
 **Baselines.**
