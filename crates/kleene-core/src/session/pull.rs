@@ -227,21 +227,11 @@ impl Session {
             io.emit(Event::Note { tone: Tone::Info, text: format!("Not done again: {done}.") });
             return Ok(false);
         }
-        if self.permissions.rules.allows_publication("Shell", command) {
-            return Ok(true);
-        }
-        let id = ASKED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        io.emit(Event::PermissionAsked {
-            id,
-            title: format!("{title}({command})"),
-            question: format!("Run `{command}`?"),
-            effect: crate::tools::Effect::Execute,
-            preview: None,
-            publication: true,
-        });
-        match io.answer(id) {
-            Answer::Yes | Answer::Always => Ok(true),
-            _ => Err(format!("`{command}` was not allowed")),
+        let mut id = ASKED.fetch_add(1 << 20, std::sync::atomic::Ordering::SeqCst);
+        let root = self.config.root.clone();
+        match crate::engine::admit_command(io, &mut self.permissions, &root, &mut id, title, command) {
+            crate::tools::Admission::Allow => Ok(true),
+            crate::tools::Admission::Refuse(why) => Err(format!("`{command}` was not run: {why}")),
         }
     }
 }

@@ -11,6 +11,7 @@ pub mod pipeline;
 mod samples;
 mod tool_step;
 
+pub(crate) use io::admit_command;
 pub use io::{Added, Io, Permissions, WriteAccess};
 
 use crate::code_index::CodeIndex;

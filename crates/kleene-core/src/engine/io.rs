@@ -78,6 +78,50 @@ impl Permissions {
     }
 }
 
+/// The gate for a command kleene runs itself rather than the model (the pull request step's push, pull request
+/// and comment): the model's shell's, whole — the request's refusals and the deny rules first, then the mode, an
+/// allow rule or a lasting yes, else the person. A gate of its own let a pull request a deny rule refused be
+/// opened by kleene after the agent was done.
+pub(crate) fn admit_command(
+    io: &mut dyn Io,
+    permissions: &mut Permissions,
+    root: &std::path::Path,
+    next_id: &mut u64,
+    title: &str,
+    command: &str,
+) -> Admission {
+    /// (The session's own step, after the run: no lease to wait for.)
+    struct Own;
+    impl WriteAccess for Own {
+        fn ensure(&mut self, _: &mut dyn Io, _: &Interrupt) -> bool {
+            true
+        }
+    }
+    let shell = ToolSpec {
+        name: "shell".into(),
+        label: "Shell".into(),
+        description: String::new(),
+        parameters: Value::Null,
+        effect: Effect::Execute,
+        subject: Some("command".into()),
+    };
+    let (mut waited, interrupt) = (Duration::ZERO, Interrupt::default());
+    let mut log = |_: &Event| {};
+    let mut asker = Asker {
+        io,
+        permissions,
+        next_id,
+        waited: &mut waited,
+        read_only: false,
+        scope: None,
+        access: &mut Own,
+        interrupt: &interrupt,
+        root,
+        log: &mut log,
+    };
+    asker.admit(&shell, &format!("{title}({command})"), &serde_json::json!({ "command": command }))
+}
+
 /// One call's gate: the mode, the lasting yeses, else the person.
 pub(crate) struct Asker<'a> {
     pub io: &'a mut dyn Io,
@@ -478,6 +522,25 @@ mod tests {
         // A new request begins with none.
         p.refusals.clear();
         assert_eq!(command(&mut p, api), (true, 0));
+    }
+
+    #[test]
+    fn a_publication_kleene_makes_itself_is_held_by_the_deny_rules_and_the_requests_refusals() {
+        // (The pull request step after the agent: a deny rule of `gh pr create` let kleene open it all the same.)
+        let mut permissions = with_rules(&["git push:*"], &["gh pr create:*"]);
+        let (mut io, mut id) = (FakeIo { mode: Mode::Auto, asked: 0 }, 0);
+        let root = std::env::temp_dir();
+        let mut admit = |p: &mut Permissions, command: &str| {
+            super::admit_command(&mut io, p, &root, &mut id, "Pull request", command) == Admission::Allow
+        };
+        assert!(!admit(&mut permissions, "gh pr create --head fix/typo --title 'Fix' --body-file /tmp/b.md"));
+        assert!(admit(&mut permissions, "git push -u origin fix/typo"), "the push allowed apart goes ahead");
+        // (A pull request refused in the request is not opened by kleene's step either, by rule or not.)
+        let mut permissions = Permissions::default();
+        permissions.refusals.add("gh pr create --fill");
+        assert!(!admit(&mut permissions, "gh pr create --head b --title t --body-file f"));
+        drop(admit);
+        assert_eq!(io.asked, 0, "refused before anyone is asked");
     }
 
     #[test]
