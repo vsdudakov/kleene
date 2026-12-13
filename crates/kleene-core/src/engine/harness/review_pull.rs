@@ -36,15 +36,24 @@ impl Engine<'_> {
         let foreign = here.as_deref() != Some(repo.as_str());
         match self.pull_instructions(&repo, number, &changed) {
             Ok(mut files) => {
+                let mut known = Vec::new();
                 if !foreign {
-                    // (The root's own are in the system prompt already.)
+                    // (This checkout is that repository: the root's own are in the system prompt already.)
                     let root = &self.config.root;
-                    files.retain(|(path, _)| !self.config.instructions.contains(&root.join(path)));
+                    files.retain(|(path, _)| {
+                        let there = self.config.instructions.contains(&root.join(path));
+                        if there {
+                            known.push(format!("{path} (in the system prompt)"));
+                        }
+                        !there
+                    });
                 }
-                let found = if files.is_empty() {
-                    format!("{repo} has none for these files")
+                let mut named: Vec<String> = files.iter().map(|(path, _)| path.clone()).collect();
+                named.extend(known);
+                let found = if named.is_empty() {
+                    format!("{repo} has no instruction files for these files")
                 } else {
-                    files.iter().map(|(path, _)| path.as_str()).collect::<Vec<_>>().join(", ")
+                    named.join(", ")
                 };
                 run.instructions = files;
                 run.instructions_note = foreign.then_some(FOREIGN_RULES);
@@ -165,7 +174,7 @@ impl Engine<'_> {
         let outcome = match allowed {
             Admission::Allow => self.gh_text("gh", &args).map_err(|why| format!("`gh pr comment` failed: {why}")),
             Admission::Refuse(why) => Err(format!(
-                "{why} Allow it with a permission rule `Shell(gh pr comment:*)`, or run kleene so that it asks."
+                "{why} Say yes when kleene asks, or allow it with a permission rule `Shell(gh pr comment:*)`."
             )),
         };
         let _ = std::fs::remove_file(&file);

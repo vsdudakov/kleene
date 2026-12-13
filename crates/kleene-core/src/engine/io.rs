@@ -154,11 +154,8 @@ impl Asker<'_> {
                 if !self.permissions.rules.allows_publication(&spec.label, &command)
                     && !self.permissions.commands.contains(&command) =>
             {
-                if self.io.mode() == Mode::Auto {
-                    return Some(Admission::Refuse(
-                        "Automatic mode does not authorize publication; provide an explicit publication grant".into(),
-                    ));
-                }
+                // (As Claude Code does: whatever the mode, the person is asked. A run with nobody to ask
+                // refuses it: see `agents::headless_answer`.)
                 return None;
             }
             _ => (),
@@ -188,6 +185,7 @@ impl Asker<'_> {
             question,
             effect: spec.effect,
             preview: preview(args),
+            publication: crate::authority::publication_command(&command),
         });
         let asked = Instant::now();
         let answer = self.io.answer(id);
@@ -199,7 +197,15 @@ impl Asker<'_> {
             Answer::Yes | Answer::Text { .. } => Admission::Allow,
             Answer::Always => {
                 if spec.effect == Effect::Execute {
-                    let rule = Rule { tool: spec.label.clone(), pattern: Some(command.clone()) };
+                    // ("Always" to a post or a push is to the kind of it (`gh pr comment:*`), not to this
+                    // one command, whose body file and number are never the same again.)
+                    let pattern = if crate::authority::publication_command(&command) {
+                        let words: Vec<&str> = command.split_whitespace().take(3).collect();
+                        format!("{}:*", words.join(" "))
+                    } else {
+                        command.clone()
+                    };
+                    let rule = Rule { tool: spec.label.clone(), pattern: Some(pattern) };
                     if let Some(file) = self.permissions.rules.save_to.clone() {
                         let _ = save_allow(&file, &rule);
                     }
@@ -212,7 +218,11 @@ impl Asker<'_> {
             }
             Answer::Results { .. } => Admission::Refuse("The person did not answer.".into()),
             // (No person refused: the run's mode did, and its words are for the model as they are.)
-            Answer::No { say: Some(say) } if say == crate::agents::NOBODY_TO_ASK => Admission::Refuse(say),
+            Answer::No { say: Some(say) }
+                if say == crate::agents::NOBODY_TO_ASK || say == crate::agents::NOBODY_TO_PUBLISH =>
+            {
+                Admission::Refuse(say)
+            }
             Answer::No { say } => Admission::Refuse(match say.filter(|s| !s.trim().is_empty()) {
                 Some(say) => format!("The person said no, and: {say}"),
                 None => "The person said no. Stop and wait for what they say next.".into(),
@@ -328,13 +338,13 @@ mod tests {
         assert_eq!(admit(Mode::Plan, &[], Some(&mine), true, &read, &a), (Admission::Allow, 0));
     }
     #[test]
-    fn auto_and_a_general_shell_rule_do_not_grant_publication() {
+    fn auto_and_a_general_shell_rule_do_not_grant_publication_the_person_is_asked() {
         let shell = spec("Shell", Effect::Execute, "command");
         let args = json!({"command":"git push origin main"});
         for allow in [vec![], vec![("Shell", None)]] {
             let (answer, asked) = admit(Mode::Auto, &allow, None, false, &shell, &args);
-            assert!(matches!(answer, Admission::Refuse(_)));
-            assert_eq!(asked, 0);
+            assert!(matches!(answer, Admission::Refuse(_)), "the fake person says no");
+            assert_eq!(asked, 1, "auto mode asks: it does not post on its own");
         }
         assert_eq!(
             admit(Mode::Auto, &[("Shell", Some("git push:*"))], None, false, &shell, &args),
@@ -342,6 +352,51 @@ mod tests {
         );
         assert_eq!(admit(Mode::Ask, &[], None, false, &shell, &args).1, 1);
     }
+    #[test]
+    fn always_to_a_post_allows_its_kind_and_nobody_s_run_never_posts() {
+        struct Always;
+        impl Io for Always {
+            fn emit(&mut self, _: Event) {}
+            fn answer(&mut self, _: u64) -> Answer {
+                Answer::Always
+            }
+            fn mode(&mut self) -> Mode {
+                Mode::Auto
+            }
+        }
+        let shell = spec("Shell", Effect::Execute, "command");
+        let mut permissions = Permissions::default();
+        let (mut next_id, mut waited, mut access, interrupt) = (0, Duration::ZERO, Free, Interrupt::default());
+        let mut log = |_: &Event| {};
+        let mut asker = Asker {
+            io: &mut Always,
+            permissions: &mut permissions,
+            next_id: &mut next_id,
+            waited: &mut waited,
+            read_only: false,
+            scope: None,
+            access: &mut access,
+            interrupt: &interrupt,
+            root: std::path::Path::new("."),
+            log: &mut log,
+        };
+        let post = json!({"command": "gh pr comment 7 --repo acme/api --body-file /tmp/a.md"});
+        assert_eq!(asker.decide(&shell, "Comment", &post), Admission::Allow);
+        let next = json!({"command": "gh pr comment 8 --repo acme/web --body-file /tmp/b.md"});
+        assert_eq!(asker.decide(&shell, "Comment", &next), Admission::Allow);
+        assert_eq!(next_id, 1, "the second post is allowed by the rule the first answer saved");
+        let asked = |publication| Event::PermissionAsked {
+            id: 1,
+            title: String::new(),
+            question: String::new(),
+            effect: Effect::Execute,
+            preview: None,
+            publication,
+        };
+        assert_eq!(crate::agents::headless_answer(Mode::Auto, &asked(false)), Answer::Yes);
+        assert!(matches!(crate::agents::headless_answer(Mode::Auto, &asked(true)), Answer::No { .. }));
+    }
+
     #[test]
     fn even_an_explicit_edit_allow_cannot_change_host_control_state() {
         let edit = spec("Edit", Effect::Change, "path");

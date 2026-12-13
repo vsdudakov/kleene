@@ -47,6 +47,20 @@ pub struct Engine<'a> {
     pub access: &'a mut dyn WriteAccess,
 }
 
+/// Whether a run's result is to be posted where others read it (a review's report, as a comment on its
+/// pull request).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Publish {
+    /// Not asked for.
+    #[default]
+    No,
+    /// The request asks for its result to be posted.
+    Asked,
+    /// Asked after the result was given: this report, kept from the review that gave it, is posted, and
+    /// nothing is reviewed again.
+    Kept(String),
+}
+
 /// Why a step ends the run early.
 #[derive(Debug)]
 pub(crate) enum Stop {
@@ -111,7 +125,7 @@ pub(crate) struct Run<'c> {
 impl Engine<'_> {
     /// Runs `flow` on `task`, appending to `conversation`.
     pub fn run(&mut self, flow: &Flow, conversation: &mut Conversation, task: &str) -> RunResult {
-        self.run_with_intent(flow, conversation, task, None, false)
+        self.run_with_intent(flow, conversation, task, None, Publish::No)
     }
 
     /// Automatic routing supplies intent separately from the original request.
@@ -121,7 +135,7 @@ impl Engine<'_> {
         conversation: &mut Conversation,
         task: &str,
         intent: Option<crate::config::TaskIntent>,
-        publish: bool,
+        publish: Publish,
     ) -> RunResult {
         let started = Instant::now();
         let id = run_id(&flow.name);
@@ -189,7 +203,10 @@ impl Engine<'_> {
         run.facts.set_if("check.given", run.check.is_some());
         run.facts.set_if("task.operation", operation);
         // (Whether the result is to be posted is the chooser's reading of the request, never a word in it.)
-        run.facts.set_if("task.publish", publish && self.unit.is_none());
+        run.facts.set_if("task.publish", publish != Publish::No && self.unit.is_none());
+        if let Publish::Kept(report) = publish {
+            run.review_report = Some(report);
+        }
         run.facts.set_if("task.tests", changes && asked.to_lowercase().contains("test"));
         let started_event = Event::RunStarted { run: run.id.clone(), flow: flow.name.clone() };
         self.emit(&mut run, started_event);

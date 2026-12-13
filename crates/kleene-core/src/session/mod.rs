@@ -88,7 +88,10 @@ pub struct Session {
     config: Config,
     routed_intent: Option<crate::config::TaskIntent>,
     /// The chooser read the request as asking for its result to be posted where it belongs.
-    routed_publish: bool,
+    routed_publish: crate::engine::Publish,
+    /// The last review of a pull request named by its link, with its report: `(request, report)`. A later
+    /// "post it" posts this report.
+    kept_review: Option<(String, String)>,
     shared: Shared,
     /// This session's name in the write leases.
     holder: u64,
@@ -203,7 +206,8 @@ impl Session {
             flow_models: BTreeMap::new(),
             config,
             routed_intent: None,
-            routed_publish: false,
+            routed_publish: crate::engine::Publish::No,
+            kept_review: None,
             shared: shared.clone(),
             holder: shared.next_holder.fetch_add(1, Ordering::Relaxed),
             tools: ToolRegistry::new(providers),
@@ -444,6 +448,18 @@ impl Session {
         } else if flow_name == "review" && unit.is_some() {
             // The parent's accepted plan already resolved this scope.
             flow.start = "diff".into();
+        } else if flow_name == "review" && matches!(self.routed_publish, crate::engine::Publish::Kept(_)) {
+            // A report already given is posted: nothing is reviewed again.
+            if !flow.states.contains_key("publish") {
+                self.routed_publish = crate::engine::Publish::No;
+                return ended(
+                    "review",
+                    Status::Stuck,
+                    "The review workflow has no `publish` state to post a report with (`kleene flows reset` puts the template back).",
+                    io,
+                );
+            }
+            flow.start = "publish".into();
         }
         // A model that plans as it works is not asked for a plan first: the
         // stage costs it several calls, and its work looks again anyway.
@@ -569,7 +585,7 @@ impl Session {
             conversation,
             &task,
             self.routed_intent.take(),
-            std::mem::take(&mut self.routed_publish) && unit.is_none(),
+            if unit.is_none() { std::mem::take(&mut self.routed_publish) } else { crate::engine::Publish::No },
         );
         if !self.permissions.hooks.turn_end.is_empty() {
             let env = [("KLEENE_TOOL", "turn_end"), ("KLEENE_TITLE", flow.name.as_str())];

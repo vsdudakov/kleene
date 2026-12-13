@@ -265,6 +265,71 @@ fn a_review_that_was_to_be_posted_and_could_not_be_is_not_done_and_keeps_its_rep
     assert!(analysis.contains("## From backend/AGENTS.md\nPrices are whole cents, never floats."), "{analysis}");
 }
 
+/// A `gh` of the test's own, first on `PATH`: a pull request `acme/api#7` that changes `price.rs`, a root
+/// `AGENTS.md` at its base, and `pr comment` that keeps the body it was given in `posted.md` beside it.
+fn fake_gh() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let script = r#"#!/bin/sh
+here=$(dirname "$0")
+case "$1 $2" in
+  "pr diff") printf 'diff --git a/price.rs b/price.rs\n--- a/price.rs\n+++ b/price.rs\n@@ -1 +1 @@\n-pub fn price() -> u32 { 10 }\n+pub fn price() -> u32 { 12 }\n' ;;
+  "pr view") echo "hint: noise on the way"; echo 0123456789abcdef0123456789abcdef01234567 ;;
+  "pr comment") while [ "$1" != "--body-file" ]; do shift; done; cp "$2" "$here/posted.md"
+    echo https://github.com/acme/api/pull/7#issuecomment-1 ;;
+  api*) case "$2" in *git/trees/*) echo AGENTS.md ;; *contents/AGENTS.md*) echo "Prices are whole cents." ;; esac ;;
+  *) echo "unexpected gh $*" >&2; exit 1 ;;
+esac
+"#;
+    let gh = dir.path().join("gh");
+    fs::write(&gh, script).unwrap();
+    std::process::Command::new("chmod").arg("+x").arg(&gh).status().unwrap();
+    dir
+}
+
+#[test]
+fn a_review_given_is_posted_when_asked_after_it_without_reviewing_again() {
+    let gh = fake_gh();
+    let path = std::env::var("PATH").unwrap_or_default();
+    // SAFETY: only prepends a folder holding `gh` alone; other tests' programs are still found.
+    unsafe { std::env::set_var("PATH", format!("{}:{path}", gh.path().display())) };
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut session, seen) = session(
+        tmp.path(),
+        "true",
+        vec![
+            Reply {
+                tool_calls: vec![call("route", "choose_flow", &json!({"flow": "review", "project": "current"}))],
+                ..Reply::default()
+            },
+            Reply { content: "No findings.".into(), ..Reply::default() },
+            report(json!([]), json!([])),
+            Reply {
+                tool_calls: vec![call(
+                    "again",
+                    "choose_flow",
+                    &json!({"flow": "service", "project": "current", "intent": "operation", "publish": true}),
+                )],
+                ..Reply::default()
+            },
+        ],
+    );
+    let mut io = Recorder::default();
+    let review = session.run("auto", "review https://github.com/acme/api/pull/7", &mut io, &Interrupt::default());
+    assert_eq!(review.status, Status::Done, "{review:?}");
+    assert!(!gh.path().join("posted.md").exists(), "nobody asked to post it");
+    let analysis = seen.lock().unwrap()[1].messages.iter().filter_map(|m| m["content"].as_str()).collect::<String>();
+    assert!(analysis.contains("## From AGENTS.md\nPrices are whole cents."), "{analysis}");
+    assert!(analysis.contains("belong to the checkout here, which is another repository"), "{analysis}");
+    let posted = session.run("auto", "please post comment", &mut io, &Interrupt::default());
+    assert_eq!(posted.status, Status::Done, "{posted:?}");
+    assert!(posted.summary.contains("https://github.com/acme/api/pull/7#issuecomment-1"), "{posted:?}");
+    assert!(fs::read_to_string(gh.path().join("posted.md")).unwrap().contains("No confirmed findings."));
+    assert_eq!(seen.lock().unwrap().len(), 4, "the chooser only: the review is not done again");
+    assert!(
+        io.events.iter().any(|e| matches!(e, Event::PermissionAsked { title, .. } if title.starts_with("Comment(")))
+    );
+}
+
 #[test]
 fn a_review_nobody_asked_to_post_posts_nothing() {
     let tmp = changed_backend();

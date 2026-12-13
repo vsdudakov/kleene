@@ -14,16 +14,21 @@ pub struct Printer {
     pub mode: Mode,
     pub quiet: bool,
     color: bool,
+    /// The last question it was shown, which `answer` answers.
+    asked: Option<Event>,
 }
 
 impl Printer {
     pub fn new(mode: Mode, quiet: bool) -> Printer {
-        Printer { mode, quiet, color: io::stdout().is_terminal() }
+        Printer { mode, quiet, color: io::stdout().is_terminal(), asked: None }
     }
 }
 
 impl Io for Printer {
     fn emit(&mut self, event: Event) {
+        if matches!(event, Event::PermissionAsked { .. } | Event::PersonAsked { .. }) {
+            self.asked = Some(event.clone());
+        }
         if self.quiet {
             return;
         }
@@ -39,10 +44,10 @@ impl Io for Printer {
     }
 
     fn answer(&mut self, _: u64) -> Answer {
-        if self.mode == Mode::Auto {
-            Answer::Yes
-        } else {
-            Answer::No { say: Some(kleene_core::agents::NOBODY_TO_ASK.into()) }
+        match self.asked.take() {
+            Some(event) => kleene_core::agents::headless_answer(self.mode, &event),
+            None if self.mode == Mode::Auto => Answer::Yes,
+            None => Answer::No { say: Some(kleene_core::agents::NOBODY_TO_ASK.into()) },
         }
     }
 
@@ -161,7 +166,9 @@ fn supervise(
             publish(out, root, *from, parent, event)?;
             match event {
                 Event::PermissionAsked { id, .. } if mode == Mode::Auto => {
-                    agents.send(*from, Command::Answer { id: *id, answer: Answer::Yes });
+                    // (A post or a push is not the mode's to answer.)
+                    let answer = kleene_core::agents::headless_answer(mode, event);
+                    agents.send(*from, Command::Answer { id: *id, answer });
                 }
                 Event::PermissionAsked { id, .. } | Event::PersonAsked { id, .. } => {
                     questions.open.push((*from, *id));

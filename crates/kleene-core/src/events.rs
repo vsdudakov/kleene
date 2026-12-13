@@ -58,6 +58,9 @@ pub enum Event {
         question: String,
         effect: Effect,
         preview: Option<ToolView>,
+        /// It would post or push outside this computer: no mode answers it, only a person or a rule.
+        #[serde(default)]
+        publication: bool,
     },
     /// A person step waits for [`Command::Answer`] with this id and [`Answer::Text`].
     PersonAsked {

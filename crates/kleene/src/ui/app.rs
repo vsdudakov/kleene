@@ -1006,7 +1006,7 @@ fn track(ui: &mut AgentUi, e: &Event) {
                 ui.tasks.clone_from(items);
             }
         }
-        Event::PermissionAsked { id, title, question, effect, preview } => {
+        Event::PermissionAsked { id, title, question, effect, preview, .. } => {
             if let Some(b) = &mut ui.busy {
                 b.wait();
             }

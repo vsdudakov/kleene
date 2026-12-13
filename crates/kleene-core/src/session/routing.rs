@@ -2,6 +2,7 @@
 
 use super::{Session, Turn, ended, failed, lock};
 use crate::conversation::Conversation;
+use crate::engine::Publish;
 use crate::events::{Answer, Event, RunResult, Stats, Status, Tone};
 use crate::flow::Step;
 use crate::model::{Effort, Model, Reply, Request};
@@ -16,7 +17,7 @@ use std::time::{Duration, Instant};
 const BEFORE: &str = "Classify the latest request in its original language into exactly one workflow.";
 /// And after them.
 const AFTER: &str = "Recent conversation resolves references but does not authorize repeating work. Questions about a previous result are chat; choose review again only when asked to perform a new review. A missing report is not permission to rerun. `remembered` is what the person asked to keep: where it says how a kind of request is to be read, read it so.\n\
-`publish` is true only when the request also asks for the workflow's result to be posted where others read it (a comment on the pull request it names); a request for the result alone is false, and so is one that only mentions comments. The intent stays the workflow's own.\n\
+`publish` is true only when the request also asks for the workflow's result to be posted where others read it (a comment on the pull request it names); a request for the result alone is false, and so is one that only mentions comments. A request to post a result already given (\"post it\", \"post the comment\") is publish true, with the workflow that gave it. The intent stays the workflow's own.\n\
 Return exactly one choose_flow call, with the intent the workflow names; where it names none, the one the work is (change, operation or read). Do not execute the task.";
 
 /// The instructions for choosing among `flows` (those that say when they are chosen), by their categories.
@@ -110,7 +111,7 @@ impl Session {
             Ok(choice) => {
                 let named = flows.iter().find(|f| f.name == choice.flow).and_then(intent_of);
                 self.routed_intent = Some(choice.intent.or(named).unwrap_or(crate::config::TaskIntent::Read));
-                self.routed_publish = choice.publish;
+                self.routed_publish = if choice.publish { Publish::Asked } else { Publish::No };
                 routed.emit(Event::Note { tone: Tone::Info, text: format!("Workflow: {}", choice.flow) });
                 // Do not reset an interrupt raised while the classifier was finishing.
                 if interrupt.is_raised() {
@@ -118,6 +119,13 @@ impl Session {
                 } else if choice.flow == "aside" {
                     // Heard, and no request: said so, and nothing is done or kept of it.
                     ended("aside", Status::Done, "Not a request (talk in the room): ignored.", &mut routed)
+                } else if let Some((asked, report)) = self.kept_review.clone().filter(|_| {
+                    // (A request to post, naming no pull request of its own: the review just given is posted,
+                    // whichever workflow the chooser thought would post it.)
+                    choice.publish && crate::engine::harness::review::named_pull(task).is_none()
+                }) {
+                    self.routed_publish = Publish::Kept(report);
+                    self.run("review", &asked, &mut routed, interrupt)
                 } else if choice.flow == "chat" {
                     self.run_reply(task, &mut routed, interrupt)
                 } else if choice.flow == "explore" {
@@ -128,7 +136,7 @@ impl Session {
             }
         };
         self.routed_intent = None;
-        self.routed_publish = false;
+        self.routed_publish = Publish::No;
         add_stats(&mut result.stats, &stats);
         if result.flow == "chat" {
             // The chat run already persisted its own usage; add only the classifier.
@@ -190,6 +198,13 @@ impl Session {
     }
 
     pub(super) fn remember_routed(&mut self, task: &str, result: &RunResult) {
+        // A review of a pull request named by its link is kept with its report, for a later "post it".
+        if result.flow == "review"
+            && !result.answer.trim().is_empty()
+            && crate::engine::harness::review::named_pull(task).is_some()
+        {
+            self.kept_review = Some((task.to_string(), result.answer.clone()));
+        }
         let Some(system) = self.chat_system() else { return };
         let mut h = lock(&self.history);
         let chat = h.chat.get_or_insert_with(|| Conversation::new(&system));

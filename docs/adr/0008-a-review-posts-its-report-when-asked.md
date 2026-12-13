@@ -23,9 +23,12 @@ were instruction files that lie beside changed files, below the root, read in a 
   after `review.reported` when `task.publish` holds. The engine, not the model, composes the command from
   the link in the request: `gh pr comment <number> --repo <owner/repo> --body-file <report>`. The body is
   the validated report ([0004](0004-review-drafts-are-not-final-reports.md)), never a draft.
-- The command passes the same gate a model's shell command would. It is a publication: in automatic mode
-  it is refused unless a permission rule allows it (`Shell(gh pr comment:*)`); when kleene asks, the person
-  is asked.
+- The command passes the same gate a model's shell command would. It is a publication, and a publication
+  is the person's to allow in every mode, as in Claude Code: unless a rule allows it
+  (`Shell(gh pr comment:*)`), the terminal asks, automatic mode included; "always" saves that rule. A run
+  with nobody to ask (`kleene run`, the bench) refuses it (`agents::NOBODY_TO_PUBLISH`).
+- A request to post a review already given ("post it") posts the report kept from the last review of a
+  pull request named by its link, and reviews nothing again.
 - A review that was to be posted and was not (no link in the request, a refusal, `gh` failing) ends
   `stuck` with the reason. The report remains the run's answer.
 - Instruction files are `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`, `GEMINI.md`, `.cursorrules` and
@@ -41,8 +44,8 @@ Code: `engine/harness/review_pull.rs`, `instructions.rs`, `session/routing.rs`,
 
 ## Consequences
 
-- With the default automatic mode a comment is posted only after the person has allowed
-  `gh pr comment` by a rule; until then the run says why it stopped and how to allow it.
+- Automatic mode no longer refuses a post or a push outright: it asks, as it already did for nothing
+  else. `kleene run` in automatic mode still never posts without a rule.
 - An explicit `/review <link>` does not go through the chooser and posts nothing.
 - A request to post a review of local changes stops as stuck: the pull request of a branch is not looked up.
 - Instruction files that could not be fetched are a warning; the review goes on without them.

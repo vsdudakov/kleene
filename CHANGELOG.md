@@ -31,8 +31,11 @@ before 1.0 a minor version may change behaviour.
 
 - A request to review a pull request and post the result posts it: the finished report becomes a comment on the
   pull request (`gh pr comment`), after the permission gate. The review ran, posted nothing and ended `done`.
-  Now a review that was to be posted and was not ends `stuck` and says why. In the default mode allow it with a
-  rule, `Shell(gh pr comment:*)`.
+  Now a review that was to be posted and was not ends `stuck` and says why. "Post it" after a review posts the
+  report already given, without reviewing again.
+- A post or a push (`gh pr comment`, `git push`) is asked about in the terminal in every mode, automatic
+  included, as Claude Code does; "always" allows its kind (`Shell(gh pr comment:*)`). `kleene run` refuses one
+  no rule allows.
 - A review of a pull request by its link reads the instruction files of that pull request's repository (at its
   base), not those of the folder kleene was started in; a review in a checkout also reads the ones beside the
   changed files. `CLAUDE.local.md`, `GEMINI.md`, `.cursorrules` and `.github/copilot-instructions.md` are read

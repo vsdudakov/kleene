@@ -315,7 +315,9 @@ fn left_of(v: &View<'_>, short: bool) -> Line {
         (None, Mode::AcceptEdits) => line("⏵⏵ auto-accept edits on", style::fg(style::accent_soft())),
         (None, Mode::Plan) => line("⏸ plan mode on", style::fg(style::success())),
         (None, Mode::Auto) if short => line("⏵⏵ auto mode on", style::fg(style::warning())),
-        (None, Mode::Auto) => line("⏵⏵ auto mode on — runs everything without asking", style::fg(style::warning())),
+        (None, Mode::Auto) => {
+            line("⏵⏵ auto mode on — runs everything, asks before posting or pushing", style::fg(style::warning()))
+        }
     }
 }
 

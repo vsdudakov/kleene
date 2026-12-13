@@ -408,9 +408,15 @@ fn crashed(name: &str) -> RunResult {
 /// the model is to tell the person, so that the refusal is not tried around.
 pub const NOBODY_TO_ASK: &str = "Refused: nobody is here to ask, and this run was started with --ask (or `\"mode\": \"ask\"` in the settings), so it may only read. No other tool or command will be allowed either: do not try another way. Stop now and tell the person to start the run again without --ask (changes and commands inside the project then go ahead), or to run kleene interactively, where each one is asked.";
 
+/// What a run without a person says to a post or a push no rule allows.
+pub const NOBODY_TO_PUBLISH: &str = "Refused: this would post or push outside this computer, and nobody is here to ask. Do not try another way. Tell the person to allow it with a permission rule (for a review's comment `Shell(gh pr comment:*)`) or to run kleene interactively, where it is asked.";
+
 /// How a run without a person answers its questions: by the mode alone.
-/// Auto allows everything; accept-edits allows edits; anything else is refused.
+/// Auto allows everything but a post or a push; accept-edits allows edits; anything else is refused.
 pub fn headless_answer(mode: Mode, event: &Event) -> Answer {
+    if let Event::PermissionAsked { publication: true, .. } = event {
+        return Answer::No { say: Some(NOBODY_TO_PUBLISH.into()) };
+    }
     let allowed = match (mode, event) {
         (Mode::Auto, Event::PermissionAsked { .. }) => true,
         (Mode::AcceptEdits, Event::PermissionAsked { effect, .. }) => *effect == Effect::Change,
