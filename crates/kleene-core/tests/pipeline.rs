@@ -1292,6 +1292,26 @@ fn maintenance_selects_its_own_check_and_does_not_repair_unrelated_failures() {
     assert!(!io.events.iter().any(|e| matches!(e, Event::ToolStarted { title } if title.contains("cargo test"))));
 }
 
+/// The replies in turn, except acceptance's review of the open finding, told by its request.
+struct Again {
+    then: Scripted,
+    findings: serde_json::Value,
+    asked: Mutex<usize>,
+}
+impl Model for Again {
+    fn name(&self) -> &'static str {
+        "again"
+    }
+    fn complete(&self, r: &Request<'_>, i: &Interrupt, on: &mut dyn FnMut(&Delta)) -> Result<Reply, ModelError> {
+        let text = serde_json::to_string(r.messages).unwrap();
+        if text.contains("An earlier review found these") && r.tools.to_string().contains("report_findings") {
+            *self.asked.lock().unwrap() += 1;
+            return Ok(tool_reply("again", "report_findings", &json!({ "findings": self.findings })));
+        }
+        self.then.complete(r, i, on)
+    }
+}
+
 /// The self-review left a finding its repair could not reproduce; the general agent carries the request on, and
 /// acceptance reviews the finding again on the final files (ADR 0010; what stage 4 of ADR 0012 must keep).
 fn carried_with_a_finding_left_open(again: serde_json::Value) -> kleene_core::RunResult {
@@ -1308,27 +1328,12 @@ fn carried_with_a_finding_left_open(again: serde_json::Value) -> kleene_core::Ru
         ),
         tool_reply("repair", "edit", &json!({"path":"value.txt","old":"1","new":"9"})),
     ];
-    /// The replies in turn, except acceptance's review of the open finding, told by its request.
-    struct Again {
-        then: Scripted,
-        again: serde_json::Value,
-        asked: Mutex<usize>,
-    }
-    impl Model for Again {
-        fn name(&self) -> &'static str {
-            "again"
-        }
-        fn complete(&self, r: &Request<'_>, i: &Interrupt, on: &mut dyn FnMut(&Delta)) -> Result<Reply, ModelError> {
-            let text = serde_json::to_string(r.messages).unwrap();
-            if text.contains("An earlier review found these") && r.tools.to_string().contains("report_findings") {
-                *self.asked.lock().unwrap() += 1;
-                return Ok(tool_reply("again", "report_findings", &json!({ "findings": self.again })));
-            }
-            self.then.complete(r, i, on)
-        }
-    }
     let seen = Arc::new(Mutex::new(Vec::new()));
-    let model = Box::new(Again { then: Scripted { replies: Mutex::new(replies), seen }, again, asked: Mutex::new(0) });
+    let model = Box::new(Again {
+        then: Scripted { replies: Mutex::new(replies), seen },
+        findings: again,
+        asked: Mutex::new(0),
+    });
     let config = Config {
         general_agent: true,
         ..config(tmp.path(), "grep -Eq '^[19]$' value.txt || (echo 'FAIL value.txt'; exit 1)")
