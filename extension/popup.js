@@ -6,6 +6,6 @@ chrome.runtime.sendMessage("status", (answer) => {
     state.textContent = n === 1 ? "Connected to kleene." : `Connected to ${n} kleene sessions.`;
   } else {
     state.className = "off";
-    state.innerHTML = "No kleene is running with the browser's tools. Run <code>kleene browser install</code> once, then start kleene.";
+    state.innerHTML = "No kleene is using the browser now. kleene connects when a task needs the browser.";
   }
 });

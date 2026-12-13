@@ -1,18 +1,18 @@
-//! `kleene browser`: the person's own Chrome as MCP tools (tabs, reading a page, clicking, typing,
-//! screenshots), through kleene's extension (`extension/` in this repository).
+//! The person's own Chrome as kleene's tools (tabs, reading a page, clicking, typing, screenshots),
+//! through kleene's extension (`extension/` in this repository).
 //!
-//! kleene starts this as an MCP server on its streams (`"mcp": {"browser": {"command": "kleene", "args":
-//! ["browser"]}}`, written by `kleene browser install`). It listens on the first free port of
-//! [`PORTS`] on 127.0.0.1; the extension's service worker connects to every one of them, so each kleene that
-//! runs has the browser. A connection is taken only from the extension itself (its `Origin`, which a web page
-//! cannot set): no page can drive the browser through it.
+//! Built in and deferred: the model finds the tools with `tool_search` ([`crate::mcp::Deferred`]), and only
+//! then does kleene listen on the first free port of [`PORTS`] on 127.0.0.1; the extension's service worker
+//! connects to every one of them, so each kleene that runs has the browser. A connection is taken only from
+//! the extension itself (its `Origin`, which a web page cannot set): no page can drive the browser through it.
 //!
 //! A call is `{"id", "tool", "args"}` to the extension and `{"id", "result"}` or `{"id", "error"}` back;
 //! a screenshot comes back as a PNG `data:` URL and is given to the model as the file it is saved to.
 
+use crate::tools::{CallContext, Effect, Outcome, ToolProvider, ToolSpec, ToolView};
 use base64::Engine as _;
 use serde_json::{Value, json};
-use std::io::{BufRead, Write};
+use std::io::Write;
 use std::net::{TcpListener, TcpStream};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
@@ -23,7 +23,6 @@ use tungstenite::{Message, WebSocket};
 pub const PORTS: std::ops::Range<u16> = 18760..18770;
 /// The extension's id, fixed by the public key in its manifest.
 pub const EXTENSION_ID: &str = "jabbdhnnjliklkdnbkiedhmdfpjhgpjd";
-const PROTOCOL: &str = "2025-06-18";
 /// How long a call waits for the browser.
 const CALL_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -157,19 +156,23 @@ const TOOLS: &[Tool] = &[
     },
 ];
 
-fn tools_list() -> Value {
-    let tools: Vec<Value> = TOOLS
+/// The tools as kleene offers them: `browser__<tool>`.
+fn specs() -> Vec<ToolSpec> {
+    TOOLS
         .iter()
-        .map(|t| {
-            json!({
-                "name": t.name,
-                "description": t.description,
-                "inputSchema": {"type": "object", "properties": (t.properties)(), "required": t.required},
-                "annotations": {"readOnlyHint": t.reads},
-            })
+        .map(|t| ToolSpec {
+            name: format!("browser__{}", t.name),
+            label: format!("Browser {}", t.name),
+            description: format!(
+                "[browser; {}] {}",
+                if t.reads { "read-only" } else { "acts in the page" },
+                t.description
+            ),
+            parameters: json!({"type": "object", "properties": (t.properties)(), "required": t.required}),
+            effect: if t.reads { Effect::Observe } else { Effect::Execute },
+            subject: None,
         })
-        .collect();
-    json!({ "tools": tools })
+        .collect()
 }
 
 /// The extension's connection, the newest one: calls go to it, its answers come back through `answers`.
@@ -350,57 +353,57 @@ impl Bridge {
             other => serde_json::to_string_pretty(other).unwrap_or_default(),
         }
     }
+}
 
-    fn answer(&mut self, request: &Value) -> Option<Value> {
-        let id = request.get("id")?.clone();
-        let result = match request["method"].as_str().unwrap_or_default() {
-            "initialize" => json!({
-                "protocolVersion": PROTOCOL,
-                "capabilities": {"tools": {}},
-                "serverInfo": {"name": "kleene-browser", "version": env!("CARGO_PKG_VERSION")},
-            }),
-            "tools/list" => tools_list(),
-            "tools/call" => {
-                let name = request["params"]["name"].as_str().unwrap_or_default();
-                let args = request["params"].get("arguments").cloned().unwrap_or_else(|| json!({}));
-                if TOOLS.iter().all(|t| t.name != name) {
-                    json!({"content": [{"type": "text", "text": format!("No browser tool `{name}`.")}], "isError": true})
-                } else {
-                    match self.call(name, &args) {
-                        Ok(text) => json!({"content": [{"type": "text", "text": text}]}),
-                        Err(why) => json!({"content": [{"type": "text", "text": why}], "isError": true}),
-                    }
-                }
-            }
-            "ping" => json!({}),
-            other => {
-                return Some(
-                    json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": format!("no method {other}")}}),
-                );
-            }
-        };
-        Some(json!({"jsonrpc": "2.0", "id": id, "result": result}))
+/// The browser's tools; kleene listens for the extension from the moment it is made.
+pub struct Browser {
+    bridge: Bridge,
+}
+
+impl Browser {
+    /// Listens on the first free port of [`PORTS`] for the extension.
+    pub fn start() -> Browser {
+        let link = Link::default();
+        let (send, answers) = mpsc::channel();
+        let port = listen().map(|(listener, port)| {
+            let (link, extension) = (link.clone(), EXTENSION_ID.to_string());
+            std::thread::spawn(move || accept(&listener, &link, &send, &extension));
+            port
+        });
+        let shots = std::env::temp_dir().join("kleene-browser");
+        Browser { bridge: Bridge { link, answers, port, next: 0, shots } }
     }
 }
 
-/// Serves the browser's tools on `input`/`output` until `input` ends.
-pub fn serve(input: impl BufRead, mut output: impl Write) -> std::io::Result<()> {
-    let link = Link::default();
-    let (send, answers) = mpsc::channel();
-    let port = listen().map(|(listener, port)| {
-        let (link, extension) = (link.clone(), EXTENSION_ID.to_string());
-        std::thread::spawn(move || accept(&listener, &link, &send, &extension));
-        port
-    });
-    let shots = std::env::temp_dir().join("kleene-browser");
-    let mut bridge = Bridge { link, answers, port, next: 0, shots };
-    for line in input.lines() {
-        let Ok(request) = serde_json::from_str::<Value>(&line?) else { continue };
-        let Some(reply) = bridge.answer(&request) else { continue };
-        writeln!(output, "{reply}")?;
-        output.flush()?;
+impl ToolProvider for Browser {
+    fn specs(&self) -> Vec<ToolSpec> {
+        specs()
     }
-    Ok(())
+
+    fn call(&mut self, name: &str, args: &Value, _context: &mut CallContext) -> Option<Outcome> {
+        let tool = name.strip_prefix("browser__")?;
+        TOOLS.iter().find(|t| t.name == tool)?;
+        Some(match self.bridge.call(tool, args) {
+            Ok(text) => {
+                let lines = text.lines().map(String::from).collect();
+                Outcome::done(text, ToolView::Lines(lines))
+            }
+            Err(why) => Outcome::failed(why),
+        })
+    }
+}
+
+/// The deferred connector of the browser: started by the first `tool_search` that reaches it.
+pub struct Connector;
+
+impl crate::mcp::Connector for Connector {
+    fn name(&self) -> &'static str {
+        "browser"
+    }
+
+    fn start(&self) -> Result<Box<dyn ToolProvider>, String> {
+        Ok(Box::new(Browser::start()))
+    }
 }
 
 /// Where the extension's files are: beside the installed kleene's sources, else the folder kleene wrote them to.
@@ -409,33 +412,28 @@ pub fn extension_dir() -> std::path::PathBuf {
     built.canonicalize().unwrap_or(built)
 }
 
-/// `kleene browser install`: kleene's settings name the browser's server, and the person is told how to load
-/// the extension. Says what it did.
+/// `kleene browser install`: how to load the extension; an `mcp.browser` server an older kleene named in
+/// the settings is taken out, the browser being kleene's own now. Says what it did.
 pub fn install(settings: &std::path::Path) -> Result<Vec<String>, String> {
-    let mut value: Value = match std::fs::read_to_string(settings) {
-        Ok(text) => serde_json::from_str(&text).map_err(|e| format!("{} is not JSON: {e}", settings.display()))?,
-        Err(_) => json!({}),
-    };
-    let program = std::env::current_exe().map_err(|e| e.to_string())?;
-    if !value.is_object() {
-        return Err(format!("{} is not a JSON object", settings.display()));
+    let mut said = Vec::new();
+    if let Ok(text) = std::fs::read_to_string(settings) {
+        let mut value: Value =
+            serde_json::from_str(&text).map_err(|e| format!("{} is not JSON: {e}", settings.display()))?;
+        if value["mcp"].as_object_mut().and_then(|servers| servers.remove("browser")).is_some() {
+            let text = serde_json::to_string_pretty(&value).map_err(|e| e.to_string())?;
+            std::fs::write(settings, text + "\n").map_err(|e| e.to_string())?;
+            said.push(format!(
+                "The old `mcp.browser` server is out of {}: the browser is built in.",
+                settings.display()
+            ));
+        }
     }
-    let servers = value.as_object_mut().expect("an object").entry("mcp").or_insert_with(|| json!({}));
-    let servers = servers.as_object_mut().ok_or("`mcp` in the settings is not an object")?;
-    servers.insert("browser".into(), json!({"command": program.display().to_string(), "args": ["browser"]}));
-    if let Some(dir) = settings.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    }
-    let text = serde_json::to_string_pretty(&value).map_err(|e| e.to_string())?;
-    std::fs::write(settings, text + "\n").map_err(|e| e.to_string())?;
-    Ok(vec![
-        format!("The browser's tools are in {} (`mcp.browser`).", settings.display()),
+    said.extend([
         "Load the extension once: open chrome://extensions, turn on Developer mode, Load unpacked:".into(),
         format!("  {}", extension_dir().display()),
-        format!(
-            "Its id is {EXTENSION_ID}. Restart kleene; its tools are browser__open, browser__read, browser__click, …"
-        ),
-    ])
+        format!("Its id is {EXTENSION_ID}. kleene finds the browser's tools when a task needs them (browser__open, browser__read, …)."),
+    ]);
+    Ok(said)
 }
 
 #[cfg(test)]
@@ -453,15 +451,14 @@ mod tests {
 
     #[test]
     fn every_tool_is_listed_with_its_schema_and_whether_it_only_reads() {
-        let list = tools_list();
-        let tools = list["tools"].as_array().unwrap();
+        let tools = specs();
         assert_eq!(tools.len(), TOOLS.len());
-        let read = tools.iter().find(|t| t["name"] == "read").unwrap();
-        assert_eq!(read["annotations"]["readOnlyHint"], true);
-        assert_eq!(read["inputSchema"]["required"], json!(["tab"]));
-        let click = tools.iter().find(|t| t["name"] == "click").unwrap();
-        assert_eq!(click["annotations"]["readOnlyHint"], false);
-        assert!(click["inputSchema"]["properties"]["ref"].is_object());
+        let read = tools.iter().find(|t| t.name == "browser__read").unwrap();
+        assert_eq!(read.effect, Effect::Observe);
+        assert_eq!(read.parameters["required"], json!(["tab"]));
+        let click = tools.iter().find(|t| t.name == "browser__click").unwrap();
+        assert_eq!(click.effect, Effect::Execute);
+        assert!(click.parameters["properties"]["ref"].is_object());
     }
 
     /// A stand-in for the extension: connects as it does, answers one call as it would.
@@ -491,8 +488,10 @@ mod tests {
         assert!(answer.starts_with("HTTP/1.1 204"), "{answer}");
         let mut chrome = extension(port, "chrome-extension://kleenetest").expect("the extension connects");
         let shots = tempfile::tempdir().unwrap();
-        let mut bridge = Bridge { link, answers, port: Some(port), next: 0, shots: shots.path().into() };
-        let browser = std::thread::spawn(move || {
+        let mut browser =
+            Browser { bridge: Bridge { link, answers, port: Some(port), next: 0, shots: shots.path().into() } };
+        let mut cx = CallContext::new(crate::interrupt::Interrupt::default());
+        let chrome_side = std::thread::spawn(move || {
             for _ in 0..2 {
                 let Message::Text(text) = chrome.read().unwrap() else { panic!("a call") };
                 let call: Value = serde_json::from_str(&text).unwrap();
@@ -504,36 +503,40 @@ mod tests {
             }
         });
         std::thread::sleep(Duration::from_millis(100));
-        let listed =
-            bridge.answer(&json!({"id": 1, "method": "tools/call", "params": {"name": "tabs", "arguments": {}}}));
-        assert_eq!(listed.unwrap()["result"]["content"][0]["text"], "[1] Example — https://example.com (active)");
-        let shot = bridge.answer(
-            &json!({"id": 2, "method": "tools/call", "params": {"name": "screenshot", "arguments": {"tab": 1}}}),
-        );
-        let text = shot.unwrap()["result"]["content"][0]["text"].as_str().unwrap().to_string();
-        assert!(text.contains(".png"), "{text}");
-        browser.join().unwrap();
+        let listed = browser.call("browser__tabs", &json!({}), &mut cx).unwrap();
+        assert_eq!(listed.for_model, "[1] Example — https://example.com (active)");
+        let shot = browser.call("browser__screenshot", &json!({"tab": 1}), &mut cx).unwrap();
+        assert!(shot.for_model.contains(".png"), "{}", shot.for_model);
+        assert!(browser.call("other__tabs", &json!({}), &mut cx).is_none(), "not the browser's");
+        chrome_side.join().unwrap();
     }
 
     #[test]
     fn without_chrome_a_call_says_how_to_load_the_extension() {
         let (_, answers) = mpsc::channel();
-        let mut bridge =
-            Bridge { link: Link::default(), answers, port: Some(18760), next: 0, shots: std::env::temp_dir() };
-        let reply = bridge.answer(&json!({"id": 1, "method": "tools/call", "params": {"name": "tabs"}})).unwrap();
-        assert_eq!(reply["result"]["isError"], true);
-        assert!(reply["result"]["content"][0]["text"].as_str().unwrap().contains("Load unpacked"));
+        let mut browser = Browser {
+            bridge: Bridge { link: Link::default(), answers, port: Some(18760), next: 0, shots: std::env::temp_dir() },
+        };
+        let mut cx = CallContext::new(crate::interrupt::Interrupt::default());
+        let reply = browser.call("browser__tabs", &json!({}), &mut cx).unwrap();
+        assert!(!reply.ok);
+        assert!(reply.for_model.contains("Load unpacked"), "{}", reply.for_model);
     }
 
     #[test]
-    fn install_names_the_server_and_keeps_the_other_settings() {
+    fn install_takes_out_the_old_server_and_keeps_the_other_settings() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("settings.json");
-        std::fs::write(&file, r#"{"model": "codex", "mcp": {"jira": {"command": "jira-mcp"}}}"#).unwrap();
-        install(&file).unwrap();
+        std::fs::write(
+            &file,
+            r#"{"model": "codex", "mcp": {"jira": {"command": "jira-mcp"}, "browser": {"command": "kleene", "args": ["browser"]}}}"#,
+        )
+        .unwrap();
+        let said = install(&file).unwrap();
+        assert!(said.iter().any(|s| s.contains("Load unpacked")));
         let value: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
         assert_eq!(value["model"], "codex");
         assert_eq!(value["mcp"]["jira"]["command"], "jira-mcp");
-        assert_eq!(value["mcp"]["browser"]["args"], json!(["browser"]));
+        assert!(value["mcp"].get("browser").is_none());
     }
 }

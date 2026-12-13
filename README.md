@@ -77,9 +77,10 @@ is a new category). No build. `kleene flows` lists them, `kleene flows reset` re
 
 ## Your browser
 
-`kleene browser install`, then in Chrome load [`extension/`](extension/) unpacked (chrome://extensions,
-Developer mode). kleene can then open tabs, read pages, click, type and take screenshots in your own Chrome,
-with your sign-ins, in its own `kleene` tab group only. See [ADR 0009](docs/adr/0009-the-browser-is-an-mcp-server-the-extension-connects-to.md).
+In Chrome load [`extension/`](extension/) unpacked (chrome://extensions, Developer mode; `kleene browser
+install` prints the folder). kleene can then open tabs, read pages, click, type and take screenshots in your own
+Chrome, with your sign-ins, in its own `kleene` tab group only. The browser is built in and deferred: its tools
+are loaded when a task looks for them. See [ADR 0011](docs/adr/0011-the-browser-is-built-in-and-deferred.md).
 
 ## Voice
 

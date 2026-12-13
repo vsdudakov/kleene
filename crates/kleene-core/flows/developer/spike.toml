@@ -13,7 +13,7 @@ step = "harness:context"
 [states.look]
 step = "model"
 contract = { inputs = "The person's question, project context and the tool results so far.", action = "Find the answer in the source the question leads to. Where reading does not settle it, run a test or a small probe with experiment. Change nothing.", outputs = "Tool calls while something is missing; then the answer in the person's language, the result or cause first: expected and actual behavior, the file path and line of the cause, what triggers it, and what was not verified." }
-tools = ["read", "search", "literals", "matches", "symbol", "usages", "implementations", "outline", "shell", "experiment", "*__*"]
+tools = ["read", "search", "literals", "matches", "symbol", "usages", "implementations", "outline", "shell", "experiment", "tool_search", "*__*"]
 read_only = true
 effort = "medium"
 max_tokens = 8192

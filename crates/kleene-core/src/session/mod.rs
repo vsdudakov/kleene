@@ -189,7 +189,24 @@ impl Session {
                 config.limits.shell_timeout.max(std::time::Duration::from_secs(600)),
             )),
         ];
-        for server in crate::mcp::servers_in(&config.settings_files) {
+        // (The browser is kleene's own; an `mcp.browser` an older `kleene browser install` wrote is that same
+        // browser, and is not started twice.)
+        let (deferred, servers): (Vec<_>, Vec<_>) = crate::mcp::servers_in(&config.settings_files)
+            .into_iter()
+            .filter(|s| s.name != "browser")
+            .partition(|s| s.defer);
+        let mut connectors: Vec<Box<dyn crate::mcp::Connector>> = vec![Box::new(crate::tools::browser::Connector)];
+        for server in deferred {
+            connectors.push(Box::new(crate::mcp::DeferredServer {
+                config: server,
+                root: config.root.clone(),
+                timeout: config.limits.shell_timeout,
+            }));
+        }
+        if let Some(deferred) = crate::mcp::Deferred::new(connectors) {
+            providers.push(Box::new(deferred));
+        }
+        for server in servers {
             match crate::mcp::McpClient::start_with_timeout(&server, &config.root, config.limits.shell_timeout) {
                 Ok(client) => providers.push(Box::new(client)),
                 Err(e) => startup.push(e),
@@ -496,7 +513,7 @@ impl Session {
         let with_remote;
         let task = if flow_name == "git" {
             with_remote = format!(
-                "{task}\n\n(A Git action on what others share — a release branch, a tag, a pull request's branch, main — is finished on the remote too, when the repository has one: push what you changed, a moved tag with --force. Find the branches and tags by what the request calls them. Run the push yourself: kleene asks the person first when their rules want it, so do not stop to ask.)"
+                "{task}\n\n(A Git action that moves what others share — a cherry-pick to release branches, a moved tag, main merged into a pull request's branch — is finished on the remote too, when the repository has one: push what you changed, a moved tag with --force. Find the branches and tags by what the request calls them. Run the push yourself: kleene asks the person first when their rules want it, so do not stop to ask. A commit alone is not such an action: \"commit it\" is never pushed.)"
             );
             with_remote.as_str()
         } else {

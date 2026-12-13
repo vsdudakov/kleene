@@ -1190,7 +1190,6 @@ name = "kleene"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "base64 0.22.1",
  "clap",
  "cpal",
  "crossterm",
@@ -1203,7 +1202,6 @@ dependencies = [
  "sha2",
  "tempfile",
  "toml",
- "tungstenite",
  "unicode-normalization",
  "unicode-width",
  "ureq 2.12.1",
@@ -1228,6 +1226,7 @@ dependencies = [
 name = "kleene-core"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "image",
  "regex",
  "schemars",
@@ -1237,6 +1236,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "toml",
+ "tungstenite",
  "ureq 2.12.1",
 ]
 

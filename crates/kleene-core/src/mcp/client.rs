@@ -22,6 +22,9 @@ pub struct McpServerConfig {
     pub url: Option<String>,
     /// Headers sent with every request to `url`.
     pub headers: Vec<(String, String)>,
+    /// Not started with the session: its tools are found with `tool_search` and the
+    /// server is started then (`"defer": true`), as Claude Code loads a deferred tool.
+    pub defer: bool,
 }
 
 /// A value of the settings with `$NAME` or `${NAME}` taken from kleene's own
@@ -45,6 +48,7 @@ fn pairs(value: &Value) -> Vec<(String, String)> {
 /// The servers named in settings files, a program to start or an address to reach:
 /// `{"mcp": {"<name>": {"command": "…", "args": […], "env": {…}}, "<name>": {"url": "https://…", "headers": {…}}}}`.
 /// A server with `"off": true` is not connected (a project turning off one of the person's).
+/// A server with `"defer": true` is started only when the model looks for its tools.
 pub fn servers_in(files: &[PathBuf]) -> Vec<McpServerConfig> {
     let mut out: Vec<McpServerConfig> = Vec::new();
     for file in files {
@@ -69,6 +73,7 @@ pub fn servers_in(files: &[PathBuf]) -> Vec<McpServerConfig> {
                 env: pairs(&s["env"]),
                 url,
                 headers: pairs(&s["headers"]),
+                defer: s["defer"] == true,
             });
         }
     }
@@ -402,6 +407,43 @@ for line in sys.stdin:
         let out = client.call("tracker__ticket", &json!({"key": "PROJ-1"}), &mut cx).unwrap();
         assert_eq!(out.for_model, "Ticket PROJ-1: fix the parser");
         assert!(client.call("other__x", &json!({}), &mut cx).is_none());
+    }
+
+    #[test]
+    fn a_deferred_server_starts_on_a_search_and_its_tools_join_the_registry() {
+        use crate::tools::{Admission, Gate, ToolRegistry};
+        struct Open;
+        impl Gate for Open {
+            fn admit(&mut self, _: &ToolSpec, _: &str, _: &Value) -> Admission {
+                Admission::Allow
+            }
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let config = McpServerConfig {
+            name: "tracker".into(),
+            command: "python3".into(),
+            args: vec!["-c".into(), STUB.into()],
+            defer: true,
+            ..McpServerConfig::default()
+        };
+        let server = crate::mcp::DeferredServer { config, root: tmp.path().into(), timeout: Duration::from_secs(30) };
+        let deferred = crate::mcp::Deferred::new(vec![Box::new(server)]).unwrap();
+        let mut registry = ToolRegistry::new(vec![Box::new(deferred)]);
+        assert_eq!(registry.names(), ["tool_search"], "nothing started, only the search");
+        assert!(registry.find("tool_search").unwrap().description.contains("tracker"), "it names the server");
+        let offered = vec!["tool_search".to_string(), "*__*".to_string()];
+        let mut cx = CallContext::new(crate::interrupt::Interrupt::default());
+        let call = |name: &str, args: Value| crate::model::ToolCall {
+            id: "1".into(),
+            name: name.into(),
+            arguments: args.to_string(),
+        };
+        let found = registry.call(&call("tool_search", json!({"query": "ticket"})), &offered, &mut Open, &mut cx);
+        assert!(found.ok && found.for_model.contains("tracker__ticket"), "{}", found.for_model);
+        assert_eq!(registry.names(), ["tool_search", "tracker__ticket"]);
+        assert_eq!(registry.schemas(&offered).as_array().unwrap().len(), 2, "offered from the next call on");
+        let out = registry.call(&call("tracker__ticket", json!({"key": "PROJ-1"})), &offered, &mut Open, &mut cx);
+        assert_eq!(out.for_model, "Ticket PROJ-1: fix the parser");
     }
 
     #[test]

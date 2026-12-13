@@ -1,6 +1,5 @@
 //! `kleene`: a terminal coding agent for small local models.
 
-mod browser;
 mod headless;
 mod markdown;
 mod render;
@@ -134,10 +133,10 @@ enum Action {
     Service { task: String },
     /// Serve the project's code index and memory as MCP tools on stdin and stdout.
     Mcp,
-    /// Your Chrome as MCP tools for kleene (tabs, reading, clicking, typing, screenshots), through kleene's
-    /// extension. `kleene browser install` names it in your settings and says how to load the extension.
+    /// Your Chrome as kleene's tools (tabs, reading, clicking, typing, screenshots), through kleene's
+    /// extension: `kleene browser install` says how to load the extension.
     Browser {
-        /// `install`; nothing serves the tools on stdin and stdout (as kleene starts it).
+        /// `install`.
         what: Option<String>,
     },
     /// The voice's template put back as it came (`reset`).
@@ -231,22 +230,18 @@ fn main() -> ExitCode {
 }
 
 fn run(cli: Cli) -> Result<ExitCode> {
-    // (The browser's server needs no project, settings or session: kleene starts it as a program.)
+    // (Loading the browser's extension needs no project, settings or session.)
     if let Some(Action::Browser { what }) = &cli.command {
         match what.as_deref() {
-            None | Some("serve") => {
-                browser::serve(std::io::stdin().lock(), std::io::stdout().lock())?;
-            }
-            Some("install") => {
+            None | Some("install") => {
                 let home =
                     std::env::var_os("HOME").map_or_else(|| std::path::PathBuf::from("."), std::path::PathBuf::from);
-                for said in browser::install(&home.join(".config/kleene/settings.json")).map_err(anyhow::Error::msg)? {
+                let settings = home.join(".config/kleene/settings.json");
+                for said in kleene_core::tools::browser::install(&settings).map_err(anyhow::Error::msg)? {
                     println!("{said}");
                 }
             }
-            Some(other) => {
-                anyhow::bail!("`kleene browser {other}`: it is `kleene browser install`, or `kleene browser` alone")
-            }
+            Some(other) => anyhow::bail!("`kleene browser {other}`: it is `kleene browser install`"),
         }
         return Ok(ExitCode::SUCCESS);
     }

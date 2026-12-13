@@ -1,5 +1,5 @@
-// kleene's hands in this browser. Every kleene that runs serves its tools on one of PORTS on 127.0.0.1
-// (`kleene browser`); this service worker keeps a connection to each and does what they ask, in kleene's own
+// kleene's hands in this browser. Every kleene whose task uses the browser listens on one of PORTS on
+// 127.0.0.1; this service worker keeps a connection to each and does what they ask, in kleene's own
 // tab group only: the person's other tabs are never read or touched.
 import { page } from "./page.js";
 

@@ -1,6 +1,6 @@
 # 0009: The browser is an MCP server the extension connects to
 
-Status: accepted
+Status: superseded by [0011](0011-the-browser-is-built-in-and-deferred.md)
 
 ## Context
 

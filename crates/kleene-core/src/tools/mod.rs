@@ -3,6 +3,7 @@
 //! permissions and routes calls to built-ins and connected MCP clients.
 
 pub mod art;
+pub mod browser;
 pub mod builtin;
 mod observations;
 pub mod processes;

@@ -454,7 +454,10 @@ fn step_of(s: &RawState, known: &Known<'_>) -> Result<Step, String> {
 }
 
 fn model_step(s: &RawState, known: &Known<'_>) -> Result<ModelStep, String> {
-    if let Some(t) = s.tools.iter().find(|t| !t.contains('*') && !known.tools.contains(t)) {
+    // (`tool_search` is there only when a connector is deferred, as `*__*` is only when one is connected.)
+    if let Some(t) =
+        s.tools.iter().find(|t| !t.contains('*') && *t != crate::mcp::TOOL_SEARCH && !known.tools.contains(t))
+    {
         return Err(format!("no tool `{t}`"));
     }
     if let Some(p) = s.prompt.as_deref().filter(|p| !(known.fragment)(p)) {

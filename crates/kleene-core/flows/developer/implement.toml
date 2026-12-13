@@ -45,7 +45,7 @@ contract = { inputs = "Requirements, accepted plan, current source and latest ch
 effort = "low"
 tools = ["read", "edit", "write", "shell", "symbol", "usages", "implementations", "outline", "search", "literals", "matches",
          "memory_get", "memory_set", "memory_add", "memory_replace", "todo",
-         "process_start", "process_output", "process_stop", "fetch", "*__*"]
+         "process_start", "process_output", "process_stop", "fetch", "tool_search", "*__*"]
 diagnostics = true
 max_tokens = 8192
 

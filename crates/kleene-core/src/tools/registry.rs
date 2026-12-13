@@ -80,10 +80,16 @@ impl ToolRegistry {
         if let Admission::Refuse(why) = gate.admit(&spec, &spec.title(&args), &spec.permission_args(&args)) {
             return Outcome::refused(why);
         }
-        self.providers
+        let outcome = self
+            .providers
             .iter_mut()
             .find_map(|p| p.call(&spec.name, &args, context))
-            .unwrap_or_else(|| Outcome::failed(format!("No provider answers `{}`.", spec.name)))
+            .unwrap_or_else(|| Outcome::failed(format!("No provider answers `{}`.", spec.name)));
+        // (A search of deferred tools started their server: its tools are the registry's from now on.)
+        if spec.name == crate::mcp::TOOL_SEARCH {
+            self.specs = self.providers.iter().flat_map(|p| p.specs()).collect();
+        }
+        outcome
     }
 }
 

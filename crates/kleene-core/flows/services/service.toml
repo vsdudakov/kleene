@@ -16,7 +16,7 @@ max_tokens = 4096
 [states.inspect]
 step = "model"
 contract = { inputs = "Accepted plan, observed service state and the next unanswered postcondition.", action = "Use configured MCP tools for the next operation or read. After a failed mutation, read actual state before another write. Respect the requested scope.", outputs = "MCP tool calls only. Preserve actual IDs/revisions and fetch remaining pages where required; leave conclusions to assess." }
-tools = ["*__*"]
+tools = ["tool_search", "*__*"]
 read_only = false
 effort = "high"
 max_tokens = 8192

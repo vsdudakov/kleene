@@ -6,17 +6,18 @@ only in its own green **kleene** tab group; your other tabs are never read or to
 ## Install
 
 ```sh
-kleene browser install   # names the browser's tools in ~/.config/kleene/settings.json
+kleene browser install   # prints this folder, and takes an old `mcp.browser` out of your settings
 ```
 
 Then in Chrome: `chrome://extensions` → Developer mode → **Load unpacked** → this folder. The extension's id is
-`jabbdhnnjliklkdnbkiedhmdfpjhgpjd` (fixed by the key in `manifest.json`). Restart kleene.
+`jabbdhnnjliklkdnbkiedhmdfpjhgpjd` (fixed by the key in `manifest.json`).
 
 ## How it works
 
-kleene starts `kleene browser` as an MCP server. It listens on the first free port of 18760–18769 on 127.0.0.1;
-the extension's service worker connects to all of them, so every kleene that runs has the browser. The server
-takes a connection only from this extension (its `Origin`), so no web page can drive the browser through it.
+The browser is built into kleene and deferred: the model finds its tools with `tool_search`, and only then does
+kleene listen on the first free port of 18760–18769 on 127.0.0.1. The extension's service worker connects to all
+of them, so every kleene that uses the browser has it. kleene takes a connection only from this extension (its
+`Origin`), so no web page can drive the browser through it.
 
 Tools (kleene names them `browser__<tool>`): `tabs`, `open`, `navigate`, `read`, `find`, `click`, `type`,
 `press`, `scroll`, `screenshot`, `wait`, `javascript`, `close`. Reading tools run without asking; the others are
