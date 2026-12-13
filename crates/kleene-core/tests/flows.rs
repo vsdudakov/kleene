@@ -269,6 +269,10 @@ fn a_review_that_was_to_be_posted_and_could_not_be_is_not_done_and_keeps_its_rep
 
 /// A `gh` of the test's own, first on `PATH`: a pull request `acme/api#7` that changes `price.rs`, a root
 /// `AGENTS.md` at its base, and `pr comment` that keeps the body it was given in `posted.md` beside it.
+/// Held by a test while its `gh` is first on `PATH`: `PATH` is the process's, and two tests that each put their
+/// own `gh` first at once would run each other's.
+static ON_PATH: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn fake_gh() -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     let script = r#"#!/bin/sh
@@ -290,6 +294,7 @@ esac
 
 #[test]
 fn a_review_given_is_posted_when_asked_after_it_without_reviewing_again() {
+    let _on_path = ON_PATH.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let gh = fake_gh();
     let path = std::env::var("PATH").unwrap_or_default();
     // SAFETY: only prepends a folder holding `gh` alone; other tests' programs are still found.
@@ -550,6 +555,7 @@ fn a_message_typed_while_the_run_works_is_read_by_its_next_model_call() {
 
 #[test]
 fn and_post_a_comment_typed_while_a_review_works_posts_it_when_it_is_done() {
+    let _on_path = ON_PATH.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let gh = fake_gh();
     let path = std::env::var("PATH").unwrap_or_default();
     // SAFETY: only prepends a folder holding `gh` alone; other tests' programs are still found.

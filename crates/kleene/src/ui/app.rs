@@ -242,10 +242,12 @@ impl App {
         }
         let task = format!("{text}\n\n[{}]", voice::talk::SPOKEN);
         if self.ui.entry(main).or_default().busy.is_some() {
-            // (The run at work is not this request's: marked as the voice's now,
-            // a typed run's result was said and the dictated one's, later, was not.)
-            let waiting = Queued { text: task, display: text.to_string(), dictated: true };
-            self.ui.entry(main).or_default().queued.push(waiting);
+            // As a typed message: what is said while it works goes to the run in progress, which reads it at its
+            // next step. The person speaks to that run now, so how it ends is said.
+            self.voice_turn = true;
+            self.voice_agent = Some(main);
+            self.print(&render::user(text))?;
+            self.agents.send(main, Command::Add { text: task });
             return Ok(());
         }
         self.voice_turn = true;
@@ -1341,19 +1343,14 @@ mod tests {
     }
 
     #[test]
-    fn a_dictated_request_that_waits_makes_its_own_run_the_voice_s_not_the_one_at_work() {
+    fn a_dictated_message_while_it_works_goes_to_the_run_at_work_and_its_end_is_said() {
         let tmp = tempfile::tempdir().unwrap();
         let mut app = app(tmp.path());
-        let main = app.main;
         app.here().busy = Some(Busy::new());
-        app.voice_prompt("", "what is left to do").unwrap();
-        assert!(!app.voice_turn, "the run at work was typed: its result is not the voice's to say");
-        assert!(app.here().queued[0].dictated);
-        assert_eq!(app.here().queued[0].display, "what is left to do");
-        app.on_core(main, &Event::RunFinished { result: result() }).unwrap();
-        assert!(app.here().queued.is_empty() && app.here().busy.is_some(), "the dictated request started");
-        assert!(app.voice_turn, "and how it ends is said");
-        assert_eq!(app.voice_agent, Some(main));
+        app.voice_prompt("", "and fix the tests too").unwrap();
+        assert!(app.here().queued.is_empty(), "not kept for after the run: the run reads it at its next step");
+        assert!(app.here().busy.is_some(), "the same run goes on");
+        assert!(app.voice_turn && app.voice_agent == Some(app.main), "the person speaks to it now");
     }
 
     #[test]

@@ -472,7 +472,9 @@ mod tests {
 
     #[test]
     fn a_call_goes_to_the_extension_and_its_answer_comes_back_and_a_page_cannot_connect() {
-        let (listener, port) = listen().expect("a free port");
+        // (Any free port: the extension's own may be held by every kleene that runs on this computer.)
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
         let link = Link::default();
         let (send, answers) = mpsc::channel();
         {

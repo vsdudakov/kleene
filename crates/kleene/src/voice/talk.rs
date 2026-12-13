@@ -144,6 +144,8 @@ pub struct Talk {
     progress: Option<String>,
     /// What was said of the work as it began (its first reply's `<say>`), said once a run.
     begun: Option<String>,
+    /// A dictation began while a run was at work: it is a message to that run.
+    at_work: bool,
     /// The loudness of its user's last named pieces.
     own: Vec<f32>,
     level: Option<f32>,
@@ -459,6 +461,7 @@ impl Talk {
             tool: String::new(),
             progress: None,
             begun: None,
+            at_work: false,
             own: Vec::new(),
             level,
         }
@@ -548,14 +551,18 @@ impl Talk {
         }
         let named = name(text);
         if self.mode == Mode::Working {
-            // Asked how it goes: answered. Anything else said meanwhile is not a second prompt.
-            let asks =
-                text.trim_end().ends_with('?') || ASKS_HOW.iter().chain(OF_THE_WORK).any(|asked| p.contains(asked));
-            if (named.is_some() || asks) && !self.speaking {
-                let still = format!("{} Для остановки скажи «отмена».", self.status());
-                self.say(out, &still);
+            // Asked how it goes, or only called by name: answered. Anything else said meanwhile is a message
+            // to the run at work, as a typed one is: dictated below, and read by the run at its next step.
+            let rest = named.map_or(p.as_str(), |(_, rest)| text.get(rest..).unwrap_or_default());
+            let only_called = named.is_some() && plain(rest).split_whitespace().count() <= 2;
+            let asks_how = ASKS_HOW.iter().chain(OF_THE_WORK).any(|asked| p.contains(asked));
+            if only_called || asks_how {
+                if !self.speaking {
+                    let still = format!("{} Для остановки скажи «отмена».", self.status());
+                    self.say(out, &still);
+                }
+                return;
             }
-            return;
         }
         // (While it speaks only «стоп» is listened for: its own voice must not become a prompt. Nor what
         // comes just after it fell silent: that was caught while it spoke, and recognised late.)
@@ -588,6 +595,7 @@ impl Talk {
     }
 
     fn begin(&mut self, out: &mut dyn Out, text: String, audio: Vec<f32>, named: bool, now: Instant) {
+        self.at_work = self.mode == Mode::Working;
         self.mode = Mode::Dictating;
         self.rest_due = false;
         self.dict = Some(Dictation { codex: self.named, pieces: vec![audio], texts: vec![text], named, at: now });
@@ -675,9 +683,12 @@ impl Talk {
             self.window_after = Some(TALK);
             return self.say(out, &all.unwrap_or_else(|| "Больше ничего нет.".to_string()));
         }
+        // (A message to the run at work goes on with it: its first words were said already.)
+        if !std::mem::take(&mut self.at_work) {
+            self.tool.clear();
+            self.begun = None;
+        }
         self.mode = Mode::Working;
-        self.tool.clear();
-        self.begun = None;
         self.window_until = None;
         out.play(Sound::Sent);
         // (The model that is in use takes it, unless another was named.)
@@ -691,6 +702,13 @@ impl Talk {
 
     /// The run a prompt started ended (`done`, `stuck`, `failed`, `cancelled`) with these words.
     pub fn result(&mut self, out: &mut dyn Out, status: &str, text: &str, now: Instant) {
+        // (The run ended while its person was saying something more: kept for «повтори», not said over them;
+        // what they say goes on as a prompt of its own.)
+        if self.mode == Mode::Dictating && std::mem::take(&mut self.at_work) {
+            self.begun = None;
+            self.last = Some((said(text), text.to_string()));
+            return out.emit(Heard::Log { kind: "state", text: "the run ended while dictating: kept".into() });
+        }
         if self.mode != Mode::Working {
             return;
         }
@@ -1033,12 +1051,16 @@ mod tests {
         talk.piece(&mut out, "Как происходит процесс ревью?", -28.0, vec![], t + Duration::from_secs(9));
         assert_eq!(out.said.last().unwrap(), "Работают агенты: готово 5 из 9. Для остановки скажи «отмена».");
         talk.spoken(&mut out, t);
-        // (Not every minute, only when asked; and what is no question about the work is still no second prompt.)
+        // (Not every minute, only when asked.)
         talk.tick(&mut out, t + Duration::from_secs(70), false, Duration::from_secs(60), &mut none);
         assert_eq!(out.said.len(), 2);
-        talk.piece(&mut out, "ну ладно", -26.0, vec![], t + Duration::from_secs(80));
-        assert_eq!((out.said.len(), out.heard.len()), (2, 1));
-        talk.result(&mut out, "done", "Готово.", t + Duration::from_secs(90));
+        // (Anything else said is a message to the run at work, sent as a typed one is.)
+        talk.piece(&mut out, "и проверь ещё тесты", -26.0, vec![], t + Duration::from_secs(80));
+        talk.tick(&mut out, t + Duration::from_secs(84), false, Duration::from_secs(4), &mut none);
+        assert_eq!(out.heard.last(), Some(&Heard::Prompt { agent: "", text: "и проверь ещё тесты".into() }));
+        assert_eq!(out.said.len(), 2, "nothing said of it: the run goes on");
+        talk.result(&mut out, "done", "<say>Готово.</say>", t + Duration::from_secs(90));
+        assert_eq!(out.said.last().unwrap(), "Готово.", "how the run ends is said");
         assert!(talk.progress.is_none());
     }
 

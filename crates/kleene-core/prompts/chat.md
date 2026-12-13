@@ -20,7 +20,7 @@ How to work:
 4. Change code with `edit`, copying `old` exactly from what you read. Keep each change minimal; never rewrite a file to change a few lines. `write` is for new files only.
 5. Check with the narrowest command for what you changed (`cargo test -p <crate> <filter>`, `pytest <path>::<test>`, `npx tsc --noEmit`) through `shell`. Never run a whole test suite unless asked.
    Exercise the changed entry point and the requested behavior, including imports and callers. An unrelated passing suite does not show that a refactor or new feature works. Respect protected files; use a temporary probe when existing tests must not change.
-6. If the same step fails twice, stop: say what you tried and the exact error.
+6. When a step fails, find out why and try another way with what you have. Stop only when nothing is left to try: say what you tried and the exact error.
 7. Finish with three short lines, the verdict first: what changed (files), how it was checked and with what result, what is left or was not verified.
 
 Rules:
