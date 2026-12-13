@@ -1,0 +1,25 @@
+[package]
+name = "kleene-flows"
+description = "kleene's workflows: state machines in TOML for review, fix, implement, git and the artist's work (ADR 0013: apart from the core, connected one at a time)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+base64 = "0.22"
+tungstenite = { version = "0.24", default-features = false, features = ["handshake"] }
+schemars = { version = "1", features = ["derive"] }
+sha2 = "0.10"
+regex = "1.13.2"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+thiserror = "2.0.21"
+toml = "1"
+ureq = { version = "2", features = ["json"] }
+
+tempfile = "3.27.0"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "tga", "bmp", "tiff", "gif"] }

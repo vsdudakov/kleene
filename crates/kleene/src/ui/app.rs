@@ -1,6 +1,7 @@
 //! The interactive app: the input, the agent being viewed, the tray of
 //! background agents, and what their events print.
 
+use super::core::{AgentId, AgentStatus, Agents, Answer, Command, MAIN_ID};
 use super::frame::{self, Busy, Permission};
 use super::input::Editor;
 use super::live::Live;
@@ -13,11 +14,9 @@ use crate::voice::{self, Allow, Heard, Voice};
 use anyhow::Result;
 use crossterm::event::{self, Event as TermEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use crossterm::terminal;
-use kleene_core::Mode;
-use kleene_core::agents::{AgentId, AgentStatus, Agents, name_of};
-use kleene_core::events::{Answer, Command, Event, Phase, Tone};
+use kleene_core::events::Mode;
+use kleene_core::events::{Event, Phase, Tone};
 use kleene_core::model::Effort;
-use kleene_core::session::{AUTO, CHAT};
 use std::collections::HashMap;
 use std::io::{self, Stdout, Write};
 use std::time::{Duration, Instant};
@@ -82,11 +81,6 @@ pub struct App {
     root: std::path::PathBuf,
     /// The project's files, read at the first `@`.
     files: Option<Vec<String>>,
-    /// Custom commands from `.kleene/commands/` and the user's.
-    custom: Vec<kleene_core::commands::CustomCommand>,
-    /// Runs of the main conversation that went on in the background: what
-    /// they end with is shown in the main conversation.
-    backgrounded: std::collections::HashSet<AgentId>,
     /// Where the voice keeps what it needs, and the voice while it is on.
     voice_setup: Option<voice::Setup>,
     voice: Option<Voice>,
@@ -99,15 +93,8 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(
-        mut agents: Agents,
-        live: Live,
-        mode: Mode,
-        effort: Effort,
-        root: std::path::PathBuf,
-        custom: Vec<kleene_core::commands::CustomCommand>,
-    ) -> App {
-        let main = agents.add(MAIN, None);
+    pub fn new(agents: Agents, live: Live, mode: Mode, effort: Effort, root: std::path::PathBuf) -> App {
+        let main = MAIN_ID;
         App {
             agents,
             ui: HashMap::new(),
@@ -131,8 +118,6 @@ impl App {
             search: None,
             root,
             files: None,
-            custom,
-            backgrounded: std::collections::HashSet::new(),
             voice_setup: None,
             voice: None,
             voice_turn: false,
@@ -176,8 +161,8 @@ impl App {
                     _ => {}
                 },
                 Heard::Prompt { agent, text } => self.voice_prompt(agent, &text)?,
-                Heard::Stop => self.agents.cancel(self.main),
-                Heard::Fresh => self.agents.send(self.main, Command::Clear),
+                Heard::Stop => self.agents.cancel(MAIN_ID),
+                Heard::Fresh => self.agents.send(Command::Clear),
                 Heard::Answer { id, allow } => {
                     let main = self.main;
                     let Some(ui) = self.ui.get_mut(&main) else { continue };
@@ -193,7 +178,7 @@ impl App {
                         Allow::Always => Answer::Always,
                         Allow::No => Answer::No { say: None },
                     };
-                    self.agents.send(main, Command::Answer { id, answer });
+                    self.agents.send(Command::Answer { id, answer });
                 }
                 Heard::Gone(why) => {
                     self.voice = None;
@@ -216,20 +201,15 @@ impl App {
             if let Some(b) = &mut self.ui.entry(main).or_default().busy {
                 b.answered();
             }
-            self.agents.send(main, Command::Answer { id, answer: Answer::Text { text: text.to_string() } });
+            self.agents.send(Command::Answer { id, answer: Answer::Text { text: text.to_string() } });
             return Ok(());
         }
         if let Some(model) = voice::model_for(agent, &self.model) {
             self.model.clone_from(&model);
-            self.agents.send(main, Command::SetModel { model });
+            self.agents.send(Command::SetModel { model });
         }
         // (Asked how it goes while agents work in the background: kleene knows, the model does not.)
-        let working = self
-            .agents
-            .list()
-            .iter()
-            .filter(|a| a.id != main && matches!(a.status, AgentStatus::Running | AgentStatus::Queued))
-            .count();
+        let working = self.agents.list().iter().filter(|a| a.id != main && a.status.is_active()).count();
         if working > 0 && voice::talk::asks_how(text) && self.ui.entry(main).or_default().busy.is_none() {
             self.print(&render::user(text))?;
             let answer = voice::talk::background(working);
@@ -247,7 +227,7 @@ impl App {
             self.voice_turn = true;
             self.voice_agent = Some(main);
             self.print(&render::user(text))?;
-            self.agents.send(main, Command::Add { text: task });
+            self.agents.send(Command::Add { text: task });
             return Ok(());
         }
         self.voice_turn = true;
@@ -259,7 +239,7 @@ impl App {
         let ui = self.ui.entry(main).or_default();
         ui.busy = Some(Busy::new());
         ui.last_task.clone_from(&task);
-        self.agents.run(main, AUTO, &task);
+        self.agents.run(&task);
         Ok(())
     }
 
@@ -273,19 +253,13 @@ impl App {
                 let effect = serde_json::to_value(effect).ok().and_then(|v| v.as_str().map(String::from));
                 voice.ask(*id, title, effect.as_deref().unwrap_or_default());
             }
-            Event::PersonAsked { question, .. } if self.voice_turn => voice.result("done", question),
-            Event::RunFinished { result } if self.voice_turn => {
+            Event::TurnFinished { result } if self.voice_turn => {
                 self.voice_turn = false;
-                if result.flow == "aside" {
-                    return voice.aside();
-                }
-                let text = [&result.answer, &result.summary]
-                    .into_iter()
-                    .find(|t| !t.trim().is_empty())
-                    .cloned()
+                let text = Some(result.answer.clone())
+                    .filter(|t| !t.trim().is_empty())
                     .or_else(|| result.reason.clone())
                     .unwrap_or_default();
-                voice.result(result.status.word(), &text);
+                voice.result(status_word(result), &text);
             }
             _ => {}
         }
@@ -328,11 +302,7 @@ impl App {
                 self.draw()?;
             }
         }
-        for a in self.agents.list() {
-            if a.status.is_active() {
-                self.agents.cancel(a.id);
-            }
-        }
+        self.agents.shutdown();
         self.live.clear(&mut self.out)?;
         self.out.flush()?;
         Ok(())
@@ -340,24 +310,23 @@ impl App {
 
     /// A command for the main conversation (resuming a kept one, say).
     pub fn send_main(&mut self, command: Command) {
-        self.agents.send(self.main, command);
+        self.agents.send(command);
     }
 
     /// Check in the background so a missing tunnel never freezes the editor.
-    pub fn check_connection(&mut self, endpoint: kleene_core::Endpoint) {
+    pub fn check_connection(&mut self, model: String, base_url: String) {
         let (tx, rx) = std::sync::mpsc::channel();
         self.connection = Some(rx);
         self.flash("Checking model connection…");
         std::thread::spawn(move || {
-            let event = match kleene_core::model::served(&endpoint.base_url, &endpoint.model) {
-                Ok((place, models)) if models.contains(&endpoint.model) => {
-                    Event::Note { tone: Tone::Info, text: format!("Connected to {place} · {}", endpoint.model) }
+            let event = match kleene_core::model::served(&base_url, &model) {
+                Ok((place, models)) if models.contains(&model) => {
+                    Event::Note { tone: Tone::Info, text: format!("Connected to {place} · {model}") }
                 }
                 Ok((place, models)) => Event::Note {
                     tone: Tone::Warning,
                     text: format!(
-                        "Connected to {place}, but model {} is not listed. Served: {}. Use /model <name> to switch.",
-                        endpoint.model,
+                        "Connected to {place}, but model {model} is not listed. Served: {}. Use /model <name> to switch.",
                         models.join(", ")
                     ),
                 },
@@ -444,23 +413,12 @@ impl App {
         }
         // (The agents a dictated request was handed out to: how many are done is what the voice says of it.)
         if self.voice_turn
-            && matches!(e, Event::RunFinished { .. } | Event::Delegated { .. })
+            && matches!(e, Event::TurnFinished { .. })
             && let (Some(voice), Some(asked)) = (&self.voice, self.voice_agent)
         {
             let list = self.agents.list();
             let mine: Vec<_> = list.iter().filter(|a| a.parent == Some(asked)).collect();
-            let at_work = mine
-                .iter()
-                .filter(|a| {
-                    matches!(
-                        a.status,
-                        AgentStatus::Running
-                            | AgentStatus::Queued
-                            | AgentStatus::WaitingForYou
-                            | AgentStatus::WaitingForLease
-                    )
-                })
-                .count();
+            let at_work = mine.iter().filter(|a| a.status.is_active()).count();
             let done = mine.len() - at_work;
             voice.progress((!mine.is_empty()).then(|| voice::talk::agents_progress(done, mine.len())));
         }
@@ -481,32 +439,15 @@ impl App {
         } else {
             self.notify(id, e)?;
         }
-        // A run of the main conversation that hands out agents goes on in
-        // the background, so the conversation stays free while they work.
-        if id == self.main && matches!(e, Event::Delegated { .. }) {
-            self.background_main()?;
-        }
         // (No server to work with, and an agent on this computer that can: said where the failure is.
         // A person typed `claude` as a request, twice, to a server that was not there.)
-        if let Event::RunFinished { result } = e
+        if let Event::TurnFinished { result } = e
             && id == self.main
             && result.reason.as_deref().is_some_and(|r| r.starts_with("Cannot reach model server"))
             && kleene_core::model::cli::parse(&self.model).is_none()
             && let Some(hint) = agents_hint(&on_this_computer())
         {
             self.print(&render::event(&Event::Note { tone: Tone::Info, text: hint.trim().into() }, self.options()))?;
-        }
-        if let Event::RunFinished { result } = e
-            && self.backgrounded.remove(&id)
-            && self.view == self.main
-        {
-            let name = self.name(id);
-            let mut lines = vec![rule(&format!("background: {name}"))];
-            if !result.answer.trim().is_empty() {
-                lines.extend(render::event(&Event::Answer { text: result.answer.clone() }, self.options()));
-            }
-            lines.extend(render::event(e, self.options()));
-            self.print(&lines)?;
         }
         let free = self.ui.get(&id).is_some_and(|u| u.busy.is_none());
         if free && let Some(next) = self.ui.get_mut(&id).filter(|u| !u.queued.is_empty()).map(|u| u.queued.remove(0)) {
@@ -528,24 +469,22 @@ impl App {
     fn notify(&mut self, id: AgentId, e: &Event) -> Result<()> {
         let name = self.name(id);
         match e {
-            Event::PermissionAsked { .. } | Event::PersonAsked { .. } => {
+            Event::PermissionAsked { .. } => {
                 self.flash(&format!("agent {name} needs you — ↓ to answer"));
             }
-            // Shown in full in the main conversation (see `on_core`).
-            Event::RunFinished { .. } if self.backgrounded.contains(&id) && self.view == self.main => {}
-            Event::RunFinished { result } => {
+            Event::TurnFinished { result } => {
                 // (One that is done leaves the tray: there is nothing below to open.)
-                let hint = if result.status == kleene_core::Status::Done { "" } else { " — ↓ to inspect" };
+                let hint = if result.status == kleene_core::events::Status::Done { "" } else { " — ↓ to inspect" };
                 let text = format!(
                     "Agent \"{name}\" {} · {:.1}s{hint}",
-                    result.status.word(),
+                    status_word(result),
                     result.stats.elapsed_ms as f64 / 1000.0
                 );
                 self.print(&render::event(
                     &Event::Note { tone: kleene_core::events::Tone::Info, text },
                     self.options(),
                 ))?;
-                self.flash(&format!("agent {name}: {} — ↓ to see it", result.status.word()));
+                self.flash(&format!("agent {name}: {} — ↓ to see it", status_word(result)));
             }
             _ => {}
         }
@@ -595,7 +534,6 @@ impl App {
             KeyCode::Char('c') if ctrl => self.on_ctrl_c(),
             KeyCode::Char('d') if ctrl && self.editor.is_empty() => self.quit = true,
             KeyCode::Char('d') if ctrl => self.editor.delete(),
-            KeyCode::Char('b') if ctrl => self.send_to_background()?,
             KeyCode::Char('r') if ctrl => self.search_history(),
             KeyCode::Char('s') if ctrl => match self.editor.stash() {
                 Some(true) => self.flash("Prompt stashed: ctrl+s on an empty prompt brings it back"),
@@ -650,7 +588,7 @@ impl App {
                 if !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER) =>
             {
                 if c == '@' && self.files.is_none() {
-                    self.files = Some(kleene_core::code_index::project_files(&self.root));
+                    self.files = Some(kleene_core::tools::search::project_files(&self.root));
                 }
                 self.help = false;
                 self.popup = Some(0);
@@ -697,9 +635,7 @@ impl App {
 
     fn cycle_mode(&mut self) {
         self.mode = self.mode.cycled();
-        for a in self.agents.list() {
-            self.agents.send(a.id, Command::SetMode { mode: self.mode });
-        }
+        self.agents.send(Command::SetMode { mode: self.mode });
     }
 
     fn tray_len(&self) -> usize {
@@ -758,38 +694,6 @@ impl App {
         self.print(&lines)
     }
 
-    /// Ctrl+B: the running turn goes on as a background agent, and a new
-    /// main conversation takes its place.
-    fn send_to_background(&mut self) -> Result<()> {
-        if self.view != self.main || self.ui.get(&self.main).is_none_or(|u| u.busy.is_none()) {
-            self.flash("nothing running to send to the background");
-            return Ok(());
-        }
-        self.background_main()
-    }
-
-    /// The main conversation's run goes on as a background agent, and a new
-    /// main agent continues the same conversation, starting what was queued.
-    fn background_main(&mut self) -> Result<()> {
-        let old = self.main;
-        let task = self.ui.get(&old).map(|u| u.last_task.clone()).unwrap_or_default();
-        self.agents.rename(old, &name_of(CHAT, &task));
-        self.main = self.agents.add_continuing(MAIN, old);
-        if self.view == old {
-            self.view = self.main;
-        }
-        self.backgrounded.insert(old);
-        let queued = self.ui.get_mut(&old).map(|u| std::mem::take(&mut u.queued)).unwrap_or_default();
-        self.ui.entry(self.main).or_default().queued = queued;
-        let name = self.name(old);
-        self.print(&[rule(&format!("sent to the background: {name} — ↓ to manage")), Line::default()])?;
-        let next = self.ui.get_mut(&self.main).filter(|u| !u.queued.is_empty()).map(|u| u.queued.remove(0));
-        if let Some(next) = next {
-            self.start_queued(self.main, &next)?;
-        }
-        Ok(())
-    }
-
     /// What the input could be completed to: commands after `/`, paths after `@`.
     fn suggestions(&self) -> Vec<(String, String)> {
         if self.popup.is_none() || self.editor.has_pastes() {
@@ -797,17 +701,7 @@ impl App {
         }
         let text = self.editor.text();
         if text.starts_with('/') {
-            let mut all = slash::suggestions(text);
-            let word = text.split_whitespace().next().unwrap_or(text);
-            if !text.contains(' ') {
-                all.extend(
-                    self.custom
-                        .iter()
-                        .filter(|c| format!("/{}", c.name).starts_with(word))
-                        .map(|c| (format!("/{}", c.name), c.description.clone())),
-                );
-            }
-            return all;
+            return slash::suggestions(text);
         }
         match (mentions::typed(text), &self.files) {
             (Some((_, query)), Some(files)) => mentions::fuzzy(files, query, MOST_SUGGESTIONS)
@@ -859,9 +753,7 @@ impl App {
             self.popup = None;
         } else if self.last_esc.is_some_and(|at| at.elapsed() < Duration::from_millis(800)) {
             self.last_esc = None;
-            if self.editor.is_empty() {
-                self.agents.send(self.view, Command::Rewind { turn: None, code: true, chat: true });
-            } else {
+            if !self.editor.is_empty() {
                 // (With text, as in Claude Code: it is cleared and kept in the history.)
                 self.editor.discard_to_history();
                 self.flash("Cleared: ↑ brings it back");
@@ -956,24 +848,23 @@ impl App {
             if let Some(b) = &mut self.here().busy {
                 b.answered();
             }
-            self.agents.send(self.view, Command::Answer { id, answer: Answer::Text { text } });
+            self.agents.send(Command::Answer { id, answer: Answer::Text { text } });
             return Ok(());
         }
         if let Some(command) = text.trim().strip_prefix('!') {
             self.print(&render::user(display.trim()))?;
-            self.agents.send(self.view, Command::Shell { command: command.trim().to_string() });
+            self.agents.send(Command::Shell { command: command.trim().to_string() });
             return Ok(());
         }
-        let plain = self.custom_command(&text).is_none() && slash::parse(&text).is_none();
+        let plain = slash::parse(&text).is_none();
         if self.here().busy.is_some() && plain {
             // As in Claude Code: a message typed while it works goes to the run in progress, which reads it
             // at its next step (and asks it next if it ends first).
             self.print(&render::user(&display))?;
-            self.agents.send(self.view, Command::Add { text: text.trim().to_string() });
+            self.agents.send(Command::Add { text: text.trim().to_string() });
             return Ok(());
         }
-        let starts_a_run = self.custom_command(&text).is_some()
-            || matches!(slash::parse(&text), None | Some(Parsed::Core(Command::Start { .. })));
+        let starts_a_run = matches!(slash::parse(&text), None | Some(Parsed::Core(Command::Start { .. })));
         if self.here().busy.is_some() && starts_a_run {
             // Shown above the input as queued; ↑ takes the last one back.
             self.here().queued.push(Queued { text, display, dictated: false });
@@ -984,12 +875,8 @@ impl App {
 
     /// Carries out a typed line for agent `id` (the one in view, or one whose queue it waited in).
     fn start_in(&mut self, id: AgentId, text: &str, display: &str) -> Result<()> {
-        let parsed = match self.custom_command(text) {
-            Some(start) => Some(Parsed::Core(start)),
-            None => slash::parse(text),
-        };
-        let command = match parsed {
-            None => Command::Start { flow: AUTO.into(), task: text.trim().to_string() },
+        let command = match slash::parse(text) {
+            None => Command::Start { task: text.trim().to_string() },
             Some(Parsed::Core(c)) => c,
             Some(Parsed::Help) => return self.print(&super::help_lines()),
             Some(Parsed::Agents) => return self.print(&self.agent_list()),
@@ -999,43 +886,30 @@ impl App {
                 return Ok(());
             }
             Some(Parsed::Usage(why)) => return self.say(&why),
-            Some(Parsed::Background(Command::Start { flow, task })) => {
-                let started = self.agents.start(&flow, &task, None);
-                let name = self.name(started);
-                return self.say(&format!("Started agent {name} in the background — ↓ to see it"));
+            Some(Parsed::Background(task)) => {
+                self.agents.start(&task);
+                return self.say("Started an agent in the background — ↓ to see it");
             }
-            Some(Parsed::Background(_)) => return Ok(()),
         };
         if id == self.view {
             self.print(&render::user(display.trim()))?;
         }
-        if let Command::Start { flow, task } = command {
+        if let Command::Start { task } = command {
             let ui = self.ui.entry(id).or_default();
             ui.busy = Some(Busy::new());
             ui.last_task.clone_from(&task);
-            self.agents.run(id, &flow, &task);
+            self.agents.run(&task);
         } else {
-            self.agents.send(id, command);
+            self.agents.send(command);
         }
         Ok(())
-    }
-
-    /// A typed `/name args` as the start of the custom command `name`.
-    fn custom_command(&self, text: &str) -> Option<Command> {
-        let rest = text.trim().strip_prefix('/')?;
-        let (name, args) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
-        let c = self.custom.iter().find(|c| c.name == name)?;
-        Some(Command::Start { flow: c.flow.clone(), task: c.task(args) })
     }
 
     fn agent_list(&self) -> Vec<Line> {
         let infos = self.agents.list();
         let listed = tray::listed(&infos, self.main);
         if listed.is_empty() {
-            return vec![
-                Line::styled("  No agents. Start one with /bg <task> or /review &.", style::dim()),
-                Line::default(),
-            ];
+            return vec![Line::styled("  No agents. Start one with /bg <task>.", style::dim()), Line::default()];
         }
         let mut lines = vec![Line::styled("Agents", style::bold())];
         let columns = terminal::size().map_or(80, |(w, _)| usize::from(w)).saturating_sub(3);
@@ -1081,7 +955,18 @@ impl App {
         {
             voice.asked(p.id);
         }
-        self.agents.send(view, Command::Answer { id: p.id, answer });
+        self.agents.send(Command::Answer { id: p.id, answer });
+    }
+}
+
+/// How a turn ended, in a word.
+fn status_word(result: &kleene_core::events::TurnResult) -> &'static str {
+    use kleene_core::events::{Status, Stop};
+    match (result.status, result.stop) {
+        (Status::Done, _) => "done",
+        (Status::Stopped, Some(Stop::Cancelled)) => "cancelled",
+        (Status::Stopped, _) => "stopped",
+        (Status::Failed, _) => "failed",
     }
 }
 
@@ -1095,7 +980,7 @@ fn rule(title: &str) -> Line {
 /// Keeps an agent's live state in step with its events.
 fn track(ui: &mut AgentUi, e: &Event) {
     match e {
-        Event::RunStarted { .. } => {
+        Event::TurnStarted { .. } => {
             ui.tasks.clear();
             ui.busy.get_or_insert_with(Busy::new);
         }
@@ -1118,18 +1003,11 @@ fn track(ui: &mut AgentUi, e: &Event) {
                 b.tool = Some(title.clone());
             }
         }
-        Event::UnitsWaiting { count } => {
-            if let Some(b) = &mut ui.busy {
-                b.tool = Some(format!("Waiting for {count} background agents"));
-            }
-        }
         Event::ToolFinished { view, .. } => {
             if let Some(b) = &mut ui.busy {
                 b.tool = None;
             }
-            if let kleene_core::tools::ToolView::Checklist(items)
-            | kleene_core::tools::ToolView::Progress { items, .. } = view
-            {
+            if let kleene_core::tools::View::Checklist(items) = view {
                 ui.tasks.clone_from(items);
             }
         }
@@ -1146,13 +1024,7 @@ fn track(ui: &mut AgentUi, e: &Event) {
                 selected: 0,
             });
         }
-        Event::PersonAsked { id, question } => {
-            if let Some(b) = &mut ui.busy {
-                b.wait();
-            }
-            ui.person = Some((*id, question.clone()));
-        }
-        Event::RunFinished { .. } => {
+        Event::TurnFinished { .. } => {
             ui.effort = None;
             ui.busy = None;
             ui.permission = None;
@@ -1194,75 +1066,36 @@ mod tests {
     use super::*;
 
     fn app(root: &std::path::Path) -> App {
-        let config = kleene_core::Config {
-            general_agent: true,
-            without: Vec::new(),
+        let setup = kleene_core::chat::Setup {
             root: root.into(),
-            languages: std::sync::Arc::new(kleene_core::languages::Registry::default()),
-            endpoint: kleene_core::Endpoint { base_url: "http://127.0.0.1:9/v1".into(), model: "test".into() },
+            model: "test".into(),
+            base_url: "http://127.0.0.1:9/v1".into(),
             effort: Effort::Medium,
-            budget: kleene_core::budget::Budget::default(),
-            limits: kleene_core::Limits::default(),
-            memory: kleene_core::memory::MemoryDirs::for_project(&root.join("home"), root),
-            flow_dirs: Vec::new(),
-            runs_dir: None,
-            sessions_dir: None,
-            command_dirs: Vec::new(),
-            settings_files: Vec::new(),
-            check: None,
-            protect: Vec::new(),
             mode: Mode::Ask,
+            budget: kleene_core::budget::Budget::default(),
+            settings_files: Vec::new(),
             instructions: Vec::new(),
+            sessions_dir: None,
             sandbox: None,
-            samples: None,
-            scratch_dir: None,
-            web: false,
-            replay_reasoning: false,
-            max_agents: 1,
-            reviewer: None,
-            split: kleene_core::config::SplitConfig::default(),
+            servers: Vec::new(),
         };
-        let shared = kleene_core::Shared::new(&config);
-        App::new(Agents::new(config, shared), Live::inline(), Mode::Ask, Effort::Medium, root.into(), Vec::new())
+        App::new(Agents::new(setup), Live::inline(), Mode::Ask, Effort::Medium, root.into())
     }
 
     fn typed(text: &str, display: &str) -> Queued {
         Queued { text: text.into(), display: display.into(), dictated: false }
     }
 
-    fn result() -> kleene_core::RunResult {
-        kleene_core::RunResult {
+    fn result() -> kleene_core::events::TurnResult {
+        kleene_core::events::TurnResult {
+            turn: "1".into(),
+            status: kleene_core::events::Status::Done,
             stop: None,
-            run: "test".into(),
-            flow: "review".into(),
-            status: kleene_core::Status::Done,
             reason: None,
-            summary: String::new(),
             answer: String::new(),
-            findings: None,
-            checks: Vec::new(),
-            patch: None,
             files_changed: Vec::new(),
             stats: kleene_core::events::Stats::default(),
-            before: std::collections::BTreeMap::default(),
         }
-    }
-
-    #[test]
-    fn a_main_run_that_hands_out_agents_goes_to_the_background_and_frees_the_conversation() {
-        let tmp = tempfile::tempdir().unwrap();
-        let mut app = app(tmp.path());
-        let old = app.main;
-        app.here().busy = Some(Busy::new());
-        app.here().last_task = "how does export work".into();
-        app.here().queued.push(typed("what are the agents doing?", "what are the agents doing?"));
-        app.on_core(old, &Event::Delegated { id: 1, units: Vec::new() }).unwrap();
-        assert_ne!(app.main, old, "a new main agent continues the conversation");
-        assert_eq!(app.view, app.main);
-        assert!(app.backgrounded.contains(&old));
-        assert!(app.ui[&old].queued.is_empty(), "what was queued moved to the new main");
-        assert!(app.ui[&app.main].busy.is_some(), "and started there at once");
-        assert!(app.name(old).contains("how does export work"), "{}", app.name(old));
     }
 
     #[test]
@@ -1282,7 +1115,7 @@ mod tests {
     fn footer_follows_the_visible_agents_actual_effort_and_restores_the_default() {
         let tmp = tempfile::tempdir().unwrap();
         let mut app = app(tmp.path());
-        let other = app.agents.add("other", None);
+        let other = 1;
         track(app.ui.entry(app.main).or_default(), &Event::ModelStarted { effort: Effort::Max });
         track(app.ui.entry(other).or_default(), &Event::ModelStarted { effort: Effort::Low });
         assert_eq!(app.view().effort, Effort::Max);
@@ -1291,7 +1124,7 @@ mod tests {
         app.view = app.main;
         track(app.here(), &Event::ModelStarted { effort: Effort::None });
         assert_eq!(app.view().effort, Effort::None);
-        track(app.here(), &Event::RunFinished { result: result() });
+        track(app.here(), &Event::TurnFinished { result: result() });
         assert_eq!(app.view().effort, Effort::Medium);
         assert_eq!(app.ui[&other].effort, Some(Effort::Low));
     }
@@ -1310,19 +1143,13 @@ mod tests {
     }
 
     #[test]
-    fn custom_commands_wait_for_the_current_turn() {
+    fn a_workflow_command_waits_for_the_current_turn() {
         let tmp = tempfile::tempdir().unwrap();
         let mut app = app(tmp.path());
-        app.custom.push(kleene_core::commands::CustomCommand {
-            name: "inspect".into(),
-            flow: "review".into(),
-            description: "inspect".into(),
-            template: "$ARGUMENTS".into(),
-        });
         app.here().busy = Some(Busy::new());
-        app.editor.insert("/inspect changes");
+        app.editor.insert("/review the parser");
         app.on_enter().unwrap();
-        assert_eq!(app.here().queued, [typed("/inspect changes", "/inspect changes")]);
+        assert_eq!(app.here().queued, [typed("/review the parser", "/review the parser")]);
     }
 
     #[test]

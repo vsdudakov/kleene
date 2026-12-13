@@ -1,8 +1,6 @@
 //! Running a program with a timeout and an interrupt: the one place that
 //! spawns processes (the check, `shell`, `ast-index`).
 
-pub mod probe;
-
 use crate::interrupt::Interrupt;
 use std::io::Read;
 use std::path::Path;

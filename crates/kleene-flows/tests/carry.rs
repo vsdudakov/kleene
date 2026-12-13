@@ -2,13 +2,13 @@
 //! own reason is carried on, once, by the general loop with the same gate; the person's, their rules' and
 //! the world's stops are not; done is taken on evidence, not on the agent's word.
 
-use kleene_core::budget::Budget;
-use kleene_core::code_index::{CodeIndex, Hit};
-use kleene_core::config::{Config, Endpoint, Limits, Mode};
-use kleene_core::events::{Answer, Event, Status};
-use kleene_core::memory::MemoryDirs;
-use kleene_core::model::{Delta, Effort, Model, ModelError, Reply, Request, ToolCall};
-use kleene_core::{Interrupt, Io, Session, StopKind};
+use kleene_flows::budget::Budget;
+use kleene_flows::code_index::{CodeIndex, Hit};
+use kleene_flows::config::{Config, Endpoint, Limits, Mode};
+use kleene_flows::events::{Answer, Event, Status};
+use kleene_flows::memory::MemoryDirs;
+use kleene_flows::model::{Delta, Effort, Model, ModelError, Reply, Request, ToolCall};
+use kleene_flows::{Interrupt, Io, Session, StopKind};
 use serde_json::json;
 use std::fs;
 use std::path::Path;
@@ -212,7 +212,7 @@ to = "stuck"
         general_agent: true,
         without: Vec::new(),
         root: root.to_path_buf(),
-        languages: std::sync::Arc::new(kleene_core::languages::Registry::default()),
+        languages: std::sync::Arc::new(kleene_flows::languages::Registry::default()),
         endpoint: Endpoint { base_url: "http://127.0.0.1:9".into(), model: "scripted".into() },
         effort: Effort::Medium,
         budget: Budget::default(),
@@ -223,7 +223,7 @@ to = "stuck"
         check: Some(check.into()),
         protect: Vec::new(),
         mode: Mode::Ask,
-        split: kleene_core::config::SplitConfig::default(),
+        split: kleene_flows::config::SplitConfig::default(),
         instructions: Vec::new(),
         sessions_dir: None,
         settings_files: Vec::new(),
@@ -253,7 +253,7 @@ fn run(
     mode: Mode,
     answer: Answer,
     limits: Limits,
-) -> (kleene_core::RunResult, Recorder, Vec<&'static str>, tempfile::TempDir) {
+) -> (kleene_flows::RunResult, Recorder, Vec<&'static str>, tempfile::TempDir) {
     run_as("fix", plan, mode, answer, limits)
 }
 
@@ -263,7 +263,7 @@ fn run_as(
     mode: Mode,
     answer: Answer,
     limits: Limits,
-) -> (kleene_core::RunResult, Recorder, Vec<&'static str>, tempfile::TempDir) {
+) -> (kleene_flows::RunResult, Recorder, Vec<&'static str>, tempfile::TempDir) {
     let tmp = tempfile::tempdir().unwrap();
     fs::write(tmp.path().join("value.txt"), "0").unwrap();
     let interrupt = Interrupt::default();
@@ -473,7 +473,7 @@ fn a_workflow_is_a_tool_the_general_agent_runs_and_reads_back() {
 }
 
 /// A request the agent does with the picture workflow as its helper, with `plan` and `limits`.
-fn with_a_helper(plan: Plan, limits: Limits) -> (kleene_core::RunResult, Recorder, Vec<&'static str>) {
+fn with_a_helper(plan: Plan, limits: Limits) -> (kleene_flows::RunResult, Recorder, Vec<&'static str>) {
     let tmp = tempfile::tempdir().unwrap();
     fs::write(tmp.path().join("value.txt"), "0").unwrap();
     let interrupt = Interrupt::default();

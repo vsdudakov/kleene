@@ -1,9 +1,9 @@
 //! Tool execution: permission gates, write leases, effects and diagnostics.
-use super::io::Asker;
 use super::model_step::tools_of;
 use super::{Engine, Run};
 use crate::events::Event;
 use crate::flow::ModelStep;
+use crate::gate::Asker;
 use crate::model::ToolCall;
 use crate::tools::{Effect, Outcome};
 use serde_json::Value;

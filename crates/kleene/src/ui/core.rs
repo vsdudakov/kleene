@@ -1,0 +1,306 @@
+//! The UI's view of the core: the main agent and the agents working in the background, each a row of the tray
+//! with its transcript and how it is doing.
+//!
+//! The core is one session ([`kleene_core::session`]). Its events are the main agent's; a background agent's come
+//! wrapped in `Event::Agent` under its number, which is its id here. The main agent is [`MAIN_ID`].
+//! The UI's [`Command`]s are the core's, and a few kleene answers here: a shell command typed with `!`, the models
+//! the endpoint serves.
+
+use kleene_core::chat::Setup;
+use kleene_core::events::{self, Event, Status, Stop, Tone};
+use kleene_core::session::{self, Handle};
+use std::collections::HashMap;
+use std::sync::mpsc;
+
+pub type AgentId = u32;
+/// The main agent.
+pub const MAIN_ID: AgentId = 0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AgentStatus {
+    /// Waits for a message.
+    Idle,
+    Running,
+    /// Waits for the person's answer.
+    WaitingForYou,
+    Done,
+    /// Stopped before it answered (a refusal, a limit).
+    Stuck,
+    Failed,
+    Cancelled,
+}
+
+impl AgentStatus {
+    pub fn is_active(self) -> bool {
+        matches!(self, AgentStatus::Running | AgentStatus::WaitingForYou)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct AgentInfo {
+    pub id: AgentId,
+    pub name: String,
+    pub status: AgentStatus,
+    /// The agent that started it: the main agent, for every background agent.
+    pub parent: Option<AgentId>,
+    /// When its turn began, while it works; how long it took, once it is done.
+    pub started: Option<std::time::Instant>,
+    pub elapsed: Option<std::time::Duration>,
+    pub model_calls: u64,
+    pub tokens_received: u64,
+}
+
+impl AgentInfo {
+    fn new(id: AgentId, name: String, parent: Option<AgentId>) -> AgentInfo {
+        AgentInfo {
+            id,
+            name,
+            status: AgentStatus::Idle,
+            parent,
+            started: None,
+            elapsed: None,
+            model_calls: 0,
+            tokens_received: 0,
+        }
+    }
+}
+
+/// The person's answer to a question: the core's, or words, which are a no with what they said.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Answer {
+    Yes,
+    Always,
+    No { say: Option<String> },
+    Text { text: String },
+}
+
+impl Answer {
+    fn core(self) -> events::Answer {
+        match self {
+            Answer::Yes => events::Answer::Yes,
+            Answer::Always => events::Answer::Always,
+            Answer::No { say } => events::Answer::No { say },
+            Answer::Text { text } => events::Answer::No { say: Some(text) },
+        }
+    }
+}
+
+/// What the UI asks for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Command {
+    /// A message for the agent.
+    Start {
+        task: String,
+    },
+    /// A message typed while the agent works: it takes it at its next step.
+    Add {
+        text: String,
+    },
+    Answer {
+        id: u64,
+        answer: Answer,
+    },
+    SetModel {
+        model: String,
+    },
+    SetEffort {
+        effort: kleene_core::model::Effort,
+    },
+    SetMode {
+        mode: events::Mode,
+    },
+    Clear,
+    Resume {
+        id: Option<String>,
+    },
+    ListSessions,
+    ShowPermissions,
+    /// The models the endpoint serves, as a note.
+    ListModels,
+    /// A command the person typed with `!`: run here, its output shown and given to the next message.
+    Shell {
+        command: String,
+    },
+}
+
+pub struct Agents {
+    handle: Handle,
+    infos: Vec<AgentInfo>,
+    transcripts: HashMap<AgentId, Vec<Event>>,
+    root: std::path::PathBuf,
+    base_url: String,
+    model: String,
+    /// The output of `!` commands, given to the next message.
+    shell: Vec<String>,
+    /// Notes kleene said itself, given at the next poll.
+    pending: Vec<Event>,
+    /// The `!` commands' outputs, from the threads they run on; and the stop of the one running.
+    shell_done: (mpsc::Sender<String>, mpsc::Receiver<String>),
+    shell_stop: kleene_core::Interrupt,
+}
+
+impl Agents {
+    pub fn new(setup: Setup) -> Agents {
+        let (root, base_url, model) = (setup.root.clone(), setup.base_url.clone(), setup.model.clone());
+        let main = AgentInfo::new(MAIN_ID, "main".into(), None);
+        Agents {
+            handle: session::spawn(setup),
+            infos: vec![main],
+            transcripts: HashMap::new(),
+            root,
+            base_url,
+            model,
+            shell: Vec::new(),
+            pending: Vec::new(),
+            shell_done: mpsc::channel(),
+            shell_stop: kleene_core::Interrupt::default(),
+        }
+    }
+
+    pub fn list(&self) -> Vec<AgentInfo> {
+        self.infos.clone()
+    }
+
+    pub fn info(&self, id: AgentId) -> Option<&AgentInfo> {
+        self.infos.iter().find(|a| a.id == id)
+    }
+
+    pub fn transcript(&self, id: AgentId) -> &[Event] {
+        self.transcripts.get(&id).map_or(&[], Vec::as_slice)
+    }
+
+    /// Starts a background agent on `task`; it appears when it begins.
+    pub fn start(&mut self, task: &str) {
+        let _ = self.handle.commands.send(events::Command::Background { task: task.into() });
+    }
+
+    /// A message for the main agent.
+    pub fn run(&mut self, task: &str) {
+        let text = if self.shell.is_empty() {
+            task.to_string()
+        } else {
+            format!("{}\n\n{task}", std::mem::take(&mut self.shell).join("\n\n"))
+        };
+        self.set(MAIN_ID, AgentStatus::Running);
+        let _ = self.handle.commands.send(events::Command::Say { text });
+    }
+
+    pub fn cancel(&mut self, id: AgentId) {
+        if id == MAIN_ID {
+            self.shell_stop.raise();
+        }
+        let command = if id == MAIN_ID { events::Command::Cancel } else { events::Command::StopAgent { agent: id } };
+        let _ = self.handle.commands.send(command);
+    }
+
+    pub fn shutdown(&mut self) {
+        let _ = self.handle.commands.send(events::Command::Shutdown);
+    }
+
+    /// A command; what kleene answers itself comes back as events of the main agent, at the next poll.
+    pub fn send(&mut self, command: Command) {
+        let core = match command {
+            Command::Start { task } => return self.run(&task),
+            Command::Add { text } => events::Command::Say { text },
+            Command::Answer { id, answer } => events::Command::Answer { id, answer: answer.core() },
+            Command::SetModel { model } => {
+                self.model.clone_from(&model);
+                events::Command::SetModel { model }
+            }
+            Command::SetEffort { effort } => events::Command::SetEffort { effort },
+            Command::SetMode { mode } => events::Command::SetMode { mode },
+            Command::Clear => events::Command::Clear,
+            Command::Resume { id } => events::Command::Resume { id },
+            Command::ListSessions => events::Command::ListSessions,
+            Command::ShowPermissions => events::Command::ShowPermissions,
+            Command::ListModels => return self.note(&models_note(&self.base_url, &self.model)),
+            Command::Shell { command } => return self.run_shell(&command),
+        };
+        let _ = self.handle.commands.send(core);
+    }
+
+    /// The events since the last look, each with the agent it is of.
+    pub fn poll(&mut self) -> Vec<(AgentId, Event)> {
+        while let Ok(text) = self.shell_done.1.try_recv() {
+            self.shell.push(format!("The person ran a command; its output:\n{text}"));
+            self.note(&text);
+        }
+        let mut out: Vec<(AgentId, Event)> = self.pending.drain(..).map(|e| (MAIN_ID, e)).collect();
+        while let Ok(event) = self.handle.events.try_recv() {
+            let (id, event) = match event {
+                Event::Agent { agent, event } => (agent, *event),
+                event => (MAIN_ID, event),
+            };
+            self.track(id, &event);
+            self.transcripts.entry(id).or_default().push(event.clone());
+            out.push((id, event));
+        }
+        out
+    }
+
+    fn track(&mut self, id: AgentId, event: &Event) {
+        if self.info(id).is_none() {
+            self.infos.push(AgentInfo::new(id, format!("agent {id}"), Some(MAIN_ID)));
+        }
+        if let Some(info) = self.infos.iter_mut().find(|a| a.id == id) {
+            match event {
+                Event::TurnStarted { .. } => (info.started, info.elapsed) = (Some(std::time::Instant::now()), None),
+                Event::ModelUsage { completion, .. } => {
+                    info.model_calls += 1;
+                    info.tokens_received += completion;
+                }
+                Event::TurnFinished { .. } => info.elapsed = info.started.map(|s| s.elapsed()),
+                _ => {}
+            }
+        }
+        let status = match event {
+            Event::TurnStarted { .. } | Event::ToolStarted { .. } | Event::ModelStarted { .. } => AgentStatus::Running,
+            Event::PermissionAsked { .. } => AgentStatus::WaitingForYou,
+            Event::TurnFinished { result } => match (result.status, result.stop) {
+                (Status::Done, _) if id == MAIN_ID => AgentStatus::Idle,
+                (Status::Done, _) => AgentStatus::Done,
+                (Status::Stopped, Some(Stop::Cancelled)) => AgentStatus::Cancelled,
+                (Status::Stopped, _) => AgentStatus::Stuck,
+                (Status::Failed, _) => AgentStatus::Failed,
+            },
+            _ => return,
+        };
+        self.set(id, status);
+    }
+
+    fn set(&mut self, id: AgentId, status: AgentStatus) {
+        if let Some(info) = self.infos.iter_mut().find(|a| a.id == id) {
+            info.status = status;
+        }
+    }
+
+    /// A note of the main agent's, as if the core had said it.
+    fn note(&mut self, text: &str) {
+        let event = Event::Note { tone: Tone::Info, text: text.into() };
+        self.transcripts.entry(MAIN_ID).or_default().push(event.clone());
+        self.pending.push(event);
+    }
+
+    /// Runs a `!` command on a thread of its own (the screen goes on); its output comes at a later poll. Esc stops
+    /// it.
+    fn run_shell(&mut self, command: &str) {
+        self.shell_stop = kleene_core::Interrupt::default();
+        let (stop, done) = (self.shell_stop.clone(), self.shell_done.0.clone());
+        let (command, cmd) = (command.to_string(), kleene_core::process::shell(command, &self.root));
+        std::thread::spawn(move || {
+            let text = match kleene_core::process::run(cmd, std::time::Duration::from_secs(120), &stop) {
+                Ok(out) => format!("$ {command}\n{}\n({})", out.text.trim_end(), out.status()),
+                Err(e) => format!("$ {command}\ncould not run it: {e}"),
+            };
+            let _ = done.send(text);
+        });
+    }
+}
+
+/// The models of the endpoint or the agent the model is, as a note.
+fn models_note(base_url: &str, model: &str) -> String {
+    match kleene_core::model::served(base_url, model) {
+        Ok((place, models)) => format!("{place}: {}", models.join(", ")),
+        Err(e) => format!("The models could not be listed: {e}"),
+    }
+}

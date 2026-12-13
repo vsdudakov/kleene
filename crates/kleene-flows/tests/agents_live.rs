@@ -8,9 +8,9 @@
 //! `KLEENE_LIVE_CLAUDE` and `KLEENE_LIVE_CODEX` name the models (`claude:haiku`
 //! and `codex` when unset).
 
-use kleene_core::Interrupt;
-use kleene_core::model::cli::CliModel;
-use kleene_core::model::{Effort, Model, Reply, Request};
+use kleene_flows::Interrupt;
+use kleene_flows::model::cli::CliModel;
+use kleene_flows::model::{Effort, Model, Reply, Request};
 use serde_json::{Value, json};
 
 fn model(variable: &str, usual: &str) -> CliModel {

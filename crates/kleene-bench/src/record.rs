@@ -1,6 +1,6 @@
 //! What one run of a task records, and the conditions of a whole benchmark.
 
-use kleene_core::Event;
+use kleene_core::events::Event;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -68,8 +68,8 @@ impl Metrics {
                     let name = title.split('(').next().unwrap_or(title).to_string();
                     *m.tool_calls.entry(name).or_default() += 1;
                 }
-                Event::RunFinished { result } if m.model_calls < result.stats.model_calls => {
-                    // Model calls a run counted without a usage event (samples asked at once).
+                Event::TurnFinished { result } if m.model_calls < result.stats.model_calls => {
+                    // Model calls a turn counted without a usage event.
                     m.model_calls = result.stats.model_calls;
                 }
                 _ => {}
@@ -146,7 +146,7 @@ pub struct Conditions {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kleene_core::tools::ToolView;
+    use kleene_core::tools::View as ToolView;
 
     #[test]
     fn metrics_add_up_slm_events() {

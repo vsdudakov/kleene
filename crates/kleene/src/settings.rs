@@ -1,11 +1,13 @@
-//! The core's configuration, built from the environment and the flags.
+//! What kleene is set up with, built from the flags, the environment and the settings files: the chat's
+//! [`Setup`] for the core, and the workflows' configuration for their MCP server (`kleene flows mcp`).
 //! This is the only place that reads the environment.
 
-use kleene_core::budget::Budget;
-use kleene_core::config::SplitConfig;
-use kleene_core::memory::MemoryDirs;
+use kleene_core::events::Mode;
 use kleene_core::model::Effort;
-use kleene_core::{Config, Endpoint, Limits, Mode};
+use kleene_flows::budget::Budget;
+use kleene_flows::config::SplitConfig;
+use kleene_flows::memory::MemoryDirs;
+use kleene_flows::{Config, Endpoint, Limits};
 use std::path::{Path, PathBuf};
 
 pub const DEFAULT_BASE_URL: &str = "http://127.0.0.1:18000/v1";
@@ -13,27 +15,16 @@ pub const DEFAULT_BASE_URL: &str = "http://127.0.0.1:18000/v1";
 /// OpenAI-compatible endpoint is named by the person (`KLEENE_MODEL`), never assumed.
 pub const DEFAULT_MODEL: &str = "codex";
 
-#[allow(clippy::struct_excessive_bools)]
+/// What the person chose on the command line.
 pub struct Choices {
-    pub limits: Limits,
     pub root: PathBuf,
     /// The model named on the command line, before the environment's.
     pub model: Option<String>,
-    /// The model that reviews a finished change, named on the command line; else `KLEENE_REVIEWER`.
-    pub reviewer: Option<String>,
     pub effort: Effort,
     pub context_tokens: usize,
-    pub check: Option<String>,
-    pub protect: Vec<String>,
     pub mode: Mode,
-    pub max_agents: usize,
-    pub write_branches: usize,
-    pub replay_reasoning: bool,
-    pub web: bool,
     pub sandbox: bool,
-    pub samples: Option<u32>,
-    /// Whether tasks may be split into parallel units.
-    pub split: bool,
+    pub web: bool,
 }
 
 /// The settings files, the later over the earlier: the person's, the one
@@ -53,13 +44,15 @@ fn files(home: &Path, root: &Path) -> Vec<PathBuf> {
 /// `KLEENE_MODE=ask`, or `"mode": "ask"` in a settings file. Otherwise they go ahead.
 pub fn asks(root: &Path) -> bool {
     let home = std::env::var_os("HOME").map_or_else(|| PathBuf::from("."), PathBuf::from);
-    let named = variable("MODE").or_else(|| kleene_core::config::named(&files(&home, root), "mode"));
+    let named = variable("MODE").or_else(|| kleene_flows::config::named(&files(&home, root), "mode"));
     named.is_some_and(|mode| mode.trim().eq_ignore_ascii_case("ask"))
 }
 
-pub fn config(choices: Choices) -> Config {
+/// The configuration the workflows' MCP server starts each call from: the person's settings and the project's,
+/// the model and the effort chosen (each call names the main agent's, which come first).
+pub fn flows_config(choices: &Choices) -> Config {
     let home = std::env::var_os("HOME").map_or_else(|| PathBuf::from("."), PathBuf::from);
-    let root = choices.root;
+    let root = choices.root.clone();
     // `KLEENE_SETTINGS` names one more settings file, read after the user's
     // and before the project's (which stays the one "don't ask again" writes to).
     let settings_files = files(&home, &root);
@@ -67,40 +60,106 @@ pub fn config(choices: Choices) -> Config {
     let named = |flag: Option<String>, variable_name: &str, key: &str| {
         flag.or_else(|| variable(variable_name))
             .filter(|name| !name.trim().is_empty())
-            .or_else(|| kleene_core::config::named(&settings_files, key))
+            .or_else(|| kleene_flows::config::named(&settings_files, key))
     };
-    let model = named(choices.model, "MODEL", "model").unwrap_or_else(|| DEFAULT_MODEL.into());
-    let reviewer = named(choices.reviewer, "REVIEWER", "reviewer");
+    let model = named(choices.model.clone(), "MODEL", "model").unwrap_or_else(|| DEFAULT_MODEL.into());
+    let reviewer = named(None, "REVIEWER", "reviewer");
     Config {
         general_agent: true,
-        without: variable("WITHOUT")
-            .map(|v| v.split(',').map(str::trim).filter(|n| !n.is_empty()).map(String::from).collect())
-            .unwrap_or_default(),
-        languages: std::sync::Arc::new(kleene_core::languages::Registry::default()),
+        without: Vec::new(),
+        languages: std::sync::Arc::new(kleene_flows::languages::Registry::default()),
         endpoint: Endpoint { base_url: variable("BASE_URL").unwrap_or_else(|| DEFAULT_BASE_URL.into()), model },
-        effort: choices.effort,
+        effort: choices.effort.to_string().parse().unwrap_or(kleene_flows::model::Effort::Medium),
         budget: Budget { context_tokens: choices.context_tokens, ..Budget::default() },
-        limits: choices.limits,
+        limits: Limits::default(),
         memory: MemoryDirs::for_project(&home, &root),
         flow_dirs: flow_dirs(&home, &root),
         runs_dir: Some(root.join(".kleene/runs")),
         sessions_dir: Some(root.join(".kleene/sessions")),
         command_dirs: vec![root.join(".kleene/commands"), home.join(".config/kleene/commands")],
         settings_files,
-        check: choices.check,
-        protect: choices.protect,
+        check: None,
+        protect: Vec::new(),
+        mode: serde_json::from_value(serde_json::to_value(choices.mode).unwrap_or_default()).unwrap_or_default(),
+        instructions: kleene_flows::instructions::candidates(
+            &git_root(&root).unwrap_or_else(|| root.clone()),
+            &root,
+            Some(&home.join(".config/kleene/AGENTS.md")),
+        ),
+        max_agents: 4,
+        reviewer,
+        scratch_dir: Some(std::env::temp_dir().join(format!("kleene-samples-{}", std::process::id()))),
+        replay_reasoning: false,
+        web: choices.web,
+        samples: None,
+        sandbox: choices.sandbox.then(|| kleene_flows::sandbox::Sandbox {
+            writable: [
+                root.clone(),
+                home.join(".cargo"),
+                home.join(".npm"),
+                home.join("Library/Caches"),
+                home.join(".cache"),
+            ]
+            .into_iter()
+            .map(|p| p.canonicalize().unwrap_or(p))
+            .collect(),
+            network: choices.web,
+        }),
+        split: SplitConfig { enabled: false, ..SplitConfig::default() },
+        root,
+    }
+}
+
+/// The chat's setup for the core: the model and the effort the person chose, for the main agent and every agent;
+/// the person's settings and the project's instructions; and kleene's own MCP servers, the browser and the
+/// workflows, started from this very program.
+pub fn setup(choices: &Choices) -> kleene_core::chat::Setup {
+    let home = std::env::var_os("HOME").map_or_else(|| PathBuf::from("."), PathBuf::from);
+    let root = choices.root.clone();
+    let settings_files = files(&home, &root);
+    let named = |flag: Option<String>, variable_name: &str, key: &str| {
+        flag.or_else(|| variable(variable_name))
+            .filter(|name| !name.trim().is_empty())
+            .or_else(|| kleene_flows::config::named(&settings_files, key))
+    };
+    let model = named(choices.model.clone(), "MODEL", "model").unwrap_or_else(|| DEFAULT_MODEL.into());
+    let program = std::env::current_exe().map_or_else(|_| "kleene".into(), |p| p.to_string_lossy().into_owned());
+    let own = |name: &str, args: &[&str], timeout: u64| kleene_core::mcp::servers::Server {
+        name: name.into(),
+        command: program.clone(),
+        args: args.iter().map(ToString::to_string).collect(),
+        timeout: Some(timeout),
+        ..Default::default()
+    };
+    // (A workflow may work for hours; the browser answers each call in a minute. `KLEENE_NO_FLOWS=1`: the agent
+    // without its workflows, as the bench measures them.)
+    let mut servers = Vec::new();
+    if variable("NO_FLOWS").is_none_or(|v| v != "1") {
+        // (A workflow's commands are as fenced in as the agent's own: the same sandbox, the same network.)
+        let mut args = vec!["flows", "mcp"];
+        if choices.sandbox {
+            args.push("--sandbox");
+        }
+        if choices.web {
+            args.push("--web");
+        }
+        servers.push(own("flows", &args, 6 * 3600));
+    }
+    if variable("NO_BROWSER").is_none_or(|v| v != "1") {
+        servers.push(own("browser", &["browser", "mcp"], 120));
+    }
+    kleene_core::chat::Setup {
+        model,
+        base_url: variable("BASE_URL").unwrap_or_else(|| DEFAULT_BASE_URL.into()),
+        effort: choices.effort,
         mode: choices.mode,
+        budget: kleene_core::budget::Budget { context_tokens: choices.context_tokens, ..Default::default() },
         instructions: kleene_core::instructions::candidates(
             &git_root(&root).unwrap_or_else(|| root.clone()),
             &root,
             Some(&home.join(".config/kleene/AGENTS.md")),
         ),
-        max_agents: choices.max_agents,
-        reviewer,
-        scratch_dir: Some(std::env::temp_dir().join(format!("kleene-samples-{}", std::process::id()))),
-        replay_reasoning: choices.replay_reasoning,
-        web: choices.web,
-        samples: choices.samples,
+        sessions_dir: Some(root.join(".kleene/sessions")),
         sandbox: choices.sandbox.then(|| kleene_core::sandbox::Sandbox {
             writable: [
                 root.clone(),
@@ -114,11 +173,8 @@ pub fn config(choices: Choices) -> Config {
             .collect(),
             network: choices.web,
         }),
-        split: SplitConfig {
-            write_branches: choices.write_branches.max(1),
-            enabled: choices.split,
-            ..SplitConfig::default()
-        },
+        servers,
+        settings_files,
         root,
     }
 }
@@ -270,27 +326,6 @@ pub fn truecolor() -> bool {
     std::env::var("COLORTERM").is_ok_and(|v| matches!(v.as_str(), "truecolor" | "24bit"))
 }
 
-/// Where the bench copies its tasks: a folder made new for this run, which is its alone to remove.
-pub fn scratch() -> std::io::Result<PathBuf> {
-    scratch_in(&std::env::temp_dir())
-}
-
-/// A new folder in `base` that nothing made before: one that is there
-/// already (an interrupted run's, of the same process number) is never taken.
-pub fn scratch_in(base: &Path) -> std::io::Result<PathBuf> {
-    let started = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-    let mut last = None;
-    for attempt in 0..100 {
-        let dir = base.join(format!("kleene-bench-{}-{started:x}-{attempt}", std::process::id()));
-        match std::fs::create_dir(&dir) {
-            Ok(()) => return Ok(dir),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => last = Some(e),
-            Err(e) => return Err(e),
-        }
-    }
-    Err(last.unwrap_or_else(|| std::io::Error::other("no free name")))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -350,13 +385,5 @@ mod tests {
         install_voice_in(&dir).unwrap();
         assert_eq!(std::fs::read_to_string(dir.join("speech.toml")).unwrap(), template("speech.toml"));
         assert!(!removed(&dir, "voice.json"));
-    }
-
-    #[test]
-    fn the_benchs_folder_is_new_each_time_and_one_that_is_there_is_never_taken() {
-        let tmp = tempfile::tempdir().unwrap();
-        let (first, second) = (scratch_in(tmp.path()).unwrap(), scratch_in(tmp.path()).unwrap());
-        assert!(first != second && first.is_dir() && second.is_dir());
-        assert!(scratch_in(&tmp.path().join("absent")).is_err());
     }
 }

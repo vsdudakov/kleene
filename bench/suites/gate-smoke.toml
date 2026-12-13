@@ -1,6 +1,6 @@
 # The smoke gate: ten cases, one of each kind of request and the guarantees that broke, for checks between the
 # changes of a stage (ADR 0012). The quick gate and the full one accept the stage:
-# `kleene-bench run gate-smoke --agent kleene-process:flow=auto --runs 1 --parallel 4`.
+# `kleene-bench run gate-smoke --agent kleene --runs 1 --parallel 4`.
 name = "gate-smoke"
 include = ["regression", "usage", "corners", "followup", "smoke", "guarantees"]
 pick = [

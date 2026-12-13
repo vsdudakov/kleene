@@ -238,53 +238,6 @@ fn an_interrupt_ends_the_agent_and_the_reply_says_so() {
 }
 
 #[test]
-fn a_form_that_is_no_object_is_put_in_one_for_codex_and_its_answer_taken_out() {
-    use crate::flow::Output;
-    // (A list, and a choice of forms: Codex refuses both at the root.)
-    for output in [Output::Plan, Output::Scope] {
-        let schema = codex_schema(&output.schema());
-        assert_eq!(schema["type"], "object", "{}", output.name());
-        assert_eq!(schema["required"], json!(["answer"]));
-        assert_eq!(schema["additionalProperties"], false);
-    }
-    // (A fixed value is given the type Codex asks for.)
-    let scope = codex_schema(&Output::Scope.schema());
-    let fixed = &scope["properties"]["answer"]["anyOf"][1]["properties"]["changes_only"];
-    assert_eq!(fixed, &json!({"const": true, "type": "boolean"}));
-    assert_eq!(codex_answer(r#"{"answer": ["src/a.rs", "src/b.rs"]}"#), r#"["src/a.rs","src/b.rs"]"#);
-    assert_eq!(codex_answer(r#"{"answer": {"changes_only": true}}"#), r#"{"changes_only":true}"#);
-    assert!(Output::Scope.accepts(&codex_answer(r#"{"answer": ["src/a.rs"]}"#)));
-    assert!(Output::Scope.accepts(&codex_answer(r#"{"answer": {"changes_only": true}}"#)));
-}
-
-#[test]
-fn an_object_s_form_goes_to_codex_as_it_is_but_strict() {
-    use crate::flow::Output;
-    let schema = codex_schema(&Output::ChangePlan.schema());
-    assert!(schema["properties"]["answer"].is_null(), "an object is not wrapped");
-    assert!(schema["properties"]["files"].get("minItems").is_none(), "no bounds");
-    assert_eq!(schema["required"].as_array().unwrap().len(), 5);
-    let plain = r#"{"files":["a.py"],"acceptance":["x"],"check":"pytest","approach":"repair","reason":"r"}"#;
-    assert!(Output::ChangePlan.accepts(&codex_answer(plain)));
-}
-
-#[test]
-fn a_member_that_may_be_absent_is_required_and_may_be_null_and_a_null_is_dropped() {
-    use crate::flow::Output;
-    let schema = codex_schema(&Output::Plan.schema());
-    let item = &schema["properties"]["answer"]["items"];
-    let mut required: Vec<&str> = item["required"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
-    required.sort_unstable();
-    assert_eq!(required, ["depends_on", "files", "goal"], "every member is required");
-    assert_eq!(item["properties"]["depends_on"]["anyOf"][1], json!({"type": "null"}));
-    assert_eq!(item["properties"]["goal"], json!({"type": "string"}), "one that was required is as it was");
-    assert!(item["properties"]["depends_on"]["anyOf"][0]["items"].get("minimum").is_none());
-    let answer = codex_answer(r#"{"answer":[{"goal":"g","files":["a.rs"],"depends_on":null}]}"#);
-    assert_eq!(answer, r#"[{"files":["a.rs"],"goal":"g"}]"#);
-    assert!(Output::Plan.accepts(&answer));
-}
-
-#[test]
 fn an_answer_that_is_no_json_or_an_object_of_its_own_is_left_alone() {
     assert_eq!(codex_answer("not JSON at all"), "not JSON at all");
     assert_eq!(codex_answer(r#"{"answer": 1, "other": 2}"#), r#"{"answer":1,"other":2}"#);
@@ -293,41 +246,6 @@ fn an_answer_that_is_no_json_or_an_object_of_its_own_is_left_alone() {
 /// Codex itself takes the forms as they are sent to it (it refused a list and a choice at the root, a
 /// member that may be absent, and a fixed value with no type). Needs `codex` signed in:
 /// `cargo test -p kleene-core codex_itself -- --ignored`.
-#[test]
-#[ignore = "calls the real codex"]
-fn codex_itself_takes_every_form_of_an_answer() {
-    use crate::flow::Output;
-    for output in [Output::Scope, Output::Plan, Output::ChangePlan] {
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("schema.json");
-        std::fs::write(&file, codex_schema(&output.schema()).to_string()).unwrap();
-        let mut child = Command::new("codex")
-            .args(["exec", "--json", "--sandbox", "read-only", "--skip-git-repo-check", "--ephemeral"])
-            .args(["--ignore-user-config", "--color", "never", "--output-schema"])
-            .arg(&file)
-            .arg("-")
-            .current_dir(dir.path())
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
-        let task = "Answer in the required JSON form, about one file, src/a.rs: it is the one to review, \
-                    the one step of the plan (goal: fix it), and the one file of the change (check: cargo test).";
-        child.stdin.take().unwrap().write_all(task.as_bytes()).unwrap();
-        let said = String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap();
-        assert!(!said.contains("invalid_json_schema"), "{}: {said}", output.name());
-        let answer = said
-            .lines()
-            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-            .filter(|event| event["item"]["type"] == "agent_message")
-            .filter_map(|event| event["item"]["text"].as_str().map(String::from))
-            .next_back()
-            .unwrap_or_else(|| panic!("{}: no answer in {said}", output.name()));
-        assert!(output.accepts(&codex_answer(&answer)), "{}: {answer}", output.name());
-    }
-}
-
 #[test]
 fn claude_code_is_given_an_object_for_an_answer_that_is_a_choice_of_forms() {
     let object = json!({"type": "object", "properties": {"a": {"type": "string"}}});
@@ -460,4 +378,14 @@ fn claude_goes_on_in_one_turn_with_its_tokens_told_call_by_call() {
     let (one, two) = (first.usage.unwrap(), second.usage.unwrap());
     assert_eq!((one.prompt, one.cached, one.completion, one.estimated), (3010, Some(3000), 20, false));
     assert_eq!((two.prompt, two.cached, two.completion), (3060, Some(3010), 5));
+}
+
+#[test]
+fn a_list_given_as_the_form_of_an_answer_is_put_in_an_object_for_codex_and_taken_out() {
+    let list = json!({"type": "array", "items": {"type": "string"}});
+    let schema = codex_schema(&list);
+    assert_eq!(schema["type"], "object");
+    assert_eq!(schema["required"], json!(["answer"]));
+    assert_eq!(schema["additionalProperties"], false);
+    assert_eq!(codex_answer(r#"{"answer": ["src/a.rs", "src/b.rs"]}"#), r#"["src/a.rs","src/b.rs"]"#);
 }

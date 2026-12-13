@@ -1,46 +1,26 @@
-//! The engine's link to its caller: events out, answers and the mode in,
-//! and the gate that decides each tool call by the mode and the answers.
+//! The permission gate: whether one tool call may run.
+//!
+//! Every tool call the agent makes passes here before it runs. The gate looks, in this order, at:
+//! 1. the restrictions of the run (a read-only step, a unit's files);
+//! 2. the person's deny rules, and what their rules refuse by its effect (a push, a publication);
+//! 3. what the person already refused in this request;
+//! 4. the mode (`auto` goes ahead, `ask` asks);
+//! 5. the person's allow rules;
+//! 6. and otherwise asks the person, through the frontend.
+//!
+//! The answer is [`Admission::Allow`] or [`Admission::Refuse`] with why. Nothing else decides it.
 
 use crate::authority::{AuthorityPolicy, Decision, Operation};
 use crate::config::Mode;
 use crate::events::StopKind::{Cancelled, NoOneToAsk, Refused, RuleDenied};
 use crate::events::{Answer, Event};
+use crate::frontend::Io;
 use crate::interrupt::Interrupt;
 use crate::rules::{Rule, Rules, save_allow};
 use crate::tools::{Admission, Diff, Effect, Gate, ToolSpec, ToolView, read_only};
 use serde_json::Value;
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
-
-/// What the engine needs from whoever runs it.
-pub trait Io {
-    fn emit(&mut self, event: Event);
-    /// Waits for the answer to the question emitted with `id`.
-    fn answer(&mut self, id: u64) -> Answer;
-    /// The mode now; the person may change it while a run works.
-    fn mode(&mut self) -> Mode;
-    /// The messages the person typed for the run in progress since it last asked ([`Command::Add`]).
-    ///
-    /// [`Command::Add`]: crate::events::Command::Add
-    fn added(&mut self) -> Vec<Added> {
-        Vec::new()
-    }
-    /// Messages the run took and no model read before it ended: they are requests of their own, next.
-    fn unheard(&mut self, _texts: Vec<String>) {}
-    /// Runs one of kleene's workflows for the model, as a tool (`workflow`): its account, or why it could
-    /// not run; none where no workflow can be run from here.
-    fn helper(&mut self, _flow: &str, _task: &str, _publish: bool) -> Option<Result<String, String>> {
-        None
-    }
-}
-
-/// A message typed while a run works.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Added {
-    pub text: String,
-    /// It asks for the run's result to be posted (as the chooser reads it).
-    pub publish: bool,
-}
 
 /// The right to change files, taken at the first change a run makes (so a
 /// run that only reads, or hands its work to units, never holds it).

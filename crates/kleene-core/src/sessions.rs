@@ -23,13 +23,13 @@ pub struct SessionInfo {
 
 pub fn save(dir: &Path, info: &SessionInfo, messages: &[Value]) -> std::io::Result<()> {
     fs::create_dir_all(dir)?;
-    let path = dir.join(format!("{}.jsonl", info.id));
-    let mut file = fs::File::create(path)?;
+    // (Written beside it, then renamed over it: a reader never sees half a conversation.)
+    let mut file = tempfile::NamedTempFile::new_in(dir)?;
     writeln!(file, "{}", serde_json::to_string(info).unwrap_or_default())?;
     for m in messages {
         writeln!(file, "{m}")?;
     }
-    Ok(())
+    file.persist(dir.join(format!("{}.jsonl", info.id))).map(drop).map_err(|e| e.error)
 }
 
 pub fn load(dir: &Path, id: &str) -> Option<(SessionInfo, Vec<Value>)> {

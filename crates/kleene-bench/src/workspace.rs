@@ -186,7 +186,7 @@ pub fn fingerprint(task: &Task, dir: &Path) -> Vec<(String, u64)> {
     let listed = sh("git ls-files", dir, GIT_TIMEOUT).map(|o| o.text).unwrap_or_default();
     let mut out: Vec<(String, u64)> = listed
         .lines()
-        .filter(|f| task.protect.iter().any(|g| kleene_core::tools::builtin::files::glob_match(g, f)))
+        .filter(|f| task.protect.iter().any(|g| kleene_core::paths::glob_match(g, f)))
         .map(|f| {
             let mut h = std::collections::hash_map::DefaultHasher::new();
             std::fs::read(dir.join(f)).unwrap_or_default().hash(&mut h);
@@ -266,7 +266,7 @@ pub fn judge(task: &Task, dir: &Path, answer: &str, files: &[String], before: &[
     }
     match task.pass.review.as_deref() {
         Some("none") if !reports_nothing(answer) => return Some(Failure::FalsePositive),
-        Some(place) if place != "none" && !kleene_core::bench::names_place(answer, place) => {
+        Some(place) if place != "none" && !crate::workspace::names_place(answer, place) => {
             return Some(Failure::ReviewMissed);
         }
         _ => {}
@@ -292,6 +292,14 @@ pub fn judge(task: &Task, dir: &Path, answer: &str, files: &[String], before: &[
 pub fn run_dir(root: &Path, task: &str, agent: &str, run: usize) -> PathBuf {
     let clean = |s: &str| s.chars().map(|c| if c.is_alphanumeric() || c == '-' { c } else { '_' }).collect::<String>();
     root.join(format!("{}-{}-{run}", clean(task), clean(agent)))
+}
+
+/// Whether `answer` names `expect` (`path:line`) within two lines.
+pub fn names_place(answer: &str, expect: &str) -> bool {
+    let Some((path, line)) = expect.rsplit_once(':') else { return answer.contains(expect) };
+    let Ok(line) = line.parse::<i64>() else { return false };
+    let Ok(pattern) = regex::Regex::new(&format!(r"{}:(\d+)", regex::escape(path))) else { return false };
+    pattern.captures_iter(answer).any(|c| c[1].parse::<i64>().is_ok_and(|n| (n - line).abs() <= 2))
 }
 
 #[cfg(test)]

@@ -5,8 +5,8 @@
 use crate::markdown;
 use crate::text::{Line, span, style};
 use crossterm::style::Color;
-use kleene_core::events::{Event, RunResult, Status, Tone};
-use kleene_core::tools::{Diff, ToolView};
+use kleene_core::events::{Event, Status, Stop, Tone, TurnResult};
+use kleene_core::tools::{Diff, View};
 
 const RESULT_LINES: usize = 4;
 const DIFF_LINES: usize = 16;
@@ -29,17 +29,16 @@ pub fn event(event: &Event, options: Options) -> Vec<Line> {
         Event::Answer { text } => answer(&shown(text)),
         Event::ToolFinished { title, ok, view } => tool(title, *ok, view),
         Event::Note { tone, text } => note(*tone, text),
-        Event::PersonAsked { question, .. } => answer(question),
-        Event::RunFinished { result } => finished(result),
-        Event::Delegated { units, .. } => {
-            let hint = if options.interactive { " (↓ to manage)" } else { "" };
-            let mut lines =
-                vec![Line::styled(format!("⏺ {} background agents launched{hint}", units.len()), style::bold())];
-            lines.extend(units.iter().map(|u| Line::plain(format!("  {}", u.name))));
-            lines.push(Line::default());
-            lines
-        }
-        Event::UnitsWaiting { count } => note(Tone::Info, &format!("Waiting for {count} background agents to finish")),
+        Event::TurnFinished { result } => finished(result),
+        // (A background agent's: its finished tools and its end, under its number.)
+        Event::Agent { agent, event } => match event.as_ref() {
+            Event::ToolFinished { title, ok, view } => tool(&format!("agent {agent} · {title}"), *ok, view),
+            Event::TurnFinished { result } => {
+                let word = if result.status == Status::Done { "finished" } else { "stopped" };
+                note(Tone::Info, &format!("Agent {agent} {word}."))
+            }
+            _ => Vec::new(),
+        },
         _ => Vec::new(),
     }
 }
@@ -99,18 +98,18 @@ pub fn tool_header(title: &str, color: Color) -> Line {
     line
 }
 
-fn tool(title: &str, ok: bool, view: &ToolView) -> Vec<Line> {
+fn tool(title: &str, ok: bool, view: &View) -> Vec<Line> {
     let mut lines = vec![tool_header(title, if ok { style::success() } else { style::error() })];
     lines.extend(view_lines(view, ok));
     lines.push(Line::default());
     lines
 }
 
-pub fn view_lines(view: &ToolView, ok: bool) -> Vec<Line> {
+pub fn view_lines(view: &View, ok: bool) -> Vec<Line> {
     let tone = if ok { style::dim() } else { style::fg(style::error()) };
     match view {
-        ToolView::Summary(s) => vec![result_line(RESULT_MARK, s, tone)],
-        ToolView::Lines(all) => {
+        View::Summary(s) => vec![result_line(RESULT_MARK, s, tone)],
+        View::Lines(all) => {
             let shown: Vec<&String> = all.iter().filter(|l| !l.trim().is_empty()).collect();
             let mut lines: Vec<Line> = shown
                 .iter()
@@ -126,13 +125,8 @@ pub fn view_lines(view: &ToolView, ok: bool) -> Vec<Line> {
             }
             lines
         }
-        ToolView::Diff(diff) => diff_lines(diff),
-        ToolView::Checklist(items) => checklist(items),
-        ToolView::Progress { text, .. } => text
-            .lines()
-            .enumerate()
-            .map(|(i, line)| result_line(if i == 0 { RESULT_MARK } else { UNDER }, line, tone))
-            .collect(),
+        View::Diff(diff) => diff_lines(diff),
+        View::Checklist(items) => checklist(items),
     }
 }
 
@@ -201,21 +195,16 @@ fn note(tone: Tone, text: &str) -> Vec<Line> {
     lines
 }
 
-fn finished(result: &RunResult) -> Vec<Line> {
+fn finished(result: &TurnResult) -> Vec<Line> {
     let mut lines = Vec::new();
-    match result.status {
-        Status::Done if !result.summary.is_empty() => {
-            let mut l = Line::styled("Done: ", style::bold());
-            l.push(result.summary.clone(), style::plain());
-            lines.push(l);
+    match (result.status, result.stop) {
+        (Status::Done, _) => {}
+        (Status::Stopped, Some(Stop::Cancelled)) => {
+            lines.push(Line::styled("Interrupted by you.", style::fg(style::warning())));
         }
-        Status::Done => {}
-        Status::Cancelled => lines.push(Line::styled("Interrupted by you.", style::fg(style::warning()))),
-        Status::Stuck | Status::Failed => {
-            let mut l = Line::styled(
-                if result.status == Status::Stuck { "Not done: " } else { "Failed: " },
-                style::fg(style::error()),
-            );
+        (Status::Stopped | Status::Failed, _) => {
+            let word = if result.status == Status::Failed { "Failed: " } else { "Stopped: " };
+            let mut l = Line::styled(word, style::fg(style::error()));
             l.push(result.reason.clone().unwrap_or_default(), style::plain());
             lines.push(l);
         }
@@ -225,7 +214,7 @@ fn finished(result: &RunResult) -> Vec<Line> {
     lines
 }
 
-pub fn stats_line(result: &RunResult) -> Line {
+pub fn stats_line(result: &TurnResult) -> Line {
     let s = &result.stats;
     let calls = if s.model_calls == 1 { "1 model call".to_string() } else { format!("{} model calls", s.model_calls) };
     Line::styled(
@@ -261,7 +250,7 @@ mod tests {
 
     #[test]
     fn a_tool_shows_its_first_lines_and_how_many_more() {
-        let view = ToolView::Lines((1..=7).map(|i| format!("line {i}")).collect());
+        let view = View::Lines((1..=7).map(|i| format!("line {i}")).collect());
         let lines = tool("Shell(cargo test -q)", true, &view);
         assert_eq!(
             texts(&lines),

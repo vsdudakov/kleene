@@ -1,22 +1,48 @@
-//! What a run tells its caller ([`Event`]), what the caller sends back
-//! ([`Command`], [`Answer`]), and how a run ends ([`RunResult`]). All of it
-//! serializes to JSON, so an embedder can log or forward it as it is.
+//! The words between the core and a frontend (the terminal, the headless JSON, the voice, the bench).
+//!
+//! A frontend sends [`Command`]s and answers questions with an [`Answer`]; the core sends [`Event`]s. A turn ends
+//! with a [`TurnResult`]. All of it is JSON, so a frontend may log or forward it as it is.
 
-use crate::config::Mode;
 use crate::model::Effort;
-use crate::tools::{Effect, ToolView};
+use crate::tools::{Effect, View};
 use serde::{Deserialize, Serialize};
 
+/// What may happen without asking the person.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Mode {
+    /// Asks before every change and every command that may change something.
+    #[default]
+    Ask,
+    /// Changes go ahead; commands that may change something ask.
+    AcceptEdits,
+    /// Changes and commands go ahead. A publication (a push, a pull request, a comment) still asks.
+    Auto,
+    /// Nothing is changed: the agent reads and plans.
+    Plan,
+}
+
+impl Mode {
+    /// The next mode on Shift+Tab: ask → accept edits → auto → plan → ask.
+    pub fn cycled(self) -> Mode {
+        match self {
+            Mode::Ask => Mode::AcceptEdits,
+            Mode::AcceptEdits => Mode::Auto,
+            Mode::Auto => Mode::Plan,
+            Mode::Plan => Mode::Ask,
+        }
+    }
+}
+
+/// What the core tells a frontend.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Event {
-    RunStarted {
-        run: String,
-        flow: String,
+    /// A turn began: the agent works on a message.
+    TurnStarted {
+        turn: String,
     },
-    StateEntered {
-        state: String,
-    },
+    /// A model call began.
     ModelStarted {
         effort: Effort,
     },
@@ -25,8 +51,7 @@ pub enum Event {
         phase: Phase,
         tokens: u64,
     },
-    /// What one model call cost: the time to its first token, its whole
-    /// time, and its tokens (with those served from the prefix cache).
+    /// What one model call cost: the time to its first token, its whole time, and its tokens.
     ModelUsage {
         ttft_ms: u64,
         ms: u64,
@@ -49,7 +74,7 @@ pub enum Event {
     ToolFinished {
         title: String,
         ok: bool,
-        view: ToolView,
+        view: View,
     },
     /// A call waits for [`Command::Answer`] with this id.
     PermissionAsked {
@@ -57,51 +82,24 @@ pub enum Event {
         title: String,
         question: String,
         effect: Effect,
-        preview: Option<ToolView>,
-        /// It would post or push outside this computer: no mode answers it, only a person or a rule.
-        #[serde(default)]
+        preview: Option<View>,
+        /// It would push or post outside this computer: no mode answers it, only the person or their rule.
         publication: bool,
-    },
-    /// A person step waits for [`Command::Answer`] with this id and [`Answer::Text`].
-    PersonAsked {
-        id: u64,
-        question: String,
     },
     Note {
         tone: Tone,
         text: String,
     },
-    /// The run waits for something other than the person (another run's write lease).
-    Waiting {
-        reason: String,
+    /// A turn ended.
+    TurnFinished {
+        result: TurnResult,
     },
-    RunFinished {
-        result: RunResult,
-    },
-    /// The run hands units to child agents and waits for [`Command::Answer`]
-    /// with [`Answer::Results`] under this id; any other answer runs them in sequence.
-    Delegated {
-        id: u64,
-        units: Vec<crate::split::Unit>,
-    },
-    UnitsWaiting {
-        count: usize,
-    },
-    /// The model asked for a background agent: the harness starts (or
-    /// queues) it and answers [`Answer::Text`] with its id under this id, or
-    /// [`Answer::No`] with why not.
-    AgentRequested {
-        id: u64,
-        flow: String,
-        task: String,
-    },
-    /// The model asked how an agent it started ended: [`Answer::Text`] with
-    /// its report, or that it is still running.
-    AgentResultAsked {
-        id: u64,
+    /// Something a background agent did: its own event, under its number.
+    Agent {
         agent: u32,
+        event: Box<Event>,
     },
-    /// The session's settings, after a command changed them or on request.
+    /// The settings now, after a command changed them or on request.
     Settings {
         mode: Mode,
         effort: Effort,
@@ -125,23 +123,28 @@ pub enum Tone {
     Error,
 }
 
+/// What a frontend asks of the core.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Command {
-    /// Runs a flow on a task. The chat flow continues the session's conversation.
-    Start {
-        flow: String,
-        task: String,
+    /// A message of the person's: a turn of the agent. Sent while a turn works, the turn takes it at its next step.
+    Say {
+        text: String,
     },
+    /// The answer to a question with this id.
     Answer {
         id: u64,
         answer: Answer,
     },
-    /// Stops the run in progress (an embedder also raises the interrupt).
+    /// Stops the turn in progress.
     Cancel,
-    /// Runs one unit of a split: its own check, and edits only to its files.
-    StartUnit {
-        unit: crate::split::Unit,
+    /// Starts an agent in the background on a task, as the main agent's `start_agent` does.
+    Background {
+        task: String,
+    },
+    /// Stops a background agent.
+    StopAgent {
+        agent: u32,
     },
     SetMode {
         mode: Mode,
@@ -152,11 +155,8 @@ pub enum Command {
     SetModel {
         model: String,
     },
-    /// Runs a command the person typed (`!cmd`) without the model; its output
-    /// joins the next chat message as context.
-    Shell {
-        command: String,
-    },
+    /// Starts a new conversation.
+    Clear,
     /// Continues a kept conversation (`None`: the most recent).
     Resume {
         id: Option<String>,
@@ -165,56 +165,32 @@ pub enum Command {
     ListSessions,
     /// Reports the permission rules as a note.
     ShowPermissions,
-    /// Goes back to before a chat turn (`None`: lists the turns).
-    Rewind {
-        turn: Option<usize>,
-        code: bool,
-        chat: bool,
-    },
-    /// Starts a new conversation.
-    Clear,
-    /// Reports the memory blocks as a note.
-    ShowMemory,
-    /// Adds a line to memory: the `human` block when it is about the person
-    /// everywhere, else the project's.
-    Remember {
-        text: String,
-        everywhere: bool,
-    },
-    /// Reports the endpoint's models as a note.
-    ListModels,
-    /// A message the person typed while a run works: the run in progress takes it at its next step, as
-    /// Claude Code does; with none running it is a request of its own.
-    Add {
-        text: String,
-    },
     Shutdown,
 }
 
+/// The person's answer to a question.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Answer {
     Yes,
-    /// Yes, and the same command or edits never ask again this session.
+    /// Yes, and the same command (or any change) never asks again this session.
     Always,
+    /// No; `say` is what the person said with it, for the agent.
     No {
         say: Option<String>,
     },
-    Text {
-        text: String,
-    },
-    /// The results of delegated units, in their order.
-    Results {
-        results: Vec<RunResult>,
-    },
+    /// There is nobody to ask (a run with no person, as on the bench).
+    Nobody,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Status {
+    /// The agent answered.
     Done,
-    Stuck,
-    Cancelled,
+    /// The turn stopped before the agent answered: see [`Stop`].
+    Stopped,
+    /// The model could not be reached, or failed.
     Failed,
 }
 
@@ -222,13 +198,29 @@ impl Status {
     pub fn word(self) -> &'static str {
         match self {
             Status::Done => "done",
-            Status::Stuck => "stuck",
-            Status::Cancelled => "cancelled",
+            Status::Stopped => "stopped",
             Status::Failed => "failed",
         }
     }
 }
 
+/// Why a turn stopped before the agent answered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Stop {
+    /// The agent kept working past the turn's limit of steps.
+    Limit,
+    /// A question was needed and there was nobody to ask.
+    NoOneToAsk,
+    /// The person's rule (a deny rule, a hook) refused a step.
+    RuleDenied,
+    /// The person said no.
+    Refused,
+    /// The person stopped the turn.
+    Cancelled,
+}
+
+/// What one model call or a whole turn cost.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Stats {
     pub elapsed_ms: u64,
@@ -238,87 +230,28 @@ pub struct Stats {
     pub tokens_received: u64,
 }
 
-impl Stats {
-    /// Adds `other`'s calls and tokens: work done inside this run (its time is already in this run's).
-    pub fn add_calls(&mut self, other: &Stats) {
-        self.model_calls += other.model_calls;
-        self.tool_calls += other.tool_calls;
-        self.tokens_sent += other.tokens_sent;
-        self.tokens_received += other.tokens_received;
-    }
-
-    /// Adds all of `other`: a stage run before or after this one.
-    pub fn add(&mut self, other: &Stats) {
-        self.add_calls(other);
-        self.elapsed_ms += other.elapsed_ms;
-    }
-}
-
-/// Why a run that did not finish stopped, set where it was decided (ADR 0010). Only an `Internal` stop is
-/// carried on by the general agent: the others are the person's, their rules', or the world's.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum StopKind {
-    /// A step of kleene's own failed: a workflow's contract, a stage, a tool.
-    Internal,
-    /// The request's shared budget is spent.
-    Budget,
-    /// A confirmed obstacle outside kleene: another project, access a service refused.
-    External,
-    /// A question was needed and there was nobody to ask.
-    NoOneToAsk,
-    /// The person stopped the run.
-    Cancelled,
-    /// A rule of the person's (a deny rule, a hook, a forbidden path) refused a step.
-    RuleDenied,
-    /// The person answered no.
-    Refused,
-}
-
-impl StopKind {
-    /// Whether the general agent carries the request on after a stop of this kind.
-    pub fn carries_on(self) -> bool {
-        self == StopKind::Internal
-    }
-}
-
+/// How a turn ended.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RunResult {
-    pub run: String,
-    pub flow: String,
+pub struct TurnResult {
+    pub turn: String,
     pub status: Status,
-    /// Why it stopped, when it did not finish.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop: Option<Stop>,
+    /// Why it stopped or failed, in words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
-    /// What kind of stop that was, when it is known (see [`StopKind`]).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub stop: Option<StopKind>,
-    pub summary: String,
-    /// The model's last words in this run (a review, an answer).
-    #[serde(default)]
+    /// The agent's last words.
     pub answer: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub findings: Option<crate::artifacts::findings::Findings>,
-    /// Internal obligations passed to a parent pipeline. Pins can contain
-    /// configuration bytes, so they are never printed in the public event stream.
-    #[serde(default, skip_serializing)]
-    pub checks: Vec<crate::artifacts::CheckSpec>,
-    #[serde(default, skip_serializing)]
-    pub patch: Option<crate::workspace::Patch>,
     pub files_changed: Vec<String>,
     pub stats: Stats,
-    /// The files the run touched, as they were before it (`None`: absent).
-    #[serde(default, skip_serializing)]
-    pub before: std::collections::BTreeMap<String, Option<String>>,
 }
 
-impl RunResult {
+impl TurnResult {
     /// The final report, ending with the `Outcome: <word>` line.
     pub fn report(&self) -> String {
         let mut out = String::new();
-        let text = if self.summary.is_empty() { &self.answer } else { &self.summary };
-        if !text.is_empty() {
-            let text = text.lines().filter(|l| !l.trim_start().starts_with("Outcome:")).collect::<Vec<_>>().join("\n");
-            out.push_str(&format!("{}\n", text.trim_end()));
+        if !self.answer.trim().is_empty() {
+            out.push_str(&format!("{}\n", self.answer.trim_end()));
         }
         if let Some(reason) = &self.reason {
             out.push_str(&format!("Stopped: {reason}\n"));
@@ -344,33 +277,25 @@ mod tests {
 
     #[test]
     fn events_and_commands_are_json() {
-        let e =
-            Event::ToolFinished { title: "Read(a)".into(), ok: true, view: ToolView::Summary("Read 3 lines".into()) };
-        let text = serde_json::to_string(&e).unwrap();
-        assert!(text.starts_with(r#"{"type":"tool_finished""#), "{text}");
+        let e = Event::ToolFinished { title: "Read(a)".into(), ok: true, view: View::Summary("Read 3 lines".into()) };
+        assert!(serde_json::to_string(&e).unwrap().starts_with(r#"{"type":"tool_finished""#));
         let c: Command = serde_json::from_str(r#"{"type":"answer","id":3,"answer":{"type":"always"}}"#).unwrap();
         assert_eq!(c, Command::Answer { id: 3, answer: Answer::Always });
     }
 
     #[test]
     fn the_report_ends_with_the_outcome() {
-        let r = RunResult {
-            stop: None,
-            run: "r".into(),
-            flow: "fix".into(),
-            status: Status::Done,
-            reason: None,
-            summary: "Fixed the discount.".into(),
-            answer: String::new(),
-            findings: None,
-            checks: Vec::new(),
-            patch: None,
-            files_changed: vec!["src/a.rs".into()],
-            stats: Stats { elapsed_ms: 5800, model_calls: 2, ..Stats::default() },
-            before: std::collections::BTreeMap::new(),
+        let result = TurnResult {
+            turn: "t".into(),
+            status: Status::Stopped,
+            stop: Some(Stop::Refused),
+            reason: Some("the person said no".into()),
+            answer: "Half done.".into(),
+            files_changed: vec!["a.rs".into()],
+            stats: Stats::default(),
         };
-        let report = r.report();
-        assert!(report.starts_with("Fixed the discount.\nChanged: src/a.rs\nTook 5.8s, 2 model calls"));
-        assert!(report.ends_with("\nOutcome: done"));
+        let report = result.report();
+        assert!(report.starts_with("Half done.\nStopped: the person said no\nChanged: a.rs\n"), "{report}");
+        assert!(report.ends_with("Outcome: stopped"));
     }
 }

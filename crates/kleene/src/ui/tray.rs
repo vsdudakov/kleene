@@ -1,9 +1,9 @@
 //! The agents tray under the input box: one row per agent, children
 //! indented under their parent, at most `MOST_ROWS` and then `+N more`.
 
+use super::core::{AgentId, AgentInfo, AgentStatus};
 use crate::render::thousands;
 use crate::text::{Line, span, style};
-use kleene_core::agents::{AgentId, AgentInfo, AgentStatus};
 use std::time::Duration;
 
 pub const MOST_ROWS: usize = 4;
@@ -96,9 +96,9 @@ fn row(a: &AgentInfo, index: usize, selected: bool, viewed: bool, is_main: bool,
 
 fn glyph(status: AgentStatus, tick: usize) -> (&'static str, crossterm::style::Color) {
     match status {
-        AgentStatus::Running | AgentStatus::WaitingForUnits => (SPINNER[tick % SPINNER.len()], style::accent()),
+        AgentStatus::Running => (SPINNER[tick % SPINNER.len()], style::accent()),
         AgentStatus::WaitingForYou => ("⏸", style::warning()),
-        AgentStatus::WaitingForLease | AgentStatus::Queued | AgentStatus::Idle => ("·", style::dim_color()),
+        AgentStatus::Idle => ("·", style::dim_color()),
         AgentStatus::Done => ("✓", style::success()),
         AgentStatus::Stuck | AgentStatus::Failed => ("✗", style::error()),
         AgentStatus::Cancelled => ("✗", style::dim_color()),
@@ -108,7 +108,7 @@ fn glyph(status: AgentStatus, tick: usize) -> (&'static str, crossterm::style::C
 /// The main conversation's mark: ◆, spinning while it works.
 fn main_glyph(status: AgentStatus, tick: usize) -> (&'static str, crossterm::style::Color) {
     match status {
-        AgentStatus::Running | AgentStatus::WaitingForUnits => (SPINNER[tick % SPINNER.len()], style::accent()),
+        AgentStatus::Running => (SPINNER[tick % SPINNER.len()], style::accent()),
         AgentStatus::WaitingForYou => ("⏸", style::warning()),
         _ => ("◆", style::accent()),
     }
@@ -117,9 +117,7 @@ fn main_glyph(status: AgentStatus, tick: usize) -> (&'static str, crossterm::sty
 /// `idle`, `working` or `waiting for you`.
 fn main_detail(a: &AgentInfo) -> String {
     let state = match a.status {
-        AgentStatus::Running | AgentStatus::WaitingForUnits | AgentStatus::WaitingForLease | AgentStatus::Queued => {
-            "working"
-        }
+        AgentStatus::Running => "working",
         AgentStatus::WaitingForYou => "waiting for you",
         _ => "idle",
     };
@@ -130,10 +128,7 @@ fn main_detail(a: &AgentInfo) -> String {
 fn detail(a: &AgentInfo) -> String {
     let elapsed = a.elapsed.or_else(|| a.started.map(|s| s.elapsed())).unwrap_or_default();
     let state = match a.status {
-        AgentStatus::Queued => "queued · ",
-        AgentStatus::WaitingForLease => "waiting for the write lease · ",
         AgentStatus::WaitingForYou => "needs you · ",
-        AgentStatus::WaitingForUnits => "waiting for its units · ",
         _ => "",
     };
     format!(

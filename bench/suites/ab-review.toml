@@ -1,5 +1,5 @@
 # Stage 6 A/B of the `review` helper (TASKS.md): cases the request's reading named it for. Run twice, routed,
-# with it and without it: `--agent kleene-process:flow=auto` against `flow=auto,without=review`.
+# with it and without it: `--agent kleene` against `kleene:flows=off` (the agent without its workflows).
 name = "ab-review"
 include = ["regression", "usage", "corners", "followup", "smoke", "guarantees"]
 pick = [

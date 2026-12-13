@@ -30,29 +30,7 @@ pub enum Kind {
     Unity,
 }
 
-impl Kind {
-    /// The kleene flow for this kind of task.
-    pub fn flow(self) -> &'static str {
-        match self {
-            Kind::Auto => "auto",
-            Kind::Fix => "fix",
-            Kind::Review => "review",
-            Kind::Chat => "chat",
-            Kind::Implement => "implement",
-            Kind::Spike => "spike",
-            Kind::Git => "git",
-            Kind::Service => "service",
-            Kind::SelfReview => "self-review",
-            Kind::Model3d => "model3d",
-            Kind::Texture => "texture",
-            Kind::Picture => "picture",
-            Kind::Optimize => "optimize",
-            Kind::Bake => "bake",
-            Kind::Render => "render",
-            Kind::Unity => "unity",
-        }
-    }
-}
+impl Kind {}
 
 /// Where a task's project comes from.
 #[derive(Clone, Debug, PartialEq, Eq)]

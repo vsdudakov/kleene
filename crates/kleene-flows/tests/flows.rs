@@ -1,12 +1,12 @@
 //! The engine end to end with a scripted model: the fix flow and the chat flow.
 
-use kleene_core::budget::Budget;
-use kleene_core::code_index::{CodeIndex, Hit};
-use kleene_core::config::{Config, Endpoint, Limits, Mode};
-use kleene_core::events::{Answer, Event, Status};
-use kleene_core::memory::MemoryDirs;
-use kleene_core::model::{Delta, Effort, Model, ModelError, Reply, Request, ToolCall};
-use kleene_core::{Interrupt, Io, Session};
+use kleene_flows::budget::Budget;
+use kleene_flows::code_index::{CodeIndex, Hit};
+use kleene_flows::config::{Config, Endpoint, Limits, Mode};
+use kleene_flows::events::{Answer, Event, Status};
+use kleene_flows::memory::MemoryDirs;
+use kleene_flows::model::{Delta, Effort, Model, ModelError, Reply, Request, ToolCall};
+use kleene_flows::{Interrupt, Io, Session};
 use serde_json::json;
 use std::fs;
 use std::path::Path;
@@ -98,7 +98,7 @@ fn config(root: &Path, check: &str) -> Config {
         general_agent: false,
         without: Vec::new(),
         root: root.to_path_buf(),
-        languages: std::sync::Arc::new(kleene_core::languages::Registry::default()),
+        languages: std::sync::Arc::new(kleene_flows::languages::Registry::default()),
         endpoint: Endpoint { base_url: "http://127.0.0.1:9".into(), model: "scripted".into() },
         effort: Effort::Medium,
         budget: Budget::default(),
@@ -109,7 +109,7 @@ fn config(root: &Path, check: &str) -> Config {
         check: Some(check.into()),
         protect: Vec::new(),
         mode: Mode::Ask,
-        split: kleene_core::config::SplitConfig::default(),
+        split: kleene_flows::config::SplitConfig::default(),
         instructions: Vec::new(),
         sessions_dir: None,
         settings_files: Vec::new(),
@@ -370,7 +370,7 @@ fn a_kept_review_is_posted_after_the_conversation_is_resumed_in_another_session(
         )],
         ..Reply::default()
     }]);
-    second.handle(kleene_core::events::Command::Resume { id: None }, &mut io, &Interrupt::default());
+    second.handle(kleene_flows::events::Command::Resume { id: None }, &mut io, &Interrupt::default());
     let posted = second.run("auto", "please post comment", &mut io, &Interrupt::default());
     assert_eq!(posted.status, Status::Done, "{posted:?}");
     assert!(posted.summary.contains("https://github.com/acme/api/pull/7#issuecomment-1"), "{posted:?}");
@@ -524,7 +524,7 @@ impl Io for Typing {
     fn mode(&mut self) -> Mode {
         Mode::Ask
     }
-    fn added(&mut self) -> Vec<kleene_core::engine::Added> {
+    fn added(&mut self) -> Vec<kleene_flows::engine::Added> {
         self.looks += 1;
         let looks = self.looks;
         if let Some(stop) = self.stop.as_ref().filter(|_| self.at.iter().any(|(at, _)| *at == looks)) {
@@ -533,7 +533,7 @@ impl Io for Typing {
         self.at
             .iter()
             .filter(|(at, _)| *at == looks)
-            .map(|(_, text)| kleene_core::engine::Added { text: (*text).into(), publish: false })
+            .map(|(_, text)| kleene_flows::engine::Added { text: (*text).into(), publish: false })
             .collect()
     }
     fn unheard(&mut self, texts: Vec<String>) {
@@ -733,7 +733,7 @@ fn an_exhausted_review_asks_for_a_final_answer_without_doubling_reasoning() {
         })
         .collect();
     assert_eq!(answers, [&result.answer], "only the accepted report is published");
-    assert!(io.events.iter().any(|e| matches!(e, Event::Note { tone: kleene_core::events::Tone::Warning, .. })));
+    assert!(io.events.iter().any(|e| matches!(e, Event::Note { tone: kleene_flows::events::Tone::Warning, .. })));
 }
 
 #[test]
@@ -973,8 +973,8 @@ fn a_delegated_review_of_existing_code_keeps_its_assigned_file() {
         report(json!([]), json!([])),
     ]);
     let result = session.run_unit(
-        &kleene_core::split::Unit {
-            access: kleene_core::split::Access::Read,
+        &kleene_flows::split::Unit {
+            access: kleene_flows::split::Access::Read,
             flow: "review".into(),
             task: "найди связанный код и проревьювь".into(),
             files: vec!["setup.rs".into()],
@@ -1061,7 +1061,7 @@ fn an_incomplete_file_review_cannot_become_a_clean_report() {
 #[test]
 fn a_parent_review_requires_a_completed_report_from_every_child() {
     struct Children {
-        results: Vec<kleene_core::events::RunResult>,
+        results: Vec<kleene_flows::events::RunResult>,
     }
     impl Io for Children {
         fn emit(&mut self, _: Event) {}
@@ -1473,7 +1473,7 @@ fn rewind_restores_the_files_a_turn_changed_and_the_conversation() {
     session.run("chat", "Change a.txt", &mut io, &interrupt);
     fs::write(tmp.path().join("other.txt"), "changed by the person\n").unwrap();
     assert_eq!(fs::read_to_string(tmp.path().join("a.txt")).unwrap(), "two\n");
-    session.handle(kleene_core::Command::Rewind { turn: Some(1), code: true, chat: true }, &mut io, &interrupt);
+    session.handle(kleene_flows::Command::Rewind { turn: Some(1), code: true, chat: true }, &mut io, &interrupt);
     assert_eq!(fs::read_to_string(tmp.path().join("a.txt")).unwrap(), "one\n");
     assert_eq!(fs::read_to_string(tmp.path().join("other.txt")).unwrap(), "changed by the person\n");
     assert!(
@@ -1778,7 +1778,7 @@ fn every_sampled_answer_is_counted_with_its_tokens() {
     fs::write(tmp.path().join("a.txt"), "state = broken\n").unwrap();
     let edit = |id: &str, new: &str| Reply {
         tool_calls: vec![call(id, "edit", &json!({"path": "a.txt", "old": "broken", "new": new}))],
-        usage: Some(kleene_core::model::Usage { estimated: false, prompt: 100, completion: 10, cached: Some(50) }),
+        usage: Some(kleene_flows::model::Usage { estimated: false, prompt: 100, completion: 10, cached: Some(50) }),
         ..Reply::default()
     };
     // The first edit misses; the second call samples three answers.
@@ -2260,12 +2260,12 @@ fn a_large_child_with_an_empty_index_receives_complete_source_before_analysis() 
         "// enough source to exceed the selected diff budget\n".repeat(1354)
     );
     fs::write(tmp.path().join("price.rs"), source).unwrap();
-    let unit = kleene_core::split::Unit {
+    let unit = kleene_flows::split::Unit {
         name: "large review".into(),
         flow: "review".into(),
         task: "Review price.rs".into(),
         files: vec!["price.rs".into()],
-        access: kleene_core::split::Access::Read,
+        access: kleene_flows::split::Access::Read,
         ..Default::default()
     };
     let mut io = Recorder::default();
@@ -2331,12 +2331,12 @@ fn http_route_registration_is_collected_across_client_server_layers() {
             .unwrap()
             .success()
     );
-    let unit = kleene_core::split::Unit {
+    let unit = kleene_flows::split::Unit {
         name: "client review".into(),
         flow: "review".into(),
         task: "Review price.rs".into(),
         files: vec!["price.rs".into()],
-        access: kleene_core::split::Access::Read,
+        access: kleene_flows::split::Access::Read,
         ..Default::default()
     };
     let result = session.run_unit(&unit, &mut Recorder::default(), &Interrupt::default());

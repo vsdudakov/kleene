@@ -1,5 +1,4 @@
-//! Agents behind one interface, so a suite can run kleene in process, kleene as a
-//! process, `OpenCode`, Claude Code or Codex on the same tasks.
+//! Agents behind one interface, so a suite can run kleene, `OpenCode`, Claude Code or Codex on the same tasks.
 
 mod external;
 mod kleene;
@@ -72,7 +71,7 @@ fn keep_output(dir: &Path, name: &str, output: &str) {
     }
 }
 
-/// `kleene[:k=v,…]`, `kleene-process[:k=v,…]`, `opencode:<agent>`, `claude`, `codex`.
+/// `kleene[:k=v,…]` (`kleene-process`, its old name, too), `opencode:<agent>`, `claude`, `codex`.
 pub fn parse(spec: &str, kleene_binary: &Path) -> Result<Box<dyn Runner>> {
     let (kind, rest) = spec.split_once(':').unwrap_or((spec, ""));
     let options: BTreeMap<String, String> = rest
@@ -81,13 +80,12 @@ pub fn parse(spec: &str, kleene_binary: &Path) -> Result<Box<dyn Runner>> {
         .map(|p| p.split_once('=').map_or((p.to_string(), String::new()), |(k, v)| (k.to_string(), v.to_string())))
         .collect();
     Ok(match kind {
-        "kleene" => Box::new(kleene::InProcess::new(options)?),
-        "kleene-process" => Box::new(kleene::Process::new(kleene_binary.to_path_buf(), options)?),
+        "kleene" | "kleene-process" => Box::new(kleene::Process::new(kleene_binary.to_path_buf(), options)?),
         "opencode" if !rest.is_empty() => Box::new(opencode::OpenCode::new(rest)),
         "opencode" => bail!("name the OpenCode agent: opencode:lean, opencode:build"),
         "claude" => Box::new(external::External::claude()),
         "codex" => Box::new(external::External::codex()),
-        other => bail!("no agent `{other}`: kleene, kleene-process, opencode:<agent>, claude, codex"),
+        other => bail!("no agent `{other}`: kleene, opencode:<agent>, claude, codex"),
     })
 }
 
@@ -98,16 +96,14 @@ mod tests {
     #[test]
     fn agents_parse_with_their_options() {
         let bin = Path::new("/x/kleene");
-        assert_eq!(parse("kleene:samples=1,effort=high", bin).unwrap().name(), "kleene:effort=high,samples=1");
+        assert_eq!(parse("kleene:publish=ask,effort=high", bin).unwrap().name(), "kleene:effort=high,publish=ask");
         assert_eq!(parse("kleene", bin).unwrap().name(), "kleene");
+        assert_eq!(parse("kleene-process", bin).unwrap().name(), "kleene");
         assert_eq!(parse("opencode:lean", bin).unwrap().name(), "opencode:lean");
         assert!(parse("opencode", bin).is_err());
         assert!(parse("kleene:color=red", bin).is_err());
-        assert!(parse("kleene:binary=/tmp/old", bin).is_err());
-        assert_eq!(
-            parse("kleene-process:binary=/tmp/old,flow=task", bin).unwrap().name(),
-            "kleene-process:binary=/tmp/old,flow=task"
-        );
+        assert_eq!(parse("kleene:binary=/tmp/old", bin).unwrap().name(), "kleene:binary=/tmp/old");
+        assert!(parse("kleene:flow=fix", bin).is_err());
         assert!(parse("gpt", bin).is_err());
     }
 }

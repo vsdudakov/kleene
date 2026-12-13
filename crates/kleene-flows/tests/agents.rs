@@ -1,13 +1,13 @@
 //! Agents end to end with a model that waits until the test lets it answer.
 
-use kleene_core::agents::{AgentId, AgentStatus, Agents};
-use kleene_core::budget::Budget;
-use kleene_core::code_index::{CodeIndex, Hit};
-use kleene_core::config::{Config, Endpoint, Limits, Mode};
-use kleene_core::events::Event;
-use kleene_core::memory::MemoryDirs;
-use kleene_core::model::{Delta, Effort, Model, ModelError, Reply, Request, ToolCall};
-use kleene_core::{Interrupt, Shared};
+use kleene_flows::agents::{AgentId, AgentStatus, Agents};
+use kleene_flows::budget::Budget;
+use kleene_flows::code_index::{CodeIndex, Hit};
+use kleene_flows::config::{Config, Endpoint, Limits, Mode};
+use kleene_flows::events::Event;
+use kleene_flows::memory::MemoryDirs;
+use kleene_flows::model::{Delta, Effort, Model, ModelError, Reply, Request, ToolCall};
+use kleene_flows::{Interrupt, Shared};
 use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -88,7 +88,7 @@ fn agents_config(root: &Path) -> Config {
         general_agent: true,
         without: Vec::new(),
         root: root.to_path_buf(),
-        languages: std::sync::Arc::new(kleene_core::languages::Registry::default()),
+        languages: std::sync::Arc::new(kleene_flows::languages::Registry::default()),
         endpoint: Endpoint { base_url: "http://127.0.0.1:9".into(), model: "gated".into() },
         effort: Effort::Low,
         budget: Budget::default(),
@@ -99,7 +99,7 @@ fn agents_config(root: &Path) -> Config {
         check: Some("false".into()),
         protect: Vec::new(),
         mode: Mode::Auto,
-        split: kleene_core::config::SplitConfig::default(),
+        split: kleene_flows::config::SplitConfig::default(),
         instructions: Vec::new(),
         sessions_dir: None,
         settings_files: Vec::new(),
@@ -199,7 +199,7 @@ fn cancelling_a_queued_run_takes_it_out_of_the_queue() {
     model.open();
     let mut events = Vec::new();
     until(&mut agents, &mut events, |ag| status(ag, a) == AgentStatus::Done);
-    assert_eq!(agents.last_result(b).unwrap().status, kleene_core::Status::Cancelled);
+    assert_eq!(agents.last_result(b).unwrap().status, kleene_flows::Status::Cancelled);
     assert!(!agents.transcript(b).iter().any(|e| matches!(e, Event::RunStarted { .. })));
     assert!(events.iter().any(|(id, e)| *id == b && matches!(e, Event::RunFinished { .. })));
 }
@@ -214,8 +214,8 @@ fn cancelling_a_parent_reaches_queued_children_and_returns_terminal_results() {
     agents.cancel(root);
     let mut events = Vec::new();
     until(&mut agents, &mut events, |ag| ag.last_result(root).is_some());
-    assert_eq!(agents.last_result(root).unwrap().status, kleene_core::Status::Cancelled);
-    assert_eq!(agents.last_result(child).unwrap().status, kleene_core::Status::Cancelled);
+    assert_eq!(agents.last_result(root).unwrap().status, kleene_flows::Status::Cancelled);
+    assert_eq!(agents.last_result(child).unwrap().status, kleene_flows::Status::Cancelled);
 }
 
 /// Asks for an agent, then for its result, then answers.

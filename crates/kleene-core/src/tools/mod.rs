@@ -1,37 +1,43 @@
-//! Tools the model calls. Tools come from providers ([`ToolProvider`]); the
-//! [`ToolRegistry`] merges them, offers a set per conversation, applies
-//! permissions and routes calls to built-ins and connected MCP clients.
+//! What the agent can do.
+//!
+//! A tool is an object with the [`Tool`] interface: it describes itself ([`Spec`]) and runs a call ([`Tool::call`]).
+//! The [`Toolbox`] holds the tools of one agent. For each call the model makes it finds the tool, asks the
+//! [`Gate`] whether it may run, runs it, and cuts its output to the budget.
+//!
+//! The tools of the core: `read`, `edit`, `write` ([`files`]), `glob`, `grep` ([`search`]), `shell` ([`shell`]),
+//! `fetch` ([`web`]) and `todo` ([`todo`]). The tools of MCP servers and of the agents come from their own modules,
+//! through the same interface.
 
-pub mod art;
-pub mod browser;
-pub mod builtin;
-mod observations;
-pub mod processes;
-pub mod read_only;
-mod registry;
+pub mod edit;
+pub mod files;
+pub mod search;
+pub mod shell;
+pub mod todo;
 pub mod web;
 
-pub use registry::{Admission, Gate, ToolRegistry};
-
+use crate::budget::Budget;
+use crate::frontend::Frontend;
 use crate::interrupt::Interrupt;
+use crate::model::Effort;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
+use std::path::PathBuf;
 
-/// What a call does to the world, which decides whether it asks first.
+/// What a call does to the world: what decides whether the gate asks first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Effect {
-    /// Reads or remembers; never asks.
+    /// Only reads (a file, a search): never asks.
     Observe,
     /// Changes files.
     Change,
-    /// Runs a command.
+    /// Runs a command, or reaches outside the machine.
     Execute,
 }
 
-/// A tool as a provider describes it.
+/// How a tool describes itself: to the model (name, description, parameters) and to a person (label, subject).
 #[derive(Clone, Debug)]
-pub struct ToolSpec {
+pub struct Spec {
     pub name: String,
     /// How a person reads it: `Read`, `Update`, `Shell`.
     pub label: String,
@@ -43,48 +49,19 @@ pub struct ToolSpec {
     pub subject: Option<String>,
 }
 
-/// The most of a command a title shows (a compiled check's command ends
-/// with its whole source).
-const TITLE_COMMAND_CHARS: usize = 300;
-
-impl ToolSpec {
-    /// Canonical command text for gates; providers still receive the original argv.
-    pub fn permission_args(&self, args: &Value) -> Value {
-        let mut normalized = args.clone();
-        if self.effect == Effect::Execute
-            && args.get("command").is_none()
-            && let Ok(command) = serde_json::from_value::<crate::process::probe::CheckCommand>(args.clone())
-        {
-            normalized["command"] = command.display().into();
-        }
-        normalized
-    }
-
-    /// `Label(subject)` for one call. A command is shown whole, its line
-    /// breaks as `\n`: two commands that differ after the first line are not
-    /// one title. Any other subject is its first line.
+impl Spec {
+    /// `Label(subject)`, the line a person sees for one call. A command is shown whole, its line breaks as `\n`.
     pub fn title(&self, args: &Value) -> String {
-        let args = self.permission_args(args);
-        let subject = self.subject.as_deref().and_then(|key| args.get(key)).map(|v| match v {
-            Value::String(s) if self.effect == Effect::Execute => {
-                let whole = s.trim_end().lines().collect::<Vec<_>>().join("\\n");
-                match whole.char_indices().nth(TITLE_COMMAND_CHARS) {
-                    Some((cut, _)) => format!("{}…", &whole[..cut]),
-                    None => whole,
-                }
-            }
-            Value::String(s) => s.lines().next().unwrap_or_default().to_string(),
-            other => other.to_string(),
-        });
-        match subject {
+        let subject = self.subject.as_deref().and_then(|key| args.get(key)).and_then(Value::as_str);
+        match subject.map(|s| s.trim_end().lines().collect::<Vec<_>>().join("\\n")) {
             Some(s) if !s.is_empty() => format!("{}({s})", self.label),
             _ => self.label.clone(),
         }
     }
 
-    /// The function entry of a request's `tools`.
+    /// Its entry in a request's `tools`.
     pub fn schema(&self) -> Value {
-        serde_json::json!({"type": "function", "function": {
+        json!({"type": "function", "function": {
             "name": self.name, "description": self.description, "parameters": self.parameters}})
     }
 }
@@ -99,17 +76,17 @@ pub struct Outcome {
     /// What the model is told.
     pub for_model: String,
     /// What a person is shown.
-    pub view: ToolView,
+    pub view: View,
 }
 
 impl Outcome {
-    pub fn done(for_model: impl Into<String>, view: ToolView) -> Outcome {
+    pub fn done(for_model: impl Into<String>, view: View) -> Outcome {
         Outcome { ok: true, refused: false, for_model: for_model.into(), view }
     }
 
     pub fn failed(message: impl Into<String>) -> Outcome {
         let message = message.into();
-        Outcome { ok: false, refused: false, view: ToolView::Summary(message.clone()), for_model: message }
+        Outcome { ok: false, refused: false, view: View::Summary(message.clone()), for_model: message }
     }
 
     pub fn refused(message: impl Into<String>) -> Outcome {
@@ -117,22 +94,18 @@ impl Outcome {
     }
 }
 
+/// What a person is shown of a call.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "value", rename_all = "snake_case")]
-pub enum ToolView {
+pub enum View {
     /// One line: `Read 42 lines`.
     Summary(String),
-    /// Output a person may glance at; the UI shows its start.
+    /// Output a person may glance at.
     Lines(Vec<String>),
+    /// One replacement in a file.
     Diff(Diff),
-    /// The model's task list: each item and whether it is done.
+    /// The agent's task list: each item and whether it is done.
     Checklist(Vec<(String, bool)>),
-    /// What was concluded, and the plan as it now stands: the text is shown
-    /// where the call is, the items replace the list a person keeps in view.
-    Progress {
-        text: String,
-        items: Vec<(String, bool)>,
-    },
 }
 
 /// One replacement in a file, for showing.
@@ -145,110 +118,157 @@ pub struct Diff {
     pub added: Vec<String>,
 }
 
-/// Mutually exclusive file policies for specialized model stages.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum FilePolicy {
-    #[default]
-    General,
-    NewTests,
-    Documentation,
-}
-
-/// What a call carries besides its arguments.
-pub struct CallContext {
-    pub discovered: std::collections::BTreeSet<String>,
-    pub source_coverage: observations::SourceCoverage,
-    pub new_source: Option<bool>,
-    pub investigation: builtin::workflow::Investigation,
+/// Where a call runs: the same for every tool of one agent.
+#[derive(Clone, Debug)]
+pub struct Place {
+    /// The project's folder: relative paths are read from here, and commands run here.
+    pub root: PathBuf,
+    /// Raised to stop a call that takes long.
     pub interrupt: Interrupt,
-    /// Files the model has been shown in full, for an edit that names no path.
-    pub shown: Vec<String>,
-    /// Files this run created with `write`: its own, so they may be edited
-    /// even where a test file could not be.
-    pub created: Vec<String>,
-    /// Accepted check inputs cannot be changed by a repair step.
-    pub pinned: Vec<String>,
-    /// A reproduction stage may propose an additional command before acceptance.
-    pub allow_check_proposal: bool,
-    /// Test-writing may only create test files and revise files it created.
-    pub file_policy: FilePolicy,
-    pub allow_findings: bool,
-    pub findings: Option<crate::artifacts::findings::Findings>,
-    pub proposed_check: Option<crate::artifacts::ProposedCheck>,
+    /// How much of a result the model is shown.
+    pub budget: Budget,
+    /// The model and the effort of the agent that calls: what a tool that asks a model itself (a workflow) uses,
+    /// unless the person's settings name others for it.
+    pub model: String,
+    pub effort: Effort,
 }
 
-impl CallContext {
-    pub fn new(interrupt: Interrupt) -> CallContext {
-        CallContext {
-            discovered: std::collections::BTreeSet::default(),
-            source_coverage: observations::SourceCoverage::default(),
-            new_source: None,
-            investigation: builtin::workflow::Investigation::default(),
-            interrupt,
-            shown: Vec::new(),
-            created: Vec::new(),
-            pinned: Vec::new(),
-            allow_check_proposal: false,
-            file_policy: FilePolicy::General,
-            allow_findings: false,
-            findings: None,
-            proposed_check: None,
-        }
+/// A tool. Each one is an object of its own; it may keep state between calls (`&mut self`).
+pub trait Tool: Send {
+    fn spec(&self) -> Spec;
+    fn call(&mut self, args: &Value, place: &Place, _: &dyn Frontend) -> Outcome;
+}
+
+/// Whether a call may run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Admission {
+    Allow,
+    Refuse(String),
+}
+
+/// What decides whether a call may run ([`crate::gate`]).
+pub trait Gate {
+    fn admit(&mut self, spec: &Spec, title: &str, args: &Value) -> Admission;
+}
+
+/// The tools of one agent.
+pub struct Toolbox {
+    tools: Vec<Box<dyn Tool>>,
+}
+
+impl Toolbox {
+    pub fn new(tools: Vec<Box<dyn Tool>>) -> Toolbox {
+        Toolbox { tools }
     }
 
-    pub fn saw(&mut self, path: &str) {
-        if !self.shown.iter().any(|p| p == path) {
-            self.shown.push(path.to_string());
+    pub fn add(&mut self, tool: Box<dyn Tool>) {
+        self.tools.push(tool);
+    }
+
+    pub fn specs(&self) -> Vec<Spec> {
+        self.tools.iter().map(|t| t.spec()).collect()
+    }
+
+    /// The `tools` of a request: every tool's schema.
+    pub fn schemas(&self) -> Value {
+        Value::Array(self.specs().iter().map(Spec::schema).collect())
+    }
+
+    /// The title a person sees for a call, before it runs.
+    pub fn title(&self, name: &str, args: &Value) -> String {
+        self.find(name).map_or_else(|| name.to_string(), |i| self.tools[i].spec().title(args))
+    }
+
+    /// Runs one call: the gate first, then the tool; its output cut to the budget.
+    pub fn call(
+        &mut self,
+        name: &str,
+        args: &Value,
+        gate: &mut dyn Gate,
+        place: &Place,
+        frontend: &dyn Frontend,
+    ) -> Outcome {
+        let Some(i) = self.find(name) else {
+            let names: Vec<String> = self.specs().into_iter().map(|s| s.name).collect();
+            return Outcome::refused(format!("No tool `{name}`. Tools: {}.", names.join(", ")));
+        };
+        let spec = self.tools[i].spec();
+        if let Admission::Refuse(why) = gate.admit(&spec, &spec.title(args), args) {
+            return Outcome::refused(why);
         }
+        let mut outcome = self.tools[i].call(args, place, frontend);
+        outcome.for_model = place.budget.clip(&outcome.for_model, "a narrower call");
+        outcome
+    }
+
+    fn find(&self, name: &str) -> Option<usize> {
+        self.tools.iter().position(|t| t.spec().name == name)
     }
 }
 
-/// A source of tools: the built-in ones now, an MCP server later.
-pub trait ToolProvider: Send {
-    fn specs(&self) -> Vec<ToolSpec>;
+/// The JSON schema of an object with these properties, these required.
+pub fn object(properties: Value, required: &[&str]) -> Value {
+    let mut schema = json!({"type": "object", "required": required});
+    schema["properties"] = properties;
+    schema
+}
 
-    /// Read-only preparation before admission. No command execution or writes;
-    /// the gate sees the exact normalized operation that will be invoked.
-    fn prepare(&self, _name: &str, _args: &Value) -> Option<Result<Value, String>> {
-        None
-    }
-
-    /// Runs `name`; `None` when the provider has no such tool.
-    fn call(&mut self, name: &str, args: &Value, context: &mut CallContext) -> Option<Outcome>;
+/// The string argument `key`, or `""`.
+pub fn text<'a>(args: &'a Value, key: &str) -> &'a str {
+    args.get(key).and_then(Value::as_str).unwrap_or_default()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
-    fn spec(effect: Effect, subject: &str) -> ToolSpec {
-        ToolSpec {
-            name: "tool".into(),
-            label: "Tool".into(),
-            description: String::new(),
-            parameters: json!({}),
-            effect,
-            subject: Some(subject.into()),
+    struct Echo;
+    impl Tool for Echo {
+        fn spec(&self) -> Spec {
+            Spec {
+                name: "echo".into(),
+                label: "Echo".into(),
+                description: String::new(),
+                parameters: object(json!({}), &[]),
+                effect: Effect::Execute,
+                subject: Some("command".into()),
+            }
+        }
+        fn call(&mut self, args: &Value, _: &Place, _: &dyn Frontend) -> Outcome {
+            Outcome::done(text(args, "command"), View::Summary(String::new()))
+        }
+    }
+
+    struct Refuse;
+    impl Gate for Refuse {
+        fn admit(&mut self, _: &Spec, title: &str, _: &Value) -> Admission {
+            Admission::Refuse(format!("no to {title}"))
+        }
+    }
+
+    fn place() -> Place {
+        Place {
+            root: PathBuf::from("."),
+            interrupt: Interrupt::default(),
+            budget: Budget::default(),
+            model: String::new(),
+            effort: crate::model::Effort::Medium,
         }
     }
 
     #[test]
-    fn a_command_title_keeps_what_follows_a_line_break_so_two_commands_are_not_one_title() {
-        let shell = spec(Effect::Execute, "command");
-        let one = shell.title(&json!({"command": "grep -e 'a\nb' one.txt\n"}));
-        let two = shell.title(&json!({"command": "grep -e 'a\nb' two.txt"}));
-        assert_eq!(one, "Tool(grep -e 'a\\nb' one.txt)");
-        assert_eq!(two, "Tool(grep -e 'a\\nb' two.txt)");
-        assert!(!one.contains('\n'), "a title is one line");
-        assert_eq!(shell.title(&json!({"command": "ls"})), "Tool(ls)");
-        let long = shell.title(&json!({"command": "é\n".repeat(400)}));
-        assert_eq!(long.chars().count(), "Tool(…)".chars().count() + TITLE_COMMAND_CHARS, "a long command is cut");
+    fn a_call_the_gate_refuses_never_runs_and_says_why() {
+        let mut tools = Toolbox::new(vec![Box::new(Echo)]);
+        let outcome = tools.call("echo", &json!({"command": "a\nb"}), &mut Refuse, &place(), &crate::frontend::Nobody);
+        assert!(outcome.refused && !outcome.ok);
+        assert_eq!(outcome.for_model, "no to Echo(a\\nb)", "two lines are one title, not the first line alone");
     }
 
     #[test]
-    fn a_title_of_another_subject_is_still_its_first_line() {
-        let read = spec(Effect::Observe, "text");
-        assert_eq!(read.title(&json!({"text": "first\nsecond"})), "Tool(first)");
+    fn a_tool_that_is_not_there_is_refused_with_the_names_of_those_that_are() {
+        let mut tools = Toolbox::new(vec![Box::new(Echo)]);
+        let outcome = tools.call("nope", &json!({}), &mut Refuse, &place(), &crate::frontend::Nobody);
+        assert!(outcome.refused);
+        assert!(outcome.for_model.contains("echo"));
     }
 }

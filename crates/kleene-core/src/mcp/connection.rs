@@ -1,0 +1,316 @@
+//! One connection to an MCP server: a program kleene starts (a message a line on its streams), or a server
+//! running already at an address (each message a POST).
+//!
+//! A request waits for its answer. Meanwhile the server may send messages of its own: a notification (its
+//! progress), or a request to kleene (to ask the person). Both go to the caller's [`Handler`].
+
+use super::PROTOCOL;
+use super::servers::Server;
+use crate::interrupt::Interrupt;
+use serde_json::{Value, json};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+/// The largest message either side may send.
+const LARGEST: u64 = 8 * 1024 * 1024;
+/// How long a call may take when the server's settings name no time.
+pub const USUAL_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// What the caller does with the messages a server sends while it works.
+pub trait Handler {
+    /// A request of the server's (`elicitation/create`): the result to answer with, or an error.
+    fn request(&mut self, method: &str, params: &Value) -> Result<Value, String>;
+    /// A notification of the server's (`notifications/message`, `notifications/progress`).
+    fn notify(&mut self, method: &str, params: &Value);
+}
+
+/// A handler that refuses every request and ignores every notification.
+pub struct Ignore;
+
+impl Handler for Ignore {
+    fn request(&mut self, method: &str, _: &Value) -> Result<Value, String> {
+        Err(format!("kleene does not answer {method} here"))
+    }
+    fn notify(&mut self, _: &str, _: &Value) {}
+}
+
+pub struct Connection {
+    pub name: String,
+    child: Option<Child>,
+    input: Sender<String>,
+    output: Receiver<Result<Value, String>>,
+    /// Broken: a request timed out or the server went away. Its effect is unknown; it is not used again.
+    closed: bool,
+    timeout: Duration,
+    next_id: u64,
+}
+
+impl Connection {
+    /// Starts or reaches the server and introduces kleene, which can ask the person for the server.
+    pub fn open(server: &Server, root: &Path) -> Result<Connection, String> {
+        let timeout = server.timeout.map_or(USUAL_TIMEOUT, Duration::from_secs);
+        let (input, writes) = mpsc::channel::<String>();
+        let (replies, output) = mpsc::sync_channel(64);
+        let child = match &server.url {
+            Some(url) => {
+                over_http(url.clone(), server.headers.clone(), timeout, writes, replies);
+                None
+            }
+            None => Some(over_streams(server, root, writes, replies)?),
+        };
+        let mut connection =
+            Connection { name: server.name.clone(), child, input, output, closed: false, timeout, next_id: 0 };
+        let hello = json!({
+            "protocolVersion": PROTOCOL,
+            "capabilities": {"elicitation": {}},
+            "clientInfo": {"name": "kleene", "version": env!("CARGO_PKG_VERSION")}
+        });
+        let starting = Interrupt::default().with_timeout(USUAL_TIMEOUT);
+        connection.request("initialize", &hello, &starting, &mut Ignore)?;
+        connection
+            .input
+            .send(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}).to_string())
+            .map_err(|e| e.to_string())?;
+        Ok(connection)
+    }
+
+    /// Sends a request and waits for its answer, handing what the server sends meanwhile to `handler`.
+    pub fn request(
+        &mut self,
+        method: &str,
+        params: &Value,
+        interrupt: &Interrupt,
+        handler: &mut dyn Handler,
+    ) -> Result<Value, String> {
+        if self.closed {
+            return Err(format!("The MCP server {} is disconnected.", self.name));
+        }
+        self.next_id += 1;
+        let id = self.next_id;
+        self.send(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}))?;
+        let started = Instant::now();
+        loop {
+            if interrupt.is_raised() || started.elapsed() >= self.timeout {
+                self.close();
+                return Err(format!(
+                    "MCP {method} of {} was stopped or timed out: its effect is unknown, check before trying again.",
+                    self.name
+                ));
+            }
+            let message = match self.output.recv_timeout(Duration::from_millis(50)) {
+                Ok(Ok(message)) => message,
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Ok(Err(e)) => {
+                    self.close();
+                    return Err(e);
+                }
+                Err(e) => {
+                    self.close();
+                    return Err(e.to_string());
+                }
+            };
+            // The server's own request or notification, while ours waits.
+            if let Some(asked) = message["method"].as_str() {
+                let params = message.get("params").cloned().unwrap_or(Value::Null);
+                match message.get("id") {
+                    Some(their) => {
+                        let answer = match handler.request(asked, &params) {
+                            Ok(result) => json!({"jsonrpc": "2.0", "id": their, "result": result}),
+                            Err(e) => json!({"jsonrpc": "2.0", "id": their, "error": {"code": -32601, "message": e}}),
+                        };
+                        self.send(&answer)?;
+                    }
+                    None => handler.notify(asked, &params),
+                }
+                continue;
+            }
+            if message["id"].as_u64() != Some(id) {
+                continue;
+            }
+            if let Some(error) = message.get("error") {
+                return Err(format!("MCP {method}: {}", error["message"].as_str().unwrap_or("error")));
+            }
+            return message.get("result").cloned().ok_or_else(|| "The MCP answer has no result.".into());
+        }
+    }
+
+    fn send(&mut self, message: &Value) -> Result<(), String> {
+        let line = message.to_string();
+        if line.len() as u64 > LARGEST {
+            return Err("The MCP message is over 8 MiB.".into());
+        }
+        self.input.send(line).map_err(|e| e.to_string())
+    }
+
+    fn close(&mut self) {
+        self.closed = true;
+        if let Some(child) = &mut self.child {
+            let _ = child.kill();
+        }
+    }
+}
+
+impl Drop for Connection {
+    fn drop(&mut self) {
+        if let Some(child) = &mut self.child {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+type Replies = mpsc::SyncSender<Result<Value, String>>;
+
+/// A server kleene starts: a message a line on its streams.
+fn over_streams(server: &Server, root: &Path, writes: Receiver<String>, replies: Replies) -> Result<Child, String> {
+    let mut child = Command::new(&server.command)
+        .args(&server.args)
+        .envs(server.env.iter().map(|(name, value)| (name, value)))
+        .current_dir(root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("Could not start the MCP server {}: {e}", server.name))?;
+    let mut stdin = child.stdin.take().ok_or("no stdin")?;
+    let stdout = child.stdout.take().ok_or("no stdout")?;
+    let errors = replies.clone();
+    std::thread::spawn(move || {
+        for line in writes {
+            if let Err(e) = writeln!(stdin, "{line}").and_then(|()| stdin.flush()) {
+                let _ = errors.send(Err(e.to_string()));
+                break;
+            }
+        }
+    });
+    std::thread::spawn(move || {
+        let mut reader = BufReader::new(stdout);
+        loop {
+            let mut bytes = Vec::new();
+            let message = match reader.by_ref().take(LARGEST).read_until(b'\n', &mut bytes) {
+                Ok(0) => Err("The MCP server closed.".into()),
+                Ok(_) if bytes.last() != Some(&b'\n') => Err("An MCP message is over 8 MiB or cut short.".into()),
+                Ok(_) if bytes.iter().all(u8::is_ascii_whitespace) => continue,
+                Ok(_) => serde_json::from_slice(&bytes).map_err(|e| format!("Not an MCP message: {e}")),
+                Err(e) => Err(e.to_string()),
+            };
+            let failed = message.is_err();
+            if replies.send(message).is_err() || failed {
+                break;
+            }
+        }
+    });
+    Ok(child)
+}
+
+/// The message of a `data:` line of an event stream; `None` for any other line.
+fn event_data(line: &str) -> Option<Result<Value, String>> {
+    let data = line.strip_prefix("data:")?.trim();
+    (!data.is_empty()).then(|| serde_json::from_str(data).map_err(|e| format!("Not an MCP message: {e}")))
+}
+
+/// A server running already: each message a POST to its address (MCP's streamable HTTP), its session kept.
+/// Each POST is on a thread of its own and an event stream is read as it comes: a request the server sends in the
+/// stream of a call (a question for the person) is answered by a POST of its own while that stream stays open.
+fn over_http(
+    url: String,
+    headers: Vec<(String, String)>,
+    timeout: Duration,
+    writes: Receiver<String>,
+    replies: Replies,
+) {
+    let agent = ureq::AgentBuilder::new().timeout(timeout.max(Duration::from_secs(30))).build();
+    let session: Arc<Mutex<Option<String>>> = Arc::default();
+    std::thread::spawn(move || {
+        let mut first = true;
+        for line in writes {
+            let mut request = agent
+                .post(&url)
+                .set("Content-Type", "application/json")
+                .set("Accept", "application/json, text/event-stream")
+                .set("MCP-Protocol-Version", PROTOCOL);
+            for (name, value) in &headers {
+                request = request.set(name, value);
+            }
+            if let Some(id) = &*session.lock().unwrap_or_else(PoisonError::into_inner) {
+                request = request.set("Mcp-Session-Id", id);
+            }
+            // (Only a request is answered: a notification or an answer of ours is taken with 202.)
+            let asks =
+                serde_json::from_str::<Value>(&line).is_ok_and(|m| m.get("id").is_some() && m.get("method").is_some());
+            // (The first message, `initialize`, is posted and read before any other: it names the session, if the
+            // server keeps one.)
+            let (session, replies) = (Arc::clone(&session), replies.clone());
+            let post = move || post_one(request, &line, asks, &session, &replies);
+            if std::mem::take(&mut first) {
+                post();
+            } else {
+                std::thread::spawn(post);
+            }
+        }
+    });
+}
+
+/// Posts one message and sends on what the server answers, message by message.
+fn post_one(request: ureq::Request, line: &str, asks: bool, session: &Mutex<Option<String>>, replies: &Replies) {
+    let answer = match request.send_string(line) {
+        Ok(answer) => answer,
+        Err(ureq::Error::Status(status, answer)) => {
+            let said: String = answer.into_string().unwrap_or_default().chars().take(300).collect();
+            let _ = replies.send(Err(format!("The MCP server answered {status}: {said}")));
+            return;
+        }
+        Err(e) => {
+            let _ = replies.send(Err(format!("The MCP server is unreachable: {e}")));
+            return;
+        }
+    };
+    if let Some(id) = answer.header("Mcp-Session-Id") {
+        *session.lock().unwrap_or_else(PoisonError::into_inner) = Some(id.to_string());
+    }
+    let mut sent = false;
+    if answer.content_type() == "text/event-stream" {
+        for line in BufReader::new(answer.into_reader().take(LARGEST)).lines() {
+            let message = match line {
+                Ok(line) => event_data(&line),
+                Err(e) => Some(Err(e.to_string())),
+            };
+            if let Some(message) = message {
+                sent = true;
+                if replies.send(message).is_err() {
+                    return;
+                }
+            }
+        }
+    } else {
+        let mut body = String::new();
+        let message = match answer.into_reader().take(LARGEST).read_to_string(&mut body) {
+            Ok(_) if body.trim().is_empty() => None,
+            Ok(_) => Some(serde_json::from_str(&body).map_err(|e| format!("Not an MCP message: {e}"))),
+            Err(e) => Some(Err(e.to_string())),
+        };
+        if let Some(message) = message {
+            sent = true;
+            let _ = replies.send(message);
+        }
+    }
+    if asks && !sent {
+        let _ = replies.send(Err("The MCP server sent no answer.".into()));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_answer_in_events_is_read_from_its_data_lines() {
+        assert_eq!(event_data("data: {\"id\":1}"), Some(Ok(json!({"id": 1}))));
+        assert_eq!(event_data("event: message"), None);
+        assert_eq!(event_data("data:"), None);
+    }
+}

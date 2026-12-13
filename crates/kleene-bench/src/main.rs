@@ -32,7 +32,7 @@ enum Action {
     Run {
         /// A suite name under bench/suites/, or a path to its TOML.
         suite: String,
-        /// kleene[:samples=1,effort=high,context=…,flow=…], kleene-process[:…], opencode:<agent>, claude, codex.
+        /// kleene[:effort=high,context=…,flows=off,binary=…], opencode:<agent>, claude, codex.
         #[arg(long, default_value = "kleene")]
         agent: String,
         #[arg(long, default_value_t = 1)]
@@ -506,7 +506,7 @@ fn configure_parallel(runners: &[&dyn runners::Runner], parallel: usize) -> Resu
         bail!("parallel must be at least 1");
     }
     if parallel > 1 && runners.iter().any(|r| !r.isolated_process()) {
-        bail!("parallel comparisons require process runners with isolated build environments; use kleene-process");
+        bail!("parallel comparisons require process runners with isolated build environments; use kleene");
     }
     // SAFETY: configured once before benchmark worker threads start.
     unsafe { std::env::set_var("KLEENE_BENCH_ISOLATED_BUILDS", if parallel > 1 { "1" } else { "0" }) };

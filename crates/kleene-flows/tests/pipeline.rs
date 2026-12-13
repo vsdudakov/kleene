@@ -1,12 +1,12 @@
 //! The engine end to end with a scripted model: the fix flow and the chat flow.
 
-use kleene_core::budget::Budget;
-use kleene_core::code_index::{CodeIndex, Hit};
-use kleene_core::config::{Config, Endpoint, Limits, Mode};
-use kleene_core::events::{Answer, Event, Status};
-use kleene_core::memory::MemoryDirs;
-use kleene_core::model::{Delta, Effort, Model, ModelError, Reply, Request, ToolCall};
-use kleene_core::{Interrupt, Io, Session};
+use kleene_flows::budget::Budget;
+use kleene_flows::code_index::{CodeIndex, Hit};
+use kleene_flows::config::{Config, Endpoint, Limits, Mode};
+use kleene_flows::events::{Answer, Event, Status};
+use kleene_flows::memory::MemoryDirs;
+use kleene_flows::model::{Delta, Effort, Model, ModelError, Reply, Request, ToolCall};
+use kleene_flows::{Interrupt, Io, Session};
 use serde_json::json;
 use std::fs;
 use std::path::Path;
@@ -86,7 +86,7 @@ fn config(root: &Path, check: &str) -> Config {
         general_agent: false,
         without: Vec::new(),
         root: root.to_path_buf(),
-        languages: std::sync::Arc::new(kleene_core::languages::Registry::default()),
+        languages: std::sync::Arc::new(kleene_flows::languages::Registry::default()),
         endpoint: Endpoint { base_url: "http://127.0.0.1:9".into(), model: "scripted".into() },
         effort: Effort::Medium,
         budget: Budget::default(),
@@ -97,7 +97,7 @@ fn config(root: &Path, check: &str) -> Config {
         check: Some(check.into()),
         protect: Vec::new(),
         mode: Mode::Ask,
-        split: kleene_core::config::SplitConfig::default(),
+        split: kleene_flows::config::SplitConfig::default(),
         instructions: Vec::new(),
         sessions_dir: None,
         settings_files: Vec::new(),
@@ -139,17 +139,17 @@ fn pipeline_repairs_with_a_historical_red_and_current_green_check() {
     assert_eq!(evidence.len(), 1);
     let text = fs::read_to_string(evidence[0].path()).unwrap();
     assert!(text.contains("base_run"));
-    let journal: kleene_core::engine::pipeline::Evidence = serde_json::from_str(&text).unwrap();
+    let journal: kleene_flows::engine::pipeline::Evidence = serde_json::from_str(&text).unwrap();
     let spec = journal
         .state
         .resolve(
             &journal.ports,
             "spec",
-            kleene_core::artifacts::Kind::CheckSpec,
-            kleene_core::artifacts::At::Historical,
+            kleene_flows::artifacts::Kind::CheckSpec,
+            kleene_flows::artifacts::At::Historical,
         )
         .unwrap();
-    let kleene_core::artifacts::Artifact::CheckSpec(spec) = &spec.value else { panic!("wrong artifact") };
+    let kleene_flows::artifacts::Artifact::CheckSpec(spec) = &spec.value else { panic!("wrong artifact") };
     assert_eq!(journal.state.snapshot(&spec.base).unwrap().files["a.txt"].bytes, b"broken");
 }
 
@@ -339,7 +339,7 @@ fn checking_protected_python_source_keeps_bytecode_out_of_the_protected_tree() {
     let model = Scripted { replies: Mutex::new(Vec::new()), seen: Arc::clone(&seen) };
     let mut session = Session::with_parts(cfg, Box::new(model), Arc::new(NoIndex), vec![]);
     let result =
-        session.run("repair", kleene_core::flow::CHECK_ONLY_TASK, &mut Recorder::default(), &Interrupt::default());
+        session.run("repair", kleene_flows::flow::CHECK_ONLY_TASK, &mut Recorder::default(), &Interrupt::default());
     assert_eq!(result.status, Status::Done, "{result:?}");
     assert!(seen.lock().unwrap().is_empty());
     assert_eq!(fs::read_to_string(tmp.path().join("shop/duration.py")).unwrap(), "ANSWER = 42\n");
@@ -570,7 +570,7 @@ fn unavailable_environment_requests_input_without_spending_model_calls() {
 
 #[test]
 fn parent_verification_cannot_forget_an_earlier_obligation() {
-    use kleene_core::artifacts::{CheckSpec, snapshot::Snapshot};
+    use kleene_flows::artifacts::{CheckSpec, snapshot::Snapshot};
     let tmp = tempfile::tempdir().unwrap();
     fs::write(tmp.path().join("a.txt"), "second").unwrap();
     let snapshot = Snapshot::capture(tmp.path()).unwrap();
@@ -583,15 +583,15 @@ fn parent_verification_cannot_forget_an_earlier_obligation() {
     };
     let cfg = config(tmp.path(), "true");
     let report =
-        kleene_core::checks::batch::verify(&cfg, &[spec("first"), spec("second")], &Interrupt::default()).unwrap();
+        kleene_flows::checks::batch::verify(&cfg, &[spec("first"), spec("second")], &Interrupt::default()).unwrap();
     assert!(report.require_success().is_err(), "the last passing check must not hide the first failure");
 }
 
 #[test]
 fn isolated_units_return_patches_and_never_write_the_parent_workspace() {
-    use kleene_core::artifacts::snapshot::Snapshot;
-    use kleene_core::split::Unit;
-    use kleene_core::workspace::ProjectTree;
+    use kleene_flows::artifacts::snapshot::Snapshot;
+    use kleene_flows::split::Unit;
+    use kleene_flows::workspace::ProjectTree;
     let tmp = tempfile::tempdir().unwrap();
     fs::write(tmp.path().join("a.txt"), "broken").unwrap();
     fs::write(tmp.path().join("b.txt"), "broken").unwrap();
@@ -634,12 +634,12 @@ fn a_review_branch_inherits_cancellation_without_claiming_completion() {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let model = Scripted { replies: Mutex::new(Vec::new()), seen: Arc::clone(&seen) };
     let mut session = Session::with_parts(cfg, Box::new(model), Arc::new(NoIndex), vec![]);
-    let unit = kleene_core::split::Unit {
+    let unit = kleene_flows::split::Unit {
         flow: "review".into(),
         task: "Review changes".into(),
         name: "expired review".into(),
         files: vec!["a.txt".into()],
-        access: kleene_core::split::Access::Read,
+        access: kleene_flows::split::Access::Read,
         ..Default::default()
     };
     let parent = Interrupt::default().with_timeout(std::time::Duration::ZERO);
@@ -652,13 +652,13 @@ fn a_review_branch_inherits_cancellation_without_claiming_completion() {
 
 #[test]
 fn an_isolated_unit_rejects_a_changed_baseline_without_calling_the_model() {
-    use kleene_core::artifacts::snapshot::Snapshot;
+    use kleene_flows::artifacts::snapshot::Snapshot;
     let tmp = tempfile::tempdir().unwrap();
     fs::write(tmp.path().join("a.txt"), "before").unwrap();
     let base = Snapshot::capture(tmp.path()).unwrap();
     fs::write(tmp.path().join("a.txt"), "user edit").unwrap();
     let (mut session, calls) = session(tmp.path(), "true", vec![]);
-    let unit = kleene_core::split::Unit {
+    let unit = kleene_flows::split::Unit {
         baseline: Some(base.id),
         name: "a".into(),
         flow: "repair".into(),
@@ -675,7 +675,7 @@ fn an_isolated_unit_rejects_a_changed_baseline_without_calling_the_model() {
 
 #[test]
 fn a_delegated_plan_merges_only_after_children_finish_and_checks_the_combined_tree() {
-    use kleene_core::{Shared, agents::Agents};
+    use kleene_flows::{Shared, agents::Agents};
     let tmp = tempfile::tempdir().unwrap();
     fs::write(tmp.path().join("a.txt"), "old").unwrap();
     fs::write(tmp.path().join("b.txt"), "old").unwrap();
@@ -760,8 +760,8 @@ fn an_incomplete_child_prevents_publication_of_successful_sibling_changes() {
         fs::write(tmp.path().join(path), "old").unwrap();
     }
     let cfg = config(tmp.path(), "grep -q new a.txt && grep -q new b.txt");
-    let shared = kleene_core::Shared::from_parts(&cfg, Arc::new(OneFailure), Arc::new(NoIndex));
-    let mut agents = kleene_core::agents::Agents::new(cfg, shared);
+    let shared = kleene_flows::Shared::from_parts(&cfg, Arc::new(OneFailure), Arc::new(NoIndex));
+    let mut agents = kleene_flows::agents::Agents::new(cfg, shared);
     let root = agents.start("implement-stage", "Update both files", None);
     let result = agents.wait(root, &mut |_, _| {}, &mut |_| Answer::Yes).unwrap();
     assert_eq!(result.status, Status::Stuck, "{result:?}");
@@ -773,7 +773,7 @@ fn an_incomplete_child_prevents_publication_of_successful_sibling_changes() {
 
 #[test]
 fn isolated_python_edits_do_not_publish_diagnostic_cache_as_source() {
-    use kleene_core::artifacts::snapshot::Snapshot;
+    use kleene_flows::artifacts::snapshot::Snapshot;
     let tmp = tempfile::tempdir().unwrap();
     fs::write(tmp.path().join("value.py"), "def value():\n    return 1\n").unwrap();
     let base = Snapshot::capture(tmp.path()).unwrap();
@@ -783,7 +783,7 @@ fn isolated_python_edits_do_not_publish_diagnostic_cache_as_source() {
     };
     let (mut session, _) =
         session(tmp.path(), "true", vec![edit, Reply { content: "Done".into(), ..Reply::default() }]);
-    let unit = kleene_core::split::Unit {
+    let unit = kleene_flows::split::Unit {
         baseline: Some(base.id),
         name: "value".into(),
         flow: "chat".into(),
@@ -857,7 +857,7 @@ fn an_unregistered_subprocess_adapter_fails_before_any_model_or_check_call() {
 
 #[test]
 fn task_override_cannot_omit_the_required_verification_stage() {
-    use kleene_core::{artifacts::task::TaskKind, subprocess::catalog};
+    use kleene_flows::{artifacts::task::TaskKind, subprocess::catalog};
     let tmp = tempfile::tempdir().unwrap();
     fs::write(tmp.path().join("a.txt"), "broken").unwrap();
     let flows = tmp.path().join(".kleene/flows");
@@ -889,8 +889,8 @@ fn task_override_cannot_omit_the_required_verification_stage() {
 
 #[test]
 fn optional_adapter_wraps_intake_and_verify_without_changing_contracts() {
-    use kleene_core::artifacts::{Bindings, StepResult};
-    use kleene_core::subprocess::{Context, Contract, Error, Subprocess, adapters::Adapter};
+    use kleene_flows::artifacts::{Bindings, StepResult};
+    use kleene_flows::subprocess::{Context, Contract, Error, Subprocess, adapters::Adapter};
     struct Spy(Arc<Mutex<Vec<String>>>);
     struct Wrapped {
         local: Arc<dyn Subprocess>,
@@ -1091,7 +1091,7 @@ fn assessment(id: &str, outcome: &str, evidence: &serde_json::Value) -> Reply {
 
 #[test]
 fn git_uses_mcp_and_cannot_complete_without_a_post_mutation_read() {
-    use kleene_core::tools::{CallContext, Effect, Outcome, ToolProvider, ToolSpec, ToolView};
+    use kleene_flows::tools::{CallContext, Effect, Outcome, ToolProvider, ToolSpec, ToolView};
     struct Git {
         calls: Arc<Mutex<Vec<String>>>,
         sha: String,
@@ -1255,7 +1255,7 @@ fn a_repair_that_fails_after_self_review_stops_with_the_verified_change_and_its_
     assert_eq!(result.files_changed, ["value.txt"]);
     let findings = format!("{:?}", result.findings);
     assert!(findings.contains("A value past 2^63 overflows"), "{findings}");
-    assert_eq!(result.stop, Some(kleene_core::StopKind::Internal));
+    assert_eq!(result.stop, Some(kleene_flows::StopKind::Internal));
     assert!(io.events.iter().any(|e| matches!(e, Event::StateEntered { state } if state=="repair-finding")));
 }
 
@@ -1318,7 +1318,7 @@ impl Model for Again {
 
 /// The self-review left a finding its repair could not reproduce; the general agent carries the request on, and
 /// acceptance reviews the finding again on the final files (ADR 0010; what stage 4 of ADR 0012 must keep).
-fn carried_with_a_finding_left_open(again: serde_json::Value) -> kleene_core::RunResult {
+fn carried_with_a_finding_left_open(again: serde_json::Value) -> kleene_flows::RunResult {
     let tmp = tempfile::tempdir().unwrap();
     fs::write(tmp.path().join("value.txt"), "0").unwrap();
     let replies = vec![

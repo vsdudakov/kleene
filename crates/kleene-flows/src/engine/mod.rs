@@ -4,15 +4,15 @@
 
 mod changes;
 pub mod harness;
-pub(crate) mod io;
 mod log;
 mod model_step;
 pub mod pipeline;
 mod samples;
 mod tool_step;
 
-pub(crate) use io::admit_command;
-pub use io::{Added, Io, Permissions, WriteAccess};
+pub use crate::frontend::{Added, Io};
+pub(crate) use crate::gate::admit_command;
+pub use crate::gate::{Permissions, WriteAccess};
 
 use crate::code_index::CodeIndex;
 use crate::config::Config;

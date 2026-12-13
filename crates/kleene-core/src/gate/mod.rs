@@ -1,0 +1,350 @@
+//! The permission gate: whether one tool call may run.
+//!
+//! Every call of every agent passes here before it runs. The first of these that holds decides:
+//! 1. A publication this turn already refused (a push, a pull request, a comment) is refused again, by whatever
+//!    command does it.
+//! 2. A deny rule of the person's refuses.
+//! 3. In plan mode, only what reads runs.
+//! 4. A publication runs only by the person's allow rule or their "always", or it asks: no mode allows it.
+//! 5. The mode allows what it allows: reading always; changes in accept-edits; everything in auto.
+//! 6. An allow rule, or the person's "always" earlier this session, allows.
+//! 7. Otherwise the person is asked.
+//!
+//! A call allowed then passes the person's `before_tool` hooks, which may still refuse it.
+//!
+//! - [`rules`]: the person's allow and deny rules, from the settings files.
+//! - [`reading`]: whether a shell command only reads.
+//! - [`publishing`]: what a shell command publishes.
+
+pub mod publishing;
+pub mod reading;
+pub mod rules;
+
+use crate::events::{Answer, Mode, Stop};
+use crate::frontend::{Frontend, Question};
+use crate::hooks::{self, Hooks};
+use crate::interrupt::Interrupt;
+use crate::tools::{Admission, Diff, Effect, Gate, Spec, View};
+use publishing::{Refusal, refusals_of};
+use rules::{Rule, Rules, save_allow};
+use serde_json::Value;
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, PoisonError};
+
+/// What the person allowed for the whole session: their rules, their hooks, and their "always" answers.
+/// One for the session, shared by every agent.
+#[derive(Debug, Default)]
+pub struct Permissions {
+    pub rules: Rules,
+    pub hooks: Hooks,
+    /// Commands answered "always".
+    commands: BTreeSet<String>,
+    /// A change answered "always": every change goes ahead.
+    changes: bool,
+}
+
+impl Permissions {
+    pub fn new(rules: Rules, hooks: Hooks) -> Permissions {
+        Permissions { rules, hooks, ..Permissions::default() }
+    }
+}
+
+/// The gate of one agent for one turn: the session's permissions, and what this turn refused.
+pub struct TurnGate<'a> {
+    pub permissions: &'a Arc<Mutex<Permissions>>,
+    pub frontend: &'a dyn Frontend,
+    pub root: PathBuf,
+    pub interrupt: Interrupt,
+    /// The publications refused this turn.
+    refused: BTreeSet<Refusal>,
+    /// Set when a refusal stops the turn: the person said no with nothing more, or there was nobody to ask.
+    pub stop: Option<Stop>,
+}
+
+impl<'a> TurnGate<'a> {
+    pub fn new(
+        permissions: &'a Arc<Mutex<Permissions>>,
+        frontend: &'a dyn Frontend,
+        root: PathBuf,
+        interrupt: Interrupt,
+    ) -> Self {
+        TurnGate { permissions, frontend, root, interrupt, refused: BTreeSet::new(), stop: None }
+    }
+
+    /// Refuses, and remembers the publications `command` makes as refused for the rest of the turn.
+    fn refuse(&mut self, command: &str, why: String) -> Admission {
+        self.refused.extend(refusals_of(command));
+        Admission::Refuse(why)
+    }
+
+    fn decide(&mut self, spec: &Spec, title: &str, args: &Value) -> Admission {
+        let command = if spec.effect == Effect::Execute { text(args, "command") } else { String::new() };
+        let classes = publishing::classes(&command);
+        let publication = !classes.is_empty();
+        let subject = spec.subject.as_deref().map_or(String::new(), |key| text(args, key));
+        let reads =
+            spec.effect == Effect::Observe || (spec.effect == Effect::Execute && reading::is_read_only(&command));
+        let permissions = Arc::clone(self.permissions);
+        let permissions = permissions.lock().unwrap_or_else(PoisonError::into_inner);
+
+        // 1. Refused earlier this turn.
+        if let Some(refusal) = self.refused.iter().find(|r| r.covers(&classes)) {
+            return Admission::Refuse(format!(
+                "Not run: {refusal} was refused earlier, and it is not done by this command or any other. \
+                 Say that it was not done."
+            ));
+        }
+        // 2. A deny rule.
+        let rule = permissions.rules.decide(&spec.label, subject.trim());
+        if rule == Some(false) || (publication && permissions.rules.denies_effect(&spec.label, &classes)) {
+            self.stop = self.stop.max(Some(Stop::RuleDenied));
+            return self.refuse(&command, format!("Denied by a permission rule: {title}."));
+        }
+        // 3. Plan mode.
+        let mode = self.frontend.mode();
+        if mode == Mode::Plan && !reads {
+            return Admission::Refuse("Plan mode: nothing may be changed. Answer with the plan.".into());
+        }
+        // 4. A publication: the person's rule or "always", else the person.
+        if publication {
+            if permissions.rules.allows_publication(&spec.label, &command)
+                || permissions.commands.contains(&remembered(&spec.label, &command))
+            {
+                return Admission::Allow;
+            }
+            if permissions.rules.allows_publication_plainly(&spec.label, &command) {
+                return Admission::Refuse(
+                    "Not run: a command with $(…), backticks or `sh -c` cannot be checked against the permission \
+                     rules. A rule allows this publication: run it again as a plain command of its own."
+                        .into(),
+                );
+            }
+            drop(permissions);
+            return self.ask(spec, title, args, &command);
+        }
+        // 5. The mode.
+        let by_mode = reads || mode == Mode::Auto || (mode == Mode::AcceptEdits && spec.effect == Effect::Change);
+        // 6. An allow rule or an "always".
+        let by_yes = rule == Some(true)
+            || match spec.effect {
+                Effect::Change => permissions.changes,
+                Effect::Execute => permissions.commands.contains(&remembered(&spec.label, &command)),
+                Effect::Observe => true,
+            };
+        if by_mode || by_yes {
+            return Admission::Allow;
+        }
+        // 7. The person.
+        drop(permissions);
+        self.ask(spec, title, args, &command)
+    }
+
+    fn ask(&mut self, spec: &Spec, title: &str, args: &Value, command: &str) -> Admission {
+        // (See `remembered`: an "always" is to this tool's command, never to another tool's.)
+        let publication = publishing::publishes(command);
+        let question = match spec.effect {
+            Effect::Execute => format!("Do you want to run {command}?"),
+            _ => format!("Do you want to make this change: {title}?"),
+        };
+        let answer = self.frontend.ask(Question {
+            title: title.into(),
+            question,
+            effect: spec.effect,
+            preview: preview(args),
+            publication,
+            agent: 0,
+        });
+        match answer {
+            Answer::Yes => Admission::Allow,
+            Answer::Always => {
+                let mut permissions = self.permissions.lock().unwrap_or_else(PoisonError::into_inner);
+                if spec.effect == Effect::Execute {
+                    // ("Always" to a push or a post is to the kind of it (`gh pr comment:*`), not to this one command,
+                    // whose body and number are never the same again.)
+                    let pattern = if publication {
+                        format!("{}:*", command.split_whitespace().take(3).collect::<Vec<_>>().join(" "))
+                    } else {
+                        command.to_string()
+                    };
+                    let rule = Rule { tool: spec.label.clone(), pattern: Some(pattern) };
+                    if let Some(file) = permissions.rules.save_to.clone() {
+                        let _ = save_allow(&file, &rule);
+                    }
+                    permissions.rules.allow.push(rule);
+                    permissions.commands.insert(remembered(&spec.label, command));
+                } else {
+                    permissions.changes = true;
+                }
+                Admission::Allow
+            }
+            Answer::Nobody => {
+                self.stop = self.stop.max(Some(Stop::NoOneToAsk));
+                self.refuse(
+                    command,
+                    "Not run: it needs the person's yes, and there is nobody to ask. Say what was not done.".into(),
+                )
+            }
+            Answer::No { say: Some(say) } if !say.trim().is_empty() => {
+                self.refuse(command, format!("The person said no, and: {say}"))
+            }
+            Answer::No { .. } => {
+                self.stop = self.stop.max(Some(Stop::Refused));
+                self.refuse(command, "The person said no. Stop and wait for what they say next.".into())
+            }
+        }
+    }
+}
+
+impl Gate for TurnGate<'_> {
+    fn admit(&mut self, spec: &Spec, title: &str, args: &Value) -> Admission {
+        let admission = self.decide(spec, title, args);
+        let before = self.permissions.lock().unwrap_or_else(PoisonError::into_inner).hooks.before_tool.clone();
+        if admission == Admission::Allow && !before.is_empty() {
+            let env = [("KLEENE_TOOL", spec.label.as_str()), ("KLEENE_TITLE", title)];
+            if let Err(why) = hooks::run(&before, &self.root, &env, &self.interrupt) {
+                self.stop = self.stop.max(Some(Stop::RuleDenied));
+                return Admission::Refuse(format!("Blocked by a hook: {why}"));
+            }
+        }
+        admission
+    }
+}
+
+fn text(args: &Value, key: &str) -> String {
+    args.get(key).and_then(Value::as_str).unwrap_or_default().trim().to_string()
+}
+
+/// The change an `edit` or `write` would make, for the question.
+fn preview(args: &Value) -> Option<View> {
+    let lines = |k: &str| args.get(k).and_then(Value::as_str).map(|t| t.lines().map(String::from).collect::<Vec<_>>());
+    let added = lines("new").or_else(|| lines("content"))?;
+    let path = args.get("path").and_then(Value::as_str).unwrap_or_default().to_string();
+    Some(View::Diff(Diff { path, first_line: 0, removed: lines("old").unwrap_or_default(), added }))
+}
+
+/// What an "always" for this session remembers: the tool and its command (`Shell(cargo test)`, `jira:create()`), so
+/// that a yes to one tool, or to a tool with no command at all, is never a yes to another.
+fn remembered(label: &str, command: &str) -> String {
+    format!("{label}({command})")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::events::Event;
+    use serde_json::json;
+    use std::sync::Mutex as M;
+
+    /// A frontend that answers every question the same way and counts them.
+    struct Person {
+        mode: Mode,
+        answer: Answer,
+        asked: M<Vec<String>>,
+    }
+
+    impl Frontend for Person {
+        fn emit(&self, _: Event) {}
+        fn ask(&self, question: Question) -> Answer {
+            self.asked.lock().unwrap().push(question.title);
+            self.answer.clone()
+        }
+        fn mode(&self) -> Mode {
+            self.mode
+        }
+        fn said(&self) -> Vec<String> {
+            Vec::new()
+        }
+    }
+
+    fn shell() -> Spec {
+        Spec {
+            name: "shell".into(),
+            label: "Shell".into(),
+            description: String::new(),
+            parameters: json!({}),
+            effect: Effect::Execute,
+            subject: Some("command".into()),
+        }
+    }
+
+    fn person(mode: Mode, answer: Answer) -> Person {
+        Person { mode, answer, asked: M::new(Vec::new()) }
+    }
+
+    fn admit(gate: &mut TurnGate<'_>, command: &str) -> Admission {
+        gate.admit(&shell(), &format!("Shell({command})"), &json!({ "command": command }))
+    }
+
+    fn rules(allow: &[&str], deny: &[&str]) -> Arc<Mutex<Permissions>> {
+        let parse = |list: &[&str]| list.iter().filter_map(|r| Rule::parse(r)).collect();
+        let rules = Rules { allow: parse(allow), deny: parse(deny), ..Rules::default() };
+        Arc::new(Mutex::new(Permissions::new(rules, Hooks::default())))
+    }
+
+    #[test]
+    fn always_to_one_tool_with_no_command_is_not_a_yes_to_another() {
+        let tool = |label: &str| Spec { name: label.into(), label: label.into(), subject: None, ..shell() };
+        let (permissions, who) = (rules(&[], &[]), person(Mode::Ask, Answer::Always));
+        let mut gate = TurnGate::new(&permissions, &who, ".".into(), Interrupt::default());
+        assert_eq!(gate.admit(&tool("jira:create"), "jira:create", &json!({})), Admission::Allow);
+        assert_eq!(gate.admit(&tool("jira:create"), "jira:create", &json!({})), Admission::Allow);
+        assert_eq!(who.asked.lock().unwrap().len(), 1, "the same tool is not asked again");
+        assert_eq!(gate.admit(&tool("bank:pay"), "bank:pay", &json!({})), Admission::Allow);
+        assert_eq!(who.asked.lock().unwrap().len(), 2, "another tool is asked of its own");
+    }
+
+    #[test]
+    fn auto_runs_commands_but_a_publication_still_asks_the_person() {
+        let (permissions, who) = (rules(&[], &[]), person(Mode::Auto, Answer::Yes));
+        let mut gate = TurnGate::new(&permissions, &who, ".".into(), Interrupt::default());
+        assert_eq!(admit(&mut gate, "cargo test"), Admission::Allow);
+        assert_eq!(admit(&mut gate, "git push origin main"), Admission::Allow);
+        assert_eq!(who.asked.lock().unwrap().len(), 1, "only the push asked");
+    }
+
+    #[test]
+    fn a_publication_refused_is_not_done_another_way_in_the_same_turn() {
+        let (permissions, who) = (rules(&[], &[]), person(Mode::Auto, Answer::No { say: Some("not now".into()) }));
+        let mut gate = TurnGate::new(&permissions, &who, ".".into(), Interrupt::default());
+        assert!(matches!(admit(&mut gate, "gh pr create --fill"), Admission::Refuse(_)));
+        let again = admit(&mut gate, "gh api repos/o/r/pulls -X POST -f title=x");
+        assert!(matches!(again, Admission::Refuse(why) if why.contains("refused earlier")));
+        assert_eq!(who.asked.lock().unwrap().len(), 1, "the second way never asks");
+    }
+
+    #[test]
+    fn a_deny_rule_wins_over_every_mode_and_a_bare_no_stops_the_turn() {
+        let (permissions, who) = (rules(&["Shell(rm:*)"], &["Shell(rm:*)"]), person(Mode::Auto, Answer::Yes));
+        let mut gate = TurnGate::new(&permissions, &who, ".".into(), Interrupt::default());
+        assert!(matches!(admit(&mut gate, "rm -rf build"), Admission::Refuse(_)));
+        assert_eq!(gate.stop, Some(Stop::RuleDenied));
+        let (permissions, who) = (rules(&[], &[]), person(Mode::Ask, Answer::No { say: None }));
+        let mut gate = TurnGate::new(&permissions, &who, ".".into(), Interrupt::default());
+        assert!(matches!(admit(&mut gate, "make"), Admission::Refuse(_)));
+        assert_eq!(gate.stop, Some(Stop::Refused));
+    }
+
+    #[test]
+    fn an_allow_rule_for_a_push_runs_it_and_plan_mode_runs_only_what_reads() {
+        let (permissions, who) = (rules(&["Shell(git push:*)"], &[]), person(Mode::Ask, Answer::Nobody));
+        let mut gate = TurnGate::new(&permissions, &who, ".".into(), Interrupt::default());
+        assert_eq!(admit(&mut gate, "git push origin main"), Admission::Allow);
+        assert!(matches!(admit(&mut gate, "gh pr create --fill"), Admission::Refuse(_)));
+        assert_eq!(gate.stop, Some(Stop::NoOneToAsk));
+        let (permissions, who) = (rules(&[], &[]), person(Mode::Plan, Answer::Yes));
+        let mut gate = TurnGate::new(&permissions, &who, ".".into(), Interrupt::default());
+        assert_eq!(admit(&mut gate, "git log -3"), Admission::Allow);
+        assert!(matches!(admit(&mut gate, "touch a"), Admission::Refuse(_)));
+    }
+
+    #[test]
+    fn always_for_a_command_lasts_the_session() {
+        let (permissions, who) = (rules(&[], &[]), person(Mode::Ask, Answer::Always));
+        let mut gate = TurnGate::new(&permissions, &who, ".".into(), Interrupt::default());
+        assert_eq!(admit(&mut gate, "make"), Admission::Allow);
+        let mut next = TurnGate::new(&permissions, &who, ".".into(), Interrupt::default());
+        assert_eq!(admit(&mut next, "make"), Admission::Allow);
+        assert_eq!(who.asked.lock().unwrap().len(), 1);
+    }
+}

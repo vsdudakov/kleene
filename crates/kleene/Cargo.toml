@@ -15,6 +15,7 @@ path = "src/main.rs"
 
 [dependencies]
 kleene-core = { path = "../kleene-core" }
+kleene-flows = { path = "../kleene-flows" }
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive"] }
 crossterm = "0.28"
@@ -31,6 +32,8 @@ sha2 = "0.10"
 toml = "1"
 ureq = "2"
 # The browser's tools: the extension connects over a WebSocket on 127.0.0.1.
+tungstenite = { version = "0.24", default-features = false, features = ["handshake"] }
+base64 = "0.22"
 
 # The microphone and the speakers where macOS's own app is not there.
 [target.'cfg(not(target_os = "macos"))'.dependencies]

@@ -3,9 +3,9 @@
 //! request asked for that.
 
 use super::review::github_repo;
-use crate::engine::io::Asker;
 use crate::engine::{Engine, Run, Stop};
 use crate::events::{Event, Tone};
+use crate::gate::Asker;
 use crate::instructions;
 use crate::process;
 use crate::tools::{Admission, Effect, Gate, ToolSpec, ToolView};

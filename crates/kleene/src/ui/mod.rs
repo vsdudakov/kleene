@@ -5,6 +5,7 @@
 
 mod app;
 mod boxes;
+mod core;
 mod frame;
 mod input;
 mod live;
@@ -12,13 +13,13 @@ mod mentions;
 mod slash;
 mod tray;
 
+use self::core::Agents;
 use crate::text::{Line, style};
 use anyhow::Result;
 use app::App;
 use crossterm::event::{self, KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags};
 use crossterm::{execute, terminal};
-use kleene_core::agents::Agents;
-use kleene_core::{Config, Shared};
+use kleene_core::chat::Setup;
 use live::Live;
 use std::io::{self, Write};
 use std::path::Path;
@@ -27,45 +28,54 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 /// `inline` keeps the live area right after the output instead of on the
 /// terminal's bottom rows.
-/// `resume`: continue a kept conversation at start (`Some(None)`: the most recent).
+/// `resume`: continue a kept conversation at start.
 /// `moved`: what was moved from slm's old folders at this start, said once.
 /// `voice`: where the voice keeps what it needs, and whether it starts now.
 pub fn run(
-    config: Config,
+    setup: Setup,
     inline: bool,
-    resume: Option<kleene_core::Command>,
+    resume: Option<Resume>,
     moved: &[String],
     voice: (crate::voice::Setup, bool),
 ) -> Result<()> {
-    let tip = tip_due(&config.root);
-    let mut header = header(&config, inline, tip);
+    let tip = tip_due(&setup.root);
+    let mut header = header(&setup, inline, tip);
     let at = header.len() - 1;
     for said in moved.iter().rev() {
         header.insert(at, Line::styled(format!("  {said}"), style::dim()));
     }
-    let (mode, effort, root) = (config.mode, config.effort, config.root.clone());
-    let tip_root = root.clone();
-    let custom = kleene_core::commands::load(&config.command_dirs);
-    let shared = Shared::new(&config);
-    let endpoint = config.endpoint.clone();
-    let agents = Agents::new(config, shared);
+    let (mode, effort, root) = (setup.mode, setup.effort, setup.root.clone());
+    let (model, base_url) = (setup.model.clone(), setup.base_url.clone());
+    let agents = Agents::new(setup);
     let _terminal = Terminal::enter()?;
     let live = if inline { Live::inline() } else { Live::anchored(&mut io::stdout())? };
-    let mut app = App::new(agents, live, mode, effort, root, custom);
+    let mut app = App::new(agents, live, mode, effort, root.clone());
     app.print(&header)?;
     if tip {
         // (Only now: a start that failed before the tip was on the screen shows it again.)
-        remember_tip(&tip_root);
+        remember_tip(&root);
     }
-    app.set_voice(voice.0, &endpoint.model);
-    app.check_connection(endpoint);
+    app.set_voice(voice.0, &model);
+    app.check_connection(model, base_url);
     if voice.1 {
         app.toggle_voice()?;
     }
-    if let Some(command) = resume {
-        app.send_main(command);
+    if let Some(resume) = resume {
+        let id = match resume {
+            Resume::Latest => None,
+            Resume::Chosen(id) => Some(id),
+        };
+        app.send_main(self::core::Command::Resume { id });
     }
     app.main_loop()
+}
+
+/// The kept conversation to continue at start.
+pub enum Resume {
+    /// The most recent (`-c`).
+    Latest,
+    /// The one picked (`-r`).
+    Chosen(String),
 }
 
 /// Runs `f` with the terminal as a program outside the UI expects it (no raw mode, no bracketed paste):
@@ -141,7 +151,7 @@ impl Drop for Terminal {
 }
 
 /// `tip`: the `.gitignore` tip is due ([`tip_due`]).
-fn header(config: &Config, inline: bool, tip: bool) -> Vec<Line> {
+fn header(config: &Setup, inline: bool, tip: bool) -> Vec<Line> {
     let columns = terminal::size().map_or(80, |(w, _)| usize::from(w));
     let mut lines = if inline || columns < 40 { title_box(config, columns) } else { icon_box(config, columns) };
     lines.extend([
@@ -153,7 +163,7 @@ fn header(config: &Config, inline: bool, tip: bool) -> Vec<Line> {
         let at = lines.len() - 1;
         lines.insert(
             at,
-            Line::styled("  Tip: add .kleene/ to .gitignore (memory and run logs live there)", style::dim()),
+            Line::styled("  Tip: add .kleene/ to .gitignore (kept conversations live there)", style::dim()),
         );
     }
     lines
@@ -199,10 +209,10 @@ fn remember_tip(root: &Path) {
 
 /// One line: `(k)* kleene · model · cwd`, leaving out the directory, then
 /// the model, where the terminal is too narrow for them.
-fn title_box(config: &Config, columns: usize) -> Vec<Line> {
+fn title_box(config: &Setup, columns: usize) -> Vec<Line> {
     let inside = columns.saturating_sub(6);
     let mut rest = String::new();
-    let model = format!(" · {}", config.endpoint.model);
+    let model = format!(" · {}", config.model);
     if 11 + crate::text::width(&model) <= inside {
         rest.push_str(&model);
         let room = inside.saturating_sub(11 + crate::text::width(&rest) + 3);
@@ -220,11 +230,11 @@ fn title_box(config: &Config, columns: usize) -> Vec<Line> {
 }
 
 /// The logo with the name, the model and endpoint, and the directory beside it.
-fn icon_box(config: &Config, columns: usize) -> Vec<Line> {
+fn icon_box(config: &Setup, columns: usize) -> Vec<Line> {
     let room = columns.saturating_sub(21).max(10);
     let texts = [
         ("kleene".to_string(), style::bold()),
-        (format!("{} · {}", config.endpoint.model, place_of(&config.endpoint)), style::dim()),
+        (format!("{} · {}", config.model, place_of(&config.model, &config.base_url)), style::dim()),
         (short_path(&config.root, room), style::dim()),
     ];
     let rows = crate::theme::LOGO
@@ -245,11 +255,11 @@ fn icon_box(config: &Config, columns: usize) -> Vec<Line> {
 }
 
 /// Where the model answers: the endpoint's host, or the agent run headless.
-fn place_of(endpoint: &kleene_core::Endpoint) -> &str {
-    match kleene_core::model::cli::parse(&endpoint.model) {
+pub(super) fn place_of<'a>(model: &str, base_url: &'a str) -> &'a str {
+    match kleene_core::model::cli::parse(model) {
         Some((kleene_core::model::cli::Cli::Claude, _)) => "claude -p",
         Some((kleene_core::model::cli::Cli::Codex, _)) => "codex exec",
-        None => host_of(&endpoint.base_url),
+        None => host_of(base_url),
     }
 }
 

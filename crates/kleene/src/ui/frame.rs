@@ -5,10 +5,10 @@ use super::boxes;
 use super::input::Editor;
 use crate::render;
 use crate::text::{Line, span, style};
-use kleene_core::Mode;
+use kleene_core::events::Mode;
 use kleene_core::events::Phase;
 use kleene_core::model::Effort;
-use kleene_core::tools::{Effect, ToolView};
+use kleene_core::tools::{Effect, View as ToolView};
 use std::time::{Duration, Instant};
 
 const SPINNER: &[&str] = &["·", "✢", "✳", "✶", "✻", "✽", "✻", "✶", "✳", "✢"];

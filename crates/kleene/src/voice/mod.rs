@@ -62,7 +62,6 @@ enum Msg {
     Tool(String),
     Reply(String),
     Progress(Option<String>),
-    Aside,
     Close,
 }
 
@@ -112,12 +111,6 @@ impl Voice {
     /// The permission under `id` was answered at the keyboard.
     pub fn asked(&self, id: u64) {
         let _ = self.to.send(Msg::Asked(id));
-    }
-
-    /// A tool is at work, for the word said of a long run.
-    /// The prompt it sent was no request: talk in the room, ignored.
-    pub fn aside(&self) {
-        let _ = self.to.send(Msg::Aside);
     }
 
     /// A reply of the run at work, as it is written: its first `<say>` is said as the work begins.
@@ -414,7 +407,6 @@ fn work(
             Ok(Msg::Tool(title)) => talk.tool(&title),
             Ok(Msg::Reply(text)) => talk.reply(&mut out, &text),
             Ok(Msg::Progress(text)) => talk.progress(text),
-            Ok(Msg::Aside) => talk.aside(&mut out),
             Ok(Msg::EarGone(why)) => {
                 speak::last_words("Голос остановился: микрофон закрылся. Включи его снова.");
                 break Err(why);
