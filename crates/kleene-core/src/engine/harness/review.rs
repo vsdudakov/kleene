@@ -222,7 +222,32 @@ impl Engine<'_> {
             self.emit(run, Event::ToolFinished { title: "Diff".into(), ok: false, view });
             return Err(Stop::Stuck(why));
         }
-        run.no_source = Some(url.to_string());
+        // (In a worktree at the pull request's head — kleene makes one for a review by link — its source is the
+        // checkout's, and the review reads the code around the change, not only the diff.)
+        let local = self.git(&["rev-parse", "HEAD"]).map(|s| s.trim().to_string()).unwrap_or_default();
+        let head = process::run(
+            process::program(
+                "gh",
+                &["pr", "view", &number.to_string(), "--repo", repo, "--json", "headRefOid", "--jq", ".headRefOid"],
+                &self.config.root,
+            ),
+            self.config.limits.shell_timeout,
+            self.interrupt,
+        )
+        .ok()
+        .filter(crate::process::Output::success)
+        // (`gh` may print a hint of its own around the answer: the commit is the line that is one.)
+        .and_then(|o| {
+            o.text
+                .lines()
+                .map(str::trim)
+                .find(|l| l.len() == 40 && l.chars().all(|c| c.is_ascii_hexdigit()))
+                .map(str::to_string)
+        })
+        .unwrap_or_default();
+        if local.is_empty() || local != head {
+            run.no_source = Some(url.to_string());
+        }
         run.summary = None;
         self.present(run, &format!("the pull request {repo}#{number}"), &files);
         Ok(())

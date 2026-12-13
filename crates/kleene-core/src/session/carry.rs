@@ -35,6 +35,19 @@ impl Session {
 
     /// Open work done by the general agent from the start: one budget, the change counted from `base`, done
     /// only on evidence (as after a hand-off), the pull request when one was asked for, the end said once.
+    /// Whether the work `flow` does on `task` ends in a pull request: a change asked to be posted, or naming a
+    /// pull request, or asking for one in words; with no chooser, any request asking for one.
+    pub(super) fn goes_to_a_pull_request(&self, flow: &str, task: &str) -> bool {
+        let change =
+            matches!(flow, "fix" | "implement") || self.routed_intent == Some(crate::config::TaskIntent::Change);
+        let asked = matches!(self.routed_publish, crate::engine::Publish::Asked);
+        let named = crate::engine::harness::review::named_pull(task).is_some();
+        // (With no chooser, a pull request the request asks for in words — "fix them in one PR" — is opened from
+        // the change the agent makes, whatever the work was read as.)
+        (change && (asked || named || super::pull::asks_for_one(task)))
+            || (self.routed_intent.is_none() && super::pull::asks_for_one(task))
+    }
+
     pub(super) fn run_led(
         &mut self,
         flow: &str,
@@ -51,11 +64,7 @@ impl Session {
             self.routed_intent = Some(crate::config::TaskIntent::Change);
         }
         let asked = matches!(self.routed_publish, crate::engine::Publish::Asked);
-        let named = crate::engine::harness::review::named_pull(task).is_some();
-        // (With no chooser, a pull request the request asks for in words — "fix them in one PR" — is opened from
-        // the change the agent makes, whatever the work was read as.)
-        let pull = (change && (asked || named || super::pull::asks_for_one(task)))
-            || (self.routed_intent.is_none() && super::pull::asks_for_one(task));
+        let pull = self.goes_to_a_pull_request(flow, task);
         let mut held = super::pull::HoldEnd::new(io);
         let left = self.config.limits.model_calls.saturating_sub(self.spent).saturating_sub(ACCEPTANCE_RESERVE).max(1);
         let model = Arc::new(crate::model::budgeted::Budgeted::new(self.shared.model(), left));
@@ -384,7 +393,18 @@ impl Io for Helpers<'_> {
         if !self.flows.iter().any(|f| f == flow) {
             return Some(Err(format!("No workflow `{flow}` to run: {}.", self.flows.join(", "))));
         }
-        let mut session = Session::with_shared(self.config.clone(), &self.shared, Vec::new());
+        // (A review of a pull request by its link reads its source in a worktree at its head.)
+        let asked_for = format!("{task}\n{}", self.request);
+        let tree = (flow == "review")
+            .then(|| super::worktree::place(&self.config.root, true, false, &asked_for))
+            .flatten()
+            .and_then(|place| super::worktree::make(&self.config.root, &self.config.instructions, &place).ok());
+        let mut config = self.config.clone();
+        if let Some(tree) = &tree {
+            config.root.clone_from(&tree.root);
+        }
+        let mut session = Session::with_shared(config, &self.shared, Vec::new());
+        session.in_worktree = true;
         session.holder = self.holder;
         session.permissions = self.permissions.clone();
         session.carrying = true;
@@ -404,6 +424,12 @@ impl Io for Helpers<'_> {
             task
         };
         let result = session.run_primitive(flow, task, None, self, &interrupt, Some(model.as_ref()));
+        if let Some(tree) = tree.filter(|t| t.made) {
+            let _ = std::process::Command::new("git")
+                .args(["worktree", "remove", &tree.path.to_string_lossy()])
+                .current_dir(&self.config.root)
+                .output();
+        }
         self.helping = false;
         // (What the person allowed or refused in it holds for the rest of the request.)
         self.permissions = session.permissions;

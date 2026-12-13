@@ -12,6 +12,7 @@ mod pull;
 mod routing;
 mod stages;
 mod task;
+mod worktree;
 
 pub use channel::{Handle, spawn};
 pub use routing::DICTATED;
@@ -97,6 +98,8 @@ pub struct Session {
     kept_review: Option<(String, String)>,
     /// The general agent is carrying a request on: what it runs is not carried on again (ADR 0010).
     carrying: bool,
+    /// This session works a request in a worktree of its own: it makes no other.
+    in_worktree: bool,
     /// Model calls the current request spent before its workflow (choosing it): part of its one budget.
     spent: usize,
     shared: Shared,
@@ -233,6 +236,7 @@ impl Session {
             routed_publish: crate::engine::Publish::No,
             kept_review: None,
             carrying: false,
+            in_worktree: false,
             spent: 0,
             shared: shared.clone(),
             holder: shared.next_holder.fetch_add(1, Ordering::Relaxed),
@@ -372,6 +376,17 @@ impl Session {
     pub fn run(&mut self, flow_name: &str, task: &str, io: &mut dyn Io, interrupt: &Interrupt) -> RunResult {
         if flow_name == AUTO {
             return self.run_auto(task, io, interrupt);
+        }
+        // (A change for a pull request, and the review of one, is worked in a worktree beside the repository: the
+        // person's checkout was switched to `kleene/pr`, and a review by link read only the diff.)
+        if !self.in_worktree && !self.carrying {
+            let review = flow_name == "review" && !matches!(self.routed_publish, crate::engine::Publish::Kept(_));
+            let pull = self.goes_to_a_pull_request(flow_name, task);
+            if let Some(place) = worktree::place(&self.config.root, review, pull, task)
+                && let Some(result) = self.run_in_worktree(&place, flow_name, task, io, interrupt)
+            {
+                return result;
+            }
         }
         let routed = self.routed_intent.is_some();
         // (Work the chooser saw as plain is the general agent's, with kleene's tools and gate: ADR 0010.)
