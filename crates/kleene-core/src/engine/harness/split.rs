@@ -199,6 +199,11 @@ impl Engine<'_> {
     /// directory (a plan made before looking names directories), or the file
     /// defining a symbol.
     pub(super) fn resolve(&self, name: &str) -> Vec<String> {
+        self.resolve_up_to(name, MOST_SCOPE_FILES)
+    }
+
+    /// [`Self::resolve`], with at most `most` files from a directory.
+    pub(super) fn resolve_up_to(&self, name: &str, most: usize) -> Vec<String> {
         let root = &self.config.root;
         let path = name.trim().trim_start_matches("./").trim_end_matches('/');
         if crate::workspace::paths::contained(root, path).is_ok() {
@@ -210,7 +215,7 @@ impl Engine<'_> {
                 return crate::code_index::project_files(root)
                     .into_iter()
                     .filter(|f| f.starts_with(&prefix) && self.config.languages.for_path(f).is_some())
-                    .take(MOST_SCOPE_FILES)
+                    .take(most)
                     .collect();
             }
         }

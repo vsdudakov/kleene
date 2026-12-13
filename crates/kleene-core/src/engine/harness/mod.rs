@@ -40,7 +40,7 @@ impl Engine<'_> {
             Harness::Message => {
                 run.conversation.push_user(&run.task);
                 // (A pull request named by its link is the change to review: nothing here is looked for.)
-                if self.unit.is_none() && review::named_pull(&run.task).is_some() {
+                if run.pull.is_some() {
                     run.facts.set("task.pull");
                 }
                 Ok(())

@@ -2,7 +2,7 @@
 //! own repository, read before the review, and the finished report posted as a comment when the
 //! request asked for that.
 
-use super::review::{github_repo, named_pull};
+use super::review::github_repo;
 use crate::engine::io::Asker;
 use crate::engine::{Engine, Run, Stop};
 use crate::events::{Event, Tone};
@@ -31,7 +31,7 @@ impl Engine<'_> {
             run.instructions_given.extend(run.instructions.iter().map(|(path, _)| path.clone()));
             return;
         }
-        let Some((repo, number, _)) = named_pull(&run.task) else { return };
+        let Some((repo, number, _)) = run.pull.clone() else { return };
         self.emit(run, Event::ToolStarted { title: "Instructions".into() });
         let here = self.gh_text("git", &["remote", "get-url", "origin"]).ok().and_then(|url| github_repo(&url));
         let foreign = here.as_deref() != Some(repo.as_str());
@@ -155,7 +155,7 @@ impl Engine<'_> {
             engine.emit(run, Event::ToolFinished { title: "Comment".into(), ok: false, view });
             Err(Stop::Stuck(why))
         };
-        let Some((repo, number, url)) = named_pull(&run.task) else {
+        let Some((repo, number, url)) = run.pull.clone() else {
             let why = "the request names no pull request by its link. Name it, or post the report yourself.";
             return not_posted(self, run, why.into());
         };

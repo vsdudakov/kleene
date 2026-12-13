@@ -95,6 +95,10 @@ pub(crate) struct Run<'c> {
     pub pipeline: Option<pipeline::Pipeline>,
     pub id: String,
     pub task: String,
+    /// The pull request the request names by its link, when it is this run's change: never in a unit, and
+    /// never in a self-review, which reviews the change kleene made here (its request carries the task's
+    /// text, link and all, and the pull request's diff is the change kleene has just fixed).
+    pub pull: Option<(String, u64, String)>,
     pub check: Option<String>,
     pub additional_check: Option<crate::process::probe::CheckCommand>,
     pub conversation: &'c mut Conversation,
@@ -173,6 +177,7 @@ impl Engine<'_> {
             log: RunLog::open(self.config.runs_dir.as_deref(), &id),
             id,
             task: task.to_string(),
+            pull: harness::review::named_pull(task).filter(|_| self.unit.is_none() && flow.name != "self-review"),
             check: self.config.check.clone(),
             additional_check: None,
             conversation,
@@ -318,8 +323,7 @@ impl Engine<'_> {
     /// the run's own: the review is posted when it is done.
     fn hear(&mut self, run: &mut Run<'_>) {
         for added in self.io.added() {
-            if added.publish && run.reviewing && self.unit.is_none() && harness::review::named_pull(&run.task).is_some()
-            {
+            if added.publish && run.reviewing && run.pull.is_some() {
                 run.facts.set("task.publish");
                 let text = "The review will be posted as a comment on the pull request when it is done.".to_string();
                 self.emit(run, Event::Note { tone: Tone::Info, text });

@@ -24,6 +24,9 @@ struct Host<'a> {
     result: &'a mut RunResult,
     base: Snapshot,
     visited: BTreeSet<Operation>,
+    /// The change as it was first verified, before its self-review: what the task is finished with when the
+    /// repairs of what that review found fail (see [`Host::fall_back`]).
+    verified: Option<(Snapshot, Receipt)>,
 }
 impl Session {
     pub(super) fn run_task(&mut self, request: &str, flow: &str, io: &mut dyn Io, interrupt: &Interrupt) -> RunResult {
@@ -117,8 +120,16 @@ impl Session {
         let root = self.config.root.clone();
         let dirs = self.config.flow_dirs.clone();
         let run = result.run.clone();
-        let mut host =
-            Host { session: self, io, interrupt, model, result, base: base.clone(), visited: BTreeSet::new() };
+        let mut host = Host {
+            session: self,
+            io,
+            interrupt,
+            model,
+            result,
+            base: base.clone(),
+            visited: BTreeSet::new(),
+            verified: None,
+        };
         let outcome = (|| {
             let mut ctx = Context {
                 executor: Some(&mut host),
@@ -172,8 +183,11 @@ impl Session {
                 host.result.summary = format!("Plan: {preview}. No implementation or verification steps executed.");
                 Ok(())
             }
-            Ok((spec, Some(receipt), _)) => host.accept_task(&spec, &receipt),
-            Err(e) => Err(Error(host.result.reason.clone().unwrap_or(e.to_string()))),
+            Ok((spec, Some(receipt), _)) => match host.accept_task(&spec, &receipt) {
+                Err(e) => host.fall_back(e),
+                accepted => accepted,
+            },
+            Err(e) => host.fall_back(Error(host.result.reason.clone().unwrap_or(e.to_string()))),
         }
     }
 }
@@ -226,6 +240,85 @@ impl Host<'_> {
         });
         Ok(())
     }
+}
+
+impl Host<'_> {
+    /// The repairs of what the self-review found failed (or went on finding more): the task is finished with
+    /// the change as it first passed its checks, and what the review found is said, not hidden. Without that
+    /// change, or when the person stopped the run, the failure stands.
+    fn fall_back(&mut self, failure: Error) -> Result<(), Error> {
+        let Some((verified, receipt)) = self.verified.take() else { return Err(failure) };
+        if self.interrupt.is_raised() {
+            return Err(failure);
+        }
+        let root = self.session.config.root.clone();
+        let current = Snapshot::capture(&root).map_err(|e| Error(e.to_string()))?;
+        restore(&root, &current, &verified)
+            .map_err(|e| Error(format!("{} (and restoring the verified change failed: {e})", failure.0)))?;
+        let now = Snapshot::capture(&root).map_err(|e| Error(e.to_string()))?;
+        if now.id != verified.id {
+            return Err(failure);
+        }
+        let patch = crate::workspace::Patch::between(&self.base, &now);
+        if patch.changes.is_empty() {
+            return Err(failure);
+        }
+        let found: Vec<String> = self
+            .result
+            .findings
+            .iter()
+            .chain(receipt.findings.iter())
+            .flat_map(crate::artifacts::findings::Findings::bugs)
+            .map(|f| format!("{}:{}: {}", f.proposal.path, f.proposal.line, f.proposal.message))
+            .fold(Vec::new(), |mut all, line| {
+                if !all.contains(&line) {
+                    all.push(line);
+                }
+                all
+            });
+        let why = failure.0.trim().to_string();
+        self.io.emit(Event::Note {
+            tone: Tone::Warning,
+            text: format!(
+                "The repairs after self-review did not finish ({why}): kept the change as it passed its checks."
+            ),
+        });
+        self.result.reason = None;
+        self.result.files_changed = patch.changes.keys().cloned().collect();
+        self.result.patch = Some(patch);
+        self.result.checks.clone_from(&receipt.required);
+        let mut summary = receipt.summary.clone();
+        summary.push_str(" All mandatory checks passed on the final snapshot.");
+        if found.is_empty() {
+            summary.push_str(&format!(" Self-review did not finish: {why}"));
+        } else {
+            summary.push_str("\n\nSelf-review raised these, not repaired (check whether they matter):");
+            for line in found.iter().take(6) {
+                summary.push_str(&format!("\n- {}", line.chars().take(400).collect::<String>()));
+            }
+        }
+        self.result.summary = summary;
+        Ok(())
+    }
+}
+
+/// Puts the files of `to` back where `from` is now: rewrites what differs, removes what `to` did not have.
+fn restore(root: &std::path::Path, from: &Snapshot, to: &Snapshot) -> std::io::Result<()> {
+    for path in from.files.keys().filter(|p| !to.files.contains_key(*p)) {
+        std::fs::remove_file(root.join(path))?;
+    }
+    for (path, entry) in &to.files {
+        if from.files.get(path) == Some(entry) || entry.link {
+            continue;
+        }
+        let full = root.join(path);
+        if let Some(parent) = full.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(&full, &entry.bytes)?;
+        crate::process::set_mode(&full, entry.mode)?;
+    }
+    Ok(())
 }
 
 impl Executor for Host<'_> {
@@ -298,6 +391,9 @@ impl Executor for Host<'_> {
                 if receipt.changed.is_empty() {
                     return Err(Error("No task changes to review".into()));
                 }
+                if self.verified.is_none() && receipt.verified_snapshot.as_ref() == Some(&before.id) {
+                    self.verified = Some((before.clone(), receipt.clone()));
+                }
                 let mut combined =
                     crate::artifacts::findings::Findings { snapshot: before.id.clone(), entries: vec![] };
                 for path in &receipt.changed {
@@ -329,6 +425,10 @@ impl Executor for Host<'_> {
                     }
                 }
                 receipt.review_rounds += 1;
+                // (What the first review found of the verified change is what a fall back says.)
+                if let Some((_, kept)) = self.verified.as_mut().filter(|(v, _)| v.id == before.id) {
+                    kept.findings = Some(combined.clone());
+                }
                 retry = combined.bugs().next().is_some();
                 receipt.reviewed_snapshot = (!retry).then(|| before.id.clone());
                 receipt.findings = Some(combined);

@@ -969,6 +969,44 @@ fn review_includes_new_source_but_excludes_internal_journals_and_generated_files
 }
 
 #[test]
+fn a_self_review_reviews_the_change_made_here_even_when_the_task_names_a_pull_request() {
+    // (A task "fix the comments on <PR link>" gives its text to the self-review of kleene's change: the pull
+    // request's diff there is the bug kleene has just fixed, found again, and its repair cannot reproduce it.)
+    struct Inspect;
+    impl Model for Inspect {
+        fn name(&self) -> &'static str {
+            "inspect"
+        }
+        fn complete(
+            &self,
+            request: &Request<'_>,
+            _: &Interrupt,
+            _: &mut dyn FnMut(&Delta),
+        ) -> Result<Reply, ModelError> {
+            let text = serde_json::to_string(request.messages).unwrap();
+            assert!(text.contains("LOCAL_CHANGE"), "the change made here is reviewed: {text}");
+            Ok(Reply { tool_calls: vec![call("r", "report_findings", &json!({"findings":[]}))], ..Reply::default() })
+        }
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    git_test(tmp.path(), &["init", "-q"]);
+    fs::write(tmp.path().join("app.py"), "x = 1\n").unwrap();
+    git_test(tmp.path(), &["add", "."]);
+    git_test(
+        tmp.path(),
+        &["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-qm", "start"],
+    );
+    fs::write(tmp.path().join("app.py"), "x = 1\nLOCAL_CHANGE = 2\n").unwrap();
+    let mut io = Recorder::default();
+    let mut session = Session::with_parts(config(tmp.path(), "true"), Box::new(Inspect), Arc::new(NoIndex), vec![]);
+    let task = "fix the copilot comments on https://github.com/acme/api/pull/15\n\nSelf-review this task change.";
+    let result = session.run("self-review", task, &mut io, &Interrupt::default());
+    assert_eq!(result.status, Status::Done, "{result:?}");
+    let titles = format!("{:?}", io.events);
+    assert!(!titles.contains("the pull request"), "{titles}");
+}
+
+#[test]
 fn review_reserves_a_reporting_turn_and_rescues_args_through_normal_validation() {
     struct Inspect {
         calls: Mutex<usize>,
@@ -1184,6 +1222,36 @@ fn a_feature_s_repair_cycle_carries_the_latest_receipt_and_every_check() {
     assert!(result.findings.unwrap().entries.is_empty());
     assert!(io.events.iter().any(|e| matches!(e, Event::StateEntered { state } if state=="repair-finding")));
     assert_eq!(io.events.iter().filter(|e| matches!(e, Event::RunFinished { .. })).count(), 1);
+}
+
+#[test]
+fn a_repair_that_fails_after_self_review_keeps_the_verified_change_and_says_what_was_found() {
+    // (The change asked for passed its checks; the self-review then raised something the repair could not
+    // reproduce. That was a stuck task with nothing kept: a PR's comments fixed and checked, never pushed.)
+    let tmp = tempfile::tempdir().unwrap();
+    fs::write(tmp.path().join("value.txt"), "0").unwrap();
+    let replies = vec![
+        Reply { content: r#"[{"goal":"Set the value","files":["value.txt"]}]"#.into(), ..Reply::default() },
+        tool_reply("initial", "edit", &json!({"path":"value.txt","old":"0","new":"1"})),
+        Reply { content: "Set the value.".into(), ..Reply::default() },
+        tool_reply(
+            "finding",
+            "report_findings",
+            &json!({"findings":[{"path":"value.txt","line":1,"severity":"bug","message":"A value past 2^63 overflows"}]}),
+        ),
+        // (The repair edits, then has nothing more to say: it never reproduces the finding.)
+        tool_reply("repair", "edit", &json!({"path":"value.txt","old":"1","new":"9"})),
+    ];
+    let (mut session, _) =
+        session(tmp.path(), "grep -Eq '^[19]$' value.txt || (echo 'FAIL value.txt'; exit 1)", replies);
+    let mut io = Recorder::default();
+    let result = session.run("implement", "Set value.txt", &mut io, &Interrupt::default());
+    assert_eq!(result.status, Status::Done, "{result:?}");
+    assert_eq!(fs::read_to_string(tmp.path().join("value.txt")).unwrap(), "1", "the verified change is kept");
+    assert_eq!(result.files_changed, ["value.txt"]);
+    assert!(result.summary.contains("A value past 2^63 overflows"), "{}", result.summary);
+    assert!(io.events.iter().any(|e| matches!(e, Event::StateEntered { state } if state=="repair-finding")));
+    assert!(io.events.iter().any(|e| matches!(e, Event::Note { text, .. } if text.contains("kept the change"))));
 }
 
 #[test]

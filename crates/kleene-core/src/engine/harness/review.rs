@@ -74,7 +74,7 @@ impl Engine<'_> {
             self.check(run)?;
         }
         self.emit(run, Event::ToolStarted { title: "Diff".into() });
-        if let Some((repo, number, url)) = named_pull(&run.task).filter(|_| self.unit.is_none()) {
+        if let Some((repo, number, url)) = run.pull.clone() {
             return self.gather_pull(run, &repo, number, &url);
         }
         let (what, mut files) = {
@@ -247,6 +247,11 @@ impl Engine<'_> {
         // A name that is no file here (a guessed path) is left out and said;
         // the review is of the files that exist. None existing is no scope.
         let mut paths = std::collections::BTreeSet::new();
+        // (What the request itself names, a folder above all, is reviewed whole: "review crates, all of the
+        // code" was a review of the three entry files the model listed, and said nothing of the rest.)
+        for name in request_paths(&run.task, &self.config.root) {
+            paths.extend(self.resolve_up_to(&name, usize::MAX));
+        }
         let mut unresolved = Vec::new();
         for name in &named {
             let resolved = self.resolve(name);
@@ -748,6 +753,43 @@ fn scope_names(answer: &str) -> Vec<String> {
     names
 }
 
+/// The files and folders of this project that the request writes out: `crates`, `./src/`, `kleene/crates`
+/// (from the folder above, named by this one's name) or an absolute path inside it.
+fn request_paths(task: &str, root: &std::path::Path) -> Vec<String> {
+    let own = root.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+    let mut found = Vec::new();
+    for word in task.split_whitespace() {
+        let word = word.trim_matches(|c: char| "`'\"«»“”()[]{},;:!?".contains(c)).trim_end_matches('.');
+        if word.is_empty() || !word.contains(|c: char| c.is_ascii_alphanumeric()) || word.contains("://") {
+            continue;
+        }
+        let mut path = word.trim_start_matches("./").trim_end_matches('/').to_string();
+        if let Ok(inside) = std::path::Path::new(&path).strip_prefix(root) {
+            path = inside.to_string_lossy().into_owned();
+        } else if let Some(rest) = path.strip_prefix(&format!("{own}/")).filter(|_| !own.is_empty())
+            && !root.join(&path).exists()
+        {
+            path = rest.to_string();
+        }
+        if path.is_empty() || path.starts_with('/') || path.split('/').any(|part| part == "..") {
+            continue;
+        }
+        let full = root.join(&path);
+        // (A word is a path when it is one here, and looks like one: "review" is no folder named review.)
+        if (full.is_dir() || full.is_file()) && (path.contains('/') || path.contains('.') || full.is_dir()) {
+            // (A bare word is the request's verb before it is a folder of that name.)
+            let verb = ["review", "check", "fix", "look", "read", "explain", "audit", "please"];
+            if !word.contains('/') && (path.len() < 3 || verb.contains(&path.to_lowercase().as_str())) {
+                continue;
+            }
+            if !found.contains(&path) {
+                found.push(path);
+            }
+        }
+    }
+    found
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -778,6 +820,26 @@ mod tests {
             Some(("wiserfunding/backend".into(), 3887, "https://github.com/wiserfunding/backend/pull/3887".into()))
         );
         assert_eq!(named_pull("Review the changes against origin/main."), None);
+    }
+
+    #[test]
+    fn the_folders_and_files_a_request_writes_out_are_found_however_written() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("kleene");
+        std::fs::create_dir_all(root.join("crates/core/src")).unwrap();
+        std::fs::write(root.join("crates/core/src/lib.rs"), "").unwrap();
+        std::fs::write(root.join("Cargo.toml"), "").unwrap();
+        std::fs::create_dir_all(root.join("review")).unwrap();
+        let found = |task: &str| request_paths(task, &root);
+        assert_eq!(found("please review kleene/crates весь код"), ["crates"]);
+        assert_eq!(found("review `crates/`, then ./Cargo.toml."), ["crates", "Cargo.toml"]);
+        let absolute = format!("review {}/crates/core/src/lib.rs", root.display());
+        assert_eq!(found(&absolute), ["crates/core/src/lib.rs"]);
+        assert_eq!(found("review the code https://github.com/acme/crates"), Vec::<String>::new());
+        assert_eq!(found("review ../kleene and /etc"), Vec::<String>::new());
+        assert_eq!(found("review crates/nothing-here"), Vec::<String>::new());
+        assert_eq!(found("review crates"), ["crates"]);
+        assert_eq!(found("review review/"), ["review"]);
     }
 
     #[test]
