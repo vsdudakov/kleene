@@ -255,8 +255,6 @@ impl Turn {
 fn stop_reason(stop: Stop) -> &'static str {
     match stop {
         Stop::Limit => "the turn's limit of model calls",
-        Stop::NoOneToAsk => "a step needed the person's yes, and there was nobody to ask",
-        Stop::RuleDenied => "a rule of the person's refused a step",
         Stop::Refused => "the person said no",
         Stop::Cancelled => "the person stopped it",
     }

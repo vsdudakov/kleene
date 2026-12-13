@@ -58,7 +58,8 @@ pub struct TurnGate<'a> {
     pub interrupt: Interrupt,
     /// The publications refused this turn.
     refused: BTreeSet<Refusal>,
-    /// Set when a refusal stops the turn: the person said no with nothing more, or there was nobody to ask.
+    /// Set when a refusal stops the turn: the person said no with nothing more. (A rule, a hook or nobody to ask
+    /// refuses the step alone: the agent goes on and says what was not done.)
     pub stop: Option<Stop>,
 }
 
@@ -98,8 +99,13 @@ impl<'a> TurnGate<'a> {
         // 2. A deny rule.
         let rule = permissions.rules.decide(&spec.label, subject.trim());
         if rule == Some(false) || (publication && permissions.rules.denies_effect(&spec.label, &classes)) {
-            self.stop = self.stop.max(Some(Stop::RuleDenied));
-            return self.refuse(&command, format!("Denied by a permission rule: {title}."));
+            return self.refuse(
+                &command,
+                format!(
+                    "Not run: a permission rule of the person's denies {title}. It is not done by this command or \
+                     any other: go on with the rest, and say that it was not done."
+                ),
+            );
         }
         // 3. Plan mode.
         let mode = self.frontend.mode();
@@ -178,13 +184,12 @@ impl<'a> TurnGate<'a> {
                 }
                 Admission::Allow
             }
-            Answer::Nobody => {
-                self.stop = self.stop.max(Some(Stop::NoOneToAsk));
-                self.refuse(
-                    command,
-                    "Not run: it needs the person's yes, and there is nobody to ask. Say what was not done.".into(),
-                )
-            }
+            Answer::Nobody => self.refuse(
+                command,
+                "Not run: it needs the person's yes, and there is nobody to ask. It is not done by this command or \
+                 any other: go on with the rest, and say that it was not done."
+                    .into(),
+            ),
             Answer::No { say: Some(say) } if !say.trim().is_empty() => {
                 self.refuse(command, format!("The person said no, and: {say}"))
             }
@@ -203,8 +208,9 @@ impl Gate for TurnGate<'_> {
         if admission == Admission::Allow && !before.is_empty() {
             let env = [("KLEENE_TOOL", spec.label.as_str()), ("KLEENE_TITLE", title)];
             if let Err(why) = hooks::run(&before, &self.root, &env, &self.interrupt) {
-                self.stop = self.stop.max(Some(Stop::RuleDenied));
-                return Admission::Refuse(format!("Blocked by a hook: {why}"));
+                // (Remembered as a refusal: a publication a hook blocks is not made another way in this turn.)
+                let command = if spec.effect == Effect::Execute { text(args, "command") } else { String::new() };
+                return self.refuse(&command, format!("Not run: the person's hook blocked it: {why}"));
             }
         }
         admission
@@ -295,6 +301,22 @@ mod tests {
     }
 
     #[test]
+    fn a_publication_a_hook_blocks_is_not_made_another_way_and_the_turn_goes_on() {
+        let rules = Rules { allow: vec![Rule::parse("Shell(gh:*)").unwrap()], ..Rules::default() };
+        let hooks = Hooks {
+            before_tool: vec!["test \"$KLEENE_TITLE\" != 'Shell(gh pr create --fill)'".into()],
+            ..Hooks::default()
+        };
+        let permissions = Arc::new(Mutex::new(Permissions::new(rules, hooks)));
+        let who = person(Mode::Auto, Answer::Yes);
+        let mut gate = TurnGate::new(&permissions, &who, ".".into(), Interrupt::default());
+        assert!(matches!(admit(&mut gate, "gh pr create --fill"), Admission::Refuse(why) if why.contains("hook")));
+        assert_eq!(gate.stop, None);
+        let again = admit(&mut gate, "gh api repos/o/r/pulls -X POST -f title=x");
+        assert!(matches!(again, Admission::Refuse(why) if why.contains("refused earlier")));
+    }
+
+    #[test]
     fn auto_runs_commands_but_a_publication_still_asks_the_person() {
         let (permissions, who) = (rules(&[], &[]), person(Mode::Auto, Answer::Yes));
         let mut gate = TurnGate::new(&permissions, &who, ".".into(), Interrupt::default());
@@ -314,11 +336,11 @@ mod tests {
     }
 
     #[test]
-    fn a_deny_rule_wins_over_every_mode_and_a_bare_no_stops_the_turn() {
+    fn a_deny_rule_wins_over_every_mode_and_only_a_bare_no_stops_the_turn() {
         let (permissions, who) = (rules(&["Shell(rm:*)"], &["Shell(rm:*)"]), person(Mode::Auto, Answer::Yes));
         let mut gate = TurnGate::new(&permissions, &who, ".".into(), Interrupt::default());
         assert!(matches!(admit(&mut gate, "rm -rf build"), Admission::Refuse(_)));
-        assert_eq!(gate.stop, Some(Stop::RuleDenied));
+        assert_eq!(gate.stop, None, "the agent goes on, and says what was not done");
         let (permissions, who) = (rules(&[], &[]), person(Mode::Ask, Answer::No { say: None }));
         let mut gate = TurnGate::new(&permissions, &who, ".".into(), Interrupt::default());
         assert!(matches!(admit(&mut gate, "make"), Admission::Refuse(_)));
@@ -331,7 +353,7 @@ mod tests {
         let mut gate = TurnGate::new(&permissions, &who, ".".into(), Interrupt::default());
         assert_eq!(admit(&mut gate, "git push origin main"), Admission::Allow);
         assert!(matches!(admit(&mut gate, "gh pr create --fill"), Admission::Refuse(_)));
-        assert_eq!(gate.stop, Some(Stop::NoOneToAsk));
+        assert_eq!(gate.stop, None, "the agent goes on, and says what was not done");
         let (permissions, who) = (rules(&[], &[]), person(Mode::Plan, Answer::Yes));
         let mut gate = TurnGate::new(&permissions, &who, ".".into(), Interrupt::default());
         assert_eq!(admit(&mut gate, "git log -3"), Admission::Allow);

@@ -210,10 +210,6 @@ impl Status {
 pub enum Stop {
     /// The agent kept working past the turn's limit of steps.
     Limit,
-    /// A question was needed and there was nobody to ask.
-    NoOneToAsk,
-    /// The person's rule (a deny rule, a hook) refused a step.
-    RuleDenied,
     /// The person said no.
     Refused,
     /// The person stopped the turn.
