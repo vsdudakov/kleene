@@ -42,6 +42,7 @@ pub mod leases;
 pub mod mcp;
 pub mod memory;
 pub mod model;
+pub mod outward;
 pub mod process;
 pub mod project;
 pub mod publication;

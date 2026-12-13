@@ -7,6 +7,11 @@ use serde::Deserialize;
 use serde_json::json;
 use std::path::Path;
 
+/// What a project's own text about branches, commits and pull requests is found by, in the files its
+/// instructions link.
+pub(super) const WORDS: &[&str] =
+    &["pull", "pr", "rules", "contributing", "commit", "commits", "git", "branch", "branches"];
+
 /// What the model wrote for the pull request.
 #[derive(Debug, Deserialize, PartialEq, Eq)]
 pub(super) struct Written {

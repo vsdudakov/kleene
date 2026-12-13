@@ -205,8 +205,10 @@ impl Session {
         diff.push_str("\n\n");
         diff.push_str(&patch.chars().take(16_000).collect::<String>());
         let report = if result.answer.trim().is_empty() { result.summary.as_str() } else { result.answer.as_str() };
+        let guidance = crate::outward::guidance(files, root, written::WORDS, 30_000);
+        let instructions = format!("{instructions}\n\n{guidance}");
         let facts = written::Facts {
-            instructions,
+            instructions: &instructions,
             template: written::template(root),
             commits: run(root, "git", &["log", "-15", "--format=%s"]).unwrap_or_default(),
             author: run(root, "git", &["config", "user.name"]).unwrap_or_default(),

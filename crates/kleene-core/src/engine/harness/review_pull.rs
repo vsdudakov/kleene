@@ -14,6 +14,12 @@ use serde_json::json;
 /// The most instruction files fetched for one pull request.
 const MOST_FILES: usize = 12;
 
+/// What a project's own text about reviews is found by, in its instructions and the files they link.
+const REVIEW_WORDS: &[&str] = &["review", "reviews", "reviewer"];
+/// The most of the project's guidance a posted text is written from.
+const OUTWARD_CHARS: usize = 30_000;
+const POSTED_RULES: &str = "Write the comment this review posts on the pull request, in the shape the project's instructions give a review comment (its verdict line, one line per finding, folded checks, a machine marker: whatever they ask), in the language the project writes in (English when unsure).\n- Every finding of the report goes in, with its file, line, problem and fix; add none, drop none, change no meaning. No findings is the verdict the instructions give a clean review.\n- Claim nothing the review did not do: a check it did not run is not run (N/A, with why), never passed. Fill a field from the facts given; one with no fact for it is left out.\n- No preamble, no mention of the conversation; identifiers, paths and errors exactly as they are.\nReturn JSON only: {\"body\": the comment's Markdown}.";
+
 const FOREIGN_RULES: &str = "The project instructions in the system prompt belong to the checkout here, which is another repository: do not apply them to this change.";
 
 impl Engine<'_> {
@@ -162,6 +168,9 @@ impl Engine<'_> {
         let Some(report) = run.review_report.clone().filter(|r| !r.trim().is_empty()) else {
             return not_posted(self, run, "there is no report to post.".into());
         };
+        // (Posted in the shape the project gives a review comment, when it gives one: its harness asked for a
+        // verdict, one line per finding and a marker, and got "No confirmed findings. Outcome: done".)
+        let report = self.posted_comment(run, &repo, number, &report).unwrap_or(report);
         let dir = self.config.scratch_dir.clone().unwrap_or_else(std::env::temp_dir);
         let file = dir.join(format!("kleene-review-{}.md", run.id));
         if let Err(e) = std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&file, &report)) {
@@ -194,6 +203,49 @@ impl Engine<'_> {
     }
 
     /// The gate a model's `gh pr comment` in the shell would pass: the mode, the rules, else the person.
+    /// The review `report` as the comment the project's instructions ask a review to post on a pull request
+    /// (their shape, their language); `None` when they give no shape or the model wrote nothing usable.
+    fn posted_comment(&mut self, run: &mut Run<'_>, repo: &str, number: u64, report: &str) -> Option<String> {
+        let here = self.gh_text("git", &["remote", "get-url", "origin"]).ok().and_then(|url| github_repo(&url));
+        let mut rules = String::new();
+        if here.as_deref() == Some(repo) {
+            let files = &self.config.instructions;
+            rules.push_str(&instructions::section(files, &self.config.root, OUTWARD_CHARS / 3));
+            rules.push_str("\n\n");
+            rules.push_str(&crate::outward::guidance(files, &self.config.root, REVIEW_WORDS, OUTWARD_CHARS));
+        } else {
+            rules.push_str(&instructions::parts(&run.instructions, OUTWARD_CHARS));
+        }
+        if !REVIEW_WORDS.iter().any(|w| rules.to_lowercase().contains(w)) {
+            return None;
+        }
+        let number = number.to_string();
+        let head = self
+            .gh_text("gh", &["pr", "view", &number, "--repo", repo, "--json", "headRefOid", "--jq", ".headRefOid"])
+            .unwrap_or_default();
+        let shown = format!(
+            "{rules}\n\n# The pull request\n{repo}#{number}, head commit {}\n\n# The reviewer\nkleene on the model {}. It read the diff and the source; it ran no tests and no lint.\n\n# The review report\n{report}",
+            head.trim(),
+            self.model.name()
+        );
+        let messages = [json!({"role": "system", "content": POSTED_RULES}), json!({"role": "user", "content": shown})];
+        let schema = json!({"type": "object", "properties": {"body": {"type": "string"}}, "required": ["body"], "additionalProperties": false});
+        let none = json!([]);
+        let request = crate::model::Request {
+            messages: &messages,
+            tools: &none,
+            effort: crate::model::Effort::Low,
+            max_tokens: 4096,
+            require_tool: false,
+            schema: Some(("review_comment", &schema)),
+        };
+        let reply = self.ask_once(&request, run).ok()?;
+        let text = reply.content.trim();
+        let json = text.get(text.find('{')?..=text.rfind('}')?)?;
+        let body: String = serde_json::from_str::<serde_json::Value>(json).ok()?.get("body")?.as_str()?.trim().into();
+        (!body.is_empty()).then_some(body)
+    }
+
     fn admit_publication(&mut self, run: &mut Run<'_>, command: &str, title: &str) -> Admission {
         let spec = self.tools.find("shell").cloned().unwrap_or_else(|| ToolSpec {
             name: "shell".into(),
