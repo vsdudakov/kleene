@@ -215,7 +215,7 @@ impl Session {
             }
         }
         providers.extend(extra);
-        let library = Library::new(config.flow_dirs.clone());
+        let library = Library::new(config.flow_dirs.clone()).without(&config.without);
         let rules = crate::rules::Rules::load(&config.settings_files);
         let hooks = crate::hooks::Hooks::load(&config.settings_files);
         let reviewer = config.reviewer.as_deref().map(|name| {
@@ -1273,6 +1273,7 @@ mod tests {
         let config = Config {
             root: root.to_path_buf(),
             general_agent: true,
+            without: Vec::new(),
             languages: Arc::new(crate::languages::Registry::default()),
             endpoint: crate::config::Endpoint { base_url: "http://127.0.0.1:9".into(), model: "scripted".into() },
             effort: crate::model::Effort::Medium,

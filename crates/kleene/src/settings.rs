@@ -73,6 +73,9 @@ pub fn config(choices: Choices) -> Config {
     let reviewer = named(choices.reviewer, "REVIEWER", "reviewer");
     Config {
         general_agent: true,
+        without: variable("WITHOUT")
+            .map(|v| v.split(',').map(str::trim).filter(|n| !n.is_empty()).map(String::from).collect())
+            .unwrap_or_default(),
         languages: std::sync::Arc::new(kleene_core::languages::Registry::default()),
         endpoint: Endpoint { base_url: variable("BASE_URL").unwrap_or_else(|| DEFAULT_BASE_URL.into()), model },
         effort: choices.effort,

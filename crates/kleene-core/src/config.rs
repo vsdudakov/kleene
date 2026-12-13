@@ -48,6 +48,9 @@ pub struct Config {
     /// alone, so its tests can script it call by call.
     #[doc(hidden)]
     pub general_agent: bool,
+    /// Workflows left out of the library (`KLEENE_WITHOUT=review,self-review`): the agent without them, for an
+    /// A/B of each helper (ADR 0012, stage 6).
+    pub without: Vec<String>,
     /// Answers asked at once for each edit call, the first that passes the
     /// check kept; `None` takes each flow state's own `samples`.
     pub samples: Option<u32>,

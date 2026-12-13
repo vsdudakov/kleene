@@ -86,6 +86,8 @@ pub struct Entry {
 
 pub struct Library {
     dirs: Vec<PathBuf>,
+    /// Workflows left out, as if no file had them: an A/B of the agent without them (ADR 0012, stage 6).
+    without: Vec<String>,
     /// Whether the templates stand in for a flow no folder has: not once they were installed.
     templates: bool,
 }
@@ -124,7 +126,14 @@ fn entry(name: &str, category: &str, text: &str) -> Entry {
 impl Library {
     pub fn new(dirs: Vec<PathBuf>) -> Library {
         let templates = !dirs.iter().any(|d| d.join(MANIFEST).exists());
-        Library { dirs, templates }
+        Library { dirs, templates, without: Vec::new() }
+    }
+
+    /// The library with the workflows `names` left out.
+    #[must_use]
+    pub fn without(mut self, names: &[String]) -> Library {
+        self.without = names.to_vec();
+        self
     }
 
     /// A flow by name, compiled against the tools the registry has.
@@ -163,6 +172,7 @@ impl Library {
                 }
             }
         }
+        all.retain(|e| !self.without.contains(&e.name));
         all
     }
 
@@ -174,6 +184,9 @@ impl Library {
     /// A file by its name: in a folder or in one of its categories; a prompt falls back to the binary's own.
     fn find(&self, file: &str) -> Option<String> {
         if file.contains('/') || file.contains("..") {
+            return None;
+        }
+        if file.strip_suffix(".toml").is_some_and(|name| self.without.iter().any(|w| w == name)) {
             return None;
         }
         // The first of the name that can be read, as the catalog shows it: one that cannot is passed over.
@@ -340,6 +353,14 @@ mod tests {
         .iter()
         .map(|s| (*s).to_string())
         .collect()
+    }
+
+    #[test]
+    fn a_workflow_left_out_is_neither_listed_nor_run() {
+        let library = Library::new(Vec::new()).without(&["review".to_string()]);
+        assert!(!library.flow_names().contains(&"review".to_string()));
+        assert!(library.flow("review", &[]).is_err());
+        assert!(library.flow_names().contains(&"self-review".to_string()));
     }
 
     #[test]

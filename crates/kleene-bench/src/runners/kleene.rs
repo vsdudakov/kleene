@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 const KNOWN: &[&str] =
-    &["samples", "effort", "context", "flow", "writers", "temperature", "structured", "reviewer", "publish"];
+    &["samples", "effort", "context", "flow", "writers", "temperature", "structured", "reviewer", "publish", "without"];
 
 fn check_options(options: &BTreeMap<String, String>) -> Result<()> {
     if let Some(bad) = options.keys().find(|k| !KNOWN.contains(&k.as_str())) {
@@ -116,6 +116,7 @@ impl InProcess {
         }
         Config {
             general_agent: true,
+            without: Vec::new(),
             root: dir.to_path_buf(),
             languages: std::sync::Arc::new(kleene_core::languages::Registry::default()),
             endpoint: endpoint(),
@@ -300,6 +301,10 @@ impl Runner for Process {
         crate::workspace::build_environment(&mut cmd, dir);
         if let Some(profile) = profile_file(&self.options, dir) {
             cmd.env("KLEENE_SETTINGS", profile);
+        }
+        // (`without=review+self-review`: the agent with those workflows left out, for a helper's A/B.)
+        if let Some(without) = self.options.get("without") {
+            cmd.env("KLEENE_WITHOUT", without.replace('+', ","));
         }
         let out = match kleene_core::process::run(cmd, timeout, &kleene_core::Interrupt::default()) {
             Ok(out) => out,

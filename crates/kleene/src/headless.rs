@@ -349,6 +349,7 @@ mod tests {
         let root = tmp.path();
         let config = kleene_core::Config {
             general_agent: true,
+            without: Vec::new(),
             root: root.into(),
             languages: std::sync::Arc::new(kleene_core::languages::Registry::default()),
             endpoint: kleene_core::Endpoint { base_url: "http://127.0.0.1:9/v1".into(), model: "test".into() },
