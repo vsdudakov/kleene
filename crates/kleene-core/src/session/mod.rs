@@ -6,7 +6,6 @@ mod carry;
 mod channel;
 pub(crate) mod intake;
 mod isolated;
-mod plain;
 pub mod prompt;
 mod pull;
 mod request;
@@ -44,6 +43,8 @@ pub const CHAT: &str = "chat";
 const GIT_ON_THE_REMOTE: &str = "\n\n(A Git action that moves what others share — a cherry-pick to release branches, a moved tag, main merged into a pull request's branch — is finished on the remote too, when the repository has one: push what you changed, a moved tag with --force. Find the branches and tags by what the request calls them. Run the push yourself: kleene asks the person first when their rules want it, so do not stop to ask. A commit alone is not such an action: \"commit it\" is never pushed.)";
 /// Ordinary requests first ask the model to choose a supported workflow.
 pub const AUTO: &str = "auto";
+/// Work no workflow is for: the general agent's alone, with no reading of it to go by.
+pub const AGENT: &str = "agent";
 
 /// What the sessions of one project share: the model client, the code index
 /// (one updater, readers at once), memory (writes one at a time), the repo
@@ -394,18 +395,18 @@ impl Session {
                 return result;
             }
         }
+        // (Work named for no workflow, `/agent`, is the general agent's as a request read so is.)
+        if flow_name == AGENT {
+            self.request.led = true;
+        }
         let routed = self.request.led || self.request.intent.is_some();
         // (Every request no workflow was named for is the general agent's, with kleene's tools and gate: ADR 0012.)
         let led = self.request.led && self.config.general_agent;
         // (A question, with no general agent to answer it, is a conversation turn.)
         let flow_name = if !led && flow_name == "explore" { CHAT } else { flow_name };
-        let result = if !led && (flow_name == plain::PLAIN || flow_name == CHAT || self.request.carrying) {
-            if flow_name == plain::PLAIN {
-                self.run_plain(task, io, interrupt)
-            } else {
-                interrupt.reset();
-                self.run_primitive(flow_name, task, None, io, interrupt, None)
-            }
+        let result = if !led && (flow_name == CHAT || self.request.carrying) {
+            interrupt.reset();
+            self.run_primitive(flow_name, task, None, io, interrupt, None)
         } else {
             self.run_helped(flow_name, task, io, interrupt)
         };

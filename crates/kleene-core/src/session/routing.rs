@@ -37,10 +37,10 @@ fn system(flows: &[crate::flow::Entry]) -> String {
     }
     let has = |name: &str| flows.iter().any(|f| f.name == name);
     text.push('\n');
-    text.push_str(match (has("chat"), has("plain")) {
-        (true, true) => "If it is talk or a question about what was said, choose chat; if it is work and no workflow is for it, choose plain.\n",
+    text.push_str(match (has("chat"), has(super::AGENT)) {
+        (true, true) => "If it is talk or a question about what was said, choose chat; if it is work and no workflow is for it, choose agent.\n",
         (true, false) => "If unclear, choose chat.\n",
-        (false, true) => "If no workflow is for it, choose plain.\n",
+        (false, true) => "If no workflow is for it, choose agent.\n",
         (false, false) => "If unclear, choose the nearest.\n",
     });
     text.push_str(AFTER);
@@ -178,7 +178,7 @@ impl Session {
                             tone: Tone::Info,
                             text: format!("No workflow chosen ({error}): the general agent takes the request."),
                         });
-                        super::plain::PLAIN.into()
+                        super::AGENT.into()
                     }
                 };
                 self.request.led = true;

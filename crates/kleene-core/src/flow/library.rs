@@ -27,7 +27,7 @@ const BUILT_IN_FLOWS: &[(&str, &str, &str)] = &[
     ("general", "chat", include_str!("../../flows/general/chat.toml")),
     ("general", "aside", include_str!("../../flows/general/aside.toml")),
     ("general", "explore", include_str!("../../flows/general/explore.toml")),
-    ("general", "plain", include_str!("../../flows/general/plain.toml")),
+    ("general", "agent", include_str!("../../flows/general/agent.toml")),
     ("services", "git", include_str!("../../flows/services/git.toml")),
     ("services", "service", include_str!("../../flows/services/service.toml")),
 ];
@@ -607,8 +607,8 @@ mod tests {
         let library = Library::new(vec![dir.clone()]);
         let fix = library.catalog().into_iter().find(|f| f.name == "fix").unwrap();
         assert_eq!((fix.category.as_str(), fix.intent.as_deref()), ("developer", Some("change")));
-        assert!(library.catalog().iter().find(|f| f.name == "plain").unwrap().builtin);
-        assert!(library.flow("fix", &tools()).is_ok() && library.flow("plain", &tools()).is_err());
+        assert!(library.catalog().iter().find(|f| f.name == "agent").unwrap().builtin);
+        assert!(library.flow("fix", &tools()).is_ok() && library.flow("agent", &tools()).is_err());
 
         // Another version wrote these and recorded them: left as written, they are this program's own.
         let spike = dir.join("developer/spike.toml");

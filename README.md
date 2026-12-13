@@ -25,7 +25,7 @@ kleene --model claude        # or codex, or a local model
 2. The model picks a **workflow** for it.
 3. The workflow is a state machine: the model proposes, the engine runs the tools and the checks and
    decides when the work is done.
-4. No workflow fits? The request goes to the model as it was asked (**plain mode**).
+4. No workflow fits? kleene's general agent does it, with the same tools and the same gate.
 
 ## Workflows
 
@@ -60,7 +60,7 @@ The harness, not the model, measures the result: triangles, sizes, UVs and pixel
 | `service` | Other services through your MCP servers |
 | `chat`, `explore` | An answer from the conversation; a question the repository answers |
 | `aside` | Speech the microphone heard that asks for nothing: ignored |
-| `plain` | Nothing fits: `claude -p`, `codex exec` or one request to your endpoint, with nothing added |
+| `agent` | Nothing fits: the general agent, with kleene's tools and gate |
 
 ### They are files of yours
 
@@ -119,12 +119,12 @@ kleene run 'Explain how authentication works'  # one request, the workflow chose
 kleene fix --check 'cargo test -q' 'Fix the tax calculation'
 kleene review                                  # uncommitted changes, else the branch's diff
 kleene run --flow model3d 'A crate 1200 x 800 x 600 mm, under 2000 triangles: crate.glb'
-kleene run --flow plain 'Convert notes.txt to CSV'
+kleene run --flow agent 'Convert notes.txt to CSV'
 kleene voice say 'The tests pass.' --out hello.wav
 ```
 
 In the terminal: `/help` for commands, `/model` to switch models, `/fix`, `/review`, `/model3d` and the
-others to name a workflow, `/plain` to skip them. Changes and commands go ahead without asking; start
+others to name a workflow, `/agent` to skip them. Changes and commands go ahead without asking; start
 with `--ask` to be asked first.
 
 ## More

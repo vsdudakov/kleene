@@ -42,8 +42,8 @@ failed. That is what makes a small local model usable for real changes, and a la
 - **The workflows are yours.** `kleene flows reset` writes them out to `~/.config/kleene/flows/` by category
   (`general`, `developer`, `artist`, `services`). Change one, delete one, add your own: no build.
 - **One chooser above them.** The model reads your request and the workflows' descriptions and names
-  one. When none fits, the request goes to the model as it was asked, with nothing of kleene's in
-  between ([plain](guides/workflows.md#no-workflow-fits-plain)).
+  one. When none fits, kleene's general agent does it
+  ([agent](guides/workflows.md#no-workflow-fits-agent)).
 - **Any model.** A local OpenAI-compatible endpoint, Claude Code or Codex.
   [Models →](guides/models.md)
 - **The harness measures, the model does not grade itself.** A fix ends on a passing check; a 3D
@@ -71,7 +71,7 @@ kleene --model claude
 | `developer` (a developer's work) | `fix`, `implement`, `review`, `spike`, `self-review` |
 | `artist` (a 3D artist's work) | `model3d`, `optimize`, `bake`, `render`, `texture`, `picture`, `unity` |
 | `services` | `git`, `service` (through MCP) |
-| `general` | `chat`, `reply`, `explore`, `plain`, `aside` |
+| `general` | `chat`, `explore`, `agent`, `aside` |
 
 ```sh
 kleene flows          # what there is, by category, with what each is chosen for

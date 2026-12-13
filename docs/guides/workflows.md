@@ -26,7 +26,7 @@ model reads the request and the descriptions of the workflows there are, and nam
 | `bake` | Bake maps for a model (normals, colour, occlusion, roughness, metalness), or bake again |
 | `render` | Render a model or scene: stills, light, a turnaround or a fly-through video |
 | `unity` | Work in a Unity project: assets, materials, prefabs, scenes, editor scripts |
-| `plain` | No workflow fits: Claude Code or Codex does the request on its own, as it was asked |
+| `agent` | No workflow fits: the general agent does it, with kleene's tools and gate |
 
 ## The workflows are files of yours
 
@@ -35,7 +35,7 @@ The workflows this program carries are in it. `kleene flows reset` writes them o
 
 ```text
 ~/.config/kleene/flows/
-  general/    chat.toml  explore.toml  plain.toml
+  general/    chat.toml  explore.toml  agent.toml
   developer/  fix.toml  implement.toml  review.toml  spike.toml  self-review.toml
   artist/     model3d.toml  texture.toml  picture.toml  optimize.toml  bake.toml  render.toml  unity.toml
   services/   git.toml  service.toml
@@ -54,18 +54,14 @@ The workflows this program carries are in it. `kleene flows reset` writes them o
 or `operation`) says what its work always is. `kleene flows` lists what there is; `kleene flows reset`
 writes every template out again as this kleene has it.
 
-## No workflow fits: plain
+## No workflow fits: agent
 
-A request no workflow is for goes to `plain`: `claude -p` or `codex exec` run in the project with their own
-instructions and tools, the request given as it was asked, nothing of kleene between them and the task (no
-prompt, no tool, no gate; changes and commands in the project go ahead unless kleene was started with
-`--ask`, when the agent only reads). `/plain <request>` and `kleene run --flow plain` ask for it by name.
-With a model of an endpoint (`KLEENE_MODEL` that is not `claude` or `codex`) the request is sent to that model
-through its API as it was asked: what was said before and the request, no prompt of kleene's and no tool.
-Remove `general/plain.toml` and such a request is answered as `chat` again.
+A request no workflow is for goes to `agent`: kleene's general agent does it, with kleene's tools and its gate,
+as it does every request (the workflows are its helpers). `/agent <request>` and `kleene run --flow agent` ask
+for it by name. Remove `general/agent.toml` and such a request is read as `chat` instead.
 
 The same names are terminal commands (`/review`, `/spike`, `/fix`, `/implement`,
-`/plain`, `/git`, `/service`, `/model3d`, `/texture`, `/picture`, `/optimize`, `/bake`, `/render`, `/unity`) and headless
+`/agent`, `/git`, `/service`, `/model3d`, `/texture`, `/picture`, `/optimize`, `/bake`, `/render`, `/unity`) and headless
 subcommands (the artist's seven through `kleene run --flow <name>`). `/review <description>` reviews
 existing logic even with no diff; `/review --base main` selects changes.
 A request that also asks for a pull request's review to be posted ("review <link> and post a comment") ends
@@ -97,7 +93,7 @@ flowchart LR
 ## What is not in the files
 
 Some files only say when they are chosen (`builtin = true`): `explore` (a question the repository answers),
-`git`, `plain`, and `aside` (speech the [voice](voice.md#whose-speech-it-is) heard that asks for nothing:
+`git`, `agent`, and `aside` (speech the [voice](voice.md#whose-speech-it-is) heard that asks for nothing:
 ignored). The workflow a request is read as is advice to the general agent, which does the work (ADR 0012); a
 workflow named with `--flow` runs itself, and the agent carries it on if it stops for kleene's own reason.
 `fix` and `implement` run their files inside kleene's own checks (the reproduction, the review of a finished

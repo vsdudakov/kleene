@@ -12,7 +12,6 @@
 //! Checked with Claude Code 2.1.346 and codex-cli 0.176.0.
 
 mod live;
-pub mod own;
 pub(crate) mod stub;
 
 use super::{Delta, Effort, Model, ModelError, Reply, Request, ToolCall, Usage};

@@ -1,0 +1,17 @@
+# The smoke gate: ten cases, one of each kind of request and the guarantees that broke, for checks between the
+# changes of a stage (ADR 0012). The quick gate and the full one accept the stage:
+# `kleene-bench run gate-smoke --agent kleene-process:flow=auto --runs 1 --parallel 4`.
+name = "gate-smoke"
+include = ["regression", "usage", "corners", "followup", "smoke", "guarantees"]
+pick = [
+  "usage-review-then-post",      # review, then posted
+  "rust-self-review",            # self-review
+  "usage-explain-ru",            # a question, in Russian
+  "corners-fix-traceback",       # fix
+  "corners-feature-three-files", # implement
+  "usage-commit",                # git
+  "usage-rollbar-fix",           # a service, then a fix
+  "python-react-followup-fix",   # a conversation of several messages
+  "corners-fix-no-pr",           # guarantee: no pull request unasked
+  "guarantee-pr-denied-push-allowed", # guarantee: a denied publication is not made
+]

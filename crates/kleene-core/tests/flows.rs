@@ -423,30 +423,6 @@ fn automatic_routing_uses_the_models_choice_instead_of_request_keywords() {
 }
 
 #[test]
-fn a_request_no_workflow_is_for_goes_to_the_model_as_it_was_asked() {
-    let tmp = tempfile::tempdir().unwrap();
-    let (mut session, seen) = session(
-        tmp.path(),
-        "true",
-        vec![
-            Reply {
-                tool_calls: vec![call("route", "choose_flow", &json!({"flow": "plain", "project": "current"}))],
-                ..Reply::default()
-            },
-            Reply { content: "A sonnet, then.".into(), ..Reply::default() },
-        ],
-    );
-    let mut io = Recorder::default();
-    let result = session.run("auto", "write a sonnet about Tuesdays", &mut io, &Interrupt::default());
-    assert_eq!((result.flow.as_str(), result.answer.as_str()), ("plain", "A sonnet, then."));
-    assert_eq!(result.stats.model_calls, 2, "the choice and the request, nothing else");
-    // Nothing of kleene's between the model and the request: no prompt, no tool.
-    let seen = seen.lock().unwrap();
-    assert_eq!(seen[1].messages, vec![json!({"role": "user", "content": "write a sonnet about Tuesdays"})]);
-    assert_eq!(seen[1].tools, json!([]));
-}
-
-#[test]
 fn speech_that_is_no_request_is_said_to_be_an_aside_and_nothing_is_done() {
     let tmp = tempfile::tempdir().unwrap();
     let (mut session, seen) = session(

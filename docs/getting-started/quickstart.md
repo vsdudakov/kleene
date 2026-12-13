@@ -14,8 +14,8 @@ kleene
 
 Changes and commands in the project go ahead without asking (`--ask`, `"mode": "ask"` in the settings or
 `KLEENE_MODE=ask` to be asked first). A message is read by the model, which chooses a
-[workflow](../guides/workflows.md) for it; a request no workflow is for is done in
-[plain mode](../guides/workflows.md#no-workflow-fits-plain).
+[workflow](../guides/workflows.md) for it; a request no workflow is for is done by
+[the general agent](../guides/workflows.md#no-workflow-fits-agent).
 
 ## Commands
 

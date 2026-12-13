@@ -195,7 +195,7 @@ impl Session {
     /// What the reading of the request says to the general agent: which workflow it was read as, for what, and
     /// that this is a guess to check, not an order. Nothing when no workflow was read.
     fn advice(&self, flow: &str) -> String {
-        if flow == super::plain::PLAIN {
+        if flow == super::AGENT {
             return String::new();
         }
         let Some(entry) = self.library.catalog().into_iter().find(|e| e.name == flow) else { return String::new() };

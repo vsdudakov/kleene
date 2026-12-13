@@ -45,7 +45,7 @@ pub const COMMANDS: &[Slash] = &[
     },
     Slash { name: "/picture", args: "<description>", about: "work on a picture: remove an object, cut out, upscale" },
     Slash { name: "/implement", args: "<description>", about: "implement, verify and self-review a feature" },
-    Slash { name: "/plain", args: "<request>", about: "give it to Claude Code or Codex as it is, no workflow" },
+    Slash { name: "/agent", args: "<request>", about: "the general agent, no workflow" },
     Slash { name: "/git", args: "<request>", about: "perform a Git operation through MCP" },
     Slash { name: "/service", args: "<request>", about: "query or operate a connected MCP service" },
     Slash { name: "/run", args: "<flow> <task>", about: "run another flow" },
@@ -131,13 +131,13 @@ pub fn parse(text: &str) -> Option<Parsed> {
             None => Parsed::Usage("Usage: /review --base <ref>".into()),
         },
         "/review" => start("review", rest),
-        "/spike" | "/implement" | "/plain" | "/git" | "/service" | "/model3d" | "/texture" | "/picture"
+        "/spike" | "/implement" | "/agent" | "/git" | "/service" | "/model3d" | "/texture" | "/picture"
         | "/optimize" | "/bake" | "/render" | "/unity"
             if rest.is_empty() =>
         {
             Parsed::Usage(format!("Usage: {name} <description>"))
         }
-        "/spike" | "/implement" | "/plain" | "/git" | "/service" | "/model3d" | "/texture" | "/picture"
+        "/spike" | "/implement" | "/agent" | "/git" | "/service" | "/model3d" | "/texture" | "/picture"
         | "/optimize" | "/bake" | "/render" | "/unity" => start(&name[1..], rest),
         "/run" => match rest.split_once(char::is_whitespace) {
             Some((flow, task)) => start(flow, task.trim()),

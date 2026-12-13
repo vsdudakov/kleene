@@ -1,5 +1,0 @@
-# No workflow: the request goes to Claude Code or Codex as it was asked, to do on its own.
-# Remove this file and a request no workflow fits is answered as chat.
-name = "plain"
-description = "work that none of the workflows above is for: anything else to do in the project or on this computer (set up, convert, write or move files, run or script something, data, documents, research with actions, a task of several kinds at once). It is done by the agent on its own."
-builtin = true

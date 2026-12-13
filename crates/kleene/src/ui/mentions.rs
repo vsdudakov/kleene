@@ -42,7 +42,7 @@ mod tests {
         assert_eq!(typed("look at @src/ca"), Some((8, "src/ca")));
         assert_eq!(typed("@"), Some((0, "")));
         assert_eq!(typed("mail me@x now"), None);
-        assert_eq!(typed("plain"), None);
+        assert_eq!(typed("agent"), None);
         assert_eq!(typed("look\u{3000}@src"), Some((7, "src")));
     }
 
