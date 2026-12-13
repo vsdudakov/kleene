@@ -163,15 +163,15 @@ Accepted when the refusal scenarios pass with no exception, and both gates are *
 
   | Guarantee | Existing test | Needed |
   | --- | --- | --- |
-  | One budget across advice, agent, helpers and acceptance | `tests/carry.rs::a_spent_budget_is_a_stop_of_its_own_and_not_a_new_run` | a new test with a helper and advice inside the budget |
-  | Cancellation | `tests/carry.rs::a_stop_during_the_hand_off_is_the_persons_stop` | a new test for cancellation inside a helper |
-  | A refusal is never carried on | `tests/carry.rs::the_persons_no_is_not_carried_on` | moved onto the single path |
-  | Acceptance checks the final files | `tests/carry.rs::an_agent_that_says_done_having_done_nothing_is_held_to_the_checks`, `::open_work_the_agent_says_done_without_doing_is_not_done` | moved |
-  | What a self-review left open is reviewed again | `tests/pipeline.rs::a_finding_left_open_is_reviewed_again_on_the_final_files_and_done_when_it_no_longer_holds`, `::a_finding_that_still_holds_on_the_final_files_is_not_done` | covered; the second ends as "could not be re-reviewed", not "still hold" (a self-review with a bug does not end Done): reword at stage 4 |
+  | One budget across advice, agent, helpers and acceptance | `tests/carry.rs::a_spent_budget_is_a_stop_of_its_own_and_not_a_new_run`, `::a_helper_spends_the_requests_one_budget`, `::a_budget_spent_on_reading_the_request_ends_it` | covered |
+  | Cancellation | `tests/carry.rs::a_stop_during_the_hand_off_is_the_persons_stop`, `::a_stop_inside_a_helper_is_the_persons_stop_of_the_request`, `::a_stop_while_the_request_is_read_ends_it` | covered |
+  | A refusal is never carried on | `tests/carry.rs::the_persons_no_is_not_carried_on` (`Session::carries_on`) | covered |
+  | Acceptance checks the final files | `tests/carry.rs::an_agent_that_says_done_having_done_nothing_is_held_to_the_checks`, `::open_work_the_agent_says_done_without_doing_is_not_done` | covered (`lead` for both) |
+  | What a self-review left open is reviewed again | `tests/pipeline.rs::a_finding_left_open_is_reviewed_again_on_the_final_files_and_done_when_it_no_longer_holds`, `::a_finding_that_still_holds_on_the_final_files_is_not_done` | covered; a finding reported again is said to "still hold" (the test fixture now shows the file first) |
   | No publication twice | `publication.rs::a_push_is_known_by_its_commit_on_the_remote_not_by_its_words`, `::a_comment_and_a_pull_request_are_known_by_what_is_on_github_not_by_their_words` | covered |
   | Exactly one final event (`pull::HoldEnd`) | `tests/carry.rs`: four tests count `RunFinished` (carried on, routed to the agent, straight to it, a helper's run) | covered |
-  | The request's result: diff from the snapshot, `before`, checks, open findings, stats, every failure reason (replaces `combine`) | `tests/carry.rs::a_request_carried_on_is_one_result_with_both_stages_in_it` (patch, `before`, checks, every model call); `::an_agent_that_fails_too_ends_with_both_reasons_and_is_not_carried_again` (reasons) | open findings: with the re-review test |
-  | The helper's context: the original request for the review's target, the PR's worktree, the shared write lease, permissions across calls (today `carry::Helpers`) | none | new |
+  | The request's result: diff from the snapshot, `before`, checks, open findings, stats, every failure reason (replaces `combine`) | `tests/carry.rs::a_request_carried_on_is_one_result_with_both_stages_in_it` (patch, `before`, checks, every model call); `::an_agent_that_fails_too_ends_with_both_reasons_and_is_not_carried_again` (reasons) | covered |
+  | The helper's context: the original request for the review's target, the PR's worktree, the shared write lease, permissions across calls (today `carry::Helpers`) | `carry.rs::tests::a_review_helper_is_given_the_persons_request_and_another_helper_its_task_alone`; refusals shared: `engine::io` tests of the shared registry | covered |
 
 - [x] The chooser gives advice in the agent's first message. A failed chooser means no advice, not an error.
   A cancellation or a spent shared budget during the choice ends the request. (Step 4a: `run_auto` reads the
@@ -182,7 +182,8 @@ Accepted when the refusal scenarios pass with no exception, and both gates are *
   - Given up: a routed `chat` reply had no tools and `explore` no edit tools. Now both are the agent's, told
     "read so, change no file unless asked". The followup suite on the gate says whether that holds.
   - `general_agent: false` stays a test seam (a workflow watched alone) until step 4b.
-- [ ] `aside` moves to the voice frontend. `--flow` still leads.
+- [ ] `aside` moves to the voice frontend: moved to stage 7. Today the one reading of the request tells an aside too; a
+  classifier of its own in the voice would add a model call to every dictated message. `--flow` still leads: [x].
 - [ ] Removed:
   - [x] the chooser branches of `run_auto` (with `run_reply` and `run_exploration`);
   - [x] `goes_straight_to_the_agent`;
@@ -192,7 +193,9 @@ Accepted when the refusal scenarios pass with no exception, and both gates are *
     checks, open findings, files as they were and calls (`keep_from`). A finding the re-review reports again is
     now said to "still hold". The agent carrying on gets the helper workflows too, as the leading agent does.
   - [x] `carry_on`, `combine` (step 4b; `handover` kept as the agent's first message after a workflow);
-  - `Config::general_agent` and [x] `Config::choose_by_model` (with `KLEENE_CHOOSE_BY_MODEL`).
+  - [x] `Config::choose_by_model` (with `KLEENE_CHOOSE_BY_MODEL`). `Config::general_agent` kept as a hidden test seam,
+    always on outside tests: turned on in the workflow tests, 25 of them (review harness, implement stages) fail,
+    each a precise script of one workflow that would become a script of the agent calling it.
 
 Accepted when:
 - both gates are *accepted*;

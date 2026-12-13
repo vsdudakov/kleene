@@ -43,8 +43,10 @@ pub struct Config {
     pub instructions: Vec<PathBuf>,
     /// Where the model's commands run sandboxed (`None`: as they are).
     pub sandbox: Option<crate::sandbox::Sandbox>,
-    /// A workflow that stops for kleene's own reason hands the request to the general agent (ADR 0010).
-    /// Off only to watch a workflow alone (its tests).
+    /// The general agent leads every request no workflow is named for, and carries on a named one that stops for
+    /// kleene's own reason (ADR 0012). A test seam, always on outside tests: off, the workflow read or named runs
+    /// alone, so its tests can script it call by call.
+    #[doc(hidden)]
     pub general_agent: bool,
     /// Answers asked at once for each edit call, the first that passes the
     /// check kept; `None` takes each flow state's own `samples`.

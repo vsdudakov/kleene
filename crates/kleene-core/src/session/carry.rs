@@ -443,16 +443,8 @@ impl Io for Helpers<'_> {
         self.helping = true;
         let model = Arc::clone(&self.model);
         let interrupt = self.interrupt.clone();
-        // (A review is of what the person named: "review acme/orderdesk#12" handed over as "review the PR" reviewed
-        // the local branch, found nothing changed, and the pull request was never read.)
-        let with_request;
-        let task = if flow == "review" && !task.contains(self.request.trim()) {
-            with_request = format!("{task}\n\n(The person's request: {})", self.request.trim());
-            with_request.as_str()
-        } else {
-            task
-        };
-        let result = session.run_primitive(flow, task, None, self, &interrupt, Some(model.as_ref()));
+        let task = helper_task(flow, task, &self.request);
+        let result = session.run_primitive(flow, &task, None, self, &interrupt, Some(model.as_ref()));
         if let Some(tree) = tree.filter(|t| t.made) {
             let _ = std::process::Command::new("git")
                 .args(["worktree", "remove", &tree.path.to_string_lossy()])
@@ -468,6 +460,18 @@ impl Io for Helpers<'_> {
 }
 
 /// A workflow's run as the general agent is told it.
+/// What a helper workflow is given: the agent's task, and for a review the person's request too.
+///
+/// A review is of what the person named: "review acme/orderdesk#12" handed over as "review the PR" reviewed the
+/// local branch, found nothing changed, and the pull request was never read.
+fn helper_task(flow: &str, task: &str, request: &str) -> String {
+    if flow == "review" && !task.contains(request.trim()) {
+        format!("{task}\n\n(The person's request: {})", request.trim())
+    } else {
+        task.to_string()
+    }
+}
+
 fn account(flow: &str, result: &RunResult) -> String {
     let mut text = format!("The {flow} workflow ended {:?}", result.status).to_lowercase();
     if let Some(reason) = &result.reason {
@@ -499,4 +503,16 @@ fn account(flow: &str, result: &RunResult) -> String {
         text.push_str("What it could not do or left out, do yourself with your own tools.");
     }
     text
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_review_helper_is_given_the_persons_request_and_another_helper_its_task_alone() {
+        let asked = "review acme/orderdesk#12 and post it";
+        let task = super::helper_task("review", "review the PR", asked);
+        assert!(task.starts_with("review the PR") && task.contains(asked), "{task}");
+        assert_eq!(super::helper_task("review", asked, asked), asked, "not said twice");
+        assert_eq!(super::helper_task("picture", "a red square", asked), "a red square");
+    }
 }

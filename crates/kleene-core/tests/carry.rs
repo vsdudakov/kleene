@@ -25,6 +25,8 @@ struct Plan {
     verdict: &'static str,
     /// Raise the interrupt when the general agent is first called.
     stop_in_agent: bool,
+    /// Raise the interrupt in the helper workflow the agent runs.
+    stop_in_helper: bool,
     /// The workflow the chooser picks, for a request routed by it (`auto`); the work is then the agent's.
     choose: Option<&'static str>,
     /// How the reading of a request goes wrong: `"fail"`, no choice made; `"stop"`, the person stops it.
@@ -89,6 +91,10 @@ impl Model for Acting {
         // (The helper's run: the picture workflow's own step.)
         if text.contains("Current workflow step: picture/draw") {
             calls.push("helper");
+            if self.plan.stop_in_helper {
+                self.interrupt.raise();
+                return Ok(Reply { content: "Stopped.".into(), interrupted: true, ..Reply::default() });
+            }
             return Ok(Reply { content: "Drew a red square.".into(), ..Reply::default() });
         }
         if self.plan.choose == Some("picture") {
@@ -285,6 +291,7 @@ fn plan() -> Plan {
         agent_edit: Some(("0", "1")),
         verdict: DONE,
         stop_in_agent: false,
+        stop_in_helper: false,
         choose: None,
         reading: None,
     }
@@ -462,6 +469,43 @@ fn a_workflow_is_a_tool_the_general_agent_runs_and_reads_back() {
     assert!(result.answer.contains("red square"), "{}", result.answer);
     let ends = io.events.iter().filter(|e| matches!(e, Event::RunFinished { .. })).count();
     assert_eq!(ends, 1, "the helper's run does not end the request");
+}
+
+/// A request the agent does with the picture workflow as its helper, with `plan` and `limits`.
+fn with_a_helper(plan: Plan, limits: Limits) -> (kleene_core::RunResult, Recorder, Vec<&'static str>) {
+    let tmp = tempfile::tempdir().unwrap();
+    fs::write(tmp.path().join("value.txt"), "0").unwrap();
+    let interrupt = Interrupt::default();
+    let model = Arc::new(Acting { plan, interrupt: interrupt.clone(), calls: Mutex::new(Vec::new()) });
+    let mut cfg = config(tmp.path(), "true");
+    cfg.limits = limits;
+    let mut session = Session::with_parts(cfg, Box::new(Shared(Arc::clone(&model))), Arc::new(NoIndex), Vec::new());
+    let mut io = Recorder { mode: Mode::Auto, ..Recorder::default() };
+    let result = session.run("auto", "draw a red square", &mut io, &interrupt);
+    let calls = model.calls.lock().unwrap().iter().copied().filter(|c| *c != "advised").collect();
+    (result, io, calls)
+}
+
+#[test]
+fn a_stop_inside_a_helper_is_the_persons_stop_of_the_request() {
+    let plan = Plan { choose: Some("picture"), agent_edit: None, stop_in_helper: true, ..plan() };
+    let (result, io, calls) = with_a_helper(plan, Limits::default());
+    assert_eq!(result.status, Status::Cancelled, "{result:?} {calls:?}");
+    assert_eq!(result.stop, Some(StopKind::Cancelled));
+    assert_eq!(calls, ["choose", "agent", "helper"], "the agent is not asked again after the stop");
+    let ends = io.events.iter().filter(|e| matches!(e, Event::RunFinished { .. })).count();
+    assert_eq!(ends, 1);
+}
+
+#[test]
+fn a_helper_spends_the_requests_one_budget() {
+    // (Reading, the agent, its helper: what is left after them is the acceptance's reserve, not a new budget.)
+    let plan = Plan { choose: Some("picture"), agent_edit: None, ..plan() };
+    let limits = Limits { model_calls: 7, ..Limits::default() };
+    let (result, _, calls) = with_a_helper(plan, limits);
+    assert_eq!(calls, ["choose", "agent", "helper"], "{result:?}");
+    assert_eq!(result.stop, Some(StopKind::Budget), "{result:?}");
+    assert_eq!(result.stats.model_calls, 3, "the helper's call is the request's: {:?}", result.stats);
 }
 
 #[test]
