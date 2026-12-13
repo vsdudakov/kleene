@@ -73,6 +73,16 @@ pub fn config(choices: Choices) -> Config {
     let reviewer = named(choices.reviewer, "REVIEWER", "reviewer");
     Config {
         general_agent: true,
+        // (`"choose_by_model": false` in a settings file, or KLEENE_CHOOSE_BY_MODEL=0: no chooser where there is
+        // nothing for it to decide.)
+        choose_by_model: variable("CHOOSE_BY_MODEL").map_or_else(
+            || {
+                kleene_core::config::setting(&settings_files, "choose_by_model")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(true)
+            },
+            |v| !matches!(v.trim(), "0" | "false" | "no" | "off"),
+        ),
         languages: std::sync::Arc::new(kleene_core::languages::Registry::default()),
         endpoint: Endpoint { base_url: variable("BASE_URL").unwrap_or_else(|| DEFAULT_BASE_URL.into()), model },
         effort: choices.effort,

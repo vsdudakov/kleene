@@ -18,6 +18,15 @@ before 1.0 a minor version may change behaviour.
   stop and another project are never carried on. Done is taken on evidence: the checks are run again on the
   final files and what the self-review found is re-reviewed; no model is asked whether the request is met
   (ADR 0010).
+- **The general agent takes fewer steps**: `read` reads several files in one call (`also`), the agent is told
+  to find its way with one shell command or the index and to send independent calls together, and keeps a task
+  list only for long work. It is told the recent conversation on every request, reads a pull request with `gh`,
+  and a pull request asked for in words is opened from its change. A workflow it runs that did its job is not
+  done again.
+- **`choose_by_model`** (on by default; `"choose_by_model": false` or `KLEENE_CHOOSE_BY_MODEL=0` turns it off):
+  off, a request with nothing for the chooser to decide goes straight to the general agent, about 7 s sooner
+  with a CLI model; the chooser's word on the request is what weaker models need (gpt-6-luna: 15/16 with it,
+  11/16 without).
 - **A permission rule judges a compound command part by part**, as Claude Code does: `Shell(git push:*)`
   allows `git commit -m x && git push`, and no longer `git push && gh pr comment …`. A push a rule allows but
   written with `$(…)` is refused with a word to run it plainly.

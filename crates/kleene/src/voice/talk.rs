@@ -43,6 +43,12 @@ const NEARER: f32 = 10.0;
 /// Words the recognition is told to expect.
 pub const EXPECT: &str = "Привет, как дела? Сделай ревью последнего коммита. Запусти тесты. Blender, Unity, git, commit, push, pull request, код-ревью, проревьюй, закоммить, запушь, задеплой, отрефактори, README, JavaScript, TypeScript, Python, React, Node, npm, deploy.";
 
+#[test]
+fn a_dictated_message_is_known_as_such_to_the_router() {
+    // (It goes to the chooser, which hears an aside in it.)
+    assert!(SPOKEN.contains(kleene_core::session::DICTATED));
+}
+
 /// What a model is told about being talked to by voice.
 pub const SPOKEN: &str = "The user talks to you by voice and does not see the screen: treat them as blind. Their message was dictated and written down by speech recognition, so expect words heard wrong, most of all English terms and file names (written in Cyrillic, or garbled): take what was meant, from the project; where it is truly unclear, ask a short question rather than guess. Do the work as you usually would. End your final answer with a block <say>...</say>: what is said aloud to the user, in the language they spoke (Russian unless they spoke another). One to three short plain sentences: what came of it, and a question if a decision is theirs. In it no code, no paths (a file's name at most), no markdown, no lists, no symbols.";
 

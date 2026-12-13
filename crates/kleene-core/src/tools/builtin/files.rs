@@ -348,6 +348,31 @@ impl Builtin {
     }
 
     pub(super) fn read(&self, args: &Value, context: &mut CallContext) -> Outcome {
+        // (Several files in one call, as one shell command shows them: a step of the model each was most of the
+        // time an agent spent finding its way.)
+        if let Some(also) = args.get("also").and_then(Value::as_array).filter(|a| !a.is_empty()) {
+            let mut one = args.clone();
+            one.as_object_mut().map(|o| o.remove("also"));
+            let mut paths = vec![arg(args, "path").to_string()];
+            paths.extend(also.iter().filter_map(Value::as_str).take(8).map(str::to_string));
+            let mut text = String::new();
+            let mut read = 0;
+            for (i, path) in paths.iter().enumerate() {
+                let outcome = if i > 0 && crate::model::images::named(path) {
+                    Outcome::failed("A picture is read on its own.")
+                } else if i == 0 {
+                    self.read(&one, context)
+                } else {
+                    self.read(&serde_json::json!({ "path": path }), context)
+                };
+                read += usize::from(outcome.ok);
+                text.push_str(&format!("=== {path}\n{}\n", outcome.for_model.trim_end()));
+            }
+            if read == 0 {
+                return Outcome::failed(text);
+            }
+            return Outcome::done(text, ToolView::Summary(format!("Read {read} of {} files", paths.len())));
+        }
         if crate::model::images::named(arg(args, "path")) {
             return self.look(arg(args, "path"));
         }
@@ -540,6 +565,32 @@ fn is_documentation(path: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn several_files_are_read_in_one_call() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::write(tmp.path().join("a.txt"), "alpha\n").unwrap();
+        fs::write(tmp.path().join("b.txt"), "beta\n").unwrap();
+        let index: std::sync::Arc<dyn crate::code_index::CodeIndex> = std::sync::Arc::new(NoIndex);
+        let memory = std::sync::Arc::new(std::sync::Mutex::new(crate::memory::MemoryStore::open(
+            &crate::memory::MemoryDirs::for_project(tmp.path(), tmp.path()),
+        )));
+        let b = Builtin::new(
+            tmp.path().to_path_buf(),
+            Vec::new(),
+            crate::config::Limits::default(),
+            crate::budget::Budget::default(),
+            index,
+            memory,
+        );
+        let mut cx = CallContext::new(crate::interrupt::Interrupt::default());
+        let both = b.read(&serde_json::json!({"path": "a.txt", "also": ["b.txt", "missing.txt"]}), &mut cx);
+        assert!(both.ok);
+        assert!(both.for_model.contains("=== a.txt\nalpha") && both.for_model.contains("=== b.txt\nbeta"));
+        assert!(both.for_model.contains("=== missing.txt"), "{}", both.for_model);
+        assert!(matches!(both.view, ToolView::Summary(ref s) if s == "Read 2 of 3 files"));
+        assert!(!b.read(&serde_json::json!({"path": "x.txt", "also": ["y.txt"]}), &mut cx).ok, "none read");
+    }
 
     #[test]
     fn a_new_test_file_can_be_written_and_edited_but_protected_paths_cannot() {

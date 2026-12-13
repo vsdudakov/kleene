@@ -84,6 +84,7 @@ fn config(root: &Path, check: &str) -> Config {
     fs::write(flows.join("implement-stage.toml"), include_str!("../flows/developer/implement.toml")).unwrap();
     Config {
         general_agent: false,
+        choose_by_model: true,
         root: root.to_path_buf(),
         languages: std::sync::Arc::new(kleene_core::languages::Registry::default()),
         endpoint: Endpoint { base_url: "http://127.0.0.1:9".into(), model: "scripted".into() },

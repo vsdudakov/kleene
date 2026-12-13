@@ -170,13 +170,14 @@ impl ToolProvider for Builtin {
                 "Read",
                 Observe,
                 Some("path"),
-                "Read a file. A picture (PNG, JPEG, GIF, WebP and others) is shown to you: read it to look at it. Small files come whole; a big one gives its outline. For a range, prefer start and count: start=190, count=80 reads lines 190–269. Alternatively use start and end, where end is the inclusive last line number.",
+                "Read a file. A picture (PNG, JPEG, GIF, WebP and others) is shown to you: read it to look at it. Small files come whole; a big one gives its outline. For a range, prefer start and count: start=190, count=80 reads lines 190–269. Alternatively use start and end, where end is the inclusive last line number. To read several files at once, name the others in `also`: each comes whole (or its outline), one after another, in this one call.",
                 object(
                     &json!({
                         "path": s,
                         "start": {"type": "integer", "minimum": 1, "description": "First line number (1-based, inclusive); defaults to 1."},
                         "count": {"type": "integer", "minimum": 1, "description": "Number of lines to read from start, capped by the read limit. If both count and end are supplied, count takes precedence."},
-                        "end": {"type": "integer", "minimum": 1, "description": "Inclusive last line number, not a count; must be >= start. Prefer count; do not combine with count."}
+                        "end": {"type": "integer", "minimum": 1, "description": "Inclusive last line number, not a count; must be >= start. Prefer count; do not combine with count."},
+                        "also": {"type": "array", "items": {"type": "string"}, "maxItems": 8, "description": "More files to read whole in the same call."}
                     }),
                     &["path"],
                 ),

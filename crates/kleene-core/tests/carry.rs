@@ -27,6 +27,8 @@ struct Plan {
     stop_in_agent: bool,
     /// The workflow the chooser picks, for a request routed by it (`auto`); the work is then the agent's.
     choose: Option<&'static str>,
+    /// No chooser: the request goes straight to the general agent (`choose_by_model` off).
+    straight: bool,
 }
 
 struct Acting {
@@ -67,6 +69,11 @@ impl Model for Acting {
         if request.schema.is_some_and(|(name, _)| name == "verdict") {
             calls.push("judge");
             return Ok(Reply { content: self.plan.verdict.into(), ..Reply::default() });
+        }
+        // (A second request: whether the agent is told the first.)
+        if text.contains("SECOND-REQUEST") {
+            calls.push(if text.contains("value.txt must be 1") { "agent remembers" } else { "agent forgot" });
+            return Ok(Reply { content: "Posted.".into(), ..Reply::default() });
         }
         // (The helper's run: the picture workflow's own step.)
         if text.contains("Current workflow step: picture/draw") {
@@ -183,6 +190,7 @@ to = "stuck"
     .unwrap();
     Config {
         general_agent: true,
+        choose_by_model: true,
         root: root.to_path_buf(),
         languages: std::sync::Arc::new(kleene_core::languages::Registry::default()),
         endpoint: Endpoint { base_url: "http://127.0.0.1:9".into(), model: "scripted".into() },
@@ -239,9 +247,11 @@ fn run_as(
     let tmp = tempfile::tempdir().unwrap();
     fs::write(tmp.path().join("value.txt"), "0").unwrap();
     let interrupt = Interrupt::default();
+    let straight = plan.straight;
     let model = Arc::new(Acting { plan, interrupt: interrupt.clone(), calls: Mutex::new(Vec::new()) });
     let mut cfg = config(tmp.path(), "grep -qx 1 value.txt || (echo 'FAIL value.txt'; exit 1)");
     cfg.limits = limits;
+    cfg.choose_by_model = !straight;
     let mut session = Session::with_parts(cfg, Box::new(Shared(Arc::clone(&model))), Arc::new(NoIndex), Vec::new());
     let mut io = Recorder { mode, reply: Some(answer), ..Recorder::default() };
     let result = session.run(flow, "value.txt must be 1", &mut io, &interrupt);
@@ -259,7 +269,14 @@ fn carried(io: &Recorder) -> usize {
 const DONE: &str = r#"{"done":true,"unfinished":[]}"#;
 
 fn plan() -> Plan {
-    Plan { workflow_edit: None, agent_edit: Some(("0", "1")), verdict: DONE, stop_in_agent: false, choose: None }
+    Plan {
+        workflow_edit: None,
+        agent_edit: Some(("0", "1")),
+        verdict: DONE,
+        stop_in_agent: false,
+        choose: None,
+        straight: false,
+    }
 }
 
 #[test]
@@ -350,6 +367,38 @@ fn open_work_the_chooser_routes_is_done_by_the_general_agent_from_the_start() {
     assert_eq!(carried(&io), 0, "nothing stopped, nothing was carried on");
     let ends = io.events.iter().filter(|e| matches!(e, Event::RunFinished { .. })).count();
     assert_eq!(ends, 1);
+}
+
+#[test]
+fn a_request_with_nothing_to_choose_goes_straight_to_the_general_agent() {
+    // (No model call to choose a workflow before the work: the agent takes the request as it is.)
+    let plan = Plan { choose: Some("implement"), straight: true, ..plan() };
+    let (result, io, calls, tmp) = run_as("auto", plan, Mode::Auto, Answer::Yes, Limits::default());
+    assert_eq!(result.status, Status::Done, "{result:?} {calls:?}");
+    assert_eq!(fs::read_to_string(tmp.path().join("value.txt")).unwrap(), "1");
+    assert_eq!(calls.first(), Some(&"agent"), "{calls:?}");
+    assert!(!calls.contains(&"choose"), "{calls:?}");
+    assert!(!io.events.iter().any(|e| matches!(e, Event::ToolStarted { title } if title == "Choose workflow")));
+    let ends = io.events.iter().filter(|e| matches!(e, Event::RunFinished { .. })).count();
+    assert_eq!(ends, 1);
+}
+
+#[test]
+fn the_general_agent_goes_on_from_the_conversation() {
+    // ("post it" after a review the agent made is that review's: the agent is told what came before.)
+    let tmp = tempfile::tempdir().unwrap();
+    fs::write(tmp.path().join("value.txt"), "0").unwrap();
+    let interrupt = Interrupt::default();
+    let plan = Plan { choose: Some("implement"), straight: true, ..plan() };
+    let model = Arc::new(Acting { plan, interrupt: interrupt.clone(), calls: Mutex::new(Vec::new()) });
+    let mut cfg = config(tmp.path(), "true");
+    cfg.choose_by_model = false;
+    let mut session = Session::with_parts(cfg, Box::new(Shared(Arc::clone(&model))), Arc::new(NoIndex), Vec::new());
+    let mut io = Recorder { mode: Mode::Auto, ..Recorder::default() };
+    assert_eq!(session.run("auto", "value.txt must be 1", &mut io, &interrupt).status, Status::Done);
+    session.run("auto", "SECOND-REQUEST: post it", &mut io, &interrupt);
+    let calls = model.calls.lock().unwrap().clone();
+    assert!(calls.contains(&"agent remembers"), "{calls:?}");
 }
 
 #[test]

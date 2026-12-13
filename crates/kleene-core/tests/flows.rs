@@ -96,6 +96,7 @@ fn config(root: &Path, check: &str) -> Config {
     fs::write(flows.join("repair.toml"), include_str!("../flows/developer/fix.toml")).unwrap();
     Config {
         general_agent: false,
+        choose_by_model: true,
         root: root.to_path_buf(),
         languages: std::sync::Arc::new(kleene_core::languages::Registry::default()),
         endpoint: Endpoint { base_url: "http://127.0.0.1:9".into(), model: "scripted".into() },

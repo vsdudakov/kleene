@@ -13,6 +13,9 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+/// Words every dictated message carries (the voice's note to the model): such a message goes to the chooser.
+pub const DICTATED: &str = "written down by speech recognition";
+
 /// What the one who chooses is told before the workflows there are.
 const BEFORE: &str = "Classify the latest request in its original language into exactly one workflow.";
 /// And after them.
@@ -72,6 +75,13 @@ impl Session {
         let remembered = self.shared.memory.lock().map(|m| m.remembered()).unwrap_or_default();
         let mut stats = Stats::default();
         let base = crate::artifacts::snapshot::Snapshot::capture(&self.config.root).ok();
+        if let Some(base) = base.as_ref().filter(|_| self.goes_straight_to_the_agent(task, &projects)) {
+            let base = base.clone();
+            let mut result = self.run_led(super::plain::PLAIN, task, &base, io, interrupt);
+            self.remember_routed(task, &result);
+            result.flow = super::plain::PLAIN.into();
+            return result;
+        }
         io.emit(Event::ToolStarted { title: "Choose workflow".into() });
         let flows = choosable(&self.library);
         let selection = choose(
@@ -181,6 +191,26 @@ impl Session {
             self.remember_routed(task, &result);
         }
         result
+    }
+
+    /// A request with nothing for the chooser to decide: the general agent takes it as it is (see
+    /// `Config::choose_by_model`).
+    fn goes_straight_to_the_agent(&self, task: &str, projects: &BTreeMap<String, PathBuf>) -> bool {
+        let lower = task.to_lowercase();
+        let names_another = projects.keys().filter(|name| name.as_str() != "current").any(|name| {
+            let name = name.to_lowercase();
+            lower.match_indices(&name).any(|(at, _)| {
+                let word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '-');
+                !word(lower[..at].chars().next_back()) && !word(lower[at + name.len()..].chars().next())
+            })
+        });
+        !self.config.choose_by_model
+            && self.config.general_agent
+            && self.kept_review.is_none()
+            && !names_another
+            // (A dictated message may be talk in the room: the chooser hears it as an aside.)
+            && !task.contains(DICTATED)
+            && self.library.flow_names().iter().any(|n| n == "chat")
     }
 
     /// Reference context shared by routing and the selected workflow. Never

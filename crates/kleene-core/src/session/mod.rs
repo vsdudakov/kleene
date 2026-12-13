@@ -14,6 +14,7 @@ mod stages;
 mod task;
 
 pub use channel::{Handle, spawn};
+pub use routing::DICTATED;
 
 use crate::code_index::{AstIndex, CodeIndex};
 use crate::config::{Config, Mode};
@@ -618,7 +619,9 @@ impl Session {
             h.chat.get_or_insert_with(|| Conversation::new(&system)).clone()
         } else {
             let mut conversation = Conversation::new(&system);
-            if self.routed_intent.is_some() && unit.is_none() {
+            // (The general agent goes on from the conversation, as Claude Code does: "post it" after a review it
+            // made is that review's, whether a chooser routed the request or not.)
+            if (self.routed_intent.is_some() || flow.name == carry::CARRY) && unit.is_none() {
                 let recent = self.recent_conversation();
                 if !recent.is_empty() {
                     conversation.push_user(&format!(
@@ -1201,6 +1204,7 @@ mod tests {
         let config = Config {
             root: root.to_path_buf(),
             general_agent: true,
+            choose_by_model: true,
             languages: Arc::new(crate::languages::Registry::default()),
             endpoint: crate::config::Endpoint { base_url: "http://127.0.0.1:9".into(), model: "scripted".into() },
             effort: crate::model::Effort::Medium,

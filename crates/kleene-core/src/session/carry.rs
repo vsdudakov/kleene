@@ -52,7 +52,10 @@ impl Session {
         }
         let asked = matches!(self.routed_publish, crate::engine::Publish::Asked);
         let named = crate::engine::harness::review::named_pull(task).is_some();
-        let pull = change && (asked || named || super::pull::asks_for_one(task));
+        // (With no chooser, a pull request the request asks for in words — "fix them in one PR" — is opened from
+        // the change the agent makes, whatever the work was read as.)
+        let pull = (change && (asked || named || super::pull::asks_for_one(task)))
+            || (self.routed_intent.is_none() && super::pull::asks_for_one(task));
         let mut held = super::pull::HoldEnd::new(io);
         let left = self.config.limits.model_calls.saturating_sub(self.spent).saturating_sub(ACCEPTANCE_RESERVE).max(1);
         let model = Arc::new(crate::model::budgeted::Budgeted::new(self.shared.model(), left));
@@ -419,7 +422,11 @@ fn account(flow: &str, result: &RunResult) -> String {
     if !found.is_empty() {
         text.push_str(&format!("What it found:\n{}\n", found.join("\n")));
     }
-    // (A review that could not open the pull request was given up with it: the agent has the shell and `gh`.)
-    text.push_str("Check it against the request: what it could not do or left out, do yourself with your own tools.");
+    // (A review that could not open the pull request was given up with it: the agent has the shell and `gh`. A
+    // workflow that did its job is not to be done again: told to check it, a weaker model reran a review that had
+    // found the bug three times and answered that it could not review.)
+    if result.status != crate::events::Status::Done {
+        text.push_str("What it could not do or left out, do yourself with your own tools.");
+    }
     text
 }

@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 #[derive(Clone, Debug)]
+#[allow(clippy::struct_excessive_bools)] // (independent switches, each read on its own)
 pub struct Config {
     /// The project the session works in.
     pub root: PathBuf,
@@ -45,6 +46,12 @@ pub struct Config {
     /// A workflow that stops for kleene's own reason hands the request to the general agent (ADR 0010).
     /// Off only to watch a workflow alone (its tests).
     pub general_agent: bool,
+    /// Every request is first sent to a model that chooses its workflow (on by default). Off, a request with
+    /// nothing for a chooser to decide — no other project named, no review waiting to be posted, nothing dictated —
+    /// goes to the general agent at once, as Claude Code and Codex take it: about 7 s less with a CLI model, but the
+    /// chooser's word on the request ("a review: the review workflow is for it", "finish it on the remote") was
+    /// what weaker models needed (usage suite, gpt-6-luna: 15/16 with it, 11/16 without).
+    pub choose_by_model: bool,
     /// Answers asked at once for each edit call, the first that passes the
     /// check kept; `None` takes each flow state's own `samples`.
     pub samples: Option<u32>,
