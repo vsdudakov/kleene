@@ -1,0 +1,26 @@
+# kleene for Chrome
+
+Lets kleene, in your terminal, use this browser: open tabs, read pages, click, type, take screenshots. It works
+only in its own green **kleene** tab group; your other tabs are never read or touched.
+
+## Install
+
+```sh
+kleene browser install   # names the browser's tools in ~/.config/kleene/settings.json
+```
+
+Then in Chrome: `chrome://extensions` → Developer mode → **Load unpacked** → this folder. The extension's id is
+`jabbdhnnjliklkdnbkiedhmdfpjhgpjd` (fixed by the key in `manifest.json`). Restart kleene.
+
+## How it works
+
+kleene starts `kleene browser` as an MCP server. It listens on the first free port of 18760–18769 on 127.0.0.1;
+the extension's service worker connects to all of them, so every kleene that runs has the browser. The server
+takes a connection only from this extension (its `Origin`), so no web page can drive the browser through it.
+
+Tools (kleene names them `browser__<tool>`): `tabs`, `open`, `navigate`, `read`, `find`, `click`, `type`,
+`press`, `scroll`, `screenshot`, `wait`, `javascript`, `close`. Reading tools run without asking; the others are
+asked about as kleene's mode says (auto runs them, ask asks).
+
+Clicks and typing are DOM events from a content script, not the debugger: a page that only trusts real input may
+ignore them. `javascript` runs in the page's own world and a strict content security policy may forbid it.

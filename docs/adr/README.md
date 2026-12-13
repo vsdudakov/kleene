@@ -14,6 +14,7 @@ these records explain the choices behind them.
 | [0006](0006-quality-is-measured-on-isolated-inputs.md) | Quality is measured on isolated inputs | accepted |
 | [0007](0007-development-workflows-and-mcp-operations.md) | Development workflows and MCP operations | accepted |
 | [0008](0008-a-review-posts-its-report-when-asked.md) | A review posts its report when asked, and reads the reviewed repository's instructions | accepted |
+| [0009](0009-the-browser-is-an-mcp-server-the-extension-connects-to.md) | The browser is an MCP server the extension connects to | accepted |
 
 ## Maintaining these records
 

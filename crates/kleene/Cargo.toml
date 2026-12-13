@@ -30,6 +30,9 @@ serde = { version = "1", features = ["derive"] }
 sha2 = "0.10"
 toml = "1"
 ureq = "2"
+# The browser's tools: the extension connects over a WebSocket on 127.0.0.1.
+tungstenite = { version = "0.24", default-features = false, features = ["handshake"] }
+base64 = "0.22"
 
 # The microphone and the speakers where macOS's own app is not there.
 [target.'cfg(not(target_os = "macos"))'.dependencies]

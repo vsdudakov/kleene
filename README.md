@@ -75,6 +75,12 @@ Edit a file to change a workflow, delete it to remove one, add a `.toml` to make
 is a new category). No build. `kleene flows` lists them, `kleene flows reset` restores the originals.
 [Workflows guide →](https://vsdudakov.github.io/kleene/guides/workflows/)
 
+## Your browser
+
+`kleene browser install`, then in Chrome load [`extension/`](extension/) unpacked (chrome://extensions,
+Developer mode). kleene can then open tabs, read pages, click, type and take screenshots in your own Chrome,
+with your sign-ins, in its own `kleene` tab group only. See [ADR 0009](docs/adr/0009-the-browser-is-an-mcp-server-the-extension-connects-to.md).
+
 ## Voice
 
 Made for work where the hands are busy: an artist keeps the pen and the mouse in Blender, says what is

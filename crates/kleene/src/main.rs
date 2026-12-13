@@ -1,5 +1,6 @@
 //! `kleene`: a terminal coding agent for small local models.
 
+mod browser;
 mod headless;
 mod markdown;
 mod render;
@@ -133,6 +134,12 @@ enum Action {
     Service { task: String },
     /// Serve the project's code index and memory as MCP tools on stdin and stdout.
     Mcp,
+    /// Your Chrome as MCP tools for kleene (tabs, reading, clicking, typing, screenshots), through kleene's
+    /// extension. `kleene browser install` names it in your settings and says how to load the extension.
+    Browser {
+        /// `install`; nothing serves the tools on stdin and stdout (as kleene starts it).
+        what: Option<String>,
+    },
     /// The voice's template put back as it came (`reset`).
     Voice {
         /// `reset`, or `say` with a text: it is said into a sound file, to hear a voice or a rule of speech.
@@ -224,6 +231,25 @@ fn main() -> ExitCode {
 }
 
 fn run(cli: Cli) -> Result<ExitCode> {
+    // (The browser's server needs no project, settings or session: kleene starts it as a program.)
+    if let Some(Action::Browser { what }) = &cli.command {
+        match what.as_deref() {
+            None | Some("serve") => {
+                browser::serve(std::io::stdin().lock(), std::io::stdout().lock())?;
+            }
+            Some("install") => {
+                let home =
+                    std::env::var_os("HOME").map_or_else(|| std::path::PathBuf::from("."), std::path::PathBuf::from);
+                for said in browser::install(&home.join(".config/kleene/settings.json")).map_err(anyhow::Error::msg)? {
+                    println!("{said}");
+                }
+            }
+            Some(other) => {
+                anyhow::bail!("`kleene browser {other}`: it is `kleene browser install`, or `kleene browser` alone")
+            }
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
     let root = match &cli.root {
         Some(r) => r.canonicalize().with_context(|| format!("no directory {}", r.display()))?,
         None => std::env::current_dir()?,
@@ -349,7 +375,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             Ok(exit(result.status))
         }
         // (Answered before the session was made.)
-        Some(Action::Flows { .. } | Action::Voice { .. }) => Ok(ExitCode::SUCCESS),
+        Some(Action::Flows { .. } | Action::Voice { .. } | Action::Browser { .. }) => Ok(ExitCode::SUCCESS),
         Some(Action::Mcp) => {
             kleene_core::mcp::serve_project(&settings::config(choices(None, Vec::new(), asked)))?;
             Ok(ExitCode::SUCCESS)
