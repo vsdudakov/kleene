@@ -13,8 +13,19 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-const KNOWN: &[&str] =
-    &["samples", "effort", "context", "flow", "writers", "temperature", "structured", "reviewer", "publish", "without"];
+const KNOWN: &[&str] = &[
+    "samples",
+    "effort",
+    "context",
+    "flow",
+    "writers",
+    "temperature",
+    "structured",
+    "reviewer",
+    "publish",
+    "without",
+    "dictated",
+];
 
 fn check_options(options: &BTreeMap<String, String>) -> Result<()> {
     if let Some(bad) = options.keys().find(|k| !KNOWN.contains(&k.as_str())) {
@@ -295,7 +306,12 @@ impl Runner for Process {
         for message in &task.then {
             args.extend(["--then".into(), message.clone()]);
         }
-        args.push(prompt(task));
+        // (`dictated=1`: the request as the voice sends it, with its note: a dictated request is a typed one.)
+        let mut text = prompt(task);
+        if self.options.get("dictated").is_some_and(|v| v != "0") {
+            text = format!("{text}\n\n[{}]", kleene_core::session::SPOKEN);
+        }
+        args.push(text);
         let refs: Vec<&str> = args.iter().map(String::as_str).collect();
         let mut cmd = kleene_core::process::program(&self.binary.to_string_lossy(), &refs, dir);
         crate::workspace::build_environment(&mut cmd, dir);

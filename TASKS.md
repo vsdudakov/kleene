@@ -246,9 +246,12 @@ refusal scenarios pass.
 
 ### Stage 7: the voice is only a frontend
 
-- [ ] Speech becomes the request's text and events become speech. No request logic stays in the voice except
-  the `aside` filter.
-- [ ] Some gate cases are run as dictated, with the same results as typed.
+- [x] Speech becomes the request's text and events become speech. No request logic stays in the voice except
+  the `aside` filter. (The voice sends the text with one note, `session::SPOKEN`, now kept in kleene-core; what
+  is left in `voice/talk.rs` reads the person's commands to the interface — yes, no, stop, a model's name — and
+  says the answer.) The aside stays with the request's reading: one model call, not a classifier of its own.
+- [ ] Some gate cases are run as dictated, with the same results as typed: `kleene-process:flow=auto,dictated=1`
+  gives the case's text with the voice's note. To run: gate-quick dictated against gate-quick typed.
 
 ## Earlier priority: a valid baseline for the current workflows
 

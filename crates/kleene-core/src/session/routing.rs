@@ -12,8 +12,9 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-/// Words every dictated message carries (the voice's note to the model): such a message goes to the chooser.
-pub const DICTATED: &str = "written down by speech recognition";
+/// What a model is told about being talked to by voice, after the dictated message (the voice is a frontend: this
+/// note is all that makes a request a dictated one; ADR 0012, stage 7).
+pub const SPOKEN: &str = "The user talks to you by voice and does not see the screen: treat them as blind. Their message was dictated and written down by speech recognition, so expect words heard wrong, most of all English terms and file names (written in Cyrillic, or garbled): take what was meant, from the project; where it is truly unclear, ask a short question rather than guess. Do the work as you usually would. Begin your first reply with a block <say>...</say>: one short plain sentence of what you are about to do; nothing else you write while you work is said aloud, so a decision that is theirs mid-way is put to them with `ask`. End your final answer with a block <say>...</say>: what is said aloud to the user, in the language they spoke (Russian unless they spoke another). One to three short plain sentences: what came of it, and a question if a decision is theirs. In it no code, no paths (a file's name at most), no markdown, no lists, no symbols.";
 
 /// What the one who chooses is told before the workflows there are.
 const BEFORE: &str = "Classify the latest request in its original language into exactly one workflow.";

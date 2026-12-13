@@ -16,7 +16,7 @@ mod task;
 mod worktree;
 
 pub use channel::{Handle, spawn};
-pub use routing::DICTATED;
+pub use routing::SPOKEN;
 
 use crate::code_index::{AstIndex, CodeIndex};
 use crate::config::{Config, Mode};
