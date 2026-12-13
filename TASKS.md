@@ -186,7 +186,12 @@ Accepted when the refusal scenarios pass with no exception, and both gates are *
 - [ ] Removed:
   - [x] the chooser branches of `run_auto` (with `run_reply` and `run_exploration`);
   - [x] `goes_straight_to_the_agent`;
-  - `carry_on`, `combine` and `handover`;
+  - [x] step 4b: `carry_on` and `combine` are gone; a named workflow that stops for kleene's own reason is carried
+    on by `lead`, the one assembler of the agent's result (`run_led` is `lead` with no workflow before it).
+    `handover` stays as what the agent is told after a workflow; the request's result keeps the workflow's
+    checks, open findings, files as they were and calls (`keep_from`). A finding the re-review reports again is
+    now said to "still hold". The agent carrying on gets the helper workflows too, as the leading agent does.
+  - [x] `carry_on`, `combine` (step 4b; `handover` kept as the agent's first message after a workflow);
   - `Config::general_agent` and [x] `Config::choose_by_model` (with `KLEENE_CHOOSE_BY_MODEL`).
 
 Accepted when:

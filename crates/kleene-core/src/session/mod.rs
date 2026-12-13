@@ -473,10 +473,13 @@ impl Session {
         if change {
             self.request.intent = prior;
         }
-        let result = match &base {
-            Some(base) => self.carry_on(task, base, first, &mut held, interrupt),
-            None => first,
-        };
+        let mut result = first;
+        self.classify(&mut result, interrupt);
+        // (One path from here: a workflow that stopped for kleene's own reason is the general agent's to go on
+        // with, and its result is the one the agent's work makes.)
+        if let Some(base) = base.as_ref().filter(|_| self.carries_on(&result, interrupt)) {
+            result = self.lead(flow_name, task, base, Some(result), pull, &mut held, interrupt);
+        }
         let result = if pull { self.open_pull_request(task, result, asked, &mut held) } else { result };
         if held.held.is_some() {
             io.emit(Event::RunFinished { result: result.clone() });

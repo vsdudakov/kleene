@@ -1305,6 +1305,10 @@ impl Model for Again {
         let text = serde_json::to_string(r.messages).unwrap();
         if text.contains("An earlier review found these") && r.tools.to_string().contains("report_findings") {
             *self.asked.lock().unwrap() += 1;
+            // (A finding is reported from code shown: the file is read first.)
+            if !text.contains("\"role\":\"tool\"") && r.tools.to_string().contains("\"read\"") {
+                return Ok(tool_reply("look", "read", &json!({"path": "value.txt"})));
+            }
             return Ok(tool_reply("again", "report_findings", &json!({ "findings": self.findings })));
         }
         self.then.complete(r, i, on)
@@ -1340,7 +1344,11 @@ fn carried_with_a_finding_left_open(again: serde_json::Value) -> kleene_core::Ru
     let mut session = Session::with_parts(config, model, Arc::new(NoIndex), Vec::new());
     let mut io = Recorder::default();
     let result = session.run("implement", "Set value.txt", &mut io, &Interrupt::default());
-    let _ = io;
+    if std::env::var("DEBUG_EVENTS").is_ok() {
+        for e in &io.events {
+            eprintln!("{e:?}");
+        }
+    }
     result
 }
 
@@ -1356,8 +1364,6 @@ fn a_finding_that_still_holds_on_the_final_files_is_not_done() {
     let still = json!([{"path":"value.txt","line":1,"severity":"bug","message":"A value past 2^63 overflows"}]);
     let result = carried_with_a_finding_left_open(still);
     assert_eq!(result.status, Status::Stuck, "{result:?}");
-    // (The finding is named in the reason. A self-review that reports a bug does not end Done, so acceptance says
-    // it "could not be re-reviewed" rather than that the finding "still holds": its branch for that is not reached.
-    // Stage 4 keeps the guarantee — not done — and words the reason for what happened.)
-    assert!(result.reason.as_deref().unwrap_or_default().contains("2^63 overflows"), "{result:?}");
+    let reason = result.reason.as_deref().unwrap_or_default();
+    assert!(reason.contains("still hold") && reason.contains("2^63 overflows"), "{result:?}");
 }

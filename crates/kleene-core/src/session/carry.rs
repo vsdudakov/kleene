@@ -57,34 +57,98 @@ impl Session {
     ) -> RunResult {
         // (Work no workflow is for is what the chooser read it as: "commit, push and deploy" is an operation, and
         // held to a change it would make the agent invent one.)
-        let change =
-            matches!(flow, "fix" | "implement") || self.request.intent == Some(crate::config::TaskIntent::Change);
-        if change {
+        if matches!(flow, "fix" | "implement") {
             self.request.intent = Some(crate::config::TaskIntent::Change);
         }
         let asked = matches!(self.request.publish, crate::engine::Publish::Asked);
         let pull = self.goes_to_a_pull_request(flow, task);
         let mut held = super::pull::HoldEnd::new(io);
-        let left =
-            self.config.limits.model_calls.saturating_sub(self.request.spent).saturating_sub(ACCEPTANCE_RESERVE).max(1);
-        let model = Arc::new(crate::model::budgeted::Budgeted::new(self.shared.model(), left));
-        let mut request = task.to_string();
-        if HELPERS.contains(&flow) && self.library.flow_names().iter().any(|n| n == flow) {
-            request.push_str(&format!(
-                "\n\n(kleene's `{flow}` workflow is made for this: run it with the `workflow` tool, then check what it gives back and answer.)"
+        let result = self.lead(flow, task, base, None, pull, &mut held, interrupt);
+        let result = if pull { self.open_pull_request(task, result, asked, &mut held) } else { result };
+        if held.held.is_some() {
+            io.emit(Event::RunFinished { result: result.clone() });
+        }
+        result
+    }
+
+    /// Whether the general agent carries on a workflow the person named that ended `first` (classified): once,
+    /// when it stopped for kleene's own reason, and never a refusal, a stop or the world's answer.
+    pub(super) fn carries_on(&self, first: &RunResult, interrupt: &Interrupt) -> bool {
+        first.stop.is_some_and(StopKind::carries_on)
+            && !self.request.carrying
+            && self.config.general_agent
+            && self.library.flow_names().iter().any(|n| n == "chat")
+            && !interrupt.is_raised()
+    }
+
+    /// The general agent's work on the request, and the one result of it (ADR 0012): the change counted from
+    /// `base`, done only on evidence, one budget with what came before. `first` is a workflow the person named
+    /// that stopped for kleene's own reason: the agent is told where it stopped and goes on from there, and the
+    /// result keeps the workflow's checks, the findings it left open, the files as they were and its calls.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn lead(
+        &mut self,
+        flow: &str,
+        task: &str,
+        base: &Snapshot,
+        first: Option<RunResult>,
+        pull: bool,
+        io: &mut dyn Io,
+        interrupt: &Interrupt,
+    ) -> RunResult {
+        let change =
+            matches!(flow, "fix" | "implement") || self.request.intent == Some(crate::config::TaskIntent::Change);
+        let before = first.as_ref().map_or(0, |f| usize::try_from(f.stats.model_calls).unwrap_or(usize::MAX));
+        let spent = self.request.spent.saturating_add(before);
+        let left = self.config.limits.model_calls.saturating_sub(spent);
+        if let Some(mut first) = first.clone().filter(|_| left <= ACCEPTANCE_RESERVE) {
+            first.stop = Some(StopKind::Budget);
+            first.reason = Some(format!(
+                "{} (and the request's model budget is spent: {spent} calls)",
+                first.reason.as_deref().unwrap_or("stopped")
             ));
+            return first;
         }
-        request.push_str(&self.advice(flow));
-        if flow == "git" {
-            request.push_str(super::GIT_ON_THE_REMOTE);
-        }
+        let model = Arc::new(crate::model::budgeted::Budgeted::new(
+            self.shared.model(),
+            left.saturating_sub(ACCEPTANCE_RESERVE).max(1),
+        ));
+        let mut request = match &first {
+            None => {
+                let mut request = task.to_string();
+                if HELPERS.contains(&flow) && self.library.flow_names().iter().any(|n| n == flow) {
+                    request.push_str(&format!(
+                        "\n\n(kleene's `{flow}` workflow is made for this: run it with the `workflow` tool, then check what it gives back and answer.)"
+                    ));
+                }
+                request.push_str(&self.advice(flow));
+                if flow == "git" {
+                    request.push_str(super::GIT_ON_THE_REMOTE);
+                }
+                request
+            }
+            Some(first) => {
+                let why = first.reason.clone().unwrap_or_else(|| "it did not finish".into());
+                io.emit(Event::Note {
+                    tone: Tone::Info,
+                    text: format!(
+                        "The {} workflow stopped ({why}): the general agent carries the request on.",
+                        first.flow
+                    ),
+                });
+                let changed: Vec<String> = Snapshot::capture(&self.config.root)
+                    .map(|now| crate::workspace::Patch::between(base, &now).changes.into_keys().collect())
+                    .unwrap_or_default();
+                handover(task, first, &changed)
+            }
+        };
         if pull {
             request.push_str("\n\n(kleene opens the pull request from your change when you are done: make the change and check it; do not commit, push or open the pull request yourself.)");
         }
         let helpers: Vec<String> =
             self.library.flow_names().into_iter().filter(|n| HELPERS.contains(&n.as_str())).collect();
         let mut helping = Helpers {
-            inner: &mut held,
+            inner: io,
             config: self.config.clone(),
             shared: self.shared.clone(),
             holder: self.holder,
@@ -108,17 +172,24 @@ impl Session {
             result.patch = Some(patch);
         }
         result.flow = flow.to_string();
+        let first_reason = first.as_ref().and_then(|f| f.reason.clone());
+        if let Some(first) = first {
+            keep_from(&mut result, first);
+        }
         if result.status == Status::Done {
-            self.accept(task, &mut result, None, change, &mut held, interrupt);
+            self.accept(task, &mut result, first_reason.as_deref(), change, io, interrupt);
         } else {
             self.classify(&mut result, interrupt);
             if model.exhausted() {
                 result.stop = Some(StopKind::Budget);
             }
-        }
-        let result = if pull { self.open_pull_request(task, result, asked, &mut held) } else { result };
-        if held.held.is_some() {
-            io.emit(Event::RunFinished { result: result.clone() });
+            // (Both stages' reasons: what the workflow stopped at, and what the agent did.)
+            if let Some(first_reason) = first_reason {
+                result.reason = Some(format!(
+                    "{first_reason}; then the general agent: {}",
+                    result.reason.as_deref().unwrap_or("it did not finish")
+                ));
+            }
         }
         result
     }
@@ -154,106 +225,6 @@ impl Session {
         }
         let refused = self.permissions.refused;
         result.stop = result.stop.max(refused).or(Some(StopKind::Internal));
-    }
-
-    /// The request carried on by the general agent when `first` stopped for kleene's own reason; else
-    /// `first`, its change counted from `base`.
-    pub(super) fn carry_on(
-        &mut self,
-        task: &str,
-        base: &Snapshot,
-        mut first: RunResult,
-        io: &mut dyn Io,
-        interrupt: &Interrupt,
-    ) -> RunResult {
-        self.classify(&mut first, interrupt);
-        let change = matches!(first.flow.as_str(), "fix" | "implement")
-            || self.request.intent == Some(crate::config::TaskIntent::Change);
-        let general = self.config.general_agent && self.library.flow_names().iter().any(|n| n == "chat");
-        if first.stop.is_none_or(|kind| !kind.carries_on())
-            || self.request.carrying
-            || !general
-            || interrupt.is_raised()
-        {
-            return first;
-        }
-        let spent = usize::try_from(first.stats.model_calls).unwrap_or(usize::MAX).saturating_add(self.request.spent);
-        let left = self.config.limits.model_calls.saturating_sub(spent);
-        if left <= ACCEPTANCE_RESERVE {
-            first.stop = Some(StopKind::Budget);
-            first.reason = Some(format!(
-                "{} (and the request's model budget is spent: {spent} calls)",
-                first.reason.as_deref().unwrap_or("stopped")
-            ));
-            return first;
-        }
-        let why = first.reason.clone().unwrap_or_else(|| "it did not finish".into());
-        io.emit(Event::Note {
-            tone: Tone::Info,
-            text: format!("The {} workflow stopped ({why}): the general agent carries the request on.", first.flow),
-        });
-        let now = Snapshot::capture(&self.config.root).ok();
-        let changed: Vec<String> = now
-            .as_ref()
-            .map(|now| crate::workspace::Patch::between(base, now).changes.into_keys().collect())
-            .unwrap_or_default();
-        let request = handover(task, &first, &changed);
-        let model = Arc::new(crate::model::budgeted::Budgeted::new(self.shared.model(), left - ACCEPTANCE_RESERVE));
-        self.request.carrying = true;
-        let second = self.run_primitive(CARRY, &request, None, io, interrupt, Some(model.as_ref()));
-        self.request.carrying = false;
-        let first_reason = first.reason.clone();
-        let mut result = self.combine(base, first, second);
-        if result.status == Status::Done {
-            self.accept(task, &mut result, first_reason.as_deref(), change, io, interrupt);
-        } else {
-            self.classify(&mut result, interrupt);
-            if model.exhausted() {
-                result.stop = Some(StopKind::Budget);
-            }
-            // (Both stages' reasons: what the workflow stopped at, and what the agent did.)
-            result.reason = Some(format!(
-                "{}; then the general agent: {}",
-                first_reason.as_deref().unwrap_or("the workflow stopped"),
-                result.reason.as_deref().unwrap_or("it did not finish")
-            ));
-        }
-        result
-    }
-
-    /// The two stages as one result: the change from `base`, both histories, the agent's words last.
-    fn combine(&self, base: &Snapshot, first: RunResult, second: RunResult) -> RunResult {
-        let mut result = second;
-        if let Ok(now) = Snapshot::capture(&self.config.root) {
-            let patch = crate::workspace::Patch::between(base, &now);
-            result.files_changed = patch.changes.keys().cloned().collect();
-            result.patch = Some(patch);
-        }
-        let mut checks = first.checks;
-        for check in std::mem::take(&mut result.checks) {
-            if !checks.contains(&check) {
-                checks.push(check);
-            }
-        }
-        result.checks = checks;
-        // (What the workflow's review left open stays with the result until acceptance re-reviews it.)
-        if result.findings.is_none() {
-            result.findings = first.findings;
-        }
-        let mut before = first.before;
-        for (path, text) in std::mem::take(&mut result.before) {
-            before.entry(path).or_insert(text);
-        }
-        result.before = before;
-        super::routing::add_stats(&mut result.stats, &first.stats);
-        let said = format!(
-            "(The {} workflow stopped — {} — and the general agent carried the request on.)",
-            first.flow,
-            first.reason.as_deref().unwrap_or("it did not finish")
-        );
-        result.summary = format!("{}\n{said}", result.summary.trim_end()).trim().to_string();
-        result.flow = first.flow;
-        result
     }
 
     /// Done only on evidence: the checks pass on the final snapshot, nothing the self-review found is left,
@@ -302,13 +273,15 @@ impl Session {
                 .map(|f| format!("{}:{}: {}", f.proposal.path, f.proposal.line, f.proposal.message))
                 .collect();
             super::routing::add_stats(&mut result.stats, &review.stats);
+            // (A review that reports a finding again ends without being done: what it reported is what holds.)
+            if !still.is_empty() {
+                result.findings = review.findings;
+                return refuse(result, io, format!("the self-review's findings still hold: {}", still.join("; ")));
+            }
             if review.status != Status::Done {
                 return refuse(result, io, format!("the open findings could not be re-reviewed: {}", open.join("; ")));
             }
             result.findings = review.findings;
-            if !still.is_empty() {
-                return refuse(result, io, format!("the self-review's findings still hold: {}", still.join("; ")));
-            }
         }
         // (Done on facts alone. A model asked whether the request is met refused work that was done — "the CI
         // failure is not confirmed fixed" of a fix whose tests pass — more often than it caught work that was not.)
@@ -343,6 +316,33 @@ impl Session {
         }
         Ok(())
     }
+}
+
+/// What `result`, the general agent's, keeps of `first`, the workflow it carried on: its checks, the findings it
+/// left open until acceptance reviews them again, the files as they were before it, its calls, and a word of it.
+fn keep_from(result: &mut RunResult, first: RunResult) {
+    let mut checks = first.checks;
+    for check in std::mem::take(&mut result.checks) {
+        if !checks.contains(&check) {
+            checks.push(check);
+        }
+    }
+    result.checks = checks;
+    if result.findings.is_none() {
+        result.findings = first.findings;
+    }
+    let mut before = first.before;
+    for (path, text) in std::mem::take(&mut result.before) {
+        before.entry(path).or_insert(text);
+    }
+    result.before = before;
+    super::routing::add_stats(&mut result.stats, &first.stats);
+    let said = format!(
+        "(The {} workflow stopped — {} — and the general agent carried the request on.)",
+        first.flow,
+        first.reason.as_deref().unwrap_or("it did not finish")
+    );
+    result.summary = format!("{}\n{said}", result.summary.trim_end()).trim().to_string();
 }
 
 /// What the general agent is told: the request as it was asked, where the workflow stopped, what it changed
