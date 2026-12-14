@@ -26,8 +26,12 @@ second engine.
 - [x] `kleene-flows` removed (ADR 0014), with `kleene flows`, the workflows' slash commands, the `flow:` line of
   a person's command, the settings `flows`, `choose_by_model` and `reviewer`, and the bench's `flows=off`. What
   the workflows knew is in the agent's prompt.
-- [x] The artist's tools are `crates/kleene-art`, served as `kleene art mcp` (`art__…`): the work is accepted on
-  a brief (`art__asset_brief`), measured by `art__asset_check`.
+- [x] The artist's tools are `crates/kleene-art`, served as `kleene art mcp` (`art__…`).
+- [x] The artist's tools without the brief and the picture tools (2026-12-14): `asset_brief`, `asset_check`,
+  `image_info`, `image_tile`, `image_compare`, `image_edit` and `image_atlas` removed. On `art` (32 tasks,
+  inkling-2-mini, pair at `--parallel 16`) with them 20/32, without 19/32, −3.1 pp, 95% interval −12.5 to +6.2;
+  166K tokens a pass against 249K. Without the art server at all (12/16 against 13/16 on the 16 fast tasks)
+  the model ran out of time on a Blender bake and an export; with only these seven gone it passed both.
 - [x] The bench made small (ADR 0015): `run`, `pair` and `validate`; suites `smoke` (13), `dev` (97) and `art`
   (32), their tasks in `bench/tasks`; the gates of ADR 0012 (`protect`, `verdict`, `gate`, `pipeline-gate`), the
   reports and the tunnel script are gone. Every agent's runs are judged alike: a run the endpoint went away under is

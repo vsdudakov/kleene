@@ -7,6 +7,10 @@ before 1.0 a minor version may change behaviour.
 
 ### Removed
 
+- **The brief and the picture tools of `kleene art mcp`.** `asset_brief`, `asset_check`, `image_info`,
+  `image_tile`, `image_compare`, `image_edit` and `image_atlas` are gone: on the bench the work came out as well
+  without them (19/32 against 20/32 on `art`, −3 pp, 95% interval −12…+6) for a third fewer tokens. The agent
+  measures and looks at what it made itself, and changes pictures with a script of its own; the guides say how.
 - **The workflows.** `kleene-flows`, `kleene flows list|reset|mcp`, the `flows` folders, and the commands
   `/spike`, `/implement`, `/git`, `/service`, `/run`, `/model3d`, `/texture`, `/picture`, `/optimize`, `/bake`,
   `/render`, `/unity` are gone. On the bench they did not help: 85/98 with them, 86/98 without (49 tasks × 2,
@@ -28,8 +32,7 @@ before 1.0 a minor version may change behaviour.
 ### Changed
 
 - **An artist's work is the agent's, with the artist's tools** served by `kleene art mcp` (`art__…`; the
-  crate `kleene-art`): the brief first (`asset_brief`), the work, then `asset_check` measures it with Blender and
-  the files until every requirement holds. `KLEENE_NO_ART=1` leaves the tools out.
+  crate `kleene-art`): the guide for the kind of work, then the work, measured with Blender and the files. `KLEENE_NO_ART=1` leaves the tools out.
 - `/fix` and `/review` are requests to the agent in so many words.
 - A cherry-pick to release branches and moved tags are finished on the remote; `gh pr comment` that your rules
   allow goes ahead after another way to post found nobody to ask; files are read, edited and written with

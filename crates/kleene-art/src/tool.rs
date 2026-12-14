@@ -1,9 +1,9 @@
-//! An artist's tools: pictures looked at, measured and changed; Blender run
-//! and its models measured and shown; pictures generated; and the brief a
-//! piece of work is accepted on. The work itself is in this crate.
+//! An artist's tools: Blender run and its models measured, shown, baked and
+//! rendered; pictures generated or cut out; Unity projects read and run; and a
+//! file put back as it was. The work itself is in this crate.
 
 use crate::tools::{CallContext, Effect, Outcome, ToolSpec, ToolView};
-use crate::{blender, brief, generate, pixels, unity, video};
+use crate::{blender, generate, pixels, unity, video};
 use image::RgbaImage;
 use kleene_core::model::images;
 use kleene_core::paths::{contained, glob_match};
@@ -323,12 +323,6 @@ impl Art {
         ))
     }
 
-    fn opened(&self, path: &str) -> Result<(String, RgbaImage), String> {
-        let (path, full) = self.existing(path)?;
-        let image = pixels::open(&full).map_err(|why| format!("{path}: {why}"))?;
-        Ok((path, image.to_rgba8()))
-    }
-
     /// Keeps `image` for the model to look at; its marker.
     fn show(&self, image: &RgbaImage) -> Result<String, String> {
         let dir = self.root.join(images::KEPT);
@@ -386,178 +380,6 @@ impl Art {
         ))
     }
 
-    fn image_info(&self, args: &Value) -> Result<Outcome, String> {
-        let (path, full) = self.existing(text(args, "path"))?;
-        let info = pixels::info(&pixels::open(&full).map_err(|why| format!("{path}: {why}"))?);
-        Ok(Outcome::done(
-            format!("{path}: {}", info.told()),
-            ToolView::Summary(format!("Measured {path}: {}x{}", info.width, info.height)),
-        ))
-    }
-
-    fn image_tile(&self, args: &Value) -> Result<Outcome, String> {
-        let (path, image) = self.opened(text(args, "path"))?;
-        let times = args["times"].as_u64().unwrap_or(3).clamp(2, 4) as u32;
-        let marker = self.show(&pixels::tiled(&image, times, 1536))?;
-        let info = pixels::info(&image::DynamicImage::ImageRgba8(image));
-        Ok(Outcome::done(
-            format!(
-                "{path} repeated {times} times across and down, as it would lie on a surface. {}\n{marker}",
-                info.told()
-            ),
-            ToolView::Summary(format!("Tiled {path} {times}x{times}")),
-        ))
-    }
-
-    fn image_compare(&self, args: &Value) -> Result<Outcome, String> {
-        let (before_path, before) = self.opened(text(args, "before"))?;
-        let (after_path, after) = self.opened(text(args, "after"))?;
-        let mask = match args["mask"].as_str().filter(|m| !m.is_empty()) {
-            Some(mask) => Some(self.opened(mask)?.1),
-            None => None,
-        };
-        let measured = match pixels::change(&before, &after, mask.as_ref()) {
-            Ok(c) => format!(
-                "{:.2}% of the pixels differ (mean difference {:.4}){}.",
-                c.part * 100.0,
-                c.mean,
-                if mask.is_some() { format!("; {} of them outside the mask", c.outside) } else { String::new() }
-            ),
-            Err(why) => format!("Not measured pixel by pixel: {why}."),
-        };
-        let marker = self.show(&pixels::sheet(&[before, after], 1568))?;
-        Ok(Outcome::done(
-            format!("{before_path} (left) beside {after_path} (right). {measured}\n{marker}"),
-            ToolView::Summary(format!("Compared {before_path} and {after_path}")),
-        ))
-    }
-
-    fn image_edit(&self, args: &Value) -> Result<Outcome, String> {
-        let (input, mut image) = self.opened(text(args, "input"))?;
-        let (output, full) = self.writable(text(args, "output"))?;
-        let steps = args["steps"].as_array().filter(|s| !s.is_empty()).ok_or("Name at least one step.")?;
-        self.back_up(&output);
-        let mut done = Vec::new();
-        for step in steps {
-            let number = |key: &str| step[key].as_u64().and_then(|n| u32::try_from(n).ok());
-            let part = |key: &str, otherwise: f32| step[key].as_f64().map_or(otherwise, |v| v as f32);
-            let op = step["op"].as_str().unwrap_or_default();
-            let (w, h) = image.dimensions();
-            image = match op {
-                "resize" => {
-                    let (nw, nh) = match (number("width"), number("height")) {
-                        (Some(nw), Some(nh)) => (nw, nh),
-                        (Some(nw), None) => (nw, (u64::from(h) * u64::from(nw) / u64::from(w)).max(1) as u32),
-                        (None, Some(nh)) => ((u64::from(w) * u64::from(nh) / u64::from(h)).max(1) as u32, nh),
-                        (None, None) => return Err("resize: give `width`, `height` or both.".into()),
-                    };
-                    if nw == 0 || nh == 0 || nw > 16384 || nh > 16384 {
-                        return Err("resize: sides are 1 to 16384 px.".into());
-                    }
-                    pixels::resized(&image, nw, nh)
-                }
-                "power_of_two" => pixels::resized(&image, nearest_power(w), nearest_power(h)),
-                "crop" => {
-                    let (x, y) = (number("x").unwrap_or(0), number("y").unwrap_or(0));
-                    let (cw, ch) = (
-                        number("width").unwrap_or(w.saturating_sub(x)),
-                        number("height").unwrap_or(h.saturating_sub(y)),
-                    );
-                    if cw == 0 || ch == 0 || x.saturating_add(cw) > w || y.saturating_add(ch) > h {
-                        return Err(format!("crop: the part must lie inside the {w}x{h} picture."));
-                    }
-                    image::imageops::crop_imm(&image, x, y, cw, ch).to_image()
-                }
-                "offset" => pixels::offset(&image, number("x").unwrap_or(w / 2), number("y").unwrap_or(h / 2)),
-                "seamless" => pixels::seamless(&image, part("band", 0.25)),
-                "normal_map" => pixels::normal_map(&image, part("strength", 2.0)),
-                "grayscale" => image::DynamicImage::ImageRgba8(image).grayscale().to_rgba8(),
-                "channels" => {
-                    let mut from: [Option<RgbaImage>; 4] = [None, None, None, None];
-                    for (slot, key) in from.iter_mut().zip(["red", "green", "blue", "alpha"]) {
-                        if let Some(named) = step[key].as_str().filter(|n| !n.is_empty()) {
-                            *slot = Some(self.opened(named)?.1);
-                        }
-                    }
-                    if from.iter().all(Option::is_none) {
-                        return Err("channels: name a picture for `red`, `green`, `blue` or `alpha`.".into());
-                    }
-                    pixels::channels(&image, [from[0].as_ref(), from[1].as_ref(), from[2].as_ref(), from[3].as_ref()])
-                }
-                "invert" => {
-                    let named: Vec<&str> =
-                        step["of"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-                    let which = ["red", "green", "blue", "alpha"].map(|c| named.contains(&c));
-                    if !which.contains(&true) {
-                        return Err("invert: name the channels in `of`: red, green, blue, alpha.".into());
-                    }
-                    pixels::inverted(&image, which)
-                }
-                "opaque" => {
-                    let mut flat = RgbaImage::from_pixel(w, h, image::Rgba([255, 255, 255, 255]));
-                    image::imageops::overlay(&mut flat, &image, 0, 0);
-                    flat
-                }
-                other => {
-                    return Err(format!(
-                        "No step `{other}`: resize, power_of_two, crop, offset, seamless, normal_map, grayscale, opaque, channels, invert."
-                    ));
-                }
-            };
-            done.push(op);
-        }
-        pixels::save(&image, &full)?;
-        let info = pixels::info(&image::DynamicImage::ImageRgba8(image));
-        Ok(Outcome::done(
-            format!("Wrote {output} from {input} ({}). {}", done.join(", "), info.told()),
-            ToolView::Summary(format!("Wrote {output} ({}x{})", info.width, info.height)),
-        ))
-    }
-
-    fn image_atlas(&self, args: &Value) -> Result<Outcome, String> {
-        let (output, full) = self.writable(text(args, "output"))?;
-        let mut pictures = Vec::new();
-        for input in args["inputs"].as_array().into_iter().flatten().filter_map(Value::as_str) {
-            let (path, image) = self.opened(input)?;
-            pictures.push((path, image));
-        }
-        let padding = args["padding"].as_u64().unwrap_or(4).min(64) as u32;
-        let most = args["max_size"].as_u64().unwrap_or(4096).clamp(64, 16384) as u32;
-        let (atlas, placed) = pixels::atlas(&pictures, padding, most)?;
-        pixels::save(&atlas, &full)?;
-        let map = full.with_extension("json");
-        let listed =
-            json!({"atlas": output, "size": [atlas.width(), atlas.height()], "padding": padding, "pictures": placed});
-        std::fs::write(&map, serde_json::to_string_pretty(&listed).map_err(|e| e.to_string())?)
-            .map_err(|e| e.to_string())?;
-        let marker = self.show(&pixels::within(&atlas, images::LONG_SIDE))?;
-        let lines: Vec<String> = placed
-            .iter()
-            .map(|p| {
-                format!(
-                    "- {}: x {} y {} {}x{} px; UV {:.4} {:.4} to {:.4} {:.4}",
-                    p.name, p.x, p.y, p.width, p.height, p.uv[0], p.uv[1], p.uv[2], p.uv[3]
-                )
-            })
-            .collect();
-        Ok(Outcome::done(
-            format!(
-                "Wrote {output} ({}x{}, {} pictures, {padding} px of each one's own edge around it) and {} with where each lies (UVs with 0 at the bottom).\n{}\n{marker}",
-                atlas.width(),
-                atlas.height(),
-                placed.len(),
-                map.file_name().unwrap_or_default().to_string_lossy(),
-                lines.join("\n")
-            ),
-            ToolView::Summary(format!(
-                "Packed {} pictures into {output} ({}x{})",
-                placed.len(),
-                atlas.width(),
-                atlas.height()
-            )),
-        ))
-    }
-
     fn image_generate(&self, args: &Value, context: &CallContext) -> Result<Outcome, String> {
         let prompt = text(args, "prompt").trim();
         if prompt.is_empty() {
@@ -608,51 +430,6 @@ impl Art {
             ToolView::Summary(format!("Cut out {output}")),
         ))
     }
-
-    fn asset_brief(&self, args: &Value) -> Result<Outcome, String> {
-        let wants: brief::Brief =
-            serde_json::from_value(args.clone()).map_err(|e| format!("The brief does not read: {e}."))?;
-        let faults = wants.faults(&self.root);
-        if !faults.is_empty() {
-            return Err(format!("The brief cannot be measured as written:\n- {}", faults.join("\n- ")));
-        }
-        wants.keep(&self.root)?;
-        let lines: Vec<String> =
-            serde_json::to_string_pretty(&wants).unwrap_or_default().lines().map(String::from).collect();
-        Ok(Outcome::done(
-            "The brief is kept. The work is accepted when every output measures as it says; asset_check measures it.",
-            ToolView::Lines(lines),
-        ))
-    }
-}
-
-impl Art {
-    /// Measures the work against its brief, with the pictures of the result and the brief's references to look at.
-    fn asset_check(&self, context: &CallContext) -> Result<Outcome, String> {
-        let wants = brief::Brief::load(&self.root)
-            .ok_or("There is no brief to accept the work on: record it with asset_brief first.")?;
-        let report = brief::check(&self.root, &wants, self.timeout, &context.interrupt);
-        let mut told = if report.passes {
-            format!("Measured against the brief: every requirement holds.\n{}", report.told())
-        } else {
-            format!(
-                "Measured against the brief: not accepted yet. Correct what FAIL names (the brief stands as it is), \
-                 then check again.\n{}",
-                report.told()
-            )
-        };
-        if report.passes {
-            for reference in &wants.references {
-                if let Ok(picture) = images::keep(&self.root, &self.root.join(reference)) {
-                    told.push_str(&format!(
-                        "\nThe reference {reference}, to say whether the work also looks right:\n{}",
-                        picture.marker()
-                    ));
-                }
-            }
-        }
-        Ok(Outcome { ok: report.passes, for_model: told, view: ToolView::Lines(report.lines) })
-    }
 }
 
 /// The guide to one kind of work.
@@ -670,12 +447,6 @@ fn text<'a>(args: &'a Value, key: &str) -> &'a str {
     args.get(key).and_then(Value::as_str).unwrap_or_default()
 }
 
-fn nearest_power(side: u32) -> u32 {
-    let up = side.max(1).next_power_of_two();
-    let down = (up / 2).max(1);
-    if side - down < up - side { down } else { up }
-}
-
 impl Art {
     pub fn specs(&self) -> Vec<ToolSpec> {
         use Effect::{Change, Execute, Observe};
@@ -691,65 +462,103 @@ impl Art {
             subject: Some(subject.into()),
         };
         vec![
-            spec("model_facts", "Measure", Observe, "path",
+            spec(
+                "model_facts",
+                "Measure",
+                Observe,
+                "path",
                 "Measure a 3D model file (.blend, .glb, .gltf, .fbx, .obj, .stl, .ply, .usd) with Blender: its size in millimetres along X, Y and Z, triangles, and each object's faults (holes, faces pointing inward, missing UVs, scale not applied).",
-                object(json!({"path": s}), &["path"])),
-            spec("model_views", "Render", Observe, "path",
+                object(json!({"path": s}), &["path"]),
+            ),
+            spec(
+                "model_views",
+                "Render",
+                Observe,
+                "path",
                 "Look at a 3D model file: Blender renders it from the sides named and shows you the pictures. Views: front, back, right, left, top, bottom (without perspective, to compare proportions with a reference) and corner. Default: front, right, top, corner.",
-                object(json!({"path": s, "views": list}), &["path"])),
-            spec("blender", "Blender", Execute, "script",
+                object(json!({"path": s, "views": list}), &["path"]),
+            ),
+            spec(
+                "blender",
+                "Blender",
+                Execute,
+                "script",
                 "Run a Python script of the project in Blender without its window (bpy), from the project's root. `file`: a .blend to open first (it is kept as it was, and asset_restore puts it back). `args`: what the script reads after `--` in sys.argv. A script error fails the call with its last lines. Sizes in Blender are metres; save or export what the script makes.",
-                object(json!({"script": s, "file": s, "args": list}), &["script"])),
-            spec("image_info", "Measure", Observe, "path",
-                "Measure a picture: its size, whether its sides are powers of two, its transparency, and whether it repeats without a seam left-right and top-bottom.",
-                object(json!({"path": s}), &["path"])),
-            spec("image_tile", "Tile", Observe, "path",
-                "Look at a texture repeated across and down, as it would lie on a surface: seams and patterns that repeat too plainly show here. `times`: 2 to 4, default 3.",
-                object(json!({"path": s, "times": {"type": "integer"}}), &["path"])),
-            spec("image_compare", "Compare", Observe, "after",
-                "Look at two pictures side by side, with how much of them differs. `mask` (white where a change is allowed): also counts the pixels that differ outside it.",
-                object(json!({"before": s, "after": s, "mask": s}), &["before", "after"])),
-            spec("image_edit", "Image", Change, "output",
-                "Write a picture made from another by steps, in order. Steps: {op: resize, width?, height?} (one side keeps the proportions); {op: power_of_two} (to the nearest); {op: crop, x, y, width, height}; {op: offset, x?, y?} (wrapping; by half when left out); {op: seamless, band?} (makes a texture without one large shape repeat without a seam); {op: normal_map, strength?} (from lightness as height; green up); {op: grayscale}; {op: opaque} (on white); {op: channels, red?, green?, blue?, alpha?} (each a picture whose lightness becomes that channel: occlusion, roughness and metalness in one file, or smoothness in alpha); {op: invert, of: [red|green|blue|alpha]} (roughness to smoothness; a DirectX normal map's green to OpenGL's). The output's extension is its format (.png, .jpg, .webp, .tga, .bmp, .tif). The file that was there is kept and can be put back with asset_restore.",
-                object(json!({"input": s, "output": s, "steps": {"type": "array", "items": {"type": "object", "properties": {"op": s}, "required": ["op"]}}}), &["input", "output", "steps"])),
-            spec("image_atlas", "Atlas", Change, "output",
-                "Pack several pictures into one square power-of-two atlas, each with `padding` px of its own edge around it (default 4), and write beside it a .json with where each lies in pixels and in UVs.",
-                object(json!({"inputs": list, "output": s, "padding": {"type": "integer"}, "max_size": {"type": "integer"}}), &["inputs", "output"])),
-            spec("image_generate", "Generate", Execute, "output",
+                object(json!({"script": s, "file": s, "args": list}), &["script"]),
+            ),
+            spec(
+                "image_generate",
+                "Generate",
+                Execute,
+                "output",
                 "Make a picture from words with an image generator, or change pictures of the project by words (`inputs`: remove an object, clean a surface, extend, restyle). Takes about a minute. Say what a texture is of, that it is seen flat from the front in even light, and that it must repeat without seams. The result is shown to you.",
-                object(json!({"prompt": s, "output": s, "inputs": list}), &["prompt", "output"])),
-            spec("image_cutout", "Cut out", Change, "output",
+                object(json!({"prompt": s, "output": s, "inputs": list}), &["prompt", "output"]),
+            ),
+            spec(
+                "image_cutout",
+                "Cut out",
+                Change,
+                "output",
                 "Write a picture's subject on a transparent background (a .png), found by the system itself; nothing is generated.",
-                object(json!({"input": s, "output": s}), &["input", "output"])),
-            spec("model_bake", "Bake", Execute, "low",
+                object(json!({"input": s, "output": s}), &["input", "output"]),
+            ),
+            spec(
+                "model_bake",
+                "Bake",
+                Execute,
+                "low",
                 "Bake maps for a model with Blender (Cycles): from a detailed model onto a light one (`high`), or from the model's own materials into pictures (no `high`). `low` must have UVs. `maps`: normal, base_color, ao, roughness, metallic, emission. Writes `<output>_<map>.png` (`output` is a path without an extension; by default beside the model, under its name). `size` in px (2048). `cage_mm`: how far outside the light model's surface the rays start (2% of its size when left out; raise it when details are cut off, lower it when parts bleed into each other). `apply`: also write the light model with the maps connected, to another file (.blend, .glb, .fbx). The two models must lie in the same place. What is left out is as the last bake of this model said it: to bake again after the unwrap was corrected, name `low` alone.",
-                object(json!({"low": s, "high": s, "maps": list, "size": {"type": "integer"}, "output": s, "cage_mm": {"type": "number"}, "margin": {"type": "integer"}, "samples": {"type": "integer"}, "apply": s}), &["low"])),
-            spec("model_render", "Render", Execute, "path",
+                object(
+                    json!({"low": s, "high": s, "maps": list, "size": {"type": "integer"}, "output": s, "cage_mm": {"type": "number"}, "margin": {"type": "integer"}, "samples": {"type": "integer"}, "apply": s}),
+                    &["low"],
+                ),
+            ),
+            spec(
+                "model_render",
+                "Render",
+                Execute,
+                "path",
                 "Render a model or a .blend scene with Blender to a picture (`output` .png or .jpg), or one turn of the camera around it to a video (`output` .mp4, `turn_seconds`, 6 by default). `view`: front, back, right, left, top, bottom or corner; left out, the scene's own camera when it has one, else a corner. `light`: scene (the file's own lights and world; the default), studio, sun, warm, night. `engine`: eevee (default), cycles, workbench. `quality`: draft (default: small and quick, to look at while working) or final (the size asked, more samples: only for what the person will be given). `width`, `height` in px (1920x1080). `wireframe`: the mesh's edges drawn over it. For a camera path, lights or a scene set up your own way, write a script and run it with `blender`.",
-                object(json!({"path": s, "output": s, "view": s, "light": s, "engine": s, "quality": s, "width": {"type": "integer"}, "height": {"type": "integer"}, "wireframe": {"type": "boolean"}, "turn_seconds": {"type": "number"}}), &["path", "output"])),
-            spec("unity_check", "Unity check", Observe, "project",
+                object(
+                    json!({"path": s, "output": s, "view": s, "light": s, "engine": s, "quality": s, "width": {"type": "integer"}, "height": {"type": "integer"}, "wireframe": {"type": "boolean"}, "turn_seconds": {"type": "number"}}),
+                    &["path", "output"],
+                ),
+            ),
+            spec(
+                "unity_check",
+                "Unity check",
+                Observe,
+                "project",
                 "Read a Unity project as files, without running Unity: assets with no .meta, .meta files of assets that are gone, a GUID two assets have, and scenes, prefabs and materials that name an asset nothing has (what shows as a pink material, a missing prefab or a missing script). `project`: its folder (the one holding Assets), `.` by default.",
-                object(json!({"project": s}), &[])),
-            spec("unity_run", "Unity", Execute, "project",
+                object(json!({"project": s}), &[]),
+            ),
+            spec(
+                "unity_run",
+                "Unity",
+                Execute,
+                "project",
                 "Run Unity on the project without its window: it imports and compiles, calls `method` when one is given (a static C# method `Class.Method` of an editor script, e.g. a build or an import you wrote), and quits. Its error lines fail the call. `args`: more arguments for Unity's command line. Needs Unity installed; minutes on a large project.",
-                object(json!({"project": s, "method": s, "args": list}), &[])),
-            spec("asset_restore", "Restore", Change, "path",
+                object(json!({"project": s, "method": s, "args": list}), &[]),
+            ),
+            spec(
+                "asset_restore",
+                "Restore",
+                Change,
+                "path",
                 "Put a model or picture file back as it was before the last change an artist's tool made to it (`steps`: how many changes back, default 1). The last twelve versions of each file are kept; a restore can itself be undone.",
-                object(json!({"path": s, "steps": {"type": "integer"}}), &["path"])),
-            ToolSpec {
-                name: "asset_brief".into(),
-                label: "Brief".into(),
-                description: "Record what the work is accepted on: each file it must leave and what that file must measure. Write only what the person asked or what plainly follows; leave the rest out.".into(),
-                parameters: serde_json::to_value(schemars::schema_for!(brief::Brief)).expect("brief schema"),
-                effect: Observe,
-                subject: Some("goal".into()),
-            },
-            spec("guide", "Guide", Observe, "work",
+                object(json!({"path": s, "steps": {"type": "integer"}}), &["path"]),
+            ),
+            spec(
+                "guide",
+                "Guide",
+                Observe,
+                "work",
                 "How a kind of an artist's work is done and what it is judged on: read it before that work. `work`: model3d (a model built), optimize (a model made lighter), bake (maps baked), render (stills or a video), texture, picture (a picture worked on), unity (a Unity project).",
-                object(json!({"work": {"type": "string", "enum": ["model3d", "optimize", "bake", "render", "texture", "picture", "unity"]}}), &["work"])),
-            spec("asset_check", "Accept", Observe, "",
-                "Measure the work against its brief (asset_brief): each output, each requirement said as holding or FAIL, with pictures of the result to look at. The work is done when every requirement holds and it also looks right.",
-                object(json!({}), &[])),
+                object(
+                    json!({"work": {"type": "string", "enum": ["model3d", "optimize", "bake", "render", "texture", "picture", "unity"]}}),
+                    &["work"],
+                ),
+            ),
         ]
     }
 
@@ -758,11 +567,6 @@ impl Art {
             "model_facts" => self.model_facts(args, context),
             "model_views" => self.model_views(args, context),
             "blender" => self.blender(args, context),
-            "image_info" => self.image_info(args),
-            "image_tile" => self.image_tile(args),
-            "image_compare" => self.image_compare(args),
-            "image_edit" => self.image_edit(args),
-            "image_atlas" => self.image_atlas(args),
             "image_generate" => self.image_generate(args, context),
             "image_cutout" => self.image_cutout(args, context),
             "model_bake" => self.model_bake(args, context),
@@ -770,8 +574,6 @@ impl Art {
             "unity_check" => self.unity_check(args),
             "unity_run" => self.unity_run(args, context),
             "asset_restore" => self.asset_restore(args),
-            "asset_brief" => self.asset_brief(args),
-            "asset_check" => self.asset_check(context),
             "guide" => guide(text(args, "work")),
             _ => return None,
         };
@@ -803,91 +605,30 @@ mod tests {
     }
 
     #[test]
-    fn a_texture_is_made_seamless_tiled_packed_and_briefed_inside_the_project_only() {
+    fn a_file_is_put_back_as_it_was_inside_the_project_only() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().canonicalize().unwrap();
         let mut art = art(&root);
         let lit = RgbaImage::from_fn(100, 60, |x, y| Rgba([(50 + x * 2) as u8, (40 + y * 3) as u8, 90, 255]));
         pixels::save(&lit, &root.join("wall.png")).unwrap();
+        let was = std::fs::read(root.join("wall.png")).unwrap();
 
-        let info = call(&mut art, "image_info", &json!({"path": "wall.png"}));
-        assert!(
-            info.ok
-                && info.for_model.contains("100x60 px, not powers of two")
-                && info.for_model.contains("(a visible seam)"),
-            "{}",
-            info.for_model
-        );
+        // Written over after a tool kept it, and put back as it was; then the restore itself undone.
+        art.back_up("wall.png");
+        pixels::save(&RgbaImage::from_pixel(4, 4, Rgba([9, 8, 7, 255])), &root.join("wall.png")).unwrap();
+        let now = std::fs::read(root.join("wall.png")).unwrap();
+        assert!(call(&mut art, "asset_restore", &json!({"path": "wall.png"})).ok);
+        assert_eq!(std::fs::read(root.join("wall.png")).unwrap(), was);
+        assert!(call(&mut art, "asset_restore", &json!({"path": "wall.png"})).ok);
+        assert_eq!(std::fs::read(root.join("wall.png")).unwrap(), now);
+        let none = call(&mut art, "asset_restore", &json!({"path": "other.png"}));
+        assert!(!none.ok && none.for_model.contains("0 earlier version(s)"), "{}", none.for_model);
 
-        let edited = call(
-            &mut art,
-            "image_edit",
-            &json!({"input": "wall.png", "output": "out/wall_t.png", "steps": [{"op": "power_of_two"}, {"op": "seamless"}]}),
-        );
-        assert!(edited.ok, "{}", edited.for_model);
-        assert!(
-            edited.for_model.contains("128x64 px, powers of two") && !edited.for_model.contains("visible seam"),
-            "{}",
-            edited.for_model
-        );
-
-        let tiled = call(&mut art, "image_tile", &json!({"path": "out/wall_t.png"}));
-        assert_eq!(images::shown(&tiled.for_model).len(), 1, "{}", tiled.for_model);
-
-        let compared = call(&mut art, "image_compare", &json!({"before": "wall.png", "after": "out/wall_t.png"}));
-        assert!(compared.ok && compared.for_model.contains("Not measured pixel by pixel: the sizes differ"));
-
-        let atlas = call(
-            &mut art,
-            "image_atlas",
-            &json!({"inputs": ["wall.png", "out/wall_t.png"], "output": "out/atlas.png"}),
-        );
-        assert!(atlas.ok && atlas.for_model.contains("256x256, 2 pictures"), "{}", atlas.for_model);
-        let map: Value = serde_json::from_str(&std::fs::read_to_string(root.join("out/atlas.json")).unwrap()).unwrap();
-        assert_eq!(map["pictures"].as_array().unwrap().len(), 2);
-
-        // Nothing is written outside the project or over what is protected, and no step is made up.
-        for (output, why) in [("../x.png", "not a path inside the project"), ("locked/x.png", "is protected")] {
-            let refused = call(
-                &mut art,
-                "image_edit",
-                &json!({"input": "wall.png", "output": output, "steps": [{"op": "grayscale"}]}),
-            );
+        // Nothing is written outside the project or over what is protected.
+        for (path, why) in [("../x.png", "not a path inside the project"), ("locked/x.png", "is protected")] {
+            let refused = call(&mut art, "asset_restore", &json!({ "path": path }));
             assert!(!refused.ok && refused.for_model.contains(why), "{}", refused.for_model);
         }
-        // Written over, and put back as it was; then the restore itself undone.
-        let was = std::fs::read(root.join("out/wall_t.png")).unwrap();
-        let over = call(
-            &mut art,
-            "image_edit",
-            &json!({"input": "wall.png", "output": "out/wall_t.png", "steps": [{"op": "invert", "of": ["red"]}, {"op": "channels", "alpha": "wall.png"}]}),
-        );
-        assert!(over.ok, "{}", over.for_model);
-        let now = std::fs::read(root.join("out/wall_t.png")).unwrap();
-        assert_ne!(now, was);
-        assert!(call(&mut art, "asset_restore", &json!({"path": "out/wall_t.png"})).ok);
-        assert_eq!(std::fs::read(root.join("out/wall_t.png")).unwrap(), was);
-        assert!(call(&mut art, "asset_restore", &json!({"path": "out/wall_t.png"})).ok);
-        assert_eq!(std::fs::read(root.join("out/wall_t.png")).unwrap(), now);
-        let none = call(&mut art, "asset_restore", &json!({"path": "wall.png"}));
-        assert!(!none.ok && none.for_model.contains("0 earlier version(s)"), "{}", none.for_model);
-        let unknown = call(
-            &mut art,
-            "image_edit",
-            &json!({"input": "wall.png", "output": "y.png", "steps": [{"op": "sharpen"}]}),
-        );
-        assert!(!unknown.ok && unknown.for_model.starts_with("No step `sharpen`") && !root.join("y.png").exists());
-
-        let vague = call(&mut art, "asset_brief", &json!({"goal": "a wall", "outputs": [{"path": "notes.txt"}]}));
-        assert!(!vague.ok && vague.for_model.contains("neither a model nor a picture"), "{}", vague.for_model);
-        let kept = call(
-            &mut art,
-            "asset_brief",
-            &json!({"goal": "a wall", "outputs": [{"path": "out/wall_t.png", "picture": {"seamless": true, "power_of_two": true}}]}),
-        );
-        assert!(kept.ok, "{}", kept.for_model);
-        assert!(brief::Brief::load(&root).is_some());
         assert!(art.call("read", &json!({}), &mut CallContext::new(kleene_core::Interrupt::default())).is_none());
-        assert_eq!((nearest_power(100), nearest_power(60), nearest_power(1), nearest_power(96)), (128, 64, 1, 128));
     }
 }

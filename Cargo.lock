@@ -1217,7 +1217,6 @@ version = "0.1.0"
 dependencies = [
  "image",
  "kleene-core",
- "schemars",
  "serde",
  "serde_json",
  "tempfile",

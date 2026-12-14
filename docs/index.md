@@ -41,8 +41,8 @@ is what it is now ([ADR 0014](https://github.com/vsdudakov/kleene/blob/main/docs
   A push or a post is asked about unless a rule of yours allows it; only your "no" or Esc stops a turn.
   [Configuration →](guides/configuration.md)
 - **Any model.** A local OpenAI-compatible endpoint, Claude Code or Codex. [Models →](guides/models.md)
-- **An artist's work, measured.** A 3D model, a texture or a render is accepted on a brief that kleene
-  measures with Blender and the files, not on the model's word. [An artist's work →](guides/artist.md)
+- **An artist's work, with Blender.** A 3D model, a texture or a render made, measured and looked at with
+  kleene's own Blender tools. [An artist's work →](guides/artist.md)
 - **Your browser and your services.** Your own Chrome, and your MCP servers. [MCP →](guides/mcp.md)
 - **Hands-free.** Talk instead of typing: an artist keeps the pen and the mouse in Blender and says
   what is needed. It answers aloud in a voice of your own, made from a recording, all on your

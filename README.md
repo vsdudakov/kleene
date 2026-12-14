@@ -37,21 +37,18 @@ checks with kleene's tools until the work is done, and answers with what changed
 
 ## An artist's work
 
-3D models, textures, pictures, bakes, renders and Unity projects, with Blender and the files measured by
-kleene, not judged by the model. The agent first records a **brief**, the files the work must leave and what
-each must measure; then it makes them; then `asset_check` measures them and shows them, and what fails is
-corrected until every requirement holds.
+3D models, textures, pictures, bakes, renders and Unity projects, with Blender run and measured by kleene's
+artist's tools. The agent reads the guide for the kind of work, makes the files, and measures and looks at
+each before it says the work is done; pictures it changes by a script of its own.
 
 | Tools (`art__…`) | What they do |
 | --- | --- |
 | `model_facts`, `model_views` | A model's size in mm, triangles, faults; seen from its sides |
 | `blender`, `model_bake`, `model_render` | A script in Blender; maps baked; a still or a turnaround rendered |
-| `image_info`, `image_tile`, `image_compare` | A picture measured, repeated as a texture, compared |
-| `image_edit`, `image_atlas` | Resized, made seamless, a normal map, channels packed, an atlas |
 | `image_generate`, `image_cutout` | A picture made from words; a subject cut out |
 | `unity_check`, `unity_run` | A Unity project read as files; Unity run without its window |
 | `guide` | How each kind of work is done: a model, a bake, a render, a texture, a picture, Unity |
-| `asset_brief`, `asset_check`, `asset_restore` | What the work is accepted on; the work measured; a file put back |
+| `asset_restore` | A file put back as it was |
 
 [An artist's work →](https://vsdudakov.github.io/kleene/guides/artist/)
 

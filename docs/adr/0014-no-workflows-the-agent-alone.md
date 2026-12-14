@@ -58,6 +58,10 @@ that the work is accepted on, measured by the harness and not judged by the mode
   - `guide`, the artist workflows' prompts kept as guides, one for each kind of work.
 - The agent's prompt says how an artist's work is done: the guide, the brief, the work, then `asset_check`
   until every requirement holds.
+- Later (2026-12-14): the brief went too. `asset_brief`, `asset_check` and the picture tools (`image_info`,
+  `image_tile`, `image_compare`, `image_edit`, `image_atlas`) were removed after an A/B on `art` (32 tasks):
+  20/32 with them, 19/32 without, −3.1 pp, 95% interval −12.5 to +6.2, for a third fewer tokens. The agent
+  measures and looks at its work itself; Blender's tools stay.
 - The agent's prompt carries what the workflows knew:
   - "the changes" are what is uncommitted, else what the branch has over its base;
   - with none, the answer is that there is nothing to review;

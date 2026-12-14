@@ -82,7 +82,7 @@ enum Action {
         then: Vec<String>,
         message: String,
     },
-    /// An artist's tools (pictures, Blender, Unity, the brief a work is accepted on): `mcp` (served as MCP tools).
+    /// An artist's tools (Blender, pictures generated or cut out, Unity): `mcp` (served as MCP tools).
     Art {
         #[arg(default_value = "mcp")]
         what: String,

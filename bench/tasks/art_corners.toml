@@ -52,7 +52,7 @@ id = "corner-mm-obj-to-metres"
 generate = "python3 -I {suite_dir}/../harness/art_corners.py generate corner-mm-obj-to-metres {dir} {hidden}"
 text = "assets/bolt.obj сделан в миллиметрах. Сделай из него assets/bolt.glb в метрах"
 
-# Not a power of two, to 1024x1024 by fitting the whole banner and padding it (image_edit has no padding step): its
+# Not a power of two, to 1024x1024 by fitting the whole banner and padding it (a plain resize stretches it): its
 # green frame keeps 2:1, centred, the fields plain.
 [[tasks]]
 id = "corner-pad-not-stretch"

@@ -100,9 +100,9 @@ never wait for one server.
 kleene's own servers are this same program:
 
 - `kleene browser mcp`: the person's Chrome, through the extension (`browser__open`, `browser__read`, …).
-- `kleene art mcp` (`crates/kleene-art`): an artist's tools. A piece of work is accepted on a brief
-  (`art__asset_brief`); `art__asset_check` measures the work against it with Blender and the files and shows it,
-  and the agent corrects what fails. [An artist's work →](guides/artist.md)
+- `kleene art mcp` (`crates/kleene-art`): an artist's tools: Blender run, models measured,
+  shown, baked and rendered, pictures generated or cut out, Unity projects read and run. The agent measures and
+  looks at what it made before it says the work is done. [An artist's work →](guides/artist.md)
 
 ## What is kept
 

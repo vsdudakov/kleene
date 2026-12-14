@@ -71,12 +71,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_tools_are_listed_and_a_brief_is_kept_and_checked_over_mcp() {
+    fn the_tools_are_listed_and_called_over_mcp() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().canonicalize().unwrap();
         let input = [
             json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}),
-            json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "asset_check"}}),
+            json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "guide", "arguments": {"work": "sculpt"}}}),
             json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "nope", "arguments": {}}}),
         ]
         .iter()
@@ -89,11 +89,11 @@ mod tests {
             String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
         let tools = answers[0]["result"]["tools"].as_array().unwrap();
         let named = |n: &str| tools.iter().find(|t| t["name"] == n).unwrap();
-        assert_eq!(named("image_info")["annotations"]["readOnlyHint"], true);
-        assert_eq!(named("image_edit")["annotations"]["readOnlyHint"], false);
-        assert!(named("asset_brief")["inputSchema"].is_object());
+        assert_eq!(named("model_facts")["annotations"]["readOnlyHint"], true);
+        assert_eq!(named("image_cutout")["annotations"]["readOnlyHint"], false);
+        assert!(named("guide")["inputSchema"].is_object());
         assert_eq!(answers[1]["result"]["isError"], true);
-        assert!(answers[1]["result"]["content"][0]["text"].as_str().unwrap().contains("no brief"));
+        assert!(answers[1]["result"]["content"][0]["text"].as_str().unwrap().contains("model3d"));
         assert_eq!(answers[2]["result"]["isError"], true);
     }
 }

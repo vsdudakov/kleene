@@ -52,7 +52,7 @@ they are named.
 | Extra settings file | `KLEENE_SETTINGS`, read after the user's and before the project's |
 | Your commands | `<project>/.kleene/commands/<name>.md`, then `~/.config/kleene/commands/` |
 | Memory | `~/.config/kleene/memory/` (yours), `<project>/.kleene/memory/` (the project's) |
-| Project state | `<project>/.kleene/`: sessions, memory, pictures shown to the model, the artist's briefs |
+| Project state | `<project>/.kleene/`: sessions, memory, pictures shown to the model, the artist's tools' kept versions of files |
 | kleene's own MCP servers | on unless `KLEENE_NO_ART=1`, `KLEENE_NO_BROWSER=1` |
 | Model profile | `{"models": {"<model>": {"temperature": 0.7, "structured_output": true}}}` in a settings file |
 

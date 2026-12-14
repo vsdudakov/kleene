@@ -28,7 +28,7 @@ kleene starts two servers of its own, from its own program:
 | Server | Tools | Leave it out |
 | --- | --- | --- |
 | `kleene browser mcp` | `browser__…`: your Chrome, through kleene's extension | `KLEENE_NO_BROWSER=1` |
-| `kleene art mcp` | `art__…`: pictures, Blender, Unity, and the brief an artist's work is accepted on | `KLEENE_NO_ART=1` |
+| `kleene art mcp` | `art__…`: Blender, pictures generated or cut out, and Unity | `KLEENE_NO_ART=1` |
 
 Git is not a service: a request for it (a commit, a branch, history) is done
 with the project's own `git`, whatever is connected. A pull request named by

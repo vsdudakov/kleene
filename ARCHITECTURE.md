@@ -23,7 +23,7 @@ and [ADR 0014](docs/adr/0014-no-workflows-the-agent-alone.md)).
 | `crates/kleene-core/src/model/` | Claude Code, Codex, OpenAI-compatible endpoints; pictures |
 | `crates/kleene-core/src/memory.rs` | The memory blocks: the person's and the project's |
 | `crates/kleene-core/prompts/agent.md` | The agent's instructions |
-| `crates/kleene-art/` | `kleene art mcp`: an artist's tools and the brief |
+| `crates/kleene-art/` | `kleene art mcp`: an artist's tools |
 | `crates/kleene-bench/`, `bench/` | Measurements on isolated fixtures |
 
 ## Extending
