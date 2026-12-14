@@ -28,7 +28,7 @@ second engine.
   the workflows knew is in the agent's prompt.
 - [x] The artist's tools are `crates/kleene-art`, served as `kleene art mcp` (`art__…`): the work is accepted on
   a brief (`art__asset_brief`), measured by `art__asset_check`.
-- [x] The bench made small (ADR 0015): `run`, `pair` and `validate`; suites `smoke` (16), `dev` (97) and `art`
+- [x] The bench made small (ADR 0015): `run`, `pair` and `validate`; suites `smoke` (13), `dev` (97) and `art`
   (32), their tasks in `bench/tasks`; the gates of ADR 0012 (`protect`, `verdict`, `gate`, `pipeline-gate`), the
   reports and the tunnel script are gone. Every agent's runs are judged alike: a run the endpoint went away under is
   not measured, whichever agent it was.

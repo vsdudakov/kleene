@@ -45,7 +45,7 @@ same model, at the same `--parallel`: no task lost, and the difference's interva
 
 | Suite | Tasks | For |
 | --- | --- | --- |
-| `smoke` | 16 | a check between two changes in about five minutes (`--parallel 16`): quick tasks of dev and art |
+| `smoke` | 13 | a check between two changes in about five minutes (`--parallel 16`): quick tasks of dev and art |
 | `dev` | 97 | a developer's requests: fixes, reviews, questions, features, git, services, sessions of several messages |
 | `art` | 32 | an artist's work: Blender, pictures, Unity, and the corners of how a person asks for it |
 

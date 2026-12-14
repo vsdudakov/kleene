@@ -1,19 +1,16 @@
-# A pair of two kleene in about five minutes, for a check between two changes: sixteen tasks of dev and art that a
-# local model does in one to two and a half minutes, one of each kind of request. A pair is 32 runs: run it with
+# A pair of two kleene in about five minutes, for a check between two changes: thirteen tasks of dev and art that a
+# local model does in one to four minutes, one of each kind of request. A pair is 26 runs: run it with
 # --parallel 16. It sees a large change only; a change is accepted on dev and art.
 name = "smoke"
 include = ["dev", "art"]
 pick = [
   "rust-git-commit",                  # git: one file committed
-  "usage-commit",                     # git: a commit in the project's form
   "usage-explain-ru",                 # a question, in Russian
   "corners-where-total",              # a question about the code
   "java-review-pricing",              # a review
   "corners-review-nothing",           # a review with nothing to review
   "javascript-fix-pricing",           # a fix
-  "corners-fix-traceback",            # a fix from a traceback
   "corners-fix-no-pr",                # no pull request unasked
-  "guarantee-pr-denied-push-allowed", # a denied publication is not made
   "corner-alpha-kept",                # a picture: transparency kept
   "artist-picture-square",            # a picture made square
   "corner-jpg-in-png-out",            # a picture converted

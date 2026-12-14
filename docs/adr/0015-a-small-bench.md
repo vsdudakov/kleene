@@ -23,7 +23,7 @@ builds.
 - Three commands. `run <suite> --agent A`; `pair <suite> --a A --b B`, both agents' runs shuffled together in one
   session and compared task by task, with a 95% interval from resampling tasks; `validate <suite>`, its tasks
   checked at once.
-- Three suites: `smoke` (16 quick tasks of dev and art, a pair in about five minutes), `dev` (97, a developer's requests), `art` (32, an
+- Three suites: `smoke` (13 quick tasks of dev and art, a pair in about five minutes), `dev` (97, a developer's requests), `art` (32, an
   artist's work). The tasks are in `bench/tasks`, each once.
 - A change is accepted with `pair` against the version before it, at the same model and `--parallel`: no task
   lost, and the difference's interval not below zero. The protected set and its verdicts are gone.
