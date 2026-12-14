@@ -2,6 +2,14 @@
 
 What changed for someone who uses kleene. Versions follow [semantic versioning](https://semver.org/).
 
+## Unreleased
+
+- **The header no longer names the model**: it stays in the scrollback as it was printed, so after `/model` it
+  named the old one; the footer shows the model in use.
+- **An aside with words in it is an answer**: a model that wrote `<aside>Привет, жду задачи.</aside>` had the marks
+  read aloud and shown; now its words are said and shown without them, and only an empty `<aside/>` means "not a
+  request". The voice's note to the model says a greeting or a question to it is a request.
+
 ## 1.0.6
 
 - **See where kleene works in Chrome**: a teal cursor pulses on clicks, and a rounded activity bar shows

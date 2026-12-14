@@ -280,18 +280,14 @@ fn remember_tip(root: &Path) {
     let _ = std::fs::create_dir_all(root.join(".kleene")).and_then(|()| mark());
 }
 
-/// One line: `(k)* kleene · model · cwd`, leaving out the directory, then
-/// the model, where the terminal is too narrow for them.
+/// One line: `(k)* kleene · cwd`, leaving out the directory where the terminal is too narrow for it. (No model:
+/// the header stays in the scrollback as it was printed, and a model changed by `/model` is the footer's.)
 fn title_box(config: &Setup, columns: usize) -> Vec<Line> {
     let inside = columns.saturating_sub(6);
     let mut rest = String::new();
-    let model = format!(" · {}", config.model);
-    if 11 + crate::text::width(&model) <= inside {
-        rest.push_str(&model);
-        let room = inside.saturating_sub(11 + crate::text::width(&rest) + 3);
-        if room >= 8 {
-            rest.push_str(&format!(" · {}", short_path(&config.root, room)));
-        }
+    let room = inside.saturating_sub(11 + 3);
+    if room >= 8 {
+        rest.push_str(&format!(" · {}", short_path(&config.root, room)));
     }
     let mut line = Line::styled("(", style::dim());
     line.push("k", style::fg(style::accent()));
@@ -302,13 +298,14 @@ fn title_box(config: &Setup, columns: usize) -> Vec<Line> {
     boxes::boxed(vec![line], None, style::fg(style::accent()))
 }
 
-/// The logo with the name, the model and endpoint, and the directory beside it.
+/// The logo with the name and the directory beside it. (No model: the header stays in the scrollback as it was
+/// printed, and a model changed by `/model` is the footer's.)
 fn icon_box(config: &Setup, columns: usize) -> Vec<Line> {
     let room = columns.saturating_sub(21).max(10);
     let texts = [
         (format!("kleene {}", crate::update::current()), style::bold()),
-        (format!("{} · {}", config.model, place_of(&config.model, &config.base_url)), style::dim()),
         (short_path(&config.root, room), style::dim()),
+        (String::new(), style::dim()),
     ];
     let rows = crate::theme::LOGO
         .iter()
@@ -325,21 +322,6 @@ fn icon_box(config: &Setup, columns: usize) -> Vec<Line> {
         })
         .collect();
     boxes::boxed(rows, None, style::fg(style::accent()))
-}
-
-/// Where the model answers: the endpoint's host, or the agent run headless.
-pub(super) fn place_of<'a>(model: &str, base_url: &'a str) -> &'a str {
-    match kleene_core::model::cli::parse(model) {
-        Some((kleene_core::model::cli::Cli::Claude, _)) => "claude -p",
-        Some((kleene_core::model::cli::Cli::Codex, _)) => "codex exec",
-        None => host_of(base_url),
-    }
-}
-
-/// `http://127.0.0.1:18000/v1` → `127.0.0.1:18000`.
-fn host_of(url: &str) -> &str {
-    let rest = url.split_once("://").map_or(url, |(_, r)| r);
-    rest.split('/').next().unwrap_or(rest)
 }
 
 /// The path with the home directory as `~`, cut from the left to `room` columns.

@@ -27,8 +27,6 @@ const FLASH_FOR: Duration = Duration::from_secs(3);
 const MAIN: &str = "main";
 const MOST_SUGGESTIONS: usize = 8;
 
-/// What the model answers to dictated words that were no request to it (talk in the room).
-const ASIDE: &str = "<aside/>";
 /// A message that waits for its agent to be free.
 #[derive(Debug, PartialEq, Eq)]
 struct Queued {
@@ -384,7 +382,7 @@ impl App {
             Event::QuestionAsked { question, .. } if self.voice_turn => voice.result("done", question),
             Event::TurnFinished { result } if self.voice_turn => {
                 self.voice_turn = false;
-                if result.answer.trim() == ASIDE {
+                if voice::talk::is_aside(&result.answer) {
                     return voice.aside();
                 }
                 let text = Some(result.answer.clone())

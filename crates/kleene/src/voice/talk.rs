@@ -43,6 +43,26 @@ pub fn tr(lang: &str, ru: &'static str, en: &'static str) -> &'static str {
     if lang == "ru" { ru } else { en }
 }
 
+/// Whether an answer is the aside that says the dictated words were no request: `<aside/>`, `<aside />` or an
+/// empty `<aside></aside>`, as models write it.
+pub fn is_aside(answer: &str) -> bool {
+    let a = answer.trim();
+    let bare = a.strip_prefix("<aside").and_then(|r| r.strip_suffix('>')).map(str::trim);
+    matches!(bare, Some("/"))
+        || a.strip_prefix("<aside>").and_then(|r| r.strip_suffix("</aside>")).is_some_and(|r| r.trim().is_empty())
+}
+
+/// An answer without the `<aside>` marks wrapped around the whole of it: a model that put what it had to say in
+/// one (`<aside>Привет, жду задачи.</aside>`) still said it, and the marks are neither shown nor read aloud. Only
+/// the wrapper is taken off: an `<aside>` inside an answer (HTML in code) is the answer's own.
+pub fn without_aside(answer: &str) -> String {
+    let a = answer.trim();
+    match a.strip_prefix("<aside>").and_then(|r| r.strip_suffix("</aside>")) {
+        Some(inner) if !inner.trim().is_empty() && !inner.contains("<aside") => inner.trim().to_string(),
+        _ => answer.to_string(),
+    }
+}
+
 /// Words the recognition is told to expect, in the voice's language.
 pub fn expect(lang: &str) -> &'static str {
     tr(
@@ -57,7 +77,7 @@ pub fn expect(lang: &str) -> &'static str {
 pub fn spoken(lang: &str) -> String {
     let language = tr(lang, "Russian", "English");
     format!(
-        "The user talks to you by voice, in {language}, and does not see the screen: treat them as blind. Their message was dictated and written down by speech recognition, so expect words heard wrong, most of all English terms and file names (written in the wrong letters, or garbled): take what was meant, from the project; where it is truly unclear, ask a short question rather than guess. If what was written down is no request to you at all (talk in the room, words to someone else, noise), do nothing and answer only <aside/>. Otherwise do the work as you usually would. Begin your first reply with a block <say>...</say>: one short plain sentence of what you are about to do; nothing else you write while you work is said aloud, so a decision that is theirs mid-way ends your turn with the question, in a <say> block. End your final answer with a block <say>...</say>: what is said aloud to the user, in {language}, whatever language the rest is in. One to three short plain sentences: what came of it, and a question if a decision is theirs. In it no code, no paths (a file's name at most), no markdown, no lists, no symbols."
+        "The user talks to you by voice, in {language}, and does not see the screen: treat them as blind. Their message was dictated and written down by speech recognition, so expect words heard wrong, most of all English terms and file names (written in the wrong letters, or garbled): take what was meant, from the project; where it is truly unclear, ask a short question rather than guess. If what was written down is no request to you at all (talk in the room, words to someone else, noise), do nothing and answer only <aside/>, empty, with nothing else. A greeting or a question to you is a request: answer it. Otherwise do the work as you usually would. Begin your first reply with a block <say>...</say>: one short plain sentence of what you are about to do; nothing else you write while you work is said aloud, so a decision that is theirs mid-way ends your turn with the question, in a <say> block. End your final answer with a block <say>...</say>: what is said aloud to the user, in {language}, whatever language the rest is in. One to three short plain sentences: what came of it, and a question if a decision is theirs. In it no code, no paths (a file's name at most), no markdown, no lists, no symbols."
     )
 }
 
@@ -375,6 +395,7 @@ fn say_blocks(answer: &str) -> (Vec<String>, String) {
 
 /// What of an answer is said: its `<say>` blocks; without one, its first paragraph that is not code.
 pub fn said(answer: &str, lang: &str) -> String {
+    let answer = &without_aside(answer);
     let (blocks, _) = say_blocks(answer);
     if !blocks.is_empty() {
         return blocks.join(" ");
@@ -473,6 +494,7 @@ fn unmarked(text: &str) -> String {
 
 /// The whole of an answer as it can be read aloud: code is named, not read.
 fn whole(answer: &str, lang: &str) -> String {
+    let answer = &without_aside(answer);
     let (_, rest) = say_blocks(answer);
     unmarked(&without_code(&rest, tr(lang, " Здесь блок кода. ", " Here is a block of code. "))).trim().to_string()
 }
@@ -1042,6 +1064,17 @@ mod tests {
         assert_eq!(doing("", "ru"), "работаю");
         // (In English the voice's own words are English: the speech says one language.)
         assert_eq!(said("```\ncode\n```", "en"), "Done.");
+        for aside in ["<aside/>", " <aside /> ", "<aside></aside>", "<aside>\n</aside>"] {
+            assert!(is_aside(aside), "{aside}");
+        }
+        assert!(!is_aside("<aside>Привет, жду задачи.</aside>"));
+        let html = "```html\n<aside>Sidebar</aside>\n```";
+        assert_eq!(without_aside(html), html, "HTML in code is the answer's own");
+        assert_eq!(without_aside("Use <aside class=\"x\">a</aside> here."), "Use <aside class=\"x\">a</aside> here.");
+        assert_eq!(
+            said("<aside>Привет — пока нечего делать, ждём задачи.</aside>", "ru"),
+            "Привет — пока нечего делать, ждём задачи."
+        );
         for refusal in
             ["okay don't execute", "ok, don't", "no", "don't do it", "never", "okay, cancel", "okay stop", "да, отмена"]
         {
