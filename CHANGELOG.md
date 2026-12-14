@@ -2,7 +2,7 @@
 
 What changed for someone who uses kleene. Versions follow [semantic versioning](https://semver.org/).
 
-## Unreleased
+## 1.0.7
 
 - **The header no longer names the model**: it stays in the scrollback as it was printed, so after `/model` it
   named the old one; the footer shows the model in use.
