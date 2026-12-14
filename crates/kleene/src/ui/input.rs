@@ -140,9 +140,29 @@ impl Editor {
         if range.is_empty() || quoted || !whole {
             return false;
         }
-        let Some(other) = super::layout::mistyped(&before[range.clone()]) else { return false };
+        // (The word before, for a short word the letters cannot tell: «сделай nfr» is «сделай так».)
+        let previous = super::layout::last_word(&before[..range.start]);
+        let previous = (!previous.is_empty()).then(|| previous.clone());
+        let Some(other) = super::layout::mistyped(&before[range.clone()], previous.clone().map(|p| &before[p])) else {
+            return false;
+        };
+        // (A short common word typed just before it, in the same wrong layout, goes with it: `z ghjdthbk` is
+        // «я проверил». One edit: Ctrl+_ takes both back.)
+        let with = previous.filter(|p| {
+            let word = &before[p.clone()];
+            before[p.start..].chars().count() <= typed
+                && super::layout::language(word) != super::layout::language(&other)
+                && super::layout::mistyped_before(word).is_some()
+        });
         let after = self.cursor - range.end;
-        self.replace(range, &other);
+        match with {
+            Some(p) => {
+                let first = super::layout::mistyped_before(&before[p.clone()]).unwrap_or_default();
+                let joined = format!("{first}{}{other}", &before[p.end..range.start]);
+                self.replace(p.start..range.end, &joined);
+            }
+            None => self.replace(range, &other),
+        }
         self.cursor += after;
         true
     }
@@ -451,6 +471,17 @@ mod tests {
             }
         }
         assert_eq!(e.text(), "проверь cargo ");
+        for (typed, fixed) in [("z ghjdthbk ", "я проверил "), ("сделай nfr ", "сделай так "), ("lf ", "да ")]
+        {
+            let mut e = Editor::default();
+            for c in typed.chars() {
+                e.insert(&c.to_string());
+                if c == ' ' {
+                    e.fix_layout(usize::MAX);
+                }
+            }
+            assert_eq!(e.text(), fixed, "{typed}");
+        }
         let mut e = Editor::default();
         e.insert("ghbdtn ");
         assert!(!e.fix_layout(1), "pasted, the space alone typed");

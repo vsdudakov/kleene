@@ -2,6 +2,13 @@
 
 What changed for someone who uses kleene. Versions follow [semantic versioning](https://semver.org/).
 
+## Unreleased
+
+- **Short words in the wrong layout**: the commonest short words are known by heart (`lf` «да», `ns` «ты», `nfr`
+  «так», `шы` "is"), a short word after a Russian one is read as Russian when it reads as a word there («сделай
+  nfr» → «сделай так»), and a letter before a word turned goes with it (`z ghjdthbk` → «я проверил»). Names and
+  words of the trade (`R`, `git`, `ls`, `mcp`, `ok`) stay as they are typed.
+
 ## 1.0.3
 
 - **The wrong keyboard layout, fixed**: Ctrl+T turns the word before the cursor into the other layout (`ghbdtn` →

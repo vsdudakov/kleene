@@ -56,12 +56,186 @@ pub fn last_word(text: &str) -> std::ops::Range<usize> {
     start..end
 }
 
-/// The word in the other layout, if it surely was typed in the wrong one: its letters read as nonsense, the other
-/// layout's as a word. Only plain words are judged: no digits, no `/ _ - @ = ( )`, no `camelCase`, three letters
-/// or more.
-pub fn mistyped(word: &str) -> Option<String> {
+/// The shortest, commonest Russian words: too short for the letter model to tell, so known by heart.
+const RU_COMMON: &[&str] = &[
+    "а",
+    "без",
+    "бы",
+    "был",
+    "была",
+    "были",
+    "было",
+    "в",
+    "вам",
+    "вас",
+    "ваш",
+    "ведь",
+    "вот",
+    "все",
+    "всё",
+    "всем",
+    "вы",
+    "где",
+    "год",
+    "да",
+    "даже",
+    "дай",
+    "для",
+    "до",
+    "его",
+    "её",
+    "ее",
+    "ей",
+    "ему",
+    "если",
+    "есть",
+    "еще",
+    "ещё",
+    "же",
+    "за",
+    "здесь",
+    "и",
+    "из",
+    "или",
+    "им",
+    "их",
+    "к",
+    "как",
+    "кто",
+    "ли",
+    "мне",
+    "мой",
+    "мы",
+    "на",
+    "над",
+    "нам",
+    "нас",
+    "наш",
+    "не",
+    "него",
+    "нет",
+    "ни",
+    "них",
+    "но",
+    "ну",
+    "о",
+    "об",
+    "он",
+    "она",
+    "они",
+    "оно",
+    "от",
+    "по",
+    "под",
+    "пока",
+    "при",
+    "про",
+    "раз",
+    "с",
+    "сам",
+    "так",
+    "там",
+    "твой",
+    "те",
+    "тем",
+    "то",
+    "тогда",
+    "той",
+    "только",
+    "том",
+    "тот",
+    "тоже",
+    "ту",
+    "тут",
+    "ты",
+    "у",
+    "уже",
+    "хоть",
+    "чем",
+    "что",
+    "эта",
+    "эти",
+    "это",
+    "эту",
+    "я",
+];
+
+/// Short words, names and abbreviations of English and of the trade: kept as they are typed, in any company.
+const EN_COMMON: &[&str] = &[
+    "a", "add", "an", "and", "api", "app", "are", "as", "at", "be", "bin", "but", "by", "cd", "cli", "cp", "cpu", "db",
+    "dev", "dir", "dns", "do", "doc", "env", "etc", "fix", "fn", "for", "get", "gh", "git", "go", "gpu", "he", "hi",
+    "i", "id", "if", "in", "ios", "is", "it", "js", "let", "lib", "log", "ls", "mac", "me", "mv", "my", "net", "new",
+    "no", "not", "npm", "of", "ok", "old", "on", "or", "os", "pc", "per", "pip", "pr", "py", "ram", "rm", "rs", "run",
+    "sdk", "set", "sh", "so", "sql", "src", "ssh", "tcp", "the", "tmp", "to", "ts", "udp", "ui", "up", "url", "us",
+    "use", "ux", "vi", "via", "vs", "we", "yes", "you", "apt", "arr", "aws", "cfg", "css", "csv", "ctx", "def", "dnf",
+    "err", "gcp", "img", "jpg", "key", "len", "map", "max", "mcp", "min", "mut", "nil", "obj", "pdf", "png", "ref",
+    "req", "res", "str", "svg", "val", "var", "vec", "xml",
+];
+
+/// The language of a text: `"ru"` if it has Russian letters, else `"en"`.
+pub fn language(text: &str) -> &'static str {
+    if text.chars().any(is_russian) { "ru" } else { "en" }
+}
+
+/// Whether `word` is a known short word of its own language, typed as it should be (`vs`, `git`, `да`).
+fn known(word: &str) -> bool {
+    let lower = word.to_lowercase();
+    RU_COMMON.contains(&lower.as_str()) || EN_COMMON.contains(&lower.as_str())
+}
+
+/// A short word known by heart in the other layout: `lf` for «да», `z` for «я», `шы` for "is"; `None` when the
+/// word is not one, or is a known word as it is (`vs`, `ok`, `ls`).
+fn common(word: &str) -> Option<String> {
+    let other = switch(word);
+    let theirs = if word.chars().any(is_russian) { EN_COMMON } else { RU_COMMON };
+    (!known(word) && theirs.contains(&other.to_lowercase().as_str())).then_some(other)
+}
+
+/// A word before one just turned (`z` before `ghjdthbk`): turned too if it is a short common word of the other
+/// layout, `z ghjdthbk` → «я проверил».
+pub fn mistyped_before(word: &str) -> Option<String> {
     let letters = word.chars().filter(|c| c.is_alphabetic()).count();
-    if letters < 3 || word.chars().any(|c| c.is_ascii_digit() || "/\\_-@#$%^&*=+()|!?".contains(c)) {
+    // (Lower-case only: `R`, `ID` are names and abbreviations, kept beside any word.)
+    (letters == word.chars().count() && letters <= 3 && word.chars().all(char::is_lowercase))
+        .then(|| common(word))
+        .flatten()
+}
+
+/// The word in the other layout, if it surely was typed in the wrong one: its letters read as nonsense, the other
+/// layout's as a word. Only plain words are judged: no digits, no `/ _ - @ = ( )`, no `camelCase`. A short word
+/// (three letters or fewer) the letters cannot tell is turned when it is a common word of the other layout (`lf`
+/// «да»), or when the word before it, `previous`, is of the other language («сделай nfr» → «сделай так»); a known
+/// word as it is (`git`, `ls`, `ok`) is kept in any company.
+pub fn mistyped(word: &str, previous: Option<&str>) -> Option<String> {
+    let letters = word.chars().filter(|c| c.is_alphabetic()).count();
+    if letters == 0 || word.chars().any(|c| c.is_ascii_digit() || "/\\_-@#$%^&*=+()|!?".contains(c)) {
+        return None;
+    }
+    let short = letters <= 3 && word.chars().all(char::is_alphabetic) && word.chars().skip(1).all(char::is_lowercase);
+    // (A single letter is a name as often as a word, `R`, `x`: turned only lower-case and beside a word of the other
+    // language, never alone.)
+    let single = letters == 1;
+    if single && !word.chars().all(char::is_lowercase) {
+        return None;
+    }
+    if short {
+        let russian = word.chars().any(is_russian);
+        let before_other =
+            previous.is_some_and(|p| p.chars().any(char::is_alphabetic) && p.chars().any(is_russian) != russian);
+        if let Some(other) = common(word).filter(|_| !single || before_other) {
+            return Some(other);
+        }
+        if known(word) {
+            return None;
+        }
+        // (And only if it reads as a word there: «тут», not «ьсз» for `mcp`.)
+        let theirs = if russian { &ENGLISH } else { &RUSSIAN };
+        let other = switch(word);
+        if before_other && theirs.cost(&other).is_some_and(|cost| cost <= 3.45) {
+            return Some(other);
+        }
+    }
+    if letters < 3 {
         return None;
     }
     // (An abbreviation, `HTTP`, or `camelCase`: not words to judge.)
@@ -122,8 +296,13 @@ mod tests {
             ("зкщоусе", "project"),
             ("ghbdtn,", "привет,"),
             ("ghjdthm.", "проверь."),
+            ("nfr", "так"),
+            ("lf", "да"),
+            ("yt", "не"),
+            ("ns", "ты"),
+            ("шы", "is"),
         ] {
-            assert_eq!(mistyped(typed).as_deref(), Some(meant), "{typed}");
+            assert_eq!(mistyped(typed, None).as_deref(), Some(meant), "{typed}");
         }
         for right in [
             "hello",
@@ -181,8 +360,38 @@ mod tests {
             "foo_bar",
             "ls",
             "cd",
+            "vs",
+            "ok",
+            "go",
+            "you",
+            "да",
+            "не",
         ] {
-            assert_eq!(mistyped(right), None, "{right}");
+            assert_eq!(mistyped(right, None), None, "{right}");
         }
+    }
+
+    #[test]
+    fn a_short_word_takes_the_language_of_the_word_before_it() {
+        assert_eq!(mistyped("nen", Some("сделай")).as_deref(), Some("тут"), "after a Russian word");
+        assert_eq!(mistyped("uht", None), None, "alone: too short to tell");
+        assert_eq!(mistyped("git", Some("запусти")), None, "a known word is kept in any company");
+        for kept in ["mcp", "apt", "npm", "tmp", "src", "sdk", "lib", "dnf", "vec"] {
+            assert_eq!(mistyped(kept, Some("проверь")), None, "{kept}");
+        }
+        assert_eq!(mistyped("ls", Some("запусти")), None);
+        assert_eq!(mistyped("ok", Some("сделай")), None);
+        assert_eq!(mistyped("ytn", Some("run")).as_deref(), Some("нет"), "a common word in any company");
+        assert_eq!(mistyped("руд", Some("say")).as_deref(), Some("hel"), "after an English word");
+        assert_eq!(mistyped("R", Some("use")), None, "a name");
+        assert_eq!(mistyped("C", Some("сделай")), None, "a capital letter alone: a name");
+        assert_eq!(mistyped("z", None), None, "a letter alone: never");
+        assert_eq!(mistyped("z", Some("x")), None, "beside a word of its own language");
+        assert_eq!(mistyped("b", Some("сделай")).as_deref(), Some("и"), "beside a Russian word");
+        assert_eq!(mistyped_before("z").as_deref(), Some("я"));
+        assert_eq!(mistyped_before("a"), None, "an English word");
+        assert_eq!(mistyped_before("R"), None, "a name");
+        assert_eq!(mistyped_before("Lf"), None);
+        assert_eq!((language("привет"), language("hello")), ("ru", "en"));
     }
 }
