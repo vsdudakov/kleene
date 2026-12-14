@@ -350,6 +350,7 @@ pub const SHORTCUTS: &[&str] = &[
     "ctrl+s to stash         ctrl+_ to undo                ctrl+k ctrl+y to cut and paste back",
     "ctrl+l to redraw        ctrl+z to suspend             alt+p to switch model",
     "ctrl+c to clear or exit  ctrl+d to exit               ctrl+p to expand pasted text",
+    "ctrl+t to switch the last word's keyboard layout (ghbdtn → привет)",
 ];
 
 #[cfg(test)]

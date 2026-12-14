@@ -50,6 +50,16 @@ fn named(files: &[PathBuf], key: &str) -> Option<String> {
     setting(files, key).and_then(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from))
 }
 
+/// Whether a word typed in the wrong keyboard layout is turned into the right one as it is finished, as Punto
+/// Switcher does: `"layout_switch": true` in the settings, or `KLEENE_LAYOUT_SWITCH=1`. Off unless said (Ctrl+T
+/// turns a word by hand either way).
+pub fn layout_switch(files: &[PathBuf]) -> bool {
+    match variable("LAYOUT_SWITCH") {
+        Some(v) => matches!(v.trim(), "1" | "true" | "on"),
+        None => setting(files, "layout_switch").is_some_and(|v| v == true),
+    }
+}
+
 /// The settings files, the later over the earlier: the person's, the one
 /// `KLEENE_SETTINGS` names, the project's.
 pub fn files(root: &Path) -> Vec<PathBuf> {

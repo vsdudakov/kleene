@@ -104,6 +104,10 @@ pub struct App {
     picker: Option<ModelPicker>,
     /// The card that asks to fetch the voice's models, while it is open.
     voice_ask: Option<picker::Download>,
+    /// Whether a word typed in the wrong keyboard layout is turned as it is finished (`"layout_switch": true`).
+    pub layout_switch: bool,
+    /// How many characters were typed one after another just now (any other key or a paste starts it again).
+    typed: usize,
     /// What the voice is doing while it starts (fetching its models, loading them): shown until it is ready or
     /// fails, not for `FLASH_FOR` only, since a model's next percent can be longer in coming than that.
     voice_status: Option<String>,
@@ -178,6 +182,8 @@ impl App {
             api_key: None,
             picker: None,
             voice_ask: None,
+            layout_switch: false,
+            typed: 0,
             voice_status: None,
             custom,
             flows,
@@ -384,6 +390,7 @@ impl App {
                     }
                     TermEvent::Paste(text) if self.here().permission.is_none() => {
                         self.popup = Some(0);
+                        self.typed = 0;
                         self.editor.paste(&text);
                     }
                     TermEvent::Resize(..) => self.live.resized(&mut self.out)?,
@@ -600,6 +607,12 @@ impl App {
 
     fn on_key(&mut self, key: KeyEvent) -> Result<()> {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        // (Typing one character after another goes on only with a plain character: any other key ends it.)
+        let plain = matches!(key.code, KeyCode::Char(_))
+            && !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER);
+        if !plain {
+            self.typed = 0;
+        }
         if ctrl && key.code == KeyCode::Char('d') && self.editor.is_empty() {
             self.quit = true;
             return Ok(());
@@ -705,6 +718,11 @@ impl App {
             KeyCode::Char('a') if ctrl => self.editor.home(),
             KeyCode::Char('e') if ctrl => self.editor.end(),
             KeyCode::Char('j') if ctrl => self.editor.insert("\n"),
+            KeyCode::Char('t') if ctrl => {
+                if !self.editor.switch_layout() {
+                    self.flash("ctrl+t turns the word before the cursor into the other keyboard layout");
+                }
+            }
             KeyCode::Char('?') if self.editor.is_empty() => self.help = !self.help,
             KeyCode::Char(c)
                 if !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER) =>
@@ -715,6 +733,10 @@ impl App {
                 self.help = false;
                 self.popup = Some(0);
                 self.editor.insert(c.encode_utf8(&mut [0; 4]));
+                self.typed += 1;
+                if c == ' ' && self.layout_switch {
+                    self.editor.fix_layout(self.typed);
+                }
             }
             KeyCode::Enter if key.modifiers.intersects(KeyModifiers::SHIFT | KeyModifiers::ALT) => {
                 self.editor.insert("\n");

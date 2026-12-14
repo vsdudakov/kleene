@@ -2,6 +2,17 @@
 
 What changed for someone who uses kleene. Versions follow [semantic versioning](https://semver.org/).
 
+## Unreleased
+
+- **The wrong keyboard layout, fixed**: Ctrl+T turns the word before the cursor into the other layout (`ghbdtn` →
+  «привет», `руддщ` → "hello"; again, back). With `"layout_switch": true` in the settings, a word is turned as you
+  finish it, as Punto Switcher does, when its letters read as nonsense and the other layout's as a word; code,
+  paths, commands and text in backticks are left alone, and Ctrl+_ takes a switch back. Off unless set.
+- **`/update` asks GitHub each time**: it no longer said a version was the latest from an answer kept a day.
+- **The footer is one line** wherever the short mode line fits beside the model and the effort.
+- **A download in a release is never replaced**: a build that comes late keeps the first one, so Homebrew's
+  checksum always matches.
+
 ## 1.0.2
 
 - **`kleene --help`** is grouped (Model, Permissions, Session, Display), with examples; `browser`, `voice` and

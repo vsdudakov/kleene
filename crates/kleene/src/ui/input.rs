@@ -102,6 +102,51 @@ impl Editor {
         (text, cursor)
     }
 
+    /// Ctrl+T: the word before the cursor, in the other keyboard layout (`ghbdtn` → «привет»; pressed again, back).
+    /// False when there is no word to turn.
+    pub fn switch_layout(&mut self) -> bool {
+        let range = super::layout::last_word(&self.text[..self.cursor]);
+        if range.is_empty() {
+            return false;
+        }
+        let after = self.cursor - range.end;
+        let switched = super::layout::switch(&self.text[range.clone()]);
+        self.replace(range, &switched);
+        self.cursor += after;
+        true
+    }
+
+    /// After a space is typed: the word before it turned into the other layout if it was surely typed in the wrong
+    /// one (Ctrl+_ takes it back). `typed`: how many characters were typed one by one just now, the space with them:
+    /// only a word typed whole is judged, never pasted text. Never in a command (`/`, `!`) or inside backticks.
+    pub fn fix_layout(&mut self, typed: usize) -> bool {
+        let before = &self.text[..self.cursor];
+        let command = self.text.trim_start().starts_with(['/', '!']);
+        if !before.ends_with(' ') || command {
+            return false;
+        }
+        let range = super::layout::last_word(before);
+        // (In code, as Markdown has it: a run of backticks opens a span or a fence, and only a run as long closes it.)
+        let mut open: Option<usize> = None;
+        for run in before[..range.start].split(|c| c != '`').filter(|run| !run.is_empty()) {
+            open = match open {
+                None => Some(run.len()),
+                Some(n) if n == run.len() => None,
+                inside => inside,
+            };
+        }
+        let quoted = open.is_some();
+        let whole = before[range.start..].chars().count() <= typed;
+        if range.is_empty() || quoted || !whole {
+            return false;
+        }
+        let Some(other) = super::layout::mistyped(&before[range.clone()]) else { return false };
+        let after = self.cursor - range.end;
+        self.replace(range, &other);
+        self.cursor += after;
+        true
+    }
+
     /// The text as it is, for Ctrl+_ to go back to.
     fn remember(&mut self) {
         let now = (self.text.clone(), self.cursor, self.pastes.clone());
@@ -383,6 +428,48 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ctrl_t_switches_the_last_word_and_back() {
+        let mut e = Editor::default();
+        e.insert("сделай ghbdtn ");
+        assert!(e.switch_layout());
+        assert_eq!((e.text(), e.cursor), ("сделай привет ", "сделай привет ".len()));
+        assert!(e.switch_layout());
+        assert_eq!(e.text(), "сделай ghbdtn ");
+        let mut empty = Editor::default();
+        assert!(!empty.switch_layout());
+    }
+
+    #[test]
+    fn a_word_in_the_wrong_layout_is_fixed_after_its_space_and_undone_by_ctrl_underscore() {
+        let mut e = Editor::default();
+        for c in "ghjdthm cargo ".chars() {
+            e.insert(&c.to_string());
+            if c == ' ' {
+                e.fix_layout(usize::MAX);
+            }
+        }
+        assert_eq!(e.text(), "проверь cargo ");
+        let mut e = Editor::default();
+        e.insert("ghbdtn ");
+        assert!(!e.fix_layout(1), "pasted, the space alone typed");
+        assert!(e.fix_layout(7));
+        assert!(e.undo());
+        assert_eq!(e.text(), "ghbdtn ", "ctrl+_ takes the switch back");
+        for kept in [
+            "/review ghbdtn ",
+            "!ls ghbdtn ",
+            "  !echo ghbdtn ",
+            "run `ghbdtn ",
+            "run ``ghbdtn ",
+            "```\nlet s = \"`\";\nghbdtn ",
+        ] {
+            let mut e = Editor::default();
+            e.insert(kept);
+            assert!(!e.fix_layout(usize::MAX), "{kept}");
+        }
+    }
 
     #[test]
     fn cut_paste_back_undo_and_stash_work_as_in_claude_code() {

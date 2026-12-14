@@ -8,6 +8,7 @@ mod boxes;
 mod core;
 mod frame;
 mod input;
+mod layout;
 mod live;
 mod mentions;
 mod picker;
@@ -59,6 +60,7 @@ pub fn run(
     }
     app.set_voice(voice.0, &model);
     app.check_connection(model, base_url, key);
+    app.layout_switch = crate::settings::layout_switch(&settings_files);
     if !crate::update::turned_off(&settings_files) {
         app.check_update();
     }

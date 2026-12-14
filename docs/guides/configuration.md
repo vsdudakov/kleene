@@ -35,6 +35,8 @@ variable, a variable over the files.
 | `mcp` | Servers whose tools the model gets: a program to start, or an address | |
 | `mode` | `"ask"`: ask before every change and every command. Unset, they go ahead | `--ask`, `KLEENE_MODE` |
 | `models` | A model's profile, by its name (below) | |
+| `layout_switch` | `true`: a word typed in the wrong keyboard layout (`ghbdtn`) is turned into the right one («привет») as you finish it, as Punto Switcher does; Ctrl+_ takes it back. Off unless set; Ctrl+T turns a word by hand either way | `KLEENE_LAYOUT_SWITCH=1` |
+| `update_check` | `false`: kleene does not ask, once a day, whether a newer version is out | `KLEENE_NO_UPDATE_CHECK=1` |
 
 A profile is for what a model's endpoint wants; an agent needs none.
 `"vision"` says whether an endpoint's model is sent pictures,
