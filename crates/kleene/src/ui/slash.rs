@@ -35,6 +35,11 @@ pub const COMMANDS: &[Slash] = &[
     Slash { name: "/model", args: "[name]", about: "choose the model: Claude, Codex or an API's" },
     Slash { name: "/voice", args: "", about: "talk instead of typing: turns the voice on or off" },
     Slash { name: "/update", args: "", about: "update kleene, the way it was installed" },
+    Slash {
+        name: "/layout-switch",
+        args: "[on|off]",
+        about: "fix words typed in the wrong keyboard layout as you type (ghbdtn → привет)",
+    },
     Slash { name: "/memory", args: "", about: "show the memory blocks" },
     Slash {
         name: "/remember",
@@ -60,6 +65,8 @@ pub enum Parsed {
     PickModel,
     /// Updates kleene.
     Update,
+    /// Turns the layout switch on or off (`None`: the other of what it is).
+    LayoutSwitch(Option<bool>),
     /// Turns the voice on or off.
     Voice,
 }
@@ -114,6 +121,12 @@ pub fn parse(text: &str) -> Option<Parsed> {
         "/model" => Parsed::Core(Command::SetModel { model: rest.into(), endpoint: None }),
         "/voice" => Parsed::Voice,
         "/update" => Parsed::Update,
+        "/layout-switch" => match rest {
+            "" => Parsed::LayoutSwitch(None),
+            "on" => Parsed::LayoutSwitch(Some(true)),
+            "off" => Parsed::LayoutSwitch(Some(false)),
+            _ => Parsed::Usage("Usage: /layout-switch [on|off]".into()),
+        },
         "/rewind" => rewind(rest),
         "/memory" => Parsed::Core(Command::ShowMemory),
         "/remember" => {
@@ -151,6 +164,14 @@ fn rewind(rest: &str) -> Parsed {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn layout_switch_is_turned_on_off_or_over() {
+        assert!(matches!(parse("/layout-switch"), Some(Parsed::LayoutSwitch(None))));
+        assert!(matches!(parse("/layout-switch on"), Some(Parsed::LayoutSwitch(Some(true)))));
+        assert!(matches!(parse("/layout-switch off"), Some(Parsed::LayoutSwitch(Some(false)))));
+        assert!(matches!(parse("/layout-switch maybe"), Some(Parsed::Usage(_))));
+    }
 
     #[test]
     fn rewind_and_remember_are_parsed() {

@@ -69,6 +69,7 @@ The keys are Claude Code's.
 | `@<agent> <task>` | Give the work to an agent of yours (`@` offers them, then files) |
 | `/<skill> [args]`, `/<command> [args]` | Run a skill or a command of yours |
 | `/flow`, `/flow <name> <input>` | List your flows; run one (`/<name> <input>` too) |
+| `/layout-switch [on\|off]` | Fix words typed in the wrong keyboard layout as you type (off unless turned on) |
 | `/memory`, `/remember [--me] <text>` | Show the memory; keep a line for this project (`--me`: for you, in every project) |
 | `/permissions` | Show the saved allow and deny rules |
 | `/effort max` | Set the effort, for the agent and every agent it starts |

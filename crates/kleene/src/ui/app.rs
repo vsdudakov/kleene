@@ -1078,6 +1078,20 @@ impl App {
             Some(Parsed::Help) => return self.print(&super::help_lines()),
             Some(Parsed::Agents) => return self.print(&self.agent_list()),
             Some(Parsed::Update) => return self.update(),
+            Some(Parsed::LayoutSwitch(on)) => {
+                let on = on.unwrap_or(!self.layout_switch);
+                self.layout_switch = on;
+                let kept = crate::settings::keep_layout_switch(on)
+                    .err()
+                    .map(|e| format!(" (not kept for the next start: {e})"))
+                    .unwrap_or_default();
+                let text = if on {
+                    "Layout switch on: a word typed in the wrong keyboard layout is fixed as you type it; ctrl+_ undoes one."
+                } else {
+                    "Layout switch off: ctrl+t still switches the word before the cursor."
+                };
+                return self.say(&format!("{text}{kept}"));
+            }
             Some(Parsed::PickModel) => {
                 self.open_picker();
                 return Ok(());
