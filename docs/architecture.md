@@ -19,7 +19,9 @@ flowchart TD
     MCP --> Browser[kleene browser mcp]
     MCP --> Art[kleene art mcp]
     MCP --> Yours[The person's servers]
-    Agent --> Agents[Agents in the background, four at once]
+    Agent --> Agents[Agents in the background, four at once: general, or one of the person's own]
+    Agent --> Flow[flow: a flow of the person's own, each step an agent in the background]
+    Flow --> Agents
     Agents --> Gate
 ```
 
@@ -85,7 +87,14 @@ is judged part by part, and git's own options (`-C`, `-c`, `--git-dir`) do not h
 | `todo` | The task list of long work |
 | `remember` | A line kept in the memory: the project's, or the person's |
 | `fetch` | A web page |
-| `start_agent`, `agent_result` | An agent in the background; its report |
+| `start_agent`, `agent_result` | An agent in the background (with `agent`, one of the person's own); its report |
+| `skill` | A skill's instructions, when there are skills |
+| `flow` | A flow of the person's own run to its end, when there are flows |
+
+Skills, agents and flows of one's own are files the person or the project writes ([ADR 0016](https://github.com/vsdudakov/kleene/blob/main/docs/adr/0016-skills-agents-and-flows-of-ones-own.md)):
+`skills.rs`, `subagents.rs` and `flows.rs` read them, and each is offered as a tool only when there is one. A
+flow is no engine of its own: it starts background agents, one after another, and reads each report's last
+`NEXT:` line to choose the next state.
 
 Before a change, the file is kept as it was: `/rewind` puts back the files and the conversation of the turns
 from the one named on.
@@ -111,6 +120,11 @@ kleene's own servers are this same program:
 | Conversations | `<project>/.kleene/sessions/` (`/resume`, `--continue`) |
 | Memory | `~/.config/kleene/memory/` (the person's), `<project>/.kleene/memory/` (the project's) |
 | Commands of the person's | `<project>/.kleene/commands/`, `~/.config/kleene/commands/` |
+| Skills | `<project>/.kleene/skills/`, `<project>/.claude/skills/`, `~/.config/kleene/skills/`, `~/.claude/skills/` |
+| Agents of one's own | `<project>/.kleene/agents/`, `<project>/.claude/agents/`, `~/.config/kleene/agents/`, `~/.claude/agents/` |
+| Flows | `<project>/.kleene/flows/`, `~/.config/kleene/flows/` |
+| Worktrees the agent makes | `<project>/.kleene/worktrees/<name>`, branch `worktree-<name>` |
+| Folders the person trusts | `~/.config/kleene/trusted.json` |
 | Settings | `~/.config/kleene/settings.json`, the file `KLEENE_SETTINGS` names, `<project>/.kleene/settings.json` |
 
 `KLEENE_CONFIG_DIR` names another folder in place of `~/.config/kleene`. Two kleene on one computer share

@@ -51,12 +51,27 @@ they are named.
 | Project settings | `<project>/.kleene/settings.json` |
 | Extra settings file | `KLEENE_SETTINGS`, read after the user's and before the project's |
 | Your commands | `<project>/.kleene/commands/<name>.md`, then `~/.config/kleene/commands/` |
+| Skills | `<project>/.kleene/skills/<name>/SKILL.md`, then `.claude/skills/`, `~/.config/kleene/skills/`, `~/.claude/skills/` |
+| Agents of your own | `<project>/.kleene/agents/<name>.md`, then `.claude/agents/`, `~/.config/kleene/agents/`, `~/.claude/agents/` |
+| Flows | `<project>/.kleene/flows/<name>.toml`, then `~/.config/kleene/flows/` |
+| Folders you trust | `~/.config/kleene/trusted.json` |
 | Memory | `~/.config/kleene/memory/` (yours), `<project>/.kleene/memory/` (the project's) |
-| Project state | `<project>/.kleene/`: sessions, memory, pictures shown to the model, the artist's tools' kept versions of files |
+| Project state | `<project>/.kleene/`: sessions, memory, worktrees, pictures shown to the model, the artist's tools' kept versions of files |
 | kleene's own MCP servers | on unless `KLEENE_NO_ART=1`, `KLEENE_NO_BROWSER=1` |
 | Model profile | `{"models": {"<model>": {"temperature": 0.7, "structured_output": true}}}` in a settings file |
 
-Add `.kleene/` to your project's `.gitignore`. Requests and relevant repository
+Add kleene's state to your project's `.gitignore`, and keep what you share in Git:
+
+```gitignore
+.kleene/*
+!.kleene/settings.json
+!.kleene/commands/
+!.kleene/skills/
+!.kleene/agents/
+!.kleene/flows/
+```
+
+A home folder (`~/.config/kleene`, `~/.claude`) is read only by a kleene without its own `KLEENE_CONFIG_DIR`. Requests and relevant repository
 context go to the endpoint you configure. `SLM_BASE_URL` and `SLM_MODEL` remain
 fallback names when the new variables are unset.
 

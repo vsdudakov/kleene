@@ -163,7 +163,11 @@ fn header(config: &Setup, inline: bool, tip: bool) -> Vec<Line> {
         let at = lines.len() - 1;
         lines.insert(
             at,
-            Line::styled("  Tip: add .kleene/ to .gitignore (kept conversations live there)", style::dim()),
+            Line::styled(
+                "  Tip: add .kleene/* to .gitignore (your conversations, pictures, worktrees), then \
+                 !.kleene/skills/ !.kleene/agents/ !.kleene/flows/ to share those",
+                style::dim(),
+            ),
         );
     }
     lines
@@ -172,7 +176,7 @@ fn header(config: &Setup, inline: bool, tip: bool) -> Vec<Line> {
 const TIP_SHOWN: &str = ".kleene/gitignore-tip-shown";
 
 /// The `.gitignore` tip is shown once per project, and only where git says
-/// it does not already ignore `.kleene/`. Nothing is written here: showing
+/// it does not already ignore the kept conversations, `.kleene/sessions/`. Nothing is written here: showing
 /// it is remembered by [`remember_tip`] once it is on the screen.
 fn tip_due(root: &Path) -> bool {
     tip_due_by("git", root)
@@ -184,11 +188,11 @@ fn tip_due_by(git: &str, root: &Path) -> bool {
     !shown && ignored_by(git, root) == Some(false)
 }
 
-/// Whether git ignores `.kleene` in `root`; `None` where git could not be
+/// Whether git ignores `.kleene/sessions/` in `root`; `None` where git could not be
 /// run at all (it is not installed), which says nothing of the rules.
 fn ignored_by(git: &str, root: &Path) -> Option<bool> {
     let status = std::process::Command::new(git)
-        .args(["check-ignore", "-q", ".kleene"])
+        .args(["check-ignore", "-q", ".kleene/sessions/"])
         .current_dir(root)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())

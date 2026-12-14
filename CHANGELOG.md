@@ -5,6 +5,21 @@ before 1.0 a minor version may change behaviour.
 
 ## Unreleased
 
+### Added
+
+- **Skills**, as Claude Code's: `<name>/SKILL.md` in `.kleene/skills/`, `.claude/skills/`, `~/.config/kleene/skills/`
+  or `~/.claude/skills/`. The agent reads one with its `skill` tool when the work is one it is for; you type
+  `/<name>`. `$ARGUMENTS`, `$N`, `${CLAUDE_SKILL_DIR}`, `disable-model-invocation`, `user-invocable`.
+- **Agents of your own**, as Claude Code's subagents: `<name>.md` in `.kleene/agents/` or `.claude/agents/` (and
+  your own folders), with `description`, `tools`, `disallowedTools`, `model`, `effort` and `skills`. The agent
+  starts one in the background when the work is one it is for.
+- **Flows of your own**: `.kleene/flows/<name>.toml`, a state machine whose states each give a task to an agent,
+  moving on by `next` or by the word the agent's report ends with. The agent runs one with its `flow` tool; you
+  type `/<name>` (ADR 0016).
+- **A folder you trust**: the first start in a folder asks whether you trust its files; a yes is kept for the
+  repository. Outside a Git repository kleene says that a change made through the shell has no history.
+- A Git worktree the agent makes goes in `.kleene/worktrees/<name>`, on a branch `worktree-<name>`.
+
 ### Removed
 
 - **The brief and the picture tools of `kleene art mcp`.** `asset_brief`, `asset_check`, `image_info`,

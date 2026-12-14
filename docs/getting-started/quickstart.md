@@ -31,8 +31,12 @@ kleene --help
 
 `/fix` and `/review` are messages to the agent in so many words; a review,
 a fix, a commit or a question are all asked for in plain words, in the terminal
-or with `kleene run`. Your own commands are Markdown files in
-`.kleene/commands/` ([Configuration](../guides/configuration.md)).
+or with `kleene run`. Your own commands, skills, agents and flows are files in
+`.kleene/commands/`, `.kleene/skills/`, `.kleene/agents/` and `.kleene/flows/`; Claude Code's `.claude/skills/`
+and `.claude/agents/` are read as they are ([Using kleene](../guides/using.md#skills)).
+
+On the first start in a folder kleene asks whether you trust it: it will read its files and use what the project
+sets up (its settings, hooks, MCP servers, commands). `kleene run` does not ask, and says so.
 
 ## Terminal controls
 

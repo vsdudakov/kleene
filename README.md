@@ -32,8 +32,15 @@ checks with kleene's tools until the work is done, and answers with what changed
   agent says what it did not do.
 - **Other programs' tools**, over MCP: your servers, and kleene's own: [your browser](#your-browser) and
   [an artist's tools](#an-artists-work).
+- **What you give it**, as files in `.kleene/` (and Claude Code's `.claude/`, read as written): skills
+  (`skills/<name>/SKILL.md`, instructions for one kind of work), agents of your own (`agents/<name>.md`, a role
+  with its instructions, tools and model), flows (`flows/<name>.toml`, a state machine that hands each step of the
+  work to an agent) and commands (`commands/<name>.md`). Each is typed as `/<name>` too.
+  [How →](docs/guides/using.md#skills)
 - **What it keeps**: the conversation (`/resume`), each turn's files (`/rewind`), a memory per project and one
-  of yours (`/remember`, `/memory`), and your own commands (`.kleene/commands/<name>.md`).
+  of yours (`/remember`, `/memory`).
+- **Where it works**: a folder you said you trust (asked on the first start in it); a Git worktree it makes goes in
+  `.kleene/worktrees/<name>`.
 
 ## An artist's work
 
