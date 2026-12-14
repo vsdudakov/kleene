@@ -14,8 +14,8 @@ before 1.0 a minor version may change behaviour.
   your own folders), with `description`, `tools`, `disallowedTools`, `model`, `effort` and `skills`. The agent
   starts one in the background when the work is one it is for.
 - **Flows of your own**: `.kleene/flows/<name>.toml`, a state machine whose states each give a task to an agent,
-  moving on by `next` or by the word the agent's report ends with. The agent runs one with its `flow` tool; you
-  type `/<name>` (ADR 0016).
+  moving on by `next` or by the word the agent's report ends with. Only you run one: `/flow` lists them,
+  `/flow <name> <input>` (or `/<name> <input>`, or `kleene run "/flow …"`) runs one (ADR 0016).
 - **A folder you trust**: the first start in a folder asks whether you trust its files; a yes is kept for the
   repository. Outside a Git repository kleene says that a change made through the shell has no history.
 - A Git worktree the agent makes goes in `.kleene/worktrees/<name>`, on a branch `worktree-<name>`.

@@ -20,7 +20,7 @@ flowchart TD
     MCP --> Art[kleene art mcp]
     MCP --> Yours[The person's servers]
     Agent --> Agents[Agents in the background, four at once: general, or one of the person's own]
-    Agent --> Flow[flow: a flow of the person's own, each step an agent in the background]
+    UI -->|/flow| Flow[A flow of the person's own: each step an agent in the background]
     Flow --> Agents
     Agents --> Gate
 ```
@@ -89,12 +89,12 @@ is judged part by part, and git's own options (`-C`, `-c`, `--git-dir`) do not h
 | `fetch` | A web page |
 | `start_agent`, `agent_result` | An agent in the background (with `agent`, one of the person's own); its report |
 | `skill` | A skill's instructions, when there are skills |
-| `flow` | A flow of the person's own run to its end, when there are flows |
 
 Skills, agents and flows of one's own are files the person or the project writes ([ADR 0016](https://github.com/vsdudakov/kleene/blob/main/docs/adr/0016-skills-agents-and-flows-of-ones-own.md)):
-`skills.rs`, `subagents.rs` and `flows.rs` read them, and each is offered as a tool only when there is one. A
-flow is no engine of its own: it starts background agents, one after another, and reads each report's last
-`NEXT:` line to choose the next state.
+`skills.rs`, `subagents.rs` and `flows.rs` read them; a skill and an agent are offered to the model only when
+there is one. A flow is run only by the person (`/flow <name> <input>`, `Command::Flow`, `Chat::flow`), as a turn of
+the main agent's place: it is no engine of its own, it starts background agents one after another and reads each
+report's last `NEXT:` line to choose the next state; the conversation then keeps what it did.
 
 Before a change, the file is kept as it was: `/rewind` puts back the files and the conversation of the turns
 from the one named on.

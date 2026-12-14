@@ -123,6 +123,16 @@ fn run(mut chat: Chat, channel: &Channel, queue: &Receiver<Command>) {
                 }
                 channel.busy.store(!next.is_empty(), Ordering::SeqCst);
             }
+            Command::Flow { args } => {
+                channel.busy.store(true, Ordering::SeqCst);
+                chat.flow(&args);
+                let mut said = channel.said.lock().unwrap_or_else(PoisonError::into_inner);
+                let unheard = std::mem::take(&mut *said);
+                if !unheard.is_empty() {
+                    next.push_back(unheard.join("\n\n"));
+                }
+                channel.busy.store(!next.is_empty(), Ordering::SeqCst);
+            }
             Command::SetEffort { effort } => {
                 chat.set_effort(effort);
                 channel.emit(chat.settings());

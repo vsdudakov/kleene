@@ -70,7 +70,12 @@ pub fn run(mut setup: Setup, messages: &[String], json: bool) -> io::Result<Turn
     let mut chat = Chat::new(setup, Arc::clone(&printer) as Arc<dyn Frontend>);
     let mut last = None;
     for message in messages {
-        let result = chat.say(message);
+        // (`/flow …` is the person's: run as they typed it, as in the terminal.)
+        let result =
+            match message.trim().strip_prefix("/flow").filter(|r| r.is_empty() || r.starts_with(char::is_whitespace)) {
+                Some(args) => chat.flow(args),
+                None => chat.say(message),
+            };
         let ends = result.status == Status::Failed || result.stop == Some(Stop::Cancelled);
         last = Some(result);
         if ends {

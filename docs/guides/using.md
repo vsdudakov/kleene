@@ -158,8 +158,9 @@ task = "Review the uncommitted fix of: {find}"
 on = { approved = "done", changes = "fix" }   # its report ends with `NEXT: approved` or `NEXT: changes`
 ```
 
-The agent runs one with its `flow` tool when the work is one it is for; you can type it: `/fix-bugs calc.py`. Each
-step is a background agent, shown under its number. In a task, `{input}` is what the flow was given, `{<state>}` the
+Only you run a flow; the agent is not offered them. `/flow` lists your flows; `/flow fix-bugs calc.py` (or
+`/fix-bugs calc.py`) runs one, also in `kleene run "/flow fix-bugs calc.py"`. Each step is a background agent,
+shown under its number; Esc stops the flow. Then the agent knows what the flow did, for your next message. In a task, `{input}` is what the flow was given, `{<state>}` the
 last report of that state, `{last}` the last report of all. A step's agent starts with its own skills. `done` ends
 the flow, and so does a 20th step. A flow file that is not right is named when kleene starts.
 

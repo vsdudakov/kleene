@@ -25,9 +25,10 @@ given to the one agent of ADR 0014 as a tool. None is a second engine.
   kleene's own, its tools only, its model and effort, and its skills' instructions.
 - A flow is `<name>.toml` in `.kleene/flows` or `~/.config/kleene/flows`
   ([`flows.rs`](../../crates/kleene-core/src/flows.rs)). Each state names an agent and a task. A transition is
-  `next`, or the word the agent ends its report with (`on`). The `flow` tool runs it, each step a background agent
-  of [`agents.rs`](../../crates/kleene-core/src/agents.rs), one after another, at most 20 steps. Another step's
-  report is put in a task marked as that agent's.
+  `next`, or the word the agent ends its report with (`on`). Only the person runs one (`/flow <name> <input>`):
+  the model is not offered flows, as the person decided. Each step is a background agent of
+  [`agents.rs`](../../crates/kleene-core/src/agents.rs), one after another, at most 20 steps. Another step's report
+  is put in a task marked as that agent's, and the conversation keeps what the flow did.
 
 What stays true: with no such file there is no such tool and nothing in the prompt, and kleene is as ADR 0014 left
 it.

@@ -192,6 +192,10 @@ pub enum Command {
     ListSessions,
     /// Reports the permission rules as a note.
     ShowPermissions,
+    /// `/flow`: the flows listed (no `args`), or `args` `<name> <input>`, that flow run ([`crate::chat::Chat::flow`]).
+    Flow {
+        args: String,
+    },
     Shutdown,
 }
 

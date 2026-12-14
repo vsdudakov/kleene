@@ -1,6 +1,7 @@
 //! Flows of one's own: a state machine, kept by the person or the project in `<name>.toml`, whose states each give
 //! a task to an agent (an agent of one's own, [`crate::subagents`], or the general one), and whose transitions
-//! follow from what that agent reports. The main agent runs one with the `flow` tool; the person types `/<name>`.
+//! follow from what that agent reports. Only the person runs one: `/flow` lists them, `/flow <name> <input>` runs
+//! one (and `/<name> <input>`); the model is not offered them.
 //!
 //! ```toml
 //! description = "Fix a bug: find its cause, fix it, have the fix reviewed"
@@ -27,10 +28,8 @@
 
 use crate::agents::Agents;
 use crate::events::Status;
-use crate::frontend::Frontend;
-use crate::tools::{Effect, Outcome, Place, Spec, Tool, View, object, text};
+use crate::interrupt::Interrupt;
 use serde::Deserialize;
-use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -181,82 +180,50 @@ fn next_of(state: &State, report: &str) -> Result<String, String> {
     }
 }
 
-/// `flow`: runs a flow of one's own to its end, each state's agent in the background, one after another.
-pub struct FlowTool {
-    pub flows: Vec<Flow>,
-    pub agents: Agents,
+/// The flows, one a line with what each is for: what `/flow` shows.
+pub fn listing(flows: &[Flow], wrong: &[String]) -> String {
+    // (Markdown, as an answer is shown: a list, and what is typed in code.)
+    let mut lines: Vec<String> = flows.iter().map(|f| format!("- `/flow {}`: {}", f.name, f.description)).collect();
+    lines.extend(wrong.iter().map(|w| format!("- Not a flow: `{w}`")));
+    let how = if flows.is_empty() {
+        "No flows: a flow is `.kleene/flows/<name>.toml` (or `~/.config/kleene/flows/<name>.toml`)."
+    } else {
+        "`/flow <name> <input>` runs one; only you run a flow."
+    };
+    if lines.is_empty() { how.to_string() } else { format!("{}\n\n{how}", lines.join("\n")) }
 }
 
-impl Tool for FlowTool {
-    fn spec(&self) -> Spec {
-        let listed: Vec<String> = self.flows.iter().map(|f| format!("`{}`: {}", f.name, f.description)).collect();
-        let names: Vec<&str> = self.flows.iter().map(|f| f.name.as_str()).collect();
-        Spec {
-            name: "flow".into(),
-            label: "Flow".into(),
-            description: format!(
-                "Run a flow the person or the project made: agents one after another, each on its step of the work, \
-                 to its end; you get each step's report. Run it when the work is one it is for, with everything \
-                 the work needs to be known as `input`. Flows: {}.",
-                listed.join("; ")
-            ),
-            parameters: object(
-                json!({"name": {"type": "string", "enum": names}, "input": {"type": "string"}}),
-                &["name", "input"],
-            ),
-            effect: Effect::Observe,
-            subject: Some("name".into()),
+/// Runs `flow` on `input` to its end, each step's agent in the background of `agents`, one after another, until
+/// `stop` is raised: the steps' reports, or why it stopped with the reports so far.
+pub fn run(flow: &Flow, input: &str, agents: &Agents, stop: &Interrupt) -> Result<String, String> {
+    let name = &flow.name;
+    let kinds: Vec<String> = agents.kinds().iter().map(|k| k.name.clone()).collect();
+    flow.check(&kinds).map_err(|why| format!("The flow `{name}` cannot run: {why}."))?;
+    let (mut at, mut reports, mut last, mut trail) = (flow.start.clone(), BTreeMap::new(), None::<String>, Vec::new());
+    for step in 0..=MOST_STEPS {
+        if at == DONE {
+            return Ok(format!("The flow `{name}` is done.\n\n{}", trail.join("\n\n")));
         }
-    }
-
-    fn call(&mut self, args: &Value, place: &Place, _: &dyn Frontend) -> Outcome {
-        let (name, input) = (text(args, "name").trim(), text(args, "input").trim());
-        let Some(flow) = self.flows.iter().find(|f| f.name == name) else {
-            let names: Vec<&str> = self.flows.iter().map(|f| f.name.as_str()).collect();
-            return Outcome::failed(format!("There is no flow `{name}`: there are {}.", names.join(", ")));
+        if step == MOST_STEPS {
+            break;
+        }
+        let state = &flow.states[&at];
+        let kind = state.agent.as_ref().and_then(|a| agents.kinds().iter().find(|k| &k.name == a));
+        let id = agents.start(&task_of(state, input, &reports, last.as_deref()), kind);
+        // (A step waits until its agent ends; the person's stop stops the step's agent too.)
+        let result = agents.result(id, true, Duration::from_hours(24), stop);
+        let Some(Ok(result)) = result.filter(|r| r.as_ref().is_ok_and(|r| r.status == Status::Done)) else {
+            agents.stop(id);
+            trail.push(format!("Step `{at}` (agent {id}) did not finish."));
+            return Err(format!("The flow `{name}` stopped at `{at}`.\n\n{}", trail.join("\n\n")));
         };
-        let kinds: Vec<String> = self.agents.kinds().iter().map(|k| k.name.clone()).collect();
-        if let Err(why) = flow.check(&kinds) {
-            return Outcome::failed(format!("The flow `{name}` cannot run: {why}."));
-        }
-        let (mut at, mut reports, mut last, mut trail) =
-            (flow.start.clone(), BTreeMap::new(), None::<String>, Vec::new());
-        for step in 0..=MOST_STEPS {
-            if at == DONE {
-                return Outcome::done(
-                    format!("The flow `{name}` is done.\n\n{}", trail.join("\n\n")),
-                    View::Summary(format!("Flow {name} done, {} steps", trail.len())),
-                );
-            }
-            if step == MOST_STEPS {
-                break;
-            }
-            let state = &flow.states[&at];
-            let kind = state.agent.as_ref().and_then(|a| self.agents.kinds().iter().find(|k| &k.name == a));
-            let id = self.agents.start(&task_of(state, input, &reports, last.as_deref()), kind);
-            // (A step waits as long as the turn may; the turn's stop stops the step's agent too.)
-            let longest = place.interrupt.remaining().unwrap_or(Duration::from_hours(2));
-            let result = self.agents.result(id, true, longest, &place.interrupt);
-            let Some(Ok(result)) = result.filter(|r| r.as_ref().is_ok_and(|r| r.status == Status::Done)) else {
-                self.agents.stop(id);
-                trail.push(format!("Step `{at}` (agent {id}) did not finish."));
-                return Outcome::failed(format!("The flow `{name}` stopped at `{at}`.\n\n{}", trail.join("\n\n")));
-            };
-            trail.push(format!("Step `{at}` (agent {id}):\n{}", result.answer));
-            reports.insert(at.clone(), result.answer.clone());
-            last = Some(at.clone());
-            at = match next_of(state, &result.answer) {
-                Ok(next) => next,
-                Err(why) => {
-                    return Outcome::failed(format!(
-                        "The flow `{name}` stopped after `{at}`: {why}.\n\n{}",
-                        trail.join("\n\n")
-                    ));
-                }
-            };
-        }
-        Outcome::failed(format!("The flow `{name}` went past {MOST_STEPS} steps.\n\n{}", trail.join("\n\n")))
+        trail.push(format!("Step `{at}` (agent {id}):\n{}", result.answer));
+        reports.insert(at.clone(), result.answer.clone());
+        last = Some(at.clone());
+        at = next_of(state, &result.answer)
+            .map_err(|why| format!("The flow `{name}` stopped after `{at}`: {why}.\n\n{}", trail.join("\n\n")))?;
     }
+    Err(format!("The flow `{name}` went past {MOST_STEPS} steps.\n\n{}", trail.join("\n\n")))
 }
 
 #[cfg(test)]
@@ -316,5 +283,9 @@ on = { approved = "done", changes = "fix" }
         assert_eq!(next_of(review, "NEXT: changes\n"), Ok("fix".into()));
         assert!(next_of(review, "no word").unwrap_err().contains("named nothing"));
         assert_eq!(next_of(&fix.states["find"], "anything"), Ok("fix".into()));
+        let listed = listing(&flows, &wrong);
+        assert!(listed.starts_with("- `/flow broken`: \n- `/flow fix`: Fix a bug\n- Not a flow: `"), "{listed}");
+        assert!(listed.ends_with("`/flow <name> <input>` runs one; only you run a flow."));
+        assert!(listing(&[], &[]).starts_with("No flows"));
     }
 }

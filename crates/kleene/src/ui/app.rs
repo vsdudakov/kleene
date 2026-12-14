@@ -94,11 +94,18 @@ pub struct App {
     model: String,
     /// The person's own commands: markdown in `.kleene/commands` and their kleene folder's `commands`.
     custom: Vec<crate::commands::CustomCommand>,
+    /// The person's flows, each with what it is for: `/<name>` runs one as `/flow <name>` does.
+    flows: Vec<(String, String)>,
 }
 
 impl App {
     pub fn new(agents: Agents, live: Live, mode: Mode, effort: Effort, root: std::path::PathBuf) -> App {
         let main = MAIN_ID;
+        let flows = kleene_core::flows::load(&crate::settings::flow_dirs(&root))
+            .0
+            .into_iter()
+            .map(|f| (f.name, f.description))
+            .collect();
         // (A skill the person may type is a command, and wins over a command of the same name, as in Claude Code.)
         let mut custom: Vec<crate::commands::CustomCommand> =
             kleene_core::skills::load(&crate::settings::skill_dirs(&root))
@@ -111,17 +118,6 @@ impl App {
                     skill: Some(skill),
                 })
                 .collect();
-        // (A flow is typed as `/<name>` too: the agent runs it with what follows as its input.)
-        for flow in kleene_core::flows::load(&crate::settings::flow_dirs(&root)).0 {
-            if !custom.iter().any(|c| c.name == flow.name) {
-                custom.push(crate::commands::CustomCommand {
-                    template: format!("Run the flow `{}` (the `flow` tool) with this input: $ARGUMENTS", flow.name),
-                    name: flow.name,
-                    description: flow.description,
-                    skill: None,
-                });
-            }
-        }
         for command in crate::commands::load(&crate::settings::command_dirs(&root)) {
             if !custom.iter().any(|c| c.name == command.name) {
                 custom.push(command);
@@ -156,6 +152,7 @@ impl App {
             voice_agent: None,
             model: String::new(),
             custom,
+            flows,
         }
     }
 
@@ -755,6 +752,12 @@ impl App {
                         .filter(|c| format!("/{}", c.name).starts_with(word))
                         .map(|c| (format!("/{}", c.name), c.description.clone())),
                 );
+                all.extend(
+                    self.flows
+                        .iter()
+                        .filter(|(name, _)| format!("/{name}").starts_with(word))
+                        .map(|(name, about)| (format!("/{name}"), format!("{:<26}flow: {about}", "<input>"))),
+                );
             }
             return all;
         }
@@ -821,10 +824,13 @@ impl App {
         Ok(())
     }
 
-    /// A typed `/name args` as the message of the person's own command `name`.
+    /// A typed `/name args` as the message of the person's own command `name`; a flow's name runs that flow.
     fn custom_command(&self, text: &str) -> Option<Command> {
         let rest = text.trim().strip_prefix('/')?;
         let (name, args) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+        if !self.custom.iter().any(|c| c.name == name) && self.flows.iter().any(|(f, _)| f == name) {
+            return Some(Command::Flow { args: format!("{name} {args}") });
+        }
         let task = self.custom.iter().find(|c| c.name == name)?.task(args);
         Some(Command::Start { task })
     }
@@ -943,7 +949,7 @@ impl App {
             return Ok(());
         }
         let starts_a_run = self.custom_command(&text).is_some()
-            || matches!(slash::parse(&text), None | Some(Parsed::Core(Command::Start { .. })));
+            || matches!(slash::parse(&text), None | Some(Parsed::Core(Command::Start { .. } | Command::Flow { .. })));
         if self.here().busy.is_some() && starts_a_run {
             // Shown above the input as queued; ↑ takes the last one back.
             self.here().queued.push(Queued { text, display, dictated: false });
@@ -983,6 +989,10 @@ impl App {
             ui.last_task.clone_from(&task);
             self.agents.run(&task);
         } else {
+            // (A flow runs in the main agent's place, whatever view it was typed in: shown as working until it ends.)
+            if matches!(command, Command::Flow { .. }) {
+                self.ui.entry(self.main).or_default().busy = Some(Busy::new());
+            }
             self.agents.send(command);
         }
         Ok(())

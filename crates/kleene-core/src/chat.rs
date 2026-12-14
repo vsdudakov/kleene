@@ -14,7 +14,7 @@ use crate::agent::Agent;
 use crate::agents::{Agents, Maker};
 use crate::budget::Budget;
 use crate::conversation::Conversation;
-use crate::events::{Event, Mode, Tone, TurnResult};
+use crate::events::{Event, Mode, Status, Tone, TurnResult};
 use crate::frontend::{Frontend, Tagged};
 use crate::gate::{Permissions, rules::Rules};
 use crate::hooks::Hooks;
@@ -188,14 +188,10 @@ impl Chat {
         chat
     }
 
-    /// A main agent: the core's tools, the chat's MCP tools, the background agents', the flows' and memory's.
+    /// A main agent: the core's tools, the chat's MCP tools, the background agents' and memory's.
     fn main_agent(&self) -> Agent {
         let mut tools = boxed(&self.served);
         tools.extend(self.agents.tools());
-        let (flows, _) = crate::flows::load(&self.setup.flow_dirs);
-        if !flows.is_empty() {
-            tools.push(Box::new(crate::flows::FlowTool { flows, agents: self.agents.clone() }));
-        }
         tools.extend(remember(self.memory.as_ref()));
         make_agent(&self.setup, &self.permissions, tools)
     }
@@ -402,6 +398,60 @@ impl Chat {
 
     pub fn agents(&self) -> &Agents {
         &self.agents
+    }
+
+    /// `/flow` as the person typed it, shown as a turn of the main agent: with no name, the flows listed; with a
+    /// name and an input, that flow run to its end, each step's agent in the background, one after another (Esc
+    /// stops it). Only the person runs a flow; the conversation keeps what it did, for the next message.
+    pub fn flow(&mut self, args: &str) -> TurnResult {
+        let (name, input) = args.trim().split_once(char::is_whitespace).unwrap_or((args.trim(), ""));
+        let interrupt = Interrupt::default();
+        *self.stop.lock().unwrap_or_else(PoisonError::into_inner) = interrupt.clone();
+        let frontend = Tagged::new(0, Arc::clone(&self.frontend));
+        let started = std::time::Instant::now();
+        let turn = format!("flow-{}", now());
+        frontend.emit(Event::TurnStarted { turn: turn.clone() });
+        let (flows, wrong) = crate::flows::load(&self.setup.flow_dirs);
+        let (ok, answer) = if name.is_empty() {
+            (true, crate::flows::listing(&flows, &wrong))
+        } else if let Some(flow) = flows.iter().find(|f| f.name == name) {
+            let title = format!("Flow({name})");
+            frontend.emit(Event::ToolStarted { title: title.clone() });
+            let ran = crate::flows::run(flow, input.trim(), &self.agents, &interrupt);
+            let view = tools::View::Summary(if ran.is_ok() { "Done".into() } else { "Stopped".into() });
+            frontend.emit(Event::ToolFinished { title, ok: ran.is_ok(), view });
+            let (ok, report) = match ran {
+                Ok(report) => (true, report),
+                Err(report) => (false, report),
+            };
+            let said = format!("/flow {name} {}", input.trim());
+            // (A turn of its own for /rewind: going back to before it takes its report out of the conversation. The
+            // files its agents changed are theirs, as a background agent's are.)
+            let messages = self.conversation.messages().len();
+            self.past.push(Past { said: said.clone(), messages, touched: BTreeMap::new() });
+            self.conversation.push_user(&format!(
+                "(I ran my flow `{name}` with the input: {}. What it did:)\n\n{report}",
+                input.trim()
+            ));
+            self.kept.title =
+                if self.kept.title.is_empty() { sessions::title_of(&said) } else { self.kept.title.clone() };
+            self.save();
+            (ok, report)
+        } else {
+            (false, format!("There is no flow `{name}`.\n\n{}", crate::flows::listing(&flows, &wrong)))
+        };
+        frontend.emit(Event::Answer { text: answer.clone() });
+        let result = TurnResult {
+            turn,
+            status: if ok { Status::Done } else { Status::Failed },
+            stop: None,
+            reason: (!ok).then(|| answer.lines().next().unwrap_or_default().to_string()),
+            answer,
+            files_changed: Vec::new(),
+            stats: crate::events::Stats { elapsed_ms: started.elapsed().as_millis() as u64, ..Default::default() },
+        };
+        frontend.emit(Event::TurnFinished { result: result.clone() });
+        result
     }
 
     /// Writes the conversation down after a turn, to be resumed.

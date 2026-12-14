@@ -134,6 +134,10 @@ pub enum Command {
         text: String,
         everywhere: bool,
     },
+    /// `/flow`: the flows listed, or `<name> <input>` run.
+    Flow {
+        args: String,
+    },
 }
 
 pub struct Agents {
@@ -232,6 +236,10 @@ impl Agents {
                 events::Command::Rewind { turn: turn.map(|n| n.saturating_sub(1)), code, chat }
             }
             Command::ShowMemory => events::Command::ShowMemory,
+            Command::Flow { args } => {
+                self.set(MAIN_ID, AgentStatus::Running);
+                events::Command::Flow { args }
+            }
             Command::Remember { text, everywhere } => events::Command::Remember { text, everywhere },
             Command::ListModels => return self.note(&models_note(&self.base_url, &self.model)),
             Command::Shell { command } => return self.run_shell(&command),
