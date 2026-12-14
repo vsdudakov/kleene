@@ -172,7 +172,16 @@ fn hidden_command(task: &Task, command: &str, dir: &Path, answer: Option<&str>) 
         cmd.env("ANSWER_FILE", file);
     }
     build_environment(&mut cmd, dir);
-    process::run(cmd, Duration::from_secs(task.timeout_secs), &Interrupt::default()).is_ok_and(|o| o.success())
+    let Ok(out) = process::run(cmd, Duration::from_secs(task.timeout_secs), &Interrupt::default()) else {
+        return false;
+    };
+    if !out.success() {
+        // (Which requirement failed: a failed grade is looked into, and the judgment alone does not say.)
+        let failed: Vec<&str> = out.text.lines().filter(|l| l.starts_with("FAIL")).collect();
+        let said = if failed.is_empty() { out.text.lines().rev().take(3).collect() } else { failed };
+        eprintln!("  {} grade: {}", task.id, said.join(" | "));
+    }
+    out.success()
 }
 
 /// Where a run's grading files live: beside its copy, never inside it.
