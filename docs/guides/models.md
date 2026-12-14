@@ -1,6 +1,6 @@
 ---
 title: Models
-description: Which model works: an OpenAI-compatible endpoint, Claude Code or Codex.
+description: "Which model works: Claude Code, Codex, OpenAI's API or your own OpenAI-compatible server."
 ---
 
 # Models

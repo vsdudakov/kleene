@@ -1,6 +1,6 @@
 ---
 title: Quick start
-description: Run kleene in a project: the terminal, headless commands, and what a first request does.
+description: "Run kleene in a project: the terminal, headless commands, and what a first request does."
 ---
 
 # Quick start
