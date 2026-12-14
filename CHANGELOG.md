@@ -2,6 +2,15 @@
 
 What changed for someone who uses kleene. Versions follow [semantic versioning](https://semver.org/).
 
+## 1.0.1
+
+- **The voice fetches what it needs**: `/voice` asks once, on a card, to download the speech recognition's model
+  (Whisper large-v3-turbo, 1.6 GB) and the voice that answers (220 MB), and shows how much has come; turned off
+  while it comes, the download stops. A model named by `KLEENE_WHISPER_MODEL` is the person's own and never
+  written over.
+- **The release does not wait on macOS**: each build adds its files to the release when done; apt and dnf are
+  updated from Linux's builds, Scoop from Windows's, and Homebrew from macOS's and Linux's.
+
 ## 1.0.0
 
 The first release: a coding agent in your terminal that also uses your browser.

@@ -7,6 +7,9 @@ name: Release
 #   Debian 12 and later. The apt and dnf repositories are vsdudakov/packages, served by GitHub Pages, signed.
 #   Windows: an .msi (Program Files, on the PATH) and a .zip, installed by Scoop (vsdudakov/scoop-bucket).
 #   Chrome: the extension as a .zip, to unpack and load.
+# Nothing waits on a system it does not need: each build adds its files to the release the moment it is done, and
+# each package manager is updated from the builds it installs (apt and dnf from Linux's, Scoop from Windows's,
+# Homebrew from macOS's and Linux's). A macOS runner long in GitHub's queue holds back Homebrew alone.
 # Secrets: PACKAGES_GPG_KEY (signs the .rpm and the repositories' indexes); PACKAGES_DEPLOY_KEY, TAP_DEPLOY_KEY and
 # SCOOP_DEPLOY_KEY (push to vsdudakov/packages, vsdudakov/homebrew-tap and vsdudakov/scoop-bucket).
 on:
@@ -36,18 +39,34 @@ defaults:
   run:
     shell: bash
 jobs:
-  # macOS and Windows: built on their own runners.
+  # The release, made first so each build adds its files to it when done (`--verify-tag`: only for a tag that is).
+  release:
+    name: Make the release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Make the release, unless it is there
+        if: ${{ !inputs.dry_run }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release view "$TAG" > /dev/null 2>&1 || gh release create "$TAG" --title "kleene $TAG" --generate-notes --verify-tag
+
+  # Windows and macOS: each on its own runners, and each a job of its own, so neither waits on the other.
   build:
     name: Build (${{ matrix.target }})
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { os: macos-26, target: aarch64-apple-darwin }
-          # (No Intel Mac: ONNX Runtime, which the voice runs on, is not built for it any more.)
           - { os: windows-2025, target: x86_64-pc-windows-msvc }
+    needs: release
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -102,6 +121,92 @@ jobs:
         env:
           TARGET: ${{ matrix.target }}
         run: target/"$TARGET"/release/kleene --version
+      - name: Add to the release
+        if: ${{ !inputs.dry_run }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release upload "$TAG" out/* --clobber
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kleene-${{ matrix.target }}
+          path: out/*
+          if-no-files-found: error
+          retention-days: 7
+
+  macos:
+    name: Build (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-26, target: aarch64-apple-darwin }
+          # (No Intel Mac: ONNX Runtime, which the voice runs on, is not built for it any more.)
+    needs: release
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.TAG }}
+          persist-credentials: false
+      - name: Install Rust
+        env:
+          TARGET: ${{ matrix.target }}
+        run: rustup toolchain install "$RUST" --profile minimal --target "$TARGET" --no-self-update
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: release-${{ matrix.target }}
+      - name: Build
+        env:
+          TARGET: ${{ matrix.target }}
+        run: cargo build --release --locked -p kleene --target "$TARGET"
+      - name: Install WiX, for the Windows installer
+        if: runner.os == 'Windows'
+        run: |
+          dotnet tool install --global wix --version 5.0.2
+          echo "$USERPROFILE/.dotnet/tools" >> "$GITHUB_PATH"
+      - name: Package
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
+          # (A ref of a dry run may hold a slash, `feature/x`: not a folder in a file's name.)
+          name="kleene-$(echo "$TAG" | tr '/' '-')-$TARGET"
+          case "$RUNNER_OS" in
+            Windows)
+              exe="target/$TARGET/release/kleene.exe"
+              wix build packaging/windows/kleene.wxs -arch x64 -d Version="$version" -d Exe="$exe" \
+                -d Icon=packaging/windows/kleene.ico -o "$name.msi"
+              mkdir "$name" && cp "$exe" README.md LICENSE "$name/"
+              7z a -tzip "$name.zip" "$name" > /dev/null
+              assets="$name.msi $name.zip"
+              ;;
+            macOS)
+              # (The program, signed ad hoc as Apple silicon needs: Homebrew installs it.)
+              mkdir "$name" && cp "target/$TARGET/release/kleene" README.md LICENSE "$name/"
+              codesign --force --sign - "$name/kleene"
+              tar -czf "$name.tar.gz" "$name"
+              assets="$name.tar.gz"
+              ;;
+          esac
+          mkdir -p out
+          for asset in $assets; do
+            if command -v sha256sum > /dev/null; then sha256sum "$asset" > "$asset.sha256"; else shasum -a 256 "$asset" > "$asset.sha256"; fi
+            mv "$asset" "$asset.sha256" out/
+          done
+      - name: The program starts
+        env:
+          TARGET: ${{ matrix.target }}
+        run: target/"$TARGET"/release/kleene --version
+      - name: Add to the release
+        if: ${{ !inputs.dry_run }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release upload "$TAG" out/* --clobber
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: kleene-${{ matrix.target }}
@@ -119,6 +224,7 @@ jobs:
         include:
           - { os: ubuntu-24.04, target: x86_64-unknown-linux-gnu }
           - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu }
+    needs: release
     runs-on: ${{ matrix.os }}
     container: almalinux:8
     timeout-minutes: 60
@@ -193,7 +299,9 @@ jobs:
   # architecture.
   deb:
     name: Pack the .deb (${{ matrix.target }})
-    needs: linux
+    permissions:
+      contents: write
+    needs: [release, linux]
     strategy:
       fail-fast: false
       matrix:
@@ -211,6 +319,10 @@ jobs:
         with:
           name: program-${{ matrix.target }}
           path: bin
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: kleene-${{ matrix.target }}
+          path: out
       - name: Pack
         env:
           ARCH: ${{ matrix.arch }}
@@ -222,6 +334,12 @@ jobs:
           deb="kleene_${version}_${ARCH}.deb"
           dpkg-deb --field "$deb" Depends
           mkdir -p out && sha256sum "$deb" > "$deb.sha256" && mv "$deb" "$deb.sha256" out/
+      - name: Add to the release
+        if: ${{ !inputs.dry_run }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release upload "$TAG" out/* --clobber
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: deb-${{ matrix.arch }}
@@ -231,7 +349,10 @@ jobs:
 
   extension:
     name: Pack the Chrome extension
+    needs: release
     runs-on: ubuntu-24.04
+    permissions:
+      contents: write
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -248,6 +369,12 @@ jobs:
           jq --arg v "$version" '.version = $v' extension/manifest.json > "work/$name/manifest.json"
           (cd work && zip -qr "../out/$name.zip" "$name")
           (cd out && sha256sum "$name.zip" > "$name.zip.sha256")
+      - name: Add to the release
+        if: ${{ !inputs.dry_run }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release upload "$TAG" out/* --clobber
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: kleene-extension
@@ -255,36 +382,11 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  publish:
-    name: Publish the release
-    needs: [build, linux, deb, extension]
+  # The apt and dnf repositories (vsdudakov/packages, on GitHub Pages): from Linux's builds alone.
+  apt-dnf:
+    name: Update apt and dnf
+    needs: [linux, deb]
     if: ${{ !inputs.dry_run }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          path: dist
-          pattern: '{kleene-*,deb-*}'
-          merge-multiple: true
-      - name: Create the release, or add to the one that is there
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          ls -l dist
-          if gh release view "$TAG" > /dev/null 2>&1; then
-            gh release upload "$TAG" dist/* --clobber
-          else
-            gh release create "$TAG" dist/* --title "kleene $TAG" --generate-notes --verify-tag
-          fi
-
-  # Where package managers find it: the apt and dnf repositories, and the Homebrew formula.
-  repositories:
-    name: Update apt, dnf and Homebrew
-    needs: publish
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -295,63 +397,105 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: dist
-          pattern: '{kleene-*,deb-*}'
+          pattern: '{kleene-*-linux-gnu,deb-*}'
           merge-multiple: true
-      - name: Install the tools
-        run: sudo apt-get update -q && sudo apt-get install -y -q apt-utils createrepo-c > /dev/null
-      - name: Import the signing key and the deploy keys
+      - name: Install the tools, and the signing key
         env:
           GPG_KEY: ${{ secrets.PACKAGES_GPG_KEY }}
-          PACKAGES_KEY: ${{ secrets.PACKAGES_DEPLOY_KEY }}
-          TAP_KEY: ${{ secrets.TAP_DEPLOY_KEY }}
-          SCOOP_KEY: ${{ secrets.SCOOP_DEPLOY_KEY }}
         run: |
+          sudo apt-get update -q && sudo apt-get install -y -q apt-utils createrepo-c > /dev/null
           echo "$GPG_KEY" | gpg --batch --import
           echo "FPR=$(gpg --list-secret-keys --with-colons | awk -F: '/^fpr/{print $10; exit}')" >> "$GITHUB_ENV"
-          mkdir -p ~/.ssh && chmod 700 ~/.ssh
-          echo "$PACKAGES_KEY" > ~/.ssh/packages && echo "$TAP_KEY" > ~/.ssh/tap && echo "$SCOOP_KEY" > ~/.ssh/scoop
-          chmod 600 ~/.ssh/packages ~/.ssh/tap ~/.ssh/scoop
-          ssh-keyscan -t ed25519 github.com >> ~/.ssh/known_hosts 2> /dev/null
-      - name: The apt and dnf repositories
+      - name: Push to vsdudakov/packages
+        env:
+          KEY: ${{ secrets.PACKAGES_DEPLOY_KEY }}
         run: |
-          GIT_SSH_COMMAND="ssh -i ~/.ssh/packages -o IdentitiesOnly=yes" \
-            git clone -q git@github.com:vsdudakov/packages.git packages
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          echo "$KEY" > ~/.ssh/deploy && chmod 600 ~/.ssh/deploy
+          ssh-keyscan -t ed25519 github.com >> ~/.ssh/known_hosts 2> /dev/null
+          export GIT_SSH_COMMAND="ssh -i ~/.ssh/deploy -o IdentitiesOnly=yes"
+          git clone -q git@github.com:vsdudakov/packages.git packages
           packaging/repos/update.sh "$PWD/packages" "$PWD/dist" "$FPR"
           cd packages
           git config user.name "kleene release" && git config user.email "kleene-release@users.noreply.github.com"
           # (A rerun that writes the same files has nothing to commit, and goes on.)
           git add -A && { git diff --cached --quiet || git commit -q -m "kleene $TAG"; }
-          GIT_SSH_COMMAND="ssh -i ~/.ssh/packages -o IdentitiesOnly=yes" git push -q origin HEAD
-      - name: The Homebrew formula
+          git push -q origin HEAD
+
+  # The Scoop manifest (vsdudakov/scoop-bucket): from Windows's build alone.
+  scoop-bucket:
+    name: Update Scoop
+    needs: build
+    if: ${{ !inputs.dry_run }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.TAG }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          pattern: 'kleene-x86_64-pc-windows-msvc'
+          merge-multiple: true
+      - name: Push to vsdudakov/scoop-bucket
+        env:
+          KEY: ${{ secrets.SCOOP_DEPLOY_KEY }}
         run: |
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          echo "$KEY" > ~/.ssh/deploy && chmod 600 ~/.ssh/deploy
+          ssh-keyscan -t ed25519 github.com >> ~/.ssh/known_hosts 2> /dev/null
+          export GIT_SSH_COMMAND="ssh -i ~/.ssh/deploy -o IdentitiesOnly=yes"
           version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
-          GIT_SSH_COMMAND="ssh -i ~/.ssh/tap -o IdentitiesOnly=yes" \
-            git clone -q git@github.com:vsdudakov/homebrew-tap.git tap
-          mkdir -p tap/Formula
-          packaging/homebrew/formula.sh "$TAG" "$version" dist > tap/Formula/kleene.rb
-          cd tap
-          git config user.name "kleene release" && git config user.email "kleene-release@users.noreply.github.com"
-          # (A rerun that writes the same files has nothing to commit, and goes on.)
-          git add -A && { git diff --cached --quiet || git commit -q -m "kleene $TAG"; }
-          GIT_SSH_COMMAND="ssh -i ~/.ssh/tap -o IdentitiesOnly=yes" git push -q origin HEAD
-      - name: The Scoop manifest
-        run: |
-          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
-          GIT_SSH_COMMAND="ssh -i ~/.ssh/scoop -o IdentitiesOnly=yes" \
-            git clone -q git@github.com:vsdudakov/scoop-bucket.git bucket
-          mkdir -p bucket/bucket
-          packaging/scoop/manifest.sh "$TAG" "$version" dist > bucket/bucket/kleene.json
+          git clone -q git@github.com:vsdudakov/scoop-bucket.git bucket
+          mkdir -p bucket/bucket && packaging/scoop/manifest.sh "$TAG" "$version" dist > bucket/bucket/kleene.json
           cd bucket
           git config user.name "kleene release" && git config user.email "kleene-release@users.noreply.github.com"
           # (A rerun that writes the same files has nothing to commit, and goes on.)
           git add -A && { git diff --cached --quiet || git commit -q -m "kleene $TAG"; }
-          GIT_SSH_COMMAND="ssh -i ~/.ssh/scoop -o IdentitiesOnly=yes" git push -q origin HEAD
+          git push -q origin HEAD
+
+  # The Homebrew formula (vsdudakov/homebrew-tap): from macOS's and Linux's builds, the ones it installs, once their
+  # files are in the release (Linux's are added by the .deb jobs).
+  homebrew-tap:
+    name: Update Homebrew
+    needs: [macos, linux, deb]
+    if: ${{ !inputs.dry_run }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.TAG }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          pattern: '{kleene-aarch64-apple-darwin,kleene-*-linux-gnu}'
+          merge-multiple: true
+      - name: Push to vsdudakov/homebrew-tap
+        env:
+          KEY: ${{ secrets.TAP_DEPLOY_KEY }}
+        run: |
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          echo "$KEY" > ~/.ssh/deploy && chmod 600 ~/.ssh/deploy
+          ssh-keyscan -t ed25519 github.com >> ~/.ssh/known_hosts 2> /dev/null
+          export GIT_SSH_COMMAND="ssh -i ~/.ssh/deploy -o IdentitiesOnly=yes"
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
+          git clone -q git@github.com:vsdudakov/homebrew-tap.git tap
+          mkdir -p tap/Formula && packaging/homebrew/formula.sh "$TAG" "$version" dist > tap/Formula/kleene.rb
+          cd tap
+          git config user.name "kleene release" && git config user.email "kleene-release@users.noreply.github.com"
+          # (A rerun that writes the same files has nothing to commit, and goes on.)
+          git add -A && { git diff --cached --quiet || git commit -q -m "kleene $TAG"; }
+          git push -q origin HEAD
 
   # Installed as a person installs it, from the repositories, on clean systems: the release is not done until
   # each of them installs and starts it.
   installs:
     name: Installs on ${{ matrix.system }}
-    needs: repositories
+    needs: apt-dnf
     strategy:
       fail-fast: false
       matrix:
@@ -392,7 +536,7 @@ jobs:
 
   brew:
     name: Installs with Homebrew on ${{ matrix.os }}
-    needs: repositories
+    needs: homebrew-tap
     strategy:
       fail-fast: false
       matrix:
@@ -408,7 +552,7 @@ jobs:
 
   scoop:
     name: Installs with Scoop on Windows
-    needs: repositories
+    needs: scoop-bucket
     runs-on: windows-2025
     timeout-minutes: 15
     defaults:

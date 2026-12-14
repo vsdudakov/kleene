@@ -10,7 +10,53 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-pub const MODEL_FROM: &str = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo.bin";
+/// The recognition's model, as whisper.cpp publishes it (at the revision this was made with), by its size and SHA-256.
+pub const MODEL: super::blue::File = super::blue::model(
+    "ggml-large-v3-turbo.bin",
+    "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-large-v3-turbo.bin",
+    1_624_555_275,
+    "1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69",
+);
+
+/// What of the recognition's model is still to be fetched to `model`, in bytes: none for a model of the person's own
+/// (`ours` false: `KLEENE_WHISPER_MODEL` names it), which is theirs to put there and never written over.
+pub fn missing(model: &Path, ours: bool) -> u64 {
+    let ours = ours && model.file_name().is_some_and(|n| n == MODEL.name());
+    match model.parent() {
+        Some(dir) if ours && !MODEL.kept(dir) => MODEL.size(),
+        _ => 0,
+    }
+}
+
+/// Whether kleene's recognition model is surely still to be fetched to `model`, by its size alone (quick: its
+/// checksum is taken when the voice starts): its size in bytes, else 0.
+pub fn absent(model: &Path, ours: bool) -> u64 {
+    let ours = ours && model.file_name().is_some_and(|n| n == MODEL.name());
+    match model.parent() {
+        Some(dir) if ours && !MODEL.present(dir) => MODEL.size(),
+        _ => 0,
+    }
+}
+
+/// Fetches kleene's recognition model to `model` if it is not there; `progress` is told how much has come (0 to 1),
+/// and the fetch stops when it answers false.
+///
+/// # Errors
+/// It could not be fetched, or it is not the one expected.
+pub fn fetch(model: &Path, progress: &mut dyn FnMut(f32) -> bool) -> Result<(), String> {
+    if missing(model, true) == 0 {
+        return Ok(());
+    }
+    MODEL.ensure(model.parent().unwrap_or(Path::new(".")), progress)
+}
+
+/// Whether whisper.cpp's server is on this computer, and how to get it if not.
+pub fn server() -> Result<(), String> {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let found = std::env::split_paths(&path)
+        .any(|dir| ["whisper-server", "whisper-server.exe"].iter().any(|n| dir.join(n).is_file()));
+    if found { Ok(()) } else { Err(format!("the voice needs whisper.cpp's whisper-server: {INSTALL}")) }
+}
 
 pub struct Hearing {
     server: Child,
@@ -80,7 +126,7 @@ impl Hearing {
     /// Starts the server with `model` and waits until it listens (its socket in `dir`).
     pub fn start(model: &Path, dir: &Path) -> Result<Hearing, String> {
         if !model.is_file() {
-            return Err(format!("no speech model: download {MODEL_FROM} to {}", model.display()));
+            return Err(format!("no speech model at {}", model.display()));
         }
         let socket = dir.join(format!("whisper-{}.sock", std::process::id()));
         let _ = std::fs::remove_file(&socket);
@@ -185,6 +231,18 @@ impl Drop for Hearing {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_model_is_fetched_by_kleene_only_where_it_is_kleene_s() {
+        let dir = tempfile::tempdir().unwrap();
+        let default = dir.path().join("ggml-large-v3-turbo.bin");
+        assert_eq!(missing(&default, true), MODEL.size(), "not there yet");
+        assert_eq!(missing(&default, false), 0, "named by the person: theirs, never written over");
+        assert_eq!(missing(&dir.path().join("my-own.bin"), true), 0);
+        assert_eq!(absent(&default, true), MODEL.size());
+        assert_eq!(absent(&default, false), 0);
+        assert!(MODEL.size() > 1_000_000_000 && MODEL.name() == "ggml-large-v3-turbo.bin");
+    }
 
     #[test]
     fn an_answer_s_body_is_read_with_its_length_or_in_chunks() {

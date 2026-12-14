@@ -9,17 +9,23 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 const MODEL: &str = "https://huggingface.co/notmax123/BlueV3-onnx/resolve/e9fbcd90b01e0f265c176ce00533bb14fc329944/";
+/// How many fetches this kleene began: each one's part file is its own.
+static FETCHES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// What a fetch stopped by its caller ends with.
+pub const STOPPED: &str = "stopped";
 const READER: &str = "https://bluetts.com/js/polyg2p/";
 
-/// A file: the name it is kept by, where it is published, its size and its SHA-256.
-struct File {
+/// A file: the name it is kept by, where it is published (a path under the voice's model or reader, or a URL of
+/// its own), its size and its SHA-256.
+pub struct File {
     name: &'static str,
     from: &'static str,
     size: u64,
     sha256: &'static str,
 }
 
-const fn model(name: &'static str, from: &'static str, size: u64, sha256: &'static str) -> File {
+pub const fn model(name: &'static str, from: &'static str, size: u64, sha256: &'static str) -> File {
     File { name, from, size, sha256 }
 }
 
@@ -58,7 +64,13 @@ pub const ENGLISH: &[&str] = &["en.lex", "en-large.g2p"];
 
 impl File {
     fn url(&self) -> String {
-        if self.from.is_empty() { format!("{READER}{}", self.name) } else { format!("{MODEL}{}", self.from) }
+        if self.from.starts_with("https://") || self.from.starts_with("http://") {
+            self.from.to_string()
+        } else if self.from.is_empty() {
+            format!("{READER}{}", self.name)
+        } else {
+            format!("{MODEL}{}", self.from)
+        }
     }
 
     fn sum(path: &Path) -> Option<String> {
@@ -69,7 +81,7 @@ impl File {
     }
 
     /// Whether the file in `dir` is this one. Its checksum is taken once: a mark beside it says it was right.
-    fn kept(&self, dir: &Path) -> bool {
+    pub fn kept(&self, dir: &Path) -> bool {
         let path = dir.join(self.name);
         if std::fs::metadata(&path).map(|m| m.len()).ok() != Some(self.size) {
             return false;
@@ -85,11 +97,19 @@ impl File {
         right
     }
 
-    fn fetch(&self, dir: &Path, got: &mut dyn FnMut(u64)) -> Result<(), String> {
-        let agent = ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(20)).build();
+    /// Fetches it into `dir`; `got` is told each part that came, and fetching stops (the file not kept) when it
+    /// answers false.
+    fn fetch(&self, dir: &Path, got: &mut dyn FnMut(u64) -> bool) -> Result<(), String> {
+        // (A transfer that stalls ends in half a minute: nothing waits on it for ever, and the voice turned off
+        // is not kept fetching.)
+        let agent = ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(20))
+            .timeout_read(Duration::from_secs(30))
+            .build();
         let answer = agent.get(&self.url()).call().map_err(|e| format!("{}: {e}", self.url()))?;
-        // (Its own: another kleene may be fetching the same file.)
-        let part = dir.join(format!("{}.{}.part", self.name, std::process::id()));
+        // (Its own: another kleene, or another start of the voice in this one, may be fetching the same file.)
+        let nth = FETCHES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let part = dir.join(format!("{}.{}-{nth}.part", self.name, std::process::id()));
         let mut out = std::fs::File::create(&part).map_err(|e| format!("{}: {e}", part.display()))?;
         let mut hash = Sha256::new();
         // (No more than the file is: an answer that goes on is not it.)
@@ -97,14 +117,25 @@ impl File {
         let mut buffer = vec![0u8; 1 << 16];
         let mut size = 0u64;
         loop {
-            let n = body.read(&mut buffer).map_err(|e| format!("{}: {e}", self.url()))?;
+            let n = match body.read(&mut buffer) {
+                Ok(n) => n,
+                Err(e) => {
+                    drop(out);
+                    let _ = std::fs::remove_file(&part);
+                    return Err(format!("{}: {e}", self.url()));
+                }
+            };
             if n == 0 {
                 break;
             }
             hash.update(&buffer[..n]);
             out.write_all(&buffer[..n]).map_err(|e| format!("{}: {e}", part.display()))?;
             size += n as u64;
-            got(n as u64);
+            if !got(n as u64) {
+                drop(out);
+                let _ = std::fs::remove_file(&part);
+                return Err(STOPPED.into());
+            }
         }
         let sum: String = hex(&hash.finalize());
         if size != self.size || sum != self.sha256 {
@@ -132,9 +163,49 @@ pub fn ensure(dir: &Path, progress: &mut dyn FnMut(f32)) -> Result<PathBuf, Stri
         file.fetch(dir, &mut |n| {
             got += n;
             progress(got as f32 / all as f32);
+            true
         })?;
     }
     Ok(dir.to_path_buf())
+}
+
+impl File {
+    /// This file in `dir`, fetched if it is not there; `progress` is told how much of it has come (0 to 1), and
+    /// fetching stops ([`STOPPED`]) when it answers false.
+    ///
+    /// # Errors
+    /// It could not be fetched, or it is not the one expected.
+    pub fn ensure(&self, dir: &Path, progress: &mut dyn FnMut(f32) -> bool) -> Result<(), String> {
+        if self.kept(dir) {
+            return Ok(());
+        }
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let mut got = 0u64;
+        #[allow(clippy::cast_precision_loss)]
+        self.fetch(dir, &mut |n| {
+            got += n;
+            progress(got as f32 / self.size as f32)
+        })
+    }
+
+    /// Whether a file of its size is in `dir`: no checksum taken, so it is quick; [`File::kept`] says it is right.
+    pub fn present(&self, dir: &Path) -> bool {
+        std::fs::metadata(dir.join(self.name)).is_ok_and(|m| m.len() == self.size)
+    }
+
+    pub fn size(&self) -> u64 {
+        self.size
+    }
+
+    pub fn name(&self) -> &'static str {
+        self.name
+    }
+}
+
+/// What is surely still to be fetched into `dir`, in bytes, by the files' sizes alone (quick: their checksums are
+/// taken when the voice starts, and a file found wrong then is fetched again).
+pub fn absent(dir: &Path) -> u64 {
+    FILES.iter().filter(|f| !f.present(dir)).map(|f| f.size).sum()
 }
 
 /// What is still to be fetched into `dir`, in bytes.
@@ -155,6 +226,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_fetch_stops_when_told_and_leaves_nothing() {
+        use std::io::{BufRead, BufReader};
+        let server = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = server.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let (mut asked, _) = server.accept().unwrap();
+            let mut request = BufReader::new(asked.try_clone().unwrap());
+            let mut line = String::new();
+            while request.read_line(&mut line).is_ok_and(|n| n > 2) {
+                line.clear();
+            }
+            let _ = asked.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n0123456789");
+            // (The rest never comes: a fetch that does not stop would wait here.)
+            std::thread::sleep(Duration::from_secs(30));
+        });
+        let tmp = tempfile::tempdir().unwrap();
+        let url: &'static str = Box::leak(format!("http://127.0.0.1:{port}/big.bin").into_boxed_str());
+        let file = model("big.bin", url, 1000, "0000000000000000000000000000000000000000000000000000000000000000");
+        assert_eq!(file.ensure(tmp.path(), &mut |_| false), Err(STOPPED.into()));
+        assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 0, "no part file left");
+        assert!(!file.present(tmp.path()) && absent(tmp.path()) > 0);
+    }
+
+    #[test]
     fn a_file_is_kept_only_if_it_is_the_one_expected() {
         let tmp = tempfile::tempdir().unwrap();
         let file = model("a.bin", "x/a.bin", 3, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
@@ -165,6 +260,8 @@ mod tests {
         assert!(file.kept(tmp.path()));
         assert!(tmp.path().join(".a.bin.ok").exists(), "its checksum is not taken again");
         assert!(file.url().ends_with("/x/a.bin") && file.url().starts_with("https://huggingface.co/"));
+        let own = model("b.bin", "https://example.org/b.bin", 3, file.sha256);
+        assert_eq!(own.url(), "https://example.org/b.bin", "a URL of its own is taken as it is");
         assert!(FILES.iter().all(|f| f.sha256.len() == 64 && f.size > 0));
         for name in RUSSIAN.iter().chain(ENGLISH) {
             assert!(FILES.iter().any(|f| f.name == *name), "{name}");

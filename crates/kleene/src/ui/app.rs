@@ -102,6 +102,8 @@ pub struct App {
     api_key: Option<kleene_core::model::Key>,
     /// The card that chooses the model, while it is open.
     picker: Option<ModelPicker>,
+    /// The card that asks to fetch the voice's models, while it is open.
+    voice_ask: Option<picker::Download>,
     /// The person's own commands: markdown in `.kleene/commands` and their kleene folder's `commands`.
     custom: Vec<crate::commands::CustomCommand>,
     /// The person's flows, each with what it is for: `/<name>` runs one as `/flow <name>` does.
@@ -172,6 +174,7 @@ impl App {
             base_url: String::new(),
             api_key: None,
             picker: None,
+            voice_ask: None,
             custom,
             flows,
             named_agents,
@@ -189,11 +192,24 @@ impl App {
             self.voice_turn = false;
             return self.say("Voice off.");
         }
+        let Some(setup) = self.voice_setup.clone() else { return Ok(()) };
+        let what = match voice::to_fetch(&setup) {
+            Ok(what) => what,
+            Err(why) => return self.say(&format!("Voice: {why}")),
+        };
+        if what.is_empty() {
+            self.start_voice();
+        } else {
+            self.voice_ask = Some(picker::Download::new(what, setup.dir.display().to_string()));
+        }
+        Ok(())
+    }
+
+    fn start_voice(&mut self) {
         if let Some(setup) = self.voice_setup.clone() {
             self.voice = Some(Voice::start(setup));
             self.flash("Starting the voice…");
         }
-        Ok(())
     }
 
     /// What the voice said since the last look; true when anything.
@@ -430,7 +446,7 @@ impl App {
             editor: &self.editor,
             busy: here.and_then(|u| u.busy.as_ref()),
             permission: here.and_then(|u| u.permission.as_ref()),
-            card: self.picker.as_ref().map(Ask::card),
+            card: self.picker.as_ref().map(Ask::card).or_else(|| self.voice_ask.as_ref().map(Ask::card)),
             person: here.and_then(|u| u.person.as_ref()).map(|(_, q)| q.as_str()),
             mode: self.mode,
             effort: here.and_then(|u| u.effort).unwrap_or(self.effort),
@@ -585,6 +601,20 @@ impl App {
         }
         if self.picker.is_some() {
             return self.on_picker_key(key);
+        }
+        if let Some(card) = &mut self.voice_ask {
+            match card.key(key) {
+                Outcome::Stay => {}
+                Outcome::Done(true) => {
+                    self.voice_ask = None;
+                    self.start_voice();
+                }
+                Outcome::Done(false) | Outcome::Cancel => {
+                    self.voice_ask = None;
+                    return self.say("The voice stays off: /voice asks again.");
+                }
+            }
+            return Ok(());
         }
         if self.ui.get(&self.view).is_some_and(|u| u.permission.is_some()) {
             self.on_permission_key(key);

@@ -42,9 +42,9 @@ While kleene speaks or works, only "stop", "cancel" and a question about how it 
 ## What it needs
 
 It needs whisper.cpp's `whisper-server` on the path (`brew install whisper-cpp`
-on macOS) and the model
-[`ggml-large-v3-turbo.bin`](https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo.bin)
-in `~/.cache/kleene/voice/` (or `KLEENE_WHISPER_MODEL`).
+on macOS) and the speech recognition's model, Whisper large-v3-turbo (1.6 GB): the first `/voice` asks to
+download it to `~/.cache/kleene/voice/`, with the voice's own model, and shows how much has come.
+`KLEENE_WHISPER_MODEL` names a model of your own instead, which kleene never downloads over.
 
 It speaks with a voice of its own: [BlueTTS](https://huggingface.co/notmax123/BlueV3-onnx) (MIT), Russian and
 English, run on your computer's processor (its model, 220 MB, is fetched once to `~/.cache/kleene/voice/blue/`).

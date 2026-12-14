@@ -275,6 +275,7 @@ pub fn voice() -> crate::voice::Setup {
     let dir = home.join(".cache/kleene/voice");
     crate::voice::Setup {
         model: variable("WHISPER_MODEL").map_or_else(|| dir.join("ggml-large-v3-turbo.bin"), PathBuf::from),
+        model_is_ours: variable("WHISPER_MODEL").is_none(),
         level: variable("VOICE_LEVEL").and_then(|l| l.trim().parse().ok()),
         print: match variable("VOICE") {
             Some(file) => std::fs::read_to_string(file).ok(),

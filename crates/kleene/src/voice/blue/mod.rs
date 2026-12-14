@@ -18,7 +18,7 @@ mod ziggurat;
 
 use std::path::Path;
 
-pub use files::missing;
+pub use files::{File, STOPPED, absent, missing, model};
 
 /// The voice, loaded: about three seconds, and 600 MB of memory.
 pub struct Voice {

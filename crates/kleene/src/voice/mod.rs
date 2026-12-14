@@ -28,11 +28,35 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use talk::{Out, Sound, Talk};
 
+/// What the voice still needs fetched before it can start (each part and its size, in bytes); an error when it
+/// cannot start at all, whisper.cpp's server not on this computer (said before anything is fetched for nothing).
+///
+/// # Errors
+/// No `whisper-server` on the PATH: how to get it.
+pub fn to_fetch(setup: &Setup) -> Result<Vec<(&'static str, u64)>, String> {
+    hear::server()?;
+    let mut what = Vec::new();
+    // (By size alone, here at the terminal: the checksums are taken on the voice's own thread when it starts.)
+    let recognition = hear::absent(&setup.model, setup.model_is_ours);
+    if recognition > 0 {
+        what.push(("speech recognition (Whisper large-v3-turbo)", recognition));
+    }
+    if setup.print.is_some() {
+        let speaking = blue::absent(&setup.dir.join("blue"));
+        if speaking > 0 {
+            what.push(("the voice that answers", speaking));
+        }
+    }
+    Ok(what)
+}
+
 /// Where the voice keeps what it needs.
 #[derive(Clone, Debug)]
 pub struct Setup {
     /// The recognition's model (`ggml-large-v3-turbo.bin`).
     pub model: PathBuf,
+    /// Whether it is kleene's (fetched by it when missing), not one the person named (`KLEENE_WHISPER_MODEL`).
+    pub model_is_ours: bool,
     /// Where the microphone's app is built and the sockets are.
     pub dir: PathBuf,
     /// Speech quieter than this (dB) is the room's; `None` learns the line from its user.
@@ -287,6 +311,24 @@ fn work(
     std::fs::create_dir_all(&setup.dir).map_err(|e| format!("{}: {e}", setup.dir.display()))?;
     log("building the microphone's app…");
     let app = ear::built(&setup.dir)?;
+    if hear::missing(&setup.model, setup.model_is_ours) > 0 {
+        log("fetching the speech recognition's model (1.6 GB, once)…");
+        let mut told = 0u32;
+        // (Turned off while it comes: the fetch stops, and so does the voice.)
+        let fetched = hear::fetch(&setup.model, &mut |part| {
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let tenth = (part * 10.0) as u32;
+            if tenth > told {
+                told = tenth;
+                log(&format!("the speech recognition's model: {}%", tenth * 10));
+            }
+            !closed.load(Ordering::SeqCst)
+        });
+        match fetched {
+            Err(why) if why == blue::STOPPED => return Ok(()),
+            other => other?,
+        }
+    }
     log("loading the recognition…");
     let mut hearing = hear::Hearing::start(&setup.model, &setup.dir)?;
     // (Turned off while the model loaded: the server is stopped here, and the microphone is not opened.)

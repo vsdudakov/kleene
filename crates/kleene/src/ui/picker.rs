@@ -264,6 +264,64 @@ impl Ask for Trust {
     }
 }
 
+/// The voice's models, not on this computer yet: whether to fetch them (once) and turn the voice on.
+pub struct Download {
+    /// What is to be fetched, and its size in bytes.
+    pub what: Vec<(&'static str, u64)>,
+    pub folder: String,
+    selected: usize,
+}
+
+impl Download {
+    pub fn new(what: Vec<(&'static str, u64)>, folder: String) -> Download {
+        Download { what, folder, selected: 0 }
+    }
+}
+
+/// A size as a person reads it: `1.6 GB`, `220 MB`.
+pub fn size(bytes: u64) -> String {
+    #[allow(clippy::cast_precision_loss)]
+    let bytes = bytes as f64;
+    if bytes >= 1e9 { format!("{:.1} GB", bytes / 1e9) } else { format!("{:.0} MB", (bytes / 1e6).max(1.0)) }
+}
+
+impl Ask for Download {
+    type Answer = bool;
+
+    fn card(&self) -> Card {
+        let all: u64 = self.what.iter().map(|(_, n)| n).sum();
+        let mut body: Vec<Line> =
+            self.what.iter().map(|(what, n)| Line::plain(format!("•  {what} — {}", size(*n)))).collect();
+        body.extend([
+            Line::default(),
+            Line::styled("They run on this computer: what you say is heard here and does not leave it.", style::dim()),
+        ]);
+        Card {
+            logo: true,
+            title: "Download the voice?".into(),
+            subtitle: format!("{} once, to {}", size(all), self.folder),
+            body,
+            choices: vec![Choice::new("Yes, download and turn the voice on", ""), Choice::new("No, not now", "")],
+            selected: self.selected,
+            keys: "↑↓ choose · ⏎ confirm · y yes · n or esc no".into(),
+            ..Card::default()
+        }
+    }
+
+    fn key(&mut self, key: KeyEvent) -> Outcome<bool> {
+        if arrows(&key, &mut self.selected, 2) {
+            return Outcome::Stay;
+        }
+        match (key.code, typed(&key)) {
+            (KeyCode::Enter, _) => Outcome::Done(self.selected == 0),
+            (_, Some('y' | 'Y' | 'д' | 'Д' | '1')) => Outcome::Done(true),
+            (KeyCode::Esc, _) | (_, Some('n' | 'N' | 'н' | 'Н' | '2')) => Outcome::Done(false),
+            _ if ctrl(&key, 'c') => Outcome::Done(false),
+            _ => Outcome::Stay,
+        }
+    }
+}
+
 /// The model chosen: its name, and for a model of an API its endpoint and key.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Picked {
@@ -686,6 +744,23 @@ mod tests {
             key_of: Box::new(|url| (url == crate::settings::OPENAI_URL).then(|| Key("sk-kept-0123456789".into()))),
             installed,
         }
+    }
+
+    #[test]
+    fn the_voice_is_fetched_only_when_said_and_its_size_is_told() {
+        let card =
+            || Download::new(vec![("speech recognition", 1_624_555_275), ("the voice", 219_869_499)], "/c".into());
+        let shown = card().card();
+        assert!(shown.subtitle.starts_with("1.8 GB once"), "{}", shown.subtitle);
+        assert!(shown.body.iter().any(|l| l.text().contains("speech recognition — 1.6 GB")));
+        assert!(shown.body.iter().any(|l| l.text().contains("the voice — 220 MB")));
+        assert_eq!(card().key(press(KeyCode::Enter)), Outcome::Done(true));
+        assert_eq!(card().key(press(KeyCode::Char('д'))), Outcome::Done(true));
+        assert_eq!(card().key(press(KeyCode::Esc)), Outcome::Done(false));
+        let mut no = card();
+        assert_eq!(no.key(press(KeyCode::Down)), Outcome::Stay);
+        assert_eq!(no.key(press(KeyCode::Enter)), Outcome::Done(false));
+        assert_eq!(size(500_000), "1 MB");
     }
 
     #[test]
