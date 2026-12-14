@@ -1,0 +1,24 @@
+<!-- The Windows installer: kleene.exe in Program Files\kleene, that folder on the PATH (a new terminal finds
+     `kleene`), and kleene in Apps & features to remove it. Built with WiX 5: see the release workflow. -->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="Kleene" Manufacturer="Kleene" Version="$(var.Version)"
+           UpgradeCode="6E0C3D52-3F0B-4C49-9C35-8E4C2B1A7D11" Scope="perMachine">
+    <MajorUpgrade DowngradeErrorMessage="A newer kleene is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+    <Icon Id="kleene.ico" SourceFile="$(var.Icon)" />
+    <Property Id="ARPPRODUCTICON" Value="kleene.ico" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/vsdudakov/kleene" />
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="kleene">
+        <Component Id="Program">
+          <File Id="KleeneExe" Source="$(var.Exe)" Name="kleene.exe" KeyPath="yes" />
+          <Environment Id="PathEntry" Name="PATH" Value="[INSTALLFOLDER]" Part="last" Action="set"
+                       System="yes" Permanent="no" />
+        </Component>
+      </Directory>
+    </StandardDirectory>
+    <Feature Id="Main">
+      <ComponentRef Id="Program" />
+    </Feature>
+  </Package>
+</Wix>

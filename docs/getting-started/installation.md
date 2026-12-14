@@ -35,17 +35,26 @@ Download from the [releases page](https://github.com/vsdudakov/kleene/releases):
 
 | System | File | Then |
 | --- | --- | --- |
-| macOS (Apple silicon) | `kleene-<version>-aarch64-apple-darwin.dmg` | Open the image, right-click **Install kleene.command** and choose **Open** |
-| Windows | `kleene-<version>-x86_64-pc-windows-msvc.exe` | Rename it `kleene.exe` and put it on your path |
-| Linux (x86-64, arm64) | `kleene-<version>-<target>` | `chmod +x` it, rename it `kleene`, put it on your path |
+| macOS (Apple silicon) | `kleene-<version>-aarch64-apple-darwin.dmg` | Open it and drag **Kleene** to **Applications**; open Kleene once |
+| Windows | `kleene-<version>-x86_64-pc-windows-msvc.msi` | Run it: kleene goes to `Program Files\kleene`, on the PATH; open a new terminal |
+| Ubuntu, Debian (x86-64, arm64) | `kleene_<version>_amd64.deb`, `kleene_<version>_arm64.deb` | `sudo apt install ./kleene_<version>_<arch>.deb` |
+| Any Linux (x86-64, arm64) | `kleene-<version>-<target>.tar.gz` | Unpack it and put `kleene` on your path |
 
-Each file has its SHA-256 beside it. There is no build for Intel Macs: the voice's runtime (ONNX Runtime) is not made for them any more.
+Windows also has a `.zip` of `kleene.exe`, to put on the path by hand. Each file has its SHA-256 beside it. There is
+no build for Intel Macs: the voice's runtime (ONNX Runtime) is not made for them any more.
+
+kleene works in a terminal. Opening **Kleene** on macOS opens Terminal, where `kleene` is ready: the first time it
+puts it on your PATH (a link in `/usr/local/bin` to the program in the app, asking your password if that folder
+needs it), and says so if another `kleene` comes first on your PATH. Then, in a terminal: `cd` to a project and
+`kleene`.
 
 !!! note "macOS: an unidentified developer"
-    kleene is not signed with an Apple developer certificate, so macOS asks before it runs the installer.
-    Right-click **Install kleene.command** and choose **Open**; or, after a refusal, allow it in
-    *System Settings → Privacy & Security → Open Anyway*. The installer copies `kleene` to
-    `/usr/local/bin` and takes the download's quarantine mark off it.
+    kleene is not signed with an Apple developer certificate, so macOS asks the first time you open Kleene:
+    right-click it in Applications and choose **Open**; or, after a refusal, allow it in
+    *System Settings → Privacy & Security → Open Anyway*.
+
+!!! note "Windows: SmartScreen"
+    The installer is not signed either: in *Windows protected your PC*, choose **More info → Run anyway**.
 
 ## What it needs
 

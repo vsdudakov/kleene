@@ -10,7 +10,7 @@ talk to it by voice, so your hands stay on your work.**
 
 📖 **Documentation: [vsdudakov.github.io/kleene](https://vsdudakov.github.io/kleene/)**
 
-**Install:** download for [macOS (.dmg), Windows (.exe) or Linux](https://github.com/vsdudakov/kleene/releases/latest)
+**Install:** download for [macOS (.dmg: drag Kleene to Applications), Windows (.msi) or Linux (.deb, .tar.gz)](https://github.com/vsdudakov/kleene/releases/latest)
 ([how](https://vsdudakov.github.io/kleene/getting-started/installation/)), or build it:
 
 ```sh

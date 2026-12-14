@@ -1,15 +1,23 @@
 name: Release
-# Builds kleene for every system it runs on and publishes the archives as a
-# GitHub release: on a pushed tag `v*`, or by hand for a tag that exists.
+# Builds kleene for every system it runs on, packed as each system installs a program, and publishes them as a
+# GitHub release: on a pushed tag `v*`, or by hand for a tag that exists. By hand with `dry_run`, it builds and
+# packs (any ref, e.g. main) and publishes nothing: the packages are the run's artifacts.
+#   macOS: a .dmg with Kleene.app to drag to Applications.  Linux: a .deb and a .tar.gz.
+#   Windows: an .msi (Program Files, on the PATH) and a .zip.
 on:
   push:
     tags: ['v*']
   workflow_dispatch:
     inputs:
       tag:
-        description: The tag to build and release (it must exist), e.g. v0.1.0
+        description: The tag to build and release (it must exist), e.g. v0.1.0; with dry_run, any ref
         required: true
         type: string
+      dry_run:
+        description: Build and pack only; publish nothing
+        required: false
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -54,47 +62,53 @@ jobs:
         env:
           TARGET: ${{ matrix.target }}
         run: cargo build --release --locked -p kleene --target "$TARGET"
+      - name: Install WiX, for the Windows installer
+        if: runner.os == 'Windows'
+        run: |
+          dotnet tool install --global wix --version 5.0.2
+          echo "$USERPROFILE/.dotnet/tools" >> "$GITHUB_PATH"
       - name: Package
         env:
           TARGET: ${{ matrix.target }}
         run: |
-          # What a person downloads and runs: a disk image on macOS, the program itself elsewhere.
-          name="kleene-$TAG-$TARGET"
+          # What a person downloads, as their system installs a program; each with its SHA-256 beside it.
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
+          # (A ref of a dry run may hold a slash, `feature/x`: not a folder in a file's name.)
+          name="kleene-$(echo "$TAG" | tr '/' '-')-$TARGET"
           case "$RUNNER_OS" in
             Windows)
-              asset="$name.exe"
-              cp "target/$TARGET/release/kleene.exe" "$asset"
+              exe="target/$TARGET/release/kleene.exe"
+              wix build packaging/windows/kleene.wxs -arch x64 -d Version="$version" -d Exe="$exe" \
+                -d Icon=packaging/windows/kleene.ico -o "$name.msi"
+              mkdir "$name" && cp "$exe" README.md LICENSE "$name/"
+              7z a -tzip "$name.zip" "$name" > /dev/null
+              assets="$name.msi $name.zip"
               ;;
             macOS)
-              asset="$name.dmg"
-              mkdir image
-              cp "target/$TARGET/release/kleene" image/kleene
-              # Not signed by a developer certificate: signed ad hoc, which Apple silicon needs to run it at all.
-              codesign --force --sign - image/kleene
-              cp scripts/macos-install.command "image/Install kleene.command"
-              cp README.md LICENSE image/
-              hdiutil create -volname "Kleene $TAG" -srcfolder image -format UDZO -ov "$asset"
+              packaging/macos/build-dmg.sh "target/$TARGET/release/kleene" "$version" "$name.dmg"
+              assets="$name.dmg"
               ;;
             *)
-              asset="$name"
-              cp "target/$TARGET/release/kleene" "$asset"
-              chmod +x "$asset"
+              case "$TARGET" in aarch64-*) arch=arm64 ;; *) arch=amd64 ;; esac
+              packaging/linux/build.sh "target/$TARGET/release/kleene" "$version" "$arch" "$name"
+              assets="kleene_${version}_${arch}.deb $name.tar.gz"
               ;;
           esac
-          if command -v sha256sum > /dev/null; then
-            sha256sum "$asset" > "$asset.sha256"
-          else
-            shasum -a 256 "$asset" > "$asset.sha256"
-          fi
+          mkdir -p out
+          for asset in $assets; do
+            if command -v sha256sum > /dev/null; then sha256sum "$asset" > "$asset.sha256"; else shasum -a 256 "$asset" > "$asset.sha256"; fi
+            mv "$asset" "$asset.sha256" out/
+          done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: kleene-${{ matrix.target }}
-          path: kleene-v*
+          path: out/*
           if-no-files-found: error
           retention-days: 7
   publish:
     name: Publish the release
     needs: build
+    if: ${{ !inputs.dry_run }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:

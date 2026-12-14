@@ -3,6 +3,15 @@
 What changed for someone who uses kleene. Versions follow [semantic versioning](https://semver.org/);
 before 1.0 a minor version may change behaviour.
 
+## Unreleased
+
+### Changed
+
+- **Each system's own way to install.** macOS: a disk image with **Kleene.app** to drag to Applications (opening it
+  opens Terminal with `kleene` on the PATH), with an icon. Windows: an `.msi` that puts kleene in Program Files and
+  on the PATH, and a `.zip`. Linux: a `.deb` (`sudo apt install ./kleene_<version>_<arch>.deb`) and a `.tar.gz`.
+  The release workflow builds and packs without publishing with `dry_run`.
+
 ## 0.2.0
 
 ### Added
