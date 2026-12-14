@@ -44,18 +44,33 @@ impl Tool for Shell {
             return read_all(&paths, place);
         }
         let timeout = args.get("timeout").and_then(Value::as_u64).map_or(USUAL, Duration::from_secs).min(LONGEST);
+        // (A pipe fails when a command in it fails, not only its last: `blender … | tail` that ended in a
+        // traceback said exit 0, and the model took the work for done. A shell without `pipefail` runs it as it is.)
+        let piped = format!("(set -o pipefail) 2>/dev/null && set -o pipefail\n{command}");
         let cmd = match &self.sandbox {
-            Some(sandbox) => sandbox.shell(command, &place.root),
-            None => process::shell(command, &place.root),
+            Some(sandbox) => sandbox.shell(&piped, &place.root),
+            None => process::shell(&piped, &place.root),
         };
         let out = match process::run(cmd, timeout, &place.interrupt) {
             Ok(out) => out,
             Err(e) => return Outcome::failed(format!("Could not run it: {e}")),
         };
         let body = out.text.trim_end();
-        let for_model = format!("{}\n({})", if body.is_empty() { "(no output)" } else { body }, out.status());
+        // (141: a command was stopped because the one reading from it had read what it needed, as `head` does.
+        // Not a failure of the work, unless a command joined to it by `&&` was skipped for it.)
+        let reader_stopped = out.ended == process::Ended::Exited(141);
+        let status = if reader_stopped {
+            "exit code 141: a command wrote into a pipe whose reader had stopped, as `head` does; a command joined \
+             to it with `&&` did not run"
+                .to_string()
+        } else {
+            out.status()
+        };
+        let for_model = format!("{}\n({status})", if body.is_empty() { "(no output)" } else { body });
         let view = View::Lines(out.text.lines().map(String::from).collect());
-        Outcome { ok: out.success(), refused: false, for_model, view }
+        let piped = command.replace("||", "").contains('|');
+        let ok = out.success() || (reader_stopped && piped && !command.contains("&&"));
+        Outcome { ok, refused: false, for_model, view }
     }
 }
 
@@ -118,5 +133,33 @@ mod tests {
         );
         let piped = shell.call(&json!({"command": "cat b.txt | wc -l"}), &place, &crate::frontend::Nobody);
         assert!(piped.for_model.trim_start().starts_with('2'), "{}", piped.for_model);
+    }
+
+    #[test]
+    fn a_pipe_fails_when_a_command_in_it_fails_and_not_when_its_reader_stops_early() {
+        let tmp = tempfile::tempdir().unwrap();
+        let place = Place {
+            root: tmp.path().into(),
+            interrupt: Interrupt::default(),
+            budget: Budget::default(),
+            model: String::new(),
+            effort: crate::model::Effort::Medium,
+            request: String::new(),
+        };
+        let mut shell = Shell { sandbox: None };
+        let mut run = |command: &str| shell.call(&json!({ "command": command }), &place, &crate::frontend::Nobody);
+        assert!(run("printf 'a\\nb\\n' | grep a | wc -l").ok);
+        // (A shell without `pipefail`, as dash, runs the command as it is: the status is the pipe's last.)
+        if !process::run(process::shell("(set -o pipefail) 2>/dev/null", tmp.path()), USUAL, &Interrupt::default())
+            .is_ok_and(|out| out.success())
+        {
+            return;
+        }
+        let failed = run("sh -c 'echo Traceback; exit 1' | tail -1");
+        assert!(!failed.ok && failed.for_model.ends_with("(exit code 1)"), "{}", failed.for_model);
+        assert!(run("yes | head -1").ok);
+        assert!(!run("sh -c 'kill -PIPE $$'").ok, "141 with no pipe is a command that died");
+        let skipped = run("yes | head -1 && echo next");
+        assert!(!skipped.ok && !skipped.for_model.contains("next") && skipped.for_model.contains("did not run"));
     }
 }
