@@ -28,13 +28,17 @@ fn target(dest: &str) -> String {
     }
     let under = |dir: Option<std::path::PathBuf>| {
         let dir = dir?.to_string_lossy().trim_end_matches('/').to_string();
-        path.strip_prefix(&dir)?.strip_prefix('/').map(str::to_string)
+        let rest = path.strip_prefix(&dir)?;
+        match rest.strip_prefix('/') {
+            Some(rel) => Some(rel.to_string()),
+            None => rest.is_empty().then(String::new),
+        }
     };
     if let Some(rel) = under(std::env::current_dir().ok()) {
-        return rel;
+        return if rel.is_empty() { ".".into() } else { rel };
     }
     if let Some(rel) = under(std::env::var_os("HOME").map(Into::into)) {
-        return format!("~/{rel}");
+        return if rel.is_empty() { "~".into() } else { format!("~/{rel}") };
     }
     path.to_string()
 }
@@ -287,6 +291,8 @@ mod tests {
             ["See Classifier (src/ivr.py:212) · CI job (https://ci.example/1) · https://a.example · x.rs"]
         );
         assert_eq!(target("file:///elsewhere/a.rs:3"), "/elsewhere/a.rs:3");
+        assert_eq!(target(&format!("{}/", here.display())), ".");
+        assert_eq!(target(&here.display().to_string()), ".");
     }
 
     #[test]
