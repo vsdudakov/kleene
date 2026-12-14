@@ -16,8 +16,10 @@ talk to it by voice, so your hands stay on your work.**
 Kleene is one agent in one loop: the model reads, runs, edits and checks with kleene's tools until the work is
 done. Around it, kleene keeps what matters to the person: a gate that every change and command passes, agents
 that work in the background, a memory, each turn's files to go back to, and tools of other programs over MCP.
-Kleene once ran its work as state machines; an A/B on its bench showed they did not help, and the agent alone
-is what it is now ([ADR 0014](https://github.com/vsdudakov/kleene/blob/main/docs/adr/0014-no-workflows-the-agent-alone.md)).
+Kleene once ran its work as built-in state machines; an A/B on its bench showed they did not help, and the agent
+alone is what it is now ([ADR 0014](https://github.com/vsdudakov/kleene/blob/main/docs/adr/0014-no-workflows-the-agent-alone.md)).
+What you give it is yours: skills, agents and flows of your own, as files
+([ADR 0016](https://github.com/vsdudakov/kleene/blob/main/docs/adr/0016-skills-agents-and-flows-of-ones-own.md)).
 
 <div class="kleene-term"><span class="k-accent">⎛ █ ▄▀ ⎞✱</span>  <span class="k-soft">kleene</span> <span class="k-dim">· claude:sonnet · auto</span>
 <span class="k-accent">⎜ █▀▄  ⎟</span>   <span class="k-dim">~/projects/shop</span>
@@ -37,6 +39,11 @@ is what it is now ([ADR 0014](https://github.com/vsdudakov/kleene/blob/main/docs
 
 - **One agent, as in Claude Code and Codex.** `read`, `edit`, `write`, `glob`, `grep`, `shell`, a task list,
   and agents of its own in the background (four at once). [Quick start →](getting-started/quickstart.md)
+- **Skills, agents and flows of your own.** Claude Code's skills (`SKILL.md`) and subagents (`agents/<name>.md`)
+  work as written: the agent reads a skill or gives work to an agent of yours when the work is one it is for, or
+  when you name it (`/<skill>`, `@<agent>`). A flow (`.kleene/flows/<name>.toml`) is a state machine of yours that
+  hands each step to an agent; only you run one (`/flow`). [Working with kleene →](guides/using.md#skills)
+- **A folder you trust.** The first start in a folder asks whether you trust its files, as Claude Code does.
 - **A gate you set.** Your `allow` and `deny` rules, your hooks, and the mode (ask, auto, plan, accept edits).
   A push or a post is asked about unless a rule of yours allows it; only your "no" or Esc stops a turn.
   [Configuration →](guides/configuration.md)

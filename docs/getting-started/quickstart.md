@@ -64,6 +64,9 @@ The keys are Claude Code's.
 | Ctrl+C, Ctrl+D | Clear, interrupt or exit; Ctrl+D with text deletes forward |
 | `/resume`, `/rewind [n] [code\|chat]` | Resume a session, or go back to before a turn (its files, the conversation, or both) |
 | `/bg <task>`, `/agents` | Start an agent in the background; list the agents |
+| `@<agent> <task>` | Give the work to an agent of yours (`@` offers them, then files) |
+| `/<skill> [args]`, `/<command> [args]` | Run a skill or a command of yours |
+| `/flow`, `/flow <name> <input>` | List your flows; run one (`/<name> <input>` too) |
 | `/memory`, `/remember [--me] <text>` | Show the memory; keep a line for this project (`--me`: for you, in every project) |
 | `/permissions` | Show the saved allow and deny rules |
 | `/effort max` | Set the effort, for the agent and every agent it starts |

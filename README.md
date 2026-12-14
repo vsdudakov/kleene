@@ -104,7 +104,7 @@ kleene voice say 'The tests pass.' --out hello.wav
 
 In the terminal: `/help` for commands, `/model` to switch models, `/fix` and `/review` as short requests,
 `/bg` for an agent in the background (Ctrl+B sends the turn at work there), `/rewind` (or Esc Esc) to go back to
-before a turn. Changes and commands go ahead without asking; start with `--ask` to be asked first.
+before a turn, `/<skill>` and `@<agent>` for your own skills and agents, `/flow` for your flows. Changes and commands go ahead without asking; start with `--ask` to be asked first.
 
 ## More
 
@@ -112,6 +112,7 @@ before a turn. Changes and commands go ahead without asking; start with `--ask` 
 | --- | --- |
 | [Installation](https://vsdudakov.github.io/kleene/getting-started/installation/) | From source or a release; what each system needs |
 | [Quick start](https://vsdudakov.github.io/kleene/getting-started/quickstart/) | Commands and terminal controls |
+| [Working with kleene](https://vsdudakov.github.io/kleene/guides/using/) | A trusted folder, worktrees, skills, agents and flows of your own |
 | [An artist's work](https://vsdudakov.github.io/kleene/guides/artist/) | What is measured, and the tools |
 | [MCP clients](https://vsdudakov.github.io/kleene/guides/mcp/) | Connecting services |
 | [Benchmarks](https://vsdudakov.github.io/kleene/guides/benchmarks/) | `kleene-bench`: coding and artist suites |
@@ -120,7 +121,7 @@ before a turn. Changes and commands go ahead without asking; start with `--ask` 
 
 ## Status
 
-Early development, version 0.1. Models are not bundled. Tested on macOS and Linux; built, not tested, on
+Early development, version 0.2. Models are not bundled. Tested on macOS and Linux; built, not tested, on
 Windows. Open work is in [TASKS.md](TASKS.md), changes in [CHANGELOG.md](CHANGELOG.md).
 
 ## Development
