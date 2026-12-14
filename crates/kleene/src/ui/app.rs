@@ -1159,6 +1159,7 @@ mod tests {
             memory: None,
             alone: false,
             skill_dirs: Vec::new(),
+            agent_dirs: Vec::new(),
         };
         App::new(Agents::new(setup), Live::inline(), Mode::Ask, Effort::Medium, root.into())
     }

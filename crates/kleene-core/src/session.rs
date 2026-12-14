@@ -54,7 +54,7 @@ pub fn spawn(setup: Setup) -> Handle {
                     channel.answer_agent(0, &Answer::No { say: None });
                 }
                 Command::Background { task } => {
-                    agents.start(&task);
+                    agents.start(&task, None);
                 }
                 Command::Detach => {
                     if let Some(detacher) = channel.detacher.lock().unwrap_or_else(PoisonError::into_inner).take() {

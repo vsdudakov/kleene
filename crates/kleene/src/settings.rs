@@ -124,6 +124,7 @@ pub fn setup(choices: &Choices) -> kleene_core::chat::Setup {
         memory: Some(kleene_core::memory::MemoryDirs::new(&config_dir(), &root)),
         alone: false,
         skill_dirs: skill_dirs(&root),
+        agent_dirs: agent_dirs(&root),
         settings_files,
         root,
     }
@@ -287,6 +288,19 @@ pub fn skill_dirs(root: &Path) -> Vec<PathBuf> {
         && let Some(home) = std::env::var_os("HOME")
     {
         dirs.push(PathBuf::from(home).join(".claude/skills"));
+    }
+    dirs
+}
+
+/// The folders of agents of one's own, the first winning: the project's (`.kleene/agents`, then Claude Code's
+/// `.claude/agents`), then the person's (`~/.config/kleene/agents`, then `~/.claude/agents`, not read by a kleene
+/// with its own `KLEENE_CONFIG_DIR`).
+pub fn agent_dirs(root: &Path) -> Vec<PathBuf> {
+    let mut dirs = vec![root.join(".kleene/agents"), root.join(".claude/agents"), config_dir().join("agents")];
+    if variable("CONFIG_DIR").is_none()
+        && let Some(home) = std::env::var_os("HOME")
+    {
+        dirs.push(PathBuf::from(home).join(".claude/agents"));
     }
     dirs
 }

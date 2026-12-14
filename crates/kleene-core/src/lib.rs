@@ -42,6 +42,7 @@ pub mod sandbox;
 pub mod session;
 pub mod sessions;
 pub mod skills;
+pub mod subagents;
 pub mod tools;
 
 pub use interrupt::Interrupt;

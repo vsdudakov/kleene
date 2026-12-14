@@ -167,7 +167,7 @@ fn parse(folder: &Path) -> Option<Skill> {
 
 /// A key's value in YAML frontmatter, as a skill's are written: a plain or quoted scalar (a ` #` comment after a
 /// plain one dropped), or a block (`|`, `>`) of the lines indented under the key, joined by spaces.
-fn frontmatter_field(head: &str, key: &str) -> Option<String> {
+pub(crate) fn frontmatter_field(head: &str, key: &str) -> Option<String> {
     let lines: Vec<&str> = head.lines().collect();
     let at = lines
         .iter()

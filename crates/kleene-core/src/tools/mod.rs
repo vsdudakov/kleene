@@ -232,6 +232,11 @@ impl Toolbox {
         })
     }
 
+    /// Keeps only the tools `keep` names.
+    pub fn retain(&mut self, keep: impl Fn(&str) -> bool) {
+        self.tools.retain(|t| keep(&t.spec().name));
+    }
+
     pub fn add(&mut self, tool: Box<dyn Tool>) {
         self.tools.push(tool);
     }

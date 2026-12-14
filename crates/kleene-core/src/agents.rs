@@ -4,12 +4,14 @@
 //! Each background agent is an [`Agent`] of its own, on a thread of its own, with its own conversation and its
 //! own connections to the MCP servers. It shares the session's permissions and the person's frontend: its events
 //! are shown under its number, and its questions are put to the person. At most [`AT_ONCE`] work at once; the
-//! others wait their turn.
+//! others wait their turn. An agent of the person's or the project's own ([`crate::subagents`]) is started by its
+//! name, and works with its instructions and tools.
 
 use crate::agent::Agent;
 use crate::conversation::Conversation;
 use crate::events::{Status, TurnResult};
 use crate::frontend::{Frontend, Tagged};
+use crate::subagents::Subagent;
 use crate::tools::{Effect, Outcome, Place, Spec, Tool, View, object, text};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -20,8 +22,9 @@ use std::time::Duration;
 pub const AT_ONCE: usize = 4;
 
 /// Makes a background agent and its system prompt, on the agent's own thread: its own connections to the MCP
-/// servers are opened there (so that two agents never wait for one server), and what fails is said to `frontend`.
-pub type Maker = dyn Fn(&dyn Frontend) -> (Agent, String) + Send + Sync;
+/// servers are opened there (so that two agents never wait for one server), and what fails is said to `frontend`;
+/// as the agent of one's own given, if one is.
+pub type Maker = dyn Fn(&dyn Frontend, Option<&Subagent>) -> (Agent, String) + Send + Sync;
 
 /// The background agents of one session.
 #[derive(Clone)]
@@ -29,6 +32,8 @@ pub struct Agents {
     shared: Arc<(Mutex<Registry>, Condvar)>,
     make: Arc<Maker>,
     frontend: Arc<dyn Frontend>,
+    /// The agents of one's own there are.
+    kinds: Arc<Vec<Subagent>>,
 }
 
 #[derive(Default)]
@@ -45,19 +50,27 @@ struct Entry {
 }
 
 impl Agents {
-    pub fn new(make: Arc<Maker>, frontend: Arc<dyn Frontend>) -> Agents {
-        Agents { shared: Arc::new((Mutex::new(Registry::default()), Condvar::new())), make, frontend }
+    pub fn new(make: Arc<Maker>, frontend: Arc<dyn Frontend>, kinds: Vec<Subagent>) -> Agents {
+        let shared = Arc::new((Mutex::new(Registry::default()), Condvar::new()));
+        Agents { shared, make, frontend, kinds: Arc::new(kinds) }
+    }
+
+    /// The agents of one's own there are.
+    pub fn kinds(&self) -> &[Subagent] {
+        &self.kinds
     }
 
     fn registry(&self) -> std::sync::MutexGuard<'_, Registry> {
         self.shared.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Starts an agent on `task`: its number.
-    pub fn start(&self, task: &str) -> u32 {
+    /// Starts an agent on `task`, as the agent of one's own `kind` if one is given: its number.
+    pub fn start(&self, task: &str, kind: Option<&Subagent>) -> u32 {
         let stop = crate::Interrupt::default();
-        let id = self.adopt(task, stop.clone());
+        let listed = kind.map_or_else(|| task.to_string(), |kind| format!("({}) {task}", kind.name));
+        let id = self.adopt(&listed, stop.clone());
         let (shared, task, make) = (Arc::clone(&self.shared), task.to_string(), Arc::clone(&self.make));
+        let kind = kind.cloned();
         let frontend = Tagged::new(id, Arc::clone(&self.frontend));
         std::thread::spawn(move || {
             let (lock, changed) = &*shared;
@@ -69,7 +82,7 @@ impl Agents {
                 }
                 registry.working += 1;
             }
-            let (mut agent, system) = make(&frontend);
+            let (mut agent, system) = make(&frontend, kind.as_ref());
             agent.place.interrupt = stop;
             let result = agent.turn(&mut Conversation::new(&system), &task, &frontend);
             let mut registry = lock.lock().unwrap_or_else(PoisonError::into_inner);
@@ -159,14 +172,28 @@ pub struct AgentResult(Agents);
 
 impl Tool for StartAgent {
     fn spec(&self) -> Spec {
+        let mut description = "Start an agent in the background on a task of its own, with the same tools. It works \
+            in parallel with you; take its report with `agent_result`. Give it everything it needs to know: it sees \
+            nothing of this conversation."
+            .to_string();
+        let mut parameters = json!({"task": {"type": "string"}});
+        let kinds = self.0.kinds();
+        if !kinds.is_empty() {
+            // (Agents the person or the project made: when a task is one an agent is for, it is started as that one.)
+            let listed: Vec<String> = kinds.iter().map(|k| format!("`{}`: {}", k.name, k.description)).collect();
+            description.push_str(&format!(
+                " With `agent`, it is one of these, with its own instructions and tools; start it when the task is \
+                 one it is for: {}.",
+                listed.join("; ")
+            ));
+            let names: Vec<&str> = kinds.iter().map(|k| k.name.as_str()).collect();
+            parameters["agent"] = json!({"type": "string", "enum": names});
+        }
         Spec {
             name: "start_agent".into(),
             label: "Agent".into(),
-            description: "Start an agent in the background on a task of its own, with the same tools. It works in \
-                parallel with you; take its report with `agent_result`. Give it everything it needs to know: it \
-                sees nothing of this conversation."
-                .into(),
-            parameters: object(json!({"task": {"type": "string"}}), &["task"]),
+            description,
+            parameters: object(parameters, &["task"]),
             effect: Effect::Observe,
             subject: Some("task".into()),
         }
@@ -177,8 +204,15 @@ impl Tool for StartAgent {
         if task.is_empty() {
             return Outcome::failed("Give `task`.");
         }
-        let id = self.0.start(task);
-        Outcome::done(format!("Agent {id} started."), View::Summary(format!("Agent {id} started")))
+        let name = text(args, "agent").trim();
+        let kind = self.0.kinds().iter().find(|k| k.name == name);
+        if !name.is_empty() && kind.is_none() {
+            let names: Vec<&str> = self.0.kinds().iter().map(|k| k.name.as_str()).collect();
+            return Outcome::failed(format!("There is no agent `{name}`: there are {}.", names.join(", ")));
+        }
+        let id = self.0.start(task, kind);
+        let who = kind.map_or_else(String::new, |k| format!(" ({})", k.name));
+        Outcome::done(format!("Agent {id}{who} started."), View::Summary(format!("Agent {id}{who} started")))
     }
 }
 
@@ -244,7 +278,7 @@ mod tests {
 
     #[test]
     fn agents_work_in_parallel_and_each_report_is_taken_once_done() {
-        let make: Arc<Maker> = Arc::new(|_: &dyn Frontend| {
+        let make: Arc<Maker> = Arc::new(|_: &dyn Frontend, _: Option<&Subagent>| {
             let agent = Agent {
                 model: Arc::new(Echo),
                 effort: Effort::Medium,
@@ -263,8 +297,8 @@ mod tests {
             };
             (agent, "system".into())
         });
-        let agents = Agents::new(make, Arc::new(Nobody));
-        let ids: Vec<u32> = (0..6).map(|i| agents.start(&format!("task {i}"))).collect();
+        let agents = Agents::new(make, Arc::new(Nobody), Vec::new());
+        let ids: Vec<u32> = (0..6).map(|i| agents.start(&format!("task {i}"), None)).collect();
         for (i, id) in ids.iter().enumerate() {
             let result =
                 agents.result(*id, true, Duration::from_secs(10), &crate::Interrupt::default()).unwrap().unwrap();
@@ -273,7 +307,7 @@ mod tests {
         assert!(agents.list().iter().all(|(_, _, done)| *done));
         assert!(matches!(agents.result(99, false, Duration::ZERO, &crate::Interrupt::default()), Some(Err(_))));
         // (A wait the turn's stop ends at once: the main agent is free again.)
-        let slow = agents.start("a long task");
+        let slow = agents.start("a long task", None);
         let stopped = crate::Interrupt::default();
         stopped.raise();
         let started = std::time::Instant::now();

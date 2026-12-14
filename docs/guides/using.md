@@ -109,6 +109,30 @@ NOTES.md`. `$ARGUMENTS` is what follows the name (`$0`, `$1`, … its words), an
 folder. `disable-model-invocation: true` keeps it to you; `user-invocable: false` to the agent. A skill wins over a
 command of the same name.
 
+## Agents of your own
+
+An agent of your own is a markdown file `<name>.md`: its frontmatter says what it is for and what it may use, its
+text is its instructions, as Claude Code's subagents are; kleene reads the same folders. The places, the first
+winning over a later one of the same name: `<project>/.kleene/agents/`, `<project>/.claude/agents/`,
+`~/.config/kleene/agents/`, `~/.claude/agents/`.
+
+```markdown
+---
+name: reviewer
+description: Reviews a change for bugs; use after a change is made
+tools: Read, Grep, Glob, Bash
+skills: review-checklist
+---
+You review code. Read the diff, then …
+```
+
+The main agent starts it in the background (`start_agent` with `agent: reviewer`) when the work is one it is for,
+and takes its report. It works with its instructions after kleene's own, only the `tools` given (all when left out;
+`disallowedTools` takes some away), and starts with the instructions of its `skills`. `model` and `effort` replace
+the session's (`inherit`, and Claude's own `sonnet`, `opus`, `haiku`, keep the session's). Tools are named as kleene
+names them (`read`, `shell`, `art__guide`, `art` for all of a server) or as Claude Code does (`Read`, `Bash`,
+`mcp__art__guide`).
+
 ## The project's instructions
 
 `AGENTS.md`, `CLAUDE.md` and the files other agents read for the same purpose are put in the agent's

@@ -25,6 +25,7 @@ use crate::memory::{Memory, MemoryDirs};
 use crate::model::{self, Effort, Model, profile::Profile};
 use crate::sandbox::Sandbox;
 use crate::sessions::{self, SessionInfo};
+use crate::subagents::Subagent;
 use crate::tools::{self, Place, Tool, Toolbox};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -68,6 +69,8 @@ pub struct Setup {
     pub alone: bool,
     /// The folders of skills ([`crate::skills`]), the first's winning over a later one's of the same name.
     pub skill_dirs: Vec<PathBuf>,
+    /// The folders of the agents of the person's or the project's own ([`crate::subagents`]), the first's winning.
+    pub agent_dirs: Vec<PathBuf>,
 }
 
 pub struct Chat {
@@ -142,15 +145,25 @@ impl Chat {
         let current = Arc::new(Mutex::new(setup.clone()));
         let make: Arc<Maker> = {
             let (current, permissions, memory) = (Arc::clone(&current), Arc::clone(&permissions), memory.clone());
-            Arc::new(move |frontend: &dyn Frontend| {
-                let setup = current.lock().unwrap_or_else(PoisonError::into_inner).clone();
+            Arc::new(move |frontend: &dyn Frontend, kind: Option<&Subagent>| {
+                let mut setup = current.lock().unwrap_or_else(PoisonError::into_inner).clone();
+                // (An agent of one's own works with its model and effort, its tools and its instructions.)
+                if let Some(kind) = kind {
+                    setup.model = kind.model.clone().unwrap_or(setup.model);
+                    setup.effort = kind.effort.unwrap_or(setup.effort);
+                }
                 let mut tools = boxed(&connect(&setup, frontend));
                 tools.extend(remember(memory.as_ref()));
-                let agent = make_agent(&setup, &permissions, tools);
-                (agent, format!("{}\n\n{IN_THE_BACKGROUND}", system_prompt(&setup, memory.as_ref())))
+                let mut agent = make_agent(&setup, &permissions, tools);
+                let mut prompt = system_prompt(&setup, memory.as_ref());
+                if let Some(kind) = kind {
+                    agent.tools.retain(|name| kind.may_use(name));
+                    prompt = format!("{prompt}\n\n{}", kind.role(&crate::skills::load(&setup.skill_dirs)));
+                }
+                (agent, format!("{prompt}\n\n{IN_THE_BACKGROUND}"))
             })
         };
-        let agents = Agents::new(make, Arc::clone(&frontend));
+        let agents = Agents::new(make, Arc::clone(&frontend), crate::subagents::load(&setup.agent_dirs));
         let conversation = Conversation::new(&system_prompt(&setup, memory.as_ref()));
         let mut chat = Chat {
             agent: make_agent(&setup, &permissions, Vec::new()),
@@ -587,6 +600,7 @@ mod tests {
             memory: None,
             alone: false,
             skill_dirs: Vec::new(),
+            agent_dirs: Vec::new(),
         };
         let mut chat = Chat::new(setup, Arc::new(Person));
         chat.agent.model = Arc::new(script);
