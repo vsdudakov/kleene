@@ -22,5 +22,5 @@ cp "target/$target/release/kleene" README.md LICENSE "$work/$name/"
 codesign --force --sign - "$work/$name/kleene"
 (cd "$work" && tar -czf "$name.tar.gz" "$name" && shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256")
 "$work/$name/kleene" --version
-gh release upload "$tag" "$work/$name.tar.gz" "$work/$name.tar.gz.sha256" --repo vsdudakov/kleene --clobber
+"$root/packaging/release-add.sh" "$tag" "$work/$name.tar.gz"
 "$root/packaging/homebrew/publish.sh" "$tag"
