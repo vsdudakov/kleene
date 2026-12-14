@@ -123,6 +123,7 @@ pub fn setup(choices: &Choices) -> kleene_core::chat::Setup {
         servers,
         memory: Some(kleene_core::memory::MemoryDirs::new(&config_dir(), &root)),
         alone: false,
+        skill_dirs: skill_dirs(&root),
         settings_files,
         root,
     }
@@ -275,6 +276,19 @@ pub fn config_dir() -> PathBuf {
 /// Where custom commands are: the project's, then the person's.
 pub fn command_dirs(root: &Path) -> Vec<PathBuf> {
     vec![root.join(".kleene/commands"), config_dir().join("commands")]
+}
+
+/// The folders of skills, the first's winning: the project's (`.kleene/skills`, then Claude Code's `.claude/skills`),
+/// then the person's (`~/.config/kleene/skills`, then `~/.claude/skills`, which a kleene with its own
+/// `KLEENE_CONFIG_DIR`, as the bench's, does not read).
+pub fn skill_dirs(root: &Path) -> Vec<PathBuf> {
+    let mut dirs = vec![root.join(".kleene/skills"), root.join(".claude/skills"), config_dir().join("skills")];
+    if variable("CONFIG_DIR").is_none()
+        && let Some(home) = std::env::var_os("HOME")
+    {
+        dirs.push(PathBuf::from(home).join(".claude/skills"));
+    }
+    dirs
 }
 
 /// Their rules of how words are said: `~/.config/kleene/speech.toml`.

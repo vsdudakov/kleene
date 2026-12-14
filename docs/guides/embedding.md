@@ -36,6 +36,7 @@ fn review(root: PathBuf) -> TurnResult {
         servers: Vec::new(),
         memory: None,
         alone: true,
+        skill_dirs: Vec::new(),
     };
     let mut chat = Chat::new(setup, Arc::new(Nobody));
     chat.say("Review the uncommitted changes")

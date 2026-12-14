@@ -99,7 +99,23 @@ pub struct App {
 impl App {
     pub fn new(agents: Agents, live: Live, mode: Mode, effort: Effort, root: std::path::PathBuf) -> App {
         let main = MAIN_ID;
-        let custom = crate::commands::load(&crate::settings::command_dirs(&root));
+        // (A skill the person may type is a command, and wins over a command of the same name, as in Claude Code.)
+        let mut custom: Vec<crate::commands::CustomCommand> =
+            kleene_core::skills::load(&crate::settings::skill_dirs(&root))
+                .into_iter()
+                .filter(|skill| skill.by_person)
+                .map(|skill| crate::commands::CustomCommand {
+                    name: skill.name.clone(),
+                    description: skill.description.clone(),
+                    template: skill.body.clone(),
+                    skill: Some(skill),
+                })
+                .collect();
+        for command in crate::commands::load(&crate::settings::command_dirs(&root)) {
+            if !custom.iter().any(|c| c.name == command.name) {
+                custom.push(command);
+            }
+        }
         App {
             agents,
             ui: HashMap::new(),
@@ -1142,6 +1158,7 @@ mod tests {
             servers: Vec::new(),
             memory: None,
             alone: false,
+            skill_dirs: Vec::new(),
         };
         App::new(Agents::new(setup), Live::inline(), Mode::Ask, Effort::Medium, root.into())
     }

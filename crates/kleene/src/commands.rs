@@ -11,12 +11,21 @@ pub struct CustomCommand {
     pub name: String,
     pub description: String,
     pub template: String,
+    /// The skill it is, typed by the person: its arguments and folder are put in as the skill tool puts them.
+    pub skill: Option<kleene_core::skills::Skill>,
 }
 
 impl CustomCommand {
     /// The task for these arguments.
     pub fn task(&self, arguments: &str) -> String {
-        if self.template.contains("$ARGUMENTS") {
+        if let Some(skill) = &self.skill {
+            format!(
+                "(The skill `{}`; its folder: {}.)\n\n{}",
+                skill.name,
+                skill.dir.display(),
+                skill.instructions(arguments)
+            )
+        } else if self.template.contains("$ARGUMENTS") {
             self.template.replace("$ARGUMENTS", arguments.trim())
         } else if arguments.trim().is_empty() {
             self.template.clone()
@@ -58,7 +67,7 @@ fn parse(file: &Path) -> Option<CustomCommand> {
     let body = body.trim().to_string();
     let description =
         field("description").unwrap_or_else(|| body.lines().next().unwrap_or_default().chars().take(60).collect());
-    Some(CustomCommand { name, description, template: body })
+    Some(CustomCommand { name, description, template: body, skill: None })
 }
 
 #[cfg(test)]

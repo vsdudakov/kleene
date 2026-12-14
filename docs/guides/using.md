@@ -88,6 +88,27 @@ Review $ARGUMENTS for injection, secrets in code and unchecked input.
 
 The project's command wins over yours of the same name.
 
+## Skills
+
+A skill is a folder `<name>/SKILL.md` of instructions for one kind of work, with the files it uses beside it, as
+Claude Code has them; kleene reads the same folders, so a skill written for Claude Code works here. The places, the
+first winning over a later one of the same name: `<project>/.kleene/skills/`, `<project>/.claude/skills/`,
+`~/.config/kleene/skills/`, `~/.claude/skills/`.
+
+```markdown
+---
+name: release-notes
+description: Write the release notes from the commits since the last tag
+---
+Read `git log $(git describe --tags --abbrev=0)..HEAD`, group the changes by kind, and write $ARGUMENTS.
+```
+
+The agent's instructions name each skill with its description; when the work is one a skill is for, the agent reads
+it with its `skill` tool (only then is the whole of it read) and follows it. You can also type it: `/release-notes
+NOTES.md`. `$ARGUMENTS` is what follows the name (`$0`, `$1`, … its words), and `${CLAUDE_SKILL_DIR}` the skill's
+folder. `disable-model-invocation: true` keeps it to you; `user-invocable: false` to the agent. A skill wins over a
+command of the same name.
+
 ## The project's instructions
 
 `AGENTS.md`, `CLAUDE.md` and the files other agents read for the same purpose are put in the agent's

@@ -66,6 +66,8 @@ pub struct Setup {
     pub memory: Option<MemoryDirs>,
     /// Nobody reads an answer before the run ends (`kleene run`): a question in an answer is never answered.
     pub alone: bool,
+    /// The folders of skills ([`crate::skills`]), the first's winning over a later one's of the same name.
+    pub skill_dirs: Vec<PathBuf>,
 }
 
 pub struct Chat {
@@ -432,6 +434,10 @@ fn make_agent(setup: &Setup, permissions: &Arc<Mutex<Permissions>>, more: Vec<Bo
         Box::new(tools::web::Fetch::default()),
         Box::new(tools::todo::Todo),
     ];
+    let skills = crate::skills::load(&setup.skill_dirs);
+    if skills.iter().any(|s| s.by_model) {
+        all.push(Box::new(crate::skills::SkillTool(skills)));
+    }
     all.extend(more);
     let (model, max_tokens, replay_reasoning) = open_model(setup);
     Agent {
@@ -468,7 +474,8 @@ fn system_prompt(setup: &Setup, memory: Option<&Memory>) -> String {
     }
     let instructions = crate::instructions::section(&setup.instructions, &setup.root, setup.budget.instructions_chars);
     let remembered = memory.map(|m| m.read().prompt_section());
-    for section in [Some(instructions), remembered].into_iter().flatten().filter(|s| !s.trim().is_empty()) {
+    let skills = Some(crate::skills::prompt_section(&crate::skills::load(&setup.skill_dirs)));
+    for section in [Some(instructions), skills, remembered].into_iter().flatten().filter(|s| !s.trim().is_empty()) {
         prompt.push_str("\n\n");
         prompt.push_str(&section);
     }
@@ -579,6 +586,7 @@ mod tests {
             servers: Vec::new(),
             memory: None,
             alone: false,
+            skill_dirs: Vec::new(),
         };
         let mut chat = Chat::new(setup, Arc::new(Person));
         chat.agent.model = Arc::new(script);
