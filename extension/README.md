@@ -6,10 +6,13 @@ only in its own green **kleene** tab group; your other tabs are never read or to
 ## Install
 
 ```sh
-kleene browser install   # prints this folder, and takes an old `mcp.browser` out of your settings
+kleene browser install   # writes the extension to ~/.config/kleene/extension and says how to load it
 ```
 
-Then in Chrome: `chrome://extensions` → Developer mode → **Load unpacked** → this folder. The extension's id is
+Then in Chrome: `chrome://extensions` → Developer mode → **Load unpacked** → that folder. Or take
+`kleene-extension-<version>.zip` from a release, unpack it, and load the folder in it. After kleene is updated,
+`kleene browser install` again and ↻ on the extension's card. Chrome lets no program install an extension by
+itself: this one click is yours. The extension's id is
 `jabbdhnnjliklkdnbkiedhmdfpjhgpjd` (fixed by the key in `manifest.json`).
 
 ## How it works

@@ -85,6 +85,8 @@ pub struct View<'a> {
     pub editor: &'a Editor,
     pub busy: Option<&'a Busy>,
     pub permission: Option<&'a Permission>,
+    /// A card that asks something (the model to work with), in place of the input.
+    pub card: Option<super::picker::Card>,
     pub person: Option<&'a str>,
     pub mode: Mode,
     pub effort: Effort,
@@ -132,7 +134,13 @@ pub fn frame(v: &View<'_>) -> super::live::Frame {
         rows.push(Line::styled(format!("  +{} more queued", v.queued.len() - MOST_QUEUED), style::dim()));
     }
     let cursor;
-    if let Some(p) = v.permission {
+    if let Some(card) = &v.card {
+        // (The tray and the footer below it take a few rows.)
+        let room = usize::from(v.height).saturating_sub(rows.len() + v.tray.len() + 2);
+        let (card, (r, c)) = card.rows(width, room);
+        cursor = (rows.len() + r, c);
+        rows.extend(card);
+    } else if let Some(p) = v.permission {
         let permission = permission_box(p, width);
         cursor = (rows.len() + permission.len().saturating_sub(4) + p.selected, 2);
         rows.extend(permission);
@@ -259,7 +267,7 @@ fn permission_box(p: &Permission, width: usize) -> Vec<Line> {
 }
 
 fn footer(v: &View<'_>, width: usize) -> Vec<Line> {
-    if !v.suggestions.is_empty() && v.permission.is_none() {
+    if !v.suggestions.is_empty() && v.permission.is_none() && v.card.is_none() {
         let selected = v.popup % v.suggestions.len();
         let count = usize::from(v.height.saturating_sub(6)).clamp(1, 8);
         let first = selected.saturating_sub(count - 1);
@@ -341,6 +349,7 @@ mod tests {
 
     fn view(editor: &Editor) -> View<'_> {
         View {
+            card: None,
             width: 40,
             height: 24,
             tick: 0,

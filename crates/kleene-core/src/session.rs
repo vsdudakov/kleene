@@ -138,8 +138,8 @@ fn run(mut chat: Chat, channel: &Channel, queue: &Receiver<Command>) {
                 chat.set_effort(effort);
                 channel.emit(chat.settings());
             }
-            Command::SetModel { model } => {
-                chat.set_model(&model);
+            Command::SetModel { model, endpoint } => {
+                chat.set_model(&model, endpoint);
                 channel.emit(chat.settings());
             }
             Command::SetMode { .. } => channel.emit(chat.settings()),

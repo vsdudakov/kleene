@@ -113,7 +113,7 @@ fn cutter() -> Result<PathBuf, String> {
     if !cfg!(target_os = "macos") {
         return Err("cutting a subject out uses macOS's Vision; on another system use image_generate with the picture as input.".into());
     }
-    let home = std::env::var_os("HOME").map(PathBuf::from).ok_or("no HOME")?;
+    let home = kleene_core::home().map(PathBuf::from).ok_or("no HOME")?;
     let dir = home.join(".cache/kleene/art");
     let (program, stamp) = (dir.join("cutout"), dir.join("cutout.swift"));
     if program.is_file() && std::fs::read_to_string(&stamp).is_ok_and(|kept| kept == CUTOUT) {

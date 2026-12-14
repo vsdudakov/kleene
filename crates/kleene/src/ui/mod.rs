@@ -10,6 +10,7 @@ mod frame;
 mod input;
 mod live;
 mod mentions;
+mod picker;
 mod slash;
 mod tray;
 
@@ -45,7 +46,7 @@ pub fn run(
         header.insert(at, Line::styled(format!("  {said}"), style::dim()));
     }
     let (mode, effort, root) = (setup.mode, setup.effort, setup.root.clone());
-    let (model, base_url) = (setup.model.clone(), setup.base_url.clone());
+    let (model, base_url, key) = (setup.model.clone(), setup.base_url.clone(), setup.api_key.clone());
     let agents = Agents::new(setup);
     let _terminal = Terminal::enter()?;
     let live = if inline { Live::inline() } else { Live::anchored(&mut io::stdout())? };
@@ -56,7 +57,7 @@ pub fn run(
         remember_tip(&root);
     }
     app.set_voice(voice.0, &model);
-    app.check_connection(model, base_url);
+    app.check_connection(model, base_url, key);
     if voice.1 {
         app.toggle_voice()?;
     }
@@ -68,6 +69,68 @@ pub fn run(
         app.send_main(self::core::Command::Resume { id });
     }
     app.main_loop()
+}
+
+pub use picker::Picked;
+
+/// Asks, before anything of the folder is read, whether the person trusts it: a card on the terminal's last rows.
+pub fn ask_trust(folder: &Path) -> Result<bool> {
+    Ok(ask_before(picker::Trust::new(short_path(folder, 200)))?.unwrap_or(false))
+}
+
+/// Asks, at a start where no model was named, which model to work with; `None` when the card was closed.
+pub fn choose_model(base_url: &str) -> Result<Option<Picked>> {
+    let mut known = app::known("", base_url);
+    known.base_url = if base_url == crate::settings::DEFAULT_BASE_URL {
+        crate::settings::OPENAI_URL.into()
+    } else {
+        base_url.into()
+    };
+    ask_before(picker::ModelPicker::new(known, true))
+}
+
+/// Asks with `card` before the UI starts, then takes it off the screen: the answer, or `None` when it was closed.
+fn ask_before<A: picker::Ask>(mut card: A) -> Result<Option<A::Answer>> {
+    use crossterm::event::{Event as TermEvent, KeyEventKind};
+    use picker::Outcome;
+    terminal::enable_raw_mode()?;
+    let mut out = io::stdout();
+    let _ = execute!(out, event::EnableBracketedPaste);
+    let mut live = Live::inline();
+    let mut asked = || -> Result<Option<A::Answer>> {
+        // (Drawn again only when something changed: a key, a paste, a new size, what it waited for.)
+        let mut changed = true;
+        loop {
+            if changed {
+                let (width, height) = terminal::size().unwrap_or((80, 24));
+                let height = usize::from(height.max(1));
+                let (rows, (row, column)) = card.card().rows(usize::from(width.saturating_sub(1)).max(24), height);
+                let first = row.saturating_sub(height / 2).min(rows.len().saturating_sub(height));
+                let rows: Vec<Line> = rows.into_iter().skip(first).take(height).collect();
+                let cursor = (u16::try_from(row - first).unwrap_or(0), u16::try_from(column).unwrap_or(0));
+                live.draw(&mut out, &live::Frame { rows, cursor })?;
+            }
+            changed = card.poll();
+            if event::poll(std::time::Duration::from_millis(80))? {
+                changed = true;
+                match event::read()? {
+                    TermEvent::Key(key) if key.kind != KeyEventKind::Release => match card.key(key) {
+                        Outcome::Stay => {}
+                        Outcome::Cancel => return Ok(None),
+                        Outcome::Done(answer) => return Ok(Some(answer)),
+                    },
+                    TermEvent::Paste(text) => card.paste(&text),
+                    _ => {}
+                }
+            }
+        }
+    };
+    let answer = asked();
+    let _ = live.clear(&mut out);
+    let _ = out.flush();
+    let _ = execute!(out, event::DisableBracketedPaste);
+    terminal::disable_raw_mode()?;
+    answer
 }
 
 /// The kept conversation to continue at start.
@@ -275,7 +338,7 @@ fn host_of(url: &str) -> &str {
 
 /// The path with the home directory as `~`, cut from the left to `room` columns.
 fn short_path(path: &Path, room: usize) -> String {
-    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    let home = kleene_core::home().map(std::path::PathBuf::from);
     shortened(path, home.as_deref(), room)
 }
 

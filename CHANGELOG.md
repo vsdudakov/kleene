@@ -3,6 +3,33 @@
 What changed for someone who uses kleene. Versions follow [semantic versioning](https://semver.org/);
 before 1.0 a minor version may change behaviour.
 
+## Unreleased
+
+### Added
+
+- **Choosing the model is a card**: `/model` (Alt+P) offers Claude, Codex and OpenAI API. Claude asks which of its
+  models; OpenAI API asks the endpoint (OpenAI's own is offered, or any compatible server) and the API key, then
+  lists the endpoint's models to pick from, typed to filter. The first start, with no model named, asks the same.
+  The choice is kept for the next start (`model`, `base_url` in `~/.config/kleene/settings.json`); a key is kept in
+  `~/.config/kleene/keys.json`, readable by you alone, and sent only to the endpoint it was given for.
+- **API keys**: an endpoint's key is sent as `Authorization: Bearer` (`KLEENE_API_KEY` for `KLEENE_BASE_URL`'s
+  endpoint, the kept key, or `OPENAI_API_KEY` at OpenAI's). At OpenAI's API the reply limit is sent as
+  `max_completion_tokens`, a reasoning model gets no sampling and any other model no effort.
+- **The Chrome extension in each release** as `kleene-extension-<version>.zip`, to unpack and load.
+
+### Changed
+
+- **The folder question is a card**, with the logo: the folder, what trusting it means, Yes or No by ↑↓ and ⏎
+  (or y, n, Esc).
+- **`kleene browser install` writes the extension out** (to `~/.config/kleene/extension`, at kleene's version) and
+  says the three steps to load it in Chrome: it carries the extension, so an installed kleene has it on every system.
+
+### Fixed
+
+- **Windows**: kleene's folder (settings, keys, trusted folders, memory) was taken relative to wherever kleene
+  started, Windows setting no `HOME`; it is `%USERPROFILE%\.config\kleene` now. `claude` and `codex` installed by
+  npm (`.cmd`) are found.
+
 ## 0.2.1
 
 ### Changed

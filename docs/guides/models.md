@@ -6,8 +6,23 @@ description: Which model works: an OpenAI-compatible endpoint, Claude Code or Co
 # Models
 
 Kleene works with Codex or Claude Code, the terminal agents you are signed in to, or with your own model behind
-an OpenAI-compatible API (a local server such as llama.cpp, vLLM or Ollama, or a remote one). With no model named
-it uses Codex.
+an OpenAI-compatible API (OpenAI's own, a local server such as llama.cpp, vLLM or Ollama, or a remote one).
+
+## Choosing
+
+`/model` (or Alt+P) opens a card: **Claude**, **Codex** or **OpenAI API**. Claude asks which of its models; an
+API asks the endpoint (OpenAI's is offered), the API key, and then lists the endpoint's models to pick from
+(type to filter; a model it does not list is taken by its name). At the first start, with no model named
+anywhere, the same card comes up by itself; Esc there starts with Codex and asks again next time.
+
+The choice is kept for the next start: `model` and `base_url` in `~/.config/kleene/settings.json`, and the key
+in `~/.config/kleene/keys.json` (readable by you alone), under its endpoint's URL: a key is sent to the endpoint
+it was given for and to no other. A project's settings that name a model still win in that project.
+
+The key of an endpoint is, in order: `KLEENE_API_KEY` (for the endpoint of `KLEENE_BASE_URL` only), the one
+kept for that endpoint, then `OPENAI_API_KEY` for OpenAI's own endpoint only. At OpenAI's API the reply limit is
+sent as `max_completion_tokens`, which its reasoning models need; `"tokens_field"` in a model's profile names
+another field.
 
 ## Your own model
 
@@ -16,7 +31,7 @@ export KLEENE_BASE_URL=http://127.0.0.1:18000/v1
 export KLEENE_MODEL=<the name the server serves it under>
 ```
 
-The server must stream chat completions and call tools. `/model` lists what it serves and says which model is in use.
+The server must stream chat completions and call tools. `/model` → OpenAI API lists what it serves.
 
 ## Claude Code and Codex
 

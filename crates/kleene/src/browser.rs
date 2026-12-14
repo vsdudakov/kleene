@@ -283,7 +283,7 @@ impl Bridge {
             let Some(socket) = held.as_mut() else {
                 return Err(match self.port {
                     Some(_) => format!(
-                        "Chrome is not connected: kleene's extension is not loaded or not running (chrome://extensions, Load unpacked: {}). `kleene browser install` says how.",
+                        "Chrome is not connected: kleene's extension is not loaded or not running. In Chrome: chrome://extensions → Developer mode → Load unpacked → {} (`kleene browser install` writes it there).",
                         extension_dir().display()
                     ),
                     None => format!(
@@ -389,15 +389,51 @@ pub fn serve(input: impl std::io::BufRead, mut output: impl Write) -> std::io::R
     Ok(())
 }
 
-/// Where the extension's files are: beside the installed kleene's sources, else the folder kleene wrote them to.
-pub fn extension_dir() -> std::path::PathBuf {
-    let built = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extension");
-    built.canonicalize().unwrap_or(built)
+/// The extension, carried in this program: what an installed kleene has of it, on every system, with no
+/// repository beside it. Its version is this kleene's.
+const EXTENSION: &[(&str, &str)] = &[
+    ("manifest.json", include_str!("../../../extension/manifest.json")),
+    ("background.js", include_str!("../../../extension/background.js")),
+    ("page.js", include_str!("../../../extension/page.js")),
+    ("popup.html", include_str!("../../../extension/popup.html")),
+    ("popup.js", include_str!("../../../extension/popup.js")),
+    ("README.md", include_str!("../../../extension/README.md")),
+];
+
+/// The manifest with this kleene's version, as the release's zip has it: Chrome shows which kleene it came with.
+fn versioned(manifest: &str) -> Result<String, String> {
+    let mut value: Value = serde_json::from_str(manifest).map_err(|e| format!("the extension's manifest: {e}"))?;
+    value["version"] = json!(env!("CARGO_PKG_VERSION"));
+    Ok(serde_json::to_string_pretty(&value).map_err(|e| e.to_string())? + "\n")
 }
 
-/// `kleene browser install`: how to load the extension; an `mcp.browser` server an older kleene named in
-/// the settings is taken out, the browser being kleene's own now. Says what it did.
-pub fn install(settings: &std::path::Path) -> Result<Vec<String>, String> {
+/// Where the extension is written out for Chrome to load: `~/.config/kleene/extension`.
+pub fn extension_dir() -> std::path::PathBuf {
+    crate::settings::config_dir().join("extension")
+}
+
+/// Writes the extension out to `dir`, each file only where it differs: after kleene is updated, the extension
+/// Chrome loaded from there is this version's at its next reload. Whether a file changed.
+pub fn write_extension(dir: &std::path::Path) -> Result<bool, String> {
+    let failed = |e: std::io::Error| format!("{}: {e}", dir.display());
+    std::fs::create_dir_all(dir).map_err(failed)?;
+    let mut changed = false;
+    for (name, text) in EXTENSION {
+        let file = dir.join(name);
+        let text = if *name == "manifest.json" { versioned(text)? } else { (*text).to_string() };
+        if std::fs::read_to_string(&file).is_ok_and(|old| old == text) {
+            continue;
+        }
+        std::fs::write(&file, text).map_err(failed)?;
+        changed = true;
+    }
+    Ok(changed)
+}
+
+/// `kleene browser install`: writes the extension out to `dir` and says how to load it in Chrome; an
+/// `mcp.browser` server an older kleene named in the settings is taken out, the browser being kleene's own now.
+/// Says what it did.
+pub fn install(settings: &std::path::Path, dir: &std::path::Path) -> Result<Vec<String>, String> {
     let mut said = Vec::new();
     if let Ok(text) = std::fs::read_to_string(settings) {
         let mut value: Value =
@@ -411,10 +447,21 @@ pub fn install(settings: &std::path::Path) -> Result<Vec<String>, String> {
             ));
         }
     }
+    let changed = write_extension(dir)?;
     said.extend([
-        "Load the extension once: open chrome://extensions, turn on Developer mode, Load unpacked:".into(),
-        format!("  {}", extension_dir().display()),
-        format!("Its id is {EXTENSION_ID}. kleene starts the browser's tools with each chat (browser__open, browser__read, …)."),
+        format!("kleene's extension for Chrome is in {}.", dir.display()),
+        String::new(),
+        "Load it in Chrome once:".into(),
+        "  1. Open chrome://extensions".into(),
+        "  2. Turn on Developer mode (top right)".into(),
+        format!("  3. Load unpacked → choose {}", dir.display()),
+        String::new(),
+        if changed {
+            "Loaded it before? Press ↻ on kleene's card in chrome://extensions: it is this version now.".into()
+        } else {
+            "Loaded it before? Nothing to do: it is this version already.".into()
+        },
+        format!("(Its id is {EXTENSION_ID}. Any Chromium browser loads it the same way: Edge, Brave, Arc.)"),
     ]);
     Ok(said)
 }
@@ -516,8 +563,16 @@ mod tests {
             r#"{"model": "codex", "mcp": {"jira": {"command": "jira-mcp"}, "browser": {"command": "kleene", "args": ["browser"]}}}"#,
         )
         .unwrap();
-        let said = install(&file).unwrap();
+        let extension = dir.path().join("extension");
+        let said = install(&file, &extension).unwrap();
         assert!(said.iter().any(|s| s.contains("Load unpacked")));
+        let manifest: Value =
+            serde_json::from_str(&std::fs::read_to_string(extension.join("manifest.json")).unwrap()).unwrap();
+        assert_eq!(manifest["manifest_version"], 3);
+        assert_eq!(manifest["version"], env!("CARGO_PKG_VERSION"));
+        assert!(EXTENSION.iter().all(|(name, _)| extension.join(name).is_file()));
+        assert!(!write_extension(&extension).unwrap(), "written again only where it differs");
+        assert!(install(&file, &extension).unwrap().iter().any(|s| s.contains("this version already")));
         let value: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
         assert_eq!(value["model"], "codex");
         assert_eq!(value["mcp"]["jira"]["command"], "jira-mcp");

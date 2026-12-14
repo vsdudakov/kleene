@@ -7,6 +7,8 @@ use kleene_core::model::Effort;
 use std::path::{Path, PathBuf};
 
 pub const DEFAULT_BASE_URL: &str = "http://127.0.0.1:18000/v1";
+/// The API of `OpenAI` itself: the endpoint offered first for a model of an API.
+pub const OPENAI_URL: &str = "https://api.openai.com/v1";
 /// With no model named: Codex, run headless under the person's own login. A model of an
 /// OpenAI-compatible endpoint is named by the person (`KLEENE_MODEL`), never assumed.
 pub const DEFAULT_MODEL: &str = "codex";
@@ -16,6 +18,8 @@ pub struct Choices {
     pub root: PathBuf,
     /// The model named on the command line, before the environment's.
     pub model: Option<String>,
+    /// The endpoint of a model of an API chosen at this start (its URL and key), before the environment's.
+    pub endpoint: Option<(String, Option<kleene_core::model::Key>)>,
     pub effort: Effort,
     pub context_tokens: usize,
     pub mode: Mode,
@@ -70,7 +74,7 @@ pub fn asks(root: &Path) -> bool {
 /// the person's settings and the project's instructions; and kleene's own MCP servers, the artist's tools and
 /// the browser, started from this very program.
 pub fn setup(choices: &Choices) -> kleene_core::chat::Setup {
-    let home = std::env::var_os("HOME").map_or_else(|| PathBuf::from("."), PathBuf::from);
+    let home = kleene_core::home().map_or_else(|| PathBuf::from("."), PathBuf::from);
     let root = choices.root.clone();
     let settings_files = files(&root);
     let named = |flag: Option<String>, variable_name: &str, key: &str| {
@@ -79,6 +83,13 @@ pub fn setup(choices: &Choices) -> kleene_core::chat::Setup {
             .or_else(|| named(&settings_files, key))
     };
     let model = named(choices.model.clone(), "MODEL", "model").unwrap_or_else(|| DEFAULT_MODEL.into());
+    let (base_url, api_key) = if let Some((url, key)) = &choices.endpoint {
+        (url.trim_end_matches('/').to_string(), key.clone())
+    } else {
+        let url = base_url(&settings_files);
+        let key = api_key(&url);
+        (url, key)
+    };
     let program = std::env::current_exe().map_or_else(|_| "kleene".into(), |p| p.to_string_lossy().into_owned());
     let own = |name: &str, args: &[&str], timeout: u64| kleene_core::mcp::servers::Server {
         name: name.into(),
@@ -97,7 +108,8 @@ pub fn setup(choices: &Choices) -> kleene_core::chat::Setup {
     }
     kleene_core::chat::Setup {
         model,
-        base_url: variable("BASE_URL").unwrap_or_else(|| DEFAULT_BASE_URL.into()),
+        api_key,
+        base_url,
         effort: choices.effort,
         mode: choices.mode,
         budget: kleene_core::budget::Budget { context_tokens: choices.context_tokens, ..Default::default() },
@@ -131,13 +143,135 @@ pub fn setup(choices: &Choices) -> kleene_core::chat::Setup {
     }
 }
 
+/// Whether the person named a model: on the command line, in the environment or in a settings file. With none,
+/// kleene asks at its start which model to work with.
+pub fn model_named(choices: &Choices) -> bool {
+    let given = |name: Option<String>| name.is_some_and(|n| !n.trim().is_empty());
+    given(choices.model.clone()) || given(variable("MODEL")) || named(&files(&choices.root), "model").is_some()
+}
+
+/// The endpoint a model of an API is asked at: `KLEENE_BASE_URL`, else `base_url` of the settings, else the
+/// local server's.
+pub fn base_url(files: &[PathBuf]) -> String {
+    let url = variable("BASE_URL").filter(|u| !u.trim().is_empty()).or_else(|| named(files, "base_url"));
+    url.map_or_else(|| DEFAULT_BASE_URL.into(), |u| u.trim().trim_end_matches('/').to_string())
+}
+
+/// The key of the endpoint at `base_url`: `KLEENE_API_KEY` for the endpoint it is set beside (`KLEENE_BASE_URL`,
+/// else the local server's; never one the settings name, which `/model` changes), else the one kept for that very
+/// endpoint, else `OPENAI_API_KEY` for `OpenAI`'s own. A key is never sent to an endpoint it was not given for.
+pub fn api_key(base_url: &str) -> Option<kleene_core::model::Key> {
+    let own_url = variable("BASE_URL").filter(|u| !u.trim().is_empty()).unwrap_or_else(|| DEFAULT_BASE_URL.into());
+    let own = variable("API_KEY");
+    let openai = std::env::var("OPENAI_API_KEY").ok();
+    key_for(&keys_file(), base_url, own.as_deref().map(|key| (own_url.as_str(), key)), openai.as_deref())
+}
+
+/// `own`: a key given for one endpoint (its URL, the key).
+fn key_for(
+    kept: &Path,
+    base_url: &str,
+    own: Option<(&str, &str)>,
+    openai: Option<&str>,
+) -> Option<kleene_core::model::Key> {
+    use kleene_core::model::Key;
+    let kept = || {
+        let text = std::fs::read_to_string(kept).ok()?;
+        let all: serde_json::Value = serde_json::from_str(&text).ok()?;
+        all[same_url(base_url)].as_str().and_then(Key::of)
+    };
+    let openai = || openai.filter(|_| same_url(base_url) == OPENAI_URL).and_then(Key::of);
+    let own = own.filter(|(url, _)| same_url(url) == same_url(base_url)).and_then(|(_, key)| Key::of(key));
+    own.or_else(kept).or_else(openai)
+}
+
+/// A URL as keys are kept under: without its trailing `/`.
+fn same_url(url: &str) -> &str {
+    url.trim().trim_end_matches('/')
+}
+
+/// The keys of the endpoints, each under its URL: `~/.config/kleene/keys.json`, readable by the person alone.
+fn keys_file() -> PathBuf {
+    config_dir().join("keys.json")
+}
+
+/// Keeps the person's choice of model in their settings (`~/.config/kleene/settings.json`), so the next start
+/// begins with it: the model, and for a model of an API its endpoint, with its key in `keys.json`.
+/// A project's settings that name a model still win in that project.
+pub fn keep_model(model: &str, endpoint: Option<(&str, Option<&kleene_core::model::Key>)>) -> Result<(), String> {
+    keep_model_in(&config_dir(), model, endpoint)
+}
+
+fn keep_model_in(
+    dir: &Path,
+    model: &str,
+    endpoint: Option<(&str, Option<&kleene_core::model::Key>)>,
+) -> Result<(), String> {
+    rewrite(&dir.join("settings.json"), false, |all| {
+        all.insert("model".into(), model.into());
+        if let Some((url, _)) = endpoint {
+            all.insert("base_url".into(), same_url(url).into());
+        }
+    })?;
+    match endpoint {
+        Some((url, Some(key))) => rewrite(&dir.join("keys.json"), true, |all| {
+            all.insert(same_url(url).into(), key.0.clone().into());
+        }),
+        Some((url, None)) => rewrite(&dir.join("keys.json"), true, |all| {
+            all.remove(same_url(url));
+        }),
+        None => Ok(()),
+    }
+}
+
+/// Changes a JSON object file under a lock, two kleene at once each keeping their change; the new file replaces the
+/// old whole, never seen half written. A file that is there and is not a JSON object is left as it is: an error.
+/// `secret`: readable and writable by its owner alone.
+fn rewrite(
+    file: &Path,
+    secret: bool,
+    change: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>),
+) -> Result<(), String> {
+    let dir = file.parent().map_or_else(|| PathBuf::from("."), Path::to_path_buf);
+    let failed = |e: std::io::Error| format!("{}: {e}", file.display());
+    std::fs::create_dir_all(&dir).map_err(failed)?;
+    let name = file.file_name().map_or_else(|| "settings".into(), |n| n.to_string_lossy().into_owned());
+    let lock = std::fs::File::create(dir.join(format!("{name}.lock"))).map_err(failed)?;
+    lock.lock().map_err(failed)?;
+    let mut all = match std::fs::read_to_string(file) {
+        Ok(text) if text.trim().is_empty() => serde_json::Map::new(),
+        Ok(text) => match serde_json::from_str(&text) {
+            Ok(serde_json::Value::Object(all)) => all,
+            _ => return Err(format!("{} is not a JSON object: it is left as it is", file.display())),
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => serde_json::Map::new(),
+        Err(e) => return Err(failed(e)),
+    };
+    change(&mut all);
+    let text = serde_json::to_string_pretty(&all).map_err(|e| e.to_string())? + "\n";
+    let new = dir.join(format!("{name}.new"));
+    let _ = std::fs::remove_file(&new);
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    if secret {
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    }
+    #[cfg(not(unix))]
+    let _ = secret;
+    let mut out = options.open(&new).map_err(failed)?;
+    std::io::Write::write_all(&mut out, text.as_bytes()).map_err(failed)?;
+    drop(out);
+    std::fs::rename(&new, file).map_err(failed)
+}
+
 /// Where the voice keeps its model and its microphone's app: `~/.cache/kleene/voice`;
 /// `KLEENE_WHISPER_MODEL` names another model file, `KLEENE_VOICE_LEVEL` the
 /// loudness (dB) below which speech is the room's. The person's own voice speaks if its file is there
 /// (`~/.config/kleene/voice.json`, or the one `KLEENE_VOICE` names), at `KLEENE_VOICE_SPEED` (0.5 to 2,
 /// 1.1 unless said) and as lively as `KLEENE_VOICE_LIVE` (0 to 1).
 pub fn voice() -> crate::voice::Setup {
-    let home = std::env::var_os("HOME").map_or_else(|| PathBuf::from("."), PathBuf::from);
+    let home = kleene_core::home().map_or_else(|| PathBuf::from("."), PathBuf::from);
     let dir = home.join(".cache/kleene/voice");
     crate::voice::Setup {
         model: variable("WHISPER_MODEL").map_or_else(|| dir.join("ggml-large-v3-turbo.bin"), PathBuf::from),
@@ -164,7 +298,7 @@ fn variable(name: &str) -> Option<String> {
 /// to the new one, where only the old one exists; says what it moved, and
 /// what it could not move (from where, to where, and why).
 pub fn migrate(root: &Path) -> Vec<String> {
-    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let home = kleene_core::home().map(PathBuf::from);
     let (mut said, failed) = migrate_in(home.as_deref(), root);
     said.extend(failed);
     said
@@ -229,7 +363,7 @@ fn covers(trusted: &[PathBuf], key: &Path) -> bool {
 /// Whether trust in this folder is kept past this run: not for the home folder, which holds everything (as Claude
 /// Code, trust there is for the session only).
 pub fn keeps_trust(root: &Path) -> bool {
-    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let home = kleene_core::home().map(PathBuf::from);
     home.is_none_or(|home| trust_key(root) != home.canonicalize().unwrap_or(home))
 }
 
@@ -271,7 +405,7 @@ const VOICE_TEMPLATES: &[(&str, &str)] =
 pub fn config_dir() -> PathBuf {
     match variable("CONFIG_DIR") {
         Some(dir) if !dir.trim().is_empty() => PathBuf::from(dir),
-        _ => std::env::var_os("HOME").map_or_else(|| PathBuf::from("."), PathBuf::from).join(".config/kleene"),
+        _ => kleene_core::home().map_or_else(|| PathBuf::from("."), PathBuf::from).join(".config/kleene"),
     }
 }
 
@@ -286,7 +420,7 @@ pub fn command_dirs(root: &Path) -> Vec<PathBuf> {
 pub fn skill_dirs(root: &Path) -> Vec<PathBuf> {
     let mut dirs = vec![root.join(".kleene/skills"), root.join(".claude/skills"), config_dir().join("skills")];
     if variable("CONFIG_DIR").is_none()
-        && let Some(home) = std::env::var_os("HOME")
+        && let Some(home) = kleene_core::home()
     {
         dirs.push(PathBuf::from(home).join(".claude/skills"));
     }
@@ -299,7 +433,7 @@ pub fn skill_dirs(root: &Path) -> Vec<PathBuf> {
 pub fn agent_dirs(root: &Path) -> Vec<PathBuf> {
     let mut dirs = vec![root.join(".kleene/agents"), root.join(".claude/agents"), config_dir().join("agents")];
     if variable("CONFIG_DIR").is_none()
-        && let Some(home) = std::env::var_os("HOME")
+        && let Some(home) = kleene_core::home()
     {
         dirs.push(PathBuf::from(home).join(".claude/agents"));
     }
@@ -375,6 +509,42 @@ pub fn truecolor() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_chosen_model_is_kept_with_its_endpoint_and_its_key_apart() {
+        use kleene_core::model::Key;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        std::fs::write(dir.join("settings.json"), r#"{"mode": "ask", "model": "old"}"#).unwrap();
+        let key = Key("sk-test-0123456789".into());
+        keep_model_in(dir, "gpt-5.2", Some(("https://api.openai.com/v1/", Some(&key)))).unwrap();
+        let settings: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("settings.json")).unwrap()).unwrap();
+        assert_eq!(settings, serde_json::json!({"mode": "ask", "model": "gpt-5.2", "base_url": OPENAI_URL}));
+        let keys = dir.join("keys.json");
+        assert!(!std::fs::read_to_string(dir.join("settings.json")).unwrap().contains("sk-test"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&keys).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        assert_eq!(key_for(&keys, OPENAI_URL, None, None), Some(key.clone()));
+        assert_eq!(key_for(&keys, "http://127.0.0.1:18000/v1", None, None), None, "never sent to another endpoint");
+        assert_eq!(key_for(&keys, "http://127.0.0.1:18000/v1", None, Some("sk-env")), None);
+        assert_eq!(key_for(&keys, OPENAI_URL, Some((OPENAI_URL, "sk-own")), None), Key::of("sk-own"));
+        let local = "http://127.0.0.1:18000/v1";
+        assert_eq!(key_for(&keys, local, Some((OPENAI_URL, "sk-own")), None), None, "the key set for another endpoint");
+        assert_eq!(key_for(&dir.join("none.json"), OPENAI_URL, None, Some("sk-env")), Key::of("sk-env"));
+        // Claude or Codex: the model alone; the endpoint and its key stay for when an API's model is chosen again.
+        keep_model_in(dir, "claude:opus", None).unwrap();
+        assert_eq!(key_for(&keys, OPENAI_URL, None, None), Some(key));
+        // A key taken away when the endpoint is chosen with none.
+        keep_model_in(dir, "local", Some((OPENAI_URL, None))).unwrap();
+        assert_eq!(key_for(&keys, OPENAI_URL, None, None), None);
+        std::fs::write(dir.join("settings.json"), "not json").unwrap();
+        assert!(keep_model_in(dir, "codex", None).unwrap_err().contains("left as it is"));
+        assert_eq!(std::fs::read_to_string(dir.join("settings.json")).unwrap(), "not json");
+    }
 
     #[test]
     fn a_trusted_folder_covers_the_folders_inside_it_and_no_other() {

@@ -100,8 +100,10 @@ pub enum Command {
         id: u64,
         answer: Answer,
     },
+    /// Another model; with `endpoint`, of that endpoint (its URL and key).
     SetModel {
         model: String,
+        endpoint: Option<(String, Option<kleene_core::model::Key>)>,
     },
     SetEffort {
         effort: kleene_core::model::Effort,
@@ -115,8 +117,6 @@ pub enum Command {
     },
     ListSessions,
     ShowPermissions,
-    /// The models the endpoint serves, as a note.
-    ListModels,
     /// A command the person typed with `!`: run here, its output shown and given to the next message.
     Shell {
         command: String,
@@ -145,8 +145,6 @@ pub struct Agents {
     infos: Vec<AgentInfo>,
     transcripts: HashMap<AgentId, Vec<Event>>,
     root: std::path::PathBuf,
-    base_url: String,
-    model: String,
     /// The output of `!` commands, given to the next message.
     shell: Vec<String>,
     /// Notes kleene said itself, given at the next poll.
@@ -158,15 +156,13 @@ pub struct Agents {
 
 impl Agents {
     pub fn new(setup: Setup) -> Agents {
-        let (root, base_url, model) = (setup.root.clone(), setup.base_url.clone(), setup.model.clone());
+        let root = setup.root.clone();
         let main = AgentInfo::new(MAIN_ID, "main".into(), None);
         Agents {
             handle: session::spawn(setup),
             infos: vec![main],
             transcripts: HashMap::new(),
             root,
-            base_url,
-            model,
             shell: Vec::new(),
             pending: Vec::new(),
             shell_done: mpsc::channel(),
@@ -220,10 +216,7 @@ impl Agents {
             Command::Start { task } => return self.run(&task),
             Command::Add { text } => events::Command::Say { text },
             Command::Answer { id, answer } => events::Command::Answer { id, answer: answer.core() },
-            Command::SetModel { model } => {
-                self.model.clone_from(&model);
-                events::Command::SetModel { model }
-            }
+            Command::SetModel { model, endpoint } => events::Command::SetModel { model, endpoint },
             Command::SetEffort { effort } => events::Command::SetEffort { effort },
             Command::SetMode { mode } => events::Command::SetMode { mode },
             Command::Clear => events::Command::Clear,
@@ -241,7 +234,6 @@ impl Agents {
                 events::Command::Flow { args }
             }
             Command::Remember { text, everywhere } => events::Command::Remember { text, everywhere },
-            Command::ListModels => return self.note(&models_note(&self.base_url, &self.model)),
             Command::Shell { command } => return self.run_shell(&command),
         };
         let _ = self.handle.commands.send(core);
@@ -331,13 +323,5 @@ impl Agents {
             };
             let _ = done.send(text);
         });
-    }
-}
-
-/// The models of the endpoint or the agent the model is, as a note.
-fn models_note(base_url: &str, model: &str) -> String {
-    match kleene_core::model::served(base_url, model) {
-        Ok((place, models)) => format!("{place}: {}", models.join(", ")),
-        Err(e) => format!("The models could not be listed: {e}"),
     }
 }

@@ -23,6 +23,12 @@
 //! commands and shows its events.
 
 pub mod agent;
+
+/// The person's home folder: `HOME`, else Windows' `USERPROFILE` (Windows sets no `HOME`, and kleene's folder was
+/// taken relative to wherever it was started).
+pub fn home() -> Option<std::ffi::OsString> {
+    ["HOME", "USERPROFILE"].into_iter().filter_map(std::env::var_os).find(|v| !v.is_empty())
+}
 pub mod agents;
 pub mod budget;
 pub mod chat;

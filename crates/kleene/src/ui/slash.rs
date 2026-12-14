@@ -32,7 +32,7 @@ pub const COMMANDS: &[Slash] = &[
         args: "<none|minimal|low|medium|high|xhigh|max>",
         about: "the effort, for the agent and every agent it starts",
     },
-    Slash { name: "/model", args: "[name]", about: "show the models, or switch" },
+    Slash { name: "/model", args: "[name]", about: "choose the model: Claude, Codex or an API's" },
     Slash { name: "/voice", args: "", about: "talk instead of typing: turns the voice on or off" },
     Slash { name: "/memory", args: "", about: "show the memory blocks" },
     Slash {
@@ -55,6 +55,8 @@ pub enum Parsed {
     /// A task for a new agent in the background.
     Background(String),
     Agents,
+    /// Opens the card that chooses the model.
+    PickModel,
     /// Turns the voice on or off.
     Voice,
 }
@@ -105,8 +107,8 @@ pub fn parse(text: &str) -> Option<Parsed> {
             Ok(effort) => Parsed::Core(Command::SetEffort { effort }),
             Err(why) => Parsed::Usage(why),
         },
-        "/model" if rest.is_empty() => Parsed::Core(Command::ListModels),
-        "/model" => Parsed::Core(Command::SetModel { model: rest.into() }),
+        "/model" if rest.is_empty() => Parsed::PickModel,
+        "/model" => Parsed::Core(Command::SetModel { model: rest.into(), endpoint: None }),
         "/voice" => Parsed::Voice,
         "/rewind" => rewind(rest),
         "/memory" => Parsed::Core(Command::ShowMemory),
@@ -173,7 +175,7 @@ mod tests {
         assert_eq!(parse("/fix the tea price"), start("Fix this: the tea price"));
         assert_eq!(parse("/effort high"), Some(Parsed::Core(Command::SetEffort { effort: Effort::High })));
         assert!(matches!(parse("/effort unknown"), Some(Parsed::Usage(_))));
-        assert_eq!(parse("/model"), Some(Parsed::Core(Command::ListModels)));
+        assert_eq!(parse("/model"), Some(Parsed::PickModel));
         assert_eq!(parse("/review --base main"), start("Review the changes against main."));
         assert_eq!(parse("/review src/a.rs"), start("Review this: src/a.rs"));
         assert_eq!(parse("/spike"), Some(Parsed::Usage("No command /spike. /help lists them.".into())));

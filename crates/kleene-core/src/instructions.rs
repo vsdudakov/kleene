@@ -31,7 +31,7 @@ fn follow(file: &Path, text: &str, depth: usize, seen: &mut std::collections::BT
     let dir = file.parent().unwrap_or_else(|| Path::new("."));
     for named in imports(text) {
         let path = match named.strip_prefix("~/") {
-            Some(rest) => match std::env::var_os("HOME") {
+            Some(rest) => match crate::home() {
                 Some(home) => PathBuf::from(home).join(rest),
                 None => continue,
             },

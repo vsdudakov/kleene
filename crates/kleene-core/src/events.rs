@@ -179,8 +179,10 @@ pub enum Command {
     SetEffort {
         effort: Effort,
     },
+    /// Another model; with `endpoint`, of that endpoint (its URL and key), else of the one in use.
     SetModel {
         model: String,
+        endpoint: Option<(String, Option<crate::model::Key>)>,
     },
     /// Starts a new conversation.
     Clear,

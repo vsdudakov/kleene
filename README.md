@@ -63,8 +63,9 @@ each before it says the work is done; pictures it changes by a script of its own
 
 ## Your browser
 
-In Chrome load [`extension/`](extension/) unpacked (chrome://extensions, Developer mode; `kleene browser
-install` prints the folder). kleene can then open tabs, read pages, click, type and take screenshots in your own
+`kleene browser install` writes kleene's Chrome extension to `~/.config/kleene/extension`; in Chrome, open
+chrome://extensions, turn on Developer mode and Load unpacked that folder (or unpack `kleene-extension-<version>.zip`
+from a release and load it). kleene can then open tabs, read pages, click, type and take screenshots in your own
 Chrome, with your sign-ins, in its own `kleene` tab group only. The browser is built in and deferred: its tools
 are loaded when a task looks for them. See [ADR 0011](docs/adr/0011-the-browser-is-built-in-and-deferred.md).
 
@@ -84,11 +85,14 @@ are stressed and names are said is in `~/.config/kleene/speech.toml`, yours to e
 
 ## Models
 
+`/model` (Alt+P) chooses, and the choice is kept: Claude, Codex, or a model of an API, OpenAI's or any
+compatible server's, asked for its endpoint and key. The first start asks.
+
 | Model | How |
 | --- | --- |
 | Claude Code | `kleene --model claude` (`claude:opus`, `claude:sonnet`, `claude:haiku`) |
-| Codex (the default) | `kleene --model codex` |
-| Your own model, behind an OpenAI-compatible API | `KLEENE_BASE_URL=http://127.0.0.1:18000/v1 KLEENE_MODEL=<name>` (OpenAI-compatible, with tool calling) |
+| Codex | `kleene --model codex` |
+| OpenAI's API, or your own model behind an OpenAI-compatible one | `/model` → OpenAI API, or `KLEENE_BASE_URL=… KLEENE_MODEL=<name>` (`KLEENE_API_KEY` for its key) |
 
 [Models →](https://vsdudakov.github.io/kleene/guides/models/) ·
 [Configuration →](https://vsdudakov.github.io/kleene/guides/configuration/)

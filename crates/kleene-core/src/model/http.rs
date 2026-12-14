@@ -12,6 +12,7 @@ pub struct HttpModel {
     model: String,
     agent: ureq::Agent,
     profile: super::profile::Profile,
+    key: Option<super::Key>,
 }
 
 /// The messages with the pictures their tools' results show: a tool's
@@ -49,6 +50,21 @@ impl HttpModel {
             model: model.to_string(),
             agent,
             profile: super::profile::Profile::default(),
+            key: None,
+        }
+    }
+
+    /// The endpoint's API key, sent with every request; none for a server that asks for none.
+    pub fn with_key(mut self, key: Option<super::Key>) -> HttpModel {
+        self.key = key;
+        self
+    }
+
+    /// A request with the key, when there is one.
+    fn authorized(&self, request: ureq::Request) -> ureq::Request {
+        match &self.key {
+            Some(key) => request.set("Authorization", &format!("Bearer {}", key.0)),
+            None => request,
         }
     }
 
@@ -61,8 +77,7 @@ impl HttpModel {
     /// The models the endpoint serves.
     pub fn list(&self) -> Result<Vec<String>, ModelError> {
         let answer: Value = self
-            .agent
-            .get(&format!("{}/models", self.base_url))
+            .authorized(self.agent.get(&format!("{}/models", self.base_url)))
             .timeout(Duration::from_secs(5))
             .call()
             .map_err(refusal)?
@@ -78,18 +93,27 @@ impl HttpModel {
         let mut body = json!({
             "model": self.model,
             "messages": if p.vision { with_pictures(request.messages) } else { request.messages.to_vec() },
-            "max_tokens": max_tokens,
             "stream": true,
             "stream_options": {"include_usage": true},
         });
-        if let Some(t) = p.temperature {
+        let openai = self.base_url.split_once("://").is_some_and(|(_, rest)| rest.starts_with("api.openai.com/"));
+        let field = p.tokens_field.as_deref().unwrap_or(if openai { "max_completion_tokens" } else { "max_tokens" });
+        body[field] = json!(max_tokens);
+        // (At `OpenAI`'s API a reasoning model refuses sampling other than its own, and any other model refuses an
+        // effort: what it refuses is left out, and a sampling of 1 is its own anyway.)
+        let reasoning = openai.then(|| openai_reasons(&self.model));
+        let sampling = |t: f64| reasoning != Some(true) || (t - 1.0).abs() > f64::EPSILON;
+        if let Some(t) = p.temperature.filter(|t| sampling(*t)) {
             body["temperature"] = json!(t);
         }
-        if let Some(t) = p.top_p {
+        if let Some(t) = p.top_p.filter(|t| sampling(*t)) {
             body["top_p"] = json!(t);
         }
-        if let Some(field) = &p.effort_field {
-            body[field.as_str()] = json!(p.effort(request.effort));
+        if let Some(field) = p.effort_field.as_ref().filter(|_| reasoning != Some(false)) {
+            let effort = p.effort(request.effort);
+            // (`OpenAI` names its most `xhigh`.)
+            let effort = if openai && effort == "max" { "xhigh".to_string() } else { effort };
+            body[field.as_str()] = json!(effort);
         }
         if let Some((name, schema)) = request.schema.filter(|_| p.structured_output) {
             body["response_format"] =
@@ -120,7 +144,7 @@ impl Model for HttpModel {
         if interrupt.is_raised() {
             return Ok(Reply { interrupted: true, ..Reply::default() });
         }
-        let mut call = self.agent.post(&format!("{}/chat/completions", self.base_url));
+        let mut call = self.authorized(self.agent.post(&format!("{}/chat/completions", self.base_url)));
         if let Some(remaining) = interrupt.remaining() {
             call = call.timeout(remaining);
         }
@@ -131,6 +155,14 @@ impl Model for HttpModel {
         let response = response?;
         read_stream(BufReader::new(response.into_reader()), interrupt, on)
     }
+}
+
+/// Whether a model of `OpenAI`'s API reasons (takes an effort, and no sampling of its own): the o-series and
+/// GPT-5 but its chat models.
+fn openai_reasons(model: &str) -> bool {
+    let model = model.to_lowercase();
+    let o_series = model.strip_prefix('o').is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()));
+    o_series || (model.starts_with("gpt-5") && !model.contains("chat"))
 }
 
 fn read_stream(
@@ -305,6 +337,16 @@ mod tests {
         assert!(shaped.get("tool_choice").is_none());
         assert_eq!(shaped["max_tokens"], 4096);
         assert!(plain.get("response_format").is_none());
+        let openai = HttpModel::new("https://api.openai.com/v1", "gpt-5.2").body(&request);
+        assert_eq!((openai["max_completion_tokens"].as_u64(), openai.get("max_tokens")), (Some(8192), None));
+        assert!(openai.get("temperature").is_none() && openai.get("top_p").is_none());
+        assert_eq!(openai["reasoning_effort"], "high");
+        let most = Request { effort: super::super::Effort::Max, ..request };
+        assert_eq!(HttpModel::new("https://api.openai.com/v1", "o4-mini").body(&most)["reasoning_effort"], "xhigh");
+        let chat = HttpModel::new("https://api.openai.com/v1", "gpt-4o").body(&request);
+        assert!(chat.get("reasoning_effort").is_none());
+        assert_eq!(chat["temperature"].as_f64(), Some(1.0));
+        assert!(!openai_reasons("gpt-5-chat-latest") && openai_reasons("o3") && !openai_reasons("omni-moderation"));
         let schema = serde_json::json!({"type": "array", "items": {"type": "string"}});
         let decoded =
             Request { tools: &serde_json::json!([]), require_tool: false, schema: Some(("scope", &schema)), ..request };

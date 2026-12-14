@@ -137,9 +137,10 @@ fn run(cli: Cli) -> Result<ExitCode> {
     }
     // Changes and commands go ahead unless the person asked to be asked: on the command line, or in the settings.
     let auto = cli.auto || !(cli.ask || settings::asks(&root));
-    let choices = settings::Choices {
+    let mut choices = settings::Choices {
         root: root.clone(),
         model: cli.model.clone(),
+        endpoint: None,
         effort: cli.effort,
         context_tokens: cli.context_tokens,
         mode: if auto { Mode::Auto } else { Mode::Ask },
@@ -152,6 +153,17 @@ fn run(cli: Cli) -> Result<ExitCode> {
     }
     match cli.command {
         None => {
+            // (No model named anywhere: kleene asks once, and keeps the answer.)
+            if !settings::model_named(&choices) && std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+                let base_url = settings::base_url(&settings::files(&root));
+                if let Some(ui::Picked { model, endpoint }) = ui::choose_model(&base_url)? {
+                    let kept = endpoint.as_ref().map(|(url, key)| (url.as_str(), key.as_ref()));
+                    if let Err(why) = settings::keep_model(&model, kept) {
+                        moved.push(format!("Not kept for the next start: {why}"));
+                    }
+                    (choices.model, choices.endpoint) = (Some(model), endpoint);
+                }
+            }
             let setup = settings::setup(&choices);
             let resume = if cli.resume {
                 pick_session(&setup)?.map(ui::Resume::Chosen)
@@ -189,38 +201,22 @@ const NOT_GIT: &str = "Not a Git repository: kleene keeps the files it changes i
 
 /// Asks the person, before anything of the folder is read, whether they trust it. Whether to go on.
 fn ask_trust(root: &std::path::Path) -> Result<bool> {
-    use std::io::{BufRead, IsTerminal, Write};
+    use std::io::IsTerminal;
     // (Asked at the terminal even when stdin is not it, as the screen is drawn there; with no terminal, no yes.)
-    let mut input: Box<dyn BufRead> = if std::io::stdin().is_terminal() {
-        Box::new(std::io::stdin().lock())
-    } else if let Ok(tty) = std::fs::File::open("/dev/tty") {
-        Box::new(std::io::BufReader::new(tty))
-    } else {
+    let input = std::io::stdin().is_terminal() || std::fs::File::open("/dev/tty").is_ok();
+    if !input {
         eprintln!(
             "kleene: {} is not a folder you trusted, and there is no terminal to ask at; `kleene run` works without \
              asking.",
             settings::trust_key(root).display()
         );
         return Ok(false);
-    };
-    let key = settings::trust_key(root);
-    let mut out = std::io::stderr();
-    writeln!(out, "\nkleene is about to work in\n  {}\n", key.display())?;
-    writeln!(
-        out,
-        "Do you trust the files in this folder? kleene will read them, and use what the project sets up: its\n\
-         settings (.kleene/settings.json: allow rules, hooks, MCP servers) and its commands. A folder you do not\n\
-         know can hold instructions written to mislead an agent.\n"
-    )?;
-    write!(out, "  y  Yes, I trust this folder     n  No, exit\n> ")?;
-    out.flush()?;
-    let mut answer = String::new();
-    input.read_line(&mut answer)?;
-    if !matches!(answer.trim().to_lowercase().as_str(), "y" | "yes" | "д" | "да") {
-        writeln!(out, "Not trusted: kleene exits.")?;
-        return Ok(false);
     }
-    Ok(true)
+    if ui::ask_trust(&settings::trust_key(root))? {
+        return Ok(true);
+    }
+    eprintln!("Not trusted: kleene exits.");
+    Ok(false)
 }
 
 /// `kleene art mcp`: the artist's tools, for the project at the root, served to the chat that started it.
@@ -239,7 +235,9 @@ fn browser_command(what: &str) -> Result<ExitCode> {
     match what {
         "mcp" => browser::serve(std::io::stdin().lock(), std::io::stdout().lock())?,
         "install" => {
-            for said in browser::install(&settings::config_dir().join("settings.json")).map_err(anyhow::Error::msg)? {
+            for said in browser::install(&settings::config_dir().join("settings.json"), &browser::extension_dir())
+                .map_err(anyhow::Error::msg)?
+            {
                 println!("{said}");
             }
         }

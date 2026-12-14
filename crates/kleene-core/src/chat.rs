@@ -49,6 +49,8 @@ pub struct Setup {
     /// The model: `claude[:model]`, `codex[:model]`, or a model of the endpoint at `base_url`.
     pub model: String,
     pub base_url: String,
+    /// The endpoint's API key; none for a server that asks for none, and for Claude Code and Codex.
+    pub api_key: Option<model::Key>,
     pub effort: Effort,
     pub mode: Mode,
     pub budget: Budget,
@@ -282,8 +284,12 @@ impl Chat {
     }
 
     /// Another model, for this agent's next turns and the agents it starts.
-    pub fn set_model(&mut self, name: &str) {
+    /// Another model; with `endpoint`, of that endpoint (its URL and key), else of the one in use.
+    pub fn set_model(&mut self, name: &str, endpoint: Option<(String, Option<model::Key>)>) {
         self.setup.model = name.trim().to_string();
+        if let Some((base_url, key)) = endpoint {
+            (self.setup.base_url, self.setup.api_key) = (base_url, key);
+        }
         let (model, max_tokens, replay) = open_model(&self.setup);
         (self.agent.model, self.agent.max_tokens, self.agent.replay_reasoning) = (model, max_tokens, replay);
         self.share();
@@ -523,7 +529,7 @@ fn servers(setup: &Setup) -> Vec<Server> {
 fn open_model(setup: &Setup) -> (Arc<dyn Model>, u32, bool) {
     let profile = Profile::load(&setup.settings_files, &setup.model);
     let (max_tokens, replay) = (profile.max_tokens.unwrap_or(REPLY_TOKENS), profile.replay_reasoning);
-    (model::open(&setup.base_url, &setup.model, profile), max_tokens, replay)
+    (model::open(&setup.base_url, setup.api_key.as_ref(), &setup.model, profile), max_tokens, replay)
 }
 
 /// An agent with the core's tools and `more`.
@@ -680,6 +686,7 @@ mod tests {
             root: root.into(),
             model: "test".into(),
             base_url: "http://127.0.0.1:9/v1".into(),
+            api_key: None,
             effort: Effort::Medium,
             mode: Mode::Auto,
             budget: Budget::default(),

@@ -6,6 +6,7 @@ use super::frame::{self, Busy, Permission};
 use super::input::Editor;
 use super::live::Live;
 use super::mentions;
+use super::picker::{self, Ask, ModelPicker, Outcome};
 use super::slash::{self, Parsed};
 use super::tray;
 use crate::render::{self, Options};
@@ -92,6 +93,11 @@ pub struct App {
     voice_agent: Option<AgentId>,
     /// The model in use, as the session last said.
     model: String,
+    /// The endpoint a model of an API is asked at, and its key: what the model card offers first.
+    base_url: String,
+    api_key: Option<kleene_core::model::Key>,
+    /// The card that chooses the model, while it is open.
+    picker: Option<ModelPicker>,
     /// The person's own commands: markdown in `.kleene/commands` and their kleene folder's `commands`.
     custom: Vec<crate::commands::CustomCommand>,
     /// The person's flows, each with what it is for: `/<name>` runs one as `/flow <name>` does.
@@ -157,6 +163,9 @@ impl App {
             voice_turn: false,
             voice_agent: None,
             model: String::new(),
+            base_url: String::new(),
+            api_key: None,
+            picker: None,
             custom,
             flows,
             named_agents,
@@ -243,7 +252,7 @@ impl App {
         }
         if let Some(model) = voice::model_for(agent, &self.model) {
             self.model.clone_from(&model);
-            self.agents.send(Command::SetModel { model });
+            self.agents.send(Command::SetModel { model, endpoint: None });
         }
         // (Asked how it goes while agents work in the background: kleene knows, the model does not.)
         let working = self.agents.list().iter().filter(|a| a.id != main && a.status.is_active()).count();
@@ -321,10 +330,16 @@ impl App {
                 changed = true;
             }
             changed |= self.on_voice()?;
+            changed |= self.picker.as_mut().is_some_and(Ask::poll);
             if event::poll(TICK)? {
                 changed = true;
                 match event::read()? {
                     TermEvent::Key(key) if key.kind != KeyEventKind::Release => self.on_key(key)?,
+                    TermEvent::Paste(text) if self.picker.is_some() => {
+                        if let Some(p) = &mut self.picker {
+                            p.paste(&text);
+                        }
+                    }
                     TermEvent::Paste(text) if self.here().permission.is_none() => {
                         self.popup = Some(0);
                         self.editor.paste(&text);
@@ -355,19 +370,20 @@ impl App {
     }
 
     /// Check in the background so a missing tunnel never freezes the editor.
-    pub fn check_connection(&mut self, model: String, base_url: String) {
+    pub fn check_connection(&mut self, model: String, base_url: String, key: Option<kleene_core::model::Key>) {
+        (self.base_url, self.api_key) = (base_url.clone(), key.clone());
         let (tx, rx) = std::sync::mpsc::channel();
         self.connection = Some(rx);
         self.flash("Checking model connection…");
         std::thread::spawn(move || {
-            let event = match kleene_core::model::served(&base_url, &model) {
+            let event = match kleene_core::model::served(&base_url, key.as_ref(), &model) {
                 Ok((place, models)) if models.contains(&model) => {
                     Event::Note { tone: Tone::Info, text: format!("Connected to {place} · {model}") }
                 }
                 Ok((place, models)) => Event::Note {
                     tone: Tone::Warning,
                     text: format!(
-                        "Connected to {place}, but model {model} is not listed. Served: {}. Use /model <name> to switch.",
+                        "Connected to {place}, but model {model} is not listed. Served: {}. /model chooses another.",
                         models.join(", ")
                     ),
                 },
@@ -398,6 +414,7 @@ impl App {
             editor: &self.editor,
             busy: here.and_then(|u| u.busy.as_ref()),
             permission: here.and_then(|u| u.permission.as_ref()),
+            card: self.picker.as_ref().map(Ask::card),
             person: here.and_then(|u| u.person.as_ref()).map(|(_, q)| q.as_str()),
             mode: self.mode,
             effort: here.and_then(|u| u.effort).unwrap_or(self.effort),
@@ -550,6 +567,9 @@ impl App {
             self.on_ctrl_c();
             return Ok(());
         }
+        if self.picker.is_some() {
+            return self.on_picker_key(key);
+        }
         if self.ui.get(&self.view).is_some_and(|u| u.permission.is_some()) {
             self.on_permission_key(key);
             return Ok(());
@@ -603,10 +623,7 @@ impl App {
             KeyCode::Char('b') if alt => self.editor.word_left(),
             KeyCode::Char('f') if alt => self.editor.word_right(),
             KeyCode::Char('d') if alt => self.editor.delete_word_forward(),
-            KeyCode::Char('p') if alt => {
-                self.editor.set("/model ");
-                self.flash("Name a model, or ⏎ to list them");
-            }
+            KeyCode::Char('p') if alt => self.open_picker(),
             KeyCode::Char('o') if ctrl => {
                 self.reasoning = !self.reasoning;
                 if self.reasoning {
@@ -982,6 +999,10 @@ impl App {
             Some(Parsed::Core(c)) => c,
             Some(Parsed::Help) => return self.print(&super::help_lines()),
             Some(Parsed::Agents) => return self.print(&self.agent_list()),
+            Some(Parsed::PickModel) => {
+                self.open_picker();
+                return Ok(());
+            }
             Some(Parsed::Voice) => return self.toggle_voice(),
             Some(Parsed::Exit) => {
                 self.quit = true;
@@ -1022,6 +1043,55 @@ impl App {
         lines.extend(tray::rows(&infos, self.main, self.view, None, self.tick, columns));
         lines.push(Line::default());
         lines
+    }
+
+    /// Opens the card that chooses the model.
+    fn open_picker(&mut self) {
+        self.picker = Some(ModelPicker::new(self.known(), false));
+    }
+
+    /// What the model card knows: the model in use, the endpoint to offer, the agents on this computer.
+    fn known(&self) -> picker::Known {
+        known(&self.model, &self.base_url)
+    }
+
+    fn on_picker_key(&mut self, key: KeyEvent) -> Result<()> {
+        let Some(card) = &mut self.picker else { return Ok(()) };
+        match card.key(key) {
+            Outcome::Stay => Ok(()),
+            Outcome::Cancel => {
+                self.picker = None;
+                Ok(())
+            }
+            Outcome::Done(chosen) => {
+                self.picker = None;
+                self.use_model(chosen)
+            }
+        }
+    }
+
+    /// Works with the model chosen from now on, and from the next start: it is kept in the person's settings.
+    fn use_model(&mut self, chosen: picker::Picked) -> Result<()> {
+        let picker::Picked { model, endpoint } = chosen;
+        let kept =
+            crate::settings::keep_model(&model, endpoint.as_ref().map(|(url, key)| (url.as_str(), key.as_ref())));
+        let (base_url, key) = match &endpoint {
+            Some((url, key)) => (url.trim_end_matches('/').to_string(), key.clone()),
+            None => (self.base_url.clone(), self.api_key.clone()),
+        };
+        self.model.clone_from(&model);
+        self.agents.send(Command::SetModel {
+            model: model.clone(),
+            endpoint: endpoint.map(|(_, key)| (base_url.clone(), key)),
+        });
+        if let Err(why) = kept {
+            self.print(&render::event(
+                &Event::Note { tone: Tone::Warning, text: format!("Not kept for the next start: {why}") },
+                self.options(),
+            ))?;
+        }
+        self.check_connection(model, base_url, key);
+        Ok(())
     }
 
     fn on_permission_key(&mut self, key: KeyEvent) {
@@ -1146,13 +1216,27 @@ fn track(ui: &mut AgentUi, e: &Event) {
     }
 }
 
-/// The agents installed on this computer (`claude`, `codex`): the programs of those names on `PATH`.
-fn on_this_computer() -> Vec<&'static str> {
+/// The agents installed on this computer (`claude`, `codex`): the programs of those names on `PATH` (on Windows,
+/// as `.exe` or the `.cmd` npm installs).
+pub(super) fn on_this_computer() -> Vec<&'static str> {
     let path = std::env::var_os("PATH").unwrap_or_default();
+    let names = |name: &str| [name.to_string(), format!("{name}.exe"), format!("{name}.cmd")];
     ["claude", "codex"]
         .into_iter()
-        .filter(|name| std::env::split_paths(&path).any(|dir| dir.join(name).is_file()))
+        .filter(|name| std::env::split_paths(&path).any(|dir| names(name).iter().any(|n| dir.join(n).is_file())))
         .collect()
+}
+
+/// What the model card knows: the model in use (empty when none was chosen), the endpoint of an API to offer
+/// first (the one in use for a model of an API, else `OpenAI`'s), and the agents on this computer.
+pub(super) fn known(model: &str, base_url: &str) -> picker::Known {
+    let is_api = !model.is_empty() && kleene_core::model::cli::parse(model).is_none();
+    picker::Known {
+        model: model.to_string(),
+        base_url: if is_api { base_url.to_string() } else { crate::settings::OPENAI_URL.to_string() },
+        key_of: Box::new(crate::settings::api_key),
+        installed: on_this_computer(),
+    }
 }
 
 /// What to do when the model's server cannot be reached and an agent is installed: the command that
@@ -1182,6 +1266,7 @@ mod tests {
             root: root.into(),
             model: "test".into(),
             base_url: "http://127.0.0.1:9/v1".into(),
+            api_key: None,
             effort: Effort::Medium,
             mode: Mode::Ask,
             budget: kleene_core::budget::Budget::default(),

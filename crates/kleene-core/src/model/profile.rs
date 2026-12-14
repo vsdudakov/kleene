@@ -29,6 +29,9 @@ pub struct Profile {
     pub structured_output: bool,
     /// The most tokens a reply may take, whatever a step asks.
     pub max_tokens: Option<u32>,
+    /// The request field the reply limit goes in. `null`: `max_completion_tokens` at `OpenAI`'s own API (its
+    /// reasoning models refuse `max_tokens`), `max_tokens` at any other endpoint.
+    pub tokens_field: Option<String>,
     /// Whether a reply's reasoning goes back into the history.
     pub replay_reasoning: bool,
     /// Whether `implement` begins with a planning stage of its own before
@@ -50,6 +53,7 @@ impl Default for Profile {
             tool_choice: true,
             structured_output: true,
             max_tokens: None,
+            tokens_field: None,
             replay_reasoning: false,
             plans: None,
             vision: false,

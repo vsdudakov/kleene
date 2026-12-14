@@ -4,6 +4,7 @@ name: Release
 # packs (any ref, e.g. main) and publishes nothing: the packages are the run's artifacts.
 #   macOS: a .dmg with Kleene.app to drag to Applications.  Linux: a .deb and a .tar.gz.
 #   Windows: an .msi (Program Files, on the PATH) and a .zip.
+#   Chrome: the extension as a .zip, to unpack and load (chrome://extensions, Developer mode, Load unpacked).
 on:
   push:
     tags: ['v*']
@@ -105,9 +106,34 @@ jobs:
           path: out/*
           if-no-files-found: error
           retention-days: 7
+  extension:
+    name: Pack the Chrome extension
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.TAG }}
+          persist-credentials: false
+      - name: Pack
+        run: |
+          # (The extension's version is kleene's, as Chrome shows it; the folder in the zip is the one to load.)
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
+          name="kleene-extension-$(echo "$TAG" | tr '/' '-')"
+          mkdir -p "work/$name" out
+          cp extension/* "work/$name/"
+          jq --arg v "$version" '.version = $v' extension/manifest.json > "work/$name/manifest.json"
+          (cd work && zip -qr "../out/$name.zip" "$name")
+          (cd out && sha256sum "$name.zip" > "$name.zip.sha256")
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kleene-extension
+          path: out/*
+          if-no-files-found: error
+          retention-days: 7
   publish:
     name: Publish the release
-    needs: build
+    needs: [build, extension]
     if: ${{ !inputs.dry_run }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10

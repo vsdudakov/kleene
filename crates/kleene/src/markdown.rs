@@ -37,7 +37,7 @@ fn target(dest: &str) -> String {
     if let Some(rel) = under(std::env::current_dir().ok()) {
         return if rel.is_empty() { ".".into() } else { rel };
     }
-    if let Some(rel) = under(std::env::var_os("HOME").map(Into::into)) {
+    if let Some(rel) = under(kleene_core::home().map(Into::into)) {
         return if rel.is_empty() { "~".into() } else { format!("~/{rel}") };
     }
     path.to_string()

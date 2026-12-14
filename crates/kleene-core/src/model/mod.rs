@@ -140,21 +140,51 @@ pub trait Model: Send + Sync {
     ) -> Result<Reply, ModelError>;
 }
 
+/// An endpoint's API key, sent as `Authorization: Bearer`. Never printed: its `Debug` shows only that there is one.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Key(pub String);
+
+impl fmt::Debug for Key {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Key(…)")
+    }
+}
+
+impl Key {
+    /// A key of words, none when it is empty.
+    pub fn of(text: &str) -> Option<Key> {
+        let text = text.trim();
+        (!text.is_empty()).then(|| Key(text.to_string()))
+    }
+
+    /// The key as a person may see it again: its start and its last four characters (`sk-p…a1b2`).
+    pub fn hint(&self) -> String {
+        let chars: Vec<char> = self.0.chars().collect();
+        if chars.len() <= 12 {
+            return "…".into();
+        }
+        let start: String = chars[..4].iter().collect();
+        let end: String = chars[chars.len() - 4..].iter().collect();
+        format!("{start}…{end}")
+    }
+}
+
 /// The model `name` names: Claude Code or Codex for `claude[:model]` and
-/// `codex[:model]`, else that model of the endpoint at `base_url`.
-pub fn open(base_url: &str, name: &str, profile: profile::Profile) -> std::sync::Arc<dyn Model> {
+/// `codex[:model]`, else that model of the endpoint at `base_url`, asked with `key`.
+pub fn open(base_url: &str, key: Option<&Key>, name: &str, profile: profile::Profile) -> std::sync::Arc<dyn Model> {
     match cli::CliModel::new(name) {
         Some(agent) => std::sync::Arc::new(agent),
-        None => std::sync::Arc::new(http::HttpModel::new(base_url, name).with_profile(profile)),
+        None => std::sync::Arc::new(http::HttpModel::new(base_url, name).with_key(key.cloned()).with_profile(profile)),
     }
 }
 
 /// Where `name` is answered and the models to be had there: the endpoint
 /// and what it serves, or the agent's version and its usual models. An error
 /// when the endpoint cannot be reached or the agent is not installed.
-pub fn served(base_url: &str, name: &str) -> Result<(String, Vec<String>), ModelError> {
+pub fn served(base_url: &str, key: Option<&Key>, name: &str) -> Result<(String, Vec<String>), ModelError> {
     let Some(agent) = cli::CliModel::new(name) else {
-        return Ok((base_url.to_string(), http::HttpModel::new(base_url, name).list()?));
+        return Ok((base_url.to_string(), http::HttpModel::new(base_url, name).with_key(key.cloned()).list()?));
     };
     let version = agent.version()?;
     let mut models = vec![name.trim().to_string()];
@@ -258,6 +288,16 @@ mod tests {
         assert!(!is_transport_failure(&ModelError::Limit(format!("stopped after: {quoted}")).to_string()));
         assert!(is_transport_failure(&nested(ModelError::Unreachable("the model answered 400: no".into()))));
         assert!(is_transport_failure(&ModelError::Stream("connection reset".into()).to_string()));
+    }
+
+    #[test]
+    fn a_key_is_never_printed_whole() {
+        let key = Key::of("  sk-proj-0123456789abcdef  ").unwrap();
+        assert_eq!(key.0, "sk-proj-0123456789abcdef");
+        assert_eq!(format!("{key:?}"), "Key(…)");
+        assert_eq!(key.hint(), "sk-p…cdef");
+        assert_eq!(Key("short".into()).hint(), "…");
+        assert!(Key::of("   ").is_none());
     }
 
     #[test]
