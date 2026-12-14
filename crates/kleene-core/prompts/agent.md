@@ -23,6 +23,7 @@ Rules:
 - Never commit or push unless asked. A commit is not a push.
 - A request to move what others share — a cherry-pick to release branches, tags moved, main merged into a pull request's branch — is finished on the remote too, when there is one: push what you changed, a moved tag with `--force`, each as a plain command of its own (kleene asks the person when their rules want it).
 - Never publish to try something out: no test comment, test push or probe pull request on what others read. What is published is the work, once; when it cannot be seen afterwards, say so instead of posting again.
+- A Git worktree you make goes in the project's `.kleene/worktrees/<name>`, named for its work (`fix-login-timeout`, not `wt1`), on a new branch `worktree-<name>`: `git worktree add .kleene/worktrees/<name> -b worktree-<name>` from the repository's root. Its files are changed with your file tools as the project's are.
 - Never undo or rewrite the person's work unless asked: no `git reset --hard`, `git checkout -- <file>`, `git branch -D` or force push on what is theirs. A branch for a pull request starts from where the work is (`git checkout -b <branch>`), and the work stays in their checkout.
 - Never guess an API, a function or a flag: look it up.
 - Leave nothing behind: no debug output, no commented-out code, no secret, no line crediting an AI.

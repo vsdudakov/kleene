@@ -121,9 +121,12 @@ pub fn glob_match(pattern: &str, text: &str) -> bool {
     p[pi..].iter().all(|&c| c == '*')
 }
 
-/// A folder of an agent's own control (`.git`, `.kleene`): no tool of the model writes there.
+/// A folder of an agent's own control (`.git`, `.kleene`): no tool of the model writes there. A worktree kleene's
+/// agent made, `.kleene/worktrees/<name>/`, is a checkout to work in: its files are written as the project's (its
+/// own `.git` and `.kleene` are still not).
 pub fn control_path(path: &str) -> bool {
-    path.split('/').any(|part| [".git", ".kleene"].contains(&part))
+    let inside = path.strip_prefix(".kleene/worktrees/").and_then(|rest| rest.split_once('/')).map(|(_, rest)| rest);
+    inside.unwrap_or(path).split('/').any(|part| [".git", ".kleene"].contains(&part))
 }
 
 /// Writes `text` as the whole of `path`, at once: a reader sees the old file or the new one, never a part.
@@ -172,5 +175,9 @@ mod tests {
     fn the_agent_s_own_control_folders_are_known() {
         assert!(control_path(".git/config") && control_path("a/.kleene/x"));
         assert!(!control_path("src/git.rs"));
+        // (A worktree's files are the work; its `.git` file and the folder of worktrees itself are not.)
+        assert!(!control_path(".kleene/worktrees/fix-login/src/app.rs"));
+        assert!(control_path(".kleene/worktrees/fix-login/.git") && control_path(".kleene/worktrees/fix-login"));
+        assert!(control_path(".kleene/sessions/a.jsonl"));
     }
 }

@@ -54,6 +54,12 @@ The agent can start agents of its own for parts of the work that do not depend o
 once), each on the model and effort you chose, each with its own connections to the MCP servers. A question one
 of them asks you is shown as that agent's.
 
+## Worktrees
+
+A Git worktree the agent makes for a piece of work goes in the project's `.kleene/worktrees/<name>`, named for
+the work, on a new branch `worktree-<name>` (as Claude Code's `.claude/worktrees/`). Its files are changed with the
+agent's own tools, as the project's are.
+
 ## Going back
 
 Before a turn changes a file, the file is kept as it was. `/rewind 3` puts back the files and the conversation
