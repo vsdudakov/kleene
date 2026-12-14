@@ -455,6 +455,13 @@ fn make_agent(setup: &Setup, permissions: &Arc<Mutex<Permissions>>, more: Vec<Bo
 /// The prompt, then the project's place and instructions, then what memory keeps.
 fn system_prompt(setup: &Setup, memory: Option<&Memory>) -> String {
     let mut prompt = format!("{PROMPT}\nThe project is at {}.", setup.root.display());
+    if let Some(scratch) = crate::process::scratch(&setup.root) {
+        prompt.push_str(&format!(
+            " Scratch files (a script run once, a dump) go in {}, a folder of this session's own (`$TMPDIR`): never in \
+             `/tmp`, which other programs share, nor in the project.",
+            scratch.display()
+        ));
+    }
     if setup.alone {
         prompt.push_str("\n\n");
         prompt.push_str(ALONE);

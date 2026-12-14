@@ -102,13 +102,15 @@ enum Action {
 
 fn main() -> ExitCode {
     theme::use_truecolor(settings::truecolor());
-    match run(Cli::parse()) {
+    let code = match run(Cli::parse()) {
         Ok(code) => code,
         Err(e) => {
             eprintln!("kleene: {e:#}");
             ExitCode::FAILURE
         }
-    }
+    };
+    kleene_core::process::remove_scratch();
+    code
 }
 
 fn run(cli: Cli) -> Result<ExitCode> {

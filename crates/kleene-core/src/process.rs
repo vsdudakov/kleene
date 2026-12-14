@@ -3,7 +3,7 @@
 
 use crate::interrupt::Interrupt;
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
@@ -98,8 +98,31 @@ pub(crate) fn isolate_outputs(cmd: &mut Command, root: &Path) {
     cmd.env("PYTHONPYCACHEPREFIX", root.join(".kleene/pycache"));
     if root.join(".kleene/isolated").is_file() {
         cmd.env("CARGO_TARGET_DIR", root.join("target"));
-        cmd.env("TMPDIR", root.join(".kleene"));
     }
+    if let Some(dir) = scratch(root) {
+        cmd.env("TMPDIR", dir);
+    }
+}
+
+/// This program's folder for scratch files, made when first asked for and removed by [`remove_scratch`].
+static SCRATCH: Mutex<Option<tempfile::TempDir>> = Mutex::new(None);
+
+/// Where the commands run in `root` keep scratch files (their `TMPDIR`): a folder of this program's own, so that two
+/// kleene at once never write over each other's files, as two would in `/tmp`.
+pub fn scratch(root: &Path) -> Option<PathBuf> {
+    if root.join(".kleene/isolated").is_file() {
+        return Some(root.join(".kleene"));
+    }
+    let mut scratch = SCRATCH.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if scratch.is_none() {
+        *scratch = tempfile::Builder::new().prefix("kleene-").tempdir().ok();
+    }
+    scratch.as_ref().map(|dir| dir.path().to_path_buf())
+}
+
+/// Removes the folder of [`scratch`], with what is in it: when the program ends.
+pub fn remove_scratch() {
+    SCRATCH.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
 }
 
 /// Runs `cmd` to its end, its timeout, or the interrupt, whichever is first.
@@ -281,6 +304,16 @@ pub fn set_mode(path: &Path, mode: u32) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn commands_keep_scratch_files_in_a_folder_of_this_program_s_own() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = scratch(root.path()).unwrap();
+        assert!(dir.is_dir() && !dir.starts_with(root.path()));
+        assert_eq!(scratch(root.path()), Some(dir.clone()), "one folder for the whole run");
+        let out = run(shell("echo \"$TMPDIR\"", root.path()), Duration::from_secs(5), &Interrupt::default()).unwrap();
+        assert_eq!(out.text.trim(), dir.to_string_lossy());
+    }
 
     #[test]
     fn captures_both_streams_and_the_exit_code() {
