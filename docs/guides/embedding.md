@@ -38,6 +38,7 @@ fn review(root: PathBuf) -> TurnResult {
         alone: true,
         skill_dirs: Vec::new(),
         agent_dirs: Vec::new(),
+        flow_dirs: Vec::new(),
     };
     let mut chat = Chat::new(setup, Arc::new(Nobody));
     chat.say("Review the uncommitted changes")

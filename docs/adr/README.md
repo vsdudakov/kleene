@@ -21,6 +21,7 @@ these records explain the choices behind them.
 | [0013](0013-a-simple-agent-core-and-workflows-apart.md) | A simple agent core, and the workflows apart | superseded by 0014 |
 | [0014](0014-no-workflows-the-agent-alone.md) | No workflows: the agent alone, and the artist's tools as an MCP server | accepted |
 | [0015](0015-a-small-bench.md) | A small bench: run, pair, validate (partly supersedes 0012) | accepted |
+| [0016](0016-skills-agents-and-flows-of-ones-own.md) | Skills, agents and flows are the person's or the project's own files, on the one agent core | accepted |
 
 ## Maintaining these records
 

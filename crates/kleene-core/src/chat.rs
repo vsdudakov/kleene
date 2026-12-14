@@ -71,6 +71,8 @@ pub struct Setup {
     pub skill_dirs: Vec<PathBuf>,
     /// The folders of the agents of the person's or the project's own ([`crate::subagents`]), the first's winning.
     pub agent_dirs: Vec<PathBuf>,
+    /// The folders of flows of one's own ([`crate::flows`]), the first's winning.
+    pub flow_dirs: Vec<PathBuf>,
 }
 
 pub struct Chat {
@@ -180,13 +182,20 @@ impl Chat {
             stop: Arc::new(Mutex::new(Interrupt::default())),
         };
         chat.agent = chat.main_agent();
+        for wrong in crate::flows::load(&chat.setup.flow_dirs).1 {
+            chat.frontend.emit(Event::Note { tone: Tone::Warning, text: format!("Not a flow: {wrong}") });
+        }
         chat
     }
 
-    /// A main agent: the core's tools, the chat's MCP tools, the background agents' and memory's.
+    /// A main agent: the core's tools, the chat's MCP tools, the background agents', the flows' and memory's.
     fn main_agent(&self) -> Agent {
         let mut tools = boxed(&self.served);
         tools.extend(self.agents.tools());
+        let (flows, _) = crate::flows::load(&self.setup.flow_dirs);
+        if !flows.is_empty() {
+            tools.push(Box::new(crate::flows::FlowTool { flows, agents: self.agents.clone() }));
+        }
         tools.extend(remember(self.memory.as_ref()));
         make_agent(&self.setup, &self.permissions, tools)
     }
@@ -601,6 +610,7 @@ mod tests {
             alone: false,
             skill_dirs: Vec::new(),
             agent_dirs: Vec::new(),
+            flow_dirs: Vec::new(),
         };
         let mut chat = Chat::new(setup, Arc::new(Person));
         chat.agent.model = Arc::new(script);

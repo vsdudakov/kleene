@@ -125,6 +125,7 @@ pub fn setup(choices: &Choices) -> kleene_core::chat::Setup {
         alone: false,
         skill_dirs: skill_dirs(&root),
         agent_dirs: agent_dirs(&root),
+        flow_dirs: flow_dirs(&root),
         settings_files,
         root,
     }
@@ -303,6 +304,12 @@ pub fn agent_dirs(root: &Path) -> Vec<PathBuf> {
         dirs.push(PathBuf::from(home).join(".claude/agents"));
     }
     dirs
+}
+
+/// The folders of flows of one's own, the first winning: the project's `.kleene/flows`, then the person's
+/// `~/.config/kleene/flows`.
+pub fn flow_dirs(root: &Path) -> Vec<PathBuf> {
+    vec![root.join(".kleene/flows"), config_dir().join("flows")]
 }
 
 /// Their rules of how words are said: `~/.config/kleene/speech.toml`.

@@ -28,6 +28,7 @@ pub mod budget;
 pub mod chat;
 pub mod conversation;
 pub mod events;
+pub mod flows;
 pub mod frontend;
 pub mod gate;
 pub mod hooks;

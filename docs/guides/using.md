@@ -133,6 +133,36 @@ the session's (`inherit`, and Claude's own `sonnet`, `opus`, `haiku`, keep the s
 names them (`read`, `shell`, `art__guide`, `art` for all of a server) or as Claude Code does (`Read`, `Bash`,
 `mcp__art__guide`).
 
+## Flows of your own
+
+A flow is a state machine of your own, `<name>.toml` in `<project>/.kleene/flows/` or `~/.config/kleene/flows/`
+(the project's winning): each state gives a task to an agent, one of your own or the general one, and the next
+state follows from its report.
+
+```toml
+description = "Find the bugs, fix them, have the fix reviewed"
+start = "find"
+
+[states.find]
+agent = "bug-hunter"            # an agent of your own; left out: the general agent
+task = "Find the bugs in: {input}"
+next = "fix"
+
+[states.fix]
+task = "Fix these bugs: {find}"
+next = "review"
+
+[states.review]
+agent = "reviewer"
+task = "Review the uncommitted fix of: {find}"
+on = { approved = "done", changes = "fix" }   # its report ends with `NEXT: approved` or `NEXT: changes`
+```
+
+The agent runs one with its `flow` tool when the work is one it is for; you can type it: `/fix-bugs calc.py`. Each
+step is a background agent, shown under its number. In a task, `{input}` is what the flow was given, `{<state>}` the
+last report of that state, `{last}` the last report of all. A step's agent starts with its own skills. `done` ends
+the flow, and so does a 20th step. A flow file that is not right is named when kleene starts.
+
 ## The project's instructions
 
 `AGENTS.md`, `CLAUDE.md` and the files other agents read for the same purpose are put in the agent's

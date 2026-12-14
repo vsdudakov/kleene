@@ -111,6 +111,17 @@ impl App {
                     skill: Some(skill),
                 })
                 .collect();
+        // (A flow is typed as `/<name>` too: the agent runs it with what follows as its input.)
+        for flow in kleene_core::flows::load(&crate::settings::flow_dirs(&root)).0 {
+            if !custom.iter().any(|c| c.name == flow.name) {
+                custom.push(crate::commands::CustomCommand {
+                    template: format!("Run the flow `{}` (the `flow` tool) with this input: $ARGUMENTS", flow.name),
+                    name: flow.name,
+                    description: flow.description,
+                    skill: None,
+                });
+            }
+        }
         for command in crate::commands::load(&crate::settings::command_dirs(&root)) {
             if !custom.iter().any(|c| c.name == command.name) {
                 custom.push(command);
@@ -1160,6 +1171,7 @@ mod tests {
             alone: false,
             skill_dirs: Vec::new(),
             agent_dirs: Vec::new(),
+            flow_dirs: Vec::new(),
         };
         App::new(Agents::new(setup), Live::inline(), Mode::Ask, Effort::Medium, root.into())
     }
