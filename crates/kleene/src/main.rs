@@ -125,7 +125,16 @@ fn run(cli: Cli) -> Result<ExitCode> {
         None => std::env::current_dir()?,
     };
     anyhow::ensure!(root.is_dir(), "{} is not a directory", root.display());
+    // (Asked before anything of the folder is read or moved: a no leaves it as it was.)
+    let said_yes = cli.command.is_none() && !settings::trusted(&root);
+    if said_yes && !ask_trust(&root)? {
+        return Ok(ExitCode::FAILURE);
+    }
     let moved = settings::migrate(&root);
+    // (The yes is kept after the old folders are moved: kept first, it would make the folder they move to.)
+    if said_yes && settings::keeps_trust(&root) {
+        settings::trust(&root).map_err(anyhow::Error::msg)?;
+    }
     // Changes and commands go ahead unless the person asked to be asked: on the command line, or in the settings.
     let auto = cli.auto || !(cli.ask || settings::asks(&root));
     let choices = settings::Choices {
@@ -137,6 +146,10 @@ fn run(cli: Cli) -> Result<ExitCode> {
         sandbox: cli.sandbox,
         web: cli.web,
     };
+    let mut moved = moved;
+    if !settings::in_git(&root) {
+        moved.push(NOT_GIT.into());
+    }
     match cli.command {
         None => {
             let setup = settings::setup(&choices);
@@ -149,6 +162,13 @@ fn run(cli: Cli) -> Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         Some(Action::Run { json, then, message }) => {
+            if !settings::trusted(&root) {
+                moved.push(format!(
+                    "kleene: {} is not a folder you trusted (kleene in it, once, asks); `kleene run` applies its \
+                     settings, hooks and MCP servers as it was told to run here.",
+                    settings::trust_key(&root).display()
+                ));
+            }
             for said in &moved {
                 eprintln!("{said}");
             }
@@ -161,6 +181,46 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Some(Action::Art { what }) => art_command(&what, &choices),
         Some(Action::Browser { .. } | Action::Voice { .. }) => Ok(ExitCode::SUCCESS),
     }
+}
+
+/// Said at the start in a folder that is not in a Git repository.
+const NOT_GIT: &str = "Not a Git repository: kleene keeps the files it changes itself (/rewind), but a change made \
+                       through the shell has no history to go back to.";
+
+/// Asks the person, before anything of the folder is read, whether they trust it. Whether to go on.
+fn ask_trust(root: &std::path::Path) -> Result<bool> {
+    use std::io::{BufRead, IsTerminal, Write};
+    // (Asked at the terminal even when stdin is not it, as the screen is drawn there; with no terminal, no yes.)
+    let mut input: Box<dyn BufRead> = if std::io::stdin().is_terminal() {
+        Box::new(std::io::stdin().lock())
+    } else if let Ok(tty) = std::fs::File::open("/dev/tty") {
+        Box::new(std::io::BufReader::new(tty))
+    } else {
+        eprintln!(
+            "kleene: {} is not a folder you trusted, and there is no terminal to ask at; `kleene run` works without \
+             asking.",
+            settings::trust_key(root).display()
+        );
+        return Ok(false);
+    };
+    let key = settings::trust_key(root);
+    let mut out = std::io::stderr();
+    writeln!(out, "\nkleene is about to work in\n  {}\n", key.display())?;
+    writeln!(
+        out,
+        "Do you trust the files in this folder? kleene will read them, and use what the project sets up: its\n\
+         settings (.kleene/settings.json: allow rules, hooks, MCP servers) and its commands. A folder you do not\n\
+         know can hold instructions written to mislead an agent.\n"
+    )?;
+    write!(out, "  y  Yes, I trust this folder     n  No, exit\n> ")?;
+    out.flush()?;
+    let mut answer = String::new();
+    input.read_line(&mut answer)?;
+    if !matches!(answer.trim().to_lowercase().as_str(), "y" | "yes" | "д" | "да") {
+        writeln!(out, "Not trusted: kleene exits.")?;
+        return Ok(false);
+    }
+    Ok(true)
 }
 
 /// `kleene art mcp`: the artist's tools, for the project at the root, served to the chat that started it.

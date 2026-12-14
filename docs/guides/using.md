@@ -30,6 +30,17 @@ a feature, a question, a Git operation or an artist's work are all requests to t
 `/fix` and `/review` are requests in so many words; "review the changes" means what is not committed, else what
 the branch has over the branch it came from, and with none the answer is that there is nothing to review.
 
+## A folder you trust
+
+The first time kleene starts in a folder it asks whether you trust it: it will read the files, and use what the
+project sets up (`.kleene/settings.json`: its allow rules, hooks and MCP servers; and its commands). A yes is kept
+in `~/.config/kleene/trusted.json` for the Git repository's root (or the folder, outside one), and covers the
+folders inside it; in your home folder it holds for that run only. A no exits. `kleene run` does not ask: it says
+on stderr that the folder is not one you trusted, and goes on as it was told to.
+
+Outside a Git repository kleene says so at the start: it keeps the files it changes itself (`/rewind`), but a
+change made through the shell has no history to go back to.
+
 ## Keys
 
 - **Esc** stops the turn at work. **Esc Esc** on an empty line lists the turns to go back to.

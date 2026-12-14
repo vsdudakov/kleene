@@ -1,5 +1,6 @@
 //! Markdown to styled lines: bold, italics, inline code, headings, lists,
-//! quotes and fenced code blocks (indented and dimmed).
+//! quotes and fenced code blocks (indented and dimmed). A link keeps where it
+//! points: the address follows the text, a local path shortened from the folder.
 
 use crate::text::{Line, style};
 use crossterm::style::{Attribute, ContentStyle};
@@ -17,6 +18,27 @@ pub fn render(markdown: &str) -> Vec<Line> {
     r.lines
 }
 
+/// Where a link points, as a person reads it: `file://` dropped, a path in the
+/// current folder made relative to it, one in the home folder written from `~`.
+fn target(dest: &str) -> String {
+    let dest = dest.trim();
+    let path = dest.strip_prefix("file://").unwrap_or(dest);
+    if !path.starts_with('/') {
+        return dest.to_string();
+    }
+    let under = |dir: Option<std::path::PathBuf>| {
+        let dir = dir?.to_string_lossy().trim_end_matches('/').to_string();
+        path.strip_prefix(&dir)?.strip_prefix('/').map(str::to_string)
+    };
+    if let Some(rel) = under(std::env::current_dir().ok()) {
+        return rel;
+    }
+    if let Some(rel) = under(std::env::var_os("HOME").map(Into::into)) {
+        return format!("~/{rel}");
+    }
+    path.to_string()
+}
+
 #[derive(Default)]
 struct Renderer {
     lines: Vec<Line>,
@@ -28,6 +50,8 @@ struct Renderer {
     in_code: bool,
     /// The prefix the current line still owes (a bullet, a number).
     pending_marker: Option<String>,
+    /// One entry per open link: where it points, and its text so far.
+    links: Vec<(String, String)>,
 }
 
 impl Renderer {
@@ -63,6 +87,9 @@ impl Renderer {
     }
 
     fn text(&mut self, text: &str) {
+        if let Some((_, shown)) = self.links.last_mut() {
+            shown.push_str(text);
+        }
         self.start_line();
         let s = self.style();
         self.current.push(text, s);
@@ -88,6 +115,9 @@ impl Renderer {
             Event::Text(t) if self.in_code => self.code_text(&t),
             Event::Text(t) => self.text(&t),
             Event::Code(t) => {
+                if let Some((_, shown)) = self.links.last_mut() {
+                    shown.push_str(&t);
+                }
                 self.start_line();
                 self.current.push(t.to_string(), style::fg(style::accent_soft()));
             }
@@ -154,7 +184,10 @@ impl Renderer {
             Tag::Emphasis => self.push_style(|s| style::with(s, Attribute::Italic)),
             Tag::Strong => self.push_style(|s| style::with(s, Attribute::Bold)),
             Tag::Strikethrough => self.push_style(|s| style::with(s, Attribute::CrossedOut)),
-            Tag::Link { .. } => self.push_style(|s| style::with(s, Attribute::Underlined)),
+            Tag::Link { dest_url, .. } => {
+                self.links.push((dest_url.to_string(), String::new()));
+                self.push_style(|s| style::with(s, Attribute::Underlined));
+            }
             Tag::TableCell => self.text("│ "),
             _ => {}
         }
@@ -184,8 +217,18 @@ impl Renderer {
                 }
             }
             TagEnd::Item | TagEnd::TableRow | TagEnd::TableHead => self.flush(),
-            TagEnd::Emphasis | TagEnd::Strong | TagEnd::Strikethrough | TagEnd::Link => {
+            TagEnd::Emphasis | TagEnd::Strong | TagEnd::Strikethrough => {
                 self.styles.pop();
+            }
+            TagEnd::Link => {
+                self.styles.pop();
+                if let Some((dest, shown)) = self.links.pop() {
+                    let target = target(&dest);
+                    if !target.is_empty() && target != shown.trim() && !self.in_code {
+                        self.start_line();
+                        self.current.push(format!(" ({target})"), style::dim());
+                    }
+                }
             }
             TagEnd::TableCell => self.text(" "),
             _ => {}
@@ -230,6 +273,20 @@ mod tests {
         assert_eq!(spans[3].style.foreground_color, Some(style::accent_soft()));
         let heading = render("# Title");
         assert!(heading[0].spans[0].style.attributes.has(Attribute::Underlined));
+    }
+
+    #[test]
+    fn a_link_keeps_where_it_points() {
+        let here = std::env::current_dir().unwrap();
+        let md = format!(
+            "See [Classifier]({}/src/ivr.py:212) · [CI job](https://ci.example/1) · <https://a.example> · [`x.rs`](x.rs)",
+            here.display()
+        );
+        assert_eq!(
+            texts(&md),
+            ["See Classifier (src/ivr.py:212) · CI job (https://ci.example/1) · https://a.example · x.rs"]
+        );
+        assert_eq!(target("file:///elsewhere/a.rs:3"), "/elsewhere/a.rs:3");
     }
 
     #[test]
