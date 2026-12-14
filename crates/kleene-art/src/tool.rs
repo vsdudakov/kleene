@@ -8,7 +8,7 @@ use image::RgbaImage;
 use kleene_core::model::images;
 use kleene_core::paths::{contained, glob_match};
 use serde_json::{Value, json};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 pub struct Art {
@@ -232,14 +232,10 @@ impl Art {
             return Err("The light is scene (the file's own), studio, sun, warm or night.".into());
         }
         let side = |key: &str, default: u64| args[key].as_u64().unwrap_or(default).clamp(64, 8192);
-        let (mut width, mut height) = (side("width", 1920), side("height", 1080));
-        if draft {
-            // (A draft is to look at while working: a third of the pixels, a few samples.)
-            let most = width.max(height);
-            if most > 960 {
-                (width, height) = (width * 960 / most, height * 960 / most);
-            }
-        }
+        // (A draft is to look at while working: a few samples, and smaller when no size is asked. The size asked is
+        // the size written: a draft made smaller than asked was taken for a fault, and rendered again by a script.)
+        let (mut width, mut height) =
+            if draft { (side("width", 960), side("height", 540)) } else { (side("width", 1920), side("height", 1080)) };
         // (A video's sides are even numbers.)
         (width, height) = (width / 2 * 2, height / 2 * 2);
         let samples = match (engine, draft) {
@@ -360,8 +356,35 @@ impl Art {
         ))
     }
 
+    /// The script a call to `blender` runs: its `code`, written to a file of its own, or the project's file `script`.
+    /// (A `script` of several lines is code: models give the script itself there, as `code`.)
+    fn script_of(&self, args: &Value) -> Result<(String, PathBuf, Option<tempfile::TempPath>), String> {
+        let code = match (text(args, "code"), text(args, "script")) {
+            (code, _) if !code.trim().is_empty() => code,
+            (_, script) if script.contains('\n') => script,
+            (_, script) => {
+                if script.trim().is_empty() {
+                    return Err("Give `code`, the Python to run, or `script`, a .py file of the project.".into());
+                }
+                // (A script in the scratch folder kleene gives its commands, `$TMPDIR`, which this server shares.)
+                let scratch = Path::new(script.trim());
+                if scratch.is_absolute() && scratch.is_file() && scratch.starts_with(std::env::temp_dir()) {
+                    return Ok((script.trim().to_string(), scratch.to_path_buf(), None));
+                }
+                let (path, full) = self.existing(script)?;
+                return Ok((path, full, None));
+            }
+        };
+        let mut file =
+            tempfile::Builder::new().prefix("kleene-blender-").suffix(".py").tempfile().map_err(|e| e.to_string())?;
+        std::io::Write::write_all(&mut file, code.as_bytes()).map_err(|e| e.to_string())?;
+        let file = file.into_temp_path();
+        Ok(("the code".into(), file.to_path_buf(), Some(file)))
+    }
+
     fn blender(&self, args: &Value, context: &CallContext) -> Result<Outcome, String> {
-        let (script, script_full) = self.existing(text(args, "script"))?;
+        // (`_kept`: the file of the code, removed once Blender has run it.)
+        let (script, script_full, _kept) = self.script_of(args)?;
         let file = match args["file"].as_str().filter(|f| !f.is_empty()) {
             Some(file) => {
                 let (path, full) = self.existing(file)?;
@@ -483,8 +506,8 @@ impl Art {
                 "Blender",
                 Execute,
                 "script",
-                "Run a Python script of the project in Blender without its window (bpy), from the project's root. `file`: a .blend to open first (it is kept as it was, and asset_restore puts it back). `args`: what the script reads after `--` in sys.argv. A script error fails the call with its last lines. Sizes in Blender are metres; save or export what the script makes.",
-                object(json!({"script": s, "file": s, "args": list}), &["script"]),
+                "Run Python in Blender without its window (bpy), from the project's root: `code`, the script itself, or `script`, a .py file of the project or of your scratch folder. `file`: a .blend to open first (it is kept as it was, and asset_restore puts it back). `args`: what the script reads after `--` in sys.argv. A script error fails the call with its last lines. Sizes in Blender are metres; save or export what the script makes.",
+                object(json!({"code": s, "script": s, "file": s, "args": list}), &[]),
             ),
             spec(
                 "image_generate",
@@ -518,7 +541,7 @@ impl Art {
                 "Render",
                 Execute,
                 "path",
-                "Render a model or a .blend scene with Blender to a picture (`output` .png or .jpg), or one turn of the camera around it to a video (`output` .mp4, `turn_seconds`, 6 by default). `view`: front, back, right, left, top, bottom or corner; left out, the scene's own camera when it has one, else a corner. `light`: scene (the file's own lights and world; the default), studio, sun, warm, night. `engine`: eevee (default), cycles, workbench. `quality`: draft (default: small and quick, to look at while working) or final (the size asked, more samples: only for what the person will be given). `width`, `height` in px (1920x1080). `wireframe`: the mesh's edges drawn over it. For a camera path, lights or a scene set up your own way, write a script and run it with `blender`.",
+                "Render a model or a .blend scene with Blender to a picture (`output` .png or .jpg), or one turn of the camera around it to a video (`output` .mp4, `turn_seconds`, 6 by default). `view`: front, back, right, left, top, bottom or corner; left out, the scene's own camera when it has one, else a corner. `light`: scene (the file's own lights and world; the default), studio, sun, warm, night. `engine`: eevee (default), cycles, workbench. `quality`: draft (default: few samples, quick, to look at while working) or final (more samples: for what the person will be given). `width`, `height` in px, always as asked (left out: 960x540 for a draft, 1920x1080 final). `wireframe`: the mesh's edges drawn over it. For a camera path, lights or a scene set up your own way, write a script and run it with `blender`.",
                 object(
                     json!({"path": s, "output": s, "view": s, "light": s, "engine": s, "quality": s, "width": {"type": "integer"}, "height": {"type": "integer"}, "wireframe": {"type": "boolean"}, "turn_seconds": {"type": "number"}}),
                     &["path", "output"],
@@ -592,6 +615,28 @@ mod tests {
 
     fn call(art: &mut Art, name: &str, args: &Value) -> Outcome {
         art.call(name, args, &mut CallContext::new(kleene_core::Interrupt::default())).expect("an artist's tool")
+    }
+
+    #[test]
+    fn blender_runs_the_code_it_is_given_or_a_script_of_the_project() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        std::fs::write(root.join("fix.py"), "import bpy\n").unwrap();
+        let art = art(&root);
+        for args in [json!({"code": "import bpy\nprint(1)"}), json!({"script": "import bpy\nprint(1)"})] {
+            let (said, path, kept) = art.script_of(&args).unwrap();
+            assert_eq!(said, "the code");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "import bpy\nprint(1)");
+            assert!(kept.is_some() && !path.starts_with(&root), "the code is not left in the project");
+        }
+        let (said, path, kept) = art.script_of(&json!({"script": "fix.py"})).unwrap();
+        assert_eq!((said.as_str(), path, kept.is_none()), ("fix.py", root.join("fix.py"), true));
+        assert!(art.script_of(&json!({"script": "nope.py"})).unwrap_err().contains("No file nope.py"));
+        assert!(art.script_of(&json!({})).unwrap_err().contains("`code`"));
+        // (A script in the scratch folder, `$TMPDIR`, which kleene's commands write to.)
+        let scratch = tempfile::Builder::new().suffix(".py").tempfile().unwrap();
+        let named = scratch.path().to_string_lossy().to_string();
+        assert_eq!(art.script_of(&json!({ "script": named })).unwrap().1, scratch.path());
     }
 
     #[test]
