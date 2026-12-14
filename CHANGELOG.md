@@ -2,6 +2,17 @@
 
 What changed for someone who uses kleene. Versions follow [semantic versioning](https://semver.org/).
 
+## 1.0.2
+
+- **`kleene --help`** is grouped (Model, Permissions, Session, Display), with examples; `browser`, `voice` and
+  `art` show only their own arguments, and an unknown action or effort is answered with the ones there are.
+- **The voice** keeps its status on screen while it starts, with the download's percent and megabytes, and finds
+  the language from the speech (`KLEENE_VOICE_LANGUAGE` pins one): English is no longer heard as Russian.
+- **`kleene browser install`** says how to reach the extension's folder, which Chrome's folder window hides:
+  ⌘⇧G and the path on macOS, Ctrl+L on Linux.
+- **Homebrew** follows each release by itself: its formula is written as soon as the release holds the macOS and
+  Linux downloads, whichever comes last.
+
 ## 1.0.1
 
 - **The voice fetches what it needs**: `/voice` asks once, on a card, to download the speech recognition's model
