@@ -207,6 +207,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: gh release upload "$TAG" out/* --clobber
+      - name: Publish the Homebrew formula, if the release has all it installs
+        if: ${{ !inputs.dry_run }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAP_KEY: ${{ secrets.TAP_DEPLOY_KEY }}
+        run: packaging/homebrew/publish.sh "$TAG"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: kleene-${{ matrix.target }}
@@ -456,11 +462,12 @@ jobs:
           git add -A && { git diff --cached --quiet || git commit -q -m "kleene $TAG"; }
           git push -q origin HEAD
 
-  # The Homebrew formula (vsdudakov/homebrew-tap): from macOS's and Linux's builds, the ones it installs, once their
-  # files are in the release (Linux's are added by the .deb jobs).
+  # The Homebrew formula (vsdudakov/homebrew-tap), from the files in the release: tried once Linux's are in, and again
+  # at the end of macOS's build (or by packaging/macos/release.sh, for a macOS build made on a Mac); whichever finds
+  # all of them publishes it, and none waits for the other.
   homebrew-tap:
     name: Update Homebrew
-    needs: [macos, linux, deb]
+    needs: [linux, deb]
     if: ${{ !inputs.dry_run }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -469,27 +476,11 @@ jobs:
         with:
           ref: ${{ env.TAG }}
           persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          path: dist
-          pattern: '{kleene-aarch64-apple-darwin,kleene-*-linux-gnu}'
-          merge-multiple: true
-      - name: Push to vsdudakov/homebrew-tap
+      - name: Publish the formula, if the release has all it installs
         env:
-          KEY: ${{ secrets.TAP_DEPLOY_KEY }}
-        run: |
-          mkdir -p ~/.ssh && chmod 700 ~/.ssh
-          echo "$KEY" > ~/.ssh/deploy && chmod 600 ~/.ssh/deploy
-          ssh-keyscan -t ed25519 github.com >> ~/.ssh/known_hosts 2> /dev/null
-          export GIT_SSH_COMMAND="ssh -i ~/.ssh/deploy -o IdentitiesOnly=yes"
-          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
-          git clone -q git@github.com:vsdudakov/homebrew-tap.git tap
-          mkdir -p tap/Formula && packaging/homebrew/formula.sh "$TAG" "$version" dist > tap/Formula/kleene.rb
-          cd tap
-          git config user.name "kleene release" && git config user.email "kleene-release@users.noreply.github.com"
-          # (A rerun that writes the same files has nothing to commit, and goes on.)
-          git add -A && { git diff --cached --quiet || git commit -q -m "kleene $TAG"; }
-          git push -q origin HEAD
+          GH_TOKEN: ${{ github.token }}
+          TAP_KEY: ${{ secrets.TAP_DEPLOY_KEY }}
+        run: packaging/homebrew/publish.sh "$TAG"
 
   # Installed as a person installs it, from the repositories, on clean systems: the release is not done until
   # each of them installs and starts it.
@@ -536,7 +527,7 @@ jobs:
 
   brew:
     name: Installs with Homebrew on ${{ matrix.os }}
-    needs: homebrew-tap
+    needs: [homebrew-tap, macos]
     strategy:
       fail-fast: false
       matrix:
