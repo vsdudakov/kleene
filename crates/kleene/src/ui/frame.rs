@@ -299,7 +299,8 @@ fn footer(v: &View<'_>, width: usize) -> Vec<Line> {
     // (One line when all of it fits: what the input is in on the left, the agents, the model and the effort on the
     // right. Else the left keeps the first line, beside the model, and the agents and the effort go under it.)
     let whole = format!("{agents}{model}{effort}");
-    if left_of(v, false).width() + crate::text::width(&whole) < width || v.model.is_empty() {
+    // (The short left, `⏵⏵ auto mode on`, keeps it one line where the long one would not: `beside` takes it.)
+    if left_of(v, true).width() + crate::text::width(&whole) < width || v.model.is_empty() {
         return vec![beside(v, &whole, width)];
     }
     let model = format!("model {} ", v.model);
@@ -390,6 +391,16 @@ mod tests {
         let (left, short) = (left_of(&v, false).text(), left_of(&v, true).text());
         assert!(wide[0].text().starts_with(&left), "{:?}", wide[0].text());
         assert!(wide[0].text().ends_with("model codex · effort medium "));
+        v.mode = Mode::Auto;
+        let auto = footer(&v, 93);
+        assert_eq!(
+            auto.len(),
+            1,
+            "the short mode line beside the model: {:?}",
+            auto.iter().map(Line::text).collect::<Vec<_>>()
+        );
+        assert!(auto[0].text().contains("auto mode on") && auto[0].text().ends_with("model codex · effort medium "));
+        v.mode = Mode::AcceptEdits;
         let rows = footer(&v, 40);
         let texts: Vec<String> = rows.iter().map(Line::text).collect();
         assert_eq!(texts.len(), 2);

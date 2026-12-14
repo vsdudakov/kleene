@@ -29,13 +29,15 @@ pub fn newer(latest: &str, current: &str) -> Option<String> {
     (l > c).then(|| latest.trim().trim_start_matches('v').to_string())
 }
 
-/// The latest release's version: the one kept from today, else asked of GitHub (and kept). `None` when it cannot
-/// be known now.
-pub fn latest(config_dir: &Path) -> Option<String> {
+/// The latest release's version: the one kept from today (unless `fresh`, as `/update` asks, or it is older than
+/// this kleene, kept before this one was installed), else asked of GitHub (and kept). `None` when it cannot be
+/// known now.
+pub fn latest(config_dir: &Path, fresh: bool) -> Option<String> {
     let kept = config_dir.join("update.json");
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
     if let Some((at, version)) = read_kept(&kept)
-        && now.saturating_sub(at) < DAY
+        && !fresh
+        && still_so(at, &version, now)
     {
         return Some(version);
     }
@@ -50,6 +52,11 @@ pub fn latest(config_dir: &Path) -> Option<String> {
     let version = answer["tag_name"].as_str()?.trim_start_matches('v').to_string();
     keep(&kept, now, &version);
     Some(version)
+}
+
+/// Whether a kept answer still holds: from the last day, and not older than this kleene.
+fn still_so(at: u64, version: &str, now: u64) -> bool {
+    now.saturating_sub(at) < DAY && newer(current(), version).is_none()
 }
 
 fn read_kept(file: &Path) -> Option<(u64, String)> {
@@ -162,8 +169,17 @@ mod tests {
         let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
         keep(&file, now, "9.9.9");
         // (Kept from today: GitHub is not asked.)
-        assert_eq!(latest(dir.path()).as_deref(), Some("9.9.9"));
+        assert_eq!(latest(dir.path(), false).as_deref(), Some("9.9.9"));
         assert!(std::fs::read_dir(dir.path()).unwrap().count() == 1, "no file of a writer left behind");
+    }
+
+    #[test]
+    fn an_answer_kept_before_this_kleene_was_installed_is_asked_again() {
+        let now = 10 * DAY;
+        assert!(still_so(now - 60, current(), now));
+        assert!(still_so(now - 60, "99.0.0", now));
+        assert!(!still_so(now - 60, "0.0.1", now), "older than this kleene: kept before it was installed");
+        assert!(!still_so(now - 2 * DAY, current(), now), "a day old");
     }
 
     #[test]

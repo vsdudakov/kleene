@@ -1107,7 +1107,7 @@ impl App {
         let (tx, rx) = std::sync::mpsc::channel();
         self.update_check = Some(rx);
         std::thread::spawn(move || {
-            let _ = tx.send(crate::update::latest(&crate::settings::config_dir()));
+            let _ = tx.send(crate::update::latest(&crate::settings::config_dir(), false));
         });
     }
 
@@ -1120,7 +1120,8 @@ impl App {
         } else {
             self.flash("Asking GitHub for the latest kleene…");
             self.draw()?;
-            let latest = crate::update::latest(&crate::settings::config_dir());
+            // (Asked of GitHub now: what was kept may be from before the release.)
+            let latest = crate::update::latest(&crate::settings::config_dir(), true);
             if latest.is_none() {
                 return self.say("The latest kleene could not be asked for now: is the network there?");
             }
