@@ -16,7 +16,7 @@ check.
 kleene browser install
 ```
 
-This writes the extension, the version that matches your kleene, to `~/.config/kleene/extension` (on Windows,
+This writes the extension bundled with your kleene to `~/.config/kleene/extension` (on Windows,
 `%USERPROFILE%\.config\kleene\extension`). Then, once, in Chrome:
 
 1. Open `chrome://extensions`.

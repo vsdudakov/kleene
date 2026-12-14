@@ -2,6 +2,12 @@
 
 What changed for someone who uses kleene. Versions follow [semantic versioning](https://semver.org/).
 
+## 1.0.6
+
+- **See where kleene works in Chrome**: a teal cursor pulses on clicks, and a rounded activity bar shows
+  the extension version. Drag the bar or move it with the keyboard to uncover page controls.
+  Kleene's tabs use Chrome's cyan group color. The extension has a teal toolbar icon and its own version, 0.1.1.
+
 ## 1.0.5
 
 - **The voice's language is chosen, not guessed**: English unless `/voice-language ru` (or `"voice_language": "ru"`

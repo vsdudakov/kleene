@@ -125,7 +125,7 @@ async function inPage(tabId, name, args = {}) {
   const [frame] = await chrome.scripting.executeScript({
     target: { tabId },
     func: page,
-    args: [name, args],
+    args: [name, args, chrome.runtime.getManifest().version],
   });
   if (!frame) throw new Error("the page could not be reached");
   const value = frame.result;
@@ -148,12 +148,11 @@ async function run(tool, args) {
     case "open": {
       const tab = await chrome.tabs.create({ url: args.url || "about:blank", active: true });
       const existing = await groupId();
-      if (existing === null) {
-        const id = await chrome.tabs.group({ tabIds: [tab.id] });
-        await chrome.tabGroups.update(id, { title: GROUP, color: "green" });
-      } else {
-        await chrome.tabs.group({ tabIds: [tab.id], groupId: existing });
-      }
+      const id = await chrome.tabs.group({
+        tabIds: [tab.id],
+        ...(existing === null ? {} : { groupId: existing }),
+      });
+      await chrome.tabGroups.update(id, { title: GROUP, color: "cyan" });
       if (args.url) await loaded(tab.id);
       return describe(await chrome.tabs.get(tab.id));
     }

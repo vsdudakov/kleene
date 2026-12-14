@@ -1,6 +1,6 @@
 // What kleene does inside a page. `page` is sent to the page whole (chrome.scripting.executeScript), so
 // everything it uses is inside it. Elements one can act on get a ref (`data-kleene-ref`), kept across reads.
-export function page(name, args) {
+export async function page(name, args, extensionVersion) {
   const MAX_TEXT = 20000;
   const INTERACTIVE =
     'a[href], button, input, select, textarea, summary, [role="button"], [role="link"], [role="checkbox"], ' +
@@ -65,6 +65,170 @@ export function page(name, args) {
   const named = (a) =>
     a.ref != null ? `ref ${a.ref}` : a.selector ? `selector ${a.selector}` : a.text ? `"${a.text}"` : "nothing named";
 
+  // Overlay state lives in the extension's isolated world for this document.
+  const overlayHost = (styles) => {
+    const host = document.createElement("div");
+    for (const [property, value] of Object.entries({
+      all: "initial",
+      position: "fixed",
+      "z-index": "2147483647",
+      "pointer-events": "none",
+      ...styles,
+    })) {
+      host.style.setProperty(property, value, "important");
+    }
+    return host;
+  };
+  const keepVisible = (key, overlay) => {
+    clearTimeout(overlay.hide);
+    overlay.hide = setTimeout(() => {
+      overlay.host.remove();
+      if (globalThis[key] === overlay) delete globalThis[key];
+    }, 1800);
+  };
+  const accent = "#2ec4b6";
+  const showActivity = () => {
+    if (document.visibilityState !== "visible") return;
+    const key = Symbol.for("kleene.browser.activity");
+    let activity = globalThis[key];
+    if (!activity?.host.isConnected) {
+      activity?.events.abort();
+      const inset = 8;
+      const host = overlayHost({ top: `${inset}px`, left: "50%", transform: "translateX(-50%)" });
+      const shadow = host.attachShadow({ mode: "closed" });
+      const tab = document.createElement("button");
+      tab.type = "button";
+      tab.setAttribute("aria-label", `Move Kleene activity bar, version ${extensionVersion}`);
+      tab.setAttribute("aria-description", "Press Enter to start or finish moving. Use the arrow keys to move. Escape resets the position.");
+      tab.setAttribute("aria-pressed", "false");
+      tab.style.cssText =
+        `display: block; box-sizing: border-box; max-width: 100vw; margin: 0; padding: 6px 14px; ` +
+        `border: 0; border-radius: 10px; background: ${accent}; color: #1d2b24; ` +
+        "font: 600 13px/1.4 system-ui, sans-serif; box-shadow: 0 2px 6px #0004; " +
+        "pointer-events: auto; cursor: grab; touch-action: none; user-select: none";
+      const status = document.createElement("span");
+      status.setAttribute("role", "status");
+      tab.append(status);
+      shadow.append(tab);
+
+      const place = (left, top) => {
+        const bounds = tab.getBoundingClientRect();
+        const x = Math.max(0, Math.min(left, document.documentElement.clientWidth - bounds.width));
+        const bottom = document.documentElement.clientHeight - bounds.height;
+        const y = Math.max(0, Math.min(Math.max(inset, top), bottom));
+        host.style.setProperty("transform", "none", "important");
+        host.style.setProperty("left", `${x}px`, "important");
+        host.style.setProperty("top", `${y}px`, "important");
+      };
+      const keepOnScreen = () => {
+        if (host.style.transform !== "none") return;
+        const bounds = tab.getBoundingClientRect();
+        place(bounds.left, bounds.top);
+      };
+
+      let drag;
+      let dragged = false;
+      tab.addEventListener("pointerdown", (event) => {
+        if (!event.isPrimary || event.button !== 0) return;
+        const bounds = tab.getBoundingClientRect();
+        dragged = false;
+        drag = { id: event.pointerId, x: event.clientX, y: event.clientY, left: bounds.left, top: bounds.top };
+        tab.setPointerCapture(event.pointerId);
+      });
+      tab.addEventListener("pointermove", (event) => {
+        if (drag?.id !== event.pointerId) return;
+        const dx = event.clientX - drag.x;
+        const dy = event.clientY - drag.y;
+        dragged ||= Math.hypot(dx, dy) > 4;
+        if (dragged) place(drag.left + dx, drag.top + dy);
+      });
+      tab.addEventListener("lostpointercapture", () => { drag = undefined; });
+      tab.addEventListener("click", (event) => {
+        if (event.detail && dragged) return;
+        tab.setAttribute("aria-pressed", String(tab.getAttribute("aria-pressed") === "false"));
+      });
+      tab.addEventListener("blur", () => tab.setAttribute("aria-pressed", "false"));
+      const directions = { ArrowLeft: [-24, 0], ArrowRight: [24, 0], ArrowUp: [0, -24], ArrowDown: [0, 24] };
+      tab.addEventListener("keydown", (event) => {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          event.stopPropagation();
+          host.style.setProperty("left", "50%", "important");
+          host.style.setProperty("top", `${inset}px`, "important");
+          host.style.setProperty("transform", "translateX(-50%)", "important");
+          tab.setAttribute("aria-pressed", "false");
+          return;
+        }
+        const direction = directions[event.key];
+        if (tab.getAttribute("aria-pressed") !== "true" || !Array.isArray(direction)) return;
+        event.preventDefault();
+        event.stopPropagation();
+        const bounds = tab.getBoundingClientRect();
+        place(bounds.left + direction[0], bounds.top + direction[1]);
+      });
+
+      const events = new AbortController();
+      window.addEventListener("resize", keepOnScreen, { signal: events.signal });
+      document.documentElement.append(host);
+      activity = globalThis[key] = { host, status, keepOnScreen, events };
+    }
+
+    const updateStatus = (message) => {
+      const label = `${message} · v${extensionVersion}`;
+      if (activity.status.textContent === label) return;
+      activity.status.textContent = label;
+      activity.keepOnScreen();
+    };
+    updateStatus("Kleene is working on this page");
+    clearTimeout(activity.idle);
+    activity.idle = setTimeout(() => updateStatus("Kleene on this page"), 1800);
+  };
+  const showCursor = (el, click = false) => {
+    if (document.visibilityState !== "visible") return;
+    const r = el.getBoundingClientRect();
+    const left = Math.max(0, r.left);
+    const top = Math.max(0, r.top);
+    const right = Math.min(window.innerWidth, r.right);
+    const bottom = Math.min(window.innerHeight, r.bottom);
+    if (right <= left || bottom <= top) return;
+
+    const x = `${(left + right) / 2}px`;
+    const y = `${(top + bottom) / 2}px`;
+    const key = Symbol.for("kleene.browser.cursor");
+    let cursor = globalThis[key];
+    if (!cursor?.host.isConnected) {
+      const host = overlayHost({ left: x, top: y, transition: "left 120ms ease-out, top 120ms ease-out" });
+      host.setAttribute("aria-hidden", "true");
+
+      const shadow = host.attachShadow({ mode: "closed" });
+      const pointer = document.createElement("div");
+      pointer.style.cssText = "filter: drop-shadow(0 0 1px white) drop-shadow(0 1px 2px black)";
+      const arrow = document.createElement("div");
+      arrow.style.cssText =
+        `width: 14px; height: 18px; background: ${accent}; ` +
+        "clip-path: polygon(0 0, 100% 62%, 55% 68%, 73% 92%, 53% 100%, 36% 74%, 9% 95%)";
+      const ring = document.createElement("div");
+      ring.style.cssText =
+        "position: absolute; left: -10px; top: -10px; width: 20px; height: 20px; " +
+        `box-sizing: border-box; border: 2px solid ${accent}; border-radius: 50%; ` +
+        "box-shadow: 0 0 0 1px white; opacity: 0";
+      pointer.append(arrow);
+      shadow.append(ring, pointer);
+      document.documentElement.append(host);
+      cursor = globalThis[key] = { host, ring };
+    }
+
+    cursor.host.style.setProperty("left", x, "important");
+    cursor.host.style.setProperty("top", y, "important");
+    if (click && !matchMedia("(prefers-reduced-motion: reduce)").matches) cursor.ring.animate(
+      [{ opacity: 1, transform: "scale(0.75)" }, { opacity: 0, transform: "scale(2)" }],
+      { duration: 650, delay: 120 }
+    );
+    keepVisible(key, cursor);
+    return true;
+  };
+
+  if (["read", "find", "click", "type", "press", "scroll"].includes(name)) showActivity();
   switch (name) {
     case "read": {
       const list = elements().map(line);
@@ -84,7 +248,9 @@ export function page(name, args) {
     case "click": {
       const el = target(args);
       if (!el) return { error: `No element for ${named(args)}: read the page for refs` };
-      el.scrollIntoView({ block: "center", inline: "center" });
+      el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
+      if (showCursor(el, true)) await new Promise((resolve) => setTimeout(resolve, 160));
+      if (!el.isConnected) return { error: `Element for ${named(args)} disappeared before the click` };
       const r = el.getBoundingClientRect();
       const at = { bubbles: true, cancelable: true, view: window, clientX: r.x + r.width / 2, clientY: r.y + r.height / 2 };
       for (const type of ["pointerdown", "mousedown", "pointerup", "mouseup"]) {
@@ -96,8 +262,10 @@ export function page(name, args) {
     case "type": {
       const el = args.ref != null || args.selector || args.text ? target(args) : document.activeElement;
       if (!el || el === document.body) return { error: `No field for ${named(args)}: read the page for refs` };
-      el.scrollIntoView({ block: "center" });
+      el.scrollIntoView({ block: "center", behavior: "instant" });
       el.focus();
+      if (showCursor(el) && args.submit) await new Promise((resolve) => setTimeout(resolve, 160));
+      if (!el.isConnected) return { error: `Field for ${named(args)} disappeared before typing` };
       const value = String(args.value ?? "");
       if (el.isContentEditable) {
         document.execCommand("selectAll", false);
@@ -126,6 +294,10 @@ export function page(name, args) {
     case "press": {
       const el = document.activeElement || document.body;
       const key = String(args.key || "");
+      if (el !== document.body && key !== "Tab" && showCursor(el) && key === "Enter") {
+        await new Promise((resolve) => setTimeout(resolve, 160));
+        if (!el.isConnected) return { error: "Focused element disappeared before pressing Enter" };
+      }
       const codes = { Enter: 13, Escape: 27, Tab: 9, Backspace: 8, ArrowDown: 40, ArrowUp: 38, ArrowLeft: 37, ArrowRight: 39, Space: 32 };
       const event = { key: key === "Space" ? " " : key, code: key, keyCode: codes[key] || 0, which: codes[key] || 0, bubbles: true, cancelable: true };
       const proceed = el.dispatchEvent(new KeyboardEvent("keydown", event));
@@ -134,7 +306,11 @@ export function page(name, args) {
       if (proceed && key === "Tab") {
         const all = elements();
         const at = all.indexOf(el);
-        if (all.length) all[(at + 1) % all.length].focus();
+        if (all.length) {
+          const next = all[(at + 1) % all.length];
+          next.focus();
+          showCursor(next);
+        }
       }
       return `Pressed ${key} in ${el === document.body ? "the page" : line(el)}`;
     }
@@ -142,7 +318,8 @@ export function page(name, args) {
       if (args.ref != null || args.selector || args.text) {
         const el = target(args);
         if (!el) return { error: `No element for ${named(args)}` };
-        el.scrollIntoView({ block: "center" });
+        el.scrollIntoView({ block: "center", behavior: "instant" });
+        showCursor(el);
         return `Scrolled to ${line(el)}`;
       }
       const to = String(args.to || "down");

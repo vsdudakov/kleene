@@ -399,23 +399,19 @@ pub fn serve(input: impl std::io::BufRead, mut output: impl Write) -> std::io::R
     Ok(())
 }
 
-/// The extension, carried in this program: what an installed kleene has of it, on every system, with no
-/// repository beside it. Its version is this kleene's.
-const EXTENSION: &[(&str, &str)] = &[
-    ("manifest.json", include_str!("../../../extension/manifest.json")),
-    ("background.js", include_str!("../../../extension/background.js")),
-    ("page.js", include_str!("../../../extension/page.js")),
-    ("popup.html", include_str!("../../../extension/popup.html")),
-    ("popup.js", include_str!("../../../extension/popup.js")),
-    ("README.md", include_str!("../../../extension/README.md")),
+/// The extension bundled with kleene, including its own manifest version.
+const EXTENSION: &[(&str, &[u8])] = &[
+    ("manifest.json", include_bytes!("../../../extension/manifest.json")),
+    ("background.js", include_bytes!("../../../extension/background.js")),
+    ("page.js", include_bytes!("../../../extension/page.js")),
+    ("popup.html", include_bytes!("../../../extension/popup.html")),
+    ("popup.js", include_bytes!("../../../extension/popup.js")),
+    ("README.md", include_bytes!("../../../extension/README.md")),
+    ("icon-16.png", include_bytes!("../../../extension/icon-16.png")),
+    ("icon-32.png", include_bytes!("../../../extension/icon-32.png")),
+    ("icon-48.png", include_bytes!("../../../extension/icon-48.png")),
+    ("icon-128.png", include_bytes!("../../../extension/icon-128.png")),
 ];
-
-/// The manifest with this kleene's version, as the release's zip has it: Chrome shows which kleene it came with.
-fn versioned(manifest: &str) -> Result<String, String> {
-    let mut value: Value = serde_json::from_str(manifest).map_err(|e| format!("the extension's manifest: {e}"))?;
-    value["version"] = json!(env!("CARGO_PKG_VERSION"));
-    Ok(serde_json::to_string_pretty(&value).map_err(|e| e.to_string())? + "\n")
-}
 
 /// Where the extension is written out for Chrome to load: `~/.config/kleene/extension`.
 pub fn extension_dir() -> std::path::PathBuf {
@@ -430,8 +426,7 @@ pub fn write_extension(dir: &std::path::Path) -> Result<bool, String> {
     let mut changed = false;
     for (name, text) in EXTENSION {
         let file = dir.join(name);
-        let text = if *name == "manifest.json" { versioned(text)? } else { (*text).to_string() };
-        if std::fs::read_to_string(&file).is_ok_and(|old| old == text) {
+        if std::fs::read(&file).is_ok_and(|old| old == *text) {
             continue;
         }
         std::fs::write(&file, text).map_err(failed)?;
@@ -580,7 +575,11 @@ mod tests {
         let manifest: Value =
             serde_json::from_str(&std::fs::read_to_string(extension.join("manifest.json")).unwrap()).unwrap();
         assert_eq!(manifest["manifest_version"], 3);
-        assert_eq!(manifest["version"], env!("CARGO_PKG_VERSION"));
+        let source: Value = serde_json::from_str(include_str!("../../../extension/manifest.json")).unwrap();
+        assert_eq!(manifest["version"], source["version"]);
+        for icon in manifest["icons"].as_object().unwrap().values() {
+            assert!(extension.join(icon.as_str().unwrap()).is_file());
+        }
         assert!(EXTENSION.iter().all(|(name, _)| extension.join(name).is_file()));
         assert!(!write_extension(&extension).unwrap(), "written again only where it differs");
         assert!(install(&file, &extension).unwrap().iter().any(|s| s.contains("this version already")));

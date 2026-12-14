@@ -367,12 +367,9 @@ jobs:
           persist-credentials: false
       - name: Pack
         run: |
-          # (The extension's version is kleene's, as Chrome shows it; the folder in the zip is the one to load.)
-          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
           name="kleene-extension-$(echo "$TAG" | tr '/' '-')"
           mkdir -p "work/$name" out
           cp extension/* "work/$name/"
-          jq --arg v "$version" '.version = $v' extension/manifest.json > "work/$name/manifest.json"
           (cd work && zip -qr "../out/$name.zip" "$name")
           (cd out && sha256sum "$name.zip" > "$name.zip.sha256")
       - name: Add to the release
