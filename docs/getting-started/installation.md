@@ -50,9 +50,11 @@ needs it), and says so if another `kleene` comes first on your PATH. Then, in a 
 `kleene`.
 
 !!! note "macOS: an unidentified developer"
-    kleene is not signed with an Apple developer certificate, so macOS asks the first time you open Kleene:
-    right-click it in Applications and choose **Open**; or, after a refusal, allow it in
-    *System Settings → Privacy & Security → Open Anyway*.
+    kleene is not signed with an Apple developer certificate, so the first time you open Kleene macOS says
+    *“Kleene” Not Opened*: choose **Done** (not *Move to Trash*), then in
+    *System Settings → Privacy & Security*, at the bottom, **Open Anyway** beside “Kleene” was blocked, and open
+    Kleene again. (macOS 15 and later no longer let right-click → Open past this.) Or, in a terminal:
+    `xattr -dr com.apple.quarantine /Applications/Kleene.app`.
 
 !!! note "Windows: SmartScreen"
     The installer is not signed either: in *Windows protected your PC*, choose **More info → Run anyway**.
