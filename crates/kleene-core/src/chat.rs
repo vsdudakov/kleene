@@ -213,7 +213,9 @@ impl Chat {
         agent.place.interrupt = interrupt.clone();
         let mut conversation = std::mem::replace(&mut self.conversation, Conversation::new(""));
         let (detach, ended) = mpsc::channel();
-        let (done, words, tagged) = (detach.clone(), text.to_string(), Arc::clone(&frontend));
+        // (An agent of the person's own named with @ is to be given the work, as in Claude Code.)
+        let words = crate::subagents::noted(self.agents.kinds(), text);
+        let (done, tagged) = (detach.clone(), Arc::clone(&frontend));
         std::thread::spawn(move || {
             let result = agent.turn(&mut conversation, &words, tagged.as_ref());
             let _ = done.send(Ended::Done(Box::new((agent, conversation, result))));
@@ -400,46 +402,76 @@ impl Chat {
         &self.agents
     }
 
-    /// `/flow` as the person typed it, shown as a turn of the main agent: with no name, the flows listed; with a
-    /// name and an input, that flow run to its end, each step's agent in the background, one after another (Esc
-    /// stops it). Only the person runs a flow; the conversation keeps what it did, for the next message.
+    /// `/flow` as the person typed it: with no name, the flows listed; with a name and an input, that flow run to
+    /// its end, each step's agent in the background, one after another. Only the person runs a flow.
     pub fn flow(&mut self, args: &str) -> TurnResult {
         let (name, input) = args.trim().split_once(char::is_whitespace).unwrap_or((args.trim(), ""));
+        let (flows, wrong) = crate::flows::load(&self.setup.flow_dirs);
+        if name.is_empty() {
+            return self.answer_alone(&crate::flows::listing(&flows, &wrong), true);
+        }
+        let Some(flow) = flows.into_iter().find(|f| f.name == name) else {
+            let listed = crate::flows::listing(&crate::flows::load(&self.setup.flow_dirs).0, &wrong);
+            return self.answer_alone(&format!("There is no flow `{name}`.\n\n{listed}"), false);
+        };
+        let (said, input) = (format!("/flow {name} {}", input.trim()), input.trim().to_string());
+        let heading = format!("(I ran my flow `{name}`. What it did:)");
+        self.run_for_person(&said, &format!("Flow({name})"), &heading, |agents, stop| {
+            crate::flows::run(&flow, &input, agents, stop)
+        })
+    }
+
+    /// Work the person asked for by name (a flow), shown as a turn of the main agent's place:
+    /// `work` with the background agents and the turn's stop (Esc), its report the answer. The conversation keeps
+    /// what it did under `heading`, for the next message, and `/rewind` can take it back.
+    fn run_for_person(
+        &mut self,
+        said: &str,
+        title: &str,
+        heading: &str,
+        work: impl FnOnce(&Agents, &Interrupt) -> Result<String, String>,
+    ) -> TurnResult {
         let interrupt = Interrupt::default();
         *self.stop.lock().unwrap_or_else(PoisonError::into_inner) = interrupt.clone();
         let frontend = Tagged::new(0, Arc::clone(&self.frontend));
         let started = std::time::Instant::now();
-        let turn = format!("flow-{}", now());
+        let turn = format!("run-{}", now());
         frontend.emit(Event::TurnStarted { turn: turn.clone() });
-        let (flows, wrong) = crate::flows::load(&self.setup.flow_dirs);
-        let (ok, answer) = if name.is_empty() {
-            (true, crate::flows::listing(&flows, &wrong))
-        } else if let Some(flow) = flows.iter().find(|f| f.name == name) {
-            let title = format!("Flow({name})");
-            frontend.emit(Event::ToolStarted { title: title.clone() });
-            let ran = crate::flows::run(flow, input.trim(), &self.agents, &interrupt);
-            let view = tools::View::Summary(if ran.is_ok() { "Done".into() } else { "Stopped".into() });
-            frontend.emit(Event::ToolFinished { title, ok: ran.is_ok(), view });
-            let (ok, report) = match ran {
-                Ok(report) => (true, report),
-                Err(report) => (false, report),
-            };
-            let said = format!("/flow {name} {}", input.trim());
-            // (A turn of its own for /rewind: going back to before it takes its report out of the conversation. The
-            // files its agents changed are theirs, as a background agent's are.)
-            let messages = self.conversation.messages().len();
-            self.past.push(Past { said: said.clone(), messages, touched: BTreeMap::new() });
-            self.conversation.push_user(&format!(
-                "(I ran my flow `{name}` with the input: {}. What it did:)\n\n{report}",
-                input.trim()
-            ));
-            self.kept.title =
-                if self.kept.title.is_empty() { sessions::title_of(&said) } else { self.kept.title.clone() };
-            self.save();
-            (ok, report)
-        } else {
-            (false, format!("There is no flow `{name}`.\n\n{}", crate::flows::listing(&flows, &wrong)))
+        frontend.emit(Event::ToolStarted { title: title.to_string() });
+        let ran = work(&self.agents, &interrupt);
+        let view = tools::View::Summary(if ran.is_ok() { "Done".into() } else { "Stopped".into() });
+        frontend.emit(Event::ToolFinished { title: title.to_string(), ok: ran.is_ok(), view });
+        let (ok, report) = match ran {
+            Ok(report) => (true, report),
+            Err(report) => (false, report),
         };
+        // (A turn of its own for /rewind: going back to before it takes its report out of the conversation. The
+        // files its agents changed are theirs, as a background agent's are.)
+        let messages = self.conversation.messages().len();
+        self.past.push(Past { said: said.to_string(), messages, touched: BTreeMap::new() });
+        self.conversation.push_user(&format!("{said}\n\n{heading}\n\n{report}"));
+        if self.kept.title.is_empty() {
+            self.kept.title = sessions::title_of(said);
+        }
+        self.save();
+        Self::finish_alone(&frontend, turn, ok, report, started)
+    }
+
+    /// An answer kleene gives itself, with no model (a list, a usage), shown as a turn.
+    fn answer_alone(&mut self, answer: &str, ok: bool) -> TurnResult {
+        let frontend = Tagged::new(0, Arc::clone(&self.frontend));
+        let turn = format!("run-{}", now());
+        frontend.emit(Event::TurnStarted { turn: turn.clone() });
+        Self::finish_alone(&frontend, turn, ok, answer.to_string(), std::time::Instant::now())
+    }
+
+    fn finish_alone(
+        frontend: &Tagged,
+        turn: String,
+        ok: bool,
+        answer: String,
+        started: std::time::Instant,
+    ) -> TurnResult {
         frontend.emit(Event::Answer { text: answer.clone() });
         let result = TurnResult {
             turn,

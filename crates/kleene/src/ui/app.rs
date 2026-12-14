@@ -96,11 +96,17 @@ pub struct App {
     custom: Vec<crate::commands::CustomCommand>,
     /// The person's flows, each with what it is for: `/<name>` runs one as `/flow <name>` does.
     flows: Vec<(String, String)>,
+    /// The person's own agents, each with what it is for: `@<name>` in a message gives it to that agent.
+    named_agents: Vec<(String, String)>,
 }
 
 impl App {
     pub fn new(agents: Agents, live: Live, mode: Mode, effort: Effort, root: std::path::PathBuf) -> App {
         let main = MAIN_ID;
+        let named_agents = kleene_core::subagents::load(&crate::settings::agent_dirs(&root))
+            .into_iter()
+            .map(|a| (a.name, a.description))
+            .collect();
         let flows = kleene_core::flows::load(&crate::settings::flow_dirs(&root))
             .0
             .into_iter()
@@ -153,6 +159,7 @@ impl App {
             model: String::new(),
             custom,
             flows,
+            named_agents,
         }
     }
 
@@ -761,13 +768,19 @@ impl App {
             }
             return all;
         }
-        match (mentions::typed(text), &self.files) {
-            (Some((_, query)), Some(files)) => mentions::fuzzy(files, query, MOST_SUGGESTIONS)
-                .into_iter()
-                .map(|p| (format!("@{p}"), String::new()))
-                .collect(),
-            _ => Vec::new(),
+        let Some((_, query)) = mentions::typed(text) else { return Vec::new() };
+        // (Your agents first, then the project's files.)
+        let mut all: Vec<(String, String)> = self
+            .named_agents
+            .iter()
+            .filter(|(name, _)| name.starts_with(query))
+            .map(|(name, about)| (format!("@{name}"), format!("agent: {about}")))
+            .collect();
+        if let Some(files) = &self.files {
+            let left = MOST_SUGGESTIONS.saturating_sub(all.len());
+            all.extend(mentions::fuzzy(files, query, left).into_iter().map(|p| (format!("@{p}"), String::new())));
         }
+        all
     }
 
     fn popup_open(&self) -> bool {

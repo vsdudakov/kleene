@@ -85,6 +85,8 @@ impl Agent {
                 return (Status::Stopped, Some(Stop::Cancelled), Some("The person stopped it.".into()));
             }
             for said in frontend.said() {
+                // (What the person adds is their request too.)
+                self.place.request.push_str(&format!("\n\n{said}"));
                 conversation.push_user(&said);
             }
             let last = turn.stats.model_calls + 1 >= MOST_STEPS;

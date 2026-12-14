@@ -126,8 +126,10 @@ skills: review-checklist
 You review code. Read the diff, then …
 ```
 
-The main agent starts it in the background (`start_agent` with `agent: reviewer`) when the work is one it is for,
-and takes its report. It works with its instructions after kleene's own, only the `tools` given (all when left out;
+As in Claude Code, the main agent gives work to it (`start_agent` with `agent: reviewer`) when the work is one it
+is for, writing in its task what it needs to know from the conversation, waits for its report and answers from it.
+Name it in a message, `@reviewer look at the uncommitted change`, and the work is given to it (after `@` the
+terminal offers your agents first, then the project's files). A flow's steps use your agents too. It works with its instructions after kleene's own, only the `tools` given (all when left out;
 `disallowedTools` takes some away), and starts with the instructions of its `skills`. `model` and `effort` replace
 the session's (`inherit`, and Claude's own `sonnet`, `opus`, `haiku`, keep the session's). Tools are named as kleene
 names them (`read`, `shell`, `art__guide`, `art` for all of a server) or as Claude Code does (`Read`, `Bash`,

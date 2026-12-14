@@ -5,7 +5,8 @@
 //! own connections to the MCP servers. It shares the session's permissions and the person's frontend: its events
 //! are shown under its number, and its questions are put to the person. At most [`AT_ONCE`] work at once; the
 //! others wait their turn. An agent of the person's or the project's own ([`crate::subagents`]) is started by its
-//! name, and works with its instructions and tools.
+//! name, as Claude Code's subagents are: when the work is one it is for, or the person names it (`@<name>`), and for
+//! a flow of theirs; it works with its instructions and tools.
 
 use crate::agent::Agent;
 use crate::conversation::Conversation;
@@ -179,11 +180,12 @@ impl Tool for StartAgent {
         let mut parameters = json!({"task": {"type": "string"}});
         let kinds = self.0.kinds();
         if !kinds.is_empty() {
-            // (Agents the person or the project made: when a task is one an agent is for, it is started as that one.)
+            // (As Claude Code's: the person's agents are named here, each with what it is for; one the person names
+            // with @ is the one to give the work to.)
             let listed: Vec<String> = kinds.iter().map(|k| format!("`{}`: {}", k.name, k.description)).collect();
             description.push_str(&format!(
-                " With `agent`, it is one of these, with its own instructions and tools; start it when the task is \
-                 one it is for: {}.",
+                " With `agent`, it is one of the person's own agents, with its own instructions and tools: start one \
+                 when the work is one it is for, and always the one the person names with @. Theirs: {}.",
                 listed.join("; ")
             ));
             let names: Vec<&str> = kinds.iter().map(|k| k.name.as_str()).collect();
@@ -231,7 +233,9 @@ impl Tool for AgentResult {
     }
 
     fn call(&mut self, args: &Value, place: &Place, _: &dyn Frontend) -> Outcome {
-        let id = args["agent"].as_u64().unwrap_or_default() as u32;
+        // (A model may write the number as a string, `"1"`: read as 0, the report of agent 1 was never taken.)
+        let id =
+            args["agent"].as_u64().or_else(|| args["agent"].as_str()?.trim().parse().ok()).unwrap_or_default() as u32;
         let wait = args["wait"].as_bool().unwrap_or(false);
         // (Waiting stops when the main agent is stopped.)
         let longest = place.interrupt.remaining().unwrap_or(Duration::from_mins(30)).min(Duration::from_mins(30));
@@ -306,6 +310,16 @@ mod tests {
         }
         assert!(agents.list().iter().all(|(_, _, done)| *done));
         assert!(matches!(agents.result(99, false, Duration::ZERO, &crate::Interrupt::default()), Some(Err(_))));
+        let place = Place {
+            root: ".".into(),
+            interrupt: crate::Interrupt::default(),
+            budget: Budget::default(),
+            model: String::new(),
+            effort: Effort::Medium,
+            request: String::new(),
+        };
+        let taken = AgentResult(agents.clone()).call(&json!({"agent": "1", "wait": true}), &place, &Nobody);
+        assert!(taken.ok && taken.for_model.contains("did task 0"), "{}", taken.for_model);
         // (A wait the turn's stop ends at once: the main agent is free again.)
         let slow = agents.start("a long task", None);
         let stopped = crate::Interrupt::default();

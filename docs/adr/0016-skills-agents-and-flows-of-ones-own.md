@@ -20,9 +20,10 @@ Each is a file the person or the project writes, read from the places Claude Cod
 given to the one agent of ADR 0014 as a tool. None is a second engine.
 - A skill is `<name>/SKILL.md` ([`skills.rs`](../../crates/kleene-core/src/skills.rs)). Its description goes in the
   prompt; the `skill` tool reads the whole of it; the person types `/<name>`.
-- An agent of one's own is `<name>.md` ([`subagents.rs`](../../crates/kleene-core/src/subagents.rs)). The main agent
-  starts it with `start_agent`'s `agent`. It is a background agent as any other, with its instructions after
-  kleene's own, its tools only, its model and effort, and its skills' instructions.
+- An agent of one's own is `<name>.md` ([`subagents.rs`](../../crates/kleene-core/src/subagents.rs)). As in Claude
+  Code, the main agent starts it with `start_agent`'s `agent` when the work is one it is for, writing its task from
+  the conversation, and always when the person names it (`@reviewer …`). A flow's step uses one too. It is a background agent as any other, with its instructions after kleene's own, its tools
+  only, its model and effort, and its skills' instructions.
 - A flow is `<name>.toml` in `.kleene/flows` or `~/.config/kleene/flows`
   ([`flows.rs`](../../crates/kleene-core/src/flows.rs)). Each state names an agent and a task. A transition is
   `next`, or the word the agent ends its report with (`on`). Only the person runs one (`/flow <name> <input>`):
@@ -38,7 +39,7 @@ it.
 - A skill or an agent written for Claude Code works in kleene as written. Claude's own model names keep the
   session's model.
 - Each was checked on the local model (inkling-2-mini): a project's skill read and followed; a project's agent
-  started for the work it is for; a flow of three states with two agents and a skill ran to `approved`.
+  started for the work it is for, and for `@bug-hunter`, waiting for its report; a flow of three states with two agents and a skill ran to `approved`.
 - A flow's worth is that of the person's own design. kleene ships none, so none is measured on the bench.
 - First run: a finder's report put bare in the fixer's task ("I only report, I don't fix") kept the fixer from
   fixing for three rounds. Reports are now quoted as another agent's.

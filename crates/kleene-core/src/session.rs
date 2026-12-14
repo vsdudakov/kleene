@@ -74,7 +74,8 @@ pub fn spawn(setup: Setup) -> Handle {
                     // starts the next turn, never left between the two.)
                     let mut said = channel.said.lock().unwrap_or_else(PoisonError::into_inner);
                     if channel.busy.load(Ordering::SeqCst) {
-                        said.push(text);
+                        // (Read by the turn at work: an agent of the person's it names is to be given the work.)
+                        said.push(crate::subagents::noted(agents.kinds(), &text));
                     } else {
                         channel.busy.store(true, Ordering::SeqCst);
                         let _ = work.send(Command::Say { text });

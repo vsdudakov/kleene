@@ -35,8 +35,9 @@ checks with kleene's tools until the work is done, and answers with what changed
 - **What you give it**, as files in `.kleene/` (and Claude Code's `.claude/`, read as written): skills
   (`skills/<name>/SKILL.md`, instructions for one kind of work), agents of your own (`agents/<name>.md`, a role
   with its instructions, tools and model), flows (`flows/<name>.toml`, a state machine that hands each step of the
-  work to an agent; only you run one, `/flow`) and commands (`commands/<name>.md`). The agent uses a skill or an
-  agent when the work is one it is for; you type a skill, a flow or a command as `/<name>`.
+  work to an agent; only you run one, `/flow`) and commands (`commands/<name>.md`). As in Claude Code, the agent
+  reads a skill or gives work to an agent of yours when the work is one it is for; you type a skill, a flow or a
+  command as `/<name>`, and name an agent with `@<name>` to have it do the work.
   [How →](docs/guides/using.md#skills)
 - **What it keeps**: the conversation (`/resume`), each turn's files (`/rewind`), a memory per project and one
   of yours (`/remember`, `/memory`).

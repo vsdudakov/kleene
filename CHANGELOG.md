@@ -11,8 +11,9 @@ before 1.0 a minor version may change behaviour.
   or `~/.claude/skills/`. The agent reads one with its `skill` tool when the work is one it is for; you type
   `/<name>`. `$ARGUMENTS`, `$N`, `${CLAUDE_SKILL_DIR}`, `disable-model-invocation`, `user-invocable`.
 - **Agents of your own**, as Claude Code's subagents: `<name>.md` in `.kleene/agents/` or `.claude/agents/` (and
-  your own folders), with `description`, `tools`, `disallowedTools`, `model`, `effort` and `skills`. The agent
-  starts one in the background when the work is one it is for.
+  your own folders), with `description`, `tools`, `disallowedTools`, `model`, `effort` and `skills`. As in Claude
+  Code, the agent gives work to one when the work is one it is for, and always to one you name: `@<name> <task>`
+  (offered after `@`).
 - **Flows of your own**: `.kleene/flows/<name>.toml`, a state machine whose states each give a task to an agent,
   moving on by `next` or by the word the agent's report ends with. Only you run one: `/flow` lists them,
   `/flow <name> <input>` (or `/<name> <input>`, or `kleene run "/flow …"`) runs one (ADR 0016).
@@ -38,6 +39,8 @@ before 1.0 a minor version may change behaviour.
 
 ### Fixed
 
+- `agent_result` with the agent's number written as a string (`"1"`) took it as agent 0: the report of a background
+  agent was never taken, and the model asked again and again.
 - On the bench, a run of any agent that the model endpoint went away under is started again and, if lost every
   time, not measured; before, only kleene's runs were, and OpenCode's were graded as its failures. Each run builds
   into a Cargo target of its own (the `hard` tasks shared one).

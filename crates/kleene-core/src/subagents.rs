@@ -1,6 +1,8 @@
 //! Agents of the person's or the project's own, as Claude Code's subagents: a markdown file whose frontmatter says
-//! what the agent is for and what it may use, and whose text is its instructions. The main agent starts one in the
-//! background with `start_agent` and its `agent`.
+//! what the agent is for and what it may use, and whose text is its instructions. As in Claude Code, the main agent
+//! gives work to one with `start_agent` when the work is one it is for, writing in its task what it needs from the
+//! conversation, and answers from its report; a message that names one (`@reviewer look at the diff`) is to be
+//! given to it. A flow's steps ([`crate::flows`]) use them too.
 //!
 //! ```markdown
 //! ---
@@ -63,6 +65,35 @@ impl Subagent {
         }
         role
     }
+}
+
+/// The agents a message names as `@<name>` (at its start or after a space, a mark after it allowed).
+pub fn named<'a>(kinds: &'a [Subagent], text: &str) -> Vec<&'a Subagent> {
+    let mut out: Vec<&Subagent> = Vec::new();
+    for word in text.split_whitespace() {
+        let bare = word.strip_prefix('@').map(|w| w.trim_end_matches([',', ':', '.', ';', '!', '?', ')']));
+        if let Some(kind) = bare.and_then(|name| kinds.iter().find(|k| k.name == name))
+            && !out.iter().any(|o| o.name == kind.name)
+        {
+            out.push(kind);
+        }
+    }
+    out
+}
+
+/// The person's message as the main agent reads it: for each agent of theirs it names, that the work is to be
+/// given to that agent, as Claude Code does with an `@` mention.
+pub fn noted(kinds: &[Subagent], text: &str) -> String {
+    let mut out = text.to_string();
+    for kind in named(kinds, text) {
+        out.push_str(&format!(
+            "\n\n(I named my agent `{0}` with @: give it this work with `start_agent` and `agent: \"{0}\"`, writing in \
+             its task everything it needs to know from this conversation; then wait for its report \
+             (`agent_result` with `wait: true`) and answer me from it.)",
+            kind.name
+        ));
+    }
+    out
 }
 
 /// The agents in `dirs` (folders of `<name>.md`), the first directory's winning over later ones of the same name.
@@ -208,6 +239,12 @@ mod tests {
             by_model: true,
             by_person: true,
         };
+        let names = |text: &str| named(&agents, text).iter().map(|a| a.name.clone()).collect::<Vec<_>>();
+        assert_eq!(names("please @reviewer: look, then @writer, @reviewer"), ["reviewer", "writer"]);
+        assert!(names("mail me@reviewer or @nobody").is_empty());
+        let note = noted(&agents, "@reviewer the diff");
+        assert!(note.starts_with("@reviewer the diff\n\n(I named my agent `reviewer` with @"), "{note}");
+        assert_eq!(noted(&agents, "no names"), "no names");
         let role = reviewer.role(&[skill]);
         assert!(role.starts_with("You are the agent `reviewer`: Reviews a change\n\nYou review code."), "{role}");
         assert!(role.ends_with("Check the tests."));
