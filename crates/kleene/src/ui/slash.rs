@@ -34,6 +34,7 @@ pub const COMMANDS: &[Slash] = &[
     },
     Slash { name: "/model", args: "[name]", about: "choose the model: Claude, Codex or an API's" },
     Slash { name: "/voice", args: "", about: "talk instead of typing: turns the voice on or off" },
+    Slash { name: "/update", args: "", about: "update kleene, the way it was installed" },
     Slash { name: "/memory", args: "", about: "show the memory blocks" },
     Slash {
         name: "/remember",
@@ -57,6 +58,8 @@ pub enum Parsed {
     Agents,
     /// Opens the card that chooses the model.
     PickModel,
+    /// Updates kleene.
+    Update,
     /// Turns the voice on or off.
     Voice,
 }
@@ -110,6 +113,7 @@ pub fn parse(text: &str) -> Option<Parsed> {
         "/model" if rest.is_empty() => Parsed::PickModel,
         "/model" => Parsed::Core(Command::SetModel { model: rest.into(), endpoint: None }),
         "/voice" => Parsed::Voice,
+        "/update" => Parsed::Update,
         "/rewind" => rewind(rest),
         "/memory" => Parsed::Core(Command::ShowMemory),
         "/remember" => {

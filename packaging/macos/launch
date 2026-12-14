@@ -1,7 +1,0 @@
-#!/bin/sh
-# Kleene.app's own program. kleene works in a terminal: opening the app opens one where `kleene` is ready.
-# (The download's quarantine mark is taken off once the person opened the app: the program inside is run from
-# the terminal too, through the link that Kleene.command makes.)
-app=$(cd "$(dirname "$0")/../.." && pwd)
-xattr -dr com.apple.quarantine "$app" 2>/dev/null || true
-exec open -a Terminal "$app/Contents/Resources/Kleene.command"

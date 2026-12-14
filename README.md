@@ -44,12 +44,29 @@ of your own**, and is made for **full-stack developers and 3D artists**. You can
 
 ### 1. Install
 
-| System | Download | Then |
-| --- | --- | --- |
-| macOS (Apple silicon) | [`.dmg`](https://github.com/vsdudakov/kleene/releases/latest) | Drag **Kleene** to Applications and open it once ([macOS asks](https://vsdudakov.github.io/kleene/getting-started/installation/#from-a-release)) |
-| Windows | [`.msi`](https://github.com/vsdudakov/kleene/releases/latest) | Run it, then open a new terminal |
-| Ubuntu, Debian | [`.deb`](https://github.com/vsdudakov/kleene/releases/latest) | `sudo apt install ./kleene_<version>_<arch>.deb` |
-| Any system | from source | `cargo install --git https://github.com/vsdudakov/kleene --locked kleene` |
+```sh
+brew install vsdudakov/tap/kleene                       # macOS, Linux
+scoop bucket add kleene https://github.com/vsdudakov/scoop-bucket; scoop install git kleene   # Windows
+```
+
+**Ubuntu, Debian** (Ubuntu 20.04, Debian 12 and later):
+
+```sh
+curl -fsSL https://vsdudakov.github.io/packages/kleene.gpg | sudo tee /usr/share/keyrings/kleene.gpg > /dev/null
+echo "deb [signed-by=/usr/share/keyrings/kleene.gpg] https://vsdudakov.github.io/packages/deb stable main" \
+  | sudo tee /etc/apt/sources.list.d/kleene.list
+sudo apt update && sudo apt install kleene
+```
+
+**RHEL, Rocky, Alma** (8 and later), **Fedora**:
+
+```sh
+sudo curl -fsSLo /etc/yum.repos.d/kleene.repo https://vsdudakov.github.io/packages/rpm/kleene.repo
+sudo dnf install kleene
+```
+
+Or download from the [release](https://github.com/vsdudakov/kleene/releases/latest) (`.tar.gz`, `.deb`, `.rpm`,
+`.msi`), or build it: `cargo install --git https://github.com/vsdudakov/kleene --locked kleene`.
 
 ### 2. Start it in a project
 
@@ -173,7 +190,7 @@ With `/voice` your hands stay on the pen and the mouse: say what is needed, and 
 
 ## Status
 
-Early development, version 0.2. Tested on macOS and Linux; built, not tested, on Windows. Open work is in
+Version 1.0. Tested on macOS and Linux; on Windows it is built and installed by CI, and used less. Open work is in
 [TASKS.md](TASKS.md), changes in [CHANGELOG.md](CHANGELOG.md).
 
 ## Development

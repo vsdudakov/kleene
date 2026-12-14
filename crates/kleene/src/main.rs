@@ -7,6 +7,7 @@
 
 mod browser;
 mod commands;
+mod glibc;
 mod headless;
 mod markdown;
 mod render;
@@ -15,6 +16,7 @@ mod term;
 mod text;
 mod theme;
 mod ui;
+mod update;
 mod voice;
 
 use anyhow::{Context, Result};

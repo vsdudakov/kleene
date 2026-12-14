@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>kleene packages</title>
+<style>
+  body { background: #101615; color: #e3ecea; font: 16px/1.6 ui-sans-serif, system-ui, sans-serif; margin: 0; }
+  main { max-width: 46rem; margin: 3rem auto; padding: 0 1.25rem; }
+  h1 { font-size: 1.6rem; margin: 0 0 .25rem; }
+  h1 span { color: #2ec4b6; }
+  h2 { font-size: 1.05rem; margin: 2rem 0 .5rem; color: #8fe3d9; }
+  p { color: #7e8c8a; margin: 0 0 1rem; }
+  pre { background: #18211f; border: 1px solid #24312e; border-radius: 8px; padding: .9rem 1rem; overflow-x: auto;
+        font: 13.5px/1.55 ui-monospace, SFMono-Regular, Menlo, monospace; }
+  a { color: #2ec4b6; }
+</style>
+</head>
+<body>
+<main>
+<h1><span>(k)*</span> kleene packages</h1>
+<p>A coding agent in your terminal that also uses your browser. <a href="https://github.com/vsdudakov/kleene">kleene on GitHub</a> · <a href="https://vsdudakov.github.io/kleene/">documentation</a></p>
+
+<h2>Ubuntu, Debian</h2>
+<pre>curl -fsSL https://vsdudakov.github.io/packages/kleene.gpg | sudo tee /usr/share/keyrings/kleene.gpg &gt; /dev/null
+echo "deb [signed-by=/usr/share/keyrings/kleene.gpg] https://vsdudakov.github.io/packages/deb stable main" \
+  | sudo tee /etc/apt/sources.list.d/kleene.list
+sudo apt update &amp;&amp; sudo apt install kleene</pre>
+
+<h2>RHEL, Rocky, Alma (8 and later), Fedora</h2>
+<pre>sudo curl -fsSLo /etc/yum.repos.d/kleene.repo https://vsdudakov.github.io/packages/rpm/kleene.repo
+sudo dnf install kleene</pre>
+
+<h2>macOS (and Linux) with Homebrew</h2>
+<pre>brew install vsdudakov/tap/kleene</pre>
+
+<p>Signed by <a href="kleene.asc">kleene.asc</a>. Updates come with apt, dnf or brew.</p>
+</main>
+</body>
+</html>

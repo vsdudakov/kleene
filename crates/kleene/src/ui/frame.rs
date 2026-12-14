@@ -294,24 +294,32 @@ fn footer(v: &View<'_>, width: usize) -> Vec<Line> {
         1 => "1 agent · ↓ to manage · ".into(),
         n => format!("{n} agents · ↓ to manage · "),
     };
-    let right = format!("{agents}effort {} ", v.effort);
-    let room = width.saturating_sub(crate::text::width(&right) + 1);
+    let effort = format!("effort {} ", v.effort);
+    let model = if v.model.is_empty() { String::new() } else { format!("model {} · ", v.model) };
+    // (One line when all of it fits: what the input is in on the left, the agents, the model and the effort on the
+    // right. Else the left keeps the first line, beside the model, and the agents and the effort go under it.)
+    let whole = format!("{agents}{model}{effort}");
+    if left_of(v, false).width() + crate::text::width(&whole) < width || v.model.is_empty() {
+        return vec![beside(v, &whole, width)];
+    }
+    let model = format!("model {} ", v.model);
+    let under = format!("{agents}{effort}");
+    let pad = " ".repeat(width.saturating_sub(crate::text::width(&under)));
+    vec![beside(v, &model, width), Line::styled(format!("{pad}{under}"), style::dim()).truncated(width)]
+}
+
+/// The left of the footer with `right` at the line's end: the left shortened to leave `right` its room.
+fn beside(v: &View<'_>, right: &str, width: usize) -> Line {
+    let room = width.saturating_sub(crate::text::width(right) + 1);
     let full = left_of(v, false);
     let left = if full.width() <= room { full } else { left_of(v, true).truncated(room.saturating_sub(1)) };
-    let gap = width.saturating_sub(left.width() + crate::text::width(&right));
+    let gap = width.saturating_sub(left.width() + crate::text::width(right));
     let mut line = left;
     line.push(" ".repeat(gap), style::plain());
     line.push(right, style::dim());
-    if v.model.is_empty() {
-        return vec![line];
-    }
-    // (The model, over the effort it is asked with.)
-    let model = format!("model {} ", v.model);
-    let pad = " ".repeat(width.saturating_sub(crate::text::width(&model)));
-    vec![Line::styled(format!("{pad}{model}"), style::dim()).truncated(width), line]
+    line.truncated(width)
 }
 
-/// The footer's left part; `short` leaves out the explanations.
 fn left_of(v: &View<'_>, short: bool) -> Line {
     if v.editor.has_pastes() && v.flash.is_none() {
         return Line::styled("  ctrl+p to expand pasted text", style::dim());
@@ -372,14 +380,21 @@ mod tests {
     }
 
     #[test]
-    fn the_model_is_shown_over_the_effort_at_the_right() {
+    fn the_footer_starts_on_its_first_line_and_takes_one_line_where_it_fits() {
         let editor = Editor::default();
         let mut v = view(&editor);
-        assert_eq!(footer(&v, 40).len(), 1, "not before it is known");
+        assert_eq!(footer(&v, 40).len(), 1, "not before the model is known");
         v.model = "codex";
+        let wide = footer(&v, 100);
+        assert_eq!(wide.len(), 1, "{:?}", wide.iter().map(Line::text).collect::<Vec<_>>());
+        let (left, short) = (left_of(&v, false).text(), left_of(&v, true).text());
+        assert!(wide[0].text().starts_with(&left), "{:?}", wide[0].text());
+        assert!(wide[0].text().ends_with("model codex · effort medium "));
         let rows = footer(&v, 40);
         let texts: Vec<String> = rows.iter().map(Line::text).collect();
         assert_eq!(texts.len(), 2);
+        let first: String = short.chars().take(8).collect();
+        assert!(texts[0].starts_with(&first), "the left on the first line: {texts:?}");
         assert!(texts[0].ends_with("model codex ") && texts[1].ends_with("effort medium "), "{texts:?}");
         assert_eq!((rows[0].width(), rows[1].width()), (40, 40), "both at the right edge");
     }

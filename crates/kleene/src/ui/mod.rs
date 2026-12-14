@@ -47,6 +47,7 @@ pub fn run(
     }
     let (mode, effort, root) = (setup.mode, setup.effort, setup.root.clone());
     let (model, base_url, key) = (setup.model.clone(), setup.base_url.clone(), setup.api_key.clone());
+    let settings_files = setup.settings_files.clone();
     let agents = Agents::new(setup);
     let _terminal = Terminal::enter()?;
     let live = if inline { Live::inline() } else { Live::anchored(&mut io::stdout())? };
@@ -58,6 +59,9 @@ pub fn run(
     }
     app.set_voice(voice.0, &model);
     app.check_connection(model, base_url, key);
+    if !crate::update::turned_off(&settings_files) {
+        app.check_update();
+    }
     if voice.1 {
         app.toggle_voice()?;
     }
@@ -291,7 +295,7 @@ fn title_box(config: &Setup, columns: usize) -> Vec<Line> {
     line.push("k", style::fg(style::accent()));
     line.push(")", style::dim());
     line.push("*", style::fg(style::accent_soft()));
-    line.push(" kleene", style::bold());
+    line.push(format!(" kleene {}", crate::update::current()), style::bold());
     line.push(rest, style::dim());
     boxes::boxed(vec![line], None, style::fg(style::accent()))
 }
@@ -300,7 +304,7 @@ fn title_box(config: &Setup, columns: usize) -> Vec<Line> {
 fn icon_box(config: &Setup, columns: usize) -> Vec<Line> {
     let room = columns.saturating_sub(21).max(10);
     let texts = [
-        ("kleene".to_string(), style::bold()),
+        (format!("kleene {}", crate::update::current()), style::bold()),
         (format!("{} · {}", config.model, place_of(&config.model, &config.base_url)), style::dim()),
         (short_path(&config.root, room), style::dim()),
     ];

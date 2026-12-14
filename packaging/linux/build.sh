@@ -1,9 +1,9 @@
 #!/bin/sh
-# Makes the Linux downloads: a .deb (Ubuntu, Debian: `sudo apt install ./kleene_<version>_<arch>.deb`, kleene in
-# /usr/bin) and a .tar.gz (kleene, README, LICENSE) for any other.
-# Usage: build.sh <kleene binary> <version> <deb arch: amd64|arm64> <name of the .tar.gz without extension>
+# Makes the Debian package (Ubuntu, Debian: kleene in /usr/bin), its dependencies read from the program by
+# dpkg-shlibdeps at the versions it needs (the program is built on glibc 2.28: Ubuntu 20.04, Debian 12 and later).
+# Usage: build.sh <kleene binary> <version> <deb arch: amd64|arm64>
 set -eu
-binary=$1 version=$2 arch=$3 name=$4
+binary=$1 version=$2 arch=$3
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
 work=$(mktemp -d)
@@ -25,6 +25,10 @@ if [ -z "$depends" ]; then
   exit 1
 fi
 depends=$(echo "$depends" | sed -E 's/libasound2t64( \([^)]*\))?/libasound2t64\1 | libasound2\1/')
+# (glibc as the program needs it, from the newest GLIBC_ version it asks for: dpkg-shlibdeps on a newer system
+# counts libpthread's and libdl's symbols, which moved into libc in 2.34, as needing 2.34.)
+glibc=$(objdump -T "$binary" | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -uV | tail -1)
+depends=$(echo "$depends" | sed -E "s/libc6 \(>= [^)]*\)/libc6 (>= $glibc)/")
 cat > "$deb/DEBIAN/control" <<CONTROL
 Package: kleene
 Version: $version
@@ -35,14 +39,10 @@ Depends: $depends
 Section: devel
 Priority: optional
 Homepage: https://github.com/vsdudakov/kleene
-Description: A coding agent in the terminal, with voice
- kleene is a coding agent in the terminal, as Claude Code and Codex are, for
- developers and 3D artists: skills, agents and flows of your own, MCP, and a
- voice. For local models, Claude Code and Codex.
+Description: A coding agent in your terminal that also uses your browser
+ kleene works with Claude Code, Codex or any OpenAI-compatible model, runs
+ agents, skills and state-machine flows of your own, and is made for
+ full-stack developers and 3D artists, with voice.
 CONTROL
 dpkg-deb --build --root-owner-group "$deb" "kleene_${version}_${arch}.deb"
-mkdir -p "$work/$name"
-install -m 755 "$binary" "$work/$name/kleene"
-cp "$root/README.md" "$root/LICENSE" "$work/$name/"
-tar -C "$work" -czf "$name.tar.gz" "$name"
 rm -rf "$work"

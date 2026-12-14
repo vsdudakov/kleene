@@ -73,6 +73,10 @@ pub struct App {
     /// Selected completion, or `None` after Escape dismisses the popup.
     popup: Option<usize>,
     connection: Option<std::sync::mpsc::Receiver<Event>>,
+    /// The latest release's version, on its way from the check at the start.
+    update_check: Option<std::sync::mpsc::Receiver<Option<String>>>,
+    /// A newer kleene that is out, once known.
+    newer: Option<String>,
     flash: Option<(String, Instant)>,
     exit_armed: Option<Instant>,
     tick: usize,
@@ -150,6 +154,8 @@ impl App {
             help: false,
             popup: Some(0),
             connection: None,
+            update_check: None,
+            newer: None,
             flash: None,
             exit_armed: None,
             tick: 0,
@@ -324,6 +330,16 @@ impl App {
                 self.flash = None;
                 self.print(&render::event(&event, self.options()))?;
                 changed = true;
+            }
+            if let Some(latest) = self.update_check.as_ref().and_then(|rx| rx.try_recv().ok()) {
+                self.update_check = None;
+                self.newer = latest.and_then(|l| crate::update::newer(&l, crate::update::current()));
+                if let Some(version) = self.newer.clone() {
+                    let text =
+                        format!("kleene {version} is out (this is {}): /update installs it.", crate::update::current());
+                    self.print(&render::event(&Event::Note { tone: Tone::Info, text }, self.options()))?;
+                    changed = true;
+                }
             }
             for (id, e) in self.agents.poll() {
                 self.on_core(id, &e)?;
@@ -999,6 +1015,7 @@ impl App {
             Some(Parsed::Core(c)) => c,
             Some(Parsed::Help) => return self.print(&super::help_lines()),
             Some(Parsed::Agents) => return self.print(&self.agent_list()),
+            Some(Parsed::Update) => return self.update(),
             Some(Parsed::PickModel) => {
                 self.open_picker();
                 return Ok(());
@@ -1043,6 +1060,75 @@ impl App {
         lines.extend(tray::rows(&infos, self.main, self.view, None, self.tick, columns));
         lines.push(Line::default());
         lines
+    }
+
+    /// Asks, on a thread of its own, whether a newer kleene is out: said when it is.
+    pub fn check_update(&mut self) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.update_check = Some(rx);
+        std::thread::spawn(move || {
+            let _ = tx.send(crate::update::latest(&crate::settings::config_dir()));
+        });
+    }
+
+    /// `/update`: kleene updated the way it was installed, the command run here at the terminal (where `sudo` can
+    /// ask for the password); where that cannot be, what to do.
+    fn update(&mut self) -> Result<()> {
+        let current = crate::update::current();
+        let newer = if let Some(version) = self.newer.clone() {
+            Some(version)
+        } else {
+            self.flash("Asking GitHub for the latest kleene…");
+            self.draw()?;
+            let latest = crate::update::latest(&crate::settings::config_dir());
+            if latest.is_none() {
+                return self.say("The latest kleene could not be asked for now: is the network there?");
+            }
+            latest.and_then(|l| crate::update::newer(&l, current))
+        };
+        let Some(version) = newer else {
+            return self.say(&format!("kleene {current} is the latest."));
+        };
+        let installed = crate::update::Installed::here();
+        let Some(command) = installed.command() else {
+            return self.say(&format!(
+                "kleene {version} is out (this is {current}). Download it: {}",
+                crate::update::RELEASES
+            ));
+        };
+        if !installed.runs_here() {
+            return self.say(&format!("kleene {version} is out (this is {current}). Quit kleene, then run: {command}"));
+        }
+        self.print(&[Line::styled(format!("  Updating kleene to {version}: {command}"), style::dim())])?;
+        self.live.clear(&mut self.out)?;
+        self.out.flush()?;
+        let ran = super::outside(|| std::process::Command::new("sh").arg("-c").arg(command).status());
+        // (A package manager may end well and change nothing, its repository not having the version yet: what is
+        // installed now is asked of the program itself.)
+        let installed_now = std::process::Command::new("sh")
+            .args(["-c", "kleene --version"])
+            .output()
+            .ok()
+            .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
+            .unwrap_or_default();
+        let (tone, text) = match ran {
+            Ok(status) if status.success() && installed_now.split_whitespace().any(|w| w == version) => {
+                self.newer = None;
+                (Tone::Info, format!("kleene {version} is installed: quit (/exit) and start kleene again to use it."))
+            }
+            Ok(status) if status.success() => (
+                Tone::Warning,
+                format!(
+                    "The update ran, but `kleene --version` says {}: its repository may not have {version} yet; try \
+                     /update again later.",
+                    if installed_now.is_empty() { "nothing".to_string() } else { installed_now.clone() }
+                ),
+            ),
+            Ok(status) => (Tone::Warning, format!("The update ended with {status}: kleene is {current} still.")),
+            Err(e) => (Tone::Warning, format!("The update did not start: {e}")),
+        };
+        self.print(&render::event(&Event::Note { tone, text }, self.options()))?;
+        self.redraw()
     }
 
     /// Opens the card that chooses the model.
