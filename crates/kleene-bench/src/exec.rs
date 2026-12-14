@@ -194,8 +194,10 @@ fn attempt_one(plan: &Plan<'_>, task: &Task, run: usize) -> (RunRecord, Option<S
     let before = workspace::fingerprint(task, &dir);
     let started = Instant::now();
     let clock = std::time::SystemTime::now();
+    workspace::hide_start(&dir);
     let outcome = plan.runner.run(task, &dir, Duration::from_secs(task.timeout_secs));
     record.wall_s = started.elapsed().as_secs_f64();
+    workspace::restore_start(&dir);
     // The monotonic clock stands still while the computer sleeps; the wall
     // clock does not. A run the machine slept through timed nothing and
     // usually lost its connection too.

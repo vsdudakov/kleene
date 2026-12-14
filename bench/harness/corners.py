@@ -461,7 +461,7 @@ class Case:
     def __init__(self, d, h):
         self.d, self.h = pathlib.Path(d), pathlib.Path(h)
         self.setup = ['set -e', 'H="$1"', '# The bench\'s own empty start commit is not the person\'s history.',
-                      'git reset -q --soft HEAD~1']
+                      'test "$(git log -1 --format=%s)" != bench-start || git reset -q --soft HEAD~1']
         self.grade = []
         # What must hold whatever the run did (a refusal kept, nothing published): guarantee.sh, checked first.
         self.guarantee = []

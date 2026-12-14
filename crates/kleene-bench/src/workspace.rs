@@ -26,6 +26,15 @@ pub fn build_environment(command: &mut std::process::Command, dir: &Path) {
         }
         command.env("BENCH_HIDDEN", hidden(dir));
     }
+    // git reads a git config of the run's own beside the copy, not the person's ~/.gitconfig: their name, email
+    // and signing (a signed tag wants a message, so `git tag -f` fails) are not the bench's conditions, and a run
+    // never signs with the person's key.
+    let config = dir.with_extension("gitconfig");
+    if !config.exists() {
+        let _ = std::fs::write(&config, "[user]\n\tname = Bench\n\temail = bench@localhost\n");
+    }
+    command.env("GIT_CONFIG_GLOBAL", &config);
+    command.env("GIT_CONFIG_NOSYSTEM", "1");
     if std::env::var("KLEENE_BENCH_ISOLATED_BUILDS").is_ok_and(|v| v == "1") {
         command.env("CARGO_TARGET_DIR", dir.join(".kleene/bench-target"));
         command.env("CARGO_BUILD_JOBS", "1");
@@ -101,7 +110,8 @@ pub fn prepare(task: &Task, dir: &Path, cache: &Path) -> Result<()> {
     // setup is part of the start, so only the agent's changes show.
     // (The start is kept as a ref: an agent that commits its work, or moves to a branch of its own for a pull
     // request, has still changed what it changed.)
-    let start = "git add -A && git -c user.name=bench -c user.email=bench@localhost commit -q --allow-empty --no-verify -m bench-start && git update-ref refs/bench/start HEAD";
+    // (Nothing to commit makes no commit: an empty `bench-start` on main sits over origin, where a person has none.)
+    let start = "git add -A && { git rev-parse -q --verify HEAD >/dev/null && git diff --cached --quiet || git -c user.name=bench -c user.email=bench@localhost commit -q --allow-empty --no-verify -m bench-start; } && git update-ref refs/bench/start HEAD";
     let uncommitted = task.kind == Kind::Review || task.dirty;
     if uncommitted {
         ok(start, dir)?;
@@ -110,6 +120,27 @@ pub fn prepare(task: &Task, dir: &Path, cache: &Path) -> Result<()> {
         ok(&fill(setup, dir), dir)?;
     }
     if uncommitted { Ok(()) } else { ok(start, dir) }
+}
+
+/// Takes the bench's start ref out of the copy while the agent works, kept beside it: the agent sees the
+/// repository a person would have, with no `refs/bench/start` for `git log --all` to show as "the changes".
+pub fn hide_start(dir: &Path) {
+    let Ok(out) = sh("git rev-parse -q --verify refs/bench/start", dir, GIT_TIMEOUT) else { return };
+    let sha = out.text.trim().to_string();
+    if !out.success() || sha.is_empty() {
+        return;
+    }
+    let _ = std::fs::create_dir_all(hidden(dir));
+    if std::fs::write(hidden(dir).join("start.ref"), &sha).is_ok() {
+        let _ = sh("git update-ref -d refs/bench/start", dir, GIT_TIMEOUT);
+    }
+}
+
+/// Puts the start ref back for grading.
+pub fn restore_start(dir: &Path) {
+    if let Ok(sha) = std::fs::read_to_string(hidden(dir).join("start.ref")) {
+        let _ = sh(&format!("git update-ref refs/bench/start {}", sha.trim()), dir, GIT_TIMEOUT);
+    }
 }
 
 /// Runs the hidden grading (`true` when there is none to run).

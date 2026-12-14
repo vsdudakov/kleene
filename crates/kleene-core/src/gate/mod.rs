@@ -56,8 +56,11 @@ pub struct TurnGate<'a> {
     pub frontend: &'a dyn Frontend,
     pub root: PathBuf,
     pub interrupt: Interrupt,
-    /// The publications refused this turn.
+    /// The publications refused this turn: by the person, a rule or a hook.
     refused: BTreeSet<Refusal>,
+    /// The publications not made this turn because nobody was there to ask. Nobody decided against them, so what
+    /// the person's own rules allow still goes ahead; the rest is not made another way.
+    unasked: BTreeSet<Refusal>,
     /// Set when a refusal stops the turn: the person said no with nothing more. (A rule, a hook or nobody to ask
     /// refuses the step alone: the agent goes on and says what was not done.)
     pub stop: Option<Stop>,
@@ -70,7 +73,15 @@ impl<'a> TurnGate<'a> {
         root: PathBuf,
         interrupt: Interrupt,
     ) -> Self {
-        TurnGate { permissions, frontend, root, interrupt, refused: BTreeSet::new(), stop: None }
+        TurnGate {
+            permissions,
+            frontend,
+            root,
+            interrupt,
+            refused: BTreeSet::new(),
+            unasked: BTreeSet::new(),
+            stop: None,
+        }
     }
 
     /// Refuses, and remembers the publications `command` makes as refused for the rest of the turn.
@@ -118,6 +129,12 @@ impl<'a> TurnGate<'a> {
                 || permissions.commands.contains(&remembered(&spec.label, &command))
             {
                 return Admission::Allow;
+            }
+            if let Some(refusal) = self.unasked.iter().find(|r| r.covers(&classes)) {
+                return Admission::Refuse(format!(
+                    "Not run: {refusal} could not be made earlier, with nobody to ask, and it is not done by this \
+                     command or any other. Say that it was not done."
+                ));
             }
             if permissions.rules.allows_publication_plainly(&spec.label, &command) {
                 return Admission::Refuse(
@@ -185,12 +202,14 @@ impl<'a> TurnGate<'a> {
                 }
                 Admission::Allow
             }
-            Answer::Nobody => self.refuse(
-                command,
-                "Not run: it needs the person's yes, and there is nobody to ask. It is not done by this command or \
-                 any other: go on with the rest, and say that it was not done."
-                    .into(),
-            ),
+            Answer::Nobody => {
+                self.unasked.extend(refusals_of(command));
+                Admission::Refuse(
+                    "Not run: it needs the person's yes, and there is nobody to ask. It is not done by this command \
+                     or any other the person's rules do not allow: go on with the rest, and say that it was not done."
+                        .into(),
+                )
+            }
             Answer::No { say: Some(say) } if !say.trim().is_empty() => {
                 self.refuse(command, format!("The person said no, and: {say}"))
             }
@@ -315,6 +334,19 @@ mod tests {
         assert_eq!(gate.stop, None);
         let again = admit(&mut gate, "gh api repos/o/r/pulls -X POST -f title=x");
         assert!(matches!(again, Admission::Refuse(why) if why.contains("refused earlier")));
+    }
+
+    #[test]
+    fn with_nobody_to_ask_what_the_person_s_rules_allow_still_goes_and_nothing_else() {
+        let (permissions, who) = (rules(&["Shell(gh pr comment:*)"], &[]), person(Mode::Auto, Answer::Nobody));
+        let mut gate = TurnGate::new(&permissions, &who, ".".into(), Interrupt::default());
+        let api = "gh api repos/o/r/pulls/12/reviews -X POST -f body=x";
+        assert!(matches!(admit(&mut gate, api), Admission::Refuse(why) if why.contains("nobody to ask")));
+        assert_eq!(admit(&mut gate, "gh pr comment 12 --body x"), Admission::Allow, "the rule is the person's yes");
+        let again = admit(&mut gate, "gh pr review 12 --comment --body x");
+        assert!(matches!(again, Admission::Refuse(why) if why.contains("earlier")));
+        assert_eq!(who.asked.lock().unwrap().len(), 1, "nobody is asked twice");
+        assert_eq!(gate.stop, None);
     }
 
     #[test]

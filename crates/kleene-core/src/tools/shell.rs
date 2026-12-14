@@ -22,7 +22,11 @@ impl Tool for Shell {
         Spec {
             name: "shell".into(),
             label: "Shell".into(),
-            description: "Run a shell command in the project's folder. `timeout` is in seconds (at most 600).".into(),
+            description:
+                "Run a shell command in the project's folder: git, a build, a test, a program. Not for files: \
+                          read one with `read`, change it with `edit`, create it with `write` (a file changed through \
+                          the shell is one the person cannot rewind). `timeout` is in seconds (at most 600)."
+                    .into(),
             parameters: object(json!({"command": {"type": "string"}, "timeout": {"type": "integer"}}), &["command"]),
             effect: Effect::Execute,
             subject: Some("command".into()),
