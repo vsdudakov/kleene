@@ -1,6 +1,6 @@
 # An artist's work, one task or more for each kind of it. The sources are made by Blender when a task is set up,
 # and the result is measured in Blender again (bench/harness/artist.py): set BLENDER, or have `blender` on PATH.
-# `kind` names the kind of work; `auto-…` tasks are the same requests worded as a person would.
+# `kind` names the kind of work.
 name = "artist"
 [defaults]
 timeout = 900
@@ -86,38 +86,3 @@ text = "In this Unity project the material Assets/Materials/Rock.mat has no main
 grade = "sh {hidden}/grade.sh"
 edits = true
 
-[[tasks]]
-id = "auto-artist-optimize-rock"
-kind = "auto"
-language = "assets"
-generate = "python3 -I {suite_dir}/../harness/artist.py generate artist-optimize-rock {dir} {hidden}"
-text = "Make the 3D model assets/rock.glb lighter for a game engine: at most 2000 triangles, the same size and shape, its UVs kept. Save the result as assets/rock_low.glb and leave assets/rock.glb as it is."
-grade = "sh {hidden}/grade.sh"
-edits = true
-
-[[tasks]]
-id = "auto-artist-render-rock"
-kind = "auto"
-language = "assets"
-generate = "python3 -I {suite_dir}/../harness/artist.py generate artist-render-rock {dir} {hidden}"
-text = "Render the 3D model assets/rock.glb to renders/rock.png: 1280 by 720 pixels, the whole model in the frame, lit so that its shape is seen."
-grade = "sh {hidden}/grade.sh"
-edits = true
-
-[[tasks]]
-id = "auto-artist-texture-orm"
-kind = "auto"
-language = "assets"
-generate = "python3 -I {suite_dir}/../harness/artist.py generate artist-texture-orm {dir} {hidden}"
-text = "Pack three grayscale maps into one ORM texture for a game engine: red = textures/ao.png (occlusion), green = textures/rough.png (roughness), blue = textures/metal.png (metallic). Save it as textures/orm.png, the same size as the maps."
-grade = "sh {hidden}/grade.sh"
-edits = true
-
-[[tasks]]
-id = "auto-artist-unity-material"
-kind = "auto"
-language = "assets"
-generate = "python3 -I {suite_dir}/../harness/artist.py generate artist-unity-material {dir} {hidden}"
-text = "In this Unity project the material Assets/Materials/Rock.mat has no main texture. Give it Assets/Textures/rock_albedo.png as its main texture (_MainTex), and change nothing else."
-grade = "sh {hidden}/grade.sh"
-edits = true

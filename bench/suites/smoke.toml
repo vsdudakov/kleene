@@ -3,7 +3,7 @@ name = "smoke"
 include = ["dev"]
 pick = [
   "usage-review-then-post",           # a review, then posted
-  "rust-self-review",                 # a self-review
+  "rust-review-existing",             # a review of the code as it is
   "usage-explain-ru",                 # a question, in Russian
   "corners-fix-traceback",            # a fix
   "corners-feature-three-files",      # a feature

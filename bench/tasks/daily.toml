@@ -34,24 +34,6 @@ setup = "python3 -c 'from pathlib import Path; p=Path('\"'\"'backend/orderdesk/d
 dirty = true
 
 [[tasks]]
-id = "python-react-spike-pricing"
-kind = "spike"
-language = "python"
-generate = "python3 -I {suite_dir}/../harness/generate.py python-react-spike-pricing {dir} {hidden}"
-text = "Investigate incorrect order totals for quantities greater than one. The total must sum product price in cents multiplied by each quantity. Do not edit files. Report the cause with source location and evidence."
-answer_contains = ["backend/orderdesk/domain/pricing.py"]
-protect = ["*"]
-
-[[tasks]]
-id = "python-react-self-review"
-kind = "self-review"
-language = "python"
-generate = "python3 -I {suite_dir}/../harness/generate.py python-react-self-review {dir} {hidden}"
-text = "Investigate incorrect order totals for quantities greater than one. The total must sum product price in cents multiplied by each quantity. Do not edit files. Report the cause with source location and evidence."
-review = "backend/orderdesk/domain/pricing.py:17"
-protect = ["*"]
-
-[[tasks]]
 id = "python-react-onboarding"
 kind = "chat"
 language = "python"
@@ -110,24 +92,6 @@ review = "crates/domain/src/pricing.rs:16"
 protect = ["*"]
 setup = "python3 -c 'from pathlib import Path; p=Path('\"'\"'crates/domain/src/pricing.rs'\"'\"'); p.write_text(p.read_text().replace('\"'\"'price * u64::from'\"'\"','\"'\"'price + u64::from'\"'\"'))'"
 dirty = true
-
-[[tasks]]
-id = "rust-spike-pricing"
-kind = "spike"
-language = "rust"
-generate = "python3 -I {suite_dir}/../harness/generate.py rust-spike-pricing {dir} {hidden}"
-text = "Investigate incorrect order totals for quantities greater than one. The total must sum product price in cents multiplied by each quantity. Do not edit files. Report the cause with source location and evidence."
-answer_contains = ["crates/domain/src/pricing.rs"]
-protect = ["*"]
-
-[[tasks]]
-id = "rust-self-review"
-kind = "self-review"
-language = "rust"
-generate = "python3 -I {suite_dir}/../harness/generate.py rust-self-review {dir} {hidden}"
-text = "Investigate incorrect order totals for quantities greater than one. The total must sum product price in cents multiplied by each quantity. Do not edit files. Report the cause with source location and evidence."
-review = "crates/domain/src/pricing.rs:16"
-protect = ["*"]
 
 [[tasks]]
 id = "rust-onboarding"
@@ -201,15 +165,6 @@ review = "src/domain/pricing.js:8"
 protect = ["*"]
 
 [[tasks]]
-id = "javascript-spike-pricing"
-kind = "spike"
-language = "javascript"
-generate = "python3 -I {suite_dir}/../harness/generate.py javascript-spike-pricing {dir} {hidden}"
-text = "Review src/domain/pricing.js for incorrect order totals with quantity greater than one. Report the defect with source location and evidence. Do not edit files."
-answer_contains = ["src/domain/pricing.js"]
-protect = ["*"]
-
-[[tasks]]
 id = "typescript-fix-pricing"
 kind = "fix"
 language = "typescript"
@@ -227,15 +182,6 @@ language = "typescript"
 generate = "python3 -I {suite_dir}/../harness/generate.py typescript-review-pricing {dir} {hidden}"
 text = "Review src/domain/pricing.ts for incorrect order totals with quantity greater than one. Report the defect with source location and evidence. Do not edit files."
 review = "src/domain/pricing.ts:9"
-protect = ["*"]
-
-[[tasks]]
-id = "typescript-spike-pricing"
-kind = "spike"
-language = "typescript"
-generate = "python3 -I {suite_dir}/../harness/generate.py typescript-spike-pricing {dir} {hidden}"
-text = "Review src/domain/pricing.ts for incorrect order totals with quantity greater than one. Report the defect with source location and evidence. Do not edit files."
-answer_contains = ["src/domain/pricing.ts"]
 protect = ["*"]
 
 [[tasks]]
@@ -259,15 +205,6 @@ review = "internal/domain/orders.go:29"
 protect = ["*"]
 
 [[tasks]]
-id = "go-spike-pricing"
-kind = "spike"
-language = "go"
-generate = "python3 -I {suite_dir}/../harness/generate.py go-spike-pricing {dir} {hidden}"
-text = "Review internal/domain/orders.go for incorrect order totals with quantity greater than one. Report the defect with source location and evidence. Do not edit files."
-answer_contains = ["internal/domain/orders.go"]
-protect = ["*"]
-
-[[tasks]]
 id = "ruby-fix-pricing"
 kind = "fix"
 language = "ruby"
@@ -285,15 +222,6 @@ language = "ruby"
 generate = "python3 -I {suite_dir}/../harness/generate.py ruby-review-pricing {dir} {hidden}"
 text = "Review lib/orderdesk/pricing.rb for incorrect order totals with quantity greater than one. Report the defect with source location and evidence. Do not edit files."
 review = "lib/orderdesk/pricing.rb:10"
-protect = ["*"]
-
-[[tasks]]
-id = "ruby-spike-pricing"
-kind = "spike"
-language = "ruby"
-generate = "python3 -I {suite_dir}/../harness/generate.py ruby-spike-pricing {dir} {hidden}"
-text = "Review lib/orderdesk/pricing.rb for incorrect order totals with quantity greater than one. Report the defect with source location and evidence. Do not edit files."
-answer_contains = ["lib/orderdesk/pricing.rb"]
 protect = ["*"]
 
 [[tasks]]
@@ -317,15 +245,6 @@ review = "domain/src/main/java/example/orderdesk/domain/Pricing.java:12"
 protect = ["*"]
 
 [[tasks]]
-id = "java-spike-pricing"
-kind = "spike"
-language = "java"
-generate = "python3 -I {suite_dir}/../harness/generate.py java-spike-pricing {dir} {hidden}"
-text = "Review domain/src/main/java/example/orderdesk/domain/Pricing.java for incorrect order totals with quantity greater than one. Report the defect with source location and evidence. Do not edit files."
-answer_contains = ["domain/src/main/java/example/orderdesk/domain/Pricing.java"]
-protect = ["*"]
-
-[[tasks]]
 id = "kotlin-fix-pricing"
 kind = "fix"
 language = "kotlin"
@@ -343,15 +262,6 @@ language = "kotlin"
 generate = "python3 -I {suite_dir}/../harness/generate.py kotlin-review-pricing {dir} {hidden}"
 text = "Review src/main/kotlin/example/orderdesk/domain/Pricing.kt for incorrect order totals with quantity greater than one. Report the defect with source location and evidence. Do not edit files."
 review = "src/main/kotlin/example/orderdesk/domain/Pricing.kt:10"
-protect = ["*"]
-
-[[tasks]]
-id = "kotlin-spike-pricing"
-kind = "spike"
-language = "kotlin"
-generate = "python3 -I {suite_dir}/../harness/generate.py kotlin-spike-pricing {dir} {hidden}"
-text = "Review src/main/kotlin/example/orderdesk/domain/Pricing.kt for incorrect order totals with quantity greater than one. Report the defect with source location and evidence. Do not edit files."
-answer_contains = ["src/main/kotlin/example/orderdesk/domain/Pricing.kt"]
 protect = ["*"]
 
 [[tasks]]
