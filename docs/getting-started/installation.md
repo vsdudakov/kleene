@@ -78,20 +78,63 @@ Optional, by what you use:
 | The [voice](../guides/voice.md) | whisper.cpp's `whisper-server` and its `ggml-large-v3-turbo.bin` model |
 | [3D work](../guides/artist.md) | Blender; `ffmpeg` for videos |
 
-## The first start
+## Setting it up
+
+### 1. The first start
 
 ```sh
 cd /path/to/your/project
 kleene
 ```
 
-kleene writes nothing to `~/.config/kleene/` by itself (`KLEENE_CONFIG_DIR` names another folder). To change the
-voice, write its templates out there with `kleene voice reset`; a file you change is yours from then on:
+kleene asks two things, each on one card (↑↓ to choose, ⏎ to confirm):
 
-| Written | What it is |
+**Do you trust this folder?** kleene will read the files there and use what the project sets up: its settings,
+hooks, MCP servers and commands. The answer is kept for the folder (the Git repository's root, and everything in
+it). `kleene run` never asks.
+
+**Which model should do the work?**
+
+| Choice | You need | Then |
+| --- | --- | --- |
+| **Claude** | [Claude Code](https://claude.com/claude-code) installed and signed in: `npm install -g @anthropic-ai/claude-code`, then `claude` once | Default, Opus, Sonnet or Haiku |
+| **Codex** | [Codex](https://github.com/openai/codex) installed and signed in: `npm install -g @openai/codex`, then `codex` once | — |
+| **OpenAI API** | An API key, or a server of your own (vLLM, Ollama, LM Studio, llama.cpp, OpenRouter) | The endpoint (OpenAI's is filled in), the key, and a model from the endpoint's list |
+
+The choice is kept for the next start in `~/.config/kleene/settings.json` (`model`, `base_url`). The key goes to
+`~/.config/kleene/keys.json`, readable only by you, and is sent only to the endpoint it was entered for.
+`/model` (or Alt+P) changes the model at any time. Esc on the card starts with Codex and asks again next time.
+See [Models](../guides/models.md).
+
+### 2. Your browser
+
+```sh
+kleene browser install
+```
+
+Then, once, in Chrome: `chrome://extensions` → **Developer mode** → **Load unpacked** → the folder it printed
+(`~/.config/kleene/extension`). See [Your browser](../guides/browser.md).
+
+### 3. Optional
+
+| For | Do |
 | --- | --- |
-| `voice.json`, `speech.toml` | The [voice](../guides/voice.md) and its rules of how words are said |
+| The [voice](../guides/voice.md) | Install whisper.cpp's `whisper-server` and its `ggml-large-v3-turbo.bin` model; then `kleene --voice` |
+| [3D work](../guides/artist.md) | Install Blender (and `ffmpeg` for videos) |
+| [Your services](../guides/mcp.md) | Name your MCP servers in `settings.json` |
+| Your own [skills, agents and flows](../guides/using.md#skills) | Files in `.kleene/skills/`, `.kleene/agents/`, `.kleene/flows/` |
 
-What you put there yourself is read too: `settings.json`, `AGENTS.md`, your own commands in `commands/`, and the
-memory kept for you in every project (`memory/`). A project's own state (sessions, memory) is kept in
-`<project>/.kleene/`.
+## Where kleene keeps things
+
+Yours, in `~/.config/kleene/` (`KLEENE_CONFIG_DIR` names another folder):
+
+| File | What it is |
+| --- | --- |
+| `settings.json` | Your settings: the model, rules, hooks, MCP servers ([Configuration](../guides/configuration.md)) |
+| `keys.json` | API keys, each under its endpoint |
+| `trusted.json` | The folders you trust |
+| `extension/` | The Chrome extension, written by `kleene browser install` |
+| `AGENTS.md`, `commands/`, `skills/`, `agents/`, `flows/`, `memory/` | Your instructions and your own commands, skills, agents, flows and memory, in every project |
+| `voice.json`, `speech.toml` | The [voice](../guides/voice.md) and how it says words (`kleene voice reset` writes them out) |
+
+A project's own state (sessions, memory, worktrees) is in `<project>/.kleene/`.

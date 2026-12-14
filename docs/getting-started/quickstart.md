@@ -36,7 +36,8 @@ or with `kleene run`. Your own commands, skills, agents and flows are files in
 and `.claude/agents/` are read as they are ([Using kleene](../guides/using.md#skills)).
 
 On the first start in a folder kleene asks whether you trust it: it will read its files and use what the project
-sets up (its settings, hooks, MCP servers, commands). `kleene run` does not ask, and says so.
+sets up (its settings, hooks, MCP servers, commands). `kleene run` does not ask, and says so. With no model named
+anywhere, it then asks which model to work with ([Installation](installation.md#setting-it-up)).
 
 ## Terminal controls
 
@@ -60,7 +61,7 @@ The keys are Claude Code's.
 | Ctrl+_ | Undo the last edit |
 | Ctrl+L | Redraw the screen |
 | Ctrl+Z | Suspend (Unix); `fg` resumes |
-| Alt+P | Switch model |
+| Alt+P | Choose the model |
 | Ctrl+C, Ctrl+D | Clear, interrupt or exit; Ctrl+D with text deletes forward |
 | `/resume`, `/rewind [n] [code\|chat]` | Resume a session, or go back to before a turn (its files, the conversation, or both) |
 | `/bg <task>`, `/agents` | Start an agent in the background; list the agents |
@@ -70,5 +71,5 @@ The keys are Claude Code's.
 | `/memory`, `/remember [--me] <text>` | Show the memory; keep a line for this project (`--me`: for you, in every project) |
 | `/permissions` | Show the saved allow and deny rules |
 | `/effort max` | Set the effort, for the agent and every agent it starts |
-| `/model` | List models and check connectivity |
+| `/model`, `/model <name>` | Choose the model on a card (Claude, Codex, OpenAI API), or switch by its name |
 | `/voice` | Turn the voice on or off |

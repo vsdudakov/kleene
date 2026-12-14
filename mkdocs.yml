@@ -2,9 +2,10 @@
 # Built and deployed to GitHub Pages by .github/workflows/docs.yml.
 site_name: Kleene
 site_description: >-
-  Kleene is a coding agent in the terminal, as Claude Code and Codex are, for
-  developers and 3D artists, with voice. Works with local OpenAI-compatible
-  models, Claude Code and Codex.
+  Kleene is a coding agent in your terminal that also uses your browser. It
+  works with Claude Code, Codex or any OpenAI-compatible model, runs agents,
+  skills and state-machine flows of your own, and is made for full-stack
+  developers and 3D artists, with voice.
 site_author: Seva D
 # Canonical site URL — drives sitemap.xml, canonical <link> tags and social cards.
 site_url: https://vsdudakov.github.io/kleene/
@@ -116,6 +117,7 @@ nav:
   - Guides:
       - Working with kleene: guides/using.md
       - Models: guides/models.md
+      - Your browser: guides/browser.md
       - Configuration: guides/configuration.md
       - MCP clients: guides/mcp.md
       - Voice: guides/voice.md
