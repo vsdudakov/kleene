@@ -272,6 +272,16 @@ struct Bridge {
     shots: std::path::PathBuf,
 }
 
+/// How to reach the extension's folder in the window that chooses it: it is under a folder whose name starts with
+/// a dot, which that window hides.
+const HIDDEN: &str = if cfg!(target_os = "macos") {
+    "(The folder is hidden: in that window press ⌘⇧G and paste the path, or ⌘⇧. to show hidden folders.)"
+} else if cfg!(windows) {
+    "(Paste the path into the window's address bar.)"
+} else {
+    "(The folder is hidden: in that window press Ctrl+L and paste the path, or Ctrl+H to show hidden folders.)"
+};
+
 impl Bridge {
     /// Asks the extension to run `tool`; its text, or why there is none.
     fn call(&mut self, tool: &str, args: &Value) -> Result<String, String> {
@@ -455,6 +465,7 @@ pub fn install(settings: &std::path::Path, dir: &std::path::Path) -> Result<Vec<
         "  1. Open chrome://extensions".into(),
         "  2. Turn on Developer mode (top right)".into(),
         format!("  3. Load unpacked → choose {}", dir.display()),
+        format!("     {HIDDEN}"),
         String::new(),
         if changed {
             "Loaded it before? Press ↻ on kleene's card in chrome://extensions: it is this version now.".into()
