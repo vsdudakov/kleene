@@ -69,6 +69,8 @@ pub struct Setup {
     pub speed: f64,
     /// How lively (0, the voice as it is, to 1).
     pub live: f64,
+    /// The language spoken: `auto` (found from the speech), or a code to pin (`ru`, `en`).
+    pub language: String,
 }
 
 enum Msg {
@@ -298,6 +300,15 @@ impl Out for Mouth<'_> {
     }
 }
 
+/// How much of `what` (`size` bytes) has come, as the status line shows it while the voice starts:
+/// "the voice's model: 37% · 81 of 220 MB".
+pub fn fetched_line(what: &str, part: f32, size: u64) -> String {
+    let part = part.clamp(0.0, 1.0);
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, clippy::cast_precision_loss)]
+    let (percent, done) = ((part * 100.0) as u32, (f64::from(part) * size as f64) as u64);
+    format!("{what}: {percent}% · {} of {} MB (once)", done / 1_000_000, size / 1_000_000)
+}
+
 fn work(
     setup: &Setup,
     own: &Sender<Msg>,
@@ -311,16 +322,17 @@ fn work(
     std::fs::create_dir_all(&setup.dir).map_err(|e| format!("{}: {e}", setup.dir.display()))?;
     log("building the microphone's app…");
     let app = ear::built(&setup.dir)?;
-    if hear::missing(&setup.model, setup.model_is_ours) > 0 {
-        log("fetching the speech recognition's model (1.6 GB, once)…");
+    let size = hear::missing(&setup.model, setup.model_is_ours);
+    if size > 0 {
+        log(&fetched_line("the speech recognition's model", 0.0, size));
         let mut told = 0u32;
         // (Turned off while it comes: the fetch stops, and so does the voice.)
         let fetched = hear::fetch(&setup.model, &mut |part| {
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            let tenth = (part * 10.0) as u32;
-            if tenth > told {
-                told = tenth;
-                log(&format!("the speech recognition's model: {}%", tenth * 10));
+            let percent = (part * 100.0) as u32;
+            if percent > told {
+                told = percent;
+                log(&fetched_line("the speech recognition's model", part, size));
             }
             !closed.load(Ordering::SeqCst)
         });
@@ -330,7 +342,7 @@ fn work(
         }
     }
     log("loading the recognition…");
-    let mut hearing = hear::Hearing::start(&setup.model, &setup.dir)?;
+    let mut hearing = hear::Hearing::start(&setup.model, &setup.dir, &setup.language)?;
     // (Turned off while the model loaded: the server is stopped here, and the microphone is not opened.)
     if closed.load(Ordering::SeqCst) {
         return Ok(());
@@ -538,6 +550,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_fetch_says_how_much_has_come_in_percent_and_megabytes() {
+        assert_eq!(fetched_line("the voice's model", 0.0, 219_869_499), "the voice's model: 0% · 0 of 219 MB (once)");
+        assert_eq!(
+            fetched_line("the speech recognition's model", 0.37, 1_624_555_275),
+            "the speech recognition's model: 37% · 601 of 1624 MB (once)"
+        );
+        assert_eq!(fetched_line("x", 1.5, 2_000_000), "x: 100% · 2 of 2 MB (once)");
+    }
+
+    #[test]
     fn a_name_said_changes_the_model_only_to_another_agent_s() {
         assert_eq!(model_for("claude", "claude:opus"), None);
         assert_eq!(model_for("codex", "claude:opus"), Some("codex".into()));
@@ -686,7 +708,7 @@ mod tests {
             }
         }
         let setup = crate::settings::voice();
-        let mut hearing = hear::Hearing::start(&setup.model, &setup.dir).expect("the recognition");
+        let mut hearing = hear::Hearing::start(&setup.model, &setup.dir, &setup.language).expect("the recognition");
         let tmp = tempfile::tempdir().unwrap();
         let mut heard_as = |phrase: &str| {
             let spoken = speak::speak(phrase, tmp.path()).expect("the system's speech");

@@ -2,8 +2,10 @@
 //! large-v3-turbo, kept running with the model in memory, asked over a
 //! socket file (no port is opened; on Windows, which has none, over a port
 //! of this computer alone). Nothing leaves this computer. The
-//! language is Russian with English words of the trade in it; the prompt
-//! names the words to expect.
+//! language is found from the speech itself unless the person pins one
+//! (`KLEENE_VOICE_LANGUAGE`): one pinned is also what whisper writes in, so
+//! English said under a pinned `ru` came out translated. The prompt names
+//! the words of the trade to expect.
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -60,6 +62,8 @@ pub fn server() -> Result<(), String> {
 
 pub struct Hearing {
     server: Child,
+    /// What whisper is told the speech is in: `auto`, or a language's code (`ru`, `en`).
+    language: String,
     #[cfg_attr(windows, allow(dead_code))]
     socket: PathBuf,
     #[cfg_attr(unix, allow(dead_code))]
@@ -124,7 +128,7 @@ fn body(answer: &[u8]) -> Option<(u16, Vec<u8>)> {
 
 impl Hearing {
     /// Starts the server with `model` and waits until it listens (its socket in `dir`).
-    pub fn start(model: &Path, dir: &Path) -> Result<Hearing, String> {
+    pub fn start(model: &Path, dir: &Path, language: &str) -> Result<Hearing, String> {
         if !model.is_file() {
             return Err(format!("no speech model at {}", model.display()));
         }
@@ -145,7 +149,7 @@ impl Hearing {
             server.arg("--host").arg(&socket);
         }
         let mut server = server
-            .args(["-l", "ru", "-t", "6", "-nt", "-sns", "-nf", "-bs", "5"])
+            .args(["-l", language, "-t", "6", "-nt", "-sns", "-nf", "-bs", "5"])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -165,7 +169,7 @@ impl Hearing {
             }
             std::thread::sleep(Duration::from_millis(100));
         }
-        Ok(Hearing { server, socket, port })
+        Ok(Hearing { server, language: language.to_string(), socket, port })
     }
 
     fn line(&self) -> std::io::Result<Box<dyn Line>> {
@@ -192,7 +196,7 @@ impl Hearing {
         let edge = format!("----kleene{:x}", std::process::id());
         let mut form = Vec::new();
         for (name, value) in
-            [("response_format", "json"), ("temperature", "0.0"), ("language", "ru"), ("prompt", prompt)]
+            [("response_format", "json"), ("temperature", "0.0"), ("language", &self.language), ("prompt", prompt)]
         {
             write!(form, "--{edge}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n").ok();
         }

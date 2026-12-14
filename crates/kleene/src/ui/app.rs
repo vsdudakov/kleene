@@ -104,6 +104,9 @@ pub struct App {
     picker: Option<ModelPicker>,
     /// The card that asks to fetch the voice's models, while it is open.
     voice_ask: Option<picker::Download>,
+    /// What the voice is doing while it starts (fetching its models, loading them): shown until it is ready or
+    /// fails, not for `FLASH_FOR` only, since a model's next percent can be longer in coming than that.
+    voice_status: Option<String>,
     /// The person's own commands: markdown in `.kleene/commands` and their kleene folder's `commands`.
     custom: Vec<crate::commands::CustomCommand>,
     /// The person's flows, each with what it is for: `/<name>` runs one as `/flow <name>` does.
@@ -175,6 +178,7 @@ impl App {
             api_key: None,
             picker: None,
             voice_ask: None,
+            voice_status: None,
             custom,
             flows,
             named_agents,
@@ -190,6 +194,7 @@ impl App {
     pub fn toggle_voice(&mut self) -> Result<()> {
         if self.voice.take().is_some() {
             self.voice_turn = false;
+            self.voice_status = None;
             return self.say("Voice off.");
         }
         let Some(setup) = self.voice_setup.clone() else { return Ok(()) };
@@ -208,7 +213,7 @@ impl App {
     fn start_voice(&mut self) {
         if let Some(setup) = self.voice_setup.clone() {
             self.voice = Some(Voice::start(setup));
-            self.flash("Starting the voice…");
+            self.voice_status = Some("Starting the voice…".into());
         }
     }
 
@@ -219,12 +224,17 @@ impl App {
         for message in heard {
             match message {
                 Heard::Ready => {
+                    self.voice_status = None;
                     self.say("Voice on: just say what to do. /voice turns it off.")?;
                 }
                 Heard::Log { kind, text } => match kind {
                     "heard" => self.print(&[Line::styled(format!("  🎙 {text}"), style::dim())])?,
                     "says" => self.print(&[Line::styled(format!("  🔊 {text}"), style::dim()), Line::default()])?,
-                    "error" => self.say(&format!("Voice: {text}"))?,
+                    "error" => {
+                        self.voice_status = None;
+                        self.say(&format!("Voice: {text}"))?;
+                    }
+                    "start" if self.voice_status.is_some() => self.voice_status = Some(format!("voice: {text}")),
                     "start" | "state" => self.flash(&format!("voice: {text}")),
                     _ => {}
                 },
@@ -453,7 +463,7 @@ impl App {
             model: &self.model,
             help: self.help,
             popup: self.popup.unwrap_or_default(),
-            flash: self.flash.as_ref().map(|(f, _)| f.as_str()),
+            flash: self.flash.as_ref().map(|(f, _)| f.as_str()).or(self.voice_status.as_deref()),
             tray,
             agents: others,
             suggestions: self.suggestions(),

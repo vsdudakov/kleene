@@ -20,85 +20,186 @@ mod update;
 mod voice;
 
 use anyhow::{Context, Result};
-use clap::{Parser, Subcommand};
+use clap::builder::styling::{Ansi256Color, Style, Styles};
+use clap::builder::{PossibleValuesParser, TypedValueParser};
+use clap::{ArgAction, Parser, Subcommand};
 use kleene_core::events::{Mode, Status};
 use kleene_core::model::Effort;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+/// The help's colours: kleene's teal for headings and flags, grey for placeholders (256-colour, so every
+/// terminal shows them; clap leaves them out where colour is off or the output is not a terminal).
+fn help_styles() -> Styles {
+    let teal = Style::new().fg_color(Some(Ansi256Color(37).into()));
+    Styles::styled()
+        .header(teal.bold())
+        .usage(teal.bold())
+        .literal(Style::new().fg_color(Some(Ansi256Color(116).into())).bold())
+        .placeholder(Style::new().fg_color(Some(Ansi256Color(245).into())))
+        .valid(Style::new().fg_color(Some(Ansi256Color(114).into())))
+        .invalid(Style::new().fg_color(Some(Ansi256Color(221).into())))
+        .error(Style::new().fg_color(Some(Ansi256Color(203).into())).bold())
+}
+
+const HELP_TEMPLATE: &str = "\
+{name} {version} \u{2014} {about}
+
+{usage-heading} {usage}
+
+{all-args}{after-help}";
+
+const EXAMPLES: &str = "\
+Examples:
+  kleene                              Chat in this folder
+  kleene -c                           Continue the last chat
+  kleene --model claude:opus          Chat with Claude Opus, under your own login
+  kleene run \"fix the failing test\"   One task, no one at the screen
+  kleene browser install              Load the Chrome extension";
+
+/// A command that takes none of the chat's options: its own arguments, and nothing else (`{options}` would list
+/// every option of the chat, which it ignores).
+const SUB_TEMPLATE: &str = "\
+{about}
+
+{usage-heading} {usage}
+
+{positionals}{after-help}
+";
+
+const EFFORTS: [&str; 8] = ["auto", "none", "minimal", "low", "medium", "high", "xhigh", "max"];
+
 #[derive(Parser)]
 #[allow(clippy::struct_excessive_bools)]
-#[command(name = "kleene", version, about = "A coding agent in the terminal, with voice")]
+#[command(
+    name = "kleene",
+    version,
+    about = "a coding agent in the terminal, with voice",
+    help_template = HELP_TEMPLATE,
+    after_help = EXAMPLES,
+    styles = help_styles(),
+    max_term_width = 100,
+    disable_help_subcommand = true,
+    disable_help_flag = true,
+    disable_version_flag = true
+)]
 struct Cli {
-    /// The project to work in.
-    #[arg(long, global = true)]
-    root: Option<PathBuf>,
-    /// The model, for the agent and every agent it starts: one the endpoint serves, or claude,
-    /// claude:opus, codex, `codex:<model>` run under your own login. Else `KLEENE_MODEL`, else codex.
-    #[arg(long, global = true)]
+    /// claude, claude:opus, codex, codex:<model>, or a model your endpoint serves
+    // (The long help is an attribute, not a doc paragraph: rustdoc's backticks would show in the terminal.)
+    #[arg(
+        long,
+        global = true,
+        value_name = "MODEL",
+        help_heading = "Model",
+        long_help = "claude, claude:opus, codex, codex:<model>, or a model your endpoint serves\n\n\
+                     Used by the agent and every agent it starts; claude and codex run under your own login. \
+                     Unset: $KLEENE_MODEL, else codex."
+    )]
     model: Option<String>,
-    /// How hard the model thinks: auto (low, medium where a step needs more), none, minimal, low, medium, high,
-    /// xhigh, max.
-    #[arg(long, global = true, default_value = "auto")]
+    /// How hard the model thinks: auto, or none … max
+    ///
+    /// none, minimal, low, medium, high, xhigh or max; auto is low, and medium where a step needs more.
+    #[arg(
+        long,
+        global = true,
+        default_value = "auto",
+        value_name = "LEVEL",
+        hide_possible_values = true,
+        value_parser = PossibleValuesParser::new(EFFORTS).map(|s| s.parse::<Effort>().unwrap_or(Effort::Auto)),
+        help_heading = "Model"
+    )]
     effort: Effort,
-    /// The model's context per request, in tokens.
-    #[arg(long, global = true, default_value_t = 120_000)]
+    /// Context per request, in tokens
+    #[arg(long, global = true, default_value_t = 120_000, value_name = "N", help_heading = "Model")]
     context_tokens: usize,
-    /// Changes and commands go ahead without asking: how kleene starts unless told to ask.
-    #[arg(long, global = true, conflicts_with = "ask")]
+    /// Changes and commands go ahead without asking (the default)
+    #[arg(long, global = true, conflicts_with = "ask", help_heading = "Permissions")]
     auto: bool,
-    /// Ask before every change and every command that may change something (also `"mode": "ask"` in settings).
-    #[arg(long, global = true)]
+    /// Ask before every change, and every command that may change something
+    ///
+    /// Also "mode": "ask" in the settings.
+    #[arg(long, global = true, help_heading = "Permissions")]
     ask: bool,
-    /// Run the model's commands in a sandbox: writes only in the project, temp and caches; no network unless --web.
-    #[arg(long, global = true)]
+    /// Run commands in a sandbox: writes only in the project, temp and caches
+    ///
+    /// No network unless --web.
+    #[arg(long, global = true, help_heading = "Permissions")]
     sandbox: bool,
-    /// Let sandboxed commands reach the network.
-    #[arg(long, global = true)]
+    /// Let sandboxed commands reach the network
+    #[arg(long, global = true, help_heading = "Permissions")]
     web: bool,
-    /// Continue the most recent conversation.
-    #[arg(short = 'c', long = "continue")]
+    /// The project to work in [default: this folder]
+    #[arg(long, global = true, value_name = "DIR", help_heading = "Session")]
+    root: Option<PathBuf>,
+    /// Continue the last chat
+    #[arg(short = 'c', long = "continue", help_heading = "Session")]
     continue_last: bool,
-    /// Pick a kept conversation to continue.
-    #[arg(short = 'r', long)]
+    /// Pick a kept chat to continue
+    #[arg(short = 'r', long, help_heading = "Session")]
     resume: bool,
-    /// Start with the voice on (`/voice` turns it on and off).
-    #[arg(long)]
+    /// Start with the voice on (/voice turns it on and off)
+    #[arg(long, help_heading = "Display")]
     voice: bool,
-    /// Keep the input right after the output instead of on the bottom rows.
-    #[arg(long)]
+    /// Keep the input right after the output, not on the bottom rows
+    #[arg(long, help_heading = "Display")]
     inline: bool,
+    /// Print help (more with --help)
+    #[arg(short = 'h', long, global = true, action = ArgAction::Help, help_heading = "Other")]
+    help: Option<bool>,
+    /// Print the version
+    #[arg(short = 'V', long, action = ArgAction::Version, help_heading = "Other")]
+    version: Option<bool>,
     #[command(subcommand)]
     command: Option<Action>,
 }
 
 #[derive(Subcommand)]
 enum Action {
-    /// The chat with nobody at the screen: each message a turn, in order.
+    /// One task with no one at the screen: each message a turn, in order
     Run {
-        /// Print every event as a JSON line.
+        /// Print every event as a JSON line
         #[arg(long)]
         json: bool,
-        /// A further message, sent when the turn before it ends (repeatable).
+        /// A further message, sent when the turn before it ends (repeatable)
         #[arg(long = "then", value_name = "MESSAGE")]
         then: Vec<String>,
+        /// The first message
         message: String,
     },
-    /// An artist's tools (Blender, pictures generated or cut out, Unity): `mcp` (served as MCP tools).
+    /// The artist's tools (Blender, pictures, Unity), served over MCP
+    #[command(help_template = SUB_TEMPLATE, override_usage = "kleene art [mcp]")]
     Art {
-        #[arg(default_value = "mcp")]
+        /// Serve the tools over MCP
+        #[arg(default_value = "mcp", value_parser = ["mcp"], value_name = "mcp", hide_possible_values = true)]
         what: String,
     },
-    /// Your Chrome as kleene's tools: `install` (how to load the extension) or `mcp` (served as MCP tools).
+    /// Your Chrome as kleene's tools: install the extension, or serve it over MCP
+    #[command(help_template = SUB_TEMPLATE, override_usage = "kleene browser [install|mcp]")]
     Browser {
-        #[arg(default_value = "install")]
+        /// install: how to load the extension · mcp: serve it over MCP
+        #[arg(
+            default_value = "install",
+            value_parser = ["install", "mcp"],
+            value_name = "install|mcp",
+            hide_possible_values = true,
+            hide_default_value = true
+        )]
         what: String,
     },
-    /// The voice: `reset` (its template put back), or `say` a text into a sound file.
+    /// The voice: put its template back, or say a text into a sound file
+    #[command(
+        help_template = SUB_TEMPLATE,
+        override_usage = "kleene voice reset\n       kleene voice say <TEXT> [--out <FILE>]",
+        after_help = "  --out <FILE>  The sound file say writes [default: voice.wav]"
+    )]
     Voice {
+        /// reset: put the voice's template back · say: speak TEXT into --out
+        #[arg(value_parser = ["reset", "say"], value_name = "reset|say", hide_possible_values = true)]
         what: String,
+        /// What to say
         text: Option<String>,
-        #[arg(long, default_value = "voice.wav")]
+        /// The sound file to write
+        #[arg(long, default_value = "voice.wav", value_name = "FILE")]
         out: PathBuf,
     },
 }
@@ -301,7 +402,14 @@ mod tests {
         std::fs::write(&file, "a file").unwrap();
         let fails = |args: &[&str]| run(Cli::try_parse_from(args).unwrap()).unwrap_err().to_string();
         assert!(fails(&["kleene", "--root", file.to_str().unwrap(), "art"]).contains("is not a directory"));
-        assert!(fails(&["kleene", "voice", "rest"]).contains("kleene voice reset"));
-        assert!(fails(&["kleene", "--root", tmp.path().to_str().unwrap(), "art", "rest"]).contains("kleene art mcp"));
+    }
+
+    #[test]
+    fn an_unknown_action_is_refused_with_the_ones_there_are() {
+        let refused = |args: &[&str]| Cli::try_parse_from(args).err().map(|e| e.to_string()).unwrap_or_default();
+        assert!(refused(&["kleene", "voice", "rest"]).contains("reset, say"));
+        assert!(refused(&["kleene", "art", "rest"]).contains("mcp"));
+        assert!(refused(&["kleene", "browser", "instal"]).contains("install, mcp"));
+        assert!(refused(&["kleene", "--effort", "hi"]).contains("high"));
     }
 }

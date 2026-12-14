@@ -69,7 +69,8 @@ microphone; `kleene voice reset` writes both files out again as this kleene has 
 On Linux and Windows nothing takes the voice out of what the microphone hears,
 so the microphone is given silence while the voice speaks: wait for it to
 finish, or stop it from the keyboard. Speech
-Recognition expects Russian with English terms.
+Recognition finds the language from the speech; `KLEENE_VOICE_LANGUAGE` pins one (`ru`, `en`), which is also
+the language it writes in, so speech in another language comes out translated.
 
 Large pastes appear as `[Pasted text · N lines]`; the model receives the full text.
 The footer shows the actual effort of the agent being viewed and returns to the

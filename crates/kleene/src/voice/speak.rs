@@ -242,7 +242,7 @@ impl Mouth {
         let dir = setup.dir.join("blue");
         let size = super::blue::missing(&dir);
         if size > 0 {
-            log("start", format!("fetching your voice's model ({} MB, once)…", size / 1_000_000));
+            log("start", super::fetched_line("your voice's model", 0.0, size));
         }
         for wrong in setup.speech.iter().flat_map(|file| super::blue::rules(file)) {
             log("error", wrong);
@@ -250,10 +250,10 @@ impl Mouth {
         let mut told = 0u32;
         let loaded = super::blue::Voice::load(&dir, print, setup.speed, setup.live, &mut |part| {
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            let tenth = (part * 10.0) as u32;
-            if tenth > told {
-                told = tenth;
-                log("start", format!("your voice's model: {}%", tenth * 10));
+            let percent = (part * 100.0) as u32;
+            if size > 0 && percent > told {
+                told = percent;
+                log("start", super::fetched_line("your voice's model", part, size));
             }
         });
         match loaded {
