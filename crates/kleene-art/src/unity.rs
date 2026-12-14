@@ -58,6 +58,9 @@ pub struct Report {
     pub duplicates: Vec<String>,
     /// `<file>: <guid>`: a scene, prefab or material naming an asset nothing has.
     pub broken: Vec<String>,
+    /// `<file>: <reference>, …`: a reference Unity reads as nothing, though its GUID names an asset: `fileID: 0`,
+    /// or an imported asset (a texture, a sound) named without `type: 3`.
+    pub unread: Vec<String>,
     /// Whether the packages' own assets could be read (`Library/PackageCache`).
     pub packages_known: bool,
 }
@@ -113,6 +116,34 @@ fn named(text: &str) -> BTreeSet<&str> {
     found
 }
 
+/// The references `{fileID: N, guid: G, type: T}` in `text`: (the reference as written, N, G, T).
+fn references(text: &str) -> Vec<(&str, i64, &str, Option<u8>)> {
+    let mut found = Vec::new();
+    let mut rest = text;
+    while let Some(at) = rest.find("{fileID: ") {
+        let tail = &rest[at..];
+        let Some(end) = tail.find('}') else { break };
+        let reference = &tail[..=end];
+        let field =
+            |name: &str| reference.split(name).nth(1).map(|v| v.split([',', '}']).next().unwrap_or_default().trim());
+        if let (Some(id), Some(guid)) = (field("fileID: ").and_then(|v| v.parse::<i64>().ok()), field("guid: ")) {
+            found.push((reference, id, guid, field("type: ").and_then(|v| v.parse::<u8>().ok())));
+        }
+        rest = &tail[end..];
+    }
+    found
+}
+
+/// The reference an imported asset's own object is named by, from its `.meta`: a texture's, a model's, a sound's.
+fn imported_object(meta: &str) -> Option<i64> {
+    let importer = meta.lines().find(|l| l.ends_with("Importer:") && !l.starts_with(' '))?;
+    match importer.trim_end_matches(':') {
+        "TextureImporter" => Some(2_800_000),
+        "AudioImporter" => Some(8_300_000),
+        _ => None,
+    }
+}
+
 /// Unity's own built-in assets: nothing in the project has them.
 fn built_in(guid: &str) -> bool {
     guid.starts_with("0000000000000000") && guid.ends_with("000000000000000")
@@ -127,11 +158,18 @@ pub fn check(project: &Path) -> Result<Report, String> {
     let mut all = Vec::new();
     walk(&project.join("Assets"), &mut all);
     let mut known: BTreeMap<String, String> = BTreeMap::new();
+    // (The object an imported asset is named by, where its kind tells it.)
+    let mut objects: BTreeMap<String, i64> = BTreeMap::new();
     for path in &all {
         let is_meta = path.extension().is_some_and(|e| e == "meta");
         if is_meta {
             if !path.with_extension("").exists() {
                 report.orphan_meta.push(relative(path));
+            }
+            if let (Some(guid), Some(object)) =
+                (guid_of(path), std::fs::read_to_string(path).ok().as_deref().and_then(imported_object))
+            {
+                objects.insert(guid, object);
             }
             let other = guid_of(path).and_then(|guid| Some((known.insert(guid.clone(), relative(path))?, guid)));
             if let Some((other, guid)) = other {
@@ -166,6 +204,19 @@ pub fn check(project: &Path) -> Result<Report, String> {
                 report.broken.push(format!("{}: {guid}", relative(path)));
             }
         }
+        for (reference, id, guid, kind) in references(&text) {
+            if built_in(guid) || !known.contains_key(guid) || guid.trim_start_matches('0').is_empty() {
+                continue;
+            }
+            // (A texture's own object is 2800000, but a sprite of it is another: only what is surely wrong is said.)
+            let wrong = id == 0 || (objects.contains_key(guid) && kind != Some(3));
+            if wrong {
+                let should = objects.get(guid).map_or(String::new(), |object| {
+                    format!(" (its own object is {{fileID: {object}, guid: {guid}, type: 3}})")
+                });
+                report.unread.push(format!("{}: {reference}, {}{should}", relative(path), known[guid]));
+            }
+        }
     }
     Ok(report)
 }
@@ -175,7 +226,10 @@ impl Report {
     /// assets a name into a package cannot be told from a broken one, so
     /// broken names fail only where the packages are known.
     pub fn passes(&self) -> bool {
-        self.missing_meta.is_empty() && self.duplicates.is_empty() && (self.broken.is_empty() || !self.packages_known)
+        self.missing_meta.is_empty()
+            && self.duplicates.is_empty()
+            && self.unread.is_empty()
+            && (self.broken.is_empty() || !self.packages_known)
     }
 
     pub fn told(&self) -> String {
@@ -200,6 +254,7 @@ impl Report {
         list("A .meta whose asset is gone", &self.orphan_meta);
         list("The same GUID twice", &self.duplicates);
         list("Names an asset nothing has (a pink material, a missing prefab or script)", &self.broken);
+        list("Names an asset by an object Unity reads as nothing", &self.unread);
         if !self.broken.is_empty() && !self.packages_known {
             lines.push("The packages were never resolved here (no Library/PackageCache), so some of these names may be of a package's assets: open the project in Unity once to tell.".into());
         }
@@ -316,6 +371,36 @@ mod tests {
         put(root, "Library/PackageCache/com.unity.x/Shaders/lit.shader.meta", &format!("guid: {GONE}\n"));
         let found = check(root).unwrap();
         assert!(found.passes() && found.packages_known && found.broken.is_empty(), "{}", found.told());
+    }
+
+    #[test]
+    fn a_texture_named_by_an_object_it_does_not_have_is_said_with_the_one_it_has() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::create_dir_all(root.join("ProjectSettings")).unwrap();
+        put(root, "Assets/rock.png", "");
+        put(
+            root,
+            "Assets/rock.png.meta",
+            &format!("fileFormatVersion: 2\nguid: {A}\nTextureImporter:\n  serializedVersion: 12\n"),
+        );
+        put(root, "Assets/rock.mat.meta", &format!("fileFormatVersion: 2\nguid: {B}\nNativeFormatImporter:\n"));
+        let material = |texture: &str| format!("    - _MainTex:\n        m_Texture: {texture}\n");
+        put(root, "Assets/rock.mat", &material(&format!("{{fileID: 0, guid: {A}, type: 2}}")));
+        let found = check(root).unwrap();
+        assert_eq!(found.unread.len(), 1, "{}", found.told());
+        assert!(found.unread[0].contains("Assets/rock.png") && found.unread[0].contains("{fileID: 2800000, guid: "));
+        assert!(!found.passes());
+        put(root, "Assets/rock.mat", &material(&format!("{{fileID: 2800000, guid: {A}, type: 3}}")));
+        let found = check(root).unwrap();
+        assert!(found.unread.is_empty() && found.passes(), "{}", found.told());
+        // A sprite of the texture is another object of it, and is read.
+        put(root, "Assets/rock.mat", &material(&format!("{{fileID: 21300000, guid: {A}, type: 3}}")));
+        assert!(check(root).unwrap().passes(), "{}", check(root).unwrap().told());
+        put(root, "Assets/rock.mat", &material(&format!("{{fileID: 2800000, guid: {A}, type: 2}}")));
+        assert_eq!(check(root).unwrap().unread.len(), 1, "an imported asset is named with type 3");
+        put(root, "Assets/rock.mat", &material("{fileID: 0}"));
+        assert!(check(root).unwrap().unread.is_empty(), "no texture named is no reference to judge");
     }
 
     #[test]
