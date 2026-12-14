@@ -7,6 +7,9 @@
 //! The tools of the core: `read`, `edit`, `write` ([`files`]), `glob`, `grep` ([`search`]), `shell` ([`shell`]),
 //! `fetch` ([`web`]) and `todo` ([`todo`]). The tools of MCP servers and of the agents come from their own modules,
 //! through the same interface.
+//!
+//! A server's tools (`<server>__<tool>`) are offered to the model only once it loads them with [`LOAD`], naming the
+//! server: until then a request carries one line for each server, not every schema of every server.
 
 pub mod edit;
 pub mod files;
@@ -22,7 +25,7 @@ use crate::interrupt::Interrupt;
 use crate::model::Effort;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 /// What a call does to the world: what decides whether the gate asks first.
@@ -156,9 +159,19 @@ pub trait Gate {
     fn admit(&mut self, spec: &Spec, title: &str, args: &Value) -> Admission;
 }
 
+/// The tool that offers a server's tools to the model.
+pub const LOAD: &str = "load_tools";
+
+/// The server a tool comes from: `art` of `art__guide`; none for the core's own tools.
+fn server_of(name: &str) -> Option<&str> {
+    name.split_once("__").map(|(server, _)| server).filter(|s| !s.is_empty())
+}
+
 /// The tools of one agent.
 pub struct Toolbox {
     tools: Vec<Box<dyn Tool>>,
+    /// The servers whose tools the model is offered: those it loaded, or called a tool of.
+    loaded: BTreeSet<String>,
     /// Each file a tool changed since this was last taken, as it was before (`None`: it was not there): what
     /// `/rewind` puts back.
     pub touched: BTreeMap<String, Option<String>>,
@@ -166,7 +179,57 @@ pub struct Toolbox {
 
 impl Toolbox {
     pub fn new(tools: Vec<Box<dyn Tool>>) -> Toolbox {
-        Toolbox { tools, touched: BTreeMap::new() }
+        Toolbox { tools, loaded: BTreeSet::new(), touched: BTreeMap::new() }
+    }
+
+    /// The servers the conversation already worked with (a conversation taken up again): loaded.
+    pub fn recall(&mut self, messages: &[Value]) {
+        let called = messages.iter().flat_map(|m| m["tool_calls"].as_array().into_iter().flatten());
+        for call in called {
+            let name = call["function"]["name"].as_str().unwrap_or_default();
+            if name == LOAD {
+                let args = call["function"]["arguments"].as_str().unwrap_or_default();
+                let args: Value = serde_json::from_str(args).unwrap_or_default();
+                self.loaded.insert(text(&args, "server").to_string());
+            } else if let Some(server) = server_of(name) {
+                self.loaded.insert(server.to_string());
+            }
+        }
+    }
+
+    /// Each server not loaded yet, with the names of its tools.
+    fn unloaded(&self) -> BTreeMap<String, Vec<String>> {
+        let mut servers: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for spec in self.specs() {
+            if let Some((server, tool)) = spec.name.split_once("__")
+                && !self.loaded.contains(server)
+            {
+                servers.entry(server.to_string()).or_default().push(tool.to_string());
+            }
+        }
+        servers
+    }
+
+    /// The spec of [`LOAD`], naming the servers not loaded yet; none when there is none.
+    fn load_spec(&self) -> Option<Spec> {
+        let servers = self.unloaded();
+        if servers.is_empty() {
+            return None;
+        }
+        let names = servers.keys().map(String::as_str).collect::<Vec<_>>();
+        let listed: Vec<String> =
+            servers.iter().map(|(server, tools)| format!("`{server}`: {}", tools.join(", "))).collect();
+        Some(Spec {
+            name: LOAD.into(),
+            label: "Load tools".into(),
+            description: format!(
+                "Offer you the tools of a server, as `<server>__<tool>`, from your next step on. Servers: {}.",
+                listed.join("; ")
+            ),
+            parameters: object(json!({"server": {"type": "string", "enum": names}}), &["server"]),
+            effect: Effect::Observe,
+            subject: Some("server".into()),
+        })
     }
 
     pub fn add(&mut self, tool: Box<dyn Tool>) {
@@ -177,14 +240,34 @@ impl Toolbox {
         self.tools.iter().map(|t| t.spec()).collect()
     }
 
-    /// The `tools` of a request: every tool's schema.
+    /// The `tools` of a request: the schema of each tool offered, and [`LOAD`] while a server is not loaded.
     pub fn schemas(&self) -> Value {
-        Value::Array(self.specs().iter().map(Spec::schema).collect())
+        let offered = self.specs().into_iter().filter(|s| server_of(&s.name).is_none_or(|s| self.loaded.contains(s)));
+        Value::Array(offered.chain(self.load_spec()).map(|s| s.schema()).collect())
     }
 
     /// The title a person sees for a call, before it runs.
     pub fn title(&self, name: &str, args: &Value) -> String {
+        if name == LOAD {
+            return self.load_spec().map_or_else(|| name.to_string(), |s| s.title(args));
+        }
         self.find(name).map_or_else(|| name.to_string(), |i| self.tools[i].spec().title(args))
+    }
+
+    /// [`LOAD`]: the server's tools offered from the next step.
+    fn load(&mut self, args: &Value) -> Outcome {
+        let server = text(args, "server");
+        let tools: Vec<String> =
+            self.specs().into_iter().filter(|s| server_of(&s.name) == Some(server)).map(|s| s.name).collect();
+        if tools.is_empty() {
+            let servers: BTreeSet<String> =
+                self.specs().iter().filter_map(|s| server_of(&s.name).map(String::from)).collect();
+            let names = servers.into_iter().collect::<Vec<_>>().join(", ");
+            return Outcome::failed(format!("No server `{server}`. Servers: {names}."));
+        }
+        self.loaded.insert(server.to_string());
+        let said = format!("Offered from your next step: {}.", tools.join(", "));
+        Outcome::done(said.clone(), View::Summary(said))
     }
 
     /// Runs one call: the gate first, then the tool; its output cut to the budget.
@@ -196,6 +279,12 @@ impl Toolbox {
         place: &Place,
         frontend: &dyn Frontend,
     ) -> Outcome {
+        if let Some(spec) = self.load_spec().filter(|_| name == LOAD) {
+            if let Admission::Refuse(why) = gate.admit(&spec, &spec.title(args), args) {
+                return Outcome::refused(why);
+            }
+            return self.load(args);
+        }
         let Some(i) = self.find(name) else {
             let names: Vec<String> = self.specs().into_iter().map(|s| s.name).collect();
             return Outcome::refused(format!("No tool `{name}`. Tools: {}.", names.join(", ")));
@@ -203,6 +292,10 @@ impl Toolbox {
         let spec = self.tools[i].spec();
         if let Admission::Refuse(why) = gate.admit(&spec, &spec.title(args), args) {
             return Outcome::refused(why);
+        }
+        // (A tool of a server not loaded, called all the same, by its name: the server is loaded.)
+        if let Some(server) = server_of(&spec.name) {
+            self.loaded.insert(server.to_string());
         }
         // (The file as it was, when it can be read whole or is not there; kept only when the change was made.)
         // (The path as the file tools take it: relative to the project, or a full path inside it.)
@@ -294,5 +387,67 @@ mod tests {
         let outcome = tools.call("nope", &json!({}), &mut Refuse, &place(), &crate::frontend::Nobody);
         assert!(outcome.refused);
         assert!(outcome.for_model.contains("echo"));
+    }
+
+    struct Named(&'static str);
+    impl Tool for Named {
+        fn spec(&self) -> Spec {
+            Spec { name: self.0.into(), ..Echo.spec() }
+        }
+        fn call(&mut self, _: &Value, _: &Place, _: &dyn Frontend) -> Outcome {
+            Outcome::done(self.0, View::Summary(String::new()))
+        }
+    }
+
+    struct Allow;
+    impl Gate for Allow {
+        fn admit(&mut self, _: &Spec, _: &str, _: &Value) -> Admission {
+            Admission::Allow
+        }
+    }
+
+    fn offered(tools: &Toolbox) -> Vec<String> {
+        let schemas = tools.schemas();
+        schemas.as_array().unwrap().iter().map(|s| s["function"]["name"].as_str().unwrap().to_string()).collect()
+    }
+
+    #[test]
+    fn a_server_s_tools_are_offered_once_it_is_loaded() {
+        let mut tools =
+            Toolbox::new(vec![Box::new(Echo), Box::new(Named("art__guide")), Box::new(Named("browser__open"))]);
+        assert_eq!(offered(&tools), ["echo", LOAD]);
+        let load = tools.load_spec().unwrap();
+        assert!(load.description.contains("`art`: guide") && load.description.contains("`browser`: open"));
+        let outcome = tools.call(LOAD, &json!({"server": "art"}), &mut Allow, &place(), &crate::frontend::Nobody);
+        assert!(outcome.ok && outcome.for_model.contains("art__guide"));
+        assert_eq!(offered(&tools), ["echo", "art__guide", LOAD]);
+        let wrong = tools.call(LOAD, &json!({"server": "nope"}), &mut Allow, &place(), &crate::frontend::Nobody);
+        assert!(!wrong.ok && wrong.for_model.contains("browser"));
+        // (Called by its name without loading: run, and its server loaded.)
+        let direct = tools.call("browser__open", &json!({}), &mut Allow, &place(), &crate::frontend::Nobody);
+        assert!(direct.ok);
+        assert_eq!(offered(&tools), ["echo", "art__guide", "browser__open"], "nothing left to load: no load_tools");
+    }
+
+    #[test]
+    fn loading_a_server_passes_the_gate() {
+        let mut tools = Toolbox::new(vec![Box::new(Named("art__guide"))]);
+        let refused = tools.call(LOAD, &json!({"server": "art"}), &mut Refuse, &place(), &crate::frontend::Nobody);
+        assert!(refused.refused);
+        assert_eq!(offered(&tools), [LOAD]);
+    }
+
+    #[test]
+    fn a_conversation_taken_up_again_has_the_servers_it_worked_with() {
+        let mut tools = Toolbox::new(vec![
+            Box::new(Named("art__guide")),
+            Box::new(Named("browser__open")),
+            Box::new(Named("x__y")),
+        ]);
+        tools.recall(&[
+            json!({"role": "assistant", "tool_calls": [{"function": {"name": LOAD, "arguments": "{\"server\":\"art\"}"}}]}),
+            json!({"role": "assistant", "tool_calls": [{"function": {"name": "browser__open", "arguments": "{}"}}]}),
+        ]);
+        assert_eq!(offered(&tools), ["art__guide", "browser__open", LOAD]);
     }
 }

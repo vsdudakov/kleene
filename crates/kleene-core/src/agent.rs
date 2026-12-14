@@ -92,6 +92,7 @@ impl Agent {
                 conversation.push_user("Stop here: say what you did and what remains. No tool calls.");
             }
             conversation.compact(&self.place.budget);
+            self.tools.recall(conversation.messages());
             let reply = match self.ask(conversation, !last, frontend, turn) {
                 Ok(reply) => reply,
                 Err(e) if interrupt.is_raised() => {

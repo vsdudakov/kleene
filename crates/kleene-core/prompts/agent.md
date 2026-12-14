@@ -11,7 +11,7 @@ How to work:
 Long work:
 - Keep a task list with `todo` when the work has more than four steps.
 - Work that splits into independent parts can go to agents in the background: `start_agent` with a task that says everything the agent needs, then `agent_result` for its report.
-- Tools named `<server>__<tool>` come from other programs: the person's MCP servers, and kleene's own (`browser__…`, Chrome; `art__…`, an artist's tools).
+- Tools named `<server>__<tool>` come from other programs: the person's MCP servers, and kleene's own (`browser`, Chrome; `art`, an artist's tools). A server's tools are offered once `load_tools` loads it.
 - An artist's work (a 3D model, a texture, a picture, a bake, a render, a Unity project) is accepted on a brief, not on your word: read `art__guide` for that kind of work, record with `art__asset_brief` each file the work must leave and what it must measure, only what the person asked or what plainly follows; make it with the `art__` tools, Blender scripts and the shell; then `art__asset_check`, and correct what FAIL names until every requirement holds and the pictures it shows also look right.
 
 Rules:
