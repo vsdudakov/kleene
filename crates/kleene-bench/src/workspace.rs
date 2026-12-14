@@ -13,7 +13,7 @@ const GIT_TIMEOUT: Duration = Duration::from_secs(600);
 
 static SHARED: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// Apply the same private Cargo output to warm-up, agent commands and hidden grading.
+/// The environment of every command of a run: warm-up, the agent, its grading.
 pub fn build_environment(command: &mut std::process::Command, dir: &Path) {
     // A task's stand-ins for the services a person's requests reach (gh, a Rollbar API, …) are put by its
     // generator in `{hidden}/bin`, outside the agent's copy, and found first on PATH by the agent and graders.
@@ -35,10 +35,10 @@ pub fn build_environment(command: &mut std::process::Command, dir: &Path) {
     }
     command.env("GIT_CONFIG_GLOBAL", &config);
     command.env("GIT_CONFIG_NOSYSTEM", "1");
-    if std::env::var("KLEENE_BENCH_ISOLATED_BUILDS").is_ok_and(|v| v == "1") {
-        command.env("CARGO_TARGET_DIR", dir.join(".kleene/bench-target"));
-        command.env("CARGO_BUILD_JOBS", "1");
-    }
+    // Each run builds into its own target, beside nothing another run touches: runs at once never wait on one
+    // lock or read each other's builds.
+    command.env("CARGO_TARGET_DIR", dir.join(".kleene/bench-target"));
+    command.env("CARGO_BUILD_JOBS", "1");
 }
 
 fn sh(command: &str, dir: &Path, timeout: Duration) -> Result<Output> {

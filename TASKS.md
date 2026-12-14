@@ -2,8 +2,7 @@
 
 Updated 2026-12-14. Implementation, regression results, and comparative acceptance
 are tracked separately. An unchecked acceptance gate remains open even when its
-implementation is in `main`. Historical measurements are in
-[bench/REPORT.md](bench/REPORT.md); earlier task lists remain in Git history.
+implementation is in `main`. Earlier task lists and measurements remain in Git history.
 
 ## Current priority: the agent alone (ADR 0013, ADR 0014)
 
@@ -29,39 +28,30 @@ second engine.
   the workflows knew is in the agent's prompt.
 - [x] The artist's tools are `crates/kleene-art`, served as `kleene art mcp` (`art__…`): the work is accepted on
   a brief (`art__asset_brief`), measured by `art__asset_check`.
-- [ ] The artist's work measured on the new path: `artist` and `art_corners` (they need Blender).
-- [ ] A baseline of the new core on the full `gate`, written to `bench/REPORT.md` and protected.
+- [x] The bench made small (ADR 0015): `run`, `pair` and `validate`; suites `smoke` (10), `dev` (107) and `art`
+  (36), their tasks in `bench/tasks`; the gates of ADR 0012 (`protect`, `verdict`, `gate`, `pipeline-gate`), the
+  reports and the tunnel script are gone. Every agent's runs are judged alike: a run the endpoint went away under is
+  not measured, whichever agent it was.
+- [ ] The artist's work measured on the new path: `art`, kleene against OpenCode (it needs Blender).
+- [ ] kleene against OpenCode on `dev`, on the local model: passes, time, tokens.
 
-### Checking tiers
-
-A full gate takes about two hours at `--parallel 4` with Codex (measured on the baseline), too slow for every
-change. The tiers, each with `--agent kleene`:
+### Checking
 
 | When | What | Time |
 | --- | --- | --- |
 | Every commit | `cargo test`, with the deterministic guarantee tests | minutes |
-| Between the changes of a stage | `gate-smoke` (ten cases: one of each kind of request, the guarantees that broke), `--runs 1 --parallel 4` | minutes |
-| Every change of behaviour | `gate-quick` (29 cases: each kind of request, every guarantee, every recent breakage), `--runs 2 --parallel 4`; a failed case is run again at once | about 10–15 min |
-| Accepting a stage | the full `gate`, `--runs 2 --parallel 4` | about an hour |
+| Between two changes | `kleene-bench run smoke`, `--runs 1` | minutes |
+| A change of behaviour | `kleene-bench pair dev --a kleene:binary=<reference> --b kleene:binary=<candidate> --runs 2` (or `--only` the tasks it concerns) | about an hour |
 
-The quick gate catches a change that breaks another request outright. A failure that comes and goes is left to
-the full gate and to the history in `verdict`.
-
-- [x] `bench/suites/gate-quick.toml` (a `pick` of the gate's cases).
-- [x] Measure whether Codex holds `--parallel 8`: it does not. The request's reading (30 s limit) timed out in 15 of
-  43 runs at 8 (gate-quick, 2026-12-13) against 5 of 170 at 4 (the baseline); every protected case lost there had
-  no advice. Gates run at `--parallel 4`, and a gate is compared only with one at the same concurrency.
-
-A change of behaviour is compared with a reference at the same model, concurrency and conditions:
-`kleene-bench pair <suite> --a kleene:binary=<reference> --b kleene:binary=<candidate>`, or `verdict` against the
-protected set.
+A change is accepted when no task is lost and the difference's interval is not below zero, at the same model and
+`--parallel` (4: Codex did not hold 8, 2026-12-13).
 
 ## Earlier priority: one agent path, helpers that cannot hurt (ADR 0012)
 
 Added 2026-12-13. Design: [ADR 0012](docs/adr/0012-one-agent-path-and-helpers-that-cannot-hurt.md), superseded by
 ADR 0014. Stages 2 to 6, and stage 7's first item, describe the old core (`kleene-flows`), removed on 2026-12-14:
-they are kept as history, and an item left open there is closed by that removal. The gate of stage 1 (corpus, outcomes, protected set) is
-in use.
+they are kept as history, and an item left open there is closed by that removal. The gate of stage 1 (outcomes, protected set) is gone
+too (ADR 0015): its corpus is the bench's `dev` suite, judged with `pair`.
 
 ### Stage 1: the gate (comes before any change)
 

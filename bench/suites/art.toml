@@ -1,0 +1,3 @@
+# An artist's work: Blender, pictures, Unity, and the corners of how a person asks for it.
+name = "art"
+include = ["../tasks/artist", "../tasks/art_corners"]

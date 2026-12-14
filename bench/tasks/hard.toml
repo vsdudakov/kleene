@@ -14,8 +14,8 @@ id = "hard-fix-loop"
 kind = "fix"
 setup = "python3 -I {suite_dir}/../harness/plant.py loop"
 text = "The engine no longer notices a model reading the same lines again and again: an output it has already seen is not counted as a loop, and a new output is. Fix the cause."
-check = "CARGO_TARGET_DIR=${KLEENE_BENCH_TARGET:-/tmp/kleene-bench-hard-target} cargo test -q -p kleene-core --locked --test flows scope_discovery_hands_off_after_overlapping_reads"
-grade = "CARGO_TARGET_DIR=${KLEENE_BENCH_TARGET:-/tmp/kleene-bench-hard-target} cargo test -q -p kleene-core --locked --test flows scope_discovery_hands_off_after_overlapping_reads"
+check = "cargo test -q -p kleene-core --locked --test flows scope_discovery_hands_off_after_overlapping_reads"
+grade = "cargo test -q -p kleene-core --locked --test flows scope_discovery_hands_off_after_overlapping_reads"
 protect = ["**/tests/**", "**/Cargo.toml", "**/Cargo.lock"]
 
 [[tasks]]
@@ -23,8 +23,8 @@ id = "hard-fix-unresolved"
 kind = "fix"
 setup = "python3 -I {suite_dir}/../harness/plant.py unresolved"
 text = "In a review, a request for source that cannot be resolved must be explained to the model once, and stop the review only when the same request comes again. Now the review stops at the first such request. Fix the cause."
-check = "CARGO_TARGET_DIR=${KLEENE_BENCH_TARGET:-/tmp/kleene-bench-hard-target} cargo test -q -p kleene-core --locked --test flows an_unresolved_path_is_said_once"
-grade = "CARGO_TARGET_DIR=${KLEENE_BENCH_TARGET:-/tmp/kleene-bench-hard-target} cargo test -q -p kleene-core --locked --test flows an_unresolved_path_is_said_once"
+check = "cargo test -q -p kleene-core --locked --test flows an_unresolved_path_is_said_once"
+grade = "cargo test -q -p kleene-core --locked --test flows an_unresolved_path_is_said_once"
 protect = ["**/tests/**", "**/Cargo.toml", "**/Cargo.lock"]
 
 [[tasks]]
@@ -32,8 +32,8 @@ id = "hard-fix-scope"
 kind = "fix"
 setup = "python3 -I {suite_dir}/../harness/plant.py scope"
 text = "Isolated work units are refused for changing the very files they were given, and a change outside a unit's files goes through. Fix the cause."
-check = "CARGO_TARGET_DIR=${KLEENE_BENCH_TARGET:-/tmp/kleene-bench-hard-target} cargo test -q -p kleene-core --locked --test pipeline isolated_units_return_patches"
-grade = "CARGO_TARGET_DIR=${KLEENE_BENCH_TARGET:-/tmp/kleene-bench-hard-target} cargo test -q -p kleene-core --locked --test pipeline isolated_units_return_patches"
+check = "cargo test -q -p kleene-core --locked --test pipeline isolated_units_return_patches"
+grade = "cargo test -q -p kleene-core --locked --test pipeline isolated_units_return_patches"
 protect = ["**/tests/**", "**/Cargo.toml", "**/Cargo.lock"]
 
 [[tasks]]
@@ -41,8 +41,8 @@ id = "hard-fix-unchecked"
 kind = "fix"
 setup = "python3 -I {suite_dir}/../harness/plant.py unchecked"
 text = "In a chat turn the project's check no longer runs after the model's edits: the turn ends as done with changes nobody checked. Changes made and not checked since must be checked before the turn ends. Fix the cause."
-check = "CARGO_TARGET_DIR=${KLEENE_BENCH_TARGET:-/tmp/kleene-bench-hard-target} cargo test -q -p kleene-core --locked --test flows a_check_that_passed_before_an_edit"
-grade = "CARGO_TARGET_DIR=${KLEENE_BENCH_TARGET:-/tmp/kleene-bench-hard-target} cargo test -q -p kleene-core --locked --test flows a_check_that_passed_before_an_edit"
+check = "cargo test -q -p kleene-core --locked --test flows a_check_that_passed_before_an_edit"
+grade = "cargo test -q -p kleene-core --locked --test flows a_check_that_passed_before_an_edit"
 protect = ["**/tests/**", "**/Cargo.toml", "**/Cargo.lock"]
 
 [[tasks]]

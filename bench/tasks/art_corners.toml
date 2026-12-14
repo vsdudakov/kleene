@@ -1,7 +1,7 @@
 # The corners of an artist's work (bench/harness/art_corners.py): requests typed as to a person who does the art —
 # short, mostly in Russian, sizes in centimetres or millimetres, paths with spaces and Cyrillic, a folder at once,
-# two steps in one message, a file that is not there, work kleene cannot do. Every task is `auto`: kleene chooses
-# the workflow. Sources are made by the generator (meshes as glTF/OBJ, pictures as PNG, JPEGs through sips or
+# two steps in one message, a file that is not there, work kleene cannot do. Every task is `auto`, the request as
+# typed. Sources are made by the generator (meshes as glTF/OBJ, pictures as PNG, JPEGs through sips or
 # Blender); the grading reads the files itself (PNG and glTF parsed in Python, Blender only for FBX and a JPEG's
 # pixels) and also checks that every source a request did not ask to change is left byte for byte.
 # `protect` is not used: the bench hands it to kleene as a rule, which would keep kleene off the sources instead of

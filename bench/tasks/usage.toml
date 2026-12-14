@@ -1,5 +1,5 @@
 # A person's own use, as they type it: short, Russian and English, a PR's URL, "post it", a pasted log.
-# Every task is `auto` (kleene chooses the workflow, as in the terminal) and nothing names a check: the
+# Every task is `auto` (the request as typed in the terminal) and nothing names a check: the
 # request is all kleene gets. Services are stand-ins (bench/harness/usage.py): nothing reaches the network.
 name = "usage"
 [defaults]

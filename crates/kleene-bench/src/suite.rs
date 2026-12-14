@@ -20,7 +20,7 @@ pub enum Kind {
     Service,
     #[serde(rename = "self-review")]
     SelfReview,
-    // An artist's work (bench/suites/artist.toml).
+    // An artist's work (bench/tasks/artist.toml).
     Model3d,
     Texture,
     Picture,
@@ -29,8 +29,6 @@ pub enum Kind {
     Render,
     Unity,
 }
-
-impl Kind {}
 
 /// Where a task's project comes from.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -98,9 +96,6 @@ impl Task {
 #[derive(Clone, Debug)]
 pub struct Suite {
     pub name: String,
-    /// The directory of the suite file (`{suite_dir}`).
-    #[allow(dead_code)]
-    pub dir: PathBuf,
     pub tasks: Vec<Task>,
 }
 
@@ -309,7 +304,7 @@ fn load_within(path: &Path, env: &dyn Fn(&str) -> Option<String>, within: &mut V
     if !problems.is_empty() {
         bail!("suite {}:\n  {}", raw.name, problems.join("\n  "));
     }
-    Ok(Suite { name: raw.name, dir, tasks })
+    Ok(Suite { name: raw.name, tasks })
 }
 
 #[cfg(test)]
@@ -362,7 +357,13 @@ setup = "perl -pi -e 's/a/b/' {suite_dir}/x"
         assert_eq!(suite.tasks[0].source, Source::Archive { archive: "/tmp/x/b.tgz".into(), folder: "rust".into() });
         assert!(suite.tasks[0].pass.check && !suite.tasks[1].pass.check);
         assert_eq!(suite.tasks[1].timeout_secs, 300);
-        assert!(suite.tasks[1].setup.as_deref().unwrap().contains(&suite.dir.display().to_string()));
+        assert!(
+            suite.tasks[1]
+                .setup
+                .as_deref()
+                .unwrap()
+                .contains(&tmp.path().canonicalize().unwrap().display().to_string())
+        );
         let bad = tmp.path().join("bad.toml");
         std::fs::write(&bad, "name = \"b\"\n[[tasks]]\nid = \"a\"\nkind = \"review\"\nfolder = \"x\"\narchive = \"y\"\n[[tasks]]\nid = \"b\"\nkind = \"fix\"\n").unwrap();
         let err = load(&bad, &env).unwrap_err().to_string();

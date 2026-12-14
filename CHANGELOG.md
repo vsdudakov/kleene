@@ -13,6 +13,17 @@ before 1.0 a minor version may change behaviour.
   −1 pp, 95% interval −7…+5), and the agent called one in 6 runs of 52 (ADR 0014). What the review workflow knew
   is now the agent's: "the changes" with none is answered as nothing to review. A command of your own no longer
   has a `flow:` line.
+- **The bench's gates and reports.** `kleene-bench` is `run`, `pair` and `validate`, on the suites `smoke`, `dev`
+  and `art` (ADR 0015); `protect`, `verdict`, `gate`, `pipeline-gate`, `compare`, `report` and `paired`, the
+  protected set, `bench/run.py` and the twenty older suites are gone.
+
+### Fixed
+
+- On the bench, a run of any agent that the model endpoint went away under is started again and, if lost every
+  time, not measured; before, only kleene's runs were, and OpenCode's were graded as its failures. Each run builds
+  into a Cargo target of its own (the `hard` tasks shared one).
+- `art__unity_check` says a reference Unity would read as nothing (`fileID: 0`, or not the asset's own object, as
+  a texture named `{fileID: 0, guid, type: 2}`) and the reference it should be.
 
 ### Changed
 

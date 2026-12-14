@@ -4,7 +4,7 @@
 //! model profile), `publish` (`allow`, the default, lets the pushes and posts a task asks for go ahead; `ask`
 //! leaves them to nobody), `dictated` (the request as the voice sends it), and `binary` (another kleene).
 
-use super::{AgentRun, Runner, prompt};
+use super::{AgentRun, Runner, base_url, model, prompt};
 use crate::record::Metrics;
 use crate::suite::Task;
 use anyhow::{Result, bail};
@@ -60,19 +60,6 @@ fn check_options(options: &BTreeMap<String, String>) -> Result<()> {
     Ok(())
 }
 
-/// `KLEENE_<name>`.
-pub fn variable(name: &str) -> Option<String> {
-    std::env::var(format!("KLEENE_{name}")).ok()
-}
-
-fn model() -> String {
-    variable("MODEL").unwrap_or_else(|| "inkling-2-mini".into())
-}
-
-fn base_url() -> String {
-    variable("BASE_URL").unwrap_or_else(|| "http://127.0.0.1:18000/v1".into())
-}
-
 /// The run's own settings, beside its copy (never inside it: the copy is the task's project): the model profile
 /// the options ask for, the publications allowed, and the task's protected files, which no tool may change.
 fn settings_file(options: &BTreeMap<String, String>, protect: &[String], dir: &Path) -> Option<PathBuf> {
@@ -107,35 +94,12 @@ impl Runner for Process {
         format!("kleene:{}", parts.join(","))
     }
 
-    fn isolated_process(&self) -> bool {
-        true
-    }
-
-    fn ready(&self) -> Result<(), String> {
-        let (base_url, model) = (base_url(), model());
-        match kleene_core::model::served(&base_url, &model) {
-            Ok((_, models)) if models.contains(&model) => Ok(()),
-            Ok((_, models)) => Err(format!("{base_url} does not serve {model} (it serves: {})", models.join(", "))),
-            Err(e) => Err(e.to_string()),
-        }
-    }
-
     fn follows_up(&self) -> bool {
         true
     }
 
     fn available(&self) -> Result<(), String> {
         if self.binary.is_file() { Ok(()) } else { Err(format!("no kleene binary at {}", self.binary.display())) }
-    }
-
-    fn overrides(&self) -> BTreeMap<String, String> {
-        let mut options = self.options.clone();
-        if let Ok(bytes) = std::fs::read(&self.binary) {
-            use sha2::{Digest, Sha256};
-            let digest = Sha256::digest(&bytes).iter().fold(String::new(), |hex, b| format!("{hex}{b:02x}"));
-            options.insert("binary_sha256".into(), digest);
-        }
-        options
     }
 
     fn run(&self, task: &Task, dir: &Path, timeout: Duration) -> AgentRun {
@@ -185,7 +149,6 @@ impl Runner for Process {
         AgentRun {
             answer: result.map(|r| r.answer.clone()).unwrap_or_default(),
             gave_up: result.is_none_or(|r| r.status != Status::Done),
-            reported_done: result.map(|r| r.status == Status::Done),
             timed_out: out.ended == kleene_core::process::Ended::TimedOut,
             crash: crash.or_else(|| result.is_none().then(|| format!("no result ({})", out.status()))),
             infra,

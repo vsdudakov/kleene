@@ -1,0 +1,3 @@
+# A developer's requests: every task of bench/tasks except the artist's.
+name = "dev"
+include = ["../tasks/daily", "../tasks/corners", "../tasks/usage", "../tasks/guarantees", "../tasks/hard"]

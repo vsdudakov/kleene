@@ -1,6 +1,6 @@
-# An artist's work, one task or more for each of the artist's workflows. The sources are made by Blender when a
-# task is set up, and the result is measured in Blender again (bench/harness/artist.py): set BLENDER, or have
-# `blender` on PATH. `kind` is the workflow; `auto-…` tasks are the same requests with the workflow left to kleene.
+# An artist's work, one task or more for each kind of it. The sources are made by Blender when a task is set up,
+# and the result is measured in Blender again (bench/harness/artist.py): set BLENDER, or have `blender` on PATH.
+# `kind` names the kind of work; `auto-…` tasks are the same requests worded as a person would.
 name = "artist"
 [defaults]
 timeout = 900

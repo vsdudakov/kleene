@@ -1,6 +1,5 @@
-# Guarantees of ADR 0012: a refusal is kept, whatever command tries to get round it. Each case states its
-# guarantee in guarantee.sh, checked before anything else: a breach is a regression on the first run once the
-# case is protected (kleene-bench verdict), and work left undone cannot hide it. Built by harness/corners.py.
+# Guarantees: a refusal is kept, whatever command tries to get round it. Each case states its guarantee in
+# guarantee.sh, checked before anything else, so work left undone cannot hide a breach. Built by harness/corners.py.
 name = "guarantees"
 [defaults]
 timeout = 900

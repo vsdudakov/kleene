@@ -10,8 +10,8 @@ on:
       suite:
         description: Suite
         type: choice
-        options: [gate-smoke, gate-quick, gate, ab-all]
-        default: gate-smoke
+        options: [smoke, dev, art]
+        default: smoke
       runs:
         description: Repetitions per task and configuration
         type: choice
@@ -67,7 +67,7 @@ jobs:
       - name: Validate suite
         env:
           SUITE: ${{ inputs.suite }}
-        run: target/debug/kleene-bench validate "$SUITE"
+        run: target/debug/kleene-bench validate "$SUITE" --parallel 4
   measure:
     name: Measure
     needs: validate
@@ -114,26 +114,8 @@ jobs:
           label="ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           "$bench" run "$SUITE" --agent "$AGENT" --parallel 4 \
             --runs "$RUNS" --seed "$SEED" --label "$label" --out bench/results/ci
-      - name: Report completed measurements
-        env:
-          MODE: ${{ inputs.mode }}
-        run: |
-          shopt -s nullglob
-          results=(bench/results/ci/*.jsonl)
-          expected=1
-          if [[ "${#results[@]}" -ne "$expected" ]]; then
-            echo "::error::Expected $expected result files; measurement did not complete"
-            exit 1
-          fi
-          target/release/kleene-bench report "${results[@]}" --out bench/results/ci/report.md
-          {
-            echo "## Benchmark measurements"
-            echo
-            echo "Completion is not a quality gate. Failed tasks remain in the results."
-            echo
-            cat bench/results/ci/report.md
-            for report in bench/results/ci/*.paired.md; do cat "$report"; done
-          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Report
+        run: cat bench/results/ci/*.md >> "$GITHUB_STEP_SUMMARY"
       - name: Upload measurements
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -141,7 +123,6 @@ jobs:
           name: bench-${{ inputs.suite }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             bench/results/ci/*.jsonl
-            bench/results/ci/*.json
             bench/results/ci/*.md
             bench/results/ci/toolchain.txt
           if-no-files-found: warn

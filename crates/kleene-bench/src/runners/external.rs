@@ -37,9 +37,9 @@ impl Runner for External {
         self.name.into()
     }
 
-    /// (Each run is its own process in its own copy, given the task's environment as kleene's is.)
-    fn isolated_process(&self) -> bool {
-        true
+    /// (They use the person's own account, not the bench's endpoint.)
+    fn ready(&self) -> Result<(), String> {
+        Ok(())
     }
 
     fn available(&self) -> Result<(), String> {

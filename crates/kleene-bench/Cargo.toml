@@ -1,6 +1,6 @@
 [package]
 name = "kleene-bench"
-description = "Benchmarks of coding agents: suites, runners, statistics, reports."
+description = "Coding agents measured on suites of tasks: quality and speed."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -21,7 +21,5 @@ clap = { version = "4.6.10", features = ["derive"] }
 regex = "1.13.2"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
-toml = "1"
-
-[dev-dependencies]
 tempfile = "3.27.0"
+toml = "1"

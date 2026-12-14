@@ -1,5 +1,5 @@
-//! `OpenCode`: `opencode run --standalone --agent <name> --auto --format json "<task>"` in the copy.
-//! Its own server for each run: the shared background service is state from other sessions.
+//! `OpenCode`: `opencode run --standalone --agent <name> --auto --format json "<task>"` in the copy, on the
+//! bench's model. Its own server for each run: the shared background service is state from other sessions.
 
 use super::{AgentRun, Runner, prompt};
 use crate::record::Metrics;
@@ -16,6 +16,27 @@ impl OpenCode {
     pub fn new(agent: &str) -> OpenCode {
         OpenCode { agent: agent.to_string() }
     }
+}
+
+/// A model named for `OpenCode` itself (`KLEENE_BENCH_OPENCODE_MODEL`, `provider/model`), from its own configuration.
+fn own_model() -> Option<String> {
+    std::env::var("KLEENE_BENCH_OPENCODE_MODEL").ok().filter(|m| !m.trim().is_empty())
+}
+
+/// `OpenCode`'s configuration for the bench's model: the endpoint kleene is measured on, at kleene's default effort.
+fn configuration(base_url: &str, model: &str) -> String {
+    serde_json::json!({
+        "$schema": "https://opencode.ai/config.json",
+        "provider": {"bench": {
+            "npm": "@ai-sdk/openai-compatible",
+            "name": "bench",
+            "options": {"baseURL": base_url},
+            "models": {model: {"name": model, "tool_call": true, "options": {"reasoningEffort": "medium"}}},
+        }},
+        "model": format!("bench/{model}"),
+        "small_model": format!("bench/{model}"),
+    })
+    .to_string()
 }
 
 /// The answer text and what the JSON events tell of the cost.
@@ -50,10 +71,6 @@ impl Runner for OpenCode {
         format!("opencode:{}", self.agent)
     }
 
-    fn isolated_process(&self) -> bool {
-        true
-    }
-
     fn available(&self) -> Result<(), String> {
         let found = kleene_core::process::run(
             kleene_core::process::program("opencode", &["--version"], Path::new(".")),
@@ -63,29 +80,42 @@ impl Runner for OpenCode {
         if found.is_ok_and(|o| o.success()) { Ok(()) } else { Err("opencode is not installed".into()) }
     }
 
-    fn overrides(&self) -> std::collections::BTreeMap<String, String> {
-        std::env::var("KLEENE_BENCH_OPENCODE_MODEL")
-            .ok()
-            .map(|model| std::collections::BTreeMap::from([("model".into(), model)]))
-            .unwrap_or_default()
+    /// The bench's endpoint, unless `OpenCode` is given a model of its own (`KLEENE_BENCH_OPENCODE_MODEL`): its
+    /// provider is then its own configuration's, for the person to keep up.
+    fn ready(&self) -> Result<(), String> {
+        if own_model().is_some() { Ok(()) } else { super::endpoint_ready() }
     }
 
     fn run(&self, task: &Task, dir: &Path, timeout: Duration) -> AgentRun {
         let text = prompt(task);
-        let model = std::env::var("KLEENE_BENCH_OPENCODE_MODEL").ok();
-        let mut args = vec!["run", "--standalone", "--agent", &self.agent, "--auto", "--archived", "--format", "json"];
-        if let Some(model) = &model {
-            args.extend(["--model", model]);
-        }
+        let own = own_model();
+        let model = own.clone().unwrap_or_else(|| format!("bench/{}", super::model()));
+        let mut args =
+            vec!["run", "--standalone", "--agent", &self.agent, "--auto", "--archived", "--format", "json", "--model"];
+        args.push(&model);
         args.push(&text);
         let mut cmd = kleene_core::process::program("opencode", &args, dir);
         crate::workspace::build_environment(&mut cmd, dir);
+        if own.is_none() {
+            // (Folders of its own beside the copy, with only the bench's model in its configuration: none of the
+            // person's plugins, agents or sessions, and two runs share nothing.)
+            let home = dir.with_extension("opencode");
+            let config = home.join("config/opencode");
+            if std::fs::create_dir_all(&config).is_err()
+                || std::fs::write(config.join("opencode.json"), configuration(&super::base_url(), &super::model()))
+                    .is_err()
+            {
+                return AgentRun { crash: Some("cannot write OpenCode's configuration".into()), ..AgentRun::default() };
+            }
+            cmd.env("XDG_CONFIG_HOME", home.join("config"));
+            cmd.env("XDG_DATA_HOME", home.join("data"));
+            cmd.env("OPENCODE_DISABLE_CLAUDE_CODE", "1");
+        }
         match kleene_core::process::run(cmd, timeout, &kleene_core::Interrupt::default()) {
             Ok(out) => {
                 super::keep_output(dir, "opencode", &out.text);
                 let (answer, metrics) = read_events(&out.text);
                 AgentRun {
-                    reported_done: None,
                     answer,
                     gave_up: !out.success(),
                     timed_out: out.ended == kleene_core::process::Ended::TimedOut,
@@ -102,6 +132,15 @@ impl Runner for OpenCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opencode_is_given_the_bench_s_endpoint_and_model() {
+        let config: serde_json::Value =
+            serde_json::from_str(&configuration("http://127.0.0.1:18001/v1", "inkling-2-mini")).unwrap();
+        assert_eq!(config["model"], "bench/inkling-2-mini");
+        assert_eq!(config["provider"]["bench"]["options"]["baseURL"], "http://127.0.0.1:18001/v1");
+        assert_eq!(config["provider"]["bench"]["models"]["inkling-2-mini"]["tool_call"], true);
+    }
 
     #[test]
     fn opencode_events_give_the_answer_and_the_cost() {

@@ -1,4 +1,0 @@
-# Stage 6: the agent with every helper, on the cases of all the A/B suites (ab-*.toml), run once for all of them;
-# each helper's run without it is compared with its part of this one (`kleene-bench verdict --subset`).
-name = "ab-all"
-include = ["ab-review", "ab-fix", "ab-implement", "ab-git", "ab-spike", "ab-service"]

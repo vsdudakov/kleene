@@ -15,8 +15,6 @@ use std::time::Duration;
 #[derive(Clone, Debug, Default)]
 pub struct AgentRun {
     pub answer: String,
-    /// Explicit completion status when the runner provides one.
-    pub reported_done: Option<bool>,
     /// The agent stopped without finishing (stuck, refused, failed).
     pub gave_up: bool,
     pub timed_out: bool,
@@ -33,18 +31,10 @@ pub trait Runner: Send + Sync {
     fn name(&self) -> String;
     /// Whether it can run here; why not, otherwise.
     fn available(&self) -> Result<(), String>;
-    /// Can assign each run a private build environment without process-global changes.
-    fn isolated_process(&self) -> bool {
-        false
-    }
-    /// Settings it changes from its defaults, for the record.
-    fn overrides(&self) -> BTreeMap<String, String> {
-        BTreeMap::new()
-    }
-    /// Whether its model endpoint answers now; why not, otherwise. Asked
-    /// before every attempt, so a run never starts into a dead tunnel.
+    /// Whether its model endpoint answers; why not, otherwise. Asked before and after every attempt, so a run
+    /// never starts into a dead tunnel and one the tunnel died under is not taken for the agent's failure.
     fn ready(&self) -> Result<(), String> {
-        Ok(())
+        endpoint_ready()
     }
     /// Whether it can continue one session over a task's further messages.
     fn follows_up(&self) -> bool {
@@ -52,6 +42,26 @@ pub trait Runner: Send + Sync {
     }
     /// One run: the task's message and its `then` messages in one session.
     fn run(&self, task: &Task, dir: &Path, timeout: Duration) -> AgentRun;
+}
+
+/// The model the bench measures: `KLEENE_MODEL`.
+pub fn model() -> String {
+    std::env::var("KLEENE_MODEL").unwrap_or_else(|_| "inkling-2-mini".into())
+}
+
+/// Where it is served: `KLEENE_BASE_URL`.
+pub fn base_url() -> String {
+    std::env::var("KLEENE_BASE_URL").unwrap_or_else(|_| "http://127.0.0.1:18000/v1".into())
+}
+
+/// Whether `KLEENE_BASE_URL` serves `KLEENE_MODEL`; why not, otherwise.
+pub fn endpoint_ready() -> Result<(), String> {
+    let (base_url, model) = (base_url(), model());
+    match kleene_core::model::served(&base_url, &model) {
+        Ok((_, models)) if models.contains(&model) => Ok(()),
+        Ok((_, models)) => Err(format!("{base_url} does not serve {model} (it serves: {})", models.join(", "))),
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 /// The same words for every agent: the task, and for a fix the check to make pass.
@@ -71,7 +81,7 @@ fn keep_output(dir: &Path, name: &str, output: &str) {
     }
 }
 
-/// `kleene[:k=v,…]` (`kleene-process`, its old name, too), `opencode:<agent>`, `claude`, `codex`.
+/// `kleene[:k=v,…]`, `opencode:<agent>`, `claude`, `codex`.
 pub fn parse(spec: &str, kleene_binary: &Path) -> Result<Box<dyn Runner>> {
     let (kind, rest) = spec.split_once(':').unwrap_or((spec, ""));
     let options: BTreeMap<String, String> = rest
@@ -80,7 +90,7 @@ pub fn parse(spec: &str, kleene_binary: &Path) -> Result<Box<dyn Runner>> {
         .map(|p| p.split_once('=').map_or((p.to_string(), String::new()), |(k, v)| (k.to_string(), v.to_string())))
         .collect();
     Ok(match kind {
-        "kleene" | "kleene-process" => Box::new(kleene::Process::new(kleene_binary.to_path_buf(), options)?),
+        "kleene" => Box::new(kleene::Process::new(kleene_binary.to_path_buf(), options)?),
         "opencode" if !rest.is_empty() => Box::new(opencode::OpenCode::new(rest)),
         "opencode" => bail!("name the OpenCode agent: opencode:lean, opencode:build"),
         "claude" => Box::new(external::External::claude()),
@@ -98,7 +108,6 @@ mod tests {
         let bin = Path::new("/x/kleene");
         assert_eq!(parse("kleene:publish=ask,effort=high", bin).unwrap().name(), "kleene:effort=high,publish=ask");
         assert_eq!(parse("kleene", bin).unwrap().name(), "kleene");
-        assert_eq!(parse("kleene-process", bin).unwrap().name(), "kleene");
         assert_eq!(parse("opencode:lean", bin).unwrap().name(), "opencode:lean");
         assert!(parse("opencode", bin).is_err());
         assert!(parse("kleene:color=red", bin).is_err());
