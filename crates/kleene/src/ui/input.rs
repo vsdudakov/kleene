@@ -471,8 +471,12 @@ mod tests {
             }
         }
         assert_eq!(e.text(), "проверь cargo ");
-        for (typed, fixed) in [("z ghjdthbk ", "я проверил "), ("сделай nfr ", "сделай так "), ("lf ", "да ")]
-        {
+        for (typed, fixed) in [
+            ("z ghjdthbk ", "я проверил "),
+            ("сделай nfr ", "сделай так "),
+            ("lf ", "да "),
+            ("обнови dnf ", "обнови dnf "),
+        ] {
             let mut e = Editor::default();
             for c in typed.chars() {
                 e.insert(&c.to_string());

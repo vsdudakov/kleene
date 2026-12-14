@@ -2,7 +2,7 @@
 
 What changed for someone who uses kleene. Versions follow [semantic versioning](https://semver.org/).
 
-## Unreleased
+## 1.0.4
 
 - **Short words in the wrong layout**: the commonest short words are known by heart (`lf` «да», `ns` «ты», `nfr`
   «так», `шы` "is"), a short word after a Russian one is read as Russian when it reads as a word there («сделай
