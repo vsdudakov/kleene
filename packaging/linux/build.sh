@@ -16,8 +16,14 @@ install -m 644 "$here/kleene.png" "$deb/usr/share/icons/hicolor/256x256/apps/kle
 size=$(du -sk "$deb/usr" | cut -f1)
 # (The libraries the program links, at the versions it was built against, as dpkg-shlibdeps reads them: the C++
 # runtime of the voice's ONNX Runtime among them. ALSA is libasound2t64 on newer systems, libasound2 on older.)
-mkdir -p "$work/debian" && printf 'Source: kleene\n\nPackage: kleene\n' > "$work/debian/control"
-depends=$(cd "$work" && dpkg-shlibdeps -O deb/usr/bin/kleene | sed -n 's/^shlibs:Depends=//p')
+mkdir -p "$work/debian" && printf 'Source: kleene\n\nPackage: kleene\nArchitecture: any\n' > "$work/debian/control"
+shlibs=$(cd "$work" && dpkg-shlibdeps -O deb/usr/bin/kleene)
+depends=$(echo "$shlibs" | sed -n 's/^shlibs:Depends=//p')
+# (A package that says it needs nothing installs where kleene cannot start: no package rather than that one.)
+if [ -z "$depends" ]; then
+  echo "dpkg-shlibdeps read no dependencies of kleene" >&2
+  exit 1
+fi
 depends=$(echo "$depends" | sed -E 's/libasound2t64( \([^)]*\))?/libasound2t64\1 | libasound2\1/')
 cat > "$deb/DEBIAN/control" <<CONTROL
 Package: kleene
