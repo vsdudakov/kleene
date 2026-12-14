@@ -38,11 +38,28 @@ pub const LONGEST: usize = 28 * 16_000;
 /// dB below its user's own loudness a piece is still theirs.
 const NEARER: f32 = 10.0;
 
-/// Words the recognition is told to expect.
-pub const EXPECT: &str = "Привет, как дела? Сделай ревью последнего коммита. Запусти тесты. Blender, Unity, git, commit, push, pull request, код-ревью, проревьюй, закоммить, запушь, задеплой, отрефактори, README, JavaScript, TypeScript, Python, React, Node, npm, deploy.";
+/// Said in Russian (`ru`) or in English (`en`, and any other): the voice's own words.
+pub fn tr(lang: &str, ru: &'static str, en: &'static str) -> &'static str {
+    if lang == "ru" { ru } else { en }
+}
 
-/// What a model is told about being talked to by voice: the dictated message's note, as the bench gives it too.
-pub const SPOKEN: &str = "The user talks to you by voice and does not see the screen: treat them as blind. Their message was dictated and written down by speech recognition, so expect words heard wrong, most of all English terms and file names (written in Cyrillic, or garbled): take what was meant, from the project; where it is truly unclear, ask a short question rather than guess. If what was written down is no request to you at all (talk in the room, words to someone else, noise), do nothing and answer only <aside/>. Otherwise do the work as you usually would. Begin your first reply with a block <say>...</say>: one short plain sentence of what you are about to do; nothing else you write while you work is said aloud, so a decision that is theirs mid-way ends your turn with the question, in a <say> block. End your final answer with a block <say>...</say>: what is said aloud to the user, in the language they spoke (Russian unless they spoke another). One to three short plain sentences: what came of it, and a question if a decision is theirs. In it no code, no paths (a file's name at most), no markdown, no lists, no symbols.";
+/// Words the recognition is told to expect, in the voice's language.
+pub fn expect(lang: &str) -> &'static str {
+    tr(
+        lang,
+        "Привет, как дела? Сделай ревью последнего коммита. Запусти тесты. Blender, Unity, git, commit, push, pull request, код-ревью, проревьюй, закоммить, запушь, задеплой, отрефактори, README, JavaScript, TypeScript, Python, React, Node, npm, deploy.",
+        "Hi, how is it going? Review the last commit. Run the tests. Blender, Unity, git, commit, push, pull request, code review, refactor, deploy, README, JavaScript, TypeScript, Python, Rust, cargo, React, Node, npm.",
+    )
+}
+
+/// What a model is told about being talked to by voice, in `lang`: the dictated message's note, as the bench
+/// gives it too. What is said aloud is in that language: the speech says no other.
+pub fn spoken(lang: &str) -> String {
+    let language = tr(lang, "Russian", "English");
+    format!(
+        "The user talks to you by voice, in {language}, and does not see the screen: treat them as blind. Their message was dictated and written down by speech recognition, so expect words heard wrong, most of all English terms and file names (written in the wrong letters, or garbled): take what was meant, from the project; where it is truly unclear, ask a short question rather than guess. If what was written down is no request to you at all (talk in the room, words to someone else, noise), do nothing and answer only <aside/>. Otherwise do the work as you usually would. Begin your first reply with a block <say>...</say>: one short plain sentence of what you are about to do; nothing else you write while you work is said aloud, so a decision that is theirs mid-way ends your turn with the question, in a <say> block. End your final answer with a block <say>...</say>: what is said aloud to the user, in {language}, whatever language the rest is in. One to three short plain sentences: what came of it, and a question if a decision is theirs. In it no code, no paths (a file's name at most), no markdown, no lists, no symbols."
+    )
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Sound {
@@ -142,6 +159,8 @@ pub struct Talk {
     /// The loudness of its user's last named pieces.
     own: Vec<f32>,
     level: Option<f32>,
+    /// The language it speaks and is spoken to in (`en`, `ru`).
+    lang: &'static str,
 }
 
 pub fn plain(text: &str) -> String {
@@ -164,12 +183,19 @@ pub fn asks_how(text: &str) -> bool {
 }
 
 /// How the agents a request was handed out to stand: said to one who asks, and every minute.
-pub fn agents_progress(done: usize, all: usize) -> String {
+pub fn agents_progress(done: usize, all: usize, lang: &str) -> String {
+    if lang != "ru" {
+        return format!("Agents at work: {done} of {all} done.");
+    }
     format!("Работают агенты: готово {done} из {all}.")
 }
 
 /// What is said of the work that goes on in the background, to one who asks.
-pub fn background(agents: usize) -> String {
+pub fn background(agents: usize, lang: &str) -> String {
+    if lang != "ru" {
+        let word = if agents == 1 { "agent is" } else { "agents are" };
+        return format!("{agents} {word} at work in the background.");
+    }
     let word = match (agents % 10, agents % 100) {
         (1, n) if n != 11 => "агент работает",
         (2..=4, n) if !(12..=14).contains(&n) => "агента работают",
@@ -196,15 +222,55 @@ const MORE: &[&str] =
     &["подробнее", "подробней", "расскажи подробнее", "прочитай целиком", "читай целиком", "more", "tell me more"];
 const NEW: &[&str] = &["новая сессия", "новый разговор", "начни заново", "начни сначала", "new session", "start over"];
 
+/// Words that make an answer no yes, as they are after [`plain`] (`don't` is `don t`).
+const NEGATIONS: &[&str] = &[
+    "нет",
+    "не",
+    "нельзя",
+    "стоп",
+    "отмена",
+    "отмени",
+    "подожди",
+    "no",
+    "not",
+    "don",
+    "dont",
+    "t",
+    "never",
+    "nope",
+    "deny",
+    "stop",
+    "cancel",
+    "wait",
+];
+
 fn says_yes(p: &str) -> bool {
     let first = p.split(' ').next().unwrap_or_default();
-    ["да", "ага", "угу", "конечно", "можно", "давай", "окей", "ок", "yes", "подтверждаю"].contains(&first)
+    [
+        "да",
+        "ага",
+        "угу",
+        "конечно",
+        "можно",
+        "давай",
+        "окей",
+        "ок",
+        "yes",
+        "yeah",
+        "yep",
+        "sure",
+        "okay",
+        "ok",
+        "allow",
+        "подтверждаю",
+    ]
+    .contains(&first)
         || first.starts_with("разреш")
 }
 
 fn says_no(p: &str) -> bool {
     let first = p.split(' ').next().unwrap_or_default();
-    ["нет", "нельзя", "стоп", "отмена", "no"].contains(&first)
+    ["нет", "нельзя", "стоп", "отмена", "no", "nope", "deny", "don", "dont", "never", "stop", "cancel"].contains(&first)
         || first.starts_with("запрет")
         || first.starts_with("отказ")
         || ["не надо", "не нужно", "не разрешаю"].iter().any(|n| p == *n || p.starts_with(&format!("{n} ")))
@@ -269,13 +335,13 @@ pub fn name(text: &str) -> Option<(bool, usize)> {
     Some((codex, skip(end, &|c| c.is_whitespace() || ",.!?:;…-".contains(c))))
 }
 
-fn short(text: &str, most: usize) -> String {
+fn short(text: &str, most: usize, lang: &str) -> String {
     if text.chars().count() <= most {
         return text.to_string();
     }
     let cut: String = text.chars().take(most).collect();
     let cut = cut.rsplit_once(char::is_whitespace).map_or(cut.as_str(), |(head, _)| head);
-    format!("{} и так далее", cut.trim_end())
+    format!("{}{}", cut.trim_end(), tr(lang, " и так далее", " and so on"))
 }
 
 /// An answer without its fenced code: `with` stands where each block was.
@@ -308,23 +374,26 @@ fn say_blocks(answer: &str) -> (Vec<String>, String) {
 }
 
 /// What of an answer is said: its `<say>` blocks; without one, its first paragraph that is not code.
-pub fn said(answer: &str) -> String {
+pub fn said(answer: &str, lang: &str) -> String {
     let (blocks, _) = say_blocks(answer);
     if !blocks.is_empty() {
         return blocks.join(" ");
     }
-    if let Some(report) = findings(answer) {
+    if let Some(report) = findings(answer, lang) {
         return report;
     }
     let prose = unmarked(&without_code(answer, " "));
     let first = prose.split("\n\n").map(str::trim).find(|p| p.chars().any(char::is_alphabetic));
-    first.map_or_else(|| "Готово.".to_string(), |p| short(&p.split_whitespace().collect::<Vec<_>>().join(" "), 300))
+    first.map_or_else(
+        || tr(lang, "Готово.", "Done.").to_string(),
+        |p| short(&p.split_whitespace().collect::<Vec<_>>().join(" "), 300, lang),
+    )
 }
 
 /// A report of findings (a review's), as a person is told of one: how many, in which files, and that
 /// the list is on the screen. The report is the program's, with no words written for the voice, and
 /// was read from its first mark: "- **bug** `crates/kleene/src/settings.rs:254`…".
-fn findings(answer: &str) -> Option<String> {
+fn findings(answer: &str, lang: &str) -> Option<String> {
     let places: Vec<&str> = answer
         .lines()
         .map(|l| l.trim_start().trim_start_matches(['-', '•', '*', ' ']))
@@ -356,7 +425,16 @@ fn findings(answer: &str) -> Option<String> {
         };
         format!("{n} {word}")
     };
-    let named = files.iter().take(3).map(|f| spoken_file(f)).collect::<Vec<_>>().join(", ");
+    let named = files.iter().take(3).map(|f| spoken_file(f, lang)).collect::<Vec<_>>().join(", ");
+    if lang != "ru" {
+        let plural = |n: usize, word: &str| format!("{n} {word}{}", if n == 1 { "" } else { "s" });
+        let more = if files.len() > 3 { " and others" } else { "" };
+        return Some(format!(
+            "The review is done: {} in {}. They are {named}{more}. The list is on the screen; say \"more\" and I will read it.",
+            plural(places.len(), "finding"),
+            plural(files.len(), "file"),
+        ));
+    }
     let more = if files.len() > 3 { " и других" } else { "" };
     Some(format!(
         "Ревью готово: {} в {}. Это {named}{more}. Список на экране; скажи «подробнее», и я прочитаю.",
@@ -366,8 +444,8 @@ fn findings(answer: &str) -> Option<String> {
 }
 
 /// A file's name as it is said: without its extension's dot read as the end of a sentence.
-fn spoken_file(name: &str) -> String {
-    name.replace('.', " точка ").replace('_', " ")
+fn spoken_file(name: &str, lang: &str) -> String {
+    name.replace('.', tr(lang, " точка ", " dot ")).replace('_', " ")
 }
 
 /// Text without the marks of its layout, which are for the eye: `**bold**`, a list's dash, a heading's
@@ -394,51 +472,53 @@ fn unmarked(text: &str) -> String {
 }
 
 /// The whole of an answer as it can be read aloud: code is named, not read.
-fn whole(answer: &str) -> String {
+fn whole(answer: &str, lang: &str) -> String {
     let (_, rest) = say_blocks(answer);
-    unmarked(&without_code(&rest, " Здесь блок кода. ")).trim().to_string()
+    unmarked(&without_code(&rest, tr(lang, " Здесь блок кода. ", " Here is a block of code. "))).trim().to_string()
 }
 
 /// A few words on what a tool at work is doing, by its title in the terminal.
-fn doing(title: &str) -> &'static str {
+fn doing(title: &str, lang: &str) -> &'static str {
     let name = title.split('(').next().unwrap_or_default().trim().to_lowercase();
     let is = |names: &[&str]| names.iter().any(|n| name.starts_with(n));
     if is(&["shell", "check", "experiment", "process", "run"]) {
-        "выполняю команды"
+        tr(lang, "выполняю команды", "running commands")
     } else if is(&["update", "write", "create", "edit", "delete"]) {
-        "правлю файлы"
+        tr(lang, "правлю файлы", "changing files")
     } else if is(&["fetch", "web"]) {
-        "ищу в интернете"
+        tr(lang, "ищу в интернете", "searching the web")
     } else if is(&["agent", "start"]) {
-        "работают помощники"
+        tr(lang, "работают помощники", "the helpers are at work")
     } else if name.is_empty() {
-        "работаю"
+        tr(lang, "работаю", "working")
     } else {
-        "читаю файлы"
+        tr(lang, "читаю файлы", "reading files")
     }
 }
 
 /// What a call wants to do, as it is asked aloud. (A command is asked about
 /// without its flags, «curl example.com»: «прочитай целиком» reads all of it.)
-fn wants(title: &str, effect: &str, full: bool) -> String {
+fn wants(title: &str, effect: &str, full: bool, lang: &str) -> String {
     let inner = title.split_once('(').map_or(title, |(_, rest)| rest.strip_suffix(')').unwrap_or(rest));
     match effect {
-        "execute" if full => format!("выполнить команду: {}", short(inner, 600)),
+        "execute" if full => {
+            format!("{}{}", tr(lang, "выполнить команду: ", "run the command "), short(inner, 600, lang))
+        }
         "execute" => {
             let bare: Vec<&str> = inner.split_whitespace().filter(|w| !w.starts_with('-')).collect();
-            format!("выполнить команду: {}", short(&bare.join(" "), 100))
+            format!("{}{}", tr(lang, "выполнить команду: ", "run the command "), short(&bare.join(" "), 100, lang))
         }
         "change" => {
             let file = inner.split([',', ' ']).next().unwrap_or_default();
-            format!("изменить файл {}", file.rsplit('/').next().unwrap_or(file))
+            format!("{}{}", tr(lang, "изменить файл ", "change the file "), file.rsplit('/').next().unwrap_or(file))
         }
-        _ => format!("выполнить: {}", short(title, 100)),
+        _ => format!("{}{}", tr(lang, "выполнить: ", "run "), short(title, 100, lang)),
     }
 }
 
 impl Talk {
     /// `level`: speech quieter than this (dB) is the room's; `None` learns the line from its user.
-    pub fn new(level: Option<f32>) -> Talk {
+    pub fn new(level: Option<f32>, lang: &'static str) -> Talk {
         Talk {
             mode: Mode::Idle,
             dict: None,
@@ -457,6 +537,7 @@ impl Talk {
             at_work: false,
             own: Vec::new(),
             level,
+            lang,
         }
     }
 
@@ -531,7 +612,7 @@ impl Talk {
             } else if self.mode == Mode::Working && (cancel || !self.speaking) {
                 self.hush(out, now);
                 out.emit(Heard::Stop);
-                self.say(out, "Останавливаю.");
+                self.say(out, tr(self.lang, "Останавливаю.", "Stopping."));
             } else if self.speaking {
                 self.hush(out, now);
             }
@@ -551,7 +632,11 @@ impl Talk {
             let asks_how = ASKS_HOW.iter().chain(OF_THE_WORK).any(|asked| p.contains(asked));
             if only_called || asks_how {
                 if !self.speaking {
-                    let still = format!("{} Для остановки скажи «отмена».", self.status());
+                    let still = format!(
+                        "{}{}",
+                        self.status(),
+                        tr(self.lang, " Для остановки скажи «отмена».", " Say \"cancel\" to stop.")
+                    );
                     self.say(out, &still);
                 }
                 return;
@@ -630,7 +715,7 @@ impl Talk {
             if again {
                 self.put_question(out, now, false);
             } else {
-                self.say(out, "Ответа нет, отказываю.");
+                self.say(out, tr(self.lang, "Ответа нет, отказываю.", "No answer, so it is not allowed."));
                 self.decide(out, Allow::No, now);
             }
         }
@@ -664,17 +749,23 @@ impl Talk {
         if is_one_of(&p, NEW) {
             out.emit(Heard::Fresh);
             self.window_after = Some(TALK);
-            return self.say(out, "Новая сессия.");
+            return self.say(out, tr(self.lang, "Новая сессия.", "A new session."));
         }
         if is_one_of(&p, REPEAT) {
-            let again = self.last.as_ref().map_or_else(|| "Пока нечего повторять.".to_string(), |(say, _)| say.clone());
+            let again = self.last.as_ref().map_or_else(
+                || tr(self.lang, "Пока нечего повторять.", "Nothing to repeat yet.").to_string(),
+                |(say, _)| say.clone(),
+            );
             self.window_after = Some(TALK);
             return self.say(out, &again);
         }
         if is_one_of(&p, MORE) {
-            let all = self.last.as_ref().map(|(_, full)| whole(full)).filter(|w| !w.is_empty());
+            let all = self.last.as_ref().map(|(_, full)| whole(full, self.lang)).filter(|w| !w.is_empty());
             self.window_after = Some(TALK);
-            return self.say(out, &all.unwrap_or_else(|| "Больше ничего нет.".to_string()));
+            return self.say(
+                out,
+                &all.unwrap_or_else(|| tr(self.lang, "Больше ничего нет.", "There is nothing more.").to_string()),
+            );
         }
         // (A message to the run at work goes on with it: its first words were said already.)
         if !std::mem::take(&mut self.at_work) {
@@ -699,7 +790,7 @@ impl Talk {
         // what they say goes on as a prompt of its own.)
         if self.mode == Mode::Dictating && std::mem::take(&mut self.at_work) {
             self.begun = None;
-            self.last = Some((said(text), text.to_string()));
+            self.last = Some((said(text, self.lang), text.to_string()));
             return out.emit(Heard::Log { kind: "state", text: "the run ended while dictating: kept".into() });
         }
         if self.mode != Mode::Working {
@@ -712,9 +803,9 @@ impl Talk {
         self.waiting.clear();
         self.window_after = Some(TALK);
         match status {
-            "cancelled" => self.say(out, "Остановлено."),
+            "cancelled" => self.say(out, tr(self.lang, "Остановлено.", "Stopped.")),
             "done" => {
-                let say = said(text);
+                let say = said(text, self.lang);
                 if say.trim_end().ends_with('?') {
                     self.window_after = Some(TALK_ASKED);
                 }
@@ -726,21 +817,32 @@ impl Talk {
             }
             _ => {
                 out.play(Sound::Error);
-                let why =
-                    if text.trim().is_empty() { "Модель не ответила.".to_string() } else { said(text) };
+                let why = if text.trim().is_empty() {
+                    tr(self.lang, "Модель не ответила.", "The model did not answer.").to_string()
+                } else {
+                    said(text, self.lang)
+                };
                 // (An error of a server's is for the screen: its JSON is not read aloud.)
                 // (Nor are a server's own words, which are English and of its API: "API Error: 400
                 // tools.1.custom.input_schema.type: Field required" was read out.)
                 let why = match why.find(['{', '[']) {
-                    _ if why.contains("model server reported an error") || why.contains("API Error") => {
-                        "Сервер модели вернул ошибку. Подробности на экране.".to_string()
-                    }
+                    _ if why.contains("model server reported an error") || why.contains("API Error") => tr(
+                        self.lang,
+                        "Сервер модели вернул ошибку. Подробности на экране.",
+                        "The model's server returned an error. The details are on the screen.",
+                    )
+                    .to_string(),
                     Some(at) if why[at..].contains('"') => {
-                        format!("{} Подробности на экране.", why[..at].trim_end_matches([' ', ':']).trim())
+                        format!(
+                            "{}{}",
+                            why[..at].trim_end_matches([' ', ':']).trim(),
+                            tr(self.lang, " Подробности на экране.", " The details are on the screen.")
+                        )
                     }
                     _ => why,
                 };
-                self.say(out, &format!("Не получилось. {}", short(&why, 200)));
+                let failed = tr(self.lang, "Не получилось. ", "That did not work. ");
+                self.say(out, &format!("{failed}{}", short(&why, 200, self.lang)));
             }
         }
         let _ = now;
@@ -757,7 +859,7 @@ impl Talk {
         if blocks.is_empty() {
             return;
         }
-        let say = said(text);
+        let say = said(text, self.lang);
         self.begun = Some(say.clone());
         self.say(out, &say);
     }
@@ -774,7 +876,10 @@ impl Talk {
 
     /// What it is doing, in a few words.
     fn status(&self) -> String {
-        self.progress.clone().unwrap_or_else(|| format!("Ещё {}.", doing(&self.tool)))
+        self.progress.clone().unwrap_or_else(|| match self.lang {
+            "ru" => format!("Ещё {}.", doing(&self.tool, self.lang)),
+            _ => format!("Still {}.", doing(&self.tool, self.lang)),
+        })
     }
 
     /// The run wants to do what it may not do by itself: asked aloud, one
@@ -793,7 +898,11 @@ impl Talk {
 
     fn put_question(&mut self, out: &mut dyn Out, now: Instant, full: bool) {
         let Some(asking) = &self.asking else { return };
-        let question = format!("Хочу {}. Разрешить?", wants(&asking.title, &asking.effect, full));
+        let wanted = wants(&asking.title, &asking.effect, full, self.lang);
+        let question = match self.lang {
+            "ru" => format!("Хочу {wanted}. Разрешить?"),
+            _ => format!("I want to {wanted}. Allow it?"),
+        };
         self.hush(out, now);
         if let Some(asking) = &mut self.asking {
             asking.since = None;
@@ -836,7 +945,7 @@ impl Talk {
         } else if says_no(p) {
             self.hush(out, now);
             self.decide(out, Allow::No, now);
-        } else if says_yes(p) && words.len() <= 4 && !words.iter().any(|w| *w == "нет" || *w == "не") {
+        } else if says_yes(p) && words.len() <= 4 && !words.iter().any(|w| NEGATIONS.contains(w)) {
             // (A yes is a few words: «давай потом поговорим», said to someone else, allows nothing.)
             self.hush(out, now);
             let allow =
@@ -844,7 +953,7 @@ impl Talk {
             self.decide(out, allow, now);
         } else if !self.speaking && words.len() <= 2 {
             // (Longer: someone talking of something else.)
-            self.say(out, "Не понял. Скажи да или нет.");
+            self.say(out, tr(self.lang, "Не понял. Скажи да или нет.", "I did not get that. Say yes or no."));
         }
     }
 }
@@ -916,26 +1025,42 @@ mod tests {
     #[test]
     fn what_is_said_of_an_answer_is_its_say_block_or_its_first_words() {
         assert_eq!(
-            said("Fixed `a.rs`.\n\n<say>Починил скидку. Запустить тесты?</say>"),
+            said("Fixed `a.rs`.\n\n<say>Починил скидку. Запустить тесты?</say>", "ru"),
             "Починил скидку. Запустить тесты?"
         );
-        assert_eq!(said("```rust\nfn a() {}\n```\n\nThe bug was in `a`.\n\nMore."), "The bug was in a.");
-        assert_eq!(said("```\ncode\n```"), "Готово.");
-        assert_eq!(whole("See:\n```\nx\n```\n<say>Готово.</say>"), "See:\nЗдесь блок кода.");
+        assert_eq!(said("```rust\nfn a() {}\n```\n\nThe bug was in `a`.\n\nMore.", "ru"), "The bug was in a.");
+        assert_eq!(said("```\ncode\n```", "ru"), "Готово.");
+        assert_eq!(whole("See:\n```\nx\n```\n<say>Готово.</say>", "ru"), "See:\nЗдесь блок кода.");
         assert_eq!(
-            wants("Shell(curl -L --fail https://example.com)", "execute", false),
+            wants("Shell(curl -L --fail https://example.com)", "execute", false, "ru"),
             "выполнить команду: curl https://example.com"
         );
-        assert_eq!(wants("Shell(curl -L x)", "execute", true), "выполнить команду: curl -L x");
-        assert_eq!(wants("Update(src/pricing.py)", "change", false), "изменить файл pricing.py");
-        assert_eq!(doing("Shell(cargo test)"), "выполняю команды");
-        assert_eq!(doing("Read(a.rs)"), "читаю файлы");
-        assert_eq!(doing(""), "работаю");
+        assert_eq!(wants("Shell(curl -L x)", "execute", true, "ru"), "выполнить команду: curl -L x");
+        assert_eq!(wants("Update(src/pricing.py)", "change", false, "ru"), "изменить файл pricing.py");
+        assert_eq!(doing("Shell(cargo test)", "ru"), "выполняю команды");
+        assert_eq!(doing("Read(a.rs)", "ru"), "читаю файлы");
+        assert_eq!(doing("", "ru"), "работаю");
+        // (In English the voice's own words are English: the speech says one language.)
+        assert_eq!(said("```\ncode\n```", "en"), "Done.");
+        for refusal in
+            ["okay don't execute", "ok, don't", "no", "don't do it", "never", "okay, cancel", "okay stop", "да, отмена"]
+        {
+            let p = plain(refusal);
+            let yes = says_yes(&p) && !p.split(' ').any(|w| NEGATIONS.contains(&w));
+            assert!(!yes, "{refusal}");
+        }
+        assert!(says_no(&plain("Don't.")) && says_yes(&plain("Yes, always")));
+        assert_eq!(wants("Update(src/pricing.py)", "change", false, "en"), "change the file pricing.py");
+        assert_eq!(doing("Shell(cargo test)", "en"), "running commands");
+        assert_eq!(background(1, "en"), "1 agent is at work in the background.");
+        assert_eq!(agents_progress(2, 3, "en"), "Agents at work: 2 of 3 done.");
+        assert!(spoken("ru").contains("in Russian") && spoken("en").contains("in English"));
+        assert!(expect("en").starts_with("Hi") && expect("ru").starts_with("Привет"));
     }
 
     #[test]
     fn what_is_said_is_the_prompt_with_no_name_and_an_aside_is_not_its_user_s_voice() {
-        let (mut talk, mut out, t) = (Talk::new(None), Seen::default(), Instant::now());
+        let (mut talk, mut out, t) = (Talk::new(None, "ru"), Seen::default(), Instant::now());
         dictate(&mut talk, &mut out, "запусти тесты", t);
         assert_eq!(out.heard, [Heard::Prompt { agent: "", text: "запусти тесты".into() }], "the model in use takes it");
         assert!((talk.line() - -30.0).abs() < 0.01, "its user's own loudness, less ten");
@@ -948,7 +1073,7 @@ mod tests {
 
     #[test]
     fn a_name_said_first_is_taken_off_and_names_the_model() {
-        let (mut talk, mut out, t) = (Talk::new(None), Seen::default(), Instant::now());
+        let (mut talk, mut out, t) = (Talk::new(None, "ru"), Seen::default(), Instant::now());
         talk.piece(&mut out, "Кодекс, запусти", -20.0, vec![0.0; 8], t);
         assert!(talk.dictating() && out.sounds == [Sound::Heard]);
         talk.piece(&mut out, "тесты", -21.0, vec![0.0; 8], t);
@@ -965,7 +1090,7 @@ mod tests {
 
     #[test]
     fn the_answer_is_said_and_a_correction_after_it_needs_no_name() {
-        let (mut talk, mut out, t) = (Talk::new(None), Seen::default(), Instant::now());
+        let (mut talk, mut out, t) = (Talk::new(None, "ru"), Seen::default(), Instant::now());
         dictate(&mut talk, &mut out, "Клод, почини скидку", t);
         talk.piece(&mut out, "Клод, ты тут?", -20.0, vec![], t);
         assert_eq!(out.said, ["Ещё работаю. Для остановки скажи «отмена»."]);
@@ -1008,7 +1133,7 @@ mod tests {
 
     #[test]
     fn the_words_said_at_any_time_and_after_a_name() {
-        let (mut talk, mut out, t) = (Talk::new(None), Seen::default(), Instant::now());
+        let (mut talk, mut out, t) = (Talk::new(None, "ru"), Seen::default(), Instant::now());
         talk.piece(&mut out, "Клод, сделай", -20.0, vec![], t);
         talk.piece(&mut out, "Отмена.", -20.0, vec![], t);
         assert!(!talk.dictating() && out.sounds.last() == Some(&Sound::Off) && out.heard.is_empty());
@@ -1035,12 +1160,12 @@ mod tests {
 
     #[test]
     fn asked_of_the_work_while_it_goes_on_it_says_how_the_agents_stand() {
-        let (mut talk, mut out, t) = (Talk::new(None), Seen::default(), Instant::now());
+        let (mut talk, mut out, t) = (Talk::new(None, "ru"), Seen::default(), Instant::now());
         dictate(&mut talk, &mut out, "сделай ревью папки", t);
         talk.piece(&mut out, "Ты же уже вроде ревьюешь.", -26.0, vec![], t + Duration::from_secs(5));
         assert_eq!(out.said, ["Ещё работаю. Для остановки скажи «отмена»."]);
         talk.spoken(&mut out, t);
-        talk.progress(Some(agents_progress(5, 9)));
+        talk.progress(Some(agents_progress(5, 9, "ru")));
         talk.piece(&mut out, "Как происходит процесс ревью?", -28.0, vec![], t + Duration::from_secs(9));
         assert_eq!(out.said.last().unwrap(), "Работают агенты: готово 5 из 9. Для остановки скажи «отмена».");
         talk.spoken(&mut out, t);
@@ -1060,14 +1185,16 @@ mod tests {
     #[test]
     fn a_question_about_progress_is_known_and_the_background_is_told_in_its_number() {
         assert!(asks_how("Расскажи, что ты делаешь?") && asks_how("Как успехи") && !asks_how("Сделай ревью"));
-        assert_eq!(background(1), "В фоне 1 агент работает.");
-        assert!(background(3).contains("3 агента работают") && background(30).contains("30 агентов работают"));
-        assert!(background(11).contains("11 агентов") && background(21).contains("21 агент работает"));
+        assert_eq!(background(1, "ru"), "В фоне 1 агент работает.");
+        assert!(
+            background(3, "ru").contains("3 агента работают") && background(30, "ru").contains("30 агентов работают")
+        );
+        assert!(background(11, "ru").contains("11 агентов") && background(21, "ru").contains("21 агент работает"));
     }
 
     #[test]
     fn its_own_words_heard_back_just_after_are_not_a_request() {
-        let (mut talk, mut out, t) = (Talk::new(None), Seen::default(), Instant::now());
+        let (mut talk, mut out, t) = (Talk::new(None, "ru"), Seen::default(), Instant::now());
         dictate(&mut talk, &mut out, "привет", t);
         talk.result(&mut out, "done", "Привет! Чем помочь сегодня?", t);
         talk.spoken(&mut out, t + Duration::from_secs(2));
@@ -1081,7 +1208,7 @@ mod tests {
         // (One word of it is anyone's word, and after a few seconds so is all of it.)
         talk.piece(&mut out, "сегодня", -24.0, vec![], t + Duration::from_secs(4));
         assert!(talk.dictating());
-        let (mut talk, mut out) = (Talk::new(None), Seen::default());
+        let (mut talk, mut out) = (Talk::new(None, "ru"), Seen::default());
         dictate(&mut talk, &mut out, "привет", t);
         talk.result(&mut out, "done", "Привет!", t);
         talk.spoken(&mut out, t);
@@ -1097,21 +1224,21 @@ mod tests {
                       - **bug** `crates/kleene/src/main.rs:321` — Команда разрешает правки.\n\
                       • bug crates/kleene/src/main.rs:256 — CLI переносит настройки.\n\nOutcome: done";
         assert_eq!(
-            said(report),
+            said(report, "ru"),
             "Ревью готово: 3 замечания в 2 файлах. Это settings точка rs, main точка rs. Список на экране; скажи «подробнее», и я прочитаю."
         );
         // (Read whole, it is words: no stars, no quotes of code, a file's name for its path.)
-        let read = whole(report);
+        let read = whole(report, "ru");
         assert!(!read.contains('*') && !read.contains('`') && !read.contains("crates/"), "{read}");
         assert!(read.contains("bug settings.rs — После обновления"), "{read}");
         // (An answer with no findings is its first paragraph, without its marks.)
-        assert_eq!(said("## Итог\n\n**Готово**: поправил `a.rs`."), "Итог");
-        assert_eq!(said("**Готово**: поправил `src/a.rs`."), "Готово: поправил a.rs.");
+        assert_eq!(said("## Итог\n\n**Готово**: поправил `a.rs`.", "ru"), "Итог");
+        assert_eq!(said("**Готово**: поправил `src/a.rs`.", "ru"), "Готово: поправил a.rs.");
     }
 
     #[test]
     fn a_server_s_error_is_for_the_screen_and_its_json_is_not_read_aloud() {
-        let (mut talk, mut out, t) = (Talk::new(None), Seen::default(), Instant::now());
+        let (mut talk, mut out, t) = (Talk::new(None, "ru"), Seen::default(), Instant::now());
         dictate(&mut talk, &mut out, "сделай ревью", t);
         let error = "the model server reported an error: {\"type\":\"error\",\"status\":400}";
         talk.result(&mut out, "failed", error, t);
@@ -1126,7 +1253,7 @@ mod tests {
 
     #[test]
     fn a_permission_is_asked_aloud_one_at_a_time_and_a_yes_is_a_few_words() {
-        let (mut talk, mut out, t) = (Talk::new(None), Seen::default(), Instant::now());
+        let (mut talk, mut out, t) = (Talk::new(None, "ru"), Seen::default(), Instant::now());
         talk.ask(&mut out, 1, "Shell(git push)", "execute", t);
         assert!(out.said.is_empty(), "a run that was typed asks on the screen alone");
         dictate(&mut talk, &mut out, "Кодекс, запушь", t);
@@ -1162,5 +1289,25 @@ mod tests {
         talk.asked(&mut out, 4, t);
         talk.piece(&mut out, "да", -20.0, vec![], t);
         assert_eq!(out.heard.len(), answers, "answered at the keyboard: the voice's own answer is not sent");
+    }
+
+    #[test]
+    fn in_english_a_permission_is_asked_in_english_and_a_refusal_with_okay_allows_nothing() {
+        let (mut talk, mut out, t) = (Talk::new(None, "en"), Seen::default(), Instant::now());
+        dictate(&mut talk, &mut out, "Codex, push it", t);
+        for (id, refusal) in [(1, "Okay, don't execute."), (2, "Okay, cancel."), (3, "okay stop it")] {
+            talk.ask(&mut out, id, "Shell(git push)", "execute", t);
+            assert_eq!(out.said.last().unwrap(), "I want to run the command git push. Allow it?");
+            talk.spoken(&mut out, t);
+            talk.piece(&mut out, refusal, -20.0, vec![], t);
+            let allowed =
+                out.heard.iter().any(|h| matches!(h, Heard::Answer { allow: Allow::Yes | Allow::Always, .. }));
+            assert!(!allowed, "{refusal}");
+            talk.decide(&mut out, Allow::No, t);
+        }
+        talk.ask(&mut out, 4, "Shell(ls)", "execute", t);
+        talk.spoken(&mut out, t);
+        talk.piece(&mut out, "Yes, always.", -20.0, vec![], t);
+        assert_eq!(out.heard.last(), Some(&Heard::Answer { id: 4, allow: Allow::Always }));
     }
 }

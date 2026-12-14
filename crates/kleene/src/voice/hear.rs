@@ -1,11 +1,9 @@
 //! Speech to words: whisper.cpp's server (`whisper-server`) with
 //! large-v3-turbo, kept running with the model in memory, asked over a
 //! socket file (no port is opened; on Windows, which has none, over a port
-//! of this computer alone). Nothing leaves this computer. The
-//! language is found from the speech itself unless the person pins one
-//! (`KLEENE_VOICE_LANGUAGE`): one pinned is also what whisper writes in, so
-//! English said under a pinned `ru` came out translated. The prompt names
-//! the words of the trade to expect.
+//! of this computer alone). Nothing leaves this computer. It is told the
+//! language chosen (`en` unless `ru`), never left to guess it: a guess
+//! heard English wrong. The prompt names the words of the trade to expect.
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};

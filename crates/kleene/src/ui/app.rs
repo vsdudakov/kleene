@@ -93,6 +93,8 @@ pub struct App {
     voice: Option<Voice>,
     /// The main conversation's run was dictated: how it ends is said aloud.
     voice_turn: bool,
+    /// The language the voice that is on was started in (it changes only when the voice starts again).
+    voice_running_language: &'static str,
     /// The conversation that run is in: it stays the voice's when it goes on in the background.
     voice_agent: Option<AgentId>,
     /// The model in use, as the session last said.
@@ -176,6 +178,7 @@ impl App {
             voice_setup: None,
             voice: None,
             voice_turn: false,
+            voice_running_language: "en",
             voice_agent: None,
             model: String::new(),
             base_url: String::new(),
@@ -216,8 +219,49 @@ impl App {
         Ok(())
     }
 
+    /// `/voice-language`: tells the voice's language, or sets it and keeps it for the next start; a voice that is
+    /// on starts again in it.
+    fn set_voice_language(&mut self, chosen: Option<&'static str>) -> Result<()> {
+        let name = |l: &str| if l == "ru" { "Russian" } else { "English" };
+        let Some(language) = chosen else {
+            let now = self.voice_setup.as_ref().map_or("en", |setup| setup.language);
+            return self
+                .say(&format!("The voice hears and speaks {} ({now}). /voice-language en|ru sets it.", name(now)));
+        };
+        if let Some(setup) = &mut self.voice_setup {
+            setup.language = language;
+        }
+        let kept = crate::settings::keep_voice_language(language)
+            .err()
+            .map(|e| format!(" (not kept for the next start: {e})"))
+            .unwrap_or_default();
+        // (A dictated request at work keeps the voice it was asked in: its answer and its questions are still said.
+        // The voice starts again in the new language when it is next turned on.)
+        if self.voice.is_some() && self.voice_turn {
+            return self.say(&format!(
+                "The voice speaks {} from its next start: /voice off and on once this request is done{kept}.",
+                name(language)
+            ));
+        }
+        self.say(&format!("The voice hears and speaks {} now{kept}.", name(language)))?;
+        if self.voice.take().is_some() {
+            self.start_voice();
+        }
+        Ok(())
+    }
+
+    /// The voice's language (`en`, `ru`): what it hears and says. The one it was started in while it is on (a new
+    /// choice waits for its next start), else the one chosen.
+    fn voice_language(&self) -> &'static str {
+        if self.voice.is_some() {
+            return self.voice_running_language;
+        }
+        self.voice_setup.as_ref().map_or("en", |setup| setup.language)
+    }
+
     fn start_voice(&mut self) {
         if let Some(setup) = self.voice_setup.clone() {
+            self.voice_running_language = setup.language;
             self.voice = Some(Voice::start(setup));
             self.voice_status = Some("Starting the voice…".into());
         }
@@ -296,7 +340,7 @@ impl App {
         let working = self.agents.list().iter().filter(|a| a.id != main && a.status.is_active()).count();
         if working > 0 && voice::talk::asks_how(text) && self.ui.entry(main).or_default().busy.is_none() {
             self.print(&render::user(text))?;
-            let answer = voice::talk::background(working);
+            let answer = voice::talk::background(working, self.voice_language());
             self.say(&answer)?;
             self.voice_turn = false;
             if let Some(voice) = &self.voice {
@@ -304,7 +348,7 @@ impl App {
             }
             return Ok(());
         }
-        let task = format!("{text}\n\n[{}]", voice::talk::SPOKEN);
+        let task = format!("{text}\n\n[{}]", voice::talk::spoken(self.voice_language()));
         if self.ui.entry(main).or_default().busy.is_some() {
             // As a typed message: what is said while it works goes to the run in progress, which reads it at its
             // next step. The person speaks to that run now, so how it ends is said.
@@ -531,10 +575,11 @@ impl App {
             && let (Some(voice), Some(asked)) = (&self.voice, self.voice_agent)
         {
             let list = self.agents.list();
+            let language = self.voice_running_language;
             let mine: Vec<_> = list.iter().filter(|a| a.parent == Some(asked)).collect();
             let at_work = mine.iter().filter(|a| a.status.is_active()).count();
             let done = mine.len() - at_work;
-            voice.progress((!mine.is_empty()).then(|| voice::talk::agents_progress(done, mine.len())));
+            voice.progress((!mine.is_empty()).then(|| voice::talk::agents_progress(done, mine.len(), language)));
         }
         if let Event::Settings { mode, effort, model } = e {
             if id == self.main {
@@ -1092,6 +1137,7 @@ impl App {
                 };
                 return self.say(&format!("{text}{kept}"));
             }
+            Some(Parsed::VoiceLanguage(chosen)) => return self.set_voice_language(chosen),
             Some(Parsed::PickModel) => {
                 self.open_picker();
                 return Ok(());

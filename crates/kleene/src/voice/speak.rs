@@ -85,11 +85,6 @@ pub fn sentences(text: &str) -> Vec<String> {
     out
 }
 
-#[cfg_attr(windows, allow(dead_code))]
-fn russian(text: &str) -> bool {
-    text.chars().any(|c| matches!(c, 'а'..='я' | 'А'..='Я' | 'ё' | 'Ё'))
-}
-
 /// The samples of a WAV file of 32-bit floats, its channels made one.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn wav_f32(bytes: &[u8]) -> Option<Vec<f32>> {
@@ -157,8 +152,8 @@ fn at_rate(samples: &[f32], rate: u32) -> Vec<f32> {
 
 /// A sentence as sound (mono, [`RATE`]): by `espeak-ng`, which writes it to its output.
 #[cfg(all(unix, not(target_os = "macos")))]
-pub fn speak(text: &str, _dir: &Path) -> Result<Vec<f32>, String> {
-    let voice = if russian(text) { "ru" } else { "en" };
+pub fn speak(text: &str, _dir: &Path, lang: &str) -> Result<Vec<f32>, String> {
+    let voice = if lang == "ru" { "ru" } else { "en" };
     let said = ["espeak-ng", "espeak"].iter().find_map(|program| {
         let out = Command::new(program)
             .args(["-v", voice, "-s", SPEED, "--stdout", "--", text])
@@ -180,7 +175,7 @@ const SAY: &str = "Add-Type -AssemblyName System.Speech; $s = New-Object System.
 
 /// A sentence as sound (mono, [`RATE`]), made in `dir`: by Windows's own synthesizer.
 #[cfg(windows)]
-pub fn speak(text: &str, dir: &Path) -> Result<Vec<f32>, String> {
+pub fn speak(text: &str, dir: &Path, _lang: &str) -> Result<Vec<f32>, String> {
     let file = dir.join(format!("say-{}.wav", std::process::id()));
     let made = Command::new("powershell")
         .args(["-NoProfile", "-NonInteractive", "-Command", SAY])
@@ -202,9 +197,9 @@ pub fn speak(text: &str, dir: &Path) -> Result<Vec<f32>, String> {
 
 /// A sentence as sound (mono, [`RATE`]), made in `dir`.
 #[cfg(target_os = "macos")]
-pub fn speak(text: &str, dir: &Path) -> Result<Vec<f32>, String> {
+pub fn speak(text: &str, dir: &Path, lang: &str) -> Result<Vec<f32>, String> {
     let file = dir.join(format!("say-{}.wav", std::process::id()));
-    let voice = if russian(text) { "Milena" } else { "Samantha" };
+    let voice = if lang == "ru" { "Milena" } else { "Samantha" };
     let made = |with_voice: bool| {
         let mut cmd = Command::new("say");
         if with_voice {
@@ -232,13 +227,16 @@ pub fn speak(text: &str, dir: &Path) -> Result<Vec<f32>, String> {
 /// What speaks: the person's own voice where they have one ([`super::blue`]), else the system's.
 pub struct Mouth {
     own: Option<super::blue::Voice>,
+    /// The language it says (`en`, `ru`), whatever the letters of the text.
+    lang: &'static str,
 }
 
 impl Mouth {
     /// Loads the person's own voice if `setup` names its file; `log` is told what is going on (`start`) and
     /// why it is the system's voice after all (`error`).
     pub fn new(setup: &super::Setup, log: &mut dyn FnMut(&'static str, String)) -> Mouth {
-        let Some(print) = &setup.print else { return Mouth { own: None } };
+        let lang = setup.language;
+        let Some(print) = &setup.print else { return Mouth { own: None, lang } };
         let dir = setup.dir.join("blue");
         let size = super::blue::missing(&dir);
         if size > 0 {
@@ -248,7 +246,7 @@ impl Mouth {
             log("error", wrong);
         }
         let mut told = 0u32;
-        let loaded = super::blue::Voice::load(&dir, print, setup.speed, setup.live, &mut |part| {
+        let loaded = super::blue::Voice::load(&dir, print, setup.speed, setup.live, lang, &mut |part| {
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
             let percent = (part * 100.0) as u32;
             if size > 0 && percent > told {
@@ -259,18 +257,21 @@ impl Mouth {
         match loaded {
             Ok(voice) => {
                 log("start", "your own voice speaks".into());
-                Mouth { own: Some(voice) }
+                Mouth { own: Some(voice), lang }
             }
             Err(why) => {
                 log("error", format!("your own voice could not be loaded ({why}); the system's voice speaks."));
-                Mouth { own: None }
+                Mouth { own: None, lang }
             }
         }
     }
 
     /// A text in the sentences this mouth says: its own voice has its own rules of what is said aloud.
     pub fn sentences(&self, text: &str) -> Vec<String> {
-        if self.own.is_some() { super::blue::Voice::sentences(text) } else { sentences(text) }
+        match &self.own {
+            Some(voice) => voice.sentences(text),
+            None => sentences(text),
+        }
     }
 
     /// A sentence as sound (mono, [`RATE`]), made in `dir`.
@@ -283,22 +284,22 @@ impl Mouth {
                 return Ok(at_rate(&samples, rate));
             }
         }
-        speak(text, dir)
+        speak(text, dir, self.lang)
     }
 }
 
 /// Said when the microphone's app is gone (it is the speakers too): by the system itself.
-pub fn last_words(text: &str) {
+pub fn last_words(text: &str, lang: &str) {
     #[cfg(target_os = "macos")]
     let mut cmd = {
         let mut cmd = Command::new("say");
-        cmd.args(["-v", "Milena", text]);
+        cmd.args(["-v", if lang == "ru" { "Milena" } else { "Samantha" }, text]);
         cmd
     };
     #[cfg(all(unix, not(target_os = "macos")))]
     let mut cmd = {
         let mut cmd = Command::new("espeak-ng");
-        cmd.args(["-v", if russian(text) { "ru" } else { "en" }, "--", text]);
+        cmd.args(["-v", if lang == "ru" { "ru" } else { "en" }, "--", text]);
         cmd
     };
     #[cfg(windows)]
@@ -319,7 +320,6 @@ mod tests {
         assert_eq!(sentences("Починил скидку. Запустить тесты? Да…"), ["Починил скидку.", "Запустить тесты?", "Да…"]);
         assert_eq!(sentences("Файл a.rs готов"), ["Файл a.rs готов"], "a dot inside a name ends nothing");
         assert!(sentences(" ... ").is_empty());
-        assert!(russian("Готово") && !russian("Done"));
     }
 
     #[test]

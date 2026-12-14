@@ -23,6 +23,8 @@ a feature, a question, a Git operation or an artist's work are all requests to t
 | `/effort <level>` | How hard the model thinks, for the agent and every agent it starts |
 | `/model [name]` | Show the models, or switch |
 | `/voice` | Talk instead of typing |
+| `/voice-language [en\|ru]` | The language the voice hears and speaks: English, or Russian |
+| `/layout-switch [on\|off]` | Fix words typed in the wrong keyboard layout as you type (Ctrl+T: the word before the cursor) |
 | `/memory`, `/remember [--me] <text>` | Show the memory; keep a line for this project (`--me`: for you, everywhere) |
 | `/permissions` | Show the saved allow and deny rules |
 | `/help`, `/exit` | |

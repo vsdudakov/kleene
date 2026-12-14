@@ -286,9 +286,10 @@ fn rewrite(
 /// `KLEENE_WHISPER_MODEL` names another model file, `KLEENE_VOICE_LEVEL` the
 /// loudness (dB) below which speech is the room's. The person's own voice speaks if its file is there
 /// (`~/.config/kleene/voice.json`, or the one `KLEENE_VOICE` names), at `KLEENE_VOICE_SPEED` (0.5 to 2,
-/// 1.1 unless said) and as lively as `KLEENE_VOICE_LIVE` (0 to 1). `KLEENE_VOICE_LANGUAGE` pins the language
-/// spoken (`ru`, `en`); unset, or not a language's code, it is found from the speech (`auto`).
-pub fn voice() -> crate::voice::Setup {
+/// 1.1 unless said) and as lively as `KLEENE_VOICE_LIVE` (0 to 1). The language spoken and said, `en` unless
+/// `"voice_language": "ru"` in the settings (or `KLEENE_VOICE_LANGUAGE=ru`): both the recognition and the speech
+/// are held to it, never guessed.
+pub fn voice(files: &[PathBuf]) -> crate::voice::Setup {
     let home = kleene_core::home().map_or_else(|| PathBuf::from("."), PathBuf::from);
     let dir = home.join(".cache/kleene/voice");
     crate::voice::Setup {
@@ -304,17 +305,28 @@ pub fn voice() -> crate::voice::Setup {
         speech: persons(&config_dir(), "speech.toml").map(|_| speech_file()),
         speed: variable("VOICE_SPEED").and_then(|s| s.trim().parse().ok()).unwrap_or(1.1),
         live: variable("VOICE_LIVE").and_then(|s| s.trim().parse().ok()).unwrap_or(0.0),
-        language: language(variable("VOICE_LANGUAGE").as_deref()),
+        language: language(
+            variable("VOICE_LANGUAGE")
+                .or_else(|| setting(files, "voice_language").and_then(|v| v.as_str().map(str::to_string)))
+                .as_deref(),
+        ),
         dir,
     }
 }
 
-/// The language the recognition is told: a language's code as given (`ru`, `en`, `pt`), else `auto`.
-fn language(given: Option<&str>) -> String {
+/// The voice's language as given: `ru` (`ru`, `russian`, `русский`), else `en`, the two it speaks.
+pub fn language(given: Option<&str>) -> &'static str {
     match given.map(|l| l.trim().to_lowercase()) {
-        Some(code) if (2..=3).contains(&code.len()) && code.chars().all(|c| c.is_ascii_lowercase()) => code,
-        _ => "auto".into(),
+        Some(l) if l == "ru" || l.starts_with("rus") || l.starts_with("рус") => "ru",
+        _ => "en",
     }
+}
+
+/// Keeps the voice's language (`en`, `ru`) in the person's settings, for the next start.
+pub fn keep_voice_language(language: &str) -> Result<(), String> {
+    rewrite(&config_dir().join("settings.json"), false, |all| {
+        all.insert("voice_language".into(), language.into());
+    })
 }
 
 /// `KLEENE_<name>`, else the name it had before the rename (`SLM_<name>`).
@@ -539,12 +551,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_language_spoken_is_found_from_the_speech_unless_one_is_pinned() {
-        assert_eq!(language(None), "auto");
+    fn the_voice_speaks_english_unless_russian_is_chosen() {
+        assert_eq!(language(None), "en");
         assert_eq!(language(Some(" EN ")), "en");
-        assert_eq!(language(Some("ru")), "ru");
-        for not_a_code in ["", "english", "e1", "-l"] {
-            assert_eq!(language(Some(not_a_code)), "auto", "{not_a_code}");
+        for russian in ["ru", " RU", "russian", "Русский"] {
+            assert_eq!(language(Some(russian)), "ru", "{russian}");
+        }
+        for other in ["", "auto", "pt", "-l"] {
+            assert_eq!(language(Some(other)), "en", "{other}");
         }
     }
 

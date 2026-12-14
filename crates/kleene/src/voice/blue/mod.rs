@@ -28,6 +28,8 @@ pub struct Voice {
     print: graphs::Print,
     speed: f64,
     live: f64,
+    /// The language it says (`en`, `ru`), chosen in the settings: never guessed from the text.
+    lang: &'static str,
 }
 
 /// The reader as the text's side knows it; what it could not read is kept, to be said once.
@@ -51,7 +53,14 @@ impl Voice {
     ///
     /// # Errors
     /// The voice's file is not one, the model could not be fetched or loaded.
-    pub fn load(dir: &Path, print: &str, speed: f64, live: f64, progress: &mut dyn FnMut(f32)) -> Result<Self, String> {
+    pub fn load(
+        dir: &Path,
+        print: &str,
+        speed: f64,
+        live: f64,
+        lang: &'static str,
+        progress: &mut dyn FnMut(f32),
+    ) -> Result<Self, String> {
         let print = graphs::Print::parse(print).map_err(|e| format!("the voice: {e}"))?;
         files::ensure(dir, progress)?;
         let named = |names: &[&str]| names.iter().map(|n| ((*n).to_string(), dir.join(n))).collect::<Vec<_>>();
@@ -76,14 +85,15 @@ impl Voice {
             print,
             speed: speed.clamp(0.5, 2.0),
             live: live.clamp(0.0, 1.0),
+            lang: if lang == "ru" { "ru" } else { "en" },
         })
     }
 
     /// A text as the sentences this voice says one after another (no signs read aloud, a dash or a colon a
     /// breath, a word or two joined to their neighbour).
-    pub fn sentences(text: &str) -> Vec<String> {
+    pub fn sentences(&self, text: &str) -> Vec<String> {
         // (Names are written as they are said first: «Node.js» is not two sentences.)
-        let lang = lang_of(text);
+        let lang = self.lang;
         spoken::sentences(&text::respell(text, lang), lang)
     }
 
@@ -92,7 +102,7 @@ impl Voice {
     /// # Errors
     /// What the reader or the model says of a text it could not say.
     pub fn say(&mut self, said: &str) -> Result<(Vec<f32>, u32), String> {
-        let lang = lang_of(said);
+        let lang = self.lang;
         let mut sound = Vec::new();
         for phrase in text::phrases(said, lang) {
             let phonemes = text::phonemes(&phrase, lang, &mut self.reader);
@@ -105,11 +115,6 @@ impl Voice {
         }
         Ok((sound, self.graphs.rate))
     }
-}
-
-/// Russian if anything of it is written in Russian letters.
-fn lang_of(text: &str) -> &'static str {
-    if text.chars().any(|c| matches!(c, 'а'..='я' | 'А'..='Я' | 'ё' | 'Ё')) { "ru" } else { "en" }
 }
 
 /// From now on words are said by the rules of this file (the template's, if it is not there or is not one).
@@ -139,7 +144,7 @@ mod twice {
             let handle = std::thread::spawn({
                 let dir = dir.clone();
                 move || {
-                    let mut voice = super::Voice::load(&dir, print, 1.1, 0.0, &mut |_| {})
+                    let mut voice = super::Voice::load(&dir, print, 1.1, 0.0, "ru", &mut |_| {})
                         .unwrap_or_else(|why| panic!("round {round}: {why}"));
                     let (samples, _) = voice.say("Привет.").unwrap_or_else(|why| panic!("round {round}: {why}"));
                     assert!(samples.len() > 1000, "round {round}");

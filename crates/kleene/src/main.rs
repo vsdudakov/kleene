@@ -273,7 +273,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             } else {
                 cli.continue_last.then_some(ui::Resume::Latest)
             };
-            ui::run(setup, cli.inline, resume, &moved, (settings::voice(), cli.voice))?;
+            ui::run(setup, cli.inline, resume, &moved, (settings::voice(&settings::files(&root)), cli.voice))?;
             Ok(ExitCode::SUCCESS)
         }
         Some(Action::Run { json, then, message }) => {
@@ -357,7 +357,8 @@ fn voice_command(what: &str, text: Option<&str>, out: &std::path::Path) -> Resul
             }
         }
         ("say", Some(text)) => {
-            voice::say_to(&settings::voice(), text, out, &mut |said| println!("{said}")).map_err(anyhow::Error::msg)?;
+            let setup = settings::voice(&settings::files(&std::env::current_dir()?));
+            voice::say_to(&setup, text, out, &mut |said| println!("{said}")).map_err(anyhow::Error::msg)?;
             println!("{}", out.display());
         }
         _ => anyhow::bail!("it is `kleene voice reset` or `kleene voice say \"a text\" [--out file.wav]`"),

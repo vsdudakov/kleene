@@ -34,6 +34,11 @@ pub const COMMANDS: &[Slash] = &[
     },
     Slash { name: "/model", args: "[name]", about: "choose the model: Claude, Codex or an API's" },
     Slash { name: "/voice", args: "", about: "talk instead of typing: turns the voice on or off" },
+    Slash {
+        name: "/voice-language",
+        args: "[en|ru]",
+        about: "the language the voice hears and speaks (en unless chosen)",
+    },
     Slash { name: "/update", args: "", about: "update kleene, the way it was installed" },
     Slash {
         name: "/layout-switch",
@@ -69,6 +74,8 @@ pub enum Parsed {
     LayoutSwitch(Option<bool>),
     /// Turns the voice on or off.
     Voice,
+    /// Sets the voice's language (`en`, `ru`); `None` tells which it is.
+    VoiceLanguage(Option<&'static str>),
 }
 
 /// The commands as suggestions: (name, args and about).
@@ -120,6 +127,12 @@ pub fn parse(text: &str) -> Option<Parsed> {
         "/model" if rest.is_empty() => Parsed::PickModel,
         "/model" => Parsed::Core(Command::SetModel { model: rest.into(), endpoint: None }),
         "/voice" => Parsed::Voice,
+        "/voice-language" => match rest.to_lowercase().as_str() {
+            "" => Parsed::VoiceLanguage(None),
+            "en" | "english" => Parsed::VoiceLanguage(Some("en")),
+            "ru" | "russian" | "русский" => Parsed::VoiceLanguage(Some("ru")),
+            _ => Parsed::Usage("Usage: /voice-language [en|ru]".into()),
+        },
         "/update" => Parsed::Update,
         "/layout-switch" => match rest {
             "" => Parsed::LayoutSwitch(None),
@@ -164,6 +177,14 @@ fn rewind(rest: &str) -> Parsed {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_voice_language_is_english_or_russian() {
+        assert!(matches!(parse("/voice-language"), Some(Parsed::VoiceLanguage(None))));
+        assert!(matches!(parse("/voice-language ru"), Some(Parsed::VoiceLanguage(Some("ru")))));
+        assert!(matches!(parse("/voice-language EN"), Some(Parsed::VoiceLanguage(Some("en")))));
+        assert!(matches!(parse("/voice-language de"), Some(Parsed::Usage(_))));
+    }
 
     #[test]
     fn layout_switch_is_turned_on_off_or_over() {

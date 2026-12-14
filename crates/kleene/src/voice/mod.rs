@@ -69,8 +69,8 @@ pub struct Setup {
     pub speed: f64,
     /// How lively (0, the voice as it is, to 1).
     pub live: f64,
-    /// The language spoken: `auto` (found from the speech), or a code to pin (`ru`, `en`).
-    pub language: String,
+    /// The language spoken and said, `en` or `ru`: the recognition and the speech are held to it.
+    pub language: &'static str,
 }
 
 enum Msg {
@@ -342,7 +342,7 @@ fn work(
         }
     }
     log("loading the recognition…");
-    let mut hearing = hear::Hearing::start(&setup.model, &setup.dir, &setup.language)?;
+    let mut hearing = hear::Hearing::start(&setup.model, &setup.dir, setup.language)?;
     // (Turned off while the model loaded: the server is stopped here, and the microphone is not opened.)
     if closed.load(Ordering::SeqCst) {
         return Ok(());
@@ -422,7 +422,7 @@ fn work(
         }
     });
 
-    let mut talk = Talk::new(setup.level);
+    let mut talk = Talk::new(setup.level, setup.language);
     let mut sounding = Sounding::default();
     // (Turned off while it started, which may have taken long: `Close` waits unread, and no sound says it is ready.)
     if closed.load(Ordering::SeqCst) {
@@ -435,7 +435,7 @@ fn work(
         let mut out = Mouth { ear: &ear, shared: &shared, speaker: &speaker, say, own };
         let now = Instant::now();
         match from.recv_timeout(Duration::from_millis(100)) {
-            Ok(Msg::Piece(audio, db)) => match hearing.words(&audio, talk::EXPECT) {
+            Ok(Msg::Piece(audio, db)) => match hearing.words(&audio, talk::expect(setup.language)) {
                 Ok(text) => {
                     talk.piece(&mut out, &text, db, audio, Instant::now());
                     let line = talk.line();
@@ -444,7 +444,14 @@ fn work(
                         .store(if line.is_finite() { (line * 100.0) as i32 } else { NO_LINE }, Ordering::Relaxed);
                 }
                 Err(why) => {
-                    speak::last_words("Распознавание речи остановилось. Включи голос снова.");
+                    speak::last_words(
+                        talk::tr(
+                            setup.language,
+                            "Распознавание речи остановилось. Включи голос снова.",
+                            "The speech recognition stopped. Turn the voice on again.",
+                        ),
+                        setup.language,
+                    );
                     break Err(why);
                 }
             },
@@ -469,7 +476,14 @@ fn work(
             Ok(Msg::Progress(text)) => talk.progress(text),
             Ok(Msg::Aside) => talk.aside(&mut out),
             Ok(Msg::EarGone(why)) => {
-                speak::last_words("Голос остановился: микрофон закрылся. Включи его снова.");
+                speak::last_words(
+                    talk::tr(
+                        setup.language,
+                        "Голос остановился: микрофон закрылся. Включи его снова.",
+                        "The voice stopped: the microphone closed. Turn it on again.",
+                    ),
+                    setup.language,
+                );
                 break Err(why);
             }
             Ok(Msg::Close) | Err(RecvTimeoutError::Disconnected) => break Ok(()),
@@ -478,7 +492,7 @@ fn work(
                 let last_voice = shared.last_voice.load(Ordering::Relaxed);
                 let quiet = quiet(started.elapsed().as_millis() as u64, last_voice);
                 let speaking = shared.speaking.load(Ordering::Relaxed);
-                let mut again = |all: &[f32]| hearing.words(all, talk::EXPECT).ok();
+                let mut again = |all: &[f32]| hearing.words(all, talk::expect(setup.language)).ok();
                 talk.tick(&mut out, now, speaking, quiet, &mut again);
             }
         }
@@ -707,11 +721,12 @@ mod tests {
                 self.0.push(heard);
             }
         }
-        let setup = crate::settings::voice();
-        let mut hearing = hear::Hearing::start(&setup.model, &setup.dir, &setup.language).expect("the recognition");
+        let mut setup = crate::settings::voice(&[]);
+        setup.language = "ru";
+        let mut hearing = hear::Hearing::start(&setup.model, &setup.dir, setup.language).expect("the recognition");
         let tmp = tempfile::tempdir().unwrap();
         let mut heard_as = |phrase: &str| {
-            let spoken = speak::speak(phrase, tmp.path()).expect("the system's speech");
+            let spoken = speak::speak(phrase, tmp.path(), "ru").expect("the system's speech");
             assert!(spoken.len() > speak::RATE / 2, "{} samples", spoken.len());
             let mut mic = vec![0.0005f32; 16_000];
             mic.extend(spoken.chunks(3).map(|c| c.iter().sum::<f32>() / 3.0));
@@ -719,12 +734,12 @@ mod tests {
             let mut seg = vad::Segmenter::default();
             let pieces = seg.feed(&mic);
             assert!(!pieces.is_empty(), "the speech was cut into pieces");
-            let (mut talk, mut out, now) = (Talk::new(None), Seen::default(), Instant::now());
+            let (mut talk, mut out, now) = (Talk::new(None, "ru"), Seen::default(), Instant::now());
             for (audio, db) in pieces {
-                let text = hearing.words(&audio, talk::EXPECT).expect("words");
+                let text = hearing.words(&audio, talk::expect(setup.language)).expect("words");
                 talk.piece(&mut out, &text, db, audio, now);
             }
-            let mut again = |all: &[f32]| hearing.words(all, talk::EXPECT).ok();
+            let mut again = |all: &[f32]| hearing.words(all, talk::expect(setup.language)).ok();
             talk.tick(&mut out, now + Duration::from_secs(3), false, Duration::from_secs(3), &mut again);
             out.0.into_iter().find_map(|h| match h {
                 Heard::Prompt { agent, text } => Some((agent, text.to_lowercase())),
@@ -742,7 +757,7 @@ mod tests {
     #[test]
     #[ignore = "opens the microphone and speaks on this computer"]
     fn the_microphone_s_app_hears_and_plays_to_the_end() {
-        let setup = crate::settings::voice();
+        let setup = crate::settings::voice(&[]);
         let app = ear::built(&setup.dir).expect("the app");
         let (tx, rx) = mpsc::channel();
         let ear = ear::open(&app, move |said| {
@@ -757,7 +772,7 @@ mod tests {
             });
         })
         .expect("the microphone");
-        let words = speak::speak("Проверка голоса.", &setup.dir).expect("the system's speech");
+        let words = speak::speak("Проверка голоса.", &setup.dir, "ru").expect("the system's speech");
         let seconds = words.len() as f32 / speak::RATE as f32;
         let started = Instant::now();
         ear.play(&speak::sound(Sound::Ready));

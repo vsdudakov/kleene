@@ -2,6 +2,13 @@
 
 What changed for someone who uses kleene. Versions follow [semantic versioning](https://semver.org/).
 
+## Unreleased
+
+- **The voice's language is chosen, not guessed**: English unless `/voice-language ru` (or `"voice_language": "ru"`
+  in the settings, `KLEENE_VOICE_LANGUAGE=ru`). The recognition is told it, the agent is asked to answer in it, and
+  the voice says its own words ("Done.", "Allow it?", "Stopped.") and the answers in it. `/voice-language` sets it
+  at once and keeps it for the next start.
+
 ## 1.0.4
 
 - **Short words in the wrong layout**: the commonest short words are known by heart (`lf` «да», `ns` «ты», `nfr`

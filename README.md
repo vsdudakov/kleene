@@ -101,6 +101,10 @@ load it the same way.)
 [Blender for 3D work](https://vsdudakov.github.io/kleene/guides/artist/) ·
 [your MCP servers](https://vsdudakov.github.io/kleene/guides/mcp/)
 
+**Typed in the wrong keyboard layout?** Ctrl+T turns the word before the cursor (`ghbdtn` → «привет»), and
+`/layout-switch on` does it as you type, as Punto Switcher does: short words too (`lf` → «да»), names and the
+trade's words (`git`, `ls`, `R`) left as they are. The system's layout is not touched.
+
 ## Models
 
 | Model | How |
@@ -171,7 +175,8 @@ files, and measures and looks at each before it says the work is done.
 | `image_generate`, `image_cutout` | A picture made from words; a subject cut out |
 | `unity_check`, `unity_run` | A Unity project read as files; Unity run without its window |
 
-With `/voice` your hands stay on the pen and the mouse: say what is needed, and hear the answer.
+With `/voice` your hands stay on the pen and the mouse: say what is needed, and hear the answer. It hears and
+speaks English, or Russian after `/voice-language ru`.
 [An artist's work →](https://vsdudakov.github.io/kleene/guides/artist/) ·
 [Voice →](https://vsdudakov.github.io/kleene/guides/voice/)
 

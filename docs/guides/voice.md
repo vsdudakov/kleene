@@ -26,6 +26,15 @@ aloud, and what you say next is the next request.
 A permission is asked aloud and answered aloud: "yes", "yes, always", "no", or "read it all" for the whole
 command; the keyboard answers it as well. The commands are understood in English and in Russian.
 
+## Its language
+
+The voice hears and speaks one language, English unless you choose Russian: `/voice-language ru` (and
+`/voice-language en` back) sets it at once, a voice that is on starts again in it, and the choice is kept in
+`~/.config/kleene/settings.json` as `"voice_language"` for the next start (`KLEENE_VOICE_LANGUAGE` sets it for
+one). The language is never guessed: the recognition is told it, so your speech is written down in it, the
+agent is asked to answer aloud in it, and the voice reads its own words (“Done.”, “Allow it?”) and the answer
+in it. Names and English terms in Russian speech are written as they are said.
+
 ## Whose speech it is
 
 A microphone hears the room too. Two things keep the room out:
@@ -68,9 +77,7 @@ microphone; `kleene voice reset` writes both files out again as this kleene has 
 
 On Linux and Windows nothing takes the voice out of what the microphone hears,
 so the microphone is given silence while the voice speaks: wait for it to
-finish, or stop it from the keyboard. Speech
-Recognition finds the language from the speech; `KLEENE_VOICE_LANGUAGE` pins one (`ru`, `en`), which is also
-the language it writes in, so speech in another language comes out translated.
+finish, or stop it from the keyboard.
 
 Large pastes appear as `[Pasted text · N lines]`; the model receives the full text.
 The footer shows the actual effort of the agent being viewed and returns to the
