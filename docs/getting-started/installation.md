@@ -40,7 +40,8 @@ Download from the [releases page](https://github.com/vsdudakov/kleene/releases):
 | Ubuntu, Debian (x86-64, arm64) | `kleene_<version>_amd64.deb`, `kleene_<version>_arm64.deb` | `sudo apt install ./kleene_<version>_<arch>.deb` |
 | Any Linux (x86-64, arm64) | `kleene-<version>-<target>.tar.gz` | Unpack it and put `kleene` on your path |
 
-Windows also has a `.zip` of `kleene.exe`, to put on the path by hand. Each file has its SHA-256 beside it. There is
+The Linux builds need glibc 2.39 or newer (Ubuntu 24.04, Debian 13, Fedora 40 and later); on an older system,
+build kleene from source. Windows also has a `.zip` of `kleene.exe`, to put on the path by hand. Each file has its SHA-256 beside it. There is
 no build for Intel Macs: the voice's runtime (ONNX Runtime) is not made for them any more.
 
 kleene works in a terminal. Opening **Kleene** on macOS opens Terminal, where `kleene` is ready: the first time it
