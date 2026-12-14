@@ -2,7 +2,7 @@
 
 What changed for someone who uses kleene. Versions follow [semantic versioning](https://semver.org/).
 
-## Unreleased
+## 1.0.5
 
 - **The voice's language is chosen, not guessed**: English unless `/voice-language ru` (or `"voice_language": "ru"`
   in the settings, `KLEENE_VOICE_LANGUAGE=ru`). The recognition is told it, the agent is asked to answer in it, and
