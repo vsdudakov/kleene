@@ -1187,7 +1187,7 @@ dependencies = [
 
 [[package]]
 name = "kleene"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1213,7 +1213,7 @@ dependencies = [
 
 [[package]]
 name = "kleene-art"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "image",
  "kleene-core",
@@ -1224,7 +1224,7 @@ dependencies = [
 
 [[package]]
 name = "kleene-bench"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "anyhow",
  "clap",
@@ -1239,7 +1239,7 @@ dependencies = [
 
 [[package]]
 name = "kleene-core"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "base64 0.22.1",
  "image",

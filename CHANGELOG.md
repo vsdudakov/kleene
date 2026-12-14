@@ -2,7 +2,7 @@
 
 What changed for someone who uses kleene. Versions follow [semantic versioning](https://semver.org/).
 
-## Unreleased
+## 1.0.3
 
 - **The wrong keyboard layout, fixed**: Ctrl+T turns the word before the cursor into the other layout (`ghbdtn` →
   «привет», `руддщ` → "hello"; again, back). With `"layout_switch": true` in the settings, a word is turned as you
