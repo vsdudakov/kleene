@@ -1,6 +1,6 @@
 # 0004: Review drafts are not final reports
 
-Status: accepted
+Status: superseded by [0014](0014-no-workflows-the-agent-alone.md)
 Date: 2026-12-02
 
 ## Context

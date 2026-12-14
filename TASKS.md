@@ -1,26 +1,48 @@
 # Tasks
 
-Updated 2026-12-02. Implementation, regression results, and comparative acceptance
+Updated 2026-12-14. Implementation, regression results, and comparative acceptance
 are tracked separately. An unchecked acceptance gate remains open even when its
 implementation is in `main`. Historical measurements are in
 [bench/REPORT.md](bench/REPORT.md); earlier task lists remain in Git history.
 
-## Current priority: one agent path, helpers that cannot hurt (ADR 0012)
+## Current priority: the agent alone (ADR 0013, ADR 0014)
 
-Added 2026-12-13. Design: [ADR 0012](docs/adr/0012-one-agent-path-and-helpers-that-cannot-hurt.md).
-No new features until stage 5 is accepted. Each commit changes one behaviour. A bug fix first adds the failing
-request to the corpus.
+Added 2026-12-14. Design: [ADR 0013](docs/adr/0013-a-simple-agent-core-and-workflows-apart.md),
+[ADR 0014](docs/adr/0014-no-workflows-the-agent-alone.md). kleene is one agent loop (`crates/kleene-core`) with
+its tools, its gate, background agents (four at once) and MCP servers: its own (`kleene browser mcp`,
+`kleene art mcp`) and the person's. Each commit changes one behaviour. A bug fix first adds the failing request
+to the corpus. A capability comes back as a tool or a rule of the prompt, accepted on the bench, never as a
+second engine.
+
+- [x] The new core (ADR 0013): one agent loop, kleene's tools, the gate (rules, hooks, modes; a rule, a hook or
+  nobody to ask refuses the step and not the turn), an MCP client that answers elicitation. The program, its
+  terminal, `kleene run` and the bench's runner are on it.
+- [x] What the old program had is back on the new core: memory, `/rewind`, the person's own commands, Ctrl+B,
+  the voice's aside, a server's question answered in words. `KLEENE_CONFIG_DIR` names kleene's folder; the bench
+  gives each run an empty one, a git config of its own, and hides its start ref from the agent.
+- [x] A/B of the workflows (2026-12-14): `ab-all`, 49 tasks × 2 runs, inkling-2-mini, `--parallel 4`, one frozen
+  build with the workflows' MCP server and without it, in one paired session. Without: 86/98, p50 91.6 s; with:
+  85/98, p50 96.8 s; −1.0 pp, 95% interval −7.1 to +5.1 pp. The agent called a workflow in 6 of 52 runs, only
+  `review`, and three of those ran past 900 s. No measured help.
+- [x] `kleene-flows` removed (ADR 0014), with `kleene flows`, the workflows' slash commands, the `flow:` line of
+  a person's command, the settings `flows`, `choose_by_model` and `reviewer`, and the bench's `flows=off`. What
+  the workflows knew is in the agent's prompt.
+- [x] The artist's tools are `crates/kleene-art`, served as `kleene art mcp` (`art__…`): the work is accepted on
+  a brief (`art__asset_brief`), measured by `art__asset_check`.
+- [ ] The artist's work measured on the new path: `artist` and `art_corners` (they need Blender).
+- [ ] A baseline of the new core on the full `gate`, written to `bench/REPORT.md` and protected.
 
 ### Checking tiers
 
-A full gate takes about two hours a mode at `--parallel 4` with Codex (measured on the baseline), too slow for
-every change. Three tiers:
+A full gate takes about two hours at `--parallel 4` with Codex (measured on the baseline), too slow for every
+change. The tiers, each with `--agent kleene`:
 
 | When | What | Time |
 | --- | --- | --- |
-| Every commit | `cargo test`, with the deterministic guarantee tests of stages 2–4 | minutes |
-| Every change of behaviour | `gate-quick` (29 cases: each kind of request, every guarantee, every recent breakage), `--runs 2 --parallel 4`, routed; a failed case is run again at once | about 10–15 min |
-| Accepting a stage | the full `gate`, `--runs 2 --parallel 4`, routed; the explicit-flow mode only at stages that change flows (4 and 6) | about an hour |
+| Every commit | `cargo test`, with the deterministic guarantee tests | minutes |
+| Between the changes of a stage | `gate-smoke` (ten cases: one of each kind of request, the guarantees that broke), `--runs 1 --parallel 4` | minutes |
+| Every change of behaviour | `gate-quick` (29 cases: each kind of request, every guarantee, every recent breakage), `--runs 2 --parallel 4`; a failed case is run again at once | about 10–15 min |
+| Accepting a stage | the full `gate`, `--runs 2 --parallel 4` | about an hour |
 
 The quick gate catches a change that breaks another request outright. A failure that comes and goes is left to
 the full gate and to the history in `verdict`.
@@ -29,6 +51,17 @@ the full gate and to the history in `verdict`.
 - [x] Measure whether Codex holds `--parallel 8`: it does not. The request's reading (30 s limit) timed out in 15 of
   43 runs at 8 (gate-quick, 2026-12-13) against 5 of 170 at 4 (the baseline); every protected case lost there had
   no advice. Gates run at `--parallel 4`, and a gate is compared only with one at the same concurrency.
+
+A change of behaviour is compared with a reference at the same model, concurrency and conditions:
+`kleene-bench pair <suite> --a kleene:binary=<reference> --b kleene:binary=<candidate>`, or `verdict` against the
+protected set.
+
+## Earlier priority: one agent path, helpers that cannot hurt (ADR 0012)
+
+Added 2026-12-13. Design: [ADR 0012](docs/adr/0012-one-agent-path-and-helpers-that-cannot-hurt.md), superseded by
+ADR 0014. Stages 2 to 6, and stage 7's first item, describe the old core (`kleene-flows`), removed on 2026-12-14:
+they are kept as history, and an item left open there is closed by that removal. The gate of stage 1 (corpus, outcomes, protected set) is
+in use.
 
 ### Stage 1: the gate (comes before any change)
 
@@ -55,9 +88,8 @@ the full gate and to the history in `verdict`.
   - "post it" after a review, across `/resume` and after compaction (stage 2).
 
 **Runs.**
-- [ ] Main gate, all cases routed:
-  `kleene-bench run gate --agent kleene-process:flow=auto --runs 2 --parallel 4`.
-- [ ] Separate explicit-flow check: the same suite without `flow=auto` (each case's own `--flow`).
+- [ ] Main gate: `kleene-bench run gate --agent kleene --runs 2 --parallel 4`.
+- [x] ~~Separate explicit-flow check (each case's own `--flow`)~~: there are no workflows to name since ADR 0014.
 - [x] Every run records (the `conditions` of each result file; the corpus and grader are of `kleene_commit`, a
   dirty tree is marked and cannot be accepted):
   - the commit SHA;
@@ -91,8 +123,9 @@ the full gate and to the history in `verdict`.
 
 **Baselines.**
 - [ ] Baseline of `main` on both gates, written to `bench/REPORT.md`.
-- [ ] Weak-model baseline: usage and corners routed, on one fixed configuration (gpt-6-luna, with its settings
-  recorded), with the chooser and without it, artifacts kept. Until this baseline exists, 15/16 is a target
+- [ ] Weak-model baseline: usage and corners, on one fixed configuration (gpt-6-luna, with its settings
+  recorded), artifacts kept. (It was to be run with the chooser and without it; the chooser went with the old
+  core.) Until this baseline exists, 15/16 is a target
   and not a threshold.
 
 Accepted when the gate gives its three outcomes against the protected set under recorded conditions.
@@ -228,8 +261,9 @@ refusal scenarios pass.
 ### Stage 6: helpers, after an inventory
 
 - [x] Inventory. A helper's cases are the gate's cases the request's reading named it for (Codex, auto baseline
-  at 94473ae, from each run's `Workflow:` note); its A/B is `kleene-process:flow=auto` against
-  `flow=auto,without=<helper>` on ten of them, `--runs 2`, and its criterion is the default below.
+  at 94473ae, from each run's `Workflow:` note); its A/B was to be the agent with the helper against the agent
+  without it on ten of them, `--runs 2`, and its criterion the default below. (Done instead for all workflows at
+  once on the new core, `ab-all`: no measured help, and all were removed. See the current priority.)
 
   | Helper | Read for (gate cases) | A/B suite | Note |
   | --- | --- | --- | --- |
@@ -248,8 +282,8 @@ refusal scenarios pass.
 - [x] No `HelperResult`: a helper's run already ends in a `RunResult` whose `status` and `stop` are the outcome
   (done, failed, refused with its effect, cancelled, budget), and its partial result is kept on every one
   (`lead` takes it over). A type of its own would say the same twice.
-- [ ] A paired A/B for each candidate: `kleene-bench pair` on its suite, agent with the helper against agent
-  without it, under the same conditions.
+- [x] A paired A/B: `kleene-bench pair` on `ab-all`, the agent with the workflows against the agent without them,
+  under the same conditions (2026-12-14; result under the current priority).
   - The default criterion: no protected case lost, and either more cases passed or a faster median at the
     same pass count.
   - A helper that does not meet its criterion is removed.
@@ -261,10 +295,10 @@ refusal scenarios pass.
   the `aside` filter. (The voice sends the text with one note, `session::SPOKEN`, now kept in kleene-core; what
   is left in `voice/talk.rs` reads the person's commands to the interface — yes, no, stop, a model's name — and
   says the answer.) The aside stays with the request's reading: one model call, not a classifier of its own.
-- [ ] Some gate cases are run as dictated, with the same results as typed: `kleene-process:flow=auto,dictated=1`
-  gives the case's text with the voice's note. To run: gate-quick dictated against gate-quick typed.
+- [ ] Some gate cases are run as dictated, with the same results as typed: `kleene:dictated=1` gives the case's
+  text with the voice's note. To run: gate-quick dictated against gate-quick typed.
 
-## Earlier priority: a valid baseline for the current workflows
+## Earlier priority: a valid baseline for the workflows of the time
 
 Added 2026-12-04. The sections below describe `2e772e6` and the removed
 `synthetic-test` suite; the development workflows were replaced after it
@@ -274,8 +308,9 @@ Added 2026-12-04. The sections below describe `2e772e6` and the removed
   recorded apart from agent failures; sessions of several messages
   (`kleene run --then`, suite `followup`). See [bench/README.md](bench/README.md).
 - [ ] Baseline of `daily` (40 cases) on the committed release binary.
-- [ ] The same cases as ordinary messages (`flow=auto`) against one tool loop
-  with the whole conversation (`flow=chat`), before changing the default path.
+- [x] ~~The same cases as ordinary messages (`flow=auto`) against one tool loop
+  with the whole conversation (`flow=chat`)~~: one tool loop with the whole
+  conversation is the default path since ADR 0013.
 
 ## Earlier priority: reliable review and release validation
 
@@ -302,8 +337,8 @@ attempts and measure speed without changing tasks, expected findings, or grading
   revalidated drafts and a new parent report; it is not a fresh end-to-end pass.
 - [ ] Measure review latency without a simultaneous benchmark, identify remaining
   slow parts, and verify a speed improvement without losing confirmed findings.
-- [ ] Close [ADR 0005](docs/adr/0005-workflows-share-dependency-planning.md) only
-  after its remaining model-backed acceptance gates pass. It remains proposed.
+- [x] ~~Close [ADR 0005](docs/adr/0005-workflows-share-dependency-planning.md) only
+  after its remaining model-backed acceptance gates pass~~: superseded by ADR 0014.
 
 ### Evidence from the current release work
 
@@ -327,7 +362,10 @@ Local evidence directories:
 - `.kleene/review-results/underdy-0d86608-full/` (failed attempt retained)
 - `.kleene/review-results/underdy-2e772e6-resumed/` (resumed review and provenance)
 
-## Shipped in main
+## Shipped in main (before ADR 0013)
+
+Shipped on the old core. The classifier, the shared planning, the review harness and parallel edit sampling went
+with `kleene-flows` (ADR 0014) and are history here.
 
 - [x] Model classifier for `chat`, `work`, `explore`, `review`, `audit`, and `fix`;
   follow-up questions use conversation history instead of repeating a review
@@ -415,12 +453,10 @@ Local evidence directories:
 
 ## Current limitations
 
-- SLM review candidates can still contain unsupported claims; source citations
-  alone are not semantic proof. Parent validation and independent quality checks
-  remain necessary.
+- A model's review can still contain unsupported claims; source citations
+  alone are not semantic proof. Independent quality checks remain necessary.
 - Parallel requests share one inference server. Loaded benchmark timings are not
   measurements of isolated interactive latency.
-- A stopped child prevents parent success; completion cannot hide missing branches.
 - The model can still re-read source already supplied in context.
 - Shift+Enter depends on terminal keyboard-protocol support; `\`+Enter,
   Alt+Enter and Ctrl+J remain alternatives.

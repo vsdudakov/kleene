@@ -1,6 +1,6 @@
 # 0012: One agent path for every request, and helpers whose absence costs nothing
 
-Status: proposed
+Status: superseded by [0014](0014-no-workflows-the-agent-alone.md)
 Date: 2026-12-13
 
 ## Context

@@ -3,24 +3,24 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: Validate fixtures, measure one configuration, or compare fix with fix-pipeline
+        description: Validate fixtures, or measure kleene
         type: choice
-        options: [validate, run, pair]
+        options: [validate, run]
         default: validate
       suite:
-        description: Development suite (pair requires pipeline-dev)
+        description: Suite
         type: choice
-        options: [pipeline-dev, synthetic-dev, audit-dev]
-        default: pipeline-dev
+        options: [gate-smoke, gate-quick, gate, ab-all]
+        default: gate-smoke
       runs:
         description: Repetitions per task and configuration
         type: choice
         options: ['1', '3', '5']
         default: '3'
       agent:
-        description: Configuration for run mode (kleene selects the task's default flow)
+        description: Configuration for run mode
         type: choice
-        options: [kleene, 'kleene:flow=fix-pipeline', 'kleene:flow=audit']
+        options: [kleene, 'kleene:effort=high']
         default: kleene
       seed:
         description: Task shuffle seed
@@ -56,10 +56,6 @@ jobs:
         run: |
           if [[ ! "$SEED" =~ ^[0-9]{1,10}$ ]]; then
             echo "::error::seed must be an unsigned integer of at most 10 digits"
-            exit 1
-          fi
-          if [[ "$MODE" == pair && "$SUITE" != pipeline-dev ]]; then
-            echo "::error::pair compares fix flows; select pipeline-dev"
             exit 1
           fi
           if [[ "$MODE" != validate && "$GITHUB_REF" != refs/heads/main ]]; then
@@ -116,13 +112,8 @@ jobs:
         run: |
           bench=target/release/kleene-bench
           label="ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-          if [[ "$MODE" == pair ]]; then
-            "$bench" pair "$SUITE" --a kleene:flow=fix --b kleene:flow=fix-pipeline \
-              --runs "$RUNS" --seed "$SEED" --label "$label" --out bench/results/ci
-          else
-            "$bench" run "$SUITE" --agent "$AGENT" --parallel 1 \
-              --runs "$RUNS" --seed "$SEED" --label "$label" --out bench/results/ci
-          fi
+          "$bench" run "$SUITE" --agent "$AGENT" --parallel 4 \
+            --runs "$RUNS" --seed "$SEED" --label "$label" --out bench/results/ci
       - name: Report completed measurements
         env:
           MODE: ${{ inputs.mode }}
@@ -130,7 +121,6 @@ jobs:
           shopt -s nullglob
           results=(bench/results/ci/*.jsonl)
           expected=1
-          if [[ "$MODE" == pair ]]; then expected=2; fi
           if [[ "${#results[@]}" -ne "$expected" ]]; then
             echo "::error::Expected $expected result files; measurement did not complete"
             exit 1

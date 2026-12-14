@@ -2,10 +2,11 @@
 //!
 //! - `kleene`: the chat, in the terminal ([`ui`]).
 //! - `kleene run "<message>"`: the chat with nobody at the screen ([`headless`]), for scripts and the bench.
-//! - `kleene flows mcp`, `kleene browser mcp`: kleene's own MCP servers, which a chat starts from this program.
-//! - `kleene flows list|reset`, `kleene browser install`, `kleene voice reset|say`: their setup.
+//! - `kleene art mcp`, `kleene browser mcp`: kleene's own MCP servers, which a chat starts from this program.
+//! - `kleene browser install`, `kleene voice reset|say`: their setup.
 
 mod browser;
+mod commands;
 mod headless;
 mod markdown;
 mod render;
@@ -30,7 +31,7 @@ struct Cli {
     /// The project to work in.
     #[arg(long, global = true)]
     root: Option<PathBuf>,
-    /// The model, for the agent and every agent and workflow it starts: one the endpoint serves, or claude,
+    /// The model, for the agent and every agent it starts: one the endpoint serves, or claude,
     /// claude:opus, codex, `codex:<model>` run under your own login. Else `KLEENE_MODEL`, else codex.
     #[arg(long, global = true)]
     model: Option<String>,
@@ -80,9 +81,9 @@ enum Action {
         then: Vec<String>,
         message: String,
     },
-    /// kleene's workflows: `list`, `reset` (their templates put back as they came), or `mcp` (served as MCP tools).
-    Flows {
-        #[arg(default_value = "list")]
+    /// An artist's tools (pictures, Blender, Unity, the brief a work is accepted on): `mcp` (served as MCP tools).
+    Art {
+        #[arg(default_value = "mcp")]
         what: String,
     },
     /// Your Chrome as kleene's tools: `install` (how to load the extension) or `mcp` (served as MCP tools).
@@ -154,32 +155,19 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 .context("the run's output could not be written")?;
             Ok(if result.status == Status::Done { ExitCode::SUCCESS } else { ExitCode::FAILURE })
         }
-        Some(Action::Flows { what }) => flows_command(&what, &choices),
+        Some(Action::Art { what }) => art_command(&what, &choices),
         Some(Action::Browser { .. } | Action::Voice { .. }) => Ok(ExitCode::SUCCESS),
     }
 }
 
-/// `kleene flows`: `mcp` serves them; `list` says what there is; `reset` puts their templates back.
-fn flows_command(what: &str, choices: &settings::Choices) -> Result<ExitCode> {
-    let dir = settings::flows_dir();
+/// `kleene art mcp`: the artist's tools, for the project at the root, served to the chat that started it.
+fn art_command(what: &str, choices: &settings::Choices) -> Result<ExitCode> {
     match what {
         "mcp" => {
-            let config = settings::flows_config(choices);
-            kleene_flows::serve::serve(&config, std::io::stdin().lock(), std::io::stdout().lock())?;
+            kleene_art::serve::configure(&settings::files(&choices.root));
+            kleene_art::serve::serve(&choices.root, std::io::stdin().lock(), std::io::stdout().lock())?;
         }
-        "reset" => {
-            kleene_flows::flow::install(&dir).map_err(anyhow::Error::msg)?;
-            println!("The templates are in {} as they came.", dir.display());
-        }
-        "list" => {
-            let library = kleene_flows::flow::Library::new(vec![choices.root.join(".kleene/flows"), dir.clone()]);
-            for flow in library.catalog() {
-                let about = flow.description.as_deref().unwrap_or("run by name only");
-                println!("  {:<12} {}", flow.name, about.chars().take(110).collect::<String>());
-            }
-            println!("\nYours: {}. A project's own: <project>/.kleene/flows.", dir.display());
-        }
-        other => anyhow::bail!("`kleene flows {other}`: it is `kleene flows list`, `reset` or `mcp`"),
+        other => anyhow::bail!("`kleene art {other}`: it is `kleene art mcp`"),
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -249,10 +237,8 @@ mod tests {
         let file = tmp.path().join("README.md");
         std::fs::write(&file, "a file").unwrap();
         let fails = |args: &[&str]| run(Cli::try_parse_from(args).unwrap()).unwrap_err().to_string();
-        assert!(fails(&["kleene", "--root", file.to_str().unwrap(), "flows", "list"]).contains("is not a directory"));
+        assert!(fails(&["kleene", "--root", file.to_str().unwrap(), "art"]).contains("is not a directory"));
         assert!(fails(&["kleene", "voice", "rest"]).contains("kleene voice reset"));
-        assert!(
-            fails(&["kleene", "--root", tmp.path().to_str().unwrap(), "flows", "rest"]).contains("kleene flows list")
-        );
+        assert!(fails(&["kleene", "--root", tmp.path().to_str().unwrap(), "art", "rest"]).contains("kleene art mcp"));
     }
 }

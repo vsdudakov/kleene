@@ -1,5 +1,0 @@
-# No workflow fits: the general agent does the request, with kleene's tools and its gate.
-# Remove this file and a request no workflow fits is read as chat.
-name = "agent"
-description = "work that none of the workflows above is for: anything else to do in the project or on this computer (set up, convert, write or move files, run or script something, data, documents, research with actions, a task of several kinds at once). It is done by the general agent."
-builtin = true

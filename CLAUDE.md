@@ -1,7 +1,8 @@
 # Working on kleene
 
-kleene is a Claude Code / Codex-style agent in Rust, with voice. Its workflow helpers exist to make the work
-simpler and must never add a bug. Quality and speed matter more than tokens or cost.
+kleene is a Claude Code / Codex-style agent in Rust, with voice: one agent, its tools, its gate, background
+agents and MCP servers (ADR 0014). A capability comes as a tool or a rule of the prompt, measured on the bench;
+never as a second engine. Quality and speed matter more than tokens or cost.
 
 ## Fix the cause, in kleene
 

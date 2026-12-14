@@ -1,0 +1,85 @@
+---
+title: Working with kleene
+description: One agent, its commands, agents in the background, going back to before a turn, memory, and commands of your own.
+---
+
+# Working with kleene
+
+kleene is one agent: say what you want, and it reads, runs, edits and checks with its tools until the work is
+done, then answers with what changed and how it was checked. There is nothing to choose first: a review, a fix,
+a feature, a question, a Git operation or an artist's work are all requests to the same agent.
+
+## Commands
+
+| Command | What it does |
+| --- | --- |
+| `/fix [task]` | Run the project's check and fix what fails (or fix what is named) |
+| `/review [description \| PR \| --base ref]` | Review the changes, a pull request or named code |
+| `/bg <task>` | Start an agent in the background (or just ask: "run an agent to …") |
+| `/agents` | List the agents |
+| `/clear` | Start a new conversation |
+| `/resume [id]` | List kept conversations, or continue one |
+| `/rewind [n] [code\|chat]` | Go back to before turn `n`: its files, its conversation, or both |
+| `/effort <level>` | How hard the model thinks, for the agent and every agent it starts |
+| `/model [name]` | Show the models, or switch |
+| `/voice` | Talk instead of typing |
+| `/memory`, `/remember [--me] <text>` | Show the memory; keep a line for this project (`--me`: for you, everywhere) |
+| `/permissions` | Show the saved allow and deny rules |
+| `/help`, `/exit` | |
+
+`/fix` and `/review` are requests in so many words; "review the changes" means what is not committed, else what
+the branch has over the branch it came from, and with none the answer is that there is nothing to review.
+
+## Keys
+
+- **Esc** stops the turn at work. **Esc Esc** on an empty line lists the turns to go back to.
+- **Ctrl+B** sends the turn at work to the background: it goes on as an agent (↓ to see it), and the main agent
+  is free for your next message.
+- A message typed while the agent works goes to it, and is answered at its next step.
+
+## Agents in the background
+
+The agent can start agents of its own for parts of the work that do not depend on each other (four run at
+once), each on the model and effort you chose, each with its own connections to the MCP servers. A question one
+of them asks you is shown as that agent's.
+
+## Going back
+
+Before a turn changes a file, the file is kept as it was. `/rewind 3` puts back the files and the conversation
+of turns 3 on; `/rewind 3 code` only the files, `/rewind 3 chat` only the conversation. A change that failed is
+not undone, and a file changed through the shell is not one kleene kept: the agent changes files with its own
+tools for that reason.
+
+## Memory
+
+The agent keeps what is worth keeping with its `remember` tool, and you with `/remember`: a line for this
+project (`<project>/.kleene/memory/`), or with `--me` for you in every project (`~/.config/kleene/memory/`).
+Both are in every conversation's instructions. Asking to keep something is a change, so the gate judges it.
+
+## Commands of your own
+
+A markdown file in `<project>/.kleene/commands/` or `~/.config/kleene/commands/` is a command named after the
+file: `review-security.md` is `/review-security`. Its text is the request, with `$ARGUMENTS` replaced by what
+follows the command (or the arguments added after it). A first block names what it is for:
+
+```markdown
+---
+description: review for security issues
+---
+Review $ARGUMENTS for injection, secrets in code and unchecked input.
+```
+
+The project's command wins over yours of the same name.
+
+## The project's instructions
+
+`AGENTS.md`, `CLAUDE.md` and the files other agents read for the same purpose are put in the agent's
+instructions, with the files they import (`@path`), and followed as your rules. `~/.config/kleene/AGENTS.md`
+holds yours for every project.
+
+## Nobody at the screen
+
+`kleene run '<request>'` does one request and prints what it did (`--json`: each event a JSON line; `--then`:
+a further message after the turn ends). With nobody to ask, the agent does not stop to ask: it takes the reading
+the words support and says it, and a step that needs your yes (a push your rules do not allow) is not done and
+is said as not done.

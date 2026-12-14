@@ -1,6 +1,6 @@
 # 0013: A simple agent core, and the workflows apart
 
-Status: accepted
+Status: superseded by [0014](0014-no-workflows-the-agent-alone.md)
 Date: 2026-12-14
 
 ## Context

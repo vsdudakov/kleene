@@ -19,7 +19,7 @@ pub struct Question {
     pub publication: bool,
     /// The agent that asks: 0 for the main agent, a background agent's number.
     pub agent: u32,
-    /// A question answered in words (a workflow's question to the person), not a yes or a no: the words come back as
+    /// A question answered in words (an MCP server's question to the person), not a yes or a no: the words come back as
     /// [`Answer::No`]'s `say`.
     pub open: bool,
 }

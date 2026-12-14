@@ -5,8 +5,8 @@
 [![Docs](https://img.shields.io/badge/docs-vsdudakov.github.io%2Fkleene-2EC4B6.svg)](https://vsdudakov.github.io/kleene/)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 
-**A terminal agent for developers and 3D artists. It runs state machines instead of one loop, and you
-can talk to it by voice, so your hands stay on your work.**
+**A coding agent in the terminal, for developers and 3D artists, as Claude Code and Codex are, and you can
+talk to it by voice, so your hands stay on your work.**
 
 📖 **Documentation: [vsdudakov.github.io/kleene](https://vsdudakov.github.io/kleene/)**
 
@@ -21,62 +21,39 @@ kleene --model claude        # or codex, or a local model
 
 ## How it works
 
-1. You say what you want, typed or [by voice](#voice).
-2. The model picks a **workflow** for it.
-3. The workflow is a state machine: the model proposes, the engine runs the tools and the checks and
-   decides when the work is done.
-4. No workflow fits? kleene's general agent does it, with the same tools and the same gate.
+One agent, in one loop: you say what you want, typed or [by voice](#voice); the model reads, runs, edits and
+checks with kleene's tools until the work is done, and answers with what changed and how it was checked.
 
-## Workflows
+- **Its tools**: `read`, `edit`, `write`, `glob`, `grep`, `shell`, a task list, and agents of its own that work
+  in the background (four at once), each on the model and effort you chose.
+- **Its gate**: every change and command passes your rules (`allow` and `deny` in `settings.json`), your
+  hooks and the mode (ask, auto, plan, accept edits). A push or a post is asked about unless a rule of yours
+  allows it. Only your "no" or Esc stops the turn; a rule, a hook or nobody to ask refuses that one step, and the
+  agent says what it did not do.
+- **Other programs' tools**, over MCP: your servers, and kleene's own: [your browser](#your-browser) and
+  [an artist's tools](#an-artists-work).
+- **What it keeps**: the conversation (`/resume`), each turn's files (`/rewind`), a memory per project and one
+  of yours (`/remember`, `/memory`), and your own commands (`.kleene/commands/<name>.md`).
 
-### Developer
+## An artist's work
 
-| Workflow | What it does |
+3D models, textures, pictures, bakes, renders and Unity projects, with Blender and the files measured by
+kleene, not judged by the model. The agent first records a **brief**, the files the work must leave and what
+each must measure; then it makes them; then `asset_check` measures them and shows them, and what fails is
+corrected until every requirement holds.
+
+| Tools (`art__…`) | What they do |
 | --- | --- |
-| `fix` | Reproduces a bug, repairs it, runs the check, reviews its own change |
-| `implement` | Plans and builds a feature, a refactor, tests or docs, then checks and reviews |
-| `review` | Reviews a diff, a pull request or named code; reports findings, fixes nothing |
-| `spike` | Investigates a bug or explains code from evidence; changes nothing |
+| `model_facts`, `model_views` | A model's size in mm, triangles, faults; seen from its sides |
+| `blender`, `model_bake`, `model_render` | A script in Blender; maps baked; a still or a turnaround rendered |
+| `image_info`, `image_tile`, `image_compare` | A picture measured, repeated as a texture, compared |
+| `image_edit`, `image_atlas` | Resized, made seamless, a normal map, channels packed, an atlas |
+| `image_generate`, `image_cutout` | A picture made from words; a subject cut out |
+| `unity_check`, `unity_run` | A Unity project read as files; Unity run without its window |
+| `guide` | How each kind of work is done: a model, a bake, a render, a texture, a picture, Unity |
+| `asset_brief`, `asset_check`, `asset_restore` | What the work is accepted on; the work measured; a file put back |
 
-### 3D artist
-
-| Workflow | What it does |
-| --- | --- |
-| `model3d` | Builds a 3D model in Blender by sizes, references or photographs |
-| `optimize` | Makes a model lighter for an engine, keeping its size, outline and UVs |
-| `bake` | Bakes normals, colour, occlusion, roughness, metalness |
-| `render` | Renders stills, a turnaround or a fly-through video |
-| `texture` | Makes textures: seamless, with a normal map, packed into an atlas |
-| `picture` | Edits a picture: removes an object, cuts the background away, upscales |
-| `unity` | Works in a Unity project: assets, materials, prefabs, scenes, editor scripts |
-
-The harness, not the model, measures the result: triangles, sizes, UVs and pixels against a brief.
-
-### Services and general
-
-| Workflow | What it does |
-| --- | --- |
-| `git` | Git with the project's own `git`: commits, branches, worktrees, history |
-| `service` | Other services through your MCP servers |
-| `chat`, `explore` | An answer from the conversation; a question the repository answers |
-| `aside` | Speech the microphone heard that asks for nothing: ignored |
-| `agent` | Nothing fits: the general agent, with kleene's tools and gate |
-
-### They are files of yours
-
-The workflows kleene carries are in it. `kleene flows reset` writes them out to `~/.config/kleene/flows/`,
-one folder per category, for you to change:
-
-```text
-~/.config/kleene/flows/
-  developer/  artist/  services/  general/  prompts/
-```
-
-Edit a file to change a workflow, delete it to remove one, add a `.toml` to make your own (a new folder
-is a new category). No build. A file you left as it was written is not yours: each kleene, of whatever
-version, runs its own text of it, so two kleene running side by side never change each other's workflows.
-kleene itself never writes there. `kleene flows` lists them, `kleene flows reset` restores the originals.
-[Workflows guide →](https://vsdudakov.github.io/kleene/guides/workflows/)
+[An artist's work →](https://vsdudakov.github.io/kleene/guides/artist/)
 
 ## Your browser
 
@@ -107,7 +84,6 @@ are stressed and names are said is in `~/.config/kleene/speech.toml`, yours to e
 | Codex (the default) | `kleene --model codex` |
 | Your own model, behind an OpenAI-compatible API | `KLEENE_BASE_URL=http://127.0.0.1:18000/v1 KLEENE_MODEL=<name>` (OpenAI-compatible, with tool calling) |
 
-A model can be set per workflow in `settings.json`.
 [Models →](https://vsdudakov.github.io/kleene/guides/models/) ·
 [Configuration →](https://vsdudakov.github.io/kleene/guides/configuration/)
 
@@ -115,17 +91,14 @@ A model can be set per workflow in `settings.json`.
 
 ```sh
 kleene                                         # the terminal, in the current project
-kleene run 'Explain how authentication works'  # one request, the workflow chosen for it
-kleene fix --check 'cargo test -q' 'Fix the tax calculation'
-kleene review                                  # uncommitted changes, else the branch's diff
-kleene run --flow model3d 'A crate 1200 x 800 x 600 mm, under 2000 triangles: crate.glb'
-kleene run --flow agent 'Convert notes.txt to CSV'
+kleene run 'Explain how authentication works'  # one request, nobody at the screen
+kleene run --json --then 'and open a PR' 'Fix the tax calculation'
 kleene voice say 'The tests pass.' --out hello.wav
 ```
 
-In the terminal: `/help` for commands, `/model` to switch models, `/fix`, `/review`, `/model3d` and the
-others to name a workflow, `/agent` to skip them. Changes and commands go ahead without asking; start
-with `--ask` to be asked first.
+In the terminal: `/help` for commands, `/model` to switch models, `/fix` and `/review` as short requests,
+`/bg` for an agent in the background (Ctrl+B sends the turn at work there), `/rewind` (or Esc Esc) to go back to
+before a turn. Changes and commands go ahead without asking; start with `--ask` to be asked first.
 
 ## More
 
@@ -136,8 +109,8 @@ with `--ask` to be asked first.
 | [An artist's work](https://vsdudakov.github.io/kleene/guides/artist/) | What is measured, and the tools |
 | [MCP clients](https://vsdudakov.github.io/kleene/guides/mcp/) | Connecting services |
 | [Benchmarks](https://vsdudakov.github.io/kleene/guides/benchmarks/) | `kleene-bench`: coding and artist suites |
-| [Rust library](https://vsdudakov.github.io/kleene/guides/embedding/) | Embedding the engine, `kleene-core` |
-| [Architecture](https://vsdudakov.github.io/kleene/architecture/) | The state machines, with diagrams |
+| [Rust library](https://vsdudakov.github.io/kleene/guides/embedding/) | Embedding the agent core, `kleene-core` |
+| [Architecture](https://vsdudakov.github.io/kleene/architecture/) | The core, the gate, the MCP servers |
 
 ## Status
 
@@ -155,8 +128,8 @@ cargo test --workspace --locked
 | Directory | What is there |
 | --- | --- |
 | `crates/kleene` | The command line, the terminal, the voice |
-| `crates/kleene-core` | The engine: sessions, workflows, models, tools, checks |
-| `crates/kleene-core/flows` | The workflow templates, by category |
+| `crates/kleene-core` | The agent core: the chat, the loop, the tools, the gate, the MCP client, models |
+| `crates/kleene-art` | An artist's tools, served as `kleene art mcp` |
 | `crates/kleene-bench`, `bench/` | The bench and its suites |
 | `docs/` | The documentation site |
 
@@ -166,4 +139,4 @@ cargo test --workspace --locked
 
 [Apache License, Version 2.0](LICENSE).
 
-The name is the Kleene star: small steps repeated until a stopping condition holds.
+The name is the Kleene star: small steps repeated until the work is done.

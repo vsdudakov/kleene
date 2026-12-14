@@ -13,30 +13,26 @@ kleene
 ```
 
 Changes and commands in the project go ahead without asking (`--ask`, `"mode": "ask"` in the settings or
-`KLEENE_MODE=ask` to be asked first). A message is read by the model, which chooses a
-[workflow](../guides/workflows.md) for it; a request no workflow is for is done by
-[the general agent](../guides/workflows.md#no-workflow-fits-agent).
+`KLEENE_MODE=ask` to be asked first; a push, a pull request or a comment still asks unless a rule allows it). A
+message goes to one agent, which reads, edits and runs commands with kleene's tools until the work is done, and
+may start agents in the background for parts that do not depend on each other.
 
 ## Commands
 
 ```sh
 kleene                                       # interactive, current project
-kleene --root /path/to/project review         # uncommitted changes, else branch diff
-kleene fix --check 'cargo test -q' 'Fix the tax calculation'
-kleene run 'Explain how authentication works' # automatic workflow selection
-kleene implement --check 'cargo test -q' 'Add a --verbose flag'
-kleene run --flow review --json 'Review these changes'
+kleene --root /path/to/project               # another project
+kleene -c                                    # continue the most recent conversation
+kleene run 'Explain how authentication works' # headless: one turn, then exit
+kleene run --json 'Review the uncommitted changes'  # every event as a JSON line
 kleene run 'Explain the pricing code' --then 'Now fix the rounding there'  # one session, two turns
-kleene spike 'Find why import loses board settings'
-kleene git 'Commit the requested changes'
-kleene service 'Get recent error logs for the staging API'
 kleene --help
 ```
 
-Ordinary messages use `auto`. The model selects from a closed workflow schema;
-Kleene validates the choice before execution. This is not keyword routing.
-Explicit `/review`, `kleene review`, and `--flow` bypass selection. Questions
-about a previous result are answered from conversation without tools.
+`/fix` and `/review` are messages to the agent in so many words; a review,
+a fix, a commit or a question are all asked for in plain words, in the terminal
+or with `kleene run`. Your own commands are Markdown files in
+`.kleene/commands/` ([Configuration](../guides/configuration.md)).
 
 ## Terminal controls
 
@@ -52,7 +48,7 @@ The keys are Claude Code's.
 | ↑ ↓, Ctrl+P Ctrl+N | History (Ctrl+P first opens a collapsed paste) |
 | Ctrl+R | Search the history for the text typed; again for older |
 | Ctrl+O | Show latest reasoning; toggle expanded reasoning |
-| Ctrl+B | Send the running turn to the background |
+| Ctrl+B | Send the running turn to the background as an agent |
 | Ctrl+S | Stash the prompt; on an empty prompt, bring it back |
 | Ctrl+G | Edit the prompt in `$VISUAL` / `$EDITOR` |
 | Ctrl+K, Ctrl+U, Ctrl+W, Alt+D / Ctrl+Y | Cut to line end, line start, previous space, word end / paste back |
@@ -62,15 +58,10 @@ The keys are Claude Code's.
 | Ctrl+Z | Suspend (Unix); `fg` resumes |
 | Alt+P | Switch model |
 | Ctrl+C, Ctrl+D | Clear, interrupt or exit; Ctrl+D with text deletes forward |
-| `/resume`, `/rewind` | Resume a session or inspect previous turns |
-| `/effort max` | Set default effort; flow stages may override it |
+| `/resume`, `/rewind [n] [code\|chat]` | Resume a session, or go back to before a turn (its files, the conversation, or both) |
+| `/bg <task>`, `/agents` | Start an agent in the background; list the agents |
+| `/memory`, `/remember [--me] <text>` | Show the memory; keep a line for this project (`--me`: for you, in every project) |
+| `/permissions` | Show the saved allow and deny rules |
+| `/effort max` | Set the effort, for the agent and every agent it starts |
 | `/model` | List models and check connectivity |
 | `/voice` | Turn the voice on or off |
-
-## What a change must not leave behind
-
-Before a change is checked, the lines it added are looked over for what a
-pre-commit hook refuses: a private key or a token, a debugger's stop
-(`breakpoint()`, `debugger;`, `dbg!`), an unresolved merge mark, a line
-crediting an AI. What is found goes back to the model, twice at most, and is
-shown to you either way.

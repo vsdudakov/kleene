@@ -1194,8 +1194,8 @@ dependencies = [
  "clap",
  "cpal",
  "crossterm",
+ "kleene-art",
  "kleene-core",
- "kleene-flows",
  "ort",
  "pulldown-cmark",
  "regress",
@@ -1209,6 +1209,18 @@ dependencies = [
  "unicode-width",
  "ureq 2.12.1",
  "wasmtime",
+]
+
+[[package]]
+name = "kleene-art"
+version = "0.1.0"
+dependencies = [
+ "image",
+ "kleene-core",
+ "schemars",
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -1239,24 +1251,6 @@ dependencies = [
  "sha2",
  "tempfile",
  "thiserror 2.0.21",
- "tungstenite",
- "ureq 2.12.1",
-]
-
-[[package]]
-name = "kleene-flows"
-version = "0.1.0"
-dependencies = [
- "base64 0.22.1",
- "image",
- "regex",
- "schemars",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
- "thiserror 2.0.21",
- "toml",
  "tungstenite",
  "ureq 2.12.1",
 ]

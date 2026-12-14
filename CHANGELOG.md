@@ -3,6 +3,27 @@
 What changed for someone who uses kleene. Versions follow [semantic versioning](https://semver.org/);
 before 1.0 a minor version may change behaviour.
 
+## Unreleased
+
+### Removed
+
+- **The workflows.** `kleene-flows`, `kleene flows list|reset|mcp`, the `flows` folders, and the commands
+  `/spike`, `/implement`, `/git`, `/service`, `/run`, `/model3d`, `/texture`, `/picture`, `/optimize`, `/bake`,
+  `/render`, `/unity` are gone. On the bench they did not help: 85/98 with them, 86/98 without (49 tasks × 2,
+  −1 pp, 95% interval −7…+5), and the agent called one in 6 runs of 52 (ADR 0014). What the review workflow knew
+  is now the agent's: "the changes" with none is answered as nothing to review. A command of your own no longer
+  has a `flow:` line.
+
+### Changed
+
+- **An artist's work is the agent's, with the artist's tools** served by `kleene art mcp` (`art__…`; the
+  crate `kleene-art`): the brief first (`asset_brief`), the work, then `asset_check` measures it with Blender and
+  the files until every requirement holds. `KLEENE_NO_ART=1` leaves the tools out.
+- `/fix` and `/review` are requests to the agent in so many words.
+- A cherry-pick to release branches and moved tags are finished on the remote; `gh pr comment` that your rules
+  allow goes ahead after another way to post found nobody to ask; files are read, edited and written with
+  kleene's own tools, which `/rewind` can put back.
+
 ## 0.1.0
 
 ### Added

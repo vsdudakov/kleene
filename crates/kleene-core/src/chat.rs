@@ -60,7 +60,7 @@ pub struct Setup {
     pub sessions_dir: Option<PathBuf>,
     /// Where commands run sandboxed; `None`: as they are.
     pub sandbox: Option<Sandbox>,
-    /// MCP servers of the program's own (the browser, the workflows), beside the person's.
+    /// MCP servers of the program's own (the browser, the artist's tools), beside the person's.
     pub servers: Vec<Server>,
     /// Where the memory blocks are; `None` keeps no memory.
     pub memory: Option<MemoryDirs>,

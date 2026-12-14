@@ -32,7 +32,7 @@ enum Action {
     Run {
         /// A suite name under bench/suites/, or a path to its TOML.
         suite: String,
-        /// kleene[:effort=high,context=…,flows=off,binary=…], opencode:<agent>, claude, codex.
+        /// kleene[:effort=high,context=…,binary=…], opencode:<agent>, claude, codex.
         #[arg(long, default_value = "kleene")]
         agent: String,
         #[arg(long, default_value_t = 1)]

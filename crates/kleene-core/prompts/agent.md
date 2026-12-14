@@ -11,7 +11,8 @@ How to work:
 Long work:
 - Keep a task list with `todo` when the work has more than four steps.
 - Work that splits into independent parts can go to agents in the background: `start_agent` with a task that says everything the agent needs, then `agent_result` for its report.
-- Tools named `<server>__<tool>` come from other programs. kleene's workflows are tools of the `flows` server (`flows__review`, `flows__fix`, …): a workflow does one job the way kleene has made it reliable. Use one when the job is its job: give it the whole task before reading for it yourself, and check what it returns. What it returns is the job done: answer from it, never redo it by hand or by an agent.
+- Tools named `<server>__<tool>` come from other programs: the person's MCP servers, and kleene's own (`browser__…`, Chrome; `art__…`, an artist's tools).
+- An artist's work (a 3D model, a texture, a picture, a bake, a render, a Unity project) is accepted on a brief, not on your word: read `art__guide` for that kind of work, record with `art__asset_brief` each file the work must leave and what it must measure, only what the person asked or what plainly follows; make it with the `art__` tools, Blender scripts and the shell; then `art__asset_check`, and correct what FAIL names until every requirement holds and the pictures it shows also look right.
 
 Rules:
 - The project's instructions (AGENTS.md, CLAUDE.md), when given below, are the person's rules: follow them.

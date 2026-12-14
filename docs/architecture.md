@@ -1,192 +1,125 @@
-# Architecture and workflows
+# Architecture
 
-Kleene uses finite state machines to separate model proposals from execution,
-evidence and acceptance. The terminal renders events; it does not infer success
-from an assistant message. `done`, `stuck`, `failed` and `cancelled` remain distinct.
+kleene is one agent in one loop, as Claude Code and Codex are. The agent core, `kleene-core`, knows no
+terminal: a frontend (the terminal, `kleene run`, the voice, the bench) sends it commands and shows its
+events. Why it is this simple: [ADR 0013](https://github.com/vsdudakov/kleene/blob/main/docs/adr/0013-a-simple-agent-core-and-workflows-apart.md)
+and [ADR 0014](https://github.com/vsdudakov/kleene/blob/main/docs/adr/0014-no-workflows-the-agent-alone.md).
 
 ## Components
 
 ```mermaid
 flowchart TD
-    UI[CLI / terminal / embedding host] --> Session
-    Session --> Router[Closed-schema model classifier]
-    Router --> Workflow[Selected workflow]
-    Session -->|explicit command| Workflow
-    Workflow --> Task[Typed development coordinator]
-    Workflow --> Engine[TOML state machine]
-    Task --> Engine
-    Engine --> Gate[Tools and permission gate]
-    Gate --> Builtin[Source / edits / checks / experiments]
-    Gate --> MCP[Configured MCP clients]
-    Engine --> Agents[Scoped agents and isolated write units]
-    Agents --> Merge[Conflict and scope validation]
-    Merge --> Verify[Parent checks]
-    Task --> Journal[Snapshot-bound task artifacts]
-    Engine --> Report[Validated report / evidence]
-    Report --> History[Final result and status for follow-up]
+    UI[Terminal / kleene run / voice / bench] -->|commands| Chat
+    Chat -->|events| UI
+    Chat --> Agent[The main agent: one loop a turn]
+    Agent --> Model[Model: Claude Code, Codex, an OpenAI-compatible endpoint]
+    Agent --> Gate[Gate: rules, hooks, mode]
+    Gate --> Tools[read, edit, write, glob, grep, shell, todo, remember, fetch]
+    Gate --> MCP[MCP client]
+    MCP --> Browser[kleene browser mcp]
+    MCP --> Art[kleene art mcp]
+    MCP --> Yours[The person's servers]
+    Agent --> Agents[Agents in the background, four at once]
+    Agents --> Gate
 ```
 
-`kleene-core` receives `Config`, `Model`, `CodeIndex`, `ToolProvider` and `Io`.
-It has no terminal dependency. `Shared` owns common model/index/memory/leases;
-conversations and permissions belong to sessions. The binary owns environment
-and CLI parsing. The benchmark crate owns measurement, not workflow decisions.
+- **The chat** (`chat.rs`) is one conversation of the person's with the main agent: the system prompt (the
+  agent's instructions, the project's AGENTS.md or CLAUDE.md, the memory), the messages, what each turn changed.
+  `session.rs` runs it on a thread of its own, driven by `events::Command`s.
+- **The agent** (`agent.rs`) is the loop of one turn: ask the model, run the tool calls it makes (calls that do
+  not depend on each other together), give it the results, until it answers without a tool call.
+- **The model** (`model/`) is Claude Code or Codex run headless under the person's own login, or an
+  OpenAI-compatible endpoint with tool calling. Every agent runs on the model and effort the person chose.
 
-## Routing and commands
-
-Automatic requests use `choose_flow`, with the closed set `chat`, `review`,
-`spike`, `fix`, `implement`, `git`, `service`. One invalid classification can be
-repaired. Explicit commands bypass classification. Recent conversation resolves
-references; it does not authorize repeating a previous task. Final statuses and
-reports from both explicit and automatic runs are retained for follow-up answers.
-Automatic chat has no tools. Tool-capable chat remains an internal execution
-surface for scoped writing agents and explicit general-purpose use.
-
-The public commands are `/review`, `/spike`, `/fix`, `/implement`, `/git`,
-`/service`, with matching headless commands. `kleene mcp` is the separate MCP
-server entrypoint. `Session::flows()` lists public workflows; the library also
-contains the internal `self-review` stage and accepts project TOML overrides.
-
-## Review
+## A turn
 
 ```mermaid
-flowchart TD
-    Request --> Target{Target}
-    Target -->|existing logic| Discover[Find relevant entrypoints and contracts]
-    Discover --> Scope[Explicit file scope]
-    Target -->|changes| Diff[Local working tree / branch diff]
-    Scope --> Context[Source and dependency context]
-    Diff --> Context
-    Context --> Units[Whole review or per-file agents]
-    Units --> Candidates[Private candidates / disproof / missing evidence]
-    Candidates --> Validate[Structured report and source citations]
-    Validate --> Result[Confirmed findings and explicit limitations]
-    Target -->|GitHub PR URL| Remote[MCP: identity, base/head, full diff and pinned source]
-    Remote --> Evidence[Plan coverage and observed response citations]
-    Evidence --> Result
+sequenceDiagram
+    participant P as Person
+    participant C as Chat
+    participant A as Agent
+    participant G as Gate
+    participant T as Tool
+    P->>C: a message
+    C->>A: the turn
+    loop until the model answers without a tool call
+        A->>A: ask the model
+        A->>G: each tool call
+        G-->>P: ask, when the rules want it
+        G->>T: run it, or refuse the step
+        T-->>A: the result
+    end
+    A-->>C: the answer, the files the turn changed
+    C-->>P: events: tools, thoughts, the answer
 ```
 
-Discovery precedes local diff collection. A request to inspect a described
-process cannot be replaced by an unrelated dirty diff, and a clean branch does
-not terminate an existing-code review. Only an explicit changes-only scope can
-finish with an empty diff. Unresolved or unreadable scoped files stop the run.
-Omitted hunks cause splitting; an unfinished child cannot become a clean report.
+A message the person adds while the agent works is answered at its next step. Esc stops the turn; Ctrl+B sends
+the turn at work to the background, where it goes on as an agent and the main agent is free.
 
-Discovery is a distinct phase. New file paths measure its progress. Reading
-already covered lines at the same source revision does not create progress,
-even with different start/end arguments. A stalled discovery is asked to finalize
-its scope, then the review phase receives the source. Hashes invalidate line
-coverage when the file changes. The model still receives repeated excerpts when
-needed; they are explicitly marked as already inspected.
+## The gate
 
-A pull request named by its link is reviewed from its diff (`gh pr diff`) with the instruction files of its
-own repository at its base; when the request also asks for it, the validated report is posted as a comment
-through the permission gate, and a review that was not posted is not done
-([ADR 0008](adr/0008-a-review-posts-its-report-when-asked.md)).
+Every tool call is judged before it runs (`gate/`), in this order:
 
-PR review through a connected service uses the common MCP state machine with every model state read-only.
-It does not fetch a worktree or assume local source matches the PR.
-Evidence quotes refer to actual MCP replies; the model must explain revision,
-pagination and logical coverage. These checks establish provenance, not semantic
-proof of a finding. Missing required capabilities produce an incomplete result.
+1. Refused earlier this turn: a publication the person, a rule or a hook refused is not made another way.
+2. A deny rule of the person's: refused, whatever the mode.
+3. Plan mode: nothing that changes anything.
+4. A publication (a push, a pull request, a comment): allowed by a rule or an "always", else the person is
+   asked. With nobody to ask, it is not made; what a rule allows still goes.
+5. The mode: auto runs commands and changes; accept-edits runs changes; ask asks.
+6. An allow rule or an "always".
+7. The person.
 
-## Spike and service operations
+Only the person's bare "no" or Esc stops the turn. A rule, a hook or nobody to ask refuses the one step: the
+agent goes on and says what was not done. Rules are `Tool(pattern)`: `Shell(git push:*)`; a compound command
+is judged part by part, and git's own options (`-C`, `-c`, `--git-dir`) do not hide the subcommand.
 
-```mermaid
-flowchart LR
-    Plan[Discover tools and record plan] --> Inspect[Observe / invoke a tool]
-    Inspect --> Assess[Assess actual evidence]
-    Assess -->|next question| Inspect
-    Assess -->|spike experiment| Experiment[Private project copy]
-    Experiment --> Assess
-    Assess -->|all steps supported| Done
-    Assess -->|missing data / capability| Blocked[Stuck with reason]
-```
+## Tools
 
-`plan_work` records a concrete question and verifiable steps. `assess_result`
-references actual call IDs and exact output quotes. Every step needs evidence
-before `done`; failures cannot establish completion. `continue` requires a new
-observation, and `blocked` can explain missing input without inventing evidence.
-Call IDs reused by local providers are normalized before entering conversation.
+| Tool | What it does |
+| --- | --- |
+| `read` | A file, its lines numbered (a picture is shown to the model) |
+| `edit` | Replaces text copied exactly from the file |
+| `write` | Creates a new file |
+| `glob`, `grep` | Files by name; lines by pattern |
+| `shell` | A command in the project, with a timeout; in a sandbox with `--sandbox` |
+| `todo` | The task list of long work |
+| `remember` | A line kept in the memory: the project's, or the person's |
+| `fetch` | A web page |
+| `start_agent`, `agent_result` | An agent in the background; its report |
 
-Spike exposes source readers, read-only MCP tools and an experiment stage.
-Experiments use a private `ScratchCopy`, the common process runner and configured
-sandbox. Their edits are never merged. An exited assertion failure is evidence;
-a timeout or inability to start is incomplete. A source proof can replace an
-experiment when appropriate, with its execution limits stated in the report.
+Before a change, the file is kept as it was: `/rewind` puts back the files and the conversation of the turns
+from the one named on.
 
-Git is an application of `service`, not a second transport. Tools and schemas
-come from configured clients. Plans inspect repository/branch/index/diff, execute
-only the requested action, and verify its postcondition. A commit does not imply
-push. Completion after a mutation requires a successful independent MCP read.
-After an ambiguous failure, another mutation is refused until state is reconciled.
-Unknown tool effects are treated as potentially mutating.
+## MCP
 
-The stdio client follows `tools/list` cursors, preserves `structuredContent`,
-observes cancellation and per-call deadlines, and disconnects after a timeout.
-It does not replay requests. Repeated cursors and bounded-frame/catalog violations
-are explicit failures. Authentication and service configuration belong to the
-configured server; no endpoints or credentials are guessed by the host.
+The MCP client (`mcp/`) starts each server, lists its tools as `<server>__<tool>`, and answers a server's
+question (elicitation) by asking the person: yes or no, or in words. A tool the server marks read-only is
+judged as reading; every other as a command. Each background agent opens its own connections, so two agents
+never wait for one server.
 
-## Fix and implement
+kleene's own servers are this same program:
 
-```mermaid
-flowchart TD
-    Intake[Pin required project checks] --> Execute{Task}
-    Execute -->|fix| Red[Localize and accept a reproducing failure]
-    Red --> Repair[Repair while preserving the accepted check]
-    Execute -->|implement| Plan[Acceptance scenarios and dependency-aware units]
-    Plan --> Build[Implement and integrate scoped work]
-    Repair --> Verify[Run every accumulated check]
-    Build --> Verify
-    Verify --> Review[Self-review each changed file and its contracts]
-    Review -->|bug finding| Reproduce[Reproduce and repair the finding]
-    Reproduce --> Verify
-    Review -->|no remaining bugs| Accept[Accept the same verified and reviewed snapshot]
-```
+- `kleene browser mcp`: the person's Chrome, through the extension (`browser__open`, `browser__read`, …).
+- `kleene art mcp` (`crates/kleene-art`): an artist's tools. A piece of work is accepted on a brief
+  (`art__asset_brief`); `art__asset_check` measures the work against it with Blender and the files and shows it,
+  and the agent corrects what fails. [An artist's work →](guides/artist.md)
 
-The typed coordinator uses five subprocess contracts: `intake`, `implement`,
-`verify`, `self-review`, `repair-finding`. The implementation subprocess dispatches
-the appropriate model FSM. Child completion does not complete the parent.
-The original requirement, checks, findings and snapshots cross explicit artifact
-ports. Reproduction checks accumulate and cannot be replaced by a later repair.
+## What is kept
 
-`current.task` and `current.receipt` bind the outputs of the most recently
-executed subprocess. The compiler checks their availability on every incoming
-edge, including loops and failure edges. Runtime validation checks artifact type,
-trust and snapshot. A template cannot omit mandatory stages and still be accepted.
-Task artifacts are journaled under `.kleene/tasks/`.
+| | Where |
+| --- | --- |
+| Conversations | `<project>/.kleene/sessions/` (`/resume`, `--continue`) |
+| Memory | `~/.config/kleene/memory/` (the person's), `<project>/.kleene/memory/` (the project's) |
+| Commands of the person's | `<project>/.kleene/commands/`, `~/.config/kleene/commands/` |
+| Settings | `~/.config/kleene/settings.json`, the file `KLEENE_SETTINGS` names, `<project>/.kleene/settings.json` |
 
-Self-review visits every task file; code citations are checked against the current
-snapshot. Each edit invalidates previous verification/review. Final acceptance
-checks snapshot identity, required stages, the patch and unresolved findings.
-It does not rerun an unchanged passing verification solely because a read-only
-review finished. No commit or push occurs as an implementation side effect.
+`KLEENE_CONFIG_DIR` names another folder in place of `~/.config/kleene`. Two kleene on one computer share
+nothing but what the person keeps.
 
-## Agents
+## Quality
 
-The existing supervisor executes accepted units through the same engine. Read
-units inspect their assigned scope. Write units use private source copies,
-baseline identities, file scopes and write leases; the parent validates patches,
-resolves conflicts and verifies the combined tree. Overlapping writers are merged
-into one unit by the dependency planner. A failed child prevents successful sibling
-patches from being presented as completed task work.
-
-## Limits and quality
-
-- No aggregate token-spending ceiling and no whole-task/agent wall-clock deadline.
-- Context and individual response caps are still required by model capacity.
-- A configurable model-call limit prevents runaway work; typed development stages
-  share a parent call budget. Delegated agents also have per-run limits.
-- Individual shell/MCP calls and checks have configurable timeouts. Interrupts
-  propagate into subprocesses and experiments.
-- Repeated calls, overlapping source reads, stalled discovery, invalid schema
-  retries and repair without progress have distinct stopping/transition rules.
-- There is no silent twelve-file review cutoff or forced four-call self-review.
-
-CLI controls are `--max-model-calls`, `--tool-timeout` and `--check-timeout`.
-Their defaults are 128 calls, 120 seconds per tool, and 900 seconds per check.
-The host retains a transition guard; it is not evidence of successful completion.
-
-Scripted tests check contracts and adversarial transitions. They do not prove
-model reasoning quality. Real-model evaluation belongs on isolated inputs with
-known outcomes, as specified in [ADR 0006](https://github.com/vsdudakov/kleene/blob/main/docs/adr/0006-quality-is-measured-on-isolated-inputs.md).
+Scripted models test the loop, the gate, rewind, background agents and MCP. They do not show that a real model
+does the work well: that is measured on the bench, on isolated inputs with known outcomes, against a reference
+at the same model and concurrency
+([ADR 0006](https://github.com/vsdudakov/kleene/blob/main/docs/adr/0006-quality-is-measured-on-isolated-inputs.md),
+[Benchmarks](guides/benchmarks.md)).

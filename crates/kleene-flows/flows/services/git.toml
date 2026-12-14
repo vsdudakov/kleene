@@ -1,5 +1,0 @@
-# A Git action, done with the project's own git: built into kleene, this file says when it is chosen.
-name = "git"
-description = "a requested Git action with the project's own git: commit, push, branches, worktrees, history, undoing."
-intent = "operation"
-builtin = true

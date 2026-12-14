@@ -8,7 +8,7 @@ labels: bug
 
 **What you expected**
 
-**How to see it** (the request, the workflow it chose, the command line)
+**How to see it** (the request, the command line)
 
 **Where**
 
@@ -16,4 +16,4 @@ labels: bug
 - System: macOS / Linux / Windows
 - Model: an endpoint's model, `claude`, `codex`
 
-**The run's log**, if you can share it: `<project>/.kleene/logs/` (look it over first: it holds your code and prompts).
+**The conversation**, if you can share it: `<project>/.kleene/sessions/`, or the events of `kleene run --json` (look it over first: it holds your code and prompts).

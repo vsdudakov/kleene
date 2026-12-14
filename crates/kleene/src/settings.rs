@@ -1,13 +1,9 @@
 //! What kleene is set up with, built from the flags, the environment and the settings files: the chat's
-//! [`Setup`] for the core, and the workflows' configuration for their MCP server (`kleene flows mcp`).
+//! [`Setup`](kleene_core::chat::Setup) for the core, with kleene's own MCP servers (the artist's tools, the browser).
 //! This is the only place that reads the environment.
 
 use kleene_core::events::Mode;
 use kleene_core::model::Effort;
-use kleene_flows::budget::Budget;
-use kleene_flows::config::SplitConfig;
-use kleene_flows::memory::MemoryDirs;
-use kleene_flows::{Config, Endpoint, Limits};
 use std::path::{Path, PathBuf};
 
 pub const DEFAULT_BASE_URL: &str = "http://127.0.0.1:18000/v1";
@@ -27,9 +23,32 @@ pub struct Choices {
     pub web: bool,
 }
 
+/// A setting of the settings files, the later over the earlier (objects merged key by key).
+fn setting(files: &[PathBuf], key: &str) -> Option<serde_json::Value> {
+    let mut found: Option<serde_json::Value> = None;
+    for file in files {
+        let Ok(text) = std::fs::read_to_string(file) else { continue };
+        let Ok(serde_json::Value::Object(mut all)) = serde_json::from_str::<serde_json::Value>(&text) else { continue };
+        let Some(value) = all.remove(key) else { continue };
+        found = Some(match (found, value) {
+            (Some(serde_json::Value::Object(mut earlier)), serde_json::Value::Object(later)) => {
+                earlier.extend(later);
+                serde_json::Value::Object(earlier)
+            }
+            (_, value) => value,
+        });
+    }
+    found
+}
+
+/// A setting that is a name: text, not empty.
+fn named(files: &[PathBuf], key: &str) -> Option<String> {
+    setting(files, key).and_then(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from))
+}
+
 /// The settings files, the later over the earlier: the person's, the one
 /// `KLEENE_SETTINGS` names, the project's.
-fn files(root: &Path) -> Vec<PathBuf> {
+pub fn files(root: &Path) -> Vec<PathBuf> {
     [
         Some(config_dir().join("settings.json")),
         variable("SETTINGS").map(PathBuf::from),
@@ -43,75 +62,13 @@ fn files(root: &Path) -> Vec<PathBuf> {
 /// Whether changes and commands are asked about before they are made:
 /// `KLEENE_MODE=ask`, or `"mode": "ask"` in a settings file. Otherwise they go ahead.
 pub fn asks(root: &Path) -> bool {
-    let named = variable("MODE").or_else(|| kleene_flows::config::named(&files(root), "mode"));
+    let named = variable("MODE").or_else(|| named(&files(root), "mode"));
     named.is_some_and(|mode| mode.trim().eq_ignore_ascii_case("ask"))
 }
 
-/// The configuration the workflows' MCP server starts each call from: the person's settings and the project's,
-/// the model and the effort chosen (each call names the main agent's, which come first).
-pub fn flows_config(choices: &Choices) -> Config {
-    let home = std::env::var_os("HOME").map_or_else(|| PathBuf::from("."), PathBuf::from);
-    let root = choices.root.clone();
-    // `KLEENE_SETTINGS` names one more settings file, read after the user's
-    // and before the project's (which stays the one "don't ask again" writes to).
-    let settings_files = files(&root);
-    // The command line, then the environment, then the settings files, then the default.
-    let named = |flag: Option<String>, variable_name: &str, key: &str| {
-        flag.or_else(|| variable(variable_name))
-            .filter(|name| !name.trim().is_empty())
-            .or_else(|| kleene_flows::config::named(&settings_files, key))
-    };
-    let model = named(choices.model.clone(), "MODEL", "model").unwrap_or_else(|| DEFAULT_MODEL.into());
-    let reviewer = named(None, "REVIEWER", "reviewer");
-    Config {
-        general_agent: true,
-        without: Vec::new(),
-        languages: std::sync::Arc::new(kleene_flows::languages::Registry::default()),
-        endpoint: Endpoint { base_url: variable("BASE_URL").unwrap_or_else(|| DEFAULT_BASE_URL.into()), model },
-        effort: choices.effort.to_string().parse().unwrap_or(kleene_flows::model::Effort::Medium),
-        budget: Budget { context_tokens: choices.context_tokens, ..Budget::default() },
-        limits: Limits::default(),
-        memory: MemoryDirs { global: config_dir().join("memory"), project: root.join(".kleene/memory") },
-        flow_dirs: flow_dirs(&root),
-        runs_dir: Some(root.join(".kleene/runs")),
-        sessions_dir: Some(root.join(".kleene/sessions")),
-        command_dirs: command_dirs(&root),
-        settings_files,
-        check: None,
-        protect: Vec::new(),
-        mode: serde_json::from_value(serde_json::to_value(choices.mode).unwrap_or_default()).unwrap_or_default(),
-        instructions: kleene_flows::instructions::candidates(
-            &git_root(&root).unwrap_or_else(|| root.clone()),
-            &root,
-            Some(&config_dir().join("AGENTS.md")),
-        ),
-        max_agents: 4,
-        reviewer,
-        scratch_dir: Some(std::env::temp_dir().join(format!("kleene-samples-{}", std::process::id()))),
-        replay_reasoning: false,
-        web: choices.web,
-        samples: None,
-        sandbox: choices.sandbox.then(|| kleene_flows::sandbox::Sandbox {
-            writable: [
-                root.clone(),
-                home.join(".cargo"),
-                home.join(".npm"),
-                home.join("Library/Caches"),
-                home.join(".cache"),
-            ]
-            .into_iter()
-            .map(|p| p.canonicalize().unwrap_or(p))
-            .collect(),
-            network: choices.web,
-        }),
-        split: SplitConfig { enabled: false, ..SplitConfig::default() },
-        root,
-    }
-}
-
 /// The chat's setup for the core: the model and the effort the person chose, for the main agent and every agent;
-/// the person's settings and the project's instructions; and kleene's own MCP servers, the browser and the
-/// workflows, started from this very program.
+/// the person's settings and the project's instructions; and kleene's own MCP servers, the artist's tools and
+/// the browser, started from this very program.
 pub fn setup(choices: &Choices) -> kleene_core::chat::Setup {
     let home = std::env::var_os("HOME").map_or_else(|| PathBuf::from("."), PathBuf::from);
     let root = choices.root.clone();
@@ -119,7 +76,7 @@ pub fn setup(choices: &Choices) -> kleene_core::chat::Setup {
     let named = |flag: Option<String>, variable_name: &str, key: &str| {
         flag.or_else(|| variable(variable_name))
             .filter(|name| !name.trim().is_empty())
-            .or_else(|| kleene_flows::config::named(&settings_files, key))
+            .or_else(|| named(&settings_files, key))
     };
     let model = named(choices.model.clone(), "MODEL", "model").unwrap_or_else(|| DEFAULT_MODEL.into());
     let program = std::env::current_exe().map_or_else(|_| "kleene".into(), |p| p.to_string_lossy().into_owned());
@@ -130,19 +87,10 @@ pub fn setup(choices: &Choices) -> kleene_core::chat::Setup {
         timeout: Some(timeout),
         ..Default::default()
     };
-    // (A workflow may work for hours; the browser answers each call in a minute. `KLEENE_NO_FLOWS=1`: the agent
-    // without its workflows, as the bench measures them.)
+    // (Blender bakes and renders in minutes; the browser answers each call in a minute.)
     let mut servers = Vec::new();
-    if variable("NO_FLOWS").is_none_or(|v| v != "1") {
-        // (A workflow's commands are as fenced in as the agent's own: the same sandbox, the same network.)
-        let mut args = vec!["flows", "mcp"];
-        if choices.sandbox {
-            args.push("--sandbox");
-        }
-        if choices.web {
-            args.push("--web");
-        }
-        servers.push(own("flows", &args, 6 * 3600));
+    if variable("NO_ART").is_none_or(|v| v != "1") {
+        servers.push(own("art", &["art", "mcp"], 3600));
     }
     if variable("NO_BROWSER").is_none_or(|v| v != "1") {
         servers.push(own("browser", &["browser", "mcp"], 120));
@@ -255,7 +203,7 @@ const VOICE_TEMPLATES: &[(&str, &str)] =
     &[("voice.json", include_str!("../voices/default.json")), ("speech.toml", include_str!("../voices/speech.toml"))];
 
 /// The person's own folder of kleene: `~/.config/kleene`, or the one `KLEENE_CONFIG_DIR` names (a kleene that must
-/// not read the person's settings, memory and workflows, as the bench's).
+/// not read the person's settings, memory and commands, as the bench's).
 pub fn config_dir() -> PathBuf {
     match variable("CONFIG_DIR") {
         Some(dir) if !dir.trim().is_empty() => PathBuf::from(dir),
@@ -321,15 +269,6 @@ fn removed(dir: &Path, name: &str) -> bool {
 /// What `kleene voice reset` wrote, file by file.
 fn marks(dir: &Path) -> std::collections::BTreeMap<String, String> {
     std::fs::read_to_string(dir.join(VOICE_MARKS)).ok().and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default()
-}
-
-/// A person's own workflows: `~/.config/kleene/flows`.
-pub fn flows_dir() -> PathBuf {
-    config_dir().join("flows")
-}
-
-fn flow_dirs(root: &Path) -> Vec<PathBuf> {
-    vec![root.join(".kleene/flows"), config_dir().join("flows")]
 }
 
 /// Whether the terminal shows 24-bit colour, as `COLORTERM` says.

@@ -1,6 +1,6 @@
 # 0010: The general agent is the base, and a workflow is its helper that cannot stop the work
 
-Status: accepted
+Status: superseded by [0014](0014-no-workflows-the-agent-alone.md)
 Date: 2026-12-13
 
 ## Context

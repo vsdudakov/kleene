@@ -2,8 +2,7 @@
 //!
 //! Options (`kleene:effort=high,publish=ask`): `effort`, `context` (tokens), `temperature` and `structured` (a
 //! model profile), `publish` (`allow`, the default, lets the pushes and posts a task asks for go ahead; `ask`
-//! leaves them to nobody), `dictated` (the request as the voice sends it), `flows=off` (the agent without its
-//! workflows' MCP server, for their A/B), and `binary` (another kleene).
+//! leaves them to nobody), `dictated` (the request as the voice sends it), and `binary` (another kleene).
 
 use super::{AgentRun, Runner, prompt};
 use crate::record::Metrics;
@@ -15,7 +14,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-const KNOWN: &[&str] = &["effort", "context", "temperature", "structured", "publish", "dictated", "flows"];
+const KNOWN: &[&str] = &["effort", "context", "temperature", "structured", "publish", "dictated"];
 
 /// The publications a bench task may ask for: Claude Code and Codex are let make them in the bench
 /// (`--allowedTools Bash`, a writable sandbox), and kleene with nobody to ask refuses them otherwise.
@@ -57,9 +56,6 @@ fn check_options(options: &BTreeMap<String, String>) -> Result<()> {
     }
     if options.get("publish").is_some_and(|p| p != "ask" && p != "allow") {
         bail!("publish must be allow or ask");
-    }
-    if options.get("flows").is_some_and(|f| f != "on" && f != "off") {
-        bail!("flows must be on or off");
     }
     Ok(())
 }
@@ -163,13 +159,10 @@ impl Runner for Process {
         crate::workspace::build_environment(&mut cmd, dir);
         cmd.env("KLEENE_BASE_URL", base_url());
         // (A folder of kleene's own, empty, beside the copy: the run reads none of the person's settings, memory or
-        // workflows, and two runs share nothing.)
+        // commands, and two runs share nothing.)
         let config = dir.with_extension("config");
         let _ = std::fs::create_dir_all(&config);
         cmd.env("KLEENE_CONFIG_DIR", &config);
-        if self.options.get("flows").is_some_and(|f| f == "off") {
-            cmd.env("KLEENE_NO_FLOWS", "1");
-        }
         if let Some(settings) = settings_file(&self.options, &task.protect, dir) {
             cmd.env("KLEENE_SETTINGS", settings);
         }

@@ -3,7 +3,7 @@
 //! Each server the person names in their settings ([`servers`]) is started once for a chat, and each of its tools
 //! becomes a [`Tool`] named `<server>__<tool>`. Every agent of the chat has the same tools: the calls of two agents
 //! to one server take their turns. A call passes the gate like any other. While it works, the server
-//! may show its progress and ask the person ([`connection`]): kleene's own servers (the browser, the workflows) do.
+//! may show its progress and ask the person ([`connection`]): kleene's own servers may.
 //!
 //! How a server asks the person: an `elicitation/create` request with a `message`. kleene asks the question and
 //! answers `{"action": "accept", "content": {"answer": "yes" | "always" | "no", "say": "…"}}`, or

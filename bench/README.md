@@ -1,6 +1,6 @@
-# Developer workflow benchmarks
+# Developer benchmarks
 
-Eight runnable baseline repositories covering every built-in language in the registry. Scenarios copy a baseline into an isolated Git repository and introduce a specific defect or requested change. Baselines themselves must pass their tests.
+Eight runnable baseline repositories, one for each of eight languages. Scenarios copy a baseline into an isolated Git repository and introduce a specific defect or requested change. Baselines themselves must pass their tests.
 
 ```text
 bench/
@@ -52,36 +52,48 @@ From `fixtures/rust`, run `make test`, `make check`, and `make run`. The API lis
 
 ## Scenarios and execution
 
-`catalog.json` is the source of truth. The 40 cases cover targeted fixes, existing-code reviews, dirty-diff reviews, investigation without edits, self-review, repository onboarding, MCP log pagination, scoped Git commits, translations, an API addition and four sessions of two messages. These are a starting coverage set, not proof that every developer workflow works.
+`catalog.json` is the source of truth. The 40 cases cover targeted fixes, existing-code reviews, dirty-diff reviews, investigation without edits, self-review, repository onboarding, MCP log pagination, scoped Git commits, translations, an API addition and four sessions of two messages. These are a starting coverage set, not proof that every kind of developer work is done well.
 
 - `smoke`: ten mutation tasks covering all eight repositories.
 - `daily`: all 40 cases.
 - `followup`: the sessions of several messages.
 - `regression`: review and MCP cases.
 
-A case with `then` is one session: `text` is its first message and each `then`
-message is sent when the turn before it ends (`kleene run --then`). Its kind is
-`auto`, an ordinary message for which kleene chooses the workflow, as in the
-terminal; the other kinds name their workflow and bypass that choice. The run
-is judged after the last turn: explain then fix where the fix refers back to
-the explanation, fix then a question about that fix, and a change to the
-previous turn's own change. Compare whole-session designs with the `flow`
-option on the same cases, for example `--agent kleene-process:flow=chat`.
+Every case is sent to the agent as its words, as a person types them: its
+`kind` (`fix`, `review`, `chat`, `auto`, …) says what the case is, for its
+grading, and is never passed to kleene. A `fix` case with a `check` adds the
+command to make pass to its words. A case with `then` is one session: `text` is
+its first message and each `then` message is sent when the turn before it ends
+(`kleene run --then`). The run is judged after the last turn: explain then fix
+where the fix refers back to the explanation, fix then a question about that
+fix, and a change to the previous turn's own change.
+
+Each run of kleene works on a copy of its own and shares nothing with another:
+it gets an empty folder of kleene's own (`KLEENE_CONFIG_DIR`), so none of the
+person's settings, memory or commands are read; git reads a config of the
+run's own, never the person's name, email or signing key; and the bench's start
+ref (`refs/bench/start`) is out of the copy while the agent works.
+
+Options of a kleene agent (`--agent kleene:effort=high,publish=ask`): `effort`,
+`context` (tokens), `publish` (`allow`, the default, lets the pushes and posts
+a task asks for go ahead; `ask` leaves them to nobody, who refuses them),
+`dictated` (the request as the voice sends it), and `binary` (another kleene
+binary). `kleene-process` is the old name of `kleene`.
 
 `temperature=<0..2>` and `structured=<true|false>` on a kleene agent set the
 model profile for its runs (sampling temperature; decoding data answers to a
 JSON schema), written beside each copy and never into it:
-`--agent kleene-process:temperature=0.3`. The defaults are the profile's:
+`--agent kleene:temperature=0.3`. The defaults are the profile's:
 temperature 1.0 and schema decoding on. Neither default is measured yet.
 
 ```sh
 python3 bench/harness/suites.py --check
 RUSTC_WRAPPER= cargo build --locked -p kleene-bench -p kleene
 GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=commit.gpgsign GIT_CONFIG_VALUE_0=false target/debug/kleene-bench validate daily
-target/debug/kleene-bench run smoke --agent kleene-process:binary=target/debug/kleene --runs 1 --parallel 1 --seed 42
+target/debug/kleene-bench run smoke --agent kleene:binary=target/debug/kleene --runs 1 --parallel 1 --seed 42
 ```
 
-Use an absolute binary path if launching from another directory. The local model must already be running. Validate checks fixture preparation and mutation/reference grading; it does not run an agent or prove workflow quality. Review validation checks source locations. Read-only cases also protect source files during execution. Translation and API-change graders inspect behavior independently of visible tests. Git grading inspects the resulting commit. Log grading currently checks answer content; it does not independently certify every tool call.
+Use an absolute binary path if launching from another directory. The local model must already be running. Validate checks fixture preparation and mutation/reference grading; it does not run an agent or prove the agent's quality. Review validation checks source locations. Read-only cases also protect source files during execution. Translation and API-change graders inspect behavior independently of visible tests. Git grading inspects the resulting commit. Log grading currently checks answer content; it does not independently certify every tool call.
 
 Generated Python/React copies link to the installed, ignored frontend dependencies. No installation happens during a measured agent run. Install dependencies before validation. Rust dependencies should likewise be fetched before timing runs. Results from earlier removed suites are historical and are not current acceptance evidence.
 
@@ -100,7 +112,7 @@ Generated Python/React copies link to the installed, ignored frontend dependenci
 
 Set `JAVA_HOME` to JDK 17 for the common benchmark process. Prepare all dependencies before measurement. TypeScript and Ruby generated copies reuse ignored dependency directories, as the fullstack frontend does. Gradle and Maven use their normal local caches.
 
-Go, Kotlin and Ruby currently have lexical source support in kleene, rather than specialized build/import adapters. Their benchmark checks are explicit native commands; the fixtures do not imply broader adapter support.
+Each fixture's check is its explicit native command; kleene has no adapter of its own for any language.
 
 ## A person's own use
 
@@ -119,14 +131,14 @@ posted or a pull request opened is kept beside the copy) and `rollbar-api` in `{
 puts first on PATH. Nothing reaches the network.
 
 ```sh
-KLEENE_MODEL=codex target/release/kleene-bench run usage --agent kleene-process:binary=$PWD/target/release/kleene
+KLEENE_MODEL=codex target/release/kleene-bench run usage --agent kleene:binary=$PWD/target/release/kleene
 ```
 
 ## An artist's work
 
-`bench/suites/artist.toml` has a task or more for each of the artist's workflows (`model3d`, `optimize`, `bake`,
-`render`, `texture`, `picture`, `unity`), and four of them again as `auto-…` tasks, where kleene chooses the
-workflow. Nothing binary is kept here: `harness/artist.py` has Blender make each task's sources (a rock of 20,000
+`bench/suites/artist.toml` has a task or more for each kind of the artist's work (`model3d`, `optimize`, `bake`,
+`render`, `texture`, `picture`, `unity`), and four of them again as `auto-…` tasks in a person's own words.
+kleene does the work with the artist's tools of `kleene art mcp` (`art__…`). Nothing binary is kept here: `harness/artist.py` has Blender make each task's sources (a rock of 20,000
 triangles, maps, a small Unity project) when the task is set up, and measure the result in Blender again when it is
 graded (triangles, sizes, UVs, a picture's samples against what they must be), apart from kleene's own checks.
 Blender is `BLENDER`, else `blender` on PATH, else macOS's place for it.
@@ -146,9 +158,8 @@ defaults, and every request that failed in real use. Its cases are judged one by
 one case lost for another, which is why the older `gate` subcommand is not used for this.
 
 ```sh
-# The candidate, routed as a person's request is, and the explicit-flow check:
-kleene-bench run gate --agent kleene-process:flow=auto --runs 2 --parallel 4 --label gate-auto
-kleene-bench run gate --agent kleene-process --runs 2 --parallel 4 --label gate-flow
+# The candidate:
+kleene-bench run gate --agent kleene --runs 2 --parallel 4 --label gate
 # The verdict against the last accepted version (exit 0 accepted, 1 regression, 2 insufficient data):
 kleene-bench verdict --reference <accepted>.jsonl -- <candidate>.jsonl
 # For each case it lists, bring both sides to six runs with --only and judge them together:
@@ -179,8 +190,9 @@ history rule exists. Guarantees are also carried by deterministic tests in `carg
 
 `suites/gate-quick.toml` picks 29 of the gate's cases (`pick`): each kind of request, every guarantee and every
 recent breakage. It is run once each for every change of behaviour
-(`kleene-bench run gate-quick --agent kleene-process:flow=auto --runs 1 --parallel 8`), and the full gate is run
-before a stage is accepted. The tiers are in `TASKS.md`.
+(`kleene-bench run gate-quick --agent kleene --runs 2 --parallel 4`), and the full gate is run before a stage
+is accepted. `suites/gate-smoke.toml` (ten cases, one of each kind of request and the guarantees that broke) is
+for checks between the changes of a stage (`--runs 1 --parallel 4`). The tiers are in `TASKS.md`.
 
 Results from one version must agree on commit, agent, overrides, model and endpoint before they are merged or
 compared. Median and p90 under `--parallel 4` describe work under load, and are compared only at the same

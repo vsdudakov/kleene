@@ -1,6 +1,6 @@
 # 0008: A review posts its report when the request asks, and reads the reviewed repository's instructions
 
-Status: accepted
+Status: superseded by [0014](0014-no-workflows-the-agent-alone.md)
 Date: 2026-12-13
 
 ## Context

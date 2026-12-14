@@ -30,16 +30,13 @@ kleene --model codex             # Codex's default; codex:<model> names one
 ```
 
 `/model claude:sonnet` switches in a running terminal. The agent is used as a
-model only: its own tools, settings, hooks and MCP servers are left out, the
-workflow step's tools are offered to it, and a call it makes is read from its
-output and run by Kleene's engine under Kleene's permissions. Each call sends
-the conversation again as a transcript, so it costs the agent's allowance like
-any use of it. Codex reports no token count for a reply that calls tools, and
-neither agent takes a reply limit: `max_tokens` is not applied. Scripted tests
-cover the agents' recorded output; `cargo test -p kleene-core --test agents_live
--- --ignored` asks the agents themselves.
-
-
+model only: its own tools, settings, hooks and MCP servers are left out,
+kleene's tools are offered to it, and a call it makes is read from its output
+and run by kleene under kleene's permissions. Each call sends the conversation
+again as a transcript, so it costs the agent's allowance like any use of it.
+Codex reports no token count for a reply that calls tools, and neither agent
+takes a reply limit: `max_tokens` is not applied. Scripted tests cover the
+agents' recorded output.
 
 ## Pictures
 
@@ -52,10 +49,6 @@ the last eight pictures of a conversation go with a request.
 
 ## Agents in parallel
 
-A large piece of work is handed out to agents that run at once (`--agents N` is how many; `--no-split` keeps
-everything in one). When that happens depends on the model:
-
-| Model | Given agents of their own for |
-| --- | --- |
-| A served model | Any two independent parts, any review of more than a few files: its context is small and its server answers many at once |
-| Claude Code, Codex | A review of 15 files and more, a task of four parts and more: each agent is a program that reads the project again |
+The agent may start agents in the background for parts of the work that do not depend on each other
+(`start_agent`, and `agent_result` for what one found); you can too, with `/bg <task>` or Ctrl+B on the turn at
+work. At most four work at once, each on the model and effort chosen for the main agent; `/agents` lists them.

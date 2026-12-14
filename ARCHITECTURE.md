@@ -1,76 +1,45 @@
 # Implementation reference
 
-The current process diagrams and completion rules are in
-[docs/architecture.md](docs/architecture.md). Decisions and retired designs are
-recorded in [the ADR index](docs/adr/README.md).
+How kleene works now is in [docs/architecture.md](docs/architecture.md); why, in
+[the ADR index](docs/adr/README.md) (the current shape: [ADR 0013](docs/adr/0013-a-simple-agent-core-and-workflows-apart.md)
+and [ADR 0014](docs/adr/0014-no-workflows-the-agent-alone.md)).
 
 ## Source map
 
 | Location | Responsibility |
 | --- | --- |
-| `crates/kleene/src/main.rs`, `settings.rs` | CLI, configuration and environment |
-| `crates/kleene/src/ui/` | Terminal rendering, input, commands, agent views |
-| `crates/kleene/src/headless.rs` | Text/JSON event consumers |
-| `crates/kleene-core/src/session/` | Routing, history, task coordinator and isolated units |
-| `crates/kleene-core/src/flow/` | TOML compilation, ordered rules, facts, stage policy |
-| `crates/kleene-core/src/subprocess/` | Artifact contracts, composable FSMs and executor adapters |
-| `crates/kleene-core/src/engine/` | Model/harness steps, gates, checks, review finalization |
-| `crates/kleene-core/src/artifacts/` | Snapshots, checks, findings, receipts and journals |
-| `crates/kleene-core/src/tools/` | Offered schemas, provider dispatch, source coverage and experiments |
-| `crates/kleene-core/src/mcp/` | MCP stdio client and Kleene's MCP server |
-| `crates/kleene-core/src/split/`, `agents.rs` | Dependency planning and agent supervision |
-| `crates/kleene-core/src/workspace/` | Private copies, scoped patches, publication conflicts |
-| `crates/kleene-core/src/model/` | Model abstraction, HTTP/stream parsing, profiles and call budgets |
-| `crates/kleene-core/src/process/` | Process groups, cancellation, deadlines and literal probes |
-| `crates/kleene-bench/` | Measurements on isolated fixtures |
+| `crates/kleene/src/main.rs`, `settings.rs` | The command line; the only place that reads the environment and the settings files |
+| `crates/kleene/src/ui/` | The terminal: input, slash commands, the main agent's and the background agents' views |
+| `crates/kleene/src/headless.rs`, `render.rs` | `kleene run`: events as text or JSON lines |
+| `crates/kleene/src/voice/` | Hearing (whisper.cpp), speaking, the spoken turn |
+| `crates/kleene/src/browser.rs` | `kleene browser mcp`: Chrome, through the extension |
+| `crates/kleene/src/commands.rs` | The person's own commands (`.kleene/commands/<name>.md`) |
+| `crates/kleene-core/src/chat.rs`, `session.rs` | One conversation with the main agent; on a thread of its own, driven by commands |
+| `crates/kleene-core/src/agent.rs`, `conversation.rs` | The loop of one turn; its messages |
+| `crates/kleene-core/src/agents.rs` | Agents in the background (four at once) |
+| `crates/kleene-core/src/tools/` | `read`, `edit`, `write`, `glob`, `grep`, `shell`, `todo`, `remember`, `fetch` |
+| `crates/kleene-core/src/gate/` | Rules, hooks, modes, publications, refusals for the turn |
+| `crates/kleene-core/src/mcp/` | The MCP client: servers, tools, elicitation answered by the person |
+| `crates/kleene-core/src/model/` | Claude Code, Codex, OpenAI-compatible endpoints; pictures |
+| `crates/kleene-core/src/memory.rs` | The memory blocks: the person's and the project's |
+| `crates/kleene-core/prompts/agent.md` | The agent's instructions |
+| `crates/kleene-art/` | `kleene art mcp`: an artist's tools and the brief |
+| `crates/kleene-bench/`, `bench/` | Measurements on isolated fixtures |
 
-## Extending the system
+## Extending
 
-A model implements `Model`; a source index implements `CodeIndex`; a tool provider
-implements `ToolProvider`; a frontend implements `Io`. Side effects stay behind
-these boundaries. All frontends use the same events and permission gates.
+- A model implements `model::Model`.
+- A tool implements `tools::Tool`; its `Spec` says its effect (observe, change, execute), which the gate judges.
+- A frontend implements `frontend::Frontend`, or drives a session (`session::spawn`, a `Handle`) with `events::Command`s and shows
+  its `events::Event`s.
+- A capability of another program is an MCP server, the person's (`mcp` in `settings.json`) or kleene's own.
 
-New service clients belong in MCP configuration, not in workflow-specific shell
-adapters. Tool schemas and effects are discovered from the client. The `service`
-FSM verifies execution through actual responses; Git supplies the first concrete
-process policy. Providers without read-only annotations cannot be used for remote
-review or as independent postcondition readers.
-
-Project TOML flows override built-ins through `Config.flow_dirs`. Compilation
-rejects unknown tools/fragments, unreachable states and invalid transitions.
-The public workflow surface is deliberately small: review, spike, fix, implement,
-git, service and conversation. Internal stages are not compatibility aliases for
-the retired catalog.
-
-Typed templates can compose the development subprocesses. Bindings are
-`input.port`, `state.port`, or `current.port`. `current` is replaced by each step's
-actual output port set; omitted outputs do not survive from a previous iteration.
-Compilation performs incoming-path intersection; execution validates types, trust
-and snapshot identity again. `subprocess_backends` may bind registered adapters
-without weakening those contracts.
-
-## Evidence and state
-
-The engine owns the journal and terminal status. A model's `Outcome: done` marker
-cannot substitute for a passing check, structured review or observed service
-postcondition. Review drafts remain private until finalization. Workflow results,
-including incompleteness, are recorded in conversation for follow-up questions.
-
-Source progress uses canonical paths, content revisions and merged line ranges.
-Discovery measures new paths independently of code inspection. Compaction may
-remove old text from the model window; a repeated read still returns its excerpt
-but does not reset the progress guard. Edits invalidate coverage by content hash.
-
-Source copies and patches preserve user changes. A writing agent cannot publish
-outside its assigned scope. The parent validates the combined result and retains
-accepted checks through every repair. A timed-out MCP write has unknown external
-effect and requires reconciliation; no automatic retry is performed.
+A new behaviour comes as a tool or a rule of the prompt, measured on the bench against a reference (ADR 0014),
+never as a second engine.
 
 ## Tests
 
-`cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --locked --
--D warnings`, and `cargo test --workspace --locked` are the repository checks.
-Tests cover schema and snapshot contracts, tool gates, source-range loops, private
-experiments, MCP pagination/timeouts/verification, parent repair cycles and report
-provenance. Real-model success is measured separately, never inferred from a
-scripted model returning the desired report.
+`cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, and
+`cargo test --workspace --locked` are the repository checks. Scripted models test the loop, the gate, rewind,
+background agents and MCP; whether a real model does the work well is measured on the bench, never inferred
+from a scripted one.

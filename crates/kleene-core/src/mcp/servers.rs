@@ -15,7 +15,7 @@ pub struct Server {
     pub url: Option<String>,
     /// Headers sent with every request to `url`.
     pub headers: Vec<(String, String)>,
-    /// How long one call may take, in seconds (`"timeout"`): a workflow takes long.
+    /// How long one call may take, in seconds (`"timeout"`): a bake or a render takes minutes.
     pub timeout: Option<u64>,
 }
 

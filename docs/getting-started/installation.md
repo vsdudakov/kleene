@@ -73,12 +73,13 @@ cd /path/to/your/project
 kleene
 ```
 
-kleene writes nothing to `~/.config/kleene/` by itself. To change its templates, write them out there:
-`kleene flows reset` and `kleene voice reset`. A file you change is yours from then on:
+kleene writes nothing to `~/.config/kleene/` by itself (`KLEENE_CONFIG_DIR` names another folder). To change the
+voice, write its templates out there with `kleene voice reset`; a file you change is yours from then on:
 
 | Written | What it is |
 | --- | --- |
-| `flows/` | The [workflows](../guides/workflows.md), by category, and their prompts |
 | `voice.json`, `speech.toml` | The [voice](../guides/voice.md) and its rules of how words are said |
 
-A project's own state (sessions, memory, logs) is kept in `<project>/.kleene/`.
+What you put there yourself is read too: `settings.json`, `AGENTS.md`, your own commands in `commands/`, and the
+memory kept for you in every project (`memory/`). A project's own state (sessions, memory) is kept in
+`<project>/.kleene/`.

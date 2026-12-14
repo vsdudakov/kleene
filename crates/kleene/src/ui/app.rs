@@ -93,13 +93,13 @@ pub struct App {
     /// The model in use, as the session last said.
     model: String,
     /// The person's own commands: markdown in `.kleene/commands` and their kleene folder's `commands`.
-    custom: Vec<kleene_flows::commands::CustomCommand>,
+    custom: Vec<crate::commands::CustomCommand>,
 }
 
 impl App {
     pub fn new(agents: Agents, live: Live, mode: Mode, effort: Effort, root: std::path::PathBuf) -> App {
         let main = MAIN_ID;
-        let custom = kleene_flows::commands::load(&crate::settings::command_dirs(&root));
+        let custom = crate::commands::load(&crate::settings::command_dirs(&root));
         App {
             agents,
             ui: HashMap::new(),
@@ -794,16 +794,11 @@ impl App {
         Ok(())
     }
 
-    /// A typed `/name args` as the message of the person's own command `name`: its text, or the workflow its
-    /// `flow:` line names on that text.
+    /// A typed `/name args` as the message of the person's own command `name`.
     fn custom_command(&self, text: &str) -> Option<Command> {
         let rest = text.trim().strip_prefix('/')?;
         let (name, args) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
-        let c = self.custom.iter().find(|c| c.name == name)?;
-        let task = match c.flow.as_str() {
-            "chat" | "agent" | "auto" => c.task(args),
-            flow => slash::workflow(flow, &c.task(args)),
-        };
+        let task = self.custom.iter().find(|c| c.name == name)?.task(args);
         Some(Command::Start { task })
     }
 
@@ -1212,7 +1207,7 @@ mod tests {
     }
 
     #[test]
-    fn a_workflow_command_waits_for_the_current_turn() {
+    fn a_command_waits_for_the_current_turn() {
         let tmp = tempfile::tempdir().unwrap();
         let mut app = app(tmp.path());
         app.here().busy = Some(Busy::new());

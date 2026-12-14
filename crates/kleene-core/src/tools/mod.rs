@@ -129,11 +129,11 @@ pub struct Place {
     pub interrupt: Interrupt,
     /// How much of a result the model is shown.
     pub budget: Budget,
-    /// The model and the effort of the agent that calls: what a tool that asks a model itself (a workflow) uses,
+    /// The model and the effort of the agent that calls: what a tool that asks a model itself uses,
     /// unless the person's settings name others for it.
     pub model: String,
     pub effort: Effort,
-    /// The person's own words this turn answers (a background agent's: its task): what a workflow is also given,
+    /// The person's own words this turn answers (a background agent's: its task): what a server's tool is also given,
     /// for what the caller's summary of it may leave out (a pull request's link).
     pub request: String,
 }

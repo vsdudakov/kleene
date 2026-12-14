@@ -1,5 +1,5 @@
-//! Slash commands: what they are, and what a typed one asks for. A workflow's command (`/fix`, `/review`, …)
-//! is a message that asks the agent to run that workflow, which is its tool `flows__<name>` (ADR 0013).
+//! Slash commands: what they are, and what a typed one asks for. `/fix` and `/review` are messages to the agent
+//! in so many words; the rest change the chat itself.
 
 use super::core::Command;
 use kleene_core::model::Effort;
@@ -12,43 +12,11 @@ pub struct Slash {
 
 pub const COMMANDS: &[Slash] = &[
     Slash { name: "/fix", args: "[task]", about: "run the check and fix what fails" },
-    Slash { name: "/review", args: "[description | PR | --base ref]", about: "review changes or described code" },
-    Slash { name: "/spike", args: "<description>", about: "investigate a bug with evidence and experiments" },
     Slash {
-        name: "/model3d",
-        args: "<description>",
-        about: "build a 3D model in Blender by sizes, references or photos",
+        name: "/review",
+        args: "[description | PR | --base ref]",
+        about: "review the changes, a pull request or code",
     },
-    Slash {
-        name: "/texture",
-        args: "<description>",
-        about: "make a texture: generated, seamless, a normal map, an atlas",
-    },
-    Slash {
-        name: "/optimize",
-        args: "<description>",
-        about: "make a 3D model lighter for an engine, keeping its shape and UVs",
-    },
-    Slash {
-        name: "/bake",
-        args: "<description>",
-        about: "bake maps for a model: normals, colour, occlusion; or bake again",
-    },
-    Slash {
-        name: "/render",
-        args: "<description>",
-        about: "render a model or scene: stills, light, a turnaround or fly-through",
-    },
-    Slash {
-        name: "/unity",
-        args: "<description>",
-        about: "work in a Unity project: assets, materials, prefabs, scripts, errors",
-    },
-    Slash { name: "/picture", args: "<description>", about: "work on a picture: remove an object, cut out, upscale" },
-    Slash { name: "/implement", args: "<description>", about: "implement, verify and self-review a feature" },
-    Slash { name: "/git", args: "<request>", about: "perform a Git operation through MCP" },
-    Slash { name: "/service", args: "<request>", about: "query or operate a connected MCP service" },
-    Slash { name: "/run", args: "<workflow> <task>", about: "run another workflow" },
     Slash {
         name: "/bg",
         args: "<task>",
@@ -61,7 +29,7 @@ pub const COMMANDS: &[Slash] = &[
     Slash {
         name: "/effort",
         args: "<none|minimal|low|medium|high|xhigh|max>",
-        about: "the effort, for the agent and its workflows",
+        about: "the effort, for the agent and every agent it starts",
     },
     Slash { name: "/model", args: "[name]", about: "show the models, or switch" },
     Slash { name: "/voice", args: "", about: "talk instead of typing: turns the voice on or off" },
@@ -74,23 +42,6 @@ pub const COMMANDS: &[Slash] = &[
     Slash { name: "/permissions", args: "", about: "show the saved allow and deny rules" },
     Slash { name: "/help", args: "", about: "commands and shortcuts" },
     Slash { name: "/exit", args: "", about: "leave" },
-];
-
-/// The workflows a command of their own name runs.
-const WORKFLOWS: &[&str] = &[
-    "fix",
-    "review",
-    "spike",
-    "implement",
-    "git",
-    "service",
-    "model3d",
-    "texture",
-    "picture",
-    "optimize",
-    "bake",
-    "render",
-    "unity",
 ];
 
 #[derive(Debug, PartialEq, Eq)]
@@ -121,11 +72,6 @@ pub fn matching(typed: &str) -> Vec<&'static Slash> {
     COMMANDS.iter().filter(|c| c.name.starts_with(word)).collect()
 }
 
-/// The message that asks the agent to run workflow `flow` on `task`.
-pub fn workflow(flow: &str, task: &str) -> String {
-    format!("Run the {flow} workflow (the tool flows__{flow}) with this task, as it is: {task}")
-}
-
 /// A typed line as a command; `None` when it is a message.
 pub fn parse(text: &str) -> Option<Parsed> {
     let text = text.trim();
@@ -133,26 +79,20 @@ pub fn parse(text: &str) -> Option<Parsed> {
         return None;
     }
     let (name, rest) = text.split_once(char::is_whitespace).map_or((text, ""), |(n, r)| (n, r.trim()));
-    let start = |flow: &str, task: &str| Parsed::Core(Command::Start { task: workflow(flow, task) });
+    let start = |task: String| Parsed::Core(Command::Start { task });
     Some(match name {
-        "/fix" => start("fix", if rest.is_empty() { "Make the check pass." } else { rest }),
-        "/review" if rest.is_empty() => start("review", "Review the changes."),
+        "/fix" if rest.is_empty() => start("Run the project's check and fix what fails.".into()),
+        "/fix" => start(format!("Fix this: {rest}")),
+        "/review" if rest.is_empty() => start("Review the changes.".into()),
         "/review" if rest.starts_with("--base") => match rest
             .strip_prefix("--base ")
             .map(str::trim)
             .filter(|s| !s.is_empty() && !s.contains(char::is_whitespace))
         {
-            Some(base) => start("review", &format!("Review the changes against {base}.")),
+            Some(base) => start(format!("Review the changes against {base}.")),
             None => Parsed::Usage("Usage: /review --base <ref>".into()),
         },
-        _ if WORKFLOWS.contains(&&name[1..]) && rest.is_empty() => {
-            Parsed::Usage(format!("Usage: {name} <description>"))
-        }
-        _ if WORKFLOWS.contains(&&name[1..]) => start(&name[1..], rest),
-        "/run" => match rest.split_once(char::is_whitespace) {
-            Some((flow, task)) => start(flow, task.trim()),
-            None => Parsed::Usage("Usage: /run <workflow> <task>".into()),
-        },
+        "/review" => start(format!("Review this: {rest}")),
         "/bg" if rest.is_empty() => Parsed::Usage("Usage: /bg <task>".into()),
         "/bg" => Parsed::Background(rest.into()),
         "/agents" => Parsed::Agents,
@@ -225,17 +165,16 @@ mod tests {
 
     #[test]
     fn commands_parse_with_their_arguments() {
-        let start = |flow: &str, task: &str| Some(Parsed::Core(Command::Start { task: workflow(flow, task) }));
+        let start = |task: &str| Some(Parsed::Core(Command::Start { task: task.into() }));
         assert_eq!(parse("hello"), None);
-        assert_eq!(parse("/fix"), start("fix", "Make the check pass."));
-        assert_eq!(parse("/fix the tea price"), start("fix", "the tea price"));
-        assert!(workflow("fix", "x").contains("flows__fix"));
+        assert_eq!(parse("/fix"), start("Run the project's check and fix what fails."));
+        assert_eq!(parse("/fix the tea price"), start("Fix this: the tea price"));
         assert_eq!(parse("/effort high"), Some(Parsed::Core(Command::SetEffort { effort: Effort::High })));
         assert!(matches!(parse("/effort unknown"), Some(Parsed::Usage(_))));
         assert_eq!(parse("/model"), Some(Parsed::Core(Command::ListModels)));
-        assert_eq!(parse("/review --base main"), start("review", "Review the changes against main."));
-        assert_eq!(parse("/run explore the parser"), start("explore", "the parser"));
-        assert!(matches!(parse("/spike"), Some(Parsed::Usage(_))));
+        assert_eq!(parse("/review --base main"), start("Review the changes against main."));
+        assert_eq!(parse("/review src/a.rs"), start("Review this: src/a.rs"));
+        assert_eq!(parse("/spike"), Some(Parsed::Usage("No command /spike. /help lists them.".into())));
         assert_eq!(parse("/quit"), Some(Parsed::Exit));
         assert_eq!(parse("/bg look at the parser"), Some(Parsed::Background("look at the parser".into())));
         assert_eq!(parse("/agents"), Some(Parsed::Agents));

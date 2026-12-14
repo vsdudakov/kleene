@@ -2,9 +2,9 @@
 # Built and deployed to GitHub Pages by .github/workflows/docs.yml.
 site_name: Kleene
 site_description: >-
-  Kleene is a terminal coding agent that runs explicit state machines:
-  workflows in TOML that are files of yours, chosen for each request by the
-  model. Works with local OpenAI-compatible models, Claude Code and Codex.
+  Kleene is a coding agent in the terminal, as Claude Code and Codex are, for
+  developers and 3D artists, with voice. Works with local OpenAI-compatible
+  models, Claude Code and Codex.
 site_author: Seva D
 # Canonical site URL — drives sitemap.xml, canonical <link> tags and social cards.
 site_url: https://vsdudakov.github.io/kleene/
@@ -114,7 +114,7 @@ nav:
       - Installation: getting-started/installation.md
       - Quick start: getting-started/quickstart.md
   - Guides:
-      - Workflows: guides/workflows.md
+      - Working with kleene: guides/using.md
       - Models: guides/models.md
       - Configuration: guides/configuration.md
       - MCP clients: guides/mcp.md
@@ -123,7 +123,7 @@ nav:
       - Benchmarks: guides/benchmarks.md
       - Rust library: guides/embedding.md
   - Architecture:
-      - Architecture and workflows: architecture.md
+      - Architecture: architecture.md
       - Decisions: https://github.com/vsdudakov/kleene/tree/main/docs/adr
   - Changelog: changelog.md
   - Contributing: contributing.md

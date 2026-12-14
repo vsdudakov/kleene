@@ -33,9 +33,9 @@ A microphone hears the room too. Two things keep the room out:
 - **Loudness.** The one at the microphone is louder than the room: speech quieter than yours by 10 dB is not
   listened to. kleene learns your loudness from your requests; `KLEENE_VOICE_LEVEL` (dB) fixes the line.
 - **Sense.** Speech that came through all the same and asks for nothing (talk in the room, a phrase to
-  someone else) is told apart by the model that chooses the workflow: it is marked *not a request: ignored*,
-  and nothing is done with it. That is the `aside` workflow (`general/aside.toml`): its description says
-  what counts as an aside, and it is yours to change or remove.
+  someone else) is told apart by the agent itself: a dictated request is sent with a note that it was spoken,
+  and the agent answers what is no request to it with an aside alone. It is marked *not a request: left
+  alone*, and nothing is done with it.
 
 While kleene speaks or works, only "stop", "cancel" and a question about how it goes are listened for.
 

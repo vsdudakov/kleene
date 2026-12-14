@@ -26,22 +26,22 @@ cargo test --workspace --locked
 
 Explain the concrete problem, resulting behavior, and relevant validation in the
 pull request. Add regression coverage for changes to execution, permissions,
-completion conditions, or protocol handling. Update architecture documentation
-and workflow diagrams when transitions or responsibility boundaries change.
+completion conditions, or protocol handling. Update the architecture
+documentation when responsibility boundaries change.
 
 Read the relevant [architecture decisions](docs/adr/README.md) before changing a
 mechanism. Record a new decision or a dated addendum in `docs/adr` in the same
 commit as its implementation and tests. Proposed capabilities must remain marked
 as proposed until implemented and verified.
 
-Keep model decisions separate from execution authority. The engine validates
-proposals, applies tool permissions, accounts for usage, respects cancellation,
-and preserves an honest incomplete/failed result. A model's claim of success is
+Keep model decisions separate from execution authority. The agent loop applies
+tool permissions, accounts for usage, respects cancellation, and preserves an
+honest incomplete/failed result. A model's claim of success is
 not a passing check. Changes to these boundaries should include failure cases.
 
 ## Reporting bugs
 
-Include the commit or version, operating system, command or flow, model/server,
+Include the commit or version, operating system, command or request, model/server,
 and a minimal reproduction. For terminal problems, include the terminal and its
 size. Redact credentials, private source, and personal data before attaching run
 logs; `.kleene/` contains local session and repository state.

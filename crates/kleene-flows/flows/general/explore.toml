@@ -1,5 +1,0 @@
-# Answers a question from the repository: built into kleene, this file says when it is chosen.
-name = "explore"
-description = "a question the repository answers: find, list, count, compare or explain code, files, strings or configuration (where something is, which items lack something, how a part works); no defect is reported and no change is asked. Also when phrased as a review that only finds or lists items (\"review and find all untranslated strings\")."
-intent = "read"
-builtin = true

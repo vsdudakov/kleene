@@ -1,11 +1,11 @@
 ---
 title: Rust library
-description: Embed the workflow engine, kleene-core, in a program of your own.
+description: Embed kleene's agent, kleene-core, in a program of your own.
 ---
 
 # Rust library
 
-The core is in [`crates/kleene-core`](https://github.com/vsdudakov/kleene/blob/main/crates/kleene-core). To embed a local checkout:
+The agent is in [`crates/kleene-core`](https://github.com/vsdudakov/kleene/blob/main/crates/kleene-core). To embed a local checkout:
 
 ```toml
 [dependencies]
@@ -13,15 +13,39 @@ kleene-core = { path = "../kleene/crates/kleene-core" }
 ```
 
 ```rust
-use kleene_core::{Config, Interrupt, Io, RunResult, Session};
+use kleene_core::budget::Budget;
+use kleene_core::chat::{Chat, Setup};
+use kleene_core::events::{Mode, TurnResult};
+use kleene_core::frontend::Nobody;
+use kleene_core::model::Effort;
+use std::path::PathBuf;
+use std::sync::Arc;
 
-fn review(config: Config, io: &mut dyn Io) -> RunResult {
-    let mut session = Session::new(config, Vec::new());
-    session.run("review", "Review the changes", io, &Interrupt::default())
+fn review(root: PathBuf) -> TurnResult {
+    let setup = Setup {
+        settings_files: vec![root.join(".kleene/settings.json")],
+        root,
+        model: "codex".into(),
+        base_url: "http://127.0.0.1:18000/v1".into(),
+        effort: Effort::Medium,
+        mode: Mode::Auto,
+        budget: Budget::default(),
+        instructions: Vec::new(),
+        sessions_dir: None,
+        sandbox: None,
+        servers: Vec::new(),
+        memory: None,
+        alone: true,
+    };
+    let mut chat = Chat::new(setup, Arc::new(Nobody));
+    chat.say("Review the uncommitted changes")
 }
 ```
 
-The host supplies `Config` and handles `Io` events and permission requests.
-`Session::with_parts` accepts a custom model, index, and tool providers.
-See the [architecture guide](../architecture.md) and
-[embedding reference](https://github.com/vsdudakov/kleene/blob/main/ARCHITECTURE.md#embedding).
+`Chat` is one conversation with the main agent: `say` runs a turn and returns how it ended (`status`, `answer`,
+`files_changed`); a further `say` continues the same conversation. The host supplies a `Setup` (the model, the
+effort, the permission mode, the settings files with their rules, hooks and MCP servers, and MCP servers of its own
+in `servers`) and a `Frontend` (`kleene_core::frontend`): it is shown every event, answers each permission question
+and says the mode. `Nobody` shows nothing and answers every question `Answer::Nobody`, which refuses the step and
+not the turn. `kleene_core::session::spawn` runs a chat on a thread of its own, driven by commands, as a frontend
+that waits for nothing uses it. See the [architecture guide](../architecture.md).

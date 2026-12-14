@@ -8,4 +8,4 @@ labels: enhancement
 
 **What you do now instead**
 
-**Is it a workflow?** A new kind of work is often a TOML file in `~/.config/kleene/flows/`: say if you tried one.
+**Is it a command of your own?** A request you make often can be a Markdown file in `.kleene/commands/` or `~/.config/kleene/commands/`: say if you tried one.

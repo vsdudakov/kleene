@@ -47,7 +47,7 @@ impl MemoryDirs {
     }
 }
 
-/// The memory of a chat: read from disk each time, so that what another kleene, a workflow or the person wrote is
+/// The memory of a chat: read from disk each time, so that what another kleene, an agent or the person wrote is
 /// seen; a change reads the block just before it writes, one at a time in this program.
 #[derive(Clone, Debug)]
 pub struct Memory {

@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
-    /// An ordinary message: kleene chooses the workflow, as in a session.
+    /// An ordinary message, as in a session. (Every kind is sent as the task's words; the kind names what it is.)
     Auto,
     Fix,
     Review,
