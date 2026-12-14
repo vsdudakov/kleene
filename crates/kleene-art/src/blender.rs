@@ -348,7 +348,10 @@ fn shared(a: &image::RgbaImage, b: &image::RgbaImage) -> f32 {
     if either == 0 { 1.0 } else { both as f32 / either as f32 }
 }
 
-/// Runs a script of the project's in Blender (in `root`), `file` opened first when given.
+/// Python that empties the scene Blender starts with.
+const EMPTY_SCENE: &str = "import bpy; bpy.ops.wm.read_factory_settings(use_empty=True)";
+
+/// Runs a script of the project's in Blender (in `root`), `file` opened first when given, else an empty scene.
 pub fn script(
     root: &Path,
     script: &Path,
@@ -358,8 +361,11 @@ pub fn script(
     interrupt: &Interrupt,
 ) -> Result<String, String> {
     let mut all: Vec<&std::ffi::OsStr> = Vec::new();
-    if let Some(file) = file {
-        all.push(file.as_os_str());
+    match file {
+        Some(file) => all.push(file.as_os_str()),
+        // (Without a file the script starts in an empty scene, not Blender's own with its cube, camera and light:
+        // a model imported and exported again took the cube with it.)
+        None => all.extend_from_slice(&["--python-expr".as_ref(), EMPTY_SCENE.as_ref()]),
     }
     all.extend_from_slice(&["--python".as_ref(), script.as_os_str()]);
     if !args.is_empty() {

@@ -48,14 +48,17 @@ else:
 
 # Light: the scene's own, or one of a few set up here. (sky colour, sky strength, sun colour, sun strength, sun height in degrees)
 LIGHTS = {
-    "studio": ((0.75, 0.75, 0.78), 0.9, (1.0, 1.0, 1.0), 3.0, 50),
-    "sun": ((0.55, 0.72, 1.0), 1.0, (1.0, 0.96, 0.88), 5.0, 55),
+    "studio": ((0.75, 0.75, 0.78), 0.35, (1.0, 1.0, 1.0), 4.0, 40),
+    "sun": ((0.55, 0.72, 1.0), 0.4, (1.0, 0.96, 0.88), 5.0, 45),
     "warm": ((0.45, 0.3, 0.22), 0.6, (1.0, 0.68, 0.4), 4.5, 14),
     "night": ((0.02, 0.03, 0.07), 0.5, (0.55, 0.65, 1.0), 0.4, 40),
 }
 light = spec["light"]
 own_lights = [o for o in scene.objects if o.type == "LIGHT"]
-if light == "scene" and not own_lights and scene.world is None:
+# (A model imported with no light of its own, as a .glb mostly is, gets the studio: Blender's grey world alone
+# renders it in one flat tone. A .blend is a scene someone set up: its world, a sky or a picture, is kept.)
+authored = args[1].lower().endswith(".blend")
+if light == "scene" and not own_lights and not (authored and scene.world is not None):
     light = "studio"
 if light != "scene":
     sky, sky_strength, sun_colour, sun_strength, sun_height = LIGHTS[light]
@@ -75,8 +78,15 @@ if light != "scene":
     sun_data = bpy.data.lights.new("kleene_sun", "SUN")
     sun_data.color, sun_data.energy = sun_colour, sun_strength
     sun = bpy.data.objects.new("kleene_sun", sun_data)
-    sun.rotation_euler = (math.radians(90 - sun_height), 0, math.radians(35))
+    # (From the side and above, not from behind the camera: a light along the view shows no shape. The sky is a
+    # weak fill, so the side away from the sun is darker.)
+    sun.rotation_euler = (math.radians(90 - sun_height), 0, math.radians(60))
     scene.collection.objects.link(sun)
+    # (Blender's own view transform, AgX, gives a light grey model on a light sky little contrast.)
+    try:
+        scene.view_settings.view_transform = "Standard"
+    except Exception:
+        pass
 
 if spec.get("wireframe"):
     ink = bpy.data.materials.new("kleene_wire")
@@ -173,6 +183,10 @@ if frames:
     bpy.ops.render.render(animation=True)
 else:
     settings.file_format = "JPEG" if output.lower().endswith((".jpg", ".jpeg")) else "PNG"
+    if spec.get("transparent") and settings.file_format == "PNG":
+        # (The model alone: what is not the model is see-through, and the PNG keeps it.)
+        scene.render.film_transparent = True
+        settings.color_mode = "RGBA"
     bpy.ops.render.render(write_still=True)
 if not os.path.isfile(output):
     raise SystemExit("kleene: Blender rendered, and the file is not there")

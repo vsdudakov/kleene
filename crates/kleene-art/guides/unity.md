@@ -5,6 +5,8 @@ What holds a Unity project together:
 - A reference is `{fileID, guid, type}`: an imported asset (a texture, a model, a sound) is named by its own object with `type: 3` (a texture `{fileID: 2800000, guid: <its guid>, type: 3}`), an asset Unity writes itself (a material, a prefab) by its `mainObjectFileID` with `type: 2`. `fileID: 0` is nothing; a sprite of a texture is another object of it, still `type: 3`. `unity_check` says a reference Unity would not read.
 - Move and rename an asset together with its `.meta`. Never write a GUID you invented into a file that names an asset: read it from the asset's `.meta`.
 - A new asset's `.meta` is written by Unity when it imports. Where the work needs the GUID before that (a material naming a new texture), write the `.meta` yourself with a fresh GUID (32 hex digits) and the importer's defaults, and say so.
+- A material's texture is a line under `m_TexEnvs`: `- _MainTex:` (the colour), `- _BumpMap:` (the normal map), each with `m_Texture: {fileID: 2800000, guid: <the texture's guid>, type: 3}`.
+- A normal map on a material: `_BumpMap` names it, the keyword `_NORMALMAP` is on (listed under `m_ValidKeywords`, or `m_ShaderKeywords` in an older file: the Standard shader reads `_BumpMap` only with it), and the texture's `.meta` imports it as a normal map (`textureType: 1`).
 - `Library/`, `Temp/`, `obj/` and `Logs/` are Unity's own and are never edited.
 
 For a standalone headset (Quest, Pico):

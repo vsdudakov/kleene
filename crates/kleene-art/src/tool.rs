@@ -249,7 +249,7 @@ impl Art {
         let frames = if is_video { (seconds * f64::from(fps)).round() as u64 } else { 0 };
         self.back_up(&output);
         let spec = json!({"output": out_full, "view": args["view"].as_str(), "width": width, "height": height,
-            "engine": engine, "samples": samples, "light": light, "wireframe": args["wireframe"] == true, "frames": frames, "fps": fps});
+            "engine": engine, "samples": samples, "light": light, "wireframe": args["wireframe"] == true, "transparent": args["transparent"] == true, "frames": frames, "fps": fps});
         blender::render(&full, &spec, self.timeout * 3, &context.interrupt)?;
         let quality = if draft { "a draft" } else { "final quality" };
         if is_video {
@@ -541,9 +541,9 @@ impl Art {
                 "Render",
                 Execute,
                 "path",
-                "Render a model or a .blend scene with Blender to a picture (`output` .png or .jpg), or one turn of the camera around it to a video (`output` .mp4, `turn_seconds`, 6 by default). `view`: front, back, right, left, top, bottom or corner; left out, the scene's own camera when it has one, else a corner. `light`: scene (the file's own lights and world; the default), studio, sun, warm, night. `engine`: eevee (default), cycles, workbench. `quality`: draft (default: few samples, quick, to look at while working) or final (more samples: for what the person will be given). `width`, `height` in px, always as asked (left out: 960x540 for a draft, 1920x1080 final). `wireframe`: the mesh's edges drawn over it. For a camera path, lights or a scene set up your own way, write a script and run it with `blender`.",
+                "Render a model or a .blend scene with Blender to a picture (`output` .png or .jpg), or one turn of the camera around it to a video (`output` .mp4, `turn_seconds`, 6 by default). `view`: front, back, right, left, top, bottom or corner; left out, the scene's own camera when it has one, else a corner. `light`: scene (the file's own lights and world; the default), studio, sun, warm, night. `engine`: eevee (default), cycles, workbench. `quality`: draft (default: few samples, quick, to look at while working) or final (more samples: for what the person will be given). `width`, `height` in px, always as asked (left out: 960x540 for a draft, 1920x1080 final). `wireframe`: the mesh's edges drawn over it. `transparent`: a .png with no background, the model alone. For a camera path, lights or a scene set up your own way, write a script and run it with `blender`.",
                 object(
-                    json!({"path": s, "output": s, "view": s, "light": s, "engine": s, "quality": s, "width": {"type": "integer"}, "height": {"type": "integer"}, "wireframe": {"type": "boolean"}, "turn_seconds": {"type": "number"}}),
+                    json!({"path": s, "output": s, "view": s, "light": s, "engine": s, "quality": s, "width": {"type": "integer"}, "height": {"type": "integer"}, "wireframe": {"type": "boolean"}, "transparent": {"type": "boolean"}, "turn_seconds": {"type": "number"}}),
                     &["path", "output"],
                 ),
             ),
