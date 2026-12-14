@@ -195,7 +195,7 @@ impl CliModel {
 fn claude_effort(effort: Effort) -> &'static str {
     match effort {
         Effort::None | Effort::Minimal | Effort::Low => "low",
-        Effort::Medium => "medium",
+        Effort::Medium | Effort::Auto => "medium",
         Effort::High => "high",
         Effort::Xhigh => "xhigh",
         Effort::Max => "max",
@@ -206,7 +206,7 @@ fn claude_effort(effort: Effort) -> &'static str {
 fn codex_effort(effort: Effort) -> &'static str {
     match effort {
         Effort::None | Effort::Minimal | Effort::Low => "low",
-        Effort::Medium => "medium",
+        Effort::Medium | Effort::Auto => "medium",
         Effort::High => "high",
         Effort::Xhigh | Effort::Max => "xhigh",
     }

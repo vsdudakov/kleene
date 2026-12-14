@@ -28,6 +28,10 @@ pub enum Effort {
     High,
     Xhigh,
     Max,
+    /// `low`, and `medium` where a step needs more: the turn's first (what the work is) and the one after a call
+    /// that failed (a command, a check, an edit). Measured on the bench: `low` all through was twice as fast as
+    /// `medium` and lost tasks; this is the same speed where the work goes well.
+    Auto,
 }
 
 impl Effort {
@@ -40,6 +44,16 @@ impl Effort {
             Effort::High => "high",
             Effort::Xhigh => "xhigh",
             Effort::Max => "max",
+            Effort::Auto => "auto",
+        }
+    }
+
+    /// The effort of one step: `auto` as `medium` when the step is `careful`, else as `low`; any other as it is.
+    pub fn at_step(self, careful: bool) -> Effort {
+        match self {
+            Effort::Auto if careful => Effort::Medium,
+            Effort::Auto => Effort::Low,
+            other => other,
         }
     }
 }
@@ -62,7 +76,8 @@ impl FromStr for Effort {
             "high" => Ok(Effort::High),
             "xhigh" => Ok(Effort::Xhigh),
             "max" => Ok(Effort::Max),
-            other => Err(format!("unknown effort `{other}`: none, minimal, low, medium, high, xhigh or max")),
+            "auto" => Ok(Effort::Auto),
+            other => Err(format!("unknown effort `{other}`: auto, none, minimal, low, medium, high, xhigh or max")),
         }
     }
 }

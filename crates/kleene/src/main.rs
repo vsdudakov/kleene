@@ -35,8 +35,9 @@ struct Cli {
     /// claude:opus, codex, `codex:<model>` run under your own login. Else `KLEENE_MODEL`, else codex.
     #[arg(long, global = true)]
     model: Option<String>,
-    /// How hard the model thinks: none, minimal, low, medium, high, xhigh, max.
-    #[arg(long, global = true, default_value = "medium")]
+    /// How hard the model thinks: auto (low, medium where a step needs more), none, minimal, low, medium, high,
+    /// xhigh, max.
+    #[arg(long, global = true, default_value = "auto")]
     effort: Effort,
     /// The model's context per request, in tokens.
     #[arg(long, global = true, default_value_t = 120_000)]

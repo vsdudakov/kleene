@@ -71,9 +71,11 @@ description: Explain a file to a newcomer
 Explain $ARGUMENTS as you would to someone new to the project.
 ```
 
-The effort names `none`, `minimal`, `low`, `medium` (the default), `high`,
-`xhigh`, and `max` are passed directly as `reasoning_effort`, the same for the
-agent and every agent it starts (`--effort`, `/effort`). Model-server support
+The effort is `auto` by default: `low`, and `medium` for the turn's first step
+and for the step after a call that failed (a command, a check, an edit). The
+names `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, and `max` are passed
+directly as `reasoning_effort`, the same for the agent and every agent it starts
+(`--effort`, `/effort`). Model-server support
 varies; kleene does not silently replace a rejected level.
 
 ## Execution limits

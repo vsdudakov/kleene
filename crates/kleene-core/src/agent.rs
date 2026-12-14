@@ -108,6 +108,7 @@ impl Agent {
             if reply.tool_calls.is_empty() {
                 return (Status::Done, None, None);
             }
+            turn.stumbled = false;
             for call in &reply.tool_calls {
                 // (Stopped by the person or by the gate: the calls after it in the same reply are not run.)
                 let content = if gate.stop.is_some() || self.place.interrupt.is_raised() {
@@ -132,15 +133,17 @@ impl Agent {
         turn: &mut Turn,
     ) -> Result<Reply, ModelError> {
         let tools = if with_tools { self.tools.schemas() } else { Value::Array(Vec::new()) };
+        // (`auto`: the turn's first step and the one after a failed call are thought through, the rest quickly.)
+        let effort = self.effort.at_step(turn.stats.model_calls == 0 || turn.stumbled);
         let request = Request {
             messages: conversation.messages(),
             tools: &tools,
-            effort: self.effort,
+            effort,
             max_tokens: self.max_tokens,
             require_tool: false,
             schema: None,
         };
-        frontend.emit(Event::ModelStarted { effort: self.effort });
+        frontend.emit(Event::ModelStarted { effort });
         let started = Instant::now();
         let mut attempt = 0;
         let (reply, first_token) = loop {
@@ -214,9 +217,10 @@ impl Agent {
                 .into();
         }
         frontend.emit(Event::ToolStarted { title: title.clone() });
-        (self.place.model, self.place.effort) = (self.model.name().to_string(), self.effort);
+        (self.place.model, self.place.effort) = (self.model.name().to_string(), self.effort.at_step(true));
         let outcome = self.tools.call(name, args, gate, &self.place, frontend);
         turn.stats.tool_calls += 1;
+        turn.stumbled |= !outcome.ok;
         if let View::Diff(diff) = &outcome.view
             && outcome.ok
             && !turn.changed.contains(&diff.path)
@@ -237,6 +241,8 @@ struct Turn {
     changed: Vec<String>,
     /// The last calls, to see one made again and again.
     recent: Vec<String>,
+    /// A call of the last step failed: the next step is thought through (`auto`).
+    stumbled: bool,
 }
 
 impl Turn {
@@ -250,6 +256,7 @@ impl Turn {
             stats: Stats::default(),
             changed: Vec::new(),
             recent: Vec::new(),
+            stumbled: false,
         }
     }
 }
@@ -361,6 +368,31 @@ mod tests {
         assert_eq!((result.stats.model_calls, result.stats.tool_calls), (3, 2));
         let events = person.events.lock().unwrap();
         assert!(matches!(events.last(), Some(Event::TurnFinished { .. })));
+    }
+
+    #[test]
+    fn auto_thinks_through_the_first_step_and_the_one_after_a_failed_call() {
+        let tmp = tempfile::tempdir().unwrap();
+        let replies = vec![
+            calls(&[("read", serde_json::json!({"path": "missing.txt"}))]),
+            calls(&[("write", serde_json::json!({"path": "a.txt", "content": "hi"}))]),
+            calls(&[("read", serde_json::json!({"path": "a.txt"}))]),
+            words("Done."),
+        ];
+        let person = Person { mode: Mode::Auto, answer: Answer::Yes, events: M::new(Vec::new()) };
+        let mut agent = agent(tmp.path(), replies);
+        agent.effort = Effort::Auto;
+        agent.turn(&mut Conversation::new("s"), "write a.txt", &person);
+        let events = person.events.lock().unwrap();
+        let efforts: Vec<Effort> = events
+            .iter()
+            .filter_map(|e| match e {
+                Event::ModelStarted { effort } => Some(*effort),
+                _ => None,
+            })
+            .collect();
+        // (First; after the read that failed; after a write and a read that went well.)
+        assert_eq!(efforts, [Effort::Medium, Effort::Medium, Effort::Low, Effort::Low]);
     }
 
     #[test]
