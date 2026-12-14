@@ -284,6 +284,6 @@ mod tests {
             let suite = load_suite(name).unwrap_or_else(|e| panic!("{name}: {e:#}"));
             assert!(!suite.tasks.is_empty(), "{name}");
         }
-        assert_eq!(load_suite("smoke").unwrap().tasks.len(), 10);
+        assert_eq!(load_suite("smoke").unwrap().tasks.len(), 16);
     }
 }
