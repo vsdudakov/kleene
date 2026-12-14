@@ -3,7 +3,7 @@
 What changed for someone who uses kleene. Versions follow [semantic versioning](https://semver.org/);
 before 1.0 a minor version may change behaviour.
 
-## Unreleased
+## 0.2.0
 
 ### Added
 
