@@ -1,0 +1,383 @@
+# English terms as a Russian speaker says them, so that what the voice hears is written down as it is written:
+# «обнови ридми» is "обнови README". `write` is the term; `said` is how it sounds, in Russian letters (an ending,
+# «в ридми», «на кодексе», and a sound or so heard wrong in a longer one are allowed for).
+#
+# A term of four letters or fewer takes only the endings written here («мейне»).
+#
+# Your own go to ~/.config/kleene/terms.toml, written the same way: they come before these.
+
+# ── Git and GitHub ───────────────────────────────────────────────────────────
+[[term]]
+write = "main"
+said = ["мейн", "мейна", "мейне", "мейну", "мейном", "мейн бранч"]
+
+[[term]]
+write = "PR"
+said = ["пиар", "пи ар", "пиара", "пиару", "пиаре", "пиаром", "пиары", "пиаров", "пиарам", "пиарах", "пиарами"]
+
+[[term]]
+write = "pull request"
+said = ["пул реквест", "пулл реквест", "пул реквист"]
+
+[[term]]
+write = "merge request"
+said = ["мерж реквест", "мердж реквест"]
+
+[[term]]
+write = "коммит"
+said = ["коммит", "комит", "камит"]
+
+[[term]]
+write = "закоммить"
+said = ["закомить", "закомит", "закоммит"]
+
+[[term]]
+write = "запушь"
+said = ["запуш", "запуж"]
+
+[[term]]
+write = "rebase"
+said = ["ребейз", "ребэйс", "рибейз"]
+
+[[term]]
+write = "force push"
+said = ["форс пуш"]
+
+[[term]]
+write = "cherry-pick"
+said = ["черри пик", "чери пик"]
+
+[[term]]
+write = "worktree"
+said = ["ворктри", "ворк три", "воркри", "уорктри"]
+
+[[term]]
+write = "GitHub"
+said = ["гитхаб", "гит хаб"]
+
+[[term]]
+write = "GitHub Actions"
+said = ["гитхаб экшенс", "гитхаб экшнс", "гитхаб экшн"]
+
+[[term]]
+write = "GitLab"
+said = ["гитлаб", "гит лаб"]
+
+[[term]]
+write = "git"
+said = ["гит", "гите", "гита"]
+
+[[term]]
+write = "diff"
+said = ["дифф"]
+
+[[term]]
+write = "issue"
+said = ["ишью", "ишьюс", "ишьюз", "ищью"]
+
+[[term]]
+write = "README"
+said = ["ридми", "рид ми"]
+
+[[term]]
+write = "changelog"
+said = ["чейнджлог", "чейндж лог", "ченджлог"]
+
+[[term]]
+write = "CI"
+said = ["си ай"]
+
+# ── Models and agents ────────────────────────────────────────────────────────
+[[term]]
+write = "Claude"
+said = ["клод", "клауд", "клот", "клода", "клоду", "клоде", "клодом"]
+
+[[term]]
+write = "Codex"
+said = ["кодекс", "кодэкс"]
+
+[[term]]
+write = "Opus"
+said = ["опус", "опуса", "опусу", "опусе", "опусом"]
+
+[[term]]
+write = "Sonnet"
+said = ["соннет", "сонет", "сонит"]
+
+[[term]]
+write = "Haiku"
+said = ["хайку"]
+
+[[term]]
+write = "kleene"
+said = ["клини"]
+
+[[term]]
+write = "LLM"
+said = ["эл эл эм", "ллм"]
+
+[[term]]
+write = "MCP"
+said = ["эм си пи"]
+
+[[term]]
+write = "effort"
+said = ["эффорт", "эфорт", "ифорт"]
+
+[[term]]
+write = "effort low"
+said = ["эффорт лоу"]
+
+[[term]]
+write = "effort medium"
+said = ["эффорт медиум", "эффортом медиум", "эффорт мидиум"]
+
+[[term]]
+write = "effort high"
+said = ["эффорт хай", "эффортом хай"]
+
+[[term]]
+write = "токен"
+said = ["такен"]
+
+[[term]]
+write = "промпт"
+said = ["промт"]
+
+[[term]]
+write = "TTS"
+said = ["ти ти эс"]
+
+[[term]]
+write = "STT"
+said = ["эс ти ти"]
+
+[[term]]
+write = "smoke"
+said = ["смоук", "смок"]
+
+# ── Running and releasing ────────────────────────────────────────────────────
+[[term]]
+write = "staging"
+said = ["стейджинг", "стеджинг"]
+
+[[term]]
+write = "production"
+said = ["продакшен", "продакшн"]
+
+[[term]]
+write = "задеплой"
+said = ["задеплы", "задиплой"]
+
+[[term]]
+write = "hotfix"
+said = ["хотфикс", "хот фикс"]
+
+[[term]]
+write = "Rollbar"
+said = ["роллбар", "ролбар", "раулбар"]
+
+[[term]]
+write = "Grafana"
+said = ["графана"]
+
+[[term]]
+write = "resolved"
+said = ["резолвд", "резолвед"]
+
+[[term]]
+write = "healthcheck"
+said = ["хелсчек", "хелс чек", "хелфчек"]
+
+[[term]]
+write = "backfill"
+said = ["бэкфилл", "бэк филл"]
+
+[[term]]
+write = "docker"
+said = ["докер"]
+
+[[term]]
+write = "docker compose"
+said = ["докер компоуз", "докер композ", "докер компаус"]
+
+[[term]]
+write = "Kubernetes"
+said = ["кубернетес", "кубернетис"]
+
+[[term]]
+write = "env"
+said = ["энв"]
+
+[[term]]
+write = "SSH"
+said = ["эс эс эйч"]
+
+[[term]]
+write = "AWS"
+said = ["эй дабл ю эс", "авс"]
+
+# ── Code ─────────────────────────────────────────────────────────────────────
+[[term]]
+write = "API"
+said = ["апи", "эй пи ай"]
+
+[[term]]
+write = "UI"
+said = ["ю ай", "юай"]
+
+[[term]]
+write = "CLI"
+said = ["си эл ай"]
+
+[[term]]
+write = "SDK"
+said = ["эс ди кей"]
+
+[[term]]
+write = "URL"
+said = ["урл", "ю ар эл"]
+
+[[term]]
+write = "SQL"
+said = ["эс кью эль", "эс кью эл", "сиквел"]
+
+[[term]]
+write = "HTML"
+said = ["эйч ти эм эль", "аштиэмэль", "хтмл"]
+
+[[term]]
+write = "CSS"
+said = ["си эс эс"]
+
+[[term]]
+write = "HTTP"
+said = ["эйч ти ти пи", "хттп"]
+
+[[term]]
+write = "PDF"
+said = ["пдф", "пи ди эф"]
+
+[[term]]
+write = "JSON"
+said = ["джейсон", "джсон"]
+
+[[term]]
+write = "YAML"
+said = ["ямл", "ямол"]
+
+[[term]]
+write = "TOML"
+said = ["томл"]
+
+[[term]]
+write = "JWT"
+said = ["джей дабл ю ти"]
+
+[[term]]
+write = "OAuth"
+said = ["о ауф", "оаус", "оаут"]
+
+[[term]]
+write = "endpoint"
+said = ["эндпоинт", "энд поинт", "эндпойнт"]
+
+[[term]]
+write = "webhook"
+said = ["вебхук", "веб хук"]
+
+[[term]]
+write = "backend"
+said = ["бэкенд", "бэк энд", "букенд"]
+
+[[term]]
+write = "frontend"
+said = ["фронтенд", "фронт энд"]
+
+[[term]]
+write = "TypeScript"
+said = ["тайпскрипт", "тайп скрипт"]
+
+[[term]]
+write = "JavaScript"
+said = ["джаваскрипт", "джава скрипт"]
+
+[[term]]
+write = "Python"
+said = ["питон", "пайтон"]
+
+[[term]]
+write = "Rust"
+said = ["раст"]
+
+[[term]]
+write = "React"
+said = ["реакт"]
+
+[[term]]
+write = "Node"
+said = ["ноуд", "нода джей эс"]
+
+[[term]]
+write = "Django"
+said = ["джанго"]
+
+[[term]]
+write = "FastAPI"
+said = ["фаст апи", "фастапи"]
+
+[[term]]
+write = "Postgres"
+said = ["постгрес"]
+
+[[term]]
+write = "Redis"
+said = ["редис"]
+
+[[term]]
+write = "cargo test"
+said = ["карго тест"]
+
+[[term]]
+write = "cargo clippy"
+said = ["карго клиппи", "карго клипи"]
+
+[[term]]
+write = "cargo build"
+said = ["карго билд"]
+
+[[term]]
+write = "cargo"
+said = ["карго"]
+
+[[term]]
+write = "npm"
+said = ["эн пи эм", "нпм"]
+
+[[term]]
+write = "npm install"
+said = ["эн пи эм инсталл", "нпм инсталл", "npm инсталл"]
+
+[[term]]
+write = "pytest"
+said = ["пайтест", "пай тест"]
+
+[[term]]
+write = "e2e тест"
+said = ["и ту и тест"]
+
+[[term]]
+write = "user id"
+said = ["юзер айди", "юзер ай ди"]
+
+[[term]]
+write = "regex"
+said = ["регекс", "реджекс"]
+
+[[term]]
+write = "Blender"
+said = ["блендер"]
+
+[[term]]
+write = "Unity"
+said = ["юнити"]

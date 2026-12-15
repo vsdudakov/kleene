@@ -14,6 +14,47 @@ word = '^депло(?:й|я|ю|ем|е|и|ев|ям|ями|ях)$'
 vowel = 1
 
 [[stress]]
+word = '^депло(?:ить|ил|ила|или|ит|ят|им)$'
+vowel = 1
+
+[[stress]]
+word = '^(?:за|от|пере|рас)депло(?:ить|ил|ила|или|ит|ят|им|ен|ено|ена|ены|ь)$'
+vowel = 2
+
+[[stress]]
+word = '^запуш'
+vowel = 1
+
+[[stress]]
+word = '^дэбаг'
+vowel = 1
+
+# A lock, not a castle: that is what a program has.
+[[stress]]
+word = '^замок$'
+vowel = 1
+
+[[stress]]
+word = '^сэрвэр'
+vowel = 0
+
+[[stress]]
+word = '^рэндэр'
+vowel = 0
+
+[[stress]]
+word = '^контэйнэр'
+vowel = 1
+
+[[stress]]
+word = '^юзэр'
+vowel = 0
+
+[[stress]]
+word = '^эндпоинт'
+vowel = 1
+
+[[stress]]
 word = '^ревью$'
 vowel = 1
 
@@ -221,7 +262,7 @@ lang = "ru"
 
 # A number after a word that takes the genitive: the word, the gap and the number are the three groups.
 [[respell]]
-find = '(?<![а-яё])(до|от|около|более|менее|больше|меньше|свыше|из|без)([  ])(\d{1,3}(?:[  ]\d{3})+|\d+)(?![\d,.%]|[  ]?(?:%|год|г\.|\d))'
+find = '(?<![а-яё])(до|от|около|более|менее|больше|меньше|свыше|из|без|после|вместо|для|у)([  ])(\d{1,3}(?:[  ]\d{3})+|\d+)(?![\d,.%]|[  ]?(?:%|год|г\.|\d))'
 say = "genitive"
 number = true
 case = false
@@ -270,4 +311,212 @@ lang = "ru"
 find = '(?<![а-яё])([Фф]ул+)стек'
 say = "$1стэк"
 case = false
+lang = "ru"
+
+# Other words of the trade with a hard consonant before «е»: read by the letter they were said soft, «мьерж»,
+# «хьендлер».
+[[respell]]
+find = '(?<![а-яё])(т)ред'
+say = "$1рэд"
+case = false
+lang = "ru"
+
+[[respell]]
+find = '(?<![а-яё])(х)ендлер'
+say = "$1эндлер"
+case = false
+lang = "ru"
+
+[[respell]]
+find = '(?<![а-яё])(р)ендер'
+say = "$1эндэр"
+case = false
+lang = "ru"
+
+[[respell]]
+find = '(?<![а-яё])(и)нтерфейс'
+say = "$1нтэрфэйс"
+case = false
+lang = "ru"
+
+[[respell]]
+find = '(?<![а-яё])(и)ндекс'
+say = "$1ндэкс"
+case = false
+lang = "ru"
+
+[[respell]]
+find = '(?<![а-яё])(д)ебаг'
+say = "$1эбаг"
+case = false
+lang = "ru"
+
+[[respell]]
+find = '(?<![а-яё])(с)тейдж'
+say = "$1тэйдж"
+case = false
+lang = "ru"
+
+[[respell]]
+find = '(?<![а-яё])(ф)реймворк'
+say = "$1рэймворк"
+case = false
+lang = "ru"
+
+[[respell]]
+find = '(?<![а-яё])(с)ервер'
+say = "$1эрвэр"
+case = false
+lang = "ru"
+
+[[respell]]
+find = '(?<![а-яё])(а)пдейт'
+say = "$1пдэйт"
+case = false
+lang = "ru"
+
+[[respell]]
+find = '(?<![а-яё])(д)едлайн'
+say = "$1эдлайн"
+case = false
+lang = "ru"
+
+[[respell]]
+find = '(?<![а-яё])(к)одекс'
+say = "$1одэкс"
+case = false
+lang = "ru"
+
+
+[[respell]]
+find = '(?<![а-яё])(х)едер'
+say = "$1эдэр"
+case = false
+lang = "ru"
+
+[[respell]]
+find = '(?<![а-яё])(х)елсчек'
+say = "$1элсчек"
+case = false
+lang = "ru"
+
+[[respell]]
+find = '(?<![а-яё])(к)ластер'
+say = "$1ластэр"
+case = false
+lang = "ru"
+
+[[respell]]
+find = '(?<![а-яё])(л)интер'
+say = "$1интэр"
+case = false
+lang = "ru"
+
+[[respell]]
+find = '(?<![а-яё])(р)оутер'
+say = "$1оутэр"
+case = false
+lang = "ru"
+
+[[respell]]
+find = '(?<![а-яё])(ю)зер'
+say = "$1зэр"
+case = false
+lang = "ru"
+
+[[respell]]
+find = '(?<![а-яё])(к)онтейнер'
+say = "$1онтэйнэр"
+case = false
+lang = "ru"
+
+[[respell]]
+find = '(?<![а-яё])((?:с|за|по)?м)[её]рж(?!а|о)'
+say = "$1эрж"
+case = false
+lang = "ru"
+
+[[respell]]
+find = '(?<![а-яё])(т)ег(?=(?:а|у|ом|е|и|ов|ам|ами|ах)?(?![а-яё]))'
+say = "$1эг"
+case = false
+lang = "ru"
+
+[[respell]]
+find = '(?<![а-яё])(к)еш(?=(?:а|у|ем|е|и|ей|ам|ами|ах)?(?![а-яё]))'
+say = "$1эш"
+case = false
+lang = "ru"
+
+# Names that were spelled letter by letter, or read as no one says them.
+[[respell]]
+find = '\bJSON\b'
+say = "джейсон"
+case = false
+lang = "ru"
+
+[[respell]]
+find = '\bJSON\b'
+say = "Jason"
+case = false
+lang = "en"
+
+[[respell]]
+find = '\bYAML\b'
+say = "ямл"
+case = false
+lang = "ru"
+
+[[respell]]
+find = '\bYAML\b'
+say = "yammel"
+case = false
+lang = "en"
+
+[[respell]]
+find = '\bTOML\b'
+say = "томл"
+case = false
+lang = "ru"
+
+[[respell]]
+find = '\bTOML\b'
+say = "tommel"
+case = false
+lang = "en"
+
+[[respell]]
+find = '\bCLI\b'
+say = "C L eye"
+
+[[respell]]
+find = '\bOAuth\b'
+say = "O Auth"
+
+[[respell]]
+find = '\bpytest\b'
+say = "pie test"
+case = false
+
+[[respell]]
+find = '\bkleene\b'
+say = "клини"
+case = false
+lang = "ru"
+
+# «в PR-е»: the ending was said apart from the name.
+[[respell]]
+find = '\bPR-?(е|а|у|ом|ы|ов|ам|ами|ах)(?![а-яё])'
+say = "пиар$1"
+lang = "ru"
+
+[[respell]]
+find = '\bMR-?(е|а|у|ом|ы|ов|ам|ами|ах)(?![а-яё])'
+say = "эмэр$1"
+lang = "ru"
+
+# «~5 минут»
+[[respell]]
+find = '~ ?(?=\d)'
+say = "около "
 lang = "ru"

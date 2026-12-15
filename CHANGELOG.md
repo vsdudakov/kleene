@@ -2,7 +2,7 @@
 
 What changed for someone who uses kleene. Versions follow [semantic versioning](https://semver.org/).
 
-## Unreleased
+## 1.0.8
 
 - **The model is chosen for each request**: `claude` and `codex` alone are now `claude:auto` and `codex:auto`. A light
   model judges how hard the request is, and Haiku, Sonnet, Opus or Fable (with Codex, Sol or Astra) does it, at the effort it
@@ -20,6 +20,12 @@ What changed for someone who uses kleene. Versions follow [semantic versioning](
 - **The voice needs no `whisper-server`**: speech is recognized in kleene itself by Parakeet v3, 670 MB instead of
   1.6 GB, and with the system's voice on macOS 26 and later by macOS, with nothing to download. `KLEENE_WHISPER_MODEL`
   is gone; `~/.cache/kleene/voice/ggml-large-v3-turbo.bin` is used no more and can be deleted.
+- **English terms in Russian speech are understood**: «запушь в мейн и открой пул реквест» reaches the agent as `main`
+  and `pull request`. kleene knows about a hundred terms; your own go to `~/.config/kleene/terms.toml`.
+- **The Russian voice says a developer's text as a person does**: prepositions are no longer stressed («на запро́сы», not
+  «на́ запросы»), file names and versions no longer end the sentence (`app.rs`, `1.0.7`), numbers agree with what they
+  count («в трёх файлах», «две задачи»), «мс» and «МБ» are words, `JSON` is «джейсон», and «задеплоил», «запушил»,
+  «замок», «сервер» are stressed and said right. Questions for a yes or a no go up at their end more often.
 - **Python's `__pycache__` stays where Python puts it**: kleene no longer moves it to `.kleene/pycache`.
 - **`**/name` finds a file in the project's root** too.
 - A wrong `mode` in the settings is an error; it was taken for auto.

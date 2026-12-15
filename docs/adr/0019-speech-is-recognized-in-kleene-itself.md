@@ -33,3 +33,20 @@ Word errors on 28 phrases (16 Russian with English terms, 12 English), each said
   замуж" for "коммит и запушь").
 - The phrases were said by synthetic voices. Living speech, a room and a microphone are not measured.
 - Parakeet is told neither the language nor the words to expect: it tells languages apart itself.
+
+## Terms (2026-12-15)
+
+Parakeet writes English terms in Russian speech in Russian letters and takes no list of expected words, so kleene puts
+them right afterwards (`voice/terms.rs`, `voices/terms.toml`): by their spelling, and the longer ones by their sounds.
+The agent's note about garbled terms stays for the rest.
+
+Measured on 60 Russian phrases said by macOS's voice at two paces and by kleene's (180 recordings, 207 terms), half held out of
+the tuning. Terms written right: 5 of 93 before, 58 after, in the half held out (6 and 94 of 114 in the other); word
+errors there 41% before, 24% after; phrases with no terms and English ones no worse. Matched against 1831 real typed
+messages, an earlier, looser rule turned «делай» into `deploy` and «поэтому» into Python: sounds count from five on, and
+one of them may be wrong from seven on.
+The 50,000 most frequent Russian words, each alone, then showed «расти» as Rust and «бетон» as Python: a term of four
+letters or fewer takes only the endings written out for it, and a voiced consonant is told from its voiceless pair where
+it is heard. About twenty of those words are still changed, nearly all of them the terms themselves («питон», «кодекс»).
+
+Not taken: terms favoured inside the decoder. At the strength that gained anything (67 of 93) it spoiled plain words.

@@ -141,7 +141,7 @@ fn last_sentence(phrase: &str) -> &str {
 }
 
 /// Whether a question begins with a word that asks («Какой…», "What…"): it comes down then, as a statement.
-fn asks_by_word(sentence: &str) -> bool {
+pub fn asks_by_word(sentence: &str) -> bool {
     const WORDS: &[&str] = &[
         "кто",
         "что",
@@ -204,6 +204,16 @@ fn asks_by_word(sentence: &str) -> bool {
     };
     // (The word that leads may be the asking word's own beginning: «и» of nothing, «а» of nothing; "so" of nothing.)
     starts(rest) || starts(lower.trim_start_matches(|c: char| c == ',' || is_space(c)))
+}
+
+/// Whether a phrase ends by asking for a yes or a no («Запустить тесты?»): the voice goes up there. It comes down
+/// where a word asks («Какой вариант?») and where there is a choice («Починить или удалить?»).
+pub fn asks_yes_or_no(phrase: &str) -> bool {
+    let sentence = last_sentence(phrase);
+    let lower = sentence.to_lowercase();
+    last_mark(phrase, &['.', '…', '?']) == Some('?')
+        && !asks_by_word(sentence)
+        && ![" или ", " or "].iter().any(|word| lower.contains(word))
 }
 
 /// What a sentence is said with: its ids, its text (for its marks), the language, the voice, how fast, how lively.
@@ -334,7 +344,7 @@ impl Graphs {
         // the one that comes down most is kept. And a question without a word that asks, whose voice does not go
         // up near its end: again, and the one that goes up most is kept.
         let rises = match last_mark(phrase, &['.', '…', '?']) {
-            Some('?') => (!asks_by_word(last_sentence(phrase))).then_some(true),
+            Some('?') => asks_yes_or_no(phrase).then_some(true),
             Some(_) => Some(false),
             None => None,
         };
@@ -342,7 +352,8 @@ impl Graphs {
             let good = |e: &End| if rises { e.rise >= RISES } else { e.fall <= FALLS };
             let better = |a: &End, b: &End| if rises { a.rise > b.rise } else { a.fall < b.fall };
             let mut end = voice_end(&wav[..end_at(&wav)], self.rate);
-            for seed in [SEED + 1, SEED + 2] {
+            // (A question goes up less readily than a statement comes down: more tries.)
+            for seed in (SEED + 1)..=(SEED + if rises { 4 } else { 2 }) {
                 let Some(now) = end.filter(|e| !good(e)) else { break };
                 let other = sound(seed)?;
                 if let Some(its) = voice_end(&other[..end_at(&other)], self.rate).filter(|its| better(its, &now)) {

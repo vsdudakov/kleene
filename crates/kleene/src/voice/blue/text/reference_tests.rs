@@ -116,6 +116,9 @@ fn check(name: &str, vocab: &Vocab, failures: &mut Vec<String>) -> (usize, usize
 const SHOWN: usize = 40;
 
 fn run(name: &str) {
+    // (The rules of words the reference was made with: this program's own have grown since.)
+    let rules = std::fs::read_to_string(data("ref-speech.toml")).expect("ref-speech.toml");
+    super::set_rules(super::Rules::parse(&rules).expect("the reference's rules").0);
     let vocab = std::fs::read_to_string(data("vocab.json")).expect("vocab.json");
     let vocab = Vocab::parse(&vocab).expect("vocab");
     let mut failures = Vec::new();

@@ -304,6 +304,11 @@ fn ordinal(n: u64, case: Case) -> Option<String> {
     Some(ws.join(" "))
 }
 
+/// «пятого», «двадцать первого».
+pub fn ordinal_genitive(n: u64) -> Option<String> {
+    ordinal(n, Case::G)
+}
+
 const RU_MONTHS_GEN: [&str; 12] = [
     "января",
     "февраля",

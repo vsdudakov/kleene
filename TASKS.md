@@ -17,6 +17,11 @@ Checked against the code on 2026-12-15.
 ### Voice
 
 - [ ] The recognition tried on living speech: it was chosen on 56 phrases said by two synthetic voices (ADR 0019).
+- [ ] The terms put right (`voices/terms.toml`) tried on living speech: on synthetic voices 58 of 93 in phrases held
+  out, 5 of 93 without it.
+- [ ] The tune of a Russian question for a yes or a no: it goes up in 10 of 16. A print made from asking speech did not
+  help (17 of 48 on a first try, 18 with the usual one); next, the pitch of the last stressed syllable raised in the
+  sound itself.
 - [ ] Windows's own recognition for `/voice system`: Parakeet hears there now.
 
 ### Agent
@@ -26,6 +31,16 @@ Checked against the code on 2026-12-15.
 - [ ] Web search for models with none of their own: kleene's web tool only fetches a page.
 - [ ] A stronger model after repeated failure: `auto` passes over a model that refuses, not one that fails at the work.
 - [ ] Underdy over MCP, tried for real.
+
+### Ideas, not begun
+
+- [ ] The computer as a tool, as the browser is: an MCP server of kleene's own (`kleene computer mcp`) that sees a
+  window and works its mouse and keyboard. First the window's tree of elements (the Accessibility API on macOS, UI
+  Automation on Windows, AT-SPI on Linux), a screenshot only where there is none. A permission for each program,
+  a sign on the screen while it works, and Esc that stops at once: the cursor is the person's too. Begin with macOS
+  and one program.
+- [ ] Sight for the artist through it: the viewport of Blender, Unity and other 3D programs as the person sees it,
+  beside what their scripts render, and tools with no script of their own worked by hand. Accepted on `art`.
 
 ## Done: the agent alone (ADR 0013, ADR 0014)
 

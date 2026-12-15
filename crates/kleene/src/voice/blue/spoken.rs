@@ -44,10 +44,14 @@ pub fn sentences(text: &str, lang: &str) -> Vec<String> {
     clean = replace(r"\s[-–—]\s", &clean, |_| " ".into()).replace(';', ",");
     // A colon (not 10:30's) after a clause of three words and more ends it as a full stop does: the voice comes
     // down before what is listed. After a word or two («Например: …») it is a breath.
-    clean = replace(r"([^.!?…:\n]*):(?!\d)", &clean, |g| {
-        let before = all(g, 1);
+    // (In a question it is a breath too, «Что делать с тестом: починить или удалить?»: one sentence that asks.)
+    clean = replace(r"([^.!?…:\n]*):(?!\d)([^.!?…:\n]*\?)?", &clean, |g| {
+        let (before, asked) = (all(g, 1), all(g, 2));
+        if !asked.is_empty() && super::graphs::asks_by_word(&before) {
+            return before + "," + &asked;
+        }
         let mark = if words(&before) >= 3 { "." } else { "," };
-        before + mark
+        before + mark + &asked
     });
     // Brackets: breaths around the aside.
     clean = replace(r"\s*[()]\s*", &clean, |_| ", ".into());

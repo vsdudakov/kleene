@@ -33,7 +33,8 @@ The voice hears and speaks one language, English unless you choose Russian: `/vo
 `~/.config/kleene/settings.json` as `"voice_language"` for the next start (`KLEENE_VOICE_LANGUAGE` sets it for
 one). The language is never guessed: the recognition is told it, so your speech is written down in it, the
 agent is asked to answer aloud in it, and the voice reads its own words (“Done.”, “Allow it?”) and the answer
-in it. Names and English terms in Russian speech are written as they are said.
+in it. English terms in Russian speech are written as the project has them: «обнови ридми и запушь в мейн» reaches
+the agent as «обнови README и запушь в main» ([your own terms](#your-own-terms)).
 
 ## Whose speech it is
 
@@ -65,7 +66,8 @@ Linux `espeak-ng`.
 
 [Parakeet TDT 0.6B v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) (NVIDIA, CC BY 4.0, in its
 [ONNX form](https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx)) hears English best. In Russian speech it
-writes English terms in Russian letters (“пул реквест”), and the agent is told to expect that. macOS's own recognition
+writes English terms in Russian letters (“пул реквест”): kleene puts back those it knows, and the agent is told to
+expect the rest. macOS's own recognition
 guesses at such terms, and at the names Claude and Codex said in Russian, more often: with many of them in your speech,
 choose Human.
 
@@ -82,6 +84,20 @@ file you change is yours and one you leave as written stays kleene's own (each v
 `KLEENE_VOICE_SPEED` (0.5 to 2; 1.1 unless said) is how fast it speaks, `KLEENE_VOICE_LIVE` (0 to 1) how lively.
 `kleene voice say "a text" --out a.wav` says a text into a sound file, to hear a voice or a rule without a
 microphone; `kleene voice reset` writes both files out again as this kleene has them.
+
+### Your own terms
+
+kleene knows about a hundred terms of the trade by how they are said in Russian. Names of your own (a project, a
+service) go to `~/.config/kleene/terms.toml`, read when the voice starts; they come before kleene's:
+
+```toml
+[[term]]
+write = "Grafana Loki"
+said = ["графана локи", "локи"]
+```
+
+`said` is how it sounds, in Russian letters. Endings («в локи», «из Графаны») are allowed for, and in a longer word one
+sound heard wrong. A name of four letters or fewer takes only the endings you write: `said = ["локи", "локах"]`.
 
 | System | The microphone and the speakers | The system's voice |
 | --- | --- | --- |

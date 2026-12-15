@@ -125,6 +125,11 @@ pub fn voice_end(wav: &[f32], sr: u32) -> Option<End> {
         sorted[(sorted.len() - 1).min((sorted.len() as f64 * at).floor() as usize)]
     };
     let middle = part(&voiced, 0.5);
+    // (Far from the voice's middle it is no pitch but half of one, or twice: a hoarse end, a consonant.)
+    voiced.retain(|hz| (12.0 * (hz / middle).log2()).abs() < 10.0);
+    if voiced.len() < 20 {
+        return None;
+    }
     let last = &voiced[voiced.len() - 8..];
     // (rise: a question that is asked goes up in its last two fifths.)
     let late = &voiced[(voiced.len() as f64 * 0.6).floor() as usize..];

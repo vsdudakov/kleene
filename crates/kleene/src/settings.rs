@@ -301,6 +301,7 @@ pub fn voice(files: &[PathBuf]) -> crate::voice::Setup {
             None => Some(persons(&config_dir(), "voice.json").unwrap_or_else(|| template("voice.json").into())),
         },
         speech: persons(&config_dir(), "speech.toml").map(|_| speech_file()),
+        terms: std::fs::read_to_string(config_dir().join("terms.toml")).ok(),
         speed: variable("VOICE_SPEED").and_then(|s| s.trim().parse().ok()).unwrap_or(1.1),
         live: variable("VOICE_LIVE").and_then(|s| s.trim().parse().ok()).unwrap_or(0.0),
         language: language(

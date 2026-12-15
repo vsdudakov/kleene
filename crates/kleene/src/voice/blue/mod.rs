@@ -95,7 +95,7 @@ impl Voice {
     pub fn sentences(&self, text: &str) -> Vec<String> {
         // (Names are written as they are said first: «Node.js» is not two sentences.)
         let lang = self.lang;
-        spoken::sentences(&text::respell(text, lang), lang)
+        spoken::sentences(&text::respell(&text::spelled(text, lang), lang), lang)
     }
 
     /// A text said: its sound (mono) and the samples a second it has.
@@ -110,8 +110,17 @@ impl Voice {
             if let Some(why) = self.reader.failed.take() {
                 return Err(why);
             }
+            let phonemes = if lang == "ru" { text::at_ease(&phonemes) } else { phonemes };
+            // A Russian question with no word that asks is one by its tune alone, and the model gives it that tune
+            // seldom. With «?!» at its end, and said a little livelier, twice as often.
+            let (phonemes, live) = match phonemes.strip_suffix('?') {
+                Some(asked) if lang == "ru" && graphs::asks_yes_or_no(&phrase) => {
+                    (format!("{asked}?!"), self.live.max(0.5))
+                }
+                _ => (phonemes, self.live),
+            };
             let ids = text::encode_tagged(&phonemes, lang, &self.vocab)?;
-            let piece = graphs::Said { ids: &ids, phrase: &phrase, lang, speed: self.speed, live: self.live };
+            let piece = graphs::Said { ids: &ids, phrase: &phrase, lang, speed: self.speed, live };
             sound.extend(self.graphs.sentence(&piece, &self.print)?);
         }
         Ok((sound, self.graphs.rate))

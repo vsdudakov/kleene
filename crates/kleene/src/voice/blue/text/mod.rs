@@ -27,11 +27,15 @@ mod reference_tests;
 mod ru_rules;
 mod russian;
 mod spans;
+mod stress;
+mod trade;
 
 use std::collections::HashMap;
 
 use js::re;
 pub use russian::{Rules, set_rules};
+pub use stress::at_ease;
+pub use trade::spelled;
 
 /// The G2P engine: polyg2p's `phonemize(text, lang)`.
 ///

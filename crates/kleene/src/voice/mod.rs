@@ -15,6 +15,7 @@ mod ear;
 mod hear;
 mod speak;
 pub mod talk;
+mod terms;
 mod vad;
 
 pub use talk::{Allow, Heard};
@@ -85,6 +86,8 @@ pub struct Setup {
     pub print: Option<String>,
     /// Their rules of how words are said (`speech.toml`), where they have their own: else this program's.
     pub speech: Option<PathBuf>,
+    /// The person's own terms (`terms.toml`, its text), known besides this program's when a request is heard.
+    pub terms: Option<String>,
     /// How fast their own voice speaks (0.5 to 2).
     pub speed: f64,
     /// How lively (0, the voice as it is, to 1).
@@ -315,6 +318,7 @@ struct Mouth<'a> {
     speaker: &'a Sender<(u64, String)>,
     say: &'a Sender<Heard>,
     own: &'a Sender<Msg>,
+    terms: &'a terms::Terms,
 }
 
 impl Out for Mouth<'_> {
@@ -332,6 +336,11 @@ impl Out for Mouth<'_> {
         self.shared.cancel(|| self.ear.hush());
     }
     fn emit(&mut self, heard: Heard) {
+        // (Here, once the voice's own words and the names of the models were looked for in what was heard.)
+        let heard = match heard {
+            Heard::Prompt { agent, text } => Heard::Prompt { agent, text: self.terms.put_right(&text) },
+            other => other,
+        };
         let _ = self.say.send(heard);
     }
 }
@@ -458,6 +467,11 @@ fn work(
         }
     });
 
+    let (terms, wrong) = terms::Terms::new(setup.terms.as_deref());
+    if let Some(wrong) = wrong {
+        let _ =
+            say.send(Heard::Log { kind: "error", text: format!("terms.toml: {wrong}; your own terms are left out.") });
+    }
     let mut talk = Talk::new(setup.level, setup.language);
     let mut sounding = Sounding::default();
     // (Turned off while it started, which may have taken long: `Close` waits unread, and no sound says it is ready.)
@@ -468,7 +482,7 @@ fn work(
     ear.play(&speak::sound(Sound::Ready));
     let _ = say.send(Heard::Ready);
     let ended = loop {
-        let mut out = Mouth { ear: &ear, shared: &shared, speaker: &speaker, say, own };
+        let mut out = Mouth { ear: &ear, shared: &shared, speaker: &speaker, say, own, terms: &terms };
         let now = Instant::now();
         match from.recv_timeout(Duration::from_millis(100)) {
             Ok(Msg::Piece(audio, db)) => match hearing.words(&audio) {
