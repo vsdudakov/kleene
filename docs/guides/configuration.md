@@ -36,6 +36,7 @@ variable, a variable over the files.
 | `mode` | The [permission mode](using.md#permission-modes) to start in: `"manual"`, `"acceptEdits"`, `"plan"` or `"auto"` (unset). `"ask"` is `"manual"` | `--permission-mode`, `--ask`, `--auto`, `KLEENE_MODE`, Shift+Tab |
 | `models` | A model's profile, by its name (below) | |
 | `layout_switch` | `true`: a word typed in the wrong keyboard layout (`ghbdtn`) is turned into the right one («привет») as you finish it, as Punto Switcher does; Ctrl+_ takes it back. Off unless set; Ctrl+T turns a word by hand either way | `/layout-switch [on\|off]`, `KLEENE_LAYOUT_SWITCH=1` |
+| `voice` | `"human"` or `"system"`: who speaks and hears when the [voice](voice.md) is on. Human unless chosen | `/voice human\|system` |
 | `voice_language` | `"ru"`: the [voice](voice.md) hears and speaks Russian. English unless set; never guessed from the speech | `/voice-language [en\|ru]`, `KLEENE_VOICE_LANGUAGE=ru` |
 | `update_check` | `false`: kleene does not ask, once a day, whether a newer version is out | `KLEENE_NO_UPDATE_CHECK=1` |
 

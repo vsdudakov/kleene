@@ -90,7 +90,7 @@ Optional, by what you use:
 
 | For | Install |
 | --- | --- |
-| The [voice](../guides/voice.md) | whisper.cpp's `whisper-server` and its `ggml-large-v3-turbo.bin` model |
+| The [voice](../guides/voice.md) | Nothing: `/voice` offers to download what it needs |
 | [3D work](../guides/artist.md) | Blender; `ffmpeg` for videos |
 
 ## Setting it up
@@ -134,7 +134,7 @@ Then, once, in Chrome: `chrome://extensions` → **Developer mode** → **Load u
 
 | For | Do |
 | --- | --- |
-| The [voice](../guides/voice.md) | Install whisper.cpp's `whisper-server` and its `ggml-large-v3-turbo.bin` model; then `kleene --voice` |
+| The [voice](../guides/voice.md) | `kleene --voice`: it offers to download what it needs |
 | [3D work](../guides/artist.md) | Install Blender (and `ffmpeg` for videos) |
 | [Your services](../guides/mcp.md) | Name your MCP servers in `settings.json` |
 | Your own [skills, agents and flows](../guides/using.md#skills) | Files in `.kleene/skills/`, `.kleene/agents/`, `.kleene/flows/` |

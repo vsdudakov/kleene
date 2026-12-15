@@ -1,232 +1,336 @@
-//! Speech to words: whisper.cpp's server (`whisper-server`) with
-//! large-v3-turbo, kept running with the model in memory, asked over a
-//! socket file (no port is opened; on Windows, which has none, over a port
-//! of this computer alone). Nothing leaves this computer. It is told the
-//! language chosen (`en` unless `ru`), never left to guess it: a guess
-//! heard English wrong. The prompt names the words of the trade to expect.
+//! Speech to words, on this computer alone. Two can hear it:
+//!
+//! - Parakeet TDT 0.6B v3 (NVIDIA, CC BY 4.0), run here with ONNX Runtime as the voice that speaks is: Russian,
+//!   English and 23 languages more, told apart by itself;
+//! - what macOS hears itself (its dictation, from macOS 26 on), through a small program of kleene's own
+//!   (`words.swift`, built once): nothing to fetch, and English terms in Russian speech heard worse.
 
-use std::io::{Read, Write};
+use super::blue::{self, File, environment, model, session};
+use super::{Setup, Who};
+use ort::session::Session;
+use ort::value::Tensor;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::time::{Duration, Instant};
 
-/// The recognition's model, as whisper.cpp publishes it (at the revision this was made with), by its size and SHA-256.
-pub const MODEL: super::blue::File = super::blue::model(
-    "ggml-large-v3-turbo.bin",
-    "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-large-v3-turbo.bin",
-    1_624_555_275,
-    "1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69",
-);
-
-/// What of the recognition's model is still to be fetched to `model`, in bytes: none for a model of the person's own
-/// (`ours` false: `KLEENE_WHISPER_MODEL` names it), which is theirs to put there and never written over.
-pub fn missing(model: &Path, ours: bool) -> u64 {
-    let ours = ours && model.file_name().is_some_and(|n| n == MODEL.name());
-    match model.parent() {
-        Some(dir) if ours && !MODEL.kept(dir) => MODEL.size(),
-        _ => 0,
-    }
+/// A file of the model at Hugging Face.
+macro_rules! published {
+    ($name:literal, $size:literal, $sum:literal) => {
+        model(
+            $name,
+            concat!(
+                "https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx/resolve/",
+                "36f28a2de19134f6ff12d6fe9da639041b92ae7f/",
+                $name
+            ),
+            $size,
+            $sum,
+        )
+    };
 }
 
-/// Whether kleene's recognition model is surely still to be fetched to `model`, by its size alone (quick: its
-/// checksum is taken when the voice starts): its size in bytes, else 0.
-pub fn absent(model: &Path, ours: bool) -> u64 {
-    let ours = ours && model.file_name().is_some_and(|n| n == MODEL.name());
-    match model.parent() {
-        Some(dir) if ours && !MODEL.present(dir) => MODEL.size(),
-        _ => 0,
-    }
+/// Parakeet's files, at the revision this was made with: the sound's features, the two graphs and the pieces of words.
+const FILES: &[File] = &[
+    published!("nemo128.onnx", 139_764, "a9fde1486ebfcc08f328d75ad4610c67835fea58c73ba57e3209a6f6cf019e9f"),
+    published!(
+        "encoder-model.int8.onnx",
+        652_183_999,
+        "6139d2fa7e1b086097b277c7149725edbab89cc7c7ae64b23c741be4055aff09"
+    ),
+    published!(
+        "decoder_joint-model.int8.onnx",
+        18_202_004,
+        "eea7483ee3d1a30375daedc8ed83e3960c91b098812127a0d99d1c8977667a70"
+    ),
+    published!("vocab.txt", 93_939, "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d"),
+];
+
+fn folder(setup: &Setup) -> PathBuf {
+    setup.dir.join("parakeet")
 }
 
-/// Fetches kleene's recognition model to `model` if it is not there; `progress` is told how much has come (0 to 1),
-/// and the fetch stops when it answers false.
+/// Whether the system hears for `setup`: its voice was chosen, and it can.
+fn by_the_system(setup: &Setup) -> bool {
+    setup.who == Who::System && system_hears()
+}
+
+/// Whether this system makes words of speech itself: macOS from 26 on. (Linux has nothing of the kind; Windows's
+/// is not tried.)
+pub fn system_hears() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        static HEARS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *HEARS.get_or_init(|| {
+            let version = std::process::Command::new("sw_vers").arg("-productVersion").output();
+            let version = version.map(|out| String::from_utf8_lossy(&out.stdout).into_owned()).unwrap_or_default();
+            version.split('.').next().and_then(|major| major.trim().parse::<u32>().ok()).is_some_and(|v| v >= 26)
+        })
+    }
+    #[cfg(not(target_os = "macos"))]
+    false
+}
+
+/// What of the recognition is still to be fetched, in bytes.
+pub fn missing(setup: &Setup) -> u64 {
+    if by_the_system(setup) { 0 } else { blue::missing_of(FILES, &folder(setup)) }
+}
+
+/// [`missing`] by the files' sizes alone (quick: their checksums are taken when the voice starts).
+pub fn absent(setup: &Setup) -> u64 {
+    if by_the_system(setup) { 0 } else { blue::absent_of(FILES, &folder(setup)) }
+}
+
+/// Fetches what is [`missing`]; `progress` is told how much has come (0 to 1), and the fetch stops when it answers
+/// false.
 ///
 /// # Errors
 /// It could not be fetched, or it is not the one expected.
-pub fn fetch(model: &Path, progress: &mut dyn FnMut(f32) -> bool) -> Result<(), String> {
-    if missing(model, true) == 0 {
-        return Ok(());
-    }
-    MODEL.ensure(model.parent().unwrap_or(Path::new(".")), progress)
+pub fn fetch(setup: &Setup, progress: &mut dyn FnMut(f32) -> bool) -> Result<(), String> {
+    if by_the_system(setup) { Ok(()) } else { blue::ensure_all(FILES, &folder(setup), progress) }
 }
 
-/// Whether whisper.cpp's server is on this computer, and how to get it if not.
-pub fn server() -> Result<(), String> {
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    let found = std::env::split_paths(&path)
-        .any(|dir| ["whisper-server", "whisper-server.exe"].iter().any(|n| dir.join(n).is_file()));
-    if found { Ok(()) } else { Err(format!("the voice needs whisper.cpp's whisper-server: {INSTALL}")) }
-}
-
-pub struct Hearing {
-    server: Child,
-    /// What whisper is told the speech is in: `auto`, or a language's code (`ru`, `en`).
-    language: String,
-    #[cfg_attr(windows, allow(dead_code))]
-    socket: PathBuf,
-    #[cfg_attr(unix, allow(dead_code))]
-    port: u16,
-}
-
-/// How to get whisper.cpp's server on this system.
-const INSTALL: &str = if cfg!(target_os = "macos") {
-    "brew install whisper-cpp"
-} else if cfg!(windows) {
-    "put whisper.cpp's whisper-server.exe on the PATH (github.com/ggml-org/whisper.cpp/releases)"
-} else {
-    "build whisper.cpp and put its whisper-server on the PATH (github.com/ggml-org/whisper.cpp)"
-};
-
-trait Line: Read + Write {}
-impl<T: Read + Write> Line for T {}
-
-fn wav16(samples: &[f32], rate: u32) -> Vec<u8> {
-    let bytes = samples.len() as u32 * 2;
-    let mut b = Vec::with_capacity(44 + bytes as usize);
-    b.extend_from_slice(b"RIFF");
-    b.extend_from_slice(&(36 + bytes).to_le_bytes());
-    b.extend_from_slice(b"WAVEfmt ");
-    b.extend_from_slice(&16u32.to_le_bytes());
-    b.extend_from_slice(&1u16.to_le_bytes());
-    b.extend_from_slice(&1u16.to_le_bytes());
-    b.extend_from_slice(&rate.to_le_bytes());
-    b.extend_from_slice(&(rate * 2).to_le_bytes());
-    b.extend_from_slice(&2u16.to_le_bytes());
-    b.extend_from_slice(&16u16.to_le_bytes());
-    b.extend_from_slice(b"data");
-    b.extend_from_slice(&bytes.to_le_bytes());
-    for x in samples {
-        b.extend_from_slice(&((x.clamp(-1.0, 1.0) * 32767.0).round() as i16).to_le_bytes());
-    }
-    b
-}
-
-/// An HTTP answer's body, whether it came with its length or in chunks.
-fn body(answer: &[u8]) -> Option<(u16, Vec<u8>)> {
-    let split = answer.windows(4).position(|w| w == b"\r\n\r\n")?;
-    let head = String::from_utf8_lossy(&answer[..split]).to_lowercase();
-    let status = head.split(' ').nth(1)?.parse().ok()?;
-    let rest = &answer[split + 4..];
-    if !head.contains("transfer-encoding: chunked") {
-        return Some((status, rest.to_vec()));
-    }
-    let (mut out, mut at) = (Vec::new(), 0);
-    // (An answer cut off after a chunk's data, the server gone: there is nothing past its end to read.)
-    while let Some(end) = rest.get(at..).and_then(|left| left.windows(2).position(|w| w == b"\r\n")) {
-        let size = usize::from_str_radix(String::from_utf8_lossy(&rest[at..at + end]).trim(), 16).ok()?;
-        at += end + 2;
-        if size == 0 || at + size > rest.len() {
-            break;
-        }
-        out.extend_from_slice(&rest[at..at + size]);
-        at += size + 2;
-    }
-    Some((status, out))
+pub enum Hearing {
+    Parakeet(Box<Parakeet>),
+    #[cfg(target_os = "macos")]
+    System(system::Words),
 }
 
 impl Hearing {
-    /// Starts the server with `model` and waits until it listens (its socket in `dir`).
-    pub fn start(model: &Path, dir: &Path, language: &str) -> Result<Hearing, String> {
-        if !model.is_file() {
-            return Err(format!("no speech model at {}", model.display()));
+    /// Loads what hears for `setup`.
+    ///
+    /// # Errors
+    /// It could not be loaded, or the system cannot hear the language.
+    pub fn start(setup: &Setup) -> Result<Hearing, String> {
+        #[cfg(target_os = "macos")]
+        if by_the_system(setup) {
+            return system::Words::start(&setup.dir, setup.language).map(Hearing::System);
         }
-        let socket = dir.join(format!("whisper-{}.sock", std::process::id()));
-        let _ = std::fs::remove_file(&socket);
-        // (No socket files on Windows: a port of this computer alone, free a moment ago.)
-        let port = if cfg!(windows) {
-            let free = std::net::TcpListener::bind(("127.0.0.1", 0)).and_then(|l| l.local_addr());
-            free.map_err(|e| format!("no free port for the recognition: {e}"))?.port()
-        } else {
-            0
-        };
-        let mut server = Command::new("whisper-server");
-        server.arg("-m").arg(model);
-        if cfg!(windows) {
-            server.args(["--host", "127.0.0.1", "--port", &port.to_string()]);
-        } else {
-            server.arg("--host").arg(&socket);
-        }
-        let mut server = server
-            .args(["-l", language, "-t", "6", "-nt", "-sns", "-nf", "-bs", "5"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|e| format!("no whisper-server ({e}): {INSTALL}"))?;
-        let until = Instant::now() + Duration::from_secs(60);
-        let listens = || {
-            if cfg!(windows) { std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() } else { socket.exists() }
-        };
-        while !listens() {
-            if let Ok(Some(status)) = server.try_wait() {
-                return Err(format!("whisper-server stopped ({status})"));
-            }
-            if Instant::now() > until {
-                let _ = server.kill();
-                return Err("whisper-server did not start in a minute".into());
-            }
-            std::thread::sleep(Duration::from_millis(100));
-        }
-        Ok(Hearing { server, language: language.to_string(), socket, port })
-    }
-
-    fn line(&self) -> std::io::Result<Box<dyn Line>> {
-        let wait = Some(Duration::from_secs(120));
-        #[cfg(unix)]
-        {
-            let stream = std::os::unix::net::UnixStream::connect(&self.socket)?;
-            stream.set_read_timeout(wait)?;
-            Ok(Box::new(stream))
-        }
-        #[cfg(not(unix))]
-        {
-            let stream = std::net::TcpStream::connect(("127.0.0.1", self.port))?;
-            stream.set_read_timeout(wait)?;
-            Ok(Box::new(stream))
-        }
+        Ok(Hearing::Parakeet(Box::new(Parakeet::load(&folder(setup))?)))
     }
 
     /// Mono 16 kHz to the text said ("" when nothing was).
-    pub fn words(&mut self, samples: &[f32], prompt: &str) -> Result<String, String> {
-        if let Ok(Some(status)) = self.server.try_wait() {
-            return Err(format!("whisper-server stopped ({status})"));
+    ///
+    /// # Errors
+    /// What hears stopped.
+    pub fn words(&mut self, samples: &[f32]) -> Result<String, String> {
+        match self {
+            Hearing::Parakeet(parakeet) => parakeet.words(samples),
+            #[cfg(target_os = "macos")]
+            Hearing::System(words) => words.words(samples),
         }
-        let edge = format!("----kleene{:x}", std::process::id());
-        let mut form = Vec::new();
-        for (name, value) in
-            [("response_format", "json"), ("temperature", "0.0"), ("language", &self.language), ("prompt", prompt)]
-        {
-            write!(form, "--{edge}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n").ok();
-        }
-        write!(form, "--{edge}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.wav\"\r\nContent-Type: audio/wav\r\n\r\n").ok();
-        form.extend_from_slice(&wav16(samples, 16_000));
-        write!(form, "\r\n--{edge}--\r\n").ok();
-        let failed = |e: std::io::Error| format!("whisper: {e}");
-        let mut stream = self.line().map_err(failed)?;
-        write!(
-            stream,
-            "POST /inference HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Type: multipart/form-data; boundary={edge}\r\nContent-Length: {}\r\n\r\n",
-            form.len()
-        )
-        .map_err(failed)?;
-        stream.write_all(&form).map_err(failed)?;
-        let mut answer = Vec::new();
-        stream.read_to_end(&mut answer).map_err(failed)?;
-        let (status, body) = body(&answer).ok_or("whisper: no answer")?;
-        let text = String::from_utf8_lossy(&body);
-        if status != 200 {
-            return Err(format!("whisper: {}", text.chars().take(200).collect::<String>()));
-        }
-        let json: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("whisper: {e}"))?;
-        Ok(json["text"].as_str().unwrap_or_default().split_whitespace().collect::<Vec<_>>().join(" "))
     }
 }
 
-impl Drop for Hearing {
-    fn drop(&mut self) {
-        let _ = self.server.kill();
-        let _ = self.server.wait();
-        let _ = std::fs::remove_file(&self.socket);
+/// How many pieces of words one step of sound (80 ms) may give at most.
+const MOST: usize = 10;
+/// A piece of speech shorter than this (samples) is filled up with quiet: the model says nothing of less.
+const SHORTEST: usize = 8_000;
+/// The decoder's memory: two states of this shape.
+const STATE: [usize; 3] = [2, 1, 640];
+
+/// Parakeet, loaded: a transducer. The encoder makes a vector of each 80 ms of sound; the decoder, at each, says the
+/// next piece of a word or that there is none, and how many steps to go on by.
+pub struct Parakeet {
+    features: Session,
+    encoder: Session,
+    decoder: Session,
+    /// The pieces of words, by number; the last is "nothing".
+    pieces: Vec<String>,
+}
+
+fn failed(e: impl std::fmt::Display) -> String {
+    format!("the speech recognition: {e}")
+}
+
+/// The pieces of words of `vocab.txt`: a line each, the piece and its number, in order.
+fn pieces(vocab: &str) -> Option<Vec<String>> {
+    let pieces: Vec<String> = vocab
+        .lines()
+        .enumerate()
+        .map(|(at, line)| {
+            let (piece, number) = line.rsplit_once(' ')?;
+            (number.parse() == Ok(at)).then(|| piece.replace('\u{2581}', " "))
+        })
+        .collect::<Option<_>>()?;
+    pieces.last().is_some_and(|last| last == "<blk>").then_some(pieces)
+}
+
+fn largest(scores: &[f32]) -> usize {
+    scores.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)).map_or(0, |(at, _)| at)
+}
+
+impl Parakeet {
+    fn load(dir: &Path) -> Result<Parakeet, String> {
+        let env = environment()?;
+        let vocab = std::fs::read_to_string(dir.join("vocab.txt")).map_err(failed)?;
+        Ok(Parakeet {
+            features: session(env, &dir.join("nemo128.onnx"))?,
+            encoder: session(env, &dir.join("encoder-model.int8.onnx"))?,
+            decoder: session(env, &dir.join("decoder_joint-model.int8.onnx"))?,
+            pieces: pieces(&vocab).ok_or("the speech recognition: its words cannot be read")?,
+        })
+    }
+
+    #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap, clippy::cast_sign_loss)]
+    fn words(&mut self, samples: &[f32]) -> Result<String, String> {
+        if samples.is_empty() {
+            return Ok(String::new());
+        }
+        let mut sound = samples.to_vec();
+        sound.resize(sound.len().max(SHORTEST), 0.0);
+        let floats = |shape: Vec<usize>, data: Vec<f32>| Tensor::from_array((shape, data)).map_err(failed);
+        let length = |n: i64| Tensor::from_array((vec![1usize], vec![n])).map_err(failed);
+
+        let (shape, features, frames) = {
+            let count = sound.len();
+            let given =
+                ort::inputs!["waveforms" => floats(vec![1, count], sound)?, "waveforms_lens" => length(count as i64)?];
+            let out = self.features.run(given).map_err(failed)?;
+            let (shape, data) = out["features"].try_extract_tensor::<f32>().map_err(failed)?;
+            let frames = out["features_lens"].try_extract_tensor::<i64>().map_err(failed)?.1[0];
+            (shape.iter().map(|&d| d as usize).collect::<Vec<_>>(), data.to_vec(), frames)
+        };
+        // (The encoder gives its vectors lying across: [1, width, steps].)
+        let (width, steps, encoded, heard) = {
+            let given = ort::inputs!["audio_signal" => floats(shape, features)?, "length" => length(frames)?];
+            let out = self.encoder.run(given).map_err(failed)?;
+            let (shape, data) = out["outputs"].try_extract_tensor::<f32>().map_err(failed)?;
+            let heard = out["encoded_lengths"].try_extract_tensor::<i64>().map_err(failed)?.1[0];
+            (shape[1] as usize, shape[2] as usize, data.to_vec(), heard as usize)
+        };
+
+        let nothing = self.pieces.len() - 1;
+        let room = STATE.iter().product();
+        let mut states = (vec![0.0f32; room], vec![0.0f32; room]);
+        let (mut last, mut text) = (nothing, String::new());
+        let (mut at, mut given_here) = (0, 0);
+        while at < heard.min(steps) {
+            let step: Vec<f32> = (0..width).map(|i| encoded[i * steps + at]).collect();
+            let number = |n: usize, shape: Vec<usize>| Tensor::from_array((shape, vec![n as i32])).map_err(failed);
+            let out = self
+                .decoder
+                .run(ort::inputs![
+                    "encoder_outputs" => floats(vec![1, width, 1], step)?,
+                    "targets" => number(last, vec![1, 1])?,
+                    "target_length" => number(1, vec![1])?,
+                    "input_states_1" => floats(STATE.to_vec(), states.0.clone())?,
+                    "input_states_2" => floats(STATE.to_vec(), states.1.clone())?,
+                ])
+                .map_err(failed)?;
+            let scores = out["outputs"].try_extract_tensor::<f32>().map_err(failed)?.1;
+            let (words, skips) = scores.split_at(self.pieces.len());
+            let (piece, skip) = (largest(words), largest(skips));
+            if piece != nothing {
+                let state =
+                    |name: &str| Ok::<_, String>(out[name].try_extract_tensor::<f32>().map_err(failed)?.1.to_vec());
+                states = (state("output_states_1")?, state("output_states_2")?);
+                last = piece;
+                given_here += 1;
+                // (`<unk>` and the marks of other uses of the model are no words.)
+                if !self.pieces[piece].starts_with('<') {
+                    text.push_str(&self.pieces[piece]);
+                }
+            }
+            if skip > 0 || piece == nothing || given_here == MOST {
+                at += skip.max(1);
+                given_here = 0;
+            }
+        }
+        Ok(text.split_whitespace().collect::<Vec<_>>().join(" "))
+    }
+}
+
+/// What macOS hears itself.
+#[cfg(target_os = "macos")]
+mod system {
+    use crate::voice::{ear, talk};
+    use std::io::{BufRead, BufReader, Write};
+    use std::path::{Path, PathBuf};
+    use std::process::{Child, ChildStdin, Command, Stdio};
+    use std::sync::mpsc::{self, Receiver};
+    use std::time::Duration;
+
+    const SOURCE: &str = include_str!("words.swift");
+
+    /// The program in `dir`, built when it is not there or its source has changed.
+    fn built(dir: &Path) -> Result<PathBuf, String> {
+        let (program, stamp) = (dir.join("words"), dir.join("words.built.swift"));
+        if program.is_file() && std::fs::read_to_string(&stamp).is_ok_and(|kept| kept == SOURCE) {
+            return Ok(program);
+        }
+        let io = |e: std::io::Error| format!("cannot build what asks macOS for the words: {e}");
+        // (In a folder of its own and then put in place: another kleene may be building it, or using the one there.)
+        let work = dir.join(format!(".words-{}", std::process::id()));
+        std::fs::create_dir_all(&work).map_err(io)?;
+        let (source, made) = (work.join("words.swift"), work.join("words"));
+        std::fs::write(&source, SOURCE).map_err(io)?;
+        let mut swiftc = Command::new("swiftc");
+        swiftc.args(["-O", "-suppress-warnings"]).arg(&source).arg("-o").arg(&made);
+        ear::run(&mut swiftc, "swiftc (xcode-select --install)")?;
+        let _ = std::fs::remove_file(&stamp);
+        std::fs::rename(&made, &program).map_err(io)?;
+        let _ = std::fs::remove_dir_all(&work);
+        // (Written last: a build cut short is built again.)
+        std::fs::write(&stamp, SOURCE).map_err(io)?;
+        Ok(program)
+    }
+
+    pub struct Words {
+        child: Child,
+        input: Option<ChildStdin>,
+        lines: Receiver<String>,
+    }
+
+    impl Words {
+        pub fn start(dir: &Path, language: &str) -> Result<Words, String> {
+            let mut child = Command::new(built(dir)?)
+                .arg(if language == "ru" { "ru-RU" } else { "en-US" })
+                .args(talk::terms(language))
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .map_err(|e| format!("what asks macOS for the words: {e}"))?;
+            let (said, lines) = mpsc::channel();
+            let output = child.stdout.take();
+            std::thread::spawn(move || {
+                for line in output.into_iter().flat_map(|out| BufReader::new(out).lines()).map_while(Result::ok) {
+                    if said.send(line).is_err() {
+                        return;
+                    }
+                }
+            });
+            let mut words = Words { input: child.stdin.take(), child, lines };
+            // (macOS may be fetching the language's own files.)
+            words.answer(Duration::from_secs(300))?;
+            Ok(words)
+        }
+
+        fn answer(&mut self, within: Duration) -> Result<String, String> {
+            let line = self.lines.recv_timeout(within).map_err(|_| "macOS's speech recognition stopped".to_string())?;
+            match line.split_once(' ').unwrap_or((&line, "")) {
+                ("E", why) => Err(format!("macOS's speech recognition: {why}")),
+                (_, text) => Ok(text.trim().to_string()),
+            }
+        }
+
+        pub fn words(&mut self, samples: &[f32]) -> Result<String, String> {
+            let count = u32::try_from(samples.len()).map_err(|_| "too long a piece of speech".to_string())?;
+            let mut piece = count.to_le_bytes().to_vec();
+            piece.extend(samples.iter().flat_map(|x| x.to_le_bytes()));
+            let sent = self.input.as_mut().map(|input| input.write_all(&piece).and_then(|()| input.flush()));
+            if !matches!(sent, Some(Ok(()))) {
+                return Err("macOS's speech recognition stopped".into());
+            }
+            self.answer(Duration::from_secs(60))
+        }
+    }
+
+    impl Drop for Words {
+        fn drop(&mut self) {
+            // (Its input closed, it ends; stopped all the same where it is at work.)
+            self.input.take();
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
     }
 }
 
@@ -235,32 +339,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_model_is_fetched_by_kleene_only_where_it_is_kleene_s() {
-        let dir = tempfile::tempdir().unwrap();
-        let default = dir.path().join("ggml-large-v3-turbo.bin");
-        assert_eq!(missing(&default, true), MODEL.size(), "not there yet");
-        assert_eq!(missing(&default, false), 0, "named by the person: theirs, never written over");
-        assert_eq!(missing(&dir.path().join("my-own.bin"), true), 0);
-        assert_eq!(absent(&default, true), MODEL.size());
-        assert_eq!(absent(&default, false), 0);
-        assert!(MODEL.size() > 1_000_000_000 && MODEL.name() == "ggml-large-v3-turbo.bin");
+    fn the_pieces_of_words_are_read_in_their_order_and_end_with_nothing() {
+        assert_eq!(
+            pieces("<unk> 0\n\u{2581}при 1\nвет 2\n<blk> 3"),
+            Some(["<unk>", " при", "вет", "<blk>"].map(String::from).into())
+        );
+        assert_eq!(pieces("a 0\nb 2\n<blk> 1"), None, "out of order");
+        assert_eq!(pieces("a 0\nb 1"), None, "another model's");
+        assert_eq!(largest(&[0.1, 3.0, -1.0]), 1);
     }
 
     #[test]
-    fn an_answer_s_body_is_read_with_its_length_or_in_chunks() {
-        let plain = b"HTTP/1.1 200 OK\r\nContent-Length: 13\r\n\r\n{\"text\":\"hi\"}";
-        assert_eq!(body(plain), Some((200, b"{\"text\":\"hi\"}".to_vec())));
-        let chunked =
-            b"HTTP/1.1 500 Oops\r\nTransfer-Encoding: chunked\r\n\r\n4\r\n{\"te\r\n9\r\nxt\":\"hi\"}\r\n0\r\n\r\n";
-        assert_eq!(body(chunked), Some((500, b"{\"text\":\"hi\"}".to_vec())));
-        assert_eq!(wav16(&[0.0, 1.0, -2.0], 16_000).len(), 50);
-    }
-
-    #[test]
-    fn an_answer_cut_off_after_a_chunk_s_data_is_read_as_far_as_it_came() {
-        for cut in ["4\r\n{\"te", "4\r\n{\"te\r"] {
-            let answer = format!("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{cut}");
-            assert_eq!(body(answer.as_bytes()), Some((200, b"{\"te".to_vec())), "{cut:?}");
-        }
+    fn the_system_s_voice_needs_nothing_fetched_where_the_system_hears() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut setup = crate::settings::voice(&[]);
+        setup.dir = tmp.path().to_path_buf();
+        setup.who = Who::Human;
+        assert!(absent(&setup) > 600_000_000 && missing(&setup) == absent(&setup));
+        setup.who = Who::System;
+        assert_eq!(absent(&setup) == 0, system_hears());
     }
 }

@@ -1,9 +1,8 @@
 //! The voice (`/voice`, `--voice`): the microphone waits for a model's name,
 //! what is said after it is a prompt for the main conversation, and how its
 //! run ends is said aloud. All of it runs on this computer: the microphone's
-//! app ([`ear`]), the pieces of speech ([`vad`]), their words ([`hear`]:
-//! whisper.cpp), what it does with them ([`talk`]) and its own sound
-//! ([`speak`]: the system's speech). On macOS the microphone is an app of
+//! app ([`ear`]), the pieces of speech ([`vad`]), their words ([`hear`]),
+//! what it does with them ([`talk`]) and its own sound ([`speak`]). On macOS the microphone is an app of
 //! kleene's own, and what it plays is taken out of what it hears; on Linux
 //! and Windows it is the default devices, silent while the voice speaks.
 
@@ -28,36 +27,57 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use talk::{Out, Sound, Talk};
 
-/// What the voice still needs fetched before it can start (each part and its size, in bytes); an error when it
-/// cannot start at all, whisper.cpp's server not on this computer (said before anything is fetched for nothing).
-///
-/// # Errors
-/// No `whisper-server` on the PATH: how to get it.
-pub fn to_fetch(setup: &Setup) -> Result<Vec<(&'static str, u64)>, String> {
-    hear::server()?;
+/// Who speaks, and with it who hears: kleene's own voice and recognition, or the system's where it has them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Who {
+    Human,
+    System,
+}
+
+impl Who {
+    pub fn name(self) -> &'static str {
+        match self {
+            Who::Human => "human",
+            Who::System => "system",
+        }
+    }
+}
+
+impl std::str::FromStr for Who {
+    type Err = ();
+
+    fn from_str(name: &str) -> Result<Who, ()> {
+        match name.trim().to_lowercase().as_str() {
+            "human" => Ok(Who::Human),
+            "system" => Ok(Who::System),
+            _ => Err(()),
+        }
+    }
+}
+
+/// What the voice still needs fetched before it can start: each part and its size, in bytes.
+pub fn to_fetch(setup: &Setup) -> Vec<(&'static str, u64)> {
     let mut what = Vec::new();
     // (By size alone, here at the terminal: the checksums are taken on the voice's own thread when it starts.)
-    let recognition = hear::absent(&setup.model, setup.model_is_ours);
+    let recognition = hear::absent(setup);
     if recognition > 0 {
-        what.push(("speech recognition (Whisper large-v3-turbo)", recognition));
+        what.push(("speech recognition (Parakeet v3)", recognition));
     }
-    if setup.print.is_some() {
+    if setup.own_voice().is_some() {
         let speaking = blue::absent(&setup.dir.join("blue"));
         if speaking > 0 {
             what.push(("the voice that answers", speaking));
         }
     }
-    Ok(what)
+    what
 }
 
 /// Where the voice keeps what it needs.
 #[derive(Clone, Debug)]
 pub struct Setup {
-    /// The recognition's model (`ggml-large-v3-turbo.bin`).
-    pub model: PathBuf,
-    /// Whether it is kleene's (fetched by it when missing), not one the person named (`KLEENE_WHISPER_MODEL`).
-    pub model_is_ours: bool,
-    /// Where the microphone's app is built and the sockets are.
+    /// Who speaks and hears.
+    pub who: Who,
+    /// Where the models are kept and the microphone's app is built.
     pub dir: PathBuf,
     /// Speech quieter than this (dB) is the room's; `None` learns the line from its user.
     pub level: Option<f32>,
@@ -71,6 +91,13 @@ pub struct Setup {
     pub live: f64,
     /// The language spoken and said, `en` or `ru`: the recognition and the speech are held to it.
     pub language: &'static str,
+}
+
+impl Setup {
+    /// The voice's file to speak with; none where the system speaks.
+    pub fn own_voice(&self) -> Option<&String> {
+        self.print.as_ref().filter(|_| self.who == Who::Human)
+    }
 }
 
 enum Msg {
@@ -119,6 +146,15 @@ impl Voice {
         Voice { to, heard, ended, closed }
     }
 
+    /// One that neither hears nor speaks, for the tests of what is around it.
+    #[cfg(test)]
+    pub fn mute() -> Voice {
+        let (to, _) = mpsc::channel();
+        let (_, heard) = mpsc::channel();
+        let (_, ended) = mpsc::channel();
+        Voice { to, heard, ended, closed: Arc::default() }
+    }
+
     /// What it said since the last look.
     pub fn poll(&self) -> Vec<Heard> {
         self.heard.try_iter().collect()
@@ -164,7 +200,7 @@ impl Drop for Voice {
     fn drop(&mut self) {
         self.closed.store(true, Ordering::SeqCst);
         let _ = self.to.send(Msg::Close);
-        // (Waited for: kleene leaving right after must not leave the recognition's server running.)
+        // (Waited for: kleene leaving right after must not leave what it started running.)
         let _ = self.ended.recv_timeout(Duration::from_secs(3));
     }
 }
@@ -322,12 +358,12 @@ fn work(
     std::fs::create_dir_all(&setup.dir).map_err(|e| format!("{}: {e}", setup.dir.display()))?;
     log("building the microphone's app…");
     let app = ear::built(&setup.dir)?;
-    let size = hear::missing(&setup.model, setup.model_is_ours);
+    let size = hear::missing(setup);
     if size > 0 {
         log(&fetched_line("the speech recognition's model", 0.0, size));
         let mut told = 0u32;
         // (Turned off while it comes: the fetch stops, and so does the voice.)
-        let fetched = hear::fetch(&setup.model, &mut |part| {
+        let fetched = hear::fetch(setup, &mut |part| {
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
             let percent = (part * 100.0) as u32;
             if percent > told {
@@ -342,8 +378,8 @@ fn work(
         }
     }
     log("loading the recognition…");
-    let mut hearing = hear::Hearing::start(&setup.model, &setup.dir, setup.language)?;
-    // (Turned off while the model loaded: the server is stopped here, and the microphone is not opened.)
+    let mut hearing = hear::Hearing::start(setup)?;
+    // (Turned off while the model loaded: the microphone is not opened.)
     if closed.load(Ordering::SeqCst) {
         return Ok(());
     }
@@ -435,7 +471,7 @@ fn work(
         let mut out = Mouth { ear: &ear, shared: &shared, speaker: &speaker, say, own };
         let now = Instant::now();
         match from.recv_timeout(Duration::from_millis(100)) {
-            Ok(Msg::Piece(audio, db)) => match hearing.words(&audio, talk::expect(setup.language)) {
+            Ok(Msg::Piece(audio, db)) => match hearing.words(&audio) {
                 Ok(text) => {
                     talk.piece(&mut out, &text, db, audio, Instant::now());
                     let line = talk.line();
@@ -492,7 +528,7 @@ fn work(
                 let last_voice = shared.last_voice.load(Ordering::Relaxed);
                 let quiet = quiet(started.elapsed().as_millis() as u64, last_voice);
                 let speaking = shared.speaking.load(Ordering::Relaxed);
-                let mut again = |all: &[f32]| hearing.words(all, talk::expect(setup.language)).ok();
+                let mut again = |all: &[f32]| hearing.words(all).ok();
                 talk.tick(&mut out, now, speaking, quiet, &mut again);
             }
         }
@@ -567,8 +603,8 @@ mod tests {
     fn a_fetch_says_how_much_has_come_in_percent_and_megabytes() {
         assert_eq!(fetched_line("the voice's model", 0.0, 219_869_499), "the voice's model: 0% · 0 of 219 MB (once)");
         assert_eq!(
-            fetched_line("the speech recognition's model", 0.37, 1_624_555_275),
-            "the speech recognition's model: 37% · 601 of 1624 MB (once)"
+            fetched_line("the speech recognition's model", 0.37, 670_619_706),
+            "the speech recognition's model: 37% · 248 of 670 MB (once)"
         );
         assert_eq!(fetched_line("x", 1.5, 2_000_000), "x: 100% · 2 of 2 MB (once)");
     }
@@ -701,9 +737,9 @@ mod tests {
     }
 
     /// The whole way from sound to a prompt, without the microphone: the
-    /// system's speech says a prompt, the pieces are cut, whisper makes
-    /// words of them, and the voice takes them. Needs macOS, whisper-server
-    /// and the model in `~/.cache/kleene/voice`:
+    /// system's speech says a prompt, the pieces are cut, each recognition
+    /// makes words of them, and the voice takes them. Needs macOS and the
+    /// model in `~/.cache/kleene/voice/parakeet`:
     /// `cargo test -p kleene voice -- --ignored`.
     #[test]
     #[ignore = "speaks and listens on this computer"]
@@ -723,33 +759,37 @@ mod tests {
         }
         let mut setup = crate::settings::voice(&[]);
         setup.language = "ru";
-        let mut hearing = hear::Hearing::start(&setup.model, &setup.dir, setup.language).expect("the recognition");
-        let tmp = tempfile::tempdir().unwrap();
-        let mut heard_as = |phrase: &str| {
-            let spoken = speak::speak(phrase, tmp.path(), "ru").expect("the system's speech");
-            assert!(spoken.len() > speak::RATE / 2, "{} samples", spoken.len());
-            let mut mic = vec![0.0005f32; 16_000];
-            mic.extend(spoken.chunks(3).map(|c| c.iter().sum::<f32>() / 3.0));
-            mic.extend(vec![0.0005f32; 16_000]);
-            let mut seg = vad::Segmenter::default();
-            let pieces = seg.feed(&mic);
-            assert!(!pieces.is_empty(), "the speech was cut into pieces");
-            let (mut talk, mut out, now) = (Talk::new(None, "ru"), Seen::default(), Instant::now());
-            for (audio, db) in pieces {
-                let text = hearing.words(&audio, talk::expect(setup.language)).expect("words");
-                talk.piece(&mut out, &text, db, audio, now);
-            }
-            let mut again = |all: &[f32]| hearing.words(all, talk::expect(setup.language)).ok();
-            talk.tick(&mut out, now + Duration::from_secs(3), false, Duration::from_secs(3), &mut again);
-            out.0.into_iter().find_map(|h| match h {
-                Heard::Prompt { agent, text } => Some((agent, text.to_lowercase())),
-                _ => None,
-            })
-        };
-        let (agent, text) = heard_as("Клод, запусти тесты и скажи, что упало.").expect("a prompt");
-        assert!(agent == "claude" && text.contains("тест"), "{agent}: {text}");
-        let (agent, text) = heard_as("Кодекс, сделай ревью последнего коммита.").expect("a prompt");
-        assert!(agent == "codex" && text.contains("ревью"), "{agent}: {text}");
+        for who in [Who::Human, Who::System] {
+            setup.who = who;
+            let mut hearing = hear::Hearing::start(&setup).expect("the recognition");
+            let tmp = tempfile::tempdir().unwrap();
+            let mut heard_as = |phrase: &str| {
+                let spoken = speak::speak(phrase, tmp.path(), "ru").expect("the system's speech");
+                assert!(spoken.len() > speak::RATE / 2, "{} samples", spoken.len());
+                let mut mic = vec![0.0005f32; 16_000];
+                mic.extend(spoken.chunks(3).map(|c| c.iter().sum::<f32>() / 3.0));
+                mic.extend(vec![0.0005f32; 16_000]);
+                let mut seg = vad::Segmenter::default();
+                let pieces = seg.feed(&mic);
+                assert!(!pieces.is_empty(), "the speech was cut into pieces");
+                let (mut talk, mut out, now) = (Talk::new(None, "ru"), Seen::default(), Instant::now());
+                for (audio, db) in pieces {
+                    let text = hearing.words(&audio).expect("words");
+                    talk.piece(&mut out, &text, db, audio, now);
+                }
+                let mut again = |all: &[f32]| hearing.words(all).ok();
+                talk.tick(&mut out, now + Duration::from_secs(3), false, Duration::from_secs(3), &mut again);
+                out.0.into_iter().find_map(|h| match h {
+                    Heard::Prompt { agent, text } => Some((agent, text.to_lowercase())),
+                    _ => None,
+                })
+            };
+            let (agent, text) = heard_as("Клод, запусти тесты и скажи, что упало.").expect("a prompt");
+            // (macOS hears its own voice's «Клод» as «Флот»: the request is the same, for the model in use.)
+            assert!((agent == "claude" || who == Who::System) && text.contains("тест"), "{agent}: {text}");
+            let (agent, text) = heard_as("Кодекс, сделай ревью последнего коммита.").expect("a prompt");
+            assert!(agent == "codex" && text.contains("ревью"), "{agent}: {text}");
+        }
     }
 
     /// The microphone's app itself: it hears, and what it is given to play

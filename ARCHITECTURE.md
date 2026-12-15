@@ -11,7 +11,7 @@ and [ADR 0014](docs/adr/0014-no-workflows-the-agent-alone.md)).
 | `crates/kleene/src/main.rs`, `settings.rs` | The command line; the only place that reads the environment and the settings files |
 | `crates/kleene/src/ui/` | The terminal: input, slash commands, the main agent's and the background agents' views |
 | `crates/kleene/src/headless.rs`, `render.rs` | `kleene run`: events as text or JSON lines |
-| `crates/kleene/src/voice/` | Hearing (whisper.cpp), speaking, the spoken turn |
+| `crates/kleene/src/voice/` | Hearing (Parakeet, or macOS itself), speaking, the spoken turn |
 | `crates/kleene/src/browser.rs` | `kleene browser mcp`: Chrome, through the extension |
 | `crates/kleene/src/commands.rs` | The person's own commands (`.kleene/commands/<name>.md`) |
 | `crates/kleene-core/src/chat.rs`, `session.rs` | One conversation with the main agent; on a thread of its own, driven by commands |

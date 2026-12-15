@@ -11,7 +11,7 @@ use super::slash::{self, Parsed};
 use super::tray;
 use crate::render::{self, Options};
 use crate::text::{Line, style};
-use crate::voice::{self, Allow, Heard, Voice};
+use crate::voice::{self, Allow, Heard, Voice, Who};
 use anyhow::Result;
 use crossterm::event::{self, Event as TermEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use crossterm::terminal;
@@ -52,6 +52,8 @@ struct AgentUi {
     /// The model's latest task list in the current run.
     tasks: Vec<(String, bool)>,
 }
+
+const VOICE_AT_WORK: &str = "The voice is at work on your request: choose another once it is done.";
 
 #[allow(clippy::struct_excessive_bools)]
 pub struct App {
@@ -104,6 +106,8 @@ pub struct App {
     api_key: Option<kleene_core::model::Key>,
     /// The card that chooses the model, while it is open.
     picker: Option<ModelPicker>,
+    /// The card that chooses who speaks, while it is open.
+    voice_pick: Option<picker::Speaker>,
     /// The card that asks to fetch the voice's models, while it is open.
     voice_ask: Option<picker::Download>,
     /// Whether a word typed in the wrong keyboard layout is turned as it is finished (`"layout_switch": true`).
@@ -184,6 +188,7 @@ impl App {
             base_url: String::new(),
             api_key: None,
             picker: None,
+            voice_pick: None,
             voice_ask: None,
             layout_switch: false,
             typed: 0,
@@ -199,24 +204,64 @@ impl App {
         self.model = model.to_string();
     }
 
-    /// `/voice`: starts the voice, or ends it.
-    pub fn toggle_voice(&mut self) -> Result<()> {
-        if self.voice.take().is_some() {
+    /// `/voice`: the card that chooses who speaks.
+    fn pick_voice(&mut self) {
+        let Some(setup) = &self.voice_setup else { return };
+        let fetch = [Who::Human, Who::System].map(|who| {
+            let setup = voice::Setup { who, ..setup.clone() };
+            voice::to_fetch(&setup).iter().map(|(_, size)| size).sum()
+        });
+        self.voice_pick = Some(picker::Speaker::new(fetch, self.voice.is_some().then_some(setup.who), setup.who));
+    }
+
+    /// Turns the voice on as `who`, or off (`None`). What it needs and is not here is asked about first: until then
+    /// nothing changes.
+    pub fn set_voice_on(&mut self, who: Option<Who>) -> Result<()> {
+        let Some(who) = who else {
+            let was_on = self.voice.take().is_some();
             self.voice_turn = false;
             self.voice_status = None;
-            return self.say("Voice off.");
-        }
-        let Some(setup) = self.voice_setup.clone() else { return Ok(()) };
-        let what = match voice::to_fetch(&setup) {
-            Ok(what) => what,
-            Err(why) => return self.say(&format!("Voice: {why}")),
+            return self.say(if was_on { "Voice off." } else { "The voice is off." });
         };
-        if what.is_empty() {
-            self.start_voice();
-        } else {
-            self.voice_ask = Some(picker::Download::new(what, setup.dir.display().to_string()));
+        let Some(setup) = &self.voice_setup else { return Ok(()) };
+        if self.voice.is_some() && setup.who == who {
+            return self.say(&format!("The voice is on already ({}).", who.name()));
         }
+        if self.voice_at_work() {
+            return self.say(VOICE_AT_WORK);
+        }
+        let setup = voice::Setup { who, ..setup.clone() };
+        let what = voice::to_fetch(&setup);
+        if what.is_empty() {
+            return self.speak_as(who);
+        }
+        self.voice_ask = Some(picker::Download::new(what, setup.dir.display().to_string(), who));
         Ok(())
+    }
+
+    /// A dictated request is at work: it is answered by the voice it was asked in.
+    fn voice_at_work(&self) -> bool {
+        self.voice.is_some() && self.voice_turn
+    }
+
+    /// The voice starts as `who`, in place of the one that is on, and is kept for the next start.
+    fn speak_as(&mut self, who: Who) -> Result<()> {
+        // (Asked here too: a request can be dictated while the card about the download is open.)
+        if self.voice_at_work() {
+            return self.say(VOICE_AT_WORK);
+        }
+        self.voice = None;
+        if let Some(setup) = &mut self.voice_setup {
+            setup.who = who;
+        }
+        let kept = crate::settings::keep_voice(who);
+        self.start_voice();
+        kept.or_else(|why| self.say(&format!("(The voice chosen is not kept for the next start: {why})")))
+    }
+
+    /// Who speaks as the settings have it: the one `--voice` starts with.
+    pub fn voice_kept(&self) -> Who {
+        self.voice_setup.as_ref().map_or(Who::Human, |setup| setup.who)
     }
 
     /// `/voice-language`: tells the voice's language, or sets it and keeps it for the next start; a voice that is
@@ -275,7 +320,7 @@ impl App {
             match message {
                 Heard::Ready => {
                     self.voice_status = None;
-                    self.say("Voice on: just say what to do. /voice turns it off.")?;
+                    self.say("Voice on: just say what to do. /voice off turns it off.")?;
                 }
                 Heard::Log { kind, text } => match kind {
                     "heard" => self.print(&[Line::styled(format!("  🎙 {text}"), style::dim())])?,
@@ -506,7 +551,12 @@ impl App {
             editor: &self.editor,
             busy: here.and_then(|u| u.busy.as_ref()),
             permission: here.and_then(|u| u.permission.as_ref()),
-            card: self.picker.as_ref().map(Ask::card).or_else(|| self.voice_ask.as_ref().map(Ask::card)),
+            card: self
+                .picker
+                .as_ref()
+                .map(Ask::card)
+                .or_else(|| self.voice_pick.as_ref().map(Ask::card))
+                .or_else(|| self.voice_ask.as_ref().map(Ask::card)),
             person: here.and_then(|u| u.person.as_ref()).map(|(_, q)| q.as_str()),
             mode: self.mode,
             effort: here.and_then(|u| u.effort).unwrap_or(self.effort),
@@ -673,16 +723,28 @@ impl App {
         if self.picker.is_some() {
             return self.on_picker_key(key);
         }
+        if let Some(card) = &mut self.voice_pick {
+            match card.key(key) {
+                Outcome::Stay => {}
+                Outcome::Done(who) => {
+                    self.voice_pick = None;
+                    return self.set_voice_on(who);
+                }
+                Outcome::Cancel => self.voice_pick = None,
+            }
+            return Ok(());
+        }
         if let Some(card) = &mut self.voice_ask {
+            let who = card.who;
             match card.key(key) {
                 Outcome::Stay => {}
                 Outcome::Done(true) => {
                     self.voice_ask = None;
-                    self.start_voice();
+                    return self.speak_as(who);
                 }
                 Outcome::Done(false) | Outcome::Cancel => {
                     self.voice_ask = None;
-                    return self.say("The voice stays off: /voice asks again.");
+                    return self.say("Nothing is downloaded, and the voice stays as it was: /voice asks again.");
                 }
             }
             return Ok(());
@@ -1189,7 +1251,11 @@ impl App {
                 }
                 Command::Start { task }
             }
-            Some(Parsed::Voice) => return self.toggle_voice(),
+            Some(Parsed::PickVoice) => {
+                self.pick_voice();
+                return Ok(());
+            }
+            Some(Parsed::Voice(who)) => return self.set_voice_on(who),
             Some(Parsed::Exit) => {
                 self.quit = true;
                 return Ok(());
@@ -1661,5 +1727,17 @@ mod tests {
         app.voice_prompt("", "what is left to do").unwrap();
         assert!(app.voice_turn && app.voice_agent == Some(app.main));
         assert!(app.here().busy.is_some() && app.here().queued.is_empty());
+    }
+
+    #[test]
+    fn a_request_dictated_while_the_download_is_asked_about_keeps_its_voice() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = app(tmp.path());
+        app.voice = Some(voice::Voice::mute());
+        app.voice_ask = Some(picker::Download::new(vec![("speech", 1)], String::new(), Who::Human));
+        app.voice_turn = true;
+        app.on_key(KeyEvent::from(KeyCode::Char('y'))).unwrap();
+        assert!(app.voice_ask.is_none(), "the card was answered");
+        assert!(app.voice.is_some() && app.voice_turn, "the voice that was asked still answers");
     }
 }

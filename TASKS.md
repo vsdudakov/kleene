@@ -16,12 +16,8 @@ Checked against the code on 2026-12-15.
 
 ### Voice
 
-- [ ] `/voice` offers who speaks: `human` (kleene's voice, offered to be downloaded when it is not there), `system`
-  (the system's) or `off`.
-- [ ] Recognition without a server to install. Word errors on 56 spoken phrases, Russian with English terms and
-  English: Whisper large-v3-turbo 16% and 3%, macOS's own 28% and 7%, GigaAM v3 29% and 68%,
-  Parakeet v3 29% and 1% (639 MB, run in kleene itself; it spells English terms in Russian letters). Which one goes
-  with which voice is not decided; Linux has none of its own.
+- [ ] The recognition tried on living speech: it was chosen on 56 phrases said by two synthetic voices (ADR 0019).
+- [ ] Windows's own recognition for `/voice system`: Parakeet hears there now.
 
 ### Agent
 
@@ -64,6 +60,7 @@ second engine.
   reports and the tunnel script are gone. Every agent's runs are judged alike: a run the endpoint went away under is
   not measured, whichever agent it was.
 - [x] The model is chosen by the request (ADR 0017): `claude:auto` and `codex:auto`, on `smoke` no task lost.
+- [x] The voice is human, system or off, and hears with no server to install (ADR 0019).
 - [x] Permission modes as in Claude Code (ADR 0018), and Esc that stops at once.
 
 ### Checking

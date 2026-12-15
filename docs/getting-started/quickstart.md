@@ -75,5 +75,5 @@ The keys are Claude Code's.
 | `/permissions` | Show the saved allow and deny rules |
 | `/effort max` | Set the effort, for the agent and every agent it starts |
 | `/model`, `/model <name>` | Choose the model on a card (Claude, Codex, OpenAI API), or switch by its name |
-| `/voice` | Turn the voice on or off |
+| `/voice [human\|system\|off]` | Choose who speaks, or turn the voice off |
 | `/voice-language [en\|ru]` | The language the voice hears and speaks (English unless chosen), kept for the next start |

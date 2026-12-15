@@ -281,8 +281,8 @@ fn rewrite(
     std::fs::rename(&new, file).map_err(failed)
 }
 
-/// Where the voice keeps its model and its microphone's app: `~/.cache/kleene/voice`;
-/// `KLEENE_WHISPER_MODEL` names another model file, `KLEENE_VOICE_LEVEL` the
+/// Where the voice keeps its models and its microphone's app: `~/.cache/kleene/voice`. Who speaks and hears is
+/// kleene itself unless `"voice": "system"` in the settings. `KLEENE_VOICE_LEVEL` is the
 /// loudness (dB) below which speech is the room's. The person's own voice speaks if its file is there
 /// (`~/.config/kleene/voice.json`, or the one `KLEENE_VOICE` names), at `KLEENE_VOICE_SPEED` (0.5 to 2,
 /// 1.1 unless said) and as lively as `KLEENE_VOICE_LIVE` (0 to 1). The language spoken and said, `en` unless
@@ -292,8 +292,7 @@ pub fn voice(files: &[PathBuf]) -> crate::voice::Setup {
     let home = kleene_core::home().map_or_else(|| PathBuf::from("."), PathBuf::from);
     let dir = home.join(".cache/kleene/voice");
     crate::voice::Setup {
-        model: variable("WHISPER_MODEL").map_or_else(|| dir.join("ggml-large-v3-turbo.bin"), PathBuf::from),
-        model_is_ours: variable("WHISPER_MODEL").is_none(),
+        who: setting(files, "voice").and_then(|v| v.as_str()?.parse().ok()).unwrap_or(crate::voice::Who::Human),
         level: variable("VOICE_LEVEL").and_then(|l| l.trim().parse().ok()),
         print: match variable("VOICE") {
             Some(file) => std::fs::read_to_string(file).ok(),
@@ -325,6 +324,13 @@ pub fn language(given: Option<&str>) -> &'static str {
 pub fn keep_voice_language(language: &str) -> Result<(), String> {
     rewrite(&config_dir().join("settings.json"), false, |all| {
         all.insert("voice_language".into(), language.into());
+    })
+}
+
+/// Keeps who speaks in the person's settings, for the next start.
+pub fn keep_voice(who: crate::voice::Who) -> Result<(), String> {
+    rewrite(&config_dir().join("settings.json"), false, |all| {
+        all.insert("voice".into(), who.name().into());
     })
 }
 

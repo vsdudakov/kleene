@@ -15,6 +15,11 @@ What changed for someone who uses kleene. Versions follow [semantic versioning](
   connection, a page being fetched and a `!` command. A message typed meanwhile comes back to the input; it used to
   start as the next turn. A stopped turn is said to be stopped, not done.
 - **Codex gets kleene's tools only**: its own shell and other tools are off, and it sends about a third fewer tokens.
+- **`/voice` asks who speaks**: human (kleene's own voice), system or off, or say it at once: `/voice system`. The
+  choice is kept, and what it needs is offered to be downloaded.
+- **The voice needs no `whisper-server`**: speech is recognized in kleene itself by Parakeet v3, 670 MB instead of
+  1.6 GB, and with the system's voice on macOS 26 and later by macOS, with nothing to download. `KLEENE_WHISPER_MODEL`
+  is gone; `~/.cache/kleene/voice/ggml-large-v3-turbo.bin` is used no more and can be deleted.
 - **Python's `__pycache__` stays where Python puts it**: kleene no longer moves it to `.kleene/pycache`.
 - **`**/name` finds a file in the project's root** too.
 - A wrong `mode` in the settings is an error; it was taken for auto.

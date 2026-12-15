@@ -2,6 +2,7 @@
 //! in so many words; the rest change the chat itself.
 
 use super::core::Command;
+use crate::voice::Who;
 use kleene_core::model::Effort;
 
 pub struct Slash {
@@ -34,7 +35,11 @@ pub const COMMANDS: &[Slash] = &[
     },
     Slash { name: "/plan", args: "[task]", about: "plan mode: look, change nothing, present a plan to approve" },
     Slash { name: "/model", args: "[name]", about: "choose the model: Claude, Codex or an API's" },
-    Slash { name: "/voice", args: "", about: "talk instead of typing: turns the voice on or off" },
+    Slash {
+        name: "/voice",
+        args: "[human|system|off]",
+        about: "talk instead of typing: choose who speaks, or turn it off",
+    },
     Slash {
         name: "/voice-language",
         args: "[en|ru]",
@@ -75,8 +80,10 @@ pub enum Parsed {
     Update,
     /// Turns the layout switch on or off (`None`: the other of what it is).
     LayoutSwitch(Option<bool>),
-    /// Turns the voice on or off.
-    Voice,
+    /// Opens the card that chooses who speaks.
+    PickVoice,
+    /// Turns the voice on as this one, or off (`None`).
+    Voice(Option<Who>),
     /// Sets the voice's language (`en`, `ru`); `None` tells which it is.
     VoiceLanguage(Option<&'static str>),
 }
@@ -130,7 +137,14 @@ pub fn parse(text: &str) -> Option<Parsed> {
         "/plan" => Parsed::Plan(rest.into()),
         "/model" if rest.is_empty() => Parsed::PickModel,
         "/model" => Parsed::Core(Command::SetModel { model: rest.into(), endpoint: None }),
-        "/voice" => Parsed::Voice,
+        "/voice" => match rest.to_lowercase().as_str() {
+            "" => Parsed::PickVoice,
+            "off" => Parsed::Voice(None),
+            who => who.parse().map_or_else(
+                |()| Parsed::Usage("Usage: /voice [human|system|off]".into()),
+                |who| Parsed::Voice(Some(who)),
+            ),
+        },
         "/voice-language" => match rest.to_lowercase().as_str() {
             "" => Parsed::VoiceLanguage(None),
             "en" | "english" => Parsed::VoiceLanguage(Some("en")),
@@ -181,6 +195,15 @@ fn rewind(rest: &str) -> Parsed {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_voice_is_human_system_or_off_and_asked_about_with_no_word() {
+        assert_eq!(parse("/voice"), Some(Parsed::PickVoice));
+        assert_eq!(parse("/voice human"), Some(Parsed::Voice(Some(Who::Human))));
+        assert_eq!(parse("/voice System"), Some(Parsed::Voice(Some(Who::System))));
+        assert_eq!(parse("/voice off"), Some(Parsed::Voice(None)));
+        assert!(matches!(parse("/voice on"), Some(Parsed::Usage(_))));
+    }
 
     #[test]
     fn the_voice_language_is_english_or_russian() {

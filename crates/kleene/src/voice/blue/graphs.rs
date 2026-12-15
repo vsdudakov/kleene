@@ -82,12 +82,13 @@ fn failed(e: impl std::fmt::Display) -> String {
 
 /// ONNX Runtime's environment: one is allowed in a process, and the voice is loaded again each time it
 /// is turned on (the second time it was refused, and the system's voice spoke).
-fn environment() -> Result<&'static ort::environment::Environment, String> {
+pub fn environment() -> Result<&'static ort::environment::Environment, String> {
     static ENV: std::sync::OnceLock<Result<ort::environment::Environment, String>> = std::sync::OnceLock::new();
     ENV.get_or_init(|| ort::init().build().map_err(failed)).as_ref().map_err(Clone::clone)
 }
 
-fn session(env: &ort::environment::Environment, path: &Path) -> Result<Session, String> {
+/// The graph in `path`, loaded.
+pub fn session(env: &ort::environment::Environment, path: &Path) -> Result<Session, String> {
     let builder = Session::builder(env).map_err(failed)?;
     let mut builder = builder.with_optimization_level(GraphOptimizationLevel::All).map_err(failed)?;
     builder.commit_from_file(path).map_err(|e| format!("{}: {e}", path.display()))

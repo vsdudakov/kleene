@@ -148,69 +148,64 @@ impl File {
     }
 }
 
-/// The voice's files in `dir`, each fetched if it is not there; `progress` is told how much of what was missing
-/// has come (0 to 1). The path of one is `dir` and its name.
+/// `files` in `dir`, each fetched if it is not there; `progress` is told how much of what was missing has come
+/// (0 to 1), and fetching stops ([`STOPPED`]) when it answers false. The path of one is `dir` and its name.
 ///
 /// # Errors
 /// A file that could not be fetched, or that is not the one expected.
-pub fn ensure(dir: &Path, progress: &mut dyn FnMut(f32)) -> Result<PathBuf, String> {
+pub fn ensure_all(files: &[File], dir: &Path, progress: &mut dyn FnMut(f32) -> bool) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let missing: Vec<&File> = FILES.iter().filter(|f| !f.kept(dir)).collect();
+    let missing: Vec<&File> = files.iter().filter(|f| !f.kept(dir)).collect();
     let all: u64 = missing.iter().map(|f| f.size).sum();
     let mut got = 0u64;
     for file in missing {
         #[allow(clippy::cast_precision_loss)]
         file.fetch(dir, &mut |n| {
             got += n;
-            progress(got as f32 / all as f32);
-            true
+            progress(got as f32 / all as f32)
         })?;
     }
+    Ok(())
+}
+
+/// The voice's files in `dir`, each fetched if it is not there, as [`ensure_all`] does.
+///
+/// # Errors
+/// A file that could not be fetched, or that is not the one expected.
+pub fn ensure(dir: &Path, progress: &mut dyn FnMut(f32)) -> Result<PathBuf, String> {
+    ensure_all(FILES, dir, &mut |part| {
+        progress(part);
+        true
+    })?;
     Ok(dir.to_path_buf())
 }
 
 impl File {
-    /// This file in `dir`, fetched if it is not there; `progress` is told how much of it has come (0 to 1), and
-    /// fetching stops ([`STOPPED`]) when it answers false.
-    ///
-    /// # Errors
-    /// It could not be fetched, or it is not the one expected.
-    pub fn ensure(&self, dir: &Path, progress: &mut dyn FnMut(f32) -> bool) -> Result<(), String> {
-        if self.kept(dir) {
-            return Ok(());
-        }
-        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        let mut got = 0u64;
-        #[allow(clippy::cast_precision_loss)]
-        self.fetch(dir, &mut |n| {
-            got += n;
-            progress(got as f32 / self.size as f32)
-        })
-    }
-
     /// Whether a file of its size is in `dir`: no checksum taken, so it is quick; [`File::kept`] says it is right.
     pub fn present(&self, dir: &Path) -> bool {
         std::fs::metadata(dir.join(self.name)).is_ok_and(|m| m.len() == self.size)
     }
-
-    pub fn size(&self) -> u64 {
-        self.size
-    }
-
-    pub fn name(&self) -> &'static str {
-        self.name
-    }
 }
 
-/// What is surely still to be fetched into `dir`, in bytes, by the files' sizes alone (quick: their checksums are
-/// taken when the voice starts, and a file found wrong then is fetched again).
+/// What of `files` is surely still to be fetched into `dir`, in bytes, by their sizes alone (quick: their checksums
+/// are taken when the voice starts, and a file found wrong then is fetched again).
+pub fn absent_of(files: &[File], dir: &Path) -> u64 {
+    files.iter().filter(|f| !f.present(dir)).map(|f| f.size).sum()
+}
+
+/// What of `files` is still to be fetched into `dir`, in bytes.
+pub fn missing_of(files: &[File], dir: &Path) -> u64 {
+    files.iter().filter(|f| !f.kept(dir)).map(|f| f.size).sum()
+}
+
+/// [`absent_of`] the voice's own files.
 pub fn absent(dir: &Path) -> u64 {
-    FILES.iter().filter(|f| !f.present(dir)).map(|f| f.size).sum()
+    absent_of(FILES, dir)
 }
 
-/// What is still to be fetched into `dir`, in bytes.
+/// [`missing_of`] the voice's own files.
 pub fn missing(dir: &Path) -> u64 {
-    FILES.iter().filter(|f| !f.kept(dir)).map(|f| f.size).sum()
+    missing_of(FILES, dir)
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -243,10 +238,10 @@ mod tests {
         });
         let tmp = tempfile::tempdir().unwrap();
         let url: &'static str = Box::leak(format!("http://127.0.0.1:{port}/big.bin").into_boxed_str());
-        let file = model("big.bin", url, 1000, "0000000000000000000000000000000000000000000000000000000000000000");
-        assert_eq!(file.ensure(tmp.path(), &mut |_| false), Err(STOPPED.into()));
+        let file = [model("big.bin", url, 1000, "0000000000000000000000000000000000000000000000000000000000000000")];
+        assert_eq!(ensure_all(&file, tmp.path(), &mut |_| false), Err(STOPPED.into()));
         assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 0, "no part file left");
-        assert!(!file.present(tmp.path()) && absent(tmp.path()) > 0);
+        assert_eq!(absent_of(&file, tmp.path()), 1000);
     }
 
     #[test]

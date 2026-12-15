@@ -50,13 +50,27 @@ While kleene speaks or works, only "stop", "cancel" and a question about how it 
 
 ## What it needs
 
-It needs whisper.cpp's `whisper-server` on the path (`brew install whisper-cpp`
-on macOS) and the speech recognition's model, Whisper large-v3-turbo (1.6 GB): the first `/voice` asks to
-download it to `~/.cache/kleene/voice/`, with the voice's own model, and shows how much has come.
-`KLEENE_WHISPER_MODEL` names a model of your own instead, which kleene never downloads over.
+`/voice` asks who should speak, and keeps the answer for the next start; `/voice human`, `/voice system` and
+`/voice off` say it at once.
 
-It speaks with a voice of its own: [BlueTTS](https://huggingface.co/notmax123/BlueV3-onnx) (MIT), Russian and
-English, run on your computer's processor (its model, 220 MB, is fetched once to `~/.cache/kleene/voice/blue/`).
+| | Who speaks | Who hears | To download, once |
+| --- | --- | --- | --- |
+| **Human** | kleene's own voice | Parakeet | 890 MB |
+| **System** | The system's voice | macOS 26 and later: macOS itself. Elsewhere Parakeet | Nothing on macOS 26 and later, else 670 MB |
+| **Off** | Nobody | Nobody | |
+
+What is not on your computer yet is asked about first, with its size, and comes to `~/.cache/kleene/voice/` while the
+status line shows how much is there. Besides that, macOS needs Xcode's command line tools, and the system's voice on
+Linux `espeak-ng`.
+
+[Parakeet TDT 0.6B v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) (NVIDIA, CC BY 4.0, in its
+[ONNX form](https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx)) hears English best. In Russian speech it
+writes English terms in Russian letters (“пул реквест”), and the agent is told to expect that. macOS's own recognition
+guesses at such terms, and at the names Claude and Codex said in Russian, more often: with many of them in your speech,
+choose Human.
+
+Kleene's own voice is [BlueTTS](https://huggingface.co/notmax123/BlueV3-onnx) (MIT), Russian and English, run on your
+computer's processor.
 Two files say how. kleene carries both; `kleene voice reset` writes them out to `~/.config/kleene/`, where a
 file you change is yours and one you leave as written stays kleene's own (each version speaks with its own):
 
@@ -69,7 +83,7 @@ file you change is yours and one you leave as written stays kleene's own (each v
 `kleene voice say "a text" --out a.wav` says a text into a sound file, to hear a voice or a rule without a
 microphone; `kleene voice reset` writes both files out again as this kleene has them.
 
-| System | The microphone and the speakers | Speech without a voice file |
+| System | The microphone and the speakers | The system's voice |
 | --- | --- | --- |
 | macOS | A small app of kleene's own, built at the first start (Xcode's command line tools); macOS asks permission for it once. What it plays is taken out of what it hears, so you can speak over the voice | `say` |
 | Linux | The default devices (ALSA, or PulseAudio and PipeWire through it) | `espeak-ng` |

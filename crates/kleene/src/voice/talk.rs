@@ -63,13 +63,17 @@ pub fn without_aside(answer: &str) -> String {
     }
 }
 
-/// Words the recognition is told to expect, in the voice's language.
-pub fn expect(lang: &str) -> &'static str {
-    tr(
+/// Words the system's recognition is told to expect, in the voice's language.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn terms(lang: &str) -> impl Iterator<Item = &'static str> {
+    const TRADE: &str = "Blender, Unity, git, commit, push, main, pull request, README, changelog, JavaScript, TypeScript, \
+                         Python, Rust, cargo, React, Node, npm, Docker, backend, deploy";
+    let own = tr(
         lang,
-        "Привет, как дела? Сделай ревью последнего коммита. Запусти тесты. Blender, Unity, git, commit, push, pull request, код-ревью, проревьюй, закоммить, запушь, задеплой, отрефактори, README, JavaScript, TypeScript, Python, React, Node, npm, deploy.",
-        "Hi, how is it going? Review the last commit. Run the tests. Blender, Unity, git, commit, push, pull request, code review, refactor, deploy, README, JavaScript, TypeScript, Python, Rust, cargo, React, Node, npm.",
-    )
+        "Клод, Кодекс, код-ревью, проревьюй, закоммить, запушь, задеплой, отрефактори, сделай ревью, запусти тесты",
+        "Claude, Codex, code review, refactor, review the last commit, run the tests",
+    );
+    TRADE.split(", ").chain(own.split(", "))
 }
 
 /// What a model is told about being talked to by voice, in `lang`: the dictated message's note, as the bench
@@ -1089,7 +1093,7 @@ mod tests {
         assert_eq!(background(1, "en"), "1 agent is at work in the background.");
         assert_eq!(agents_progress(2, 3, "en"), "Agents at work: 2 of 3 done.");
         assert!(spoken("ru").contains("in Russian") && spoken("en").contains("in English"));
-        assert!(expect("en").starts_with("Hi") && expect("ru").starts_with("Привет"));
+        assert!(terms("en").any(|w| w == "refactor") && terms("ru").any(|w| w == "закоммить"));
     }
 
     #[test]

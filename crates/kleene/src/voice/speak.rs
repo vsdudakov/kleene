@@ -236,7 +236,7 @@ impl Mouth {
     /// why it is the system's voice after all (`error`).
     pub fn new(setup: &super::Setup, log: &mut dyn FnMut(&'static str, String)) -> Mouth {
         let lang = setup.language;
-        let Some(print) = &setup.print else { return Mouth { own: None, lang } };
+        let Some(print) = setup.own_voice() else { return Mouth { own: None, lang } };
         let dir = setup.dir.join("blue");
         let size = super::blue::missing(&dir);
         if size > 0 {

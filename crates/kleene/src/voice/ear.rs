@@ -39,7 +39,7 @@ pub struct Ear {
     stream: Mutex<TcpStream>,
 }
 
-fn run(cmd: &mut Command, what: &str) -> Result<(), String> {
+pub(super) fn run(cmd: &mut Command, what: &str) -> Result<(), String> {
     let out = cmd.stdin(Stdio::null()).output().map_err(|e| format!("{what}: {e}"))?;
     if out.status.success() {
         return Ok(());
