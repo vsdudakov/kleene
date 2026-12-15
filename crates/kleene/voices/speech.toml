@@ -7,7 +7,38 @@
 # ── Stress ───────────────────────────────────────────────────────────────────
 # A Russian word the voice stresses wrong: `word` is matched against the word in small letters with «ё» as «е»,
 # `vowel` is which of its vowels is stressed, counted from 0 («деплОй» is 1, «тОкен» is 0). The first that
-# matches is taken. `^…$` is one form of the word; `^…` with no `$` is every word that begins so.
+# matches is taken. `^…$` is one form of the word; `^…` with no `$` is every word that begins so. An expression with a
+# space in it is matched against the word with the one before it.
+
+# Two words: a word whose stress the one before it tells («на ходУ», «до слОва» where «словА» are many). First, as the
+# first that matches is taken.
+[[stress]]
+word = '^на (?:ходу|лету|виду|счету|краю|плаву)$'
+vowel = 1
+
+[[stress]]
+word = '^в (?:сети|виду|связи|ряду|углу|пути)$'
+vowel = 1
+
+[[stress]]
+word = '^(?:до|от|без|из|после|для|около|у|вместо|кроме|возле|внутри|вокруг|против|с|со) (?:слова|места|поля|тела|дерева|права|адреса|номера|города|цвета)$'
+vowel = 0
+
+[[stress]]
+word = '^(?:до|от|без|из|после|для|около|у|вместо|кроме|возле|внутри|вокруг|против|с|со) (?:окна|числа|письма|ядра|строки|страны)$'
+vowel = 1
+
+[[stress]]
+word = '^(?:до|от|без|из|после|для|около|у|вместо|кроме|возле|внутри|вокруг|против|с|со) стороны$'
+vowel = 2
+
+[[stress]]
+word = '^(?!(?:в|о|об|на|при|ни) )[а-я]* чем$'
+vowel = 0
+
+[[stress]]
+word = '^времени$'
+vowel = 0
 
 [[stress]]
 word = '^депло(?:й|я|ю|ем|е|и|ев|ям|ями|ях)$'
@@ -18,7 +49,15 @@ word = '^депло(?:ить|ил|ила|или|ит|ят|им)$'
 vowel = 1
 
 [[stress]]
-word = '^(?:за|от|пере|рас)депло(?:ить|ил|ила|или|ит|ят|им|ен|ено|ена|ены|ь)$'
+word = '^депло'
+vowel = 1
+
+[[stress]]
+word = '^передепло'
+vowel = 3
+
+[[stress]]
+word = '^(?:за|от|рас)депло(?:ить|ил|ила|или|ит|ят|им|ен|ено|ена|ены|ь)$'
 vowel = 2
 
 [[stress]]
@@ -63,7 +102,7 @@ word = '^оффер'
 vowel = 0
 
 [[stress]]
-word = '^токен'
+word = '^токен(?!из)'
 vowel = 0
 
 [[stress]]
@@ -79,7 +118,7 @@ word = '^фронтенд$'
 vowel = 1
 
 [[stress]]
-word = '^вебсокет'
+word = '^вэбсокет'
 vowel = 1
 
 [[stress]]
@@ -102,6 +141,1361 @@ vowel = 0
 word = '^петров(ич|н)'
 vowel = 1
 
+# Found by hearing every text of superseva.pro (2026-12-15): each word said by the voice against a second,
+# independent source of Russian stress, and where the two differ the right one by the dictionary.
+[[stress]]
+word = '^рекрутер'
+vowel = 1
+
+[[stress]]
+word = '^интэрвьюер'
+vowel = 3
+
+[[stress]]
+word = '^ревью'
+vowel = 1
+
+[[stress]]
+word = '^консьюмер'
+vowel = 1
+
+[[stress]]
+word = '^автоимпорт'
+vowel = 2
+
+[[stress]]
+word = '^алерт'
+vowel = 1
+
+[[stress]]
+word = '^интэрвью'
+vowel = 2
+
+[[stress]]
+word = '^дэдлок'
+vowel = 0
+
+[[stress]]
+word = '^верно$'
+vowel = 0
+
+[[stress]]
+word = '^видеозвонке$'
+vowel = 4
+
+[[stress]]
+word = '^движки$'
+vowel = 1
+
+[[stress]]
+word = '^дебаунс'
+vowel = 1
+
+[[stress]]
+word = '^десятью$'
+vowel = 2
+
+[[stress]]
+word = '^тридцатью$'
+vowel = 2
+
+[[stress]]
+word = '^двадцатью$'
+vowel = 2
+
+[[stress]]
+word = '^джуниор'
+vowel = 0
+
+[[stress]]
+word = '^домен(?!н)'
+vowel = 1
+
+[[stress]]
+word = '^дочерн'
+vowel = 1
+
+[[stress]]
+word = '^замер$'
+vowel = 1
+
+[[stress]]
+word = '^замком$'
+vowel = 1
+
+[[stress]]
+word = '^замка$'
+vowel = 1
+
+[[stress]]
+word = '^замки$'
+vowel = 1
+
+[[stress]]
+word = '^занятого$'
+vowel = 0
+
+[[stress]]
+word = '^запасной$'
+vowel = 2
+
+[[stress]]
+word = '^запусками$'
+vowel = 0
+
+[[stress]]
+word = '^запуски$'
+vowel = 0
+
+[[stress]]
+word = '^зацеп(?:ит|ится|ишь|ят|ятся|итесь|лен[а-я]*)$'
+vowel = 1
+
+[[stress]]
+word = '^иммутабельн'
+vowel = 2
+
+[[stress]]
+word = '^мутабельн'
+vowel = 1
+
+[[stress]]
+word = '^капч'
+vowel = 0
+
+[[stress]]
+word = '^копи(?:я|ю|и|ей|ях|ям|ями)$'
+vowel = 0
+
+[[stress]]
+word = '^легаси$'
+vowel = 0
+
+[[stress]]
+word = '^лимит(?!и)'
+vowel = 1
+
+[[stress]]
+word = '^мап(?:а|у|ы|е|ой|ам|ах|ами)$'
+vowel = 0
+
+[[stress]]
+word = '^маркетинг'
+vowel = 1
+
+[[stress]]
+word = '^межсервисн'
+vowel = 1
+
+[[stress]]
+word = '^микросервисн'
+vowel = 2
+
+[[stress]]
+word = '^сервисн'
+vowel = 0
+
+[[stress]]
+word = '^многошагов'
+vowel = 2
+
+[[stress]]
+word = '^могут$'
+vowel = 0
+
+[[stress]]
+word = '^мока(?:ет|ют|ть|л|ем|ется|ются)'
+vowel = 0
+
+[[stress]]
+word = '^молча$'
+vowel = 0
+
+[[stress]]
+word = '^монитор(?:ит|ить|ю|ят|им)'
+vowel = 2
+
+[[stress]]
+word = '^мэрж'
+vowel = 0
+
+[[stress]]
+word = '^смэрж'
+vowel = 0
+
+[[stress]]
+word = '^замэрж'
+vowel = 1
+
+[[stress]]
+word = '^написал(?:а|о|и)?$'
+vowel = 2
+
+[[stress]]
+word = '^начать$'
+vowel = 1
+
+[[stress]]
+word = '^отвечающ'
+vowel = 2
+
+[[stress]]
+word = '^нейросетях$'
+vowel = 3
+
+[[stress]]
+word = '^отрендер'
+vowel = 1
+
+[[stress]]
+word = '^пререндер'
+vowel = 1
+
+[[stress]]
+word = '^отрэндэр'
+vowel = 1
+
+[[stress]]
+word = '^прерэндэр'
+vowel = 1
+
+[[stress]]
+word = '^парс(?:и|е|я)'
+vowel = 0
+
+[[stress]]
+word = '^распарс'
+vowel = 1
+
+[[stress]]
+word = '^спарс'
+vowel = 0
+
+[[stress]]
+word = '^переиспольз'
+vowel = 3
+
+[[stress]]
+word = '^переприсво'
+vowel = 3
+
+[[stress]]
+word = '^переупорядоч'
+vowel = 4
+
+[[stress]]
+word = '^пинг(?!в)'
+vowel = 0
+
+[[stress]]
+word = '^подвыбор'
+vowel = 1
+
+[[stress]]
+word = '^предвыбор'
+vowel = 1
+
+[[stress]]
+word = '^поле$'
+vowel = 0
+
+[[stress]]
+word = '^после$'
+vowel = 0
+
+[[stress]]
+word = '^потом$'
+vowel = 1
+
+[[stress]]
+word = '^какой$'
+vowel = 1
+
+[[stress]]
+word = '^присваиваем'
+vowel = 1
+
+[[stress]]
+word = '^продакшен'
+vowel = 1
+
+[[stress]]
+word = '^пройден'
+vowel = 0
+
+[[stress]]
+word = '^сложен$'
+vowel = 0
+
+[[stress]]
+word = '^промоушен'
+vowel = 1
+
+[[stress]]
+word = '^просто(?:ю|я|е|ем|и|ев)$'
+vowel = 1
+
+[[stress]]
+word = '^равно$'
+vowel = 1
+
+[[stress]]
+word = '^раза$'
+vowel = 0
+
+[[stress]]
+word = '^разу$'
+vowel = 0
+
+[[stress]]
+word = '^разделить$'
+vowel = 2
+
+[[stress]]
+word = '^разлогин'
+vowel = 2
+
+[[stress]]
+word = '^залогин'
+vowel = 2
+
+[[stress]]
+word = '^размыка'
+vowel = 2
+
+[[stress]]
+word = '^раньше$'
+vowel = 0
+
+[[stress]]
+word = '^редирект'
+vowel = 2
+
+[[stress]]
+word = '^редьюсер'
+vowel = 1
+
+[[stress]]
+word = '^резолв'
+vowel = 1
+
+[[stress]]
+word = '^рестартова'
+vowel = 3
+
+[[stress]]
+word = '^рефактор'
+vowel = 1
+
+[[stress]]
+word = '^роутинг'
+vowel = 0
+
+[[stress]]
+word = '^сбоя$'
+vowel = 0
+
+[[stress]]
+word = '^сеттер'
+vowel = 0
+
+[[stress]]
+word = '^геттер'
+vowel = 0
+
+[[stress]]
+word = '^сквош'
+vowel = 0
+
+[[stress]]
+word = '^скрипт'
+vowel = 0
+
+[[stress]]
+word = '^случа(?:й|я|ю|ем|е|ев|и|ям|ях|ями)$'
+vowel = 0
+
+[[stress]]
+word = '^сорок$'
+vowel = 0
+
+[[stress]]
+word = '^спиннер'
+vowel = 0
+
+[[stress]]
+word = '^стрим(?:ит|ить|я|и)'
+vowel = 0
+
+[[stress]]
+word = '^строг(?:ая|ую|ое)$'
+vowel = 0
+
+[[stress]]
+word = '^строчку$'
+vowel = 0
+
+[[stress]]
+word = '^таймаут'
+vowel = 1
+
+[[stress]]
+word = '^троттл'
+vowel = 0
+
+[[stress]]
+word = '^тултип'
+vowel = 0
+
+[[stress]]
+word = '^утилит(?!ар)'
+vowel = 2
+
+[[stress]]
+word = '^фейков'
+vowel = 0
+
+[[stress]]
+word = '^хэш(?!ир)'
+vowel = 0
+
+[[stress]]
+word = '^чинит$'
+vowel = 0
+
+[[stress]]
+word = '^читер'
+vowel = 0
+
+[[stress]]
+word = '^чистая$'
+vowel = 0
+
+[[stress]]
+word = '^шрифт(?!о)'
+vowel = 0
+
+[[stress]]
+word = '^попада(?:ет|ют|ть|ем|ешь|ла|л|ло|ли)$'
+vowel = 2
+
+[[stress]]
+word = '^поняли$'
+vowel = 0
+
+[[stress]]
+word = '^объявив$'
+vowel = 2
+
+[[stress]]
+word = '^перезапуст(?:ит|ят)$'
+vowel = 3
+
+[[stress]]
+word = '^под(?:ы|ов|ах)$'
+vowel = 0
+
+[[stress]]
+word = '^начало$'
+vowel = 1
+
+[[stress]]
+word = '^кубэрнэтис'
+vowel = 2
+
+[[stress]]
+word = '^дэвопс'
+vowel = 0
+
+[[stress]]
+word = '^постгрес'
+vowel = 0
+
+[[stress]]
+word = '^рэдис'
+vowel = 0
+
+[[stress]]
+word = '^селери'
+vowel = 0
+
+[[stress]]
+word = '^пайтон'
+vowel = 0
+
+[[stress]]
+word = '^джанго'
+vowel = 0
+
+[[stress]]
+word = '^линукс'
+vowel = 0
+
+[[stress]]
+word = '^гитхаб'
+vowel = 1
+
+[[stress]]
+word = '^гитлаб'
+vowel = 1
+
+[[stress]]
+word = '^токио'
+vowel = 0
+
+[[stress]]
+word = '^мэнэджэр'
+vowel = 0
+
+[[stress]]
+word = '^пайдантик'
+vowel = 1
+
+[[stress]]
+word = '^аксум'
+vowel = 1
+
+[[stress]]
+word = '^диоксус'
+vowel = 1
+
+[[stress]]
+word = '^тэрраформ'
+vowel = 0
+
+[[stress]]
+word = '^кафка'
+vowel = 0
+
+[[stress]]
+word = '^воркер'
+vowel = 0
+
+[[stress]]
+word = '^аутентифицированн'
+vowel = 5
+
+[[stress]]
+word = '^брендированн'
+vowel = 1
+
+[[stress]]
+word = '^закэшированн'
+vowel = 2
+
+[[stress]]
+word = '^кэшированн'
+vowel = 1
+
+[[stress]]
+word = '^нехэшированн'
+vowel = 2
+
+[[stress]]
+word = '^хэшированн'
+vowel = 1
+
+[[stress]]
+word = '^закомментированн'
+vowel = 3
+
+[[stress]]
+word = '^мемоизированн'
+vowel = 3
+
+[[stress]]
+word = '^протестированн'
+vowel = 2
+
+[[stress]]
+word = '^непротестированн'
+vowel = 3
+
+[[stress]]
+word = '^партиционированн'
+vowel = 4
+
+[[stress]]
+word = '^шардированн'
+vowel = 1
+
+[[stress]]
+word = '^эмулированн'
+vowel = 2
+
+[[stress]]
+word = '^индексированн'
+vowel = 2
+
+[[stress]]
+word = '^индэксированн'
+vowel = 2
+
+[[stress]]
+word = '^неиндексированн'
+vowel = 3
+
+[[stress]]
+word = '^неиндэксированн'
+vowel = 3
+
+[[stress]]
+word = '^инициализированн'
+vowel = 5
+
+[[stress]]
+word = '^неинициализированн'
+vowel = 6
+
+[[stress]]
+word = '^синхронизированн'
+vowel = 3
+
+[[stress]]
+word = '^несинхронизированн'
+vowel = 4
+
+[[stress]]
+word = '^невестированн'
+vowel = 2
+
+[[stress]]
+word = '^деструктурированн'
+vowel = 3
+
+[[stress]]
+word = '^амортизированн'
+vowel = 3
+
+[[stress]]
+word = '^агрегированн'
+vowel = 2
+
+[[stress]]
+word = '^детерминированн'
+vowel = 3
+
+[[stress]]
+word = '^типизированн'
+vowel = 2
+
+[[stress]]
+word = '^сериализированн'
+vowel = 4
+
+[[stress]]
+word = '^оптимизированн'
+vowel = 3
+
+[[stress]]
+word = '^минимизированн'
+vowel = 3
+
+[[stress]]
+word = '^виртуализированн'
+vowel = 4
+
+[[stress]]
+word = '^контейнеризированн'
+vowel = 4
+
+[[stress]]
+word = '^нормализированн'
+vowel = 3
+
+[[stress]]
+word = '^денормализированн'
+vowel = 4
+
+[[stress]]
+word = '^локализированн'
+vowel = 3
+
+[[stress]]
+word = '^агрегируем'
+vowel = 2
+
+[[stress]]
+word = '^тестируем'
+vowel = 1
+
+[[stress]]
+word = '^фокусируем'
+vowel = 2
+
+[[stress]]
+word = '^сериализируем'
+vowel = 4
+
+[[stress]]
+word = '^хэшируем'
+vowel = 1
+
+# Words of one stress only which the reader of phrases stressed now one way, now another.
+[[stress]]
+word = '^один$'
+vowel = 1
+
+[[stress]]
+word = '^через$'
+vowel = 0
+
+[[stress]]
+word = '^который$'
+vowel = 1
+
+[[stress]]
+word = '^уже$'
+vowel = 1
+
+[[stress]]
+word = '^событи(?!й[нс])'
+vowel = 1
+
+[[stress]]
+word = '^процент(?!н)'
+vowel = 1
+
+[[stress]]
+word = '^пример(?:а|ы|ов|ом|е|у)?$'
+vowel = 1
+
+[[stress]]
+word = '^нужны$'
+vowel = 1
+
+[[stress]]
+word = '^ошибк'
+vowel = 1
+
+[[stress]]
+word = '^метод(?:а|ы|ов|ом|е|у|ах|ами)?$'
+vowel = 0
+
+[[stress]]
+word = '^какая$'
+vowel = 1
+
+[[stress]]
+word = '^должно$'
+vowel = 1
+
+[[stress]]
+word = '^спросите$'
+vowel = 1
+
+[[stress]]
+word = '^деньги$'
+vowel = 0
+
+[[stress]]
+word = '^основной$'
+vowel = 2
+
+[[stress]]
+word = '^готов$'
+vowel = 1
+
+[[stress]]
+word = '^гонк(?:а|и|у|е|ой)$'
+vowel = 0
+
+[[stress]]
+word = '^владени'
+vowel = 1
+
+[[stress]]
+word = '^убирает$'
+vowel = 2
+
+[[stress]]
+word = '^отзыв$'
+vowel = 0
+
+[[stress]]
+word = '^договор(?:а|у|ом|е|ы|ов|ам|ами|ах)?$'
+vowel = 2
+
+[[stress]]
+word = '^грузится$'
+vowel = 0
+
+[[stress]]
+word = '^принял$'
+vowel = 0
+
+[[stress]]
+word = '^пошло$'
+vowel = 1
+
+[[stress]]
+word = '^возврат(?:а|у|ом|е|ы|ов|ам|ами|ах|н[а-я]*)?$'
+vowel = 1
+
+[[stress]]
+word = '^создал$'
+vowel = 0
+
+[[stress]]
+word = '^обернуть$'
+vowel = 2
+
+[[stress]]
+word = '^содержат$'
+vowel = 1
+
+[[stress]]
+word = '^разумным$'
+vowel = 1
+
+[[stress]]
+word = '^пятью$'
+vowel = 1
+
+[[stress]]
+word = '^продлить$'
+vowel = 1
+
+[[stress]]
+word = '^накладные$'
+vowel = 2
+
+[[stress]]
+word = '^бронировани'
+vowel = 1
+
+[[stress]]
+word = '^отдали$'
+vowel = 1
+
+[[stress]]
+word = '^началась$'
+vowel = 2
+
+[[stress]]
+word = '^распознают$'
+vowel = 3
+
+[[stress]]
+word = '^самое$'
+vowel = 0
+
+[[stress]]
+word = '^честн(?:ые|ый|ая|ое|ую|ого|ой|ом|ым|ых|ыми)$'
+vowel = 0
+
+[[stress]]
+word = '^мелочи$'
+vowel = 0
+
+[[stress]]
+word = '^пикер'
+vowel = 0
+
+[[stress]]
+word = '^лет$'
+vowel = 0
+
+[[stress]]
+word = '^лог(?:а|у|е|ы|и|ов|ам|ами|ах|ом)$'
+vowel = 0
+
+[[stress]]
+word = '^конфиг(?!ур)'
+vowel = 0
+
+[[stress]]
+word = '^краш'
+vowel = 0
+
+[[stress]]
+word = '^пуш(?:а|у|и|ем|ей|ам|ами|ах|ит|ить|ат|атся|ится|им|ил|или|ила)$'
+vowel = 0
+
+[[stress]]
+word = '^смерж'
+vowel = 0
+
+[[stress]]
+word = '^мерж'
+vowel = 0
+
+[[stress]]
+word = '^замерж'
+vowel = 1
+
+[[stress]]
+word = '^пост(?:а|у|е|ы|и|ов|ам|ами|ах|ом)$'
+vowel = 0
+
+[[stress]]
+word = '^порт(?:а|у|е|ы|и|ов|ам|ами|ах|ом)$'
+vowel = 0
+
+[[stress]]
+word = '^ретра(?:ить|ит|ят|им|ил|или|ится)$'
+vowel = 1
+
+[[stress]]
+word = '^реверти'
+vowel = 1
+
+[[stress]]
+word = '^под(?:у|е|ом|ами)$'
+vowel = 0
+
+[[stress]]
+word = '^доменн'
+vowel = 1
+
+[[stress]]
+word = '^алкеми$'
+vowel = 0
+
+[[stress]]
+word = '^инвойс'
+vowel = 0
+
+[[stress]]
+word = '^роут'
+vowel = 0
+
+[[stress]]
+word = '^эмбедд'
+vowel = 1
+
+[[stress]]
+word = '^тикет'
+vowel = 0
+
+[[stress]]
+word = '^инпут'
+vowel = 0
+
+[[stress]]
+word = '^вендор'
+vowel = 0
+
+[[stress]]
+word = '^логин'
+vowel = 0
+
+[[stress]]
+word = '^хост(?:ить|ит|ят|им|ил|ится|ятся)$'
+vowel = 0
+
+[[stress]]
+word = '^ретра[йяюе]'
+vowel = 1
+
+[[stress]]
+word = '^автоплей'
+vowel = 3
+
+[[stress]]
+word = '^вещей$'
+vowel = 1
+
+[[stress]]
+word = '^вэриэбл'
+vowel = 0
+
+[[stress]]
+word = '^дэвопс'
+vowel = 1
+
+[[stress]]
+word = '^девопс'
+vowel = 1
+
+[[stress]]
+word = '^заморозк'
+vowel = 1
+
+[[stress]]
+word = '^контроффер'
+vowel = 1
+
+[[stress]]
+word = '^краулер'
+vowel = 0
+
+[[stress]]
+word = '^лампорт'
+vowel = 0
+
+[[stress]]
+word = '^мультилидер'
+vowel = 2
+
+[[stress]]
+word = '^неотвечающ'
+vowel = 3
+
+[[stress]]
+word = '^перерендер'
+vowel = 2
+
+[[stress]]
+word = '^полуминут'
+vowel = 3
+
+[[stress]]
+word = '^постмортем'
+vowel = 1
+
+[[stress]]
+word = '^реконнект'
+vowel = 2
+
+[[stress]]
+word = '^сводн'
+vowel = 0
+
+[[stress]]
+word = '^сентинел'
+vowel = 0
+
+[[stress]]
+word = '^сериализуем'
+vowel = 4
+
+[[stress]]
+word = '^сращива'
+vowel = 1
+
+[[stress]]
+word = '^суперграф'
+vowel = 2
+
+[[stress]]
+word = '^фаервол'
+vowel = 0
+
+[[stress]]
+word = '^фолловер'
+vowel = 0
+
+[[stress]]
+word = '^фр[еэ]ймворк'
+vowel = 1
+
+[[stress]]
+word = '^чекбокс'
+vowel = 0
+
+[[stress]]
+word = '^шрифт(?:а|у|ы|е|ов|ом|ам|ами|ах)$'
+vowel = 0
+
+[[stress]]
+word = '^неснят'
+vowel = 1
+
+[[stress]]
+word = '^кворум'
+vowel = 0
+
+[[stress]]
+word = '^класслоадер'
+vowel = 1
+
+[[stress]]
+word = '^успева'
+vowel = 2
+
+[[stress]]
+word = '^браузер'
+vowel = 0
+
+[[stress]]
+word = '^брейкпоинт'
+vowel = 1
+
+# «Трёхзначный», «четырёхсот»: the stress is the second word's, not the «ё»'s (from a dictionary of 3.2 million forms).
+
+[[stress]]
+word = '^трех(?:ак|ат|ба|бу|валь|верс|во|гл|гор|гра|дв|дн|до|заль|зв|зн|зу|ка|кл|комн|конт|кр|лет|лик|лис|ло|ма|мер|мес|но|оки|оск|осна|осне|осног|осное|осной|осном|осною|осну|осны|осо|пал|персти|перстка|перстке|персткой|персткою|перстку|перстн|перы|поли|поль|полю|пру|разо|ря|све|связ|святс|сек|сея|ска|сл|см|сота|сотк|сото|соту|соты|ста|ств|сти|стоп|стр|су|та|то|тр|ты|ур|фа|фт|хв|ху|цв|част|чл|ше|ъяд|ъяр)'
+vowel = 1
+
+[[stress]]
+word = '^трех(?:ап|ар|вале|валк|вед|верш|годи|гол|гро|дю|зало|кол|коне|коп|лин|лит|мет|мин|мо|не|око|оп|основ|оч|пар|перстков|поло|про|пу|разд|разр|ру|святи|сег|сотл|сотс|стор|сту|фу|ци|ъяз|эт)'
+vowel = 2
+
+[[stress]]
+word = '^трех(?:век|годо|комп|леп|лу|мил|осе|ско|сп|хо|часо|че|эл)'
+vowel = 3
+
+[[stress]]
+word = '^трех(?:ди|ки|коо)'
+vowel = 4
+
+[[stress]]
+word = '^четырех(?:ак|ба|би|бэ|век|гл|гр|дн|дол|зв|зн|зу|им|кам|кл|кр|ле|ли|мер|мес|но|оки|ос|па|поли|поль|полю|руч|ск|сл|сота|соте|сото|соту|соты|ср|ста|сте|стоп|стр|та|то|ты|хл|хо|цв|част|чл|ъя)'
+vowel = 3
+
+[[stress]]
+word = '^четырех(?:ва|вер|вес|годи|гол|гор|дор|кан|ко|мет|мин|мо|око|поло|пр|руб|се|сотл|стор|сту|уг|ци|эт)'
+vowel = 4
+
+[[stress]]
+word = '^четырех(?:годо|лу|мил|стол|часо)'
+vowel = 5
+
+[[stress]]
+word = '^четырех(?:ки)'
+vowel = 6
+
+[[stress]]
+word = '^трехсот$'
+vowel = 1
+
+[[stress]]
+word = '^четырехсот$'
+vowel = 3
+
+# The same letters, two words: the word before tells which («из поля» — «все поля», «три часа» — «около часа»).
+
+[[stress]]
+word = '^(?:из|от|до|для|без|у|после|около|два|три|четыре|оба|полтора|[а-я]+ого|[а-я]{3,}его) поля$'
+vowel = 0
+
+[[stress]]
+word = '^(?:все|эти|те|мои|свои|наши|ваши|(?![а-я]+[нвтсл]ие )[а-я]+[ыи]е) поля$'
+vowel = 1
+
+[[stress]]
+word = '^(?:из|от|до|для|без|у|после|около|два|три|четыре|оба|полтора|[а-я]+ого|[а-я]{3,}его) места$'
+vowel = 0
+
+[[stress]]
+word = '^(?:все|эти|те|мои|свои|наши|ваши|(?![а-я]+[нвтсл]ие )[а-я]+[ыи]е) места$'
+vowel = 1
+
+[[stress]]
+word = '^(?:из|от|до|для|без|у|после|около|два|три|четыре|оба|полтора|[а-я]+ого|[а-я]{3,}его) слова$'
+vowel = 0
+
+[[stress]]
+word = '^(?:все|эти|те|мои|свои|наши|ваши|(?![а-я]+[нвтсл]ие )[а-я]+[ыи]е) слова$'
+vowel = 1
+
+[[stress]]
+word = '^(?:из|от|до|для|без|у|после|около|два|три|четыре|оба|полтора|[а-я]+ого|[а-я]{3,}его) тела$'
+vowel = 0
+
+[[stress]]
+word = '^(?:все|эти|те|мои|свои|наши|ваши|(?![а-я]+[нвтсл]ие )[а-я]+[ыи]е) тела$'
+vowel = 1
+
+[[stress]]
+word = '^(?:из|от|до|для|без|у|после|около|два|три|четыре|оба|полтора|[а-я]+ого|[а-я]{3,}его) окна$'
+vowel = 1
+
+[[stress]]
+word = '^(?:все|эти|те|мои|свои|наши|ваши|(?![а-я]+[нвтсл]ие )[а-я]+[ыи]е) окна$'
+vowel = 0
+
+[[stress]]
+word = '^(?:из|от|до|для|без|у|после|около|два|три|четыре|оба|полтора|[а-я]+ого|[а-я]{3,}его) письма$'
+vowel = 1
+
+[[stress]]
+word = '^(?:все|эти|те|мои|свои|наши|ваши|(?![а-я]+[нвтсл]ие )[а-я]+[ыи]е) письма$'
+vowel = 0
+
+[[stress]]
+word = '^(?:из|от|до|для|без|у|после|около|два|три|четыре|оба|полтора|[а-я]+ого|[а-я]{3,}его) числа$'
+vowel = 1
+
+[[stress]]
+word = '^(?:все|эти|те|мои|свои|наши|ваши|(?![а-я]+[нвтсл]ие )[а-я]+[ыи]е) числа$'
+vowel = 0
+
+[[stress]]
+word = '^(?:из|от|до|для|без|у|после|около|два|три|четыре|оба|полтора|[а-я]+ого|[а-я]{3,}его) ядра$'
+vowel = 1
+
+[[stress]]
+word = '^(?:все|эти|те|мои|свои|наши|ваши|(?![а-я]+[нвтсл]ие )[а-я]+[ыи]е) ядра$'
+vowel = 0
+
+[[stress]]
+word = '^(?:из|от|до|для|без|у|после|около|два|три|четыре|оба|полтора|[а-я]+ого|[а-я]{3,}его) номера$'
+vowel = 0
+
+[[stress]]
+word = '^(?:все|эти|те|мои|свои|наши|ваши|(?![а-я]+[нвтсл]ие )[а-я]+[ыи]е) номера$'
+vowel = 2
+
+[[stress]]
+word = '^(?:из|от|до|для|без|у|после|около|два|три|четыре|оба|полтора|[а-я]+ого|[а-я]{3,}его) вечера$'
+vowel = 0
+
+[[stress]]
+word = '^(?:все|эти|те|мои|свои|наши|ваши|(?![а-я]+[нвтсл]ие )[а-я]+[ыи]е) вечера$'
+vowel = 2
+
+[[stress]]
+word = '^(?:из|от|до|для|без|у|после|около|два|три|четыре|оба|полтора|[а-я]+ого|[а-я]{3,}его) цвета$'
+vowel = 0
+
+[[stress]]
+word = '^(?:все|эти|те|мои|свои|наши|ваши|(?![а-я]+[нвтсл]ие )[а-я]+[ыи]е) цвета$'
+vowel = 1
+
+[[stress]]
+word = '^(?:из|от|до|для|без|у|после|около|со|с|две|три|четыре|обе|этой|[а-я]{2,}[ое]й) стороны$'
+vowel = 2
+
+[[stress]]
+word = '^(?:все|эти|те|мои|свои|наши|ваши|(?![а-я]+[нвтсл]ие )[а-я]+[ыи]е) стороны$'
+vowel = 0
+
+[[stress]]
+word = '^(?:из|от|до|для|без|у|после|около|со|с|две|три|четыре|обе|этой|[а-я]{2,}[ое]й) цены$'
+vowel = 1
+
+[[stress]]
+word = '^(?:все|эти|те|мои|свои|наши|ваши|(?![а-я]+[нвтсл]ие )[а-я]+[ыи]е) цены$'
+vowel = 0
+
+[[stress]]
+word = '^(?:из|от|до|для|без|у|после|около|со|с|две|три|четыре|обе|этой|[а-я]{2,}[ое]й) страны$'
+vowel = 1
+
+[[stress]]
+word = '^(?:все|эти|те|мои|свои|наши|ваши|(?![а-я]+[нвтсл]ие )[а-я]+[ыи]е) страны$'
+vowel = 0
+
+[[stress]]
+word = '^(?:из|от|до|для|без|у|после|около|со|с|две|три|четыре|обе|этой|[а-я]{2,}[ое]й) игры$'
+vowel = 1
+
+[[stress]]
+word = '^(?:все|эти|те|мои|свои|наши|ваши|(?![а-я]+[нвтсл]ие )[а-я]+[ыи]е) игры$'
+vowel = 0
+
+[[stress]]
+word = '^(?:два|три|четыре|полтора) часа$'
+vowel = 1
+
+[[stress]]
+word = '^(?:до|после|около|из|дольше|меньше|больше|течение|[а-я]+ого) часа$'
+vowel = 0
+
+[[stress]]
+word = '^в связи$'
+vowel = 1
+
+[[stress]]
+word = '^связи$'
+vowel = 0
+
+[[stress]]
+word = '^в сети$'
+vowel = 1
+
+[[stress]]
+word = '^сети$'
+vowel = 0
+
+[[stress]]
+word = '^(?:с|от|до|из|для|после|около|раньше|позже|время|времени|временем|дата|дату|даты|задержка|его|её|ее|их|[а-я]+ого) начала$'
+vowel = 1
+
+[[stress]]
+word = '^без права$'
+vowel = 0
+
+[[stress]]
+word = '^права$'
+vowel = 1
+
+[[stress]]
+word = '^(?:к|по) самому$'
+vowel = 0
+
+[[stress]]
+word = '^самому$'
+vowel = 2
+
+[[stress]]
+word = '^кому$'
+vowel = 1
+
+[[stress]]
+word = '^тому$'
+vowel = 1
+
+[[stress]]
+word = '^мою$'
+vowel = 1
+
+[[stress]]
+word = '^своему$'
+vowel = 2
+
+[[stress]]
+word = '^вести$'
+vowel = 1
+
+[[stress]]
+word = '^грузит$'
+vowel = 0
+
+[[stress]]
+word = '^сильны$'
+vowel = 1
+
+[[stress]]
+word = '^тени$'
+vowel = 0
+
+[[stress]]
+word = '^меньшим$'
+vowel = 0
+
+[[stress]]
+word = '^находите$'
+vowel = 1
+
+[[stress]]
+word = '^(?:(?:не|это|её|ее|его|их|сколько|которые|которую|которых|отдельно|ничего|дорого|дешево) сто[ия]т| стоит)$'
+vowel = 0
+
+[[stress]]
+word = '^вы делите$'
+vowel = 0
+
+[[stress]]
+word = '^делите$'
+vowel = 1
+
+[[stress]]
+word = '^вы ловите$'
+vowel = 0
+
+[[stress]]
+word = '^ловите$'
+vowel = 1
+
+[[stress]]
+word = '^вы смотрите$'
+vowel = 0
+
+[[stress]]
+word = '^смотрите$'
+vowel = 1
+
+[[stress]]
+word = '^вы просите$'
+vowel = 0
+
+[[stress]]
+word = '^просите$'
+vowel = 1
+
 # ── Two words written as one ─────────────────────────────────────────────────
 # «бэкофис», «вебразработка»: each half is said as itself, the stress on the second, no gap between them (read
 # as one word they were «быкофис», «вибразработка»). `first` is the first half, `then` how the second may begin.
@@ -115,7 +1509,7 @@ first = "фронт"
 then = ["энд"]
 
 [[compound]]
-first = "веб"
+first = "вэб"
 then = ["разработ", "приложен", "интерфейс", "сайт", "сервис"]
 
 [[compound]]
@@ -139,6 +1533,367 @@ then = ["тайм"]
 # `case = false`: capitals and small letters are the same. `lang = "ru"` or `"en"`: only in a text of that
 # language. `say = "genitive"` with `number = true` is the one rule that is not a spelling: the number in the
 # third group is said in the genitive («до 82 раз» is «до восьмидесяти двух раз»).
+
+# Names of the trade in a Russian sentence are said as Russian developers say them: read by the English they were an
+# American's («дака», «qberner»), and a listener (Parakeet) wrote down other words.
+
+[[respell]]
+find = '(?<![A-Za-z0-9.])A(?=,)'
+say = "эй"
+lang = "ru"
+
+[[respell]]
+find = '(?<![А-Яа-яЁё\d])до 1,5 (?=млн|миллион|тыс)'
+say = "до полутора "
+lang = "ru"
+
+[[respell]]
+find = 'полутора (?:млн|миллиона)(?![а-яё])'
+say = "полутора миллионов"
+lang = "ru"
+
+[[respell]]
+find = 'полутора (?:тыс|тысячи)(?![а-яё])\.?'
+say = "полутора тысяч"
+lang = "ru"
+
+[[respell]]
+find = '\b(Python|Vue|Node|Django|Rust|PostgreSQL|Postgres|React|Java|Go|PHP) (\d+)\.(\d+)(?!\.?\d)'
+say = "$1 $2 точка $3"
+lang = "ru"
+
+[[respell]]
+find = '(?<![A-Za-z0-9_])C\+\+'
+say = "си плюс плюс"
+lang = "ru"
+
+[[respell]]
+find = '(?<![A-Za-z0-9_])C#'
+say = "си шарп"
+lang = "ru"
+
+[[respell]]
+find = '(?<![A-Za-z0-9_.])\.NET(?![A-Za-z0-9_])'
+say = "дот нэт"
+lang = "ru"
+
+[[respell]]
+find = '(?<![A-Za-z0-9_])C#'
+say = "C sharp"
+lang = "en"
+
+[[respell]]
+find = '(?<![A-Za-z0-9_])(?:Kubernetes|kubernetes|[Kk]8s)(?![A-Za-z0-9_])'
+say = "кубэрнэтис"
+lang = "ru"
+
+[[respell]]
+find = '(?<![A-Za-z0-9_])(?:Docker|docker)(?![A-Za-z0-9_])'
+say = "докер"
+lang = "ru"
+
+[[respell]]
+find = '(?<![A-Za-z0-9_])(?:DevOps|devops)(?![A-Za-z0-9_])'
+say = "дэвопс"
+lang = "ru"
+
+[[respell]]
+find = '(?<![A-Za-z0-9_])(?:PostgreSQL|Postgres|postgres)(?![A-Za-z0-9_])'
+say = "постгрес"
+lang = "ru"
+
+[[respell]]
+find = '(?<![A-Za-z0-9_])(?:Redis|redis)(?![A-Za-z0-9_])'
+say = "рэдис"
+lang = "ru"
+
+[[respell]]
+find = '(?<![A-Za-z0-9_])(?:Celery)(?![A-Za-z0-9_])'
+say = "селери"
+lang = "ru"
+
+[[respell]]
+find = '(?<![A-Za-z0-9_])(?:GraphQL)(?![A-Za-z0-9_])'
+say = "граф кью эль"
+lang = "ru"
+
+[[respell]]
+find = '(?<![A-Za-z0-9_])(?:gRPC)(?![A-Za-z0-9_])'
+say = "джи ар пи си"
+lang = "ru"
+
+[[respell]]
+find = '(?<![A-Za-z0-9_])(?:asyncio)(?![A-Za-z0-9_])'
+say = "эйсинк ай о"
+lang = "ru"
+
+[[respell]]
+find = '(?<![A-Za-z0-9_])(?:[Aa]ny[Ii][Oo])(?![A-Za-z0-9_])'
+say = "эни ай о"
+lang = "ru"
+
+[[respell]]
+find = '(?<![A-Za-z0-9_])(?:pgvector)(?![A-Za-z0-9_])'
+say = "пиджи вэктор"
+lang = "ru"
+
+[[respell]]
+find = '(?<![A-Za-z0-9_])(?:PyPI)(?![A-Za-z0-9_])'
+say = "пай пи ай"
+lang = "ru"
+
+[[respell]]
+find = '(?<![A-Za-z0-9_])(?:WebLLM)(?![A-Za-z0-9_])'
+say = "вэб эл эл эм"
+lang = "ru"
+
+[[respell]]
+find = '(?<![A-Za-z0-9_])(?:WebRTC)(?![A-Za-z0-9_])'
+say = "вэб ар ти си"
+lang = "ru"
+
+[[respell]]
+find = '(?<![A-Za-z0-9_])(?:RabbitMQ)(?![A-Za-z0-9_])'
+say = "рэббит эм кью"
+lang = "ru"
+
+[[respell]]
+find = '(?<![A-Za-z0-9_])(?:Kafka)(?![A-Za-z0-9_])'
+say = "кафка"
+lang = "ru"
+
+[[respell]]
+find = '(?<![A-Za-z0-9_])(?:Django)(?![A-Za-z0-9_])'
+say = "джанго"
+lang = "ru"
+
+[[respell]]
+find = '(?<![A-Za-z0-9_])(?:Flask)(?![A-Za-z0-9_])'
+say = "фласк"
+lang = "ru"
+
+[[respell]]
+find = '(?<![A-Za-z0-9_])(?:TypeScript)(?![A-Za-z0-9_])'
+say = "тайпскрипт"
+lang = "ru"
+
+[[respell]]
+find = '(?<![A-Za-z0-9_])(?:JavaScript)(?![A-Za-z0-9_])'
+say = "джаваскрипт"
+lang = "ru"
+
+[[respell]]
+find = '(?<![A-Za-z0-9_])(?:Linux)(?![A-Za-z0-9_])'
+say = "линукс"
+lang = "ru"
+
+[[respell]]
+find = '(?<![A-Za-z0-9_])(?:GitHub)(?![A-Za-z0-9_])'
+say = "гитхаб"
+lang = "ru"
+
+[[respell]]
+find = '(?<![A-Za-z0-9_])(?:GitLab)(?![A-Za-z0-9_])'
+say = "гитлаб"
+lang = "ru"
+
+[[respell]]
+find = '(?<![A-Za-z0-9_])(?:Python|python)(?![A-Za-z0-9_])'
+say = "пайтон"
+lang = "ru"
+
+[[respell]]
+find = '(?<![A-Za-z0-9_])(?:Rust)(?![A-Za-z0-9_])'
+say = "раст"
+lang = "ru"
+
+[[respell]]
+find = '(?<![A-Za-z0-9_])(?:Tokio|tokio)(?![A-Za-z0-9_])'
+say = "токио"
+lang = "ru"
+
+[[respell]]
+find = '(?<![A-Za-z0-9_])(?:Terraform)(?![A-Za-z0-9_])'
+say = "тэрраформ"
+lang = "ru"
+
+[[respell]]
+find = '(?<![A-Za-z0-9_])(?:Helm)(?![A-Za-z0-9_])'
+say = "хэлм"
+lang = "ru"
+
+[[respell]]
+find = '(?<![A-Za-z0-9_])(?:SQLAlchemy)(?![A-Za-z0-9_])'
+say = "эс кью эль алкеми"
+lang = "ru"
+
+[[respell]]
+find = '(?<![A-Za-z0-9_])(?:MySQL)(?![A-Za-z0-9_])'
+say = "май эс кью эль"
+lang = "ru"
+
+[[respell]]
+find = '(?<![A-Za-z0-9_])(?:SQLite)(?![A-Za-z0-9_])'
+say = "эс кью лайт"
+lang = "ru"
+
+[[respell]]
+find = '(?<![A-Za-z0-9_])(?:ClickHouse)(?![A-Za-z0-9_])'
+say = "кликхаус"
+lang = "ru"
+
+[[respell]]
+find = '(?<![A-Za-z0-9_])(?:[Aa]xum)(?![A-Za-z0-9_])'
+say = "аксум"
+lang = "ru"
+
+[[respell]]
+find = '(?<![A-Za-z0-9_])(?:[Dd]ioxus)(?![A-Za-z0-9_])'
+say = "диоксус"
+lang = "ru"
+
+[[respell]]
+find = '(?<![A-Za-z0-9_])(?:[Pp]ydantic)(?![A-Za-z0-9_])'
+say = "пайдантик"
+lang = "ru"
+
+[[respell]]
+find = '(?<![A-Za-z0-9_])(?:stdout)(?![A-Za-z0-9_])'
+say = "стандартный вывод"
+lang = "ru"
+
+[[respell]]
+find = '(?<![A-Za-z0-9_])(?:stderr)(?![A-Za-z0-9_])'
+say = "поток ошибок"
+lang = "ru"
+
+[[respell]]
+find = '(?<![A-Za-z0-9_])(?:cgroups)(?![A-Za-z0-9_])'
+say = "си групс"
+lang = "ru"
+
+[[respell]]
+find = '(?<![A-Za-z0-9_])(?:gVisor)(?![A-Za-z0-9_])'
+say = "джи вайзор"
+lang = "ru"
+
+[[respell]]
+find = '(?<![A-Za-z0-9_])(?:Qt)(?![A-Za-z0-9_])'
+say = "кьют"
+lang = "ru"
+
+[[respell]]
+find = '(?<![A-Za-z0-9_])(?:[Kk]8s)(?![A-Za-z0-9_])'
+say = "Kubernetes"
+lang = "en"
+
+[[respell]]
+find = '(?<![A-Za-z0-9_])(?:GraphQL)(?![A-Za-z0-9_])'
+say = "Graph Q L"
+lang = "en"
+
+[[respell]]
+find = '(?<![A-Za-z0-9_])(?:gRPC)(?![A-Za-z0-9_])'
+say = "G R P C"
+lang = "en"
+
+[[respell]]
+find = '(?<![A-Za-z0-9_])(?:asyncio)(?![A-Za-z0-9_])'
+say = "async I O"
+lang = "en"
+
+[[respell]]
+find = '(?<![A-Za-z0-9_])(?:[Aa]ny[Ii][Oo])(?![A-Za-z0-9_])'
+say = "any I O"
+lang = "en"
+
+[[respell]]
+find = '(?<![A-Za-z0-9_])(?:pgvector)(?![A-Za-z0-9_])'
+say = "P G vector"
+lang = "en"
+
+[[respell]]
+find = '(?<![A-Za-z0-9_])(?:PyPI)(?![A-Za-z0-9_])'
+say = "pie P I"
+lang = "en"
+
+[[respell]]
+find = '(?<![A-Za-z0-9_])(?:JSONB|jsonb)(?![A-Za-z0-9_])'
+say = "Jason B"
+lang = "en"
+
+[[respell]]
+find = '(?<![A-Za-z0-9_])(?:WebLLM)(?![A-Za-z0-9_])'
+say = "Web L L M"
+lang = "en"
+
+[[respell]]
+find = '(?<![A-Za-z0-9_])(?:WebRTC)(?![A-Za-z0-9_])'
+say = "Web R T C"
+lang = "en"
+
+[[respell]]
+find = '(?<![A-Za-z0-9_])(?:gVisor)(?![A-Za-z0-9_])'
+say = "G visor"
+lang = "en"
+
+[[respell]]
+find = '(?<![A-Za-z0-9_])(?:cgroups)(?![A-Za-z0-9_])'
+say = "C groups"
+lang = "en"
+
+[[respell]]
+find = '(?<![A-Za-z0-9_])(?:stdout)(?![A-Za-z0-9_])'
+say = "standard out"
+lang = "en"
+
+[[respell]]
+find = '(?<![A-Za-z0-9_])(?:stderr)(?![A-Za-z0-9_])'
+say = "standard error"
+lang = "en"
+
+[[respell]]
+find = '(?<![A-Za-z0-9_])(?:[Pp]ydantic)(?![A-Za-z0-9_])'
+say = "pie dantic"
+lang = "en"
+
+# Hard where they were said soft: «вэб», «мэнэджер».
+[[respell]]
+find = '(?<![а-яё])(в)еб(?=[а-яё]|-|\s|$)'
+say = "$1эб"
+case = false
+lang = "ru"
+
+[[respell]]
+find = '(?<![а-яё])(д)едлок'
+say = "$1эдлок"
+case = false
+lang = "ru"
+
+[[respell]]
+find = '(?<![а-яё])(м)енеджер'
+say = "$1энэджэр"
+case = false
+lang = "ru"
+
+[[respell]]
+find = '(?<![а-яё])(б)енчмарк'
+say = "$1энчмарк"
+case = false
+lang = "ru"
+
+[[respell]]
+find = '(?<![а-яё])(б)ета(?![а-яё])'
+say = "$1эта"
+case = false
+lang = "ru"
+
+[[respell]]
+find = '(?<![а-яё])(и)нтервью'
+say = "$1нтэрвью"
+case = false
+lang = "ru"
+
 
 [[respell]]
 find = '\bMySQL\b'
@@ -236,7 +1991,7 @@ lang = "ru"
 
 # Written with a hyphen they were two words with a gap; «по-английски» had its «по» stressed.
 [[respell]]
-find = '(?<![а-яё])(бэк|веб|скрам|релиз|пет|парт)-(?=офис|разработ|приложен|интерфейс|сайт|сервис|мастер|менеджер|проект|тайм)'
+find = '(?<![а-яё])(бэк|вэб|скрам|релиз|пет|парт)-(?=офис|разработ|приложен|интерфейс|сайт|сервис|мастер|менеджер|проект|тайм)'
 say = "$1"
 case = false
 lang = "ru"
@@ -439,6 +2194,12 @@ lang = "ru"
 [[respell]]
 find = '(?<![а-яё])(т)ег(?=(?:а|у|ом|е|и|ов|ам|ами|ах)?(?![а-яё]))'
 say = "$1эг"
+case = false
+lang = "ru"
+
+[[respell]]
+find = '(?<![а-яё])((?:за|не)?[хк])еш(?=ир|[аиуе]|ам|ем|$|[^а-яё])'
+say = "$1эш"
 case = false
 lang = "ru"
 

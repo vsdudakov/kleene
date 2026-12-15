@@ -8,8 +8,12 @@ use regress::Regex;
 /// Kept between the digits of 99,6 and 2.8 while commas and stops are put in order.
 const HELD: char = '\u{2063}';
 
-fn replace(source: &str, text: &str, mut to: impl FnMut(&[Option<&str>]) -> String) -> String {
-    let re = Regex::with_flags(source, "u").expect("a rule of speech is a regular expression");
+fn replace(source: &str, text: &str, to: impl FnMut(&[Option<&str>]) -> String) -> String {
+    replace_as("u", source, text, to)
+}
+
+fn replace_as(flags: &str, source: &str, text: &str, mut to: impl FnMut(&[Option<&str>]) -> String) -> String {
+    let re = Regex::with_flags(source, flags).expect("a rule of speech is a regular expression");
     let (mut out, mut at) = (String::with_capacity(text.len()), 0);
     for m in re.find_iter(text) {
         // (An empty match is the clause before nothing: it says nothing.)
@@ -34,14 +38,28 @@ fn words(text: &str) -> usize {
 pub fn sentences(text: &str, lang: &str) -> Vec<String> {
     let en = lang == "en";
     let all = |g: &[Option<&str>], n: usize| g[n].unwrap_or("").to_string();
-    let mut clean = replace(r#"["“”„'`*_#>\\|<{}\[\]«»]"#, text, |_| " ".into());
+    // A quotation, or words left hanging, in the middle of a sentence end nothing: «Вопросы вида "Расскажите о случае,
+    // когда..." задают на каждом этапе» is one sentence (cut there, the voice began in its middle).
+    let mut clean = replace(r#"[.!?…]+\s*["“”„»](?=\s+[a-zа-яё])|(?:\.{2,}|…)(?=\s+[a-zа-яё])"#, text, |_| ",".into());
+    clean = replace(r#"["“”„'`*_#>\\|<{}\[\]«»]"#, &clean, |_| " ".into());
     clean = replace(r"\s*★", &clean, |_| if en { " stars" } else { " звёздочек" }.into());
     clean = clean.replace('→', ", ").replace('×', if en { " by " } else { " на " });
     clean = clean.replace('≈', if en { " about " } else { " примерно " });
     // A list item or a new line: a stop.
+    clean = replace(r"^\s*[-•·]\s+", &clean, |_| String::new());
     clean = replace(r"\n+\s*(?:[-•·]\s*)?", &clean, |_| ". ".into());
-    // A dash is not said (as a breath it was a long, unnatural pause); a semicolon is a breath.
-    clean = replace(r"\s[-–—]\s", &clean, |_| " ".into()).replace(';', ",");
+    // "Action (действия)": the word and what it means, no breath between.
+    clean =
+        replace(r"([A-Za-z])\s*\(([а-яё]+(?: [а-яё]+)?)\)", &clean, |g| format!("{} {}", all(g, 1), all(g, 2)));
+    // A dash and a semicolon are a breath, as a comma is; but not the dash of «в Callbear одно, в Wiserfunding -
+    // другое».
+    clean = replace(r"(\d)\s[-–—]\s(?=\d)", &clean, |g| all(g, 1) + " ");
+    let after = r"([,;]\s+(?:в|во|на|у|для|к|с|о|по|из|от|in|at|for|on|with)\s+[\p{L}\d]+)\s[-–—]\s";
+    clean = replace_as("iu", after, &clean, |g| all(g, 1) + " ");
+    clean = replace(r"\s[-–—]\s", &clean, |_| ", ".into()).replace(';', ",");
+    // A short list after a colon («на каждом этапе: у рекрутера, у менеджера, на финале») stays with what it is of:
+    // said alone, its end went up three times in four.
+    clean = replace(r":\s+(?=(?:[а-яёa-z0-9-]+ ?){1,3},[^.!?…:]*[.!?…])", &clean, |_| ", ".into());
     // A colon (not 10:30's) after a clause of three words and more ends it as a full stop does: the voice comes
     // down before what is listed. After a word or two («Например: …») it is a breath.
     // (In a question it is a breath too, «Что делать с тестом: починить или удалить?»: one sentence that asks.)

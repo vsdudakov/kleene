@@ -7,7 +7,7 @@ use ort::session::{Session, builder::GraphOptimizationLevel};
 use ort::value::Tensor;
 
 use super::noise::standard_normal;
-use super::pace::{End, paced, voice_end};
+use super::pace::{End, marks_at, paced, voice_end};
 
 const STEPS: usize = 8;
 const CFG: f64 = 4.0;
@@ -219,6 +219,8 @@ pub fn asks_yes_or_no(phrase: &str) -> bool {
 /// What a sentence is said with: its ids, its text (for its marks), the language, the voice, how fast, how lively.
 pub struct Said<'a> {
     pub ids: &'a [i64],
+    /// What `ids` are of: where its commas are due.
+    pub phonemes: &'a str,
     pub phrase: &'a str,
     pub lang: &'a str,
     pub speed: f64,
@@ -264,7 +266,7 @@ impl Graphs {
         clippy::too_many_lines
     )]
     pub fn sentence(&mut self, said: &Said<'_>, voice: &Print) -> Result<Vec<f32>, String> {
-        let Said { ids, phrase, lang, speed, live } = *said;
+        let Said { ids, phonemes, phrase, lang, speed, live } = *said;
         if ids.len() < 6 {
             return Ok(Vec::new());
         }
@@ -340,7 +342,7 @@ impl Graphs {
         let mut wav = sound(SEED)?;
         let end_at = |w: &[f32]| w.len().min((f64::from(seconds) * f64::from(self.rate) + 0.5).floor() as usize);
         // A sentence that ends with a full stop is said with the voice coming down at its end; one in seven came
-        // out level or going up (as if it went on). Such a one is said again, from other noise, twice at most, and
+        // out level or going up (as if it went on). Such a one is said again, from other noise, five times at most, and
         // the one that comes down most is kept. And a question without a word that asks, whose voice does not go
         // up near its end: again, and the one that goes up most is kept.
         let rises = match last_mark(phrase, &['.', '…', '?']) {
@@ -352,8 +354,7 @@ impl Graphs {
             let good = |e: &End| if rises { e.rise >= RISES } else { e.fall <= FALLS };
             let better = |a: &End, b: &End| if rises { a.rise > b.rise } else { a.fall < b.fall };
             let mut end = voice_end(&wav[..end_at(&wav)], self.rate);
-            // (A question goes up less readily than a statement comes down: more tries.)
-            for seed in (SEED + 1)..=(SEED + if rises { 4 } else { 2 }) {
+            for seed in (SEED + 1)..=(SEED + if rises { 4 } else { 5 }) {
                 let Some(now) = end.filter(|e| !good(e)) else { break };
                 let other = sound(seed)?;
                 if let Some(its) = voice_end(&other[..end_at(&other)], self.rate).filter(|its| better(its, &now)) {
@@ -365,13 +366,6 @@ impl Graphs {
         let peak = wav.iter().fold(0f64, |p, v| p.max(f64::from(v.abs())));
         let gain = if peak > 0.95 { 0.95 / peak } else { 1.0 };
         let cut: Vec<f32> = wav[..end_at(&wav)].iter().map(|&v| (f64::from(v) * gain) as f32).collect();
-        let commas = {
-            let chars: Vec<char> = phrase.chars().collect();
-            chars
-                .windows(2)
-                .filter(|w| matches!(w[0], ',' | ';' | ':' | '.' | '!' | '?' | '…') && is_space(w[1]))
-                .count()
-        };
-        Ok(paced(&cut, speed, self.rate, last_mark(phrase, &['.', '!', '?', '…']), commas))
+        Ok(paced(&cut, speed, self.rate, last_mark(phrase, &['.', '!', '?', '…']), &marks_at(phonemes)))
     }
 }

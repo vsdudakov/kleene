@@ -136,29 +136,60 @@ pub fn voice_end(wav: &[f32], sr: u32) -> Option<End> {
     Some(End { fall: 12.0 * (part(last, 0.5) / middle).log2(), rise: 12.0 * (part(late, 0.9) / middle).log2() })
 }
 
-const PART_PAUSE: f64 = 0.14;
+const PART_PAUSE: f64 = 0.22;
 const PAUSE_MIN: f64 = 0.08;
-const PAUSE_MAX: f64 = 0.24;
-const BREATH_MIN: f64 = 0.15;
+const COMMA_PAUSE: f64 = 0.22;
+/// How far, in seconds, a mark's pause may be from where the mark is due.
+const NEAR: f64 = 0.5;
 const NO_PAUSE: f64 = 0.06;
 
 /// The pause after a sentence's last word, by its last mark: the same at every speed.
 fn end_pause(mark: Option<char>) -> f64 {
     match mark {
-        Some('.') => 0.32,
-        Some('…') => 0.4,
-        Some('?') => 0.38,
-        Some('!') => 0.36,
+        Some('.' | '?') => 0.55,
+        Some('…') => 0.6,
+        Some('!') => 0.5,
         _ => PART_PAUSE,
     }
 }
 
-/// A sentence's sound, paced: the words at the speed asked, the pauses the voice made at its commas as long as
-/// it made them (sped up with the words they were too short to be heard as commas): as many of its pauses as it
-/// has commas, the longest ones. Any other pause is no longer than a consonant's closing. After its last word,
-/// the pause of its last mark.
+/// Where the marks inside a phrase stand, each as the part of its sounds said before it (0 to 1).
+#[allow(clippy::cast_precision_loss)]
+pub fn marks_at(phonemes: &str) -> Vec<f64> {
+    let is_mark = |c: char| matches!(c, ',' | ';' | ':' | '.' | '!' | '?' | '…');
+    let (mut sounds, mut at) = (0usize, Vec::new());
+    let mut chars = phonemes.chars().peekable();
+    while let Some(c) = chars.next() {
+        if is_mark(c) {
+            if chars.peek().is_some_and(|c| c.is_whitespace()) {
+                at.push(sounds);
+            }
+        } else if c.is_alphabetic() {
+            sounds += 1;
+        }
+    }
+    at.into_iter().map(|before| before as f64 / sounds.max(1) as f64).collect()
+}
+
+/// How much of a sound, 10 ms each (is it heard?), is a click before its first word and the quiet after it; 0: no such.
+fn alone(sounds: impl Iterator<Item = bool>) -> usize {
+    let (mut quiet, mut click, mut gap) = (0, 0, 0);
+    for heard in sounds {
+        match (heard, click, gap) {
+            (false, 0, _) => quiet += 1,
+            (true, _, 0) => click += 1,
+            (false, ..) => gap += 1,
+            (true, ..) => return if click <= 8 && gap >= 15 { quiet + click + gap } else { 0 },
+        }
+    }
+    0
+}
+
+/// A sentence's sound, paced: the words at the speed asked, the pauses the voice made at its `marks` ([`marks_at`])
+/// all of one length (sped up with the words they were too short to be heard as commas). Any other pause is no
+/// longer than a consonant's closing. After its last word, the pause of its last mark.
 #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss, clippy::cast_sign_loss)]
-pub fn paced(x: &[f32], rate: f64, sr: u32, mark: Option<char>, commas: usize) -> Vec<f32> {
+pub fn paced(x: &[f32], rate: f64, sr: u32, mark: Option<char>, marks: &[f64]) -> Vec<f32> {
     let hop = round(f64::from(sr) * 0.01);
     let n = x.len() / hop;
     let mut top = 0f64;
@@ -182,11 +213,18 @@ pub fn paced(x: &[f32], rate: f64, sr: u32, mark: Option<char>, commas: usize) -
     if to <= from {
         return tail;
     }
+    // (A click or a breath of its own after the last word, or before the first, which the model adds now and then: 80 ms
+    // at most, with 150 ms and more of quiet between. A word is longer.)
+    let sounds: Vec<bool> = level[from..to].iter().map(|&l| f64::from(l) >= top * 0.056).collect();
+    let (before, after) = (alone(sounds.iter().copied()), alone(sounds.iter().rev().copied()));
+    if before + after < to - from {
+        (from, to) = (from + before, to - after);
+    }
     from = from.saturating_sub(2);
     to = n.min(to + 4);
     // The pauses inside it, and which of them are its commas'.
-    let (need, most) = (round(PAUSE_MIN / 0.01), round(PAUSE_MAX / 0.01));
-    let mut found = Vec::new();
+    let (need, most) = (round(PAUSE_MIN / 0.01), round(COMMA_PAUSE / 0.01));
+    let mut found: Vec<(usize, usize)> = Vec::new();
     let mut i = from;
     while i < to {
         if !quiet(i) {
@@ -202,20 +240,34 @@ pub fn paced(x: &[f32], rate: f64, sr: u32, mark: Option<char>, commas: usize) -
         }
         i = j;
     }
-    let mut longest: Vec<usize> =
-        (0..found.len()).filter(|&k| (found[k].1 - found[k].0) as f64 * 0.01 >= BREATH_MIN).collect();
-    longest.sort_by_key(|&k| std::cmp::Reverse(found[k].1 - found[k].0));
-    longest.truncate(commas);
+    // Each mark's is the longest one near where the mark stands (the longest of all was often at another word). A
+    // shorter one is made as long as the others.
+    let long = (to - from) as f64;
+    let near = NEAR / 0.01 + long * 0.04;
+    let mut breaths: Vec<usize> = Vec::new();
+    for part in marks {
+        let due = from as f64 + part * long;
+        let off = |k: usize| ((found[k].0 + found[k].1) as f64 / 2.0 - due).abs();
+        let worth = |k: usize| (found[k].1 - found[k].0) as f64 - off(k) * 0.5;
+        let free = (0..found.len()).filter(|k| !breaths.contains(k) && off(*k) <= near);
+        // (Of two alike, the first.)
+        if let Some(best) = free.rev().max_by(|&a, &b| worth(a).total_cmp(&worth(b))) {
+            breaths.push(best);
+        }
+    }
     // The words and the pauses between them, in turn.
     let mut out = Vec::with_capacity(x.len());
     let mut at = from;
     for (k, &(i, j)) in found.iter().enumerate() {
-        let keep = if longest.contains(&k) { most } else { round(NO_PAUSE / 0.01) };
+        let keep = if breaths.contains(&k) { most } else { round(NO_PAUSE / 0.01) };
         // (A hop of the quiet stays with the words on each side: they fade into it.)
         out.extend(faster(&x[at * hop..(i + 1) * hop], rate, sr));
         let (start, end) = ((i + 1) * hop, (j - 1).min(i + 1 + keep) * hop);
         if end > start {
             out.extend_from_slice(&x[start..end]);
+        }
+        if breaths.contains(&k) {
+            out.extend(std::iter::repeat_n(0f32, keep.saturating_sub(j - i - 2) * hop));
         }
         at = j - 1;
     }
@@ -229,4 +281,36 @@ pub fn paced(x: &[f32], rate: f64, sr: u32, mark: Option<char>, commas: usize) -
     }
     out.extend(tail);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{alone, marks_at, paced};
+
+    #[test]
+    fn a_click_apart_from_the_words_is_cut_and_a_short_word_is_not() {
+        let of = |runs: &[(bool, usize)]| alone(runs.iter().flat_map(|&(on, n)| std::iter::repeat_n(on, n)));
+        assert_eq!(of(&[(false, 2), (true, 6), (false, 20), (true, 50)]), 28);
+        assert_eq!(of(&[(true, 12), (false, 20), (true, 50)]), 0);
+        assert_eq!(of(&[(true, 6), (false, 9), (true, 50)]), 0);
+        assert_eq!(of(&[(true, 6), (false, 20)]), 0);
+    }
+
+    /// The pause is where the comma stands, not where the voice was quiet the longest.
+    #[test]
+    fn a_comma_has_its_own_pause() {
+        let sound = |on: bool, hops: usize| (0..hops * 441).map(move |i| if on && i % 2 == 0 { 0.5f32 } else { 0.0 });
+        let x: Vec<f32> = sound(true, 100)
+            .chain(sound(false, 10))
+            .chain(sound(true, 100))
+            .chain(sound(false, 40))
+            .chain(sound(true, 100))
+            .collect();
+        let out = paced(&x, 1.0, 44100, None, &marks_at("aaaaa, aaaaaaaaaa"));
+        let hops = |from: usize| {
+            (from..out.len() / 441).take_while(|h| out[h * 441..(h + 1) * 441].iter().all(|v| *v == 0.0)).count()
+        };
+        assert!((20..=24).contains(&hops(101)), "{}", hops(101));
+        assert!(out.len() / 441 < 100 * 3 + 22 + 10 + 24, "{}", out.len() / 441);
+    }
 }

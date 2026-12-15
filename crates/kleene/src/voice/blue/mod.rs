@@ -120,7 +120,7 @@ impl Voice {
                 _ => (phonemes, self.live),
             };
             let ids = text::encode_tagged(&phonemes, lang, &self.vocab)?;
-            let piece = graphs::Said { ids: &ids, phrase: &phrase, lang, speed: self.speed, live };
+            let piece = graphs::Said { ids: &ids, phonemes: &phonemes, phrase: &phrase, lang, speed: self.speed, live };
             sound.extend(self.graphs.sentence(&piece, &self.print)?);
         }
         Ok((sound, self.graphs.rate))

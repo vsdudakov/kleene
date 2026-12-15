@@ -2,6 +2,8 @@
 //! genitive, short sentences joined to their neighbours, and the Russian reading of a
 //! phrase (English runs by the English G2P, words of the trade with their stress put right).
 
+use std::collections::HashMap;
+
 use super::Say;
 use super::js::{self, Caps, Re, re};
 
@@ -16,10 +18,13 @@ static SPLIT: std::sync::LazyLock<Re> = std::sync::LazyLock::new(|| {
     )
 });
 
-/// `stressOf`: the number of the vowel a known word is stressed on (the person's rules: [`Rules`]).
-fn stress_of(word: &str) -> Option<usize> {
-    let w = word.to_lowercase().replace('ё', "е");
-    rules().stress.iter().find(|(re, _)| re.test(&w)).map(|&(_, at)| at)
+/// `stressOf`: the number of the vowel a known word is stressed on (the person's rules: [`Rules`]). A rule with a
+/// space in it is of two words, the one `before` (empty: none, or a mark between them) and this one («на ходу»).
+fn stress_of(before: &str, word: &str) -> Option<usize> {
+    let low = |s: &str| s.to_lowercase().replace('ё', "е");
+    let one = low(word);
+    let two = format!("{} {one}", low(before));
+    rules().stress.iter().find(|rule| rule.word.test(if rule.two { &two } else { &one })).map(|rule| rule.vowel)
 }
 
 /// `compound`: the two words of a compound («бэкофис», «вебразработка»: each is said as itself, and no gap
@@ -57,6 +62,7 @@ fn full(letter: char) -> &'static str {
 
 fn weak(letter: char) -> Option<&'static str> {
     Some(match letter {
+        'ё' => "ɵ",
         'у' | 'ю' => "ʊ",
         'ы' | 'э' => "ɨ",
         'е' | 'и' | 'я' => "ɪ",
@@ -65,29 +71,74 @@ fn weak(letter: char) -> Option<&'static str> {
 }
 
 /// A word's phonemes with the stress on its vowel number `at` instead: that vowel full, the
-/// others weak, as Russian has them.
+/// others weak, as Russian has them. One said so already is left as it is.
 fn restress(word: &str, ipa: &str, at: usize) -> String {
-    let letters: Vec<char> = word.to_lowercase().chars().filter(|c| "аеёиоуыэюя".contains(*c)).collect();
-    let mut chars: Vec<String> = ipa.chars().filter(|c| !matches!(c, 'ˈ' | 'ˌ')).map(String::from).collect();
-    let wher: Vec<usize> = (0..chars.len()).filter(|&i| chars[i].chars().next().is_some_and(is_ipa_vowel)).collect();
+    let is_letter = |c: char| "аеёиоуыэюя".contains(c);
+    let lower = word.to_lowercase();
+    let letters: Vec<char> = lower.chars().filter(|c| is_letter(*c)).collect();
+    let chars: Vec<char> = ipa.chars().filter(|c| !matches!(c, 'ˈ' | 'ˌ')).collect();
+    let wher: Vec<usize> = (0..chars.len()).filter(|&i| is_ipa_vowel(chars[i])).collect();
     // not one sound a vowel: left as it is
     if wher.len() != letters.len() || at >= letters.len() {
         return ipa.to_owned();
     }
+    // («чем», said «чём», is put right; said right it is left.)
+    if letters.len() == 1 && chars[wher[0]].to_string() == full(letters[0]) {
+        return ipa.to_owned();
+    }
+    if ipa.split_once('ˈ').is_some_and(|(before, _)| before.chars().filter(|c| is_ipa_vowel(*c)).count() == at) {
+        return ipa.to_owned();
+    }
+    let open = lower.chars().last().is_some_and(is_letter);
+    let mut out: Vec<String> = chars.iter().map(char::to_string).collect();
     for (n, &i) in wher.iter().enumerate() {
         let l = letters[n];
-        chars[i] = if n == at {
-            format!("ˈ{}", full(l))
-        } else if let Some(w) = weak(l) {
-            w.to_owned()
-        } else if n + 1 == at || i == 0 {
+        let before = chars[..i].iter().rev().find(|c| **c != 'ː');
+        let hard = before.is_some_and(|c| matches!(c, 'ʂ' | 'ʐ' | 'ʦ'));
+        let end = open && n + 1 == wher.len();
+        out[i] = match l {
+            'и' if n == at && hard => "ˈɨ".to_owned(),
+            'е' if n == at && hard => "ˈɛ".to_owned(),
+            'ё' if n == at && hard => "ˈo".to_owned(),
+            _ if n == at => format!("ˈ{}", full(l)),
+            // («копия», «поле»: the last of a word is not as weak)
+            'а' | 'я' if end => "ə".to_owned(),
+            'е' if end && !hard => "e".to_owned(),
+            'е' | 'и' if hard => "ɨ".to_owned(),
             // «о», «а»: [ɐ] before the stress and first, else [ə]
-            "ɐ".to_owned()
-        } else {
-            "ə".to_owned()
+            _ => weak(l).unwrap_or(if n + 1 == at || i == 0 { "ɐ" } else { "ə" }).to_owned(),
         };
     }
-    chars.concat()
+    out.concat()
+}
+
+re!(WORD_IN_MARKS, r"^[^\p{L}\d]*([А-Яа-яЁё]+)[^\p{L}\d]*$", "u");
+re!(LAST_WORD, r"[А-Яа-яЁё]+$", "u");
+re!(WORD_BEFORE, r"([А-Яа-яЁё]+)\s+$", "u");
+re!(LETTER, r"\p{L}", "u");
+re!(SOUNDS, r"[\p{L}\p{M}ˈˌːʲ]+", "u");
+
+/// A phrase's phonemes with the words of the person's rules put right where they stand: cut out and read alone they
+/// took the phrase apart, and its other words were stressed without it. `None` where its words and its sounds are
+/// not one to one.
+fn in_place(text: &str, said: &str) -> Option<String> {
+    let words: Vec<&str> = text.split_whitespace().filter(|w| LETTER_OR_DIGIT.test(w)).collect();
+    let mut parts: Vec<String> = said.split(' ').map(str::to_owned).collect();
+    let at: Vec<usize> = (0..parts.len()).filter(|&i| LETTER.test(&parts[i])).collect();
+    if words.len() != at.len() {
+        return None;
+    }
+    for (n, (w, &i)) in words.iter().zip(&at).enumerate() {
+        let Some(m) = WORD_IN_MARKS.find(w) else { continue };
+        let word = m.group(1);
+        let before = n.checked_sub(1).and_then(|n| LAST_WORD.find(words[n]));
+        let Some(vowel) = stress_of(before.as_ref().map_or("", Caps::whole), word) else { continue };
+        let Some(sounds) = SOUNDS.find(&parts[i]) else { continue };
+        let right = restress(word, sounds.whole(), vowel);
+        let (from, to) = (sounds.start(), sounds.end());
+        parts[i] = format!("{}{right}{}", &parts[i][..from], &parts[i][to..]);
+    }
+    Some(parts.join(" "))
 }
 
 /// The second word has the stress, marked even where it has one vowel; «фронт» before it
@@ -114,11 +165,12 @@ re!(ENDS_CLAUSE, r"[,;:]\s*$", "");
 re!(ENDS_MARK, r"[.,!?;:…]$", "");
 re!(FINAL_STOP, r"\.$", "");
 re!(FINAL_STOPS, r"[.\s]+$", "");
+re!(LEADING_MARKS, r"^[.,!?;:…]+\s*", "");
 re!(SPACE_BEFORE_MARK, r"\s+([.,!?;:…])", "g");
 
 /// The Russian between two hard words. (The Russian G2P ends what it is given with a stop:
 /// not one of the sentence's own, in a part of it.)
-fn between(x: &str, say: &mut dyn Say, out: &mut Vec<String>) {
+fn between(x: &str, say: &mut dyn Say, out: &mut Vec<String>, mend: bool) {
     if !LETTER_OR_DIGIT.test(x) {
         if !js::trim(x).is_empty() {
             out.push(js::trim(x).to_owned());
@@ -131,6 +183,12 @@ fn between(x: &str, say: &mut dyn Say, out: &mut Vec<String>) {
         out.push(lead.group(1).to_owned());
     }
     let mut ph = say.say(x, "ru");
+    if mend {
+        ph = in_place(x, &ph).unwrap_or_else(|| {
+            let hits: Vec<Caps> = SPLIT.match_all(x).into_iter().filter(|m: &Caps| stress_at(m).is_some()).collect();
+            LEADING_MARKS.replace_first(&pieces(x, say, &hits, false), "")
+        });
+    }
     if !ENDS_SENTENCE.test(x) {
         ph = FINAL_STOP.replace_first(&ph, "");
     }
@@ -146,22 +204,48 @@ fn bare(word: &str, say: &mut dyn Say) -> String {
     FINAL_STOPS.replace_first(&say.say(word, "ru"), "")
 }
 
+/// What was read already, kept: a part of a phrase is never read twice.
+struct Once<'a> {
+    say: &'a mut dyn Say,
+    known: HashMap<(String, String), String>,
+}
+
+impl Say for Once<'_> {
+    fn say(&mut self, text: &str, lang: &str) -> String {
+        let key = (text.to_owned(), lang.to_owned());
+        self.known.entry(key).or_insert_with(|| self.say.say(text, lang)).clone()
+    }
+}
+
 /// `russian(text, say)`: a Russian phrase's phonemes.
 pub fn russian(text: &str, say: &mut dyn Say) -> String {
-    let hard =
-        |m: &Caps| LATIN_LETTER.test(m.whole()) || stress_of(m.whole()).is_some() || compound(m.whole()).is_some();
-    let hits: Vec<Caps> = SPLIT.match_all(text).into_iter().filter(hard).collect();
-    if hits.is_empty() {
-        return say.say(text, "ru");
+    let say = &mut Once { say, known: HashMap::new() };
+    let apart = |m: &Caps| LATIN_LETTER.test(m.whole()) || compound(m.whole()).is_some();
+    let hits: Vec<Caps> = SPLIT.match_all(text).into_iter().filter(apart).collect();
+    if hits.is_empty()
+        && let Some(whole) = in_place(text, &say.say(text, "ru"))
+    {
+        return whole;
     }
+    pieces(text, say, &hits, true)
+}
+
+/// The vowel a word found in a text is stressed on, the word before it known.
+fn stress_at(m: &Caps) -> Option<usize> {
+    let before = WORD_BEFORE.find(m.before());
+    stress_of(before.as_ref().map_or("", |b| b.group(1)), m.whole())
+}
+
+/// A phrase with `hits` of it said apart; what is between them has its stresses put right where `mend` is.
+fn pieces(text: &str, say: &mut dyn Say, hits: &[Caps], mend: bool) -> String {
     let mut out: Vec<String> = Vec::new();
     let mut last = 0;
-    for m in &hits {
-        between(&text[last..m.start()], say, &mut out);
+    for m in hits {
+        between(&text[last..m.start()], say, &mut out, mend);
         let word = m.whole();
         let said = if LATIN_LETTER.test(word) {
             say.say(word, "en")
-        } else if let Some(at) = stress_of(word) {
+        } else if let Some(at) = stress_at(m) {
             restress(word, &bare(word, say), at)
         } else if let Some((first, second)) = compound(word) {
             let a = bare(first, say);
@@ -173,7 +257,7 @@ pub fn russian(text: &str, say: &mut dyn Say) -> String {
         out.push(said);
         last = m.end();
     }
-    between(&text[last..], say, &mut out);
+    between(&text[last..], say, &mut out, mend);
     SPACE_BEFORE_MARK.replace_all(&out.join(" "), "$1")
 }
 
@@ -263,9 +347,16 @@ pub fn respell(text: &str, lang: &str) -> String {
 
 /// A person's rules of how words are said: `speech.toml` (its template, `voices/speech.toml`, says what is what).
 pub struct Rules {
-    stress: Vec<(Re, usize)>,
+    stress: Vec<Stress>,
     compound: Vec<(String, Vec<String>)>,
     respell: Vec<Respell>,
+}
+
+struct Stress {
+    word: Re,
+    /// It is of two words: the one before, a space, the one stressed.
+    two: bool,
+    vowel: usize,
 }
 
 struct Respell {
@@ -318,8 +409,17 @@ impl Rules {
         let raw: RawRules = toml::from_str(toml).map_err(|e| e.to_string())?;
         let mut wrong = Vec::new();
         let mut kept = |re: Result<Re, String>, what: &str| re.map_err(|e| wrong.push(format!("{what} {e}"))).ok();
-        let stress =
-            raw.stress.into_iter().filter_map(|s| Some((kept(Re::parsed(&s.word, ""), "stress:")?, s.vowel))).collect();
+        let stress = raw
+            .stress
+            .into_iter()
+            .filter_map(|s| {
+                Some(Stress {
+                    two: s.word.contains(' '),
+                    word: kept(Re::parsed(&s.word, ""), "stress:")?,
+                    vowel: s.vowel,
+                })
+            })
+            .collect();
         let respell = raw
             .respell
             .into_iter()
