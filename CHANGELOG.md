@@ -4,6 +4,15 @@ What changed for someone who uses kleene. Versions follow [semantic versioning](
 
 ## Unreleased
 
+## 1.0.9
+
+- **The Russian voice stresses words as they are said**: «в ло́гах», «по́сты», «ти́кет», «кра́улер», «трёхзна́чная», and
+  where the word before tells which, by it: «все поля́» and «из по́ля», «три часа́» and «около ча́са». A word put right no
+  longer takes the phrase apart. The rules are checked against a dictionary of 3.2 million forms.
+- **It rests where the marks are**: a comma's pause is where the comma stands, all of one length, a full stop's is
+  longer, and a dash is a breath. A statement whose voice does not come down at its end is said again, up to five times.
+- **A calmer, cleaner voice**: made of a new recording, without its breaths and hiss; a click before or after the words
+  is cut.
 - **A term the voice heard wrong is understood by its sense**: the model is told that a developer or a 3D artist may be
   speaking, and that a word out of place is likely a term that sounds like it («сохрани вглубь» is GLB).
 
