@@ -4,6 +4,14 @@ What changed for someone who uses kleene. Versions follow [semantic versioning](
 
 ## Unreleased
 
+## 1.0.10
+
+- **The voice no longer sounds of metal**, in English most of all: it is made of the recording as it is, only its pauses
+  are silent. (1.0.9 took the noise out of the speech too.)
+- More words are stressed as they are said: «две тысячи двадцать третьего го́да», «три шага́», «длинной строки́» and
+  «новые стро́ки».
+- For macOS this is the first release since 1.0.8: 1.0.9 was not built for it.
+
 ## 1.0.9
 
 - **The Russian voice stresses words as they are said**: «в ло́гах», «по́сты», «ти́кет», «кра́улер», «трёхзна́чная», and
