@@ -35,6 +35,7 @@ pub fn spawn(setup: Setup) -> Handle {
         next_id: AtomicU64::new(0),
         mode: Mutex::new(setup.mode),
         said: Mutex::new(Vec::new()),
+        kinds: crate::subagents::load(&setup.agent_dirs),
         busy: AtomicBool::new(false),
         detacher: Mutex::new(None),
     });
@@ -50,8 +51,23 @@ pub fn spawn(setup: Setup) -> Handle {
             match command {
                 Command::Answer { id, answer } => channel.answered(id, answer),
                 Command::Cancel => {
-                    interrupt.raise();
+                    // (Only a turn at work, or one on its way to the worker: an idle stop would stop the next one.)
+                    let mut said = channel.said.lock().unwrap_or_else(PoisonError::into_inner);
+                    if channel.busy.load(Ordering::SeqCst) {
+                        interrupt.raise();
+                    }
+                    // (Started as the next turn, what waited would look as if the stop stopped nothing.)
+                    if !said.is_empty() {
+                        channel.emit(Event::Unsent { text: std::mem::take(&mut *said).join("\n\n") });
+                    }
+                    drop(said);
                     channel.answer_agent(0, &Answer::No { say: None });
+                }
+                Command::Flow { args } => {
+                    let said = channel.said.lock().unwrap_or_else(PoisonError::into_inner);
+                    channel.busy.store(true, Ordering::SeqCst);
+                    drop(said);
+                    let _ = work.send(Command::Flow { args });
                 }
                 Command::Background { task } => {
                     agents.start(&task, None);
@@ -74,8 +90,7 @@ pub fn spawn(setup: Setup) -> Handle {
                     // starts the next turn, never left between the two.)
                     let mut said = channel.said.lock().unwrap_or_else(PoisonError::into_inner);
                     if channel.busy.load(Ordering::SeqCst) {
-                        // (Read by the turn at work: an agent of the person's it names is to be given the work.)
-                        said.push(crate::subagents::noted(agents.kinds(), &text));
+                        said.push(text);
                     } else {
                         channel.busy.store(true, Ordering::SeqCst);
                         let _ = work.send(Command::Say { text });
@@ -122,6 +137,10 @@ fn run(mut chat: Chat, channel: &Channel, queue: &Receiver<Command>) {
                 if !unheard.is_empty() {
                     next.push_back(unheard.join("\n\n"));
                 }
+                // (Nothing more to do: a stop that came as the turn ended is not the next message's.)
+                if next.is_empty() {
+                    chat.ready();
+                }
                 channel.busy.store(!next.is_empty(), Ordering::SeqCst);
             }
             Command::Flow { args } => {
@@ -131,6 +150,10 @@ fn run(mut chat: Chat, channel: &Channel, queue: &Receiver<Command>) {
                 let unheard = std::mem::take(&mut *said);
                 if !unheard.is_empty() {
                     next.push_back(unheard.join("\n\n"));
+                }
+                // (Nothing more to do: a stop that came as the turn ended is not the next message's.)
+                if next.is_empty() {
+                    chat.ready();
                 }
                 channel.busy.store(!next.is_empty(), Ordering::SeqCst);
             }
@@ -200,6 +223,8 @@ struct Channel {
     next_id: AtomicU64,
     mode: Mutex<Mode>,
     said: Mutex<Vec<String>>,
+    /// The person's own agents, whom a message may name.
+    kinds: Vec<crate::subagents::Subagent>,
     /// A turn works, or is about to.
     busy: AtomicBool,
     /// Sends the turn at work to the background.
@@ -243,9 +268,11 @@ impl Frontend for Channel {
     fn ask(&self, question: Question) -> Answer {
         let id = self.next_id.fetch_add(1, Ordering::SeqCst) + 1;
         let (answer, wait) = mpsc::channel();
-        let Question { title, question, effect, preview, publication, agent, open } = question;
+        let Question { title, question, effect, preview, publication, agent, open, plan } = question;
         self.waiting.lock().unwrap_or_else(PoisonError::into_inner).insert(id, (agent, answer));
-        let asked = if open {
+        let asked = if let Some(plan) = plan {
+            Event::PlanAsked { id, plan }
+        } else if open {
             Event::QuestionAsked { id, title, question }
         } else {
             Event::PermissionAsked { id, title, question, effect, preview, publication }
@@ -260,7 +287,9 @@ impl Frontend for Channel {
     }
 
     fn said(&self) -> Vec<String> {
-        std::mem::take(&mut *self.said.lock().unwrap_or_else(PoisonError::into_inner))
+        let said = std::mem::take(&mut *self.said.lock().unwrap_or_else(PoisonError::into_inner));
+        // (Read by the turn at work: an agent of the person's it names is to be given the work.)
+        said.iter().map(|text| crate::subagents::noted(&self.kinds, text)).collect()
     }
 }
 
@@ -280,8 +309,9 @@ mod tests {
             events: sink,
             waiting: Mutex::new(BTreeMap::new()),
             next_id: AtomicU64::new(0),
-            mode: Mutex::new(Mode::Ask),
+            mode: Mutex::new(Mode::Manual),
             said: Mutex::new(Vec::new()),
+            kinds: Vec::new(),
             busy: AtomicBool::new(false),
             detacher: Mutex::new(None),
         };
@@ -298,6 +328,7 @@ mod tests {
             publication: false,
             agent,
             open: false,
+            plan: None,
         };
         std::thread::spawn(move || channel.ask(question))
     }
@@ -322,5 +353,54 @@ mod tests {
         let id = *channel.waiting.lock().unwrap().keys().next().unwrap();
         channel.answered(id, Answer::Yes);
         assert_eq!(main.join().unwrap(), Answer::Yes);
+    }
+
+    /// Waits until the message is stopped: its turn cancelled, or, sent as the turn before was still ending, unsent.
+    fn stopped(session: &Handle) {
+        loop {
+            match session.events.recv_timeout(std::time::Duration::from_secs(20)).unwrap() {
+                Event::TurnFinished { result } => {
+                    return assert_eq!(result.stop, Some(crate::events::Stop::Cancelled));
+                }
+                Event::Unsent { .. } => return,
+                _ => {}
+            }
+        }
+    }
+
+    #[test]
+    fn a_stop_right_after_the_message_stops_its_turn_and_no_other() {
+        let tmp = tempfile::tempdir().unwrap();
+        // (A server that takes the connection and never answers.)
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let session =
+            spawn(crate::chat::setup_for_tests(tmp.path(), &format!("http://{}/v1", silent.local_addr().unwrap())));
+        let send = |command| session.commands.send(command).unwrap();
+        // (With nothing at work, a stop is nobody's.)
+        send(Command::Cancel);
+        for _ in 0..20 {
+            send(Command::Say { text: "work".into() });
+            send(Command::Cancel);
+            stopped(&session);
+        }
+        send(Command::Cancel);
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        send(Command::Say { text: "work".into() });
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        assert!(
+            !session.events.try_iter().any(|e| matches!(e, Event::TurnFinished { .. })),
+            "the stop before it is not its own"
+        );
+        // (What was typed while it worked comes back, and starts nothing.)
+        send(Command::Say { text: "and this".into() });
+        send(Command::Cancel);
+        let mut seen = Vec::new();
+        while let Ok(event) = session.events.recv_timeout(std::time::Duration::from_millis(700)) {
+            seen.push(event);
+        }
+        assert!(seen.contains(&Event::Unsent { text: "and this".into() }), "{seen:?}");
+        assert_eq!(seen.iter().filter(|e| matches!(e, Event::TurnFinished { .. })).count(), 1);
+        assert!(!seen.iter().any(|e| matches!(e, Event::TurnStarted { .. })), "{seen:?}");
+        send(Command::Shutdown);
     }
 }

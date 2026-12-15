@@ -80,7 +80,7 @@ impl Output {
 pub fn shell(command: &str, root: &Path) -> Command {
     let mut cmd = Command::new("sh");
     cmd.arg("-c").arg(command).current_dir(root);
-    isolate_outputs(&mut cmd, root);
+    own_scratch(&mut cmd);
     cmd
 }
 
@@ -88,18 +88,12 @@ pub fn shell(command: &str, root: &Path) -> Command {
 pub fn program(name: &str, args: &[&str], root: &Path) -> Command {
     let mut cmd = Command::new(name);
     cmd.args(args).current_dir(root);
-    isolate_outputs(&mut cmd, root);
+    own_scratch(&mut cmd);
     cmd
 }
 
-pub(crate) fn isolate_outputs(cmd: &mut Command, root: &Path) {
-    // Imports are read-only with respect to project inputs. Keep bytecode out
-    // of protected source directories in primary sessions as well as workers.
-    cmd.env("PYTHONPYCACHEPREFIX", root.join(".kleene/pycache"));
-    if root.join(".kleene/isolated").is_file() {
-        cmd.env("CARGO_TARGET_DIR", root.join("target"));
-    }
-    if let Some(dir) = scratch(root) {
+pub(crate) fn own_scratch(cmd: &mut Command) {
+    if let Some(dir) = scratch() {
         cmd.env("TMPDIR", dir);
     }
 }
@@ -107,12 +101,9 @@ pub(crate) fn isolate_outputs(cmd: &mut Command, root: &Path) {
 /// This program's folder for scratch files, made when first asked for and removed by [`remove_scratch`].
 static SCRATCH: Mutex<Option<tempfile::TempDir>> = Mutex::new(None);
 
-/// Where the commands run in `root` keep scratch files (their `TMPDIR`): a folder of this program's own, so that two
+/// Where the commands kleene runs keep scratch files (their `TMPDIR`): a folder of this program's own, so that two
 /// kleene at once never write over each other's files, as two would in `/tmp`.
-pub fn scratch(root: &Path) -> Option<PathBuf> {
-    if root.join(".kleene/isolated").is_file() {
-        return Some(root.join(".kleene"));
-    }
+pub fn scratch() -> Option<PathBuf> {
     let mut scratch = SCRATCH.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if scratch.is_none() {
         *scratch = tempfile::Builder::new().prefix("kleene-").tempdir().ok();
@@ -308,9 +299,9 @@ mod tests {
     #[test]
     fn commands_keep_scratch_files_in_a_folder_of_this_program_s_own() {
         let root = tempfile::tempdir().unwrap();
-        let dir = scratch(root.path()).unwrap();
+        let dir = scratch().unwrap();
         assert!(dir.is_dir() && !dir.starts_with(root.path()));
-        assert_eq!(scratch(root.path()), Some(dir.clone()), "one folder for the whole run");
+        assert_eq!(scratch(), Some(dir.clone()), "one folder for the whole run");
         let out = run(shell("echo \"$TMPDIR\"", root.path()), Duration::from_secs(5), &Interrupt::default()).unwrap();
         assert_eq!(out.text.trim(), dir.to_string_lossy());
     }

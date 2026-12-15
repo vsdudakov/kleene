@@ -1,8 +1,9 @@
 //! The model: request and reply types, and the [`Model`] interface the agent
 //! and the fix harness call. [`http::HttpModel`] is the OpenAI-compatible one;
 //! [`cli::CliModel`] is Claude Code or Codex run headless (`claude -p`,
-//! `codex exec`). [`open`] makes the one a model's name asks for.
+//! `codex exec`), [`auto::Auto`] the one of their models a request needs. [`open`] makes the one a model's name asks for.
 
+pub mod auto;
 pub mod budgeted;
 pub mod cli;
 pub mod http;
@@ -30,7 +31,8 @@ pub enum Effort {
     Max,
     /// `low`, and `medium` where a step needs more: the turn's first (what the work is) and the one after a call
     /// that failed (a command, a check, an edit). Measured on the bench: `low` all through was twice as fast as
-    /// `medium` and lost tasks; this is the same speed where the work goes well.
+    /// `medium` and lost tasks; this is the same speed where the work goes well. A model that works through a turn
+    /// at one effort has one for the turn instead ([`Model::turn_effort`]).
     Auto,
 }
 
@@ -132,12 +134,30 @@ pub fn is_transport_failure(reason: &str) -> bool {
 pub trait Model: Send + Sync {
     fn name(&self) -> &str;
 
+    /// The model for the turn that begins with the last of `messages`, where this one chooses by the request
+    /// ([`auto::Auto`]); none when it does the work itself.
+    fn for_turn(&self, _messages: &[Value], _interrupt: &Interrupt) -> Option<ForTurn> {
+        None
+    }
+
+    /// What `auto` is for the whole turn, where the model cannot change its effort between the turn's steps
+    /// (Claude Code and Codex, one process a turn); none where each step has its own ([`Effort::at_step`]).
+    fn turn_effort(&self) -> Option<Effort> {
+        None
+    }
+
     fn complete(
         &self,
         request: &Request<'_>,
         interrupt: &Interrupt,
         on: &mut dyn FnMut(&Delta),
     ) -> Result<Reply, ModelError>;
+}
+
+/// A model chosen for one turn, and the tokens the choice took.
+pub struct ForTurn {
+    pub model: std::sync::Arc<dyn Model>,
+    pub usage: Option<Usage>,
 }
 
 /// An endpoint's API key, sent as `Authorization: Bearer`. Never printed: its `Debug` shows only that there is one.
@@ -170,9 +190,13 @@ impl Key {
     }
 }
 
-/// The model `name` names: Claude Code or Codex for `claude[:model]` and
-/// `codex[:model]`, else that model of the endpoint at `base_url`, asked with `key`.
+/// The model `name` names: Claude Code or Codex for `claude:<model>` and
+/// `codex:<model>` (`default`: its own default), the one of their models each request needs for `claude` and
+/// `codex` alone or with `:auto`, else that model of the endpoint at `base_url`, asked with `key`.
 pub fn open(base_url: &str, key: Option<&Key>, name: &str, profile: profile::Profile) -> std::sync::Arc<dyn Model> {
+    if let Some(auto) = auto::Auto::new(name) {
+        return std::sync::Arc::new(auto);
+    }
     match cli::CliModel::new(name) {
         Some(agent) => std::sync::Arc::new(agent),
         None => std::sync::Arc::new(http::HttpModel::new(base_url, name).with_key(key.cloned()).with_profile(profile)),
@@ -189,8 +213,10 @@ pub fn served(base_url: &str, key: Option<&Key>, name: &str) -> Result<(String, 
     let version = agent.version()?;
     let mut models = vec![name.trim().to_string()];
     let usual: &[&str] = match cli::parse(name) {
-        Some((cli::Cli::Claude, _)) => &["claude", "claude:opus", "claude:sonnet", "claude:haiku"],
-        _ => &["codex"],
+        Some((cli::Cli::Claude, _)) => {
+            &["claude:auto", "claude:default", "claude:fable", "claude:opus", "claude:sonnet", "claude:haiku"]
+        }
+        _ => &["codex:auto", "codex:default"],
     };
     models.extend(usual.iter().map(ToString::to_string).filter(|m| m != name.trim()));
     let place = match cli::parse(name) {

@@ -13,23 +13,43 @@ use serde::{Deserialize, Serialize};
 pub enum Mode {
     /// Asks before every change and every command that may change something.
     #[default]
-    Ask,
-    /// Changes go ahead; commands that may change something ask.
+    /// (`ask` where it is written for others: an MCP server is told the mode by the name it knows.)
+    #[serde(rename = "ask", alias = "manual", alias = "default")]
+    Manual,
+    /// Changes of files go ahead, by the file tools and by plain commands (`mkdir`, `mv`, `rm` … inside the project);
+    /// other commands that may change something ask.
+    #[serde(alias = "acceptEdits")]
     AcceptEdits,
-    /// Changes and commands go ahead. A publication (a push, a pull request, a comment) still asks.
-    Auto,
-    /// Nothing is changed: the agent reads and plans.
+    /// Nothing is changed: the agent reads, and presents a plan the person approves.
     Plan,
+    /// Changes and commands go ahead. A publication (a push, a pull request, a comment) still asks, and so does what
+    /// cannot be undone ([`crate::gate::danger`]).
+    Auto,
 }
 
 impl Mode {
-    /// The next mode on Shift+Tab: ask → accept edits → auto → plan → ask.
+    /// The next mode on Shift+Tab: manual → accept edits → plan → auto → manual, as in Claude Code.
     pub fn cycled(self) -> Mode {
         match self {
-            Mode::Ask => Mode::AcceptEdits,
-            Mode::AcceptEdits => Mode::Auto,
-            Mode::Auto => Mode::Plan,
-            Mode::Plan => Mode::Ask,
+            Mode::Manual => Mode::AcceptEdits,
+            Mode::AcceptEdits => Mode::Plan,
+            Mode::Plan => Mode::Auto,
+            Mode::Auto => Mode::Manual,
+        }
+    }
+}
+
+/// By the names Claude Code gives them (`--permission-mode`), and kleene's earlier `ask`.
+impl std::str::FromStr for Mode {
+    type Err = String;
+
+    fn from_str(name: &str) -> Result<Mode, String> {
+        match name.trim().to_lowercase().replace(['-', '_'], "").as_str() {
+            "manual" | "default" | "ask" => Ok(Mode::Manual),
+            "acceptedits" => Ok(Mode::AcceptEdits),
+            "plan" => Ok(Mode::Plan),
+            "auto" => Ok(Mode::Auto),
+            _ => Err(format!("No permission mode `{name}`: manual, acceptEdits, plan or auto.")),
         }
     }
 }
@@ -45,6 +65,9 @@ pub enum Event {
     /// A model call began.
     ModelStarted {
         effort: Effort,
+        /// The model chosen for this turn, when the one in the settings chooses by the request (`claude:auto`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
     },
     /// While a reply streams: what it is doing and how many tokens came.
     ModelProgress {
@@ -91,6 +114,12 @@ pub enum Event {
     TurnDetached {
         agent: u32,
     },
+    /// The plan of plan mode: whether to carry it out. A yes ([`Answer`]) comes after the mode to do it in
+    /// ([`Command::SetMode`]).
+    PlanAsked {
+        id: u64,
+        plan: String,
+    },
     /// A question to the person, answered in words (`Answer::No`'s `say`).
     QuestionAsked {
         id: u64,
@@ -99,6 +128,10 @@ pub enum Event {
     },
     Note {
         tone: Tone,
+        text: String,
+    },
+    /// What the person typed while a turn worked and no model read before they stopped it: theirs again, not sent.
+    Unsent {
         text: String,
     },
     /// A turn ended.

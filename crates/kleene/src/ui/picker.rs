@@ -346,7 +346,8 @@ pub struct Known {
 
 enum Step {
     Provider,
-    Claude,
+    /// Which of an agent's models: the agent's name, and the models.
+    Agent(&'static str, Models),
     Endpoint,
     Key,
     /// The endpoint's models on their way.
@@ -370,11 +371,19 @@ pub struct ModelPicker {
 }
 
 const PROVIDERS: [&str; 3] = ["claude", "codex", "api"];
-const CLAUDE_MODELS: [(&str, &str, &str); 4] = [
-    ("claude", "Default", "the model Claude Code picks"),
-    ("claude:opus", "Opus", "the most capable"),
+/// The models of an agent: the name, its label, and what it is.
+type Models = &'static [(&'static str, &'static str, &'static str)];
+const CLAUDE_MODELS: Models = &[
+    ("claude:auto", "Auto", "the model each request needs: Haiku, Sonnet, Opus or Fable"),
+    ("claude:default", "Default", "the model Claude Code picks"),
+    ("claude:fable", "Fable", "the most capable, and the most of your plan"),
+    ("claude:opus", "Opus", "for hard work"),
     ("claude:sonnet", "Sonnet", "fast, and very capable"),
     ("claude:haiku", "Haiku", "the fastest"),
+];
+const CODEX_MODELS: Models = &[
+    ("codex:auto", "Auto", "the model each request needs: Sol or Astra"),
+    ("codex:default", "Default", "the model Codex picks"),
 ];
 
 impl ModelPicker {
@@ -486,10 +495,12 @@ impl Ask for ModelPicker {
                 }
                 card.keys = "↑↓ choose · ⏎ confirm · esc close".into();
             }
-            Step::Claude => {
-                card.title = "Claude".into();
-                card.subtitle = "Claude Code runs it, with your Claude plan".into();
-                card.choices = CLAUDE_MODELS.iter().map(|(_, label, about)| Choice::new(*label, *about)).collect();
+            Step::Agent(agent, models) => {
+                (card.title, card.subtitle) = match *agent {
+                    "claude" => ("Claude".into(), "Claude Code runs it, with your Claude plan".into()),
+                    _ => ("Codex".into(), "Codex runs it, with your ChatGPT plan".into()),
+                };
+                card.choices = models.iter().map(|(_, label, about)| Choice::new(*label, *about)).collect();
                 card.keys = "↑↓ choose · ⏎ confirm · esc back".into();
             }
             Step::Endpoint => {
@@ -587,27 +598,31 @@ impl Ask for ModelPicker {
                     }
                     "claude" => {
                         let at = CLAUDE_MODELS.iter().position(|(m, ..)| *m == self.known.model).unwrap_or(0);
-                        self.go(Step::Claude, at);
+                        self.go(Step::Agent("claude", CLAUDE_MODELS), at);
                     }
-                    "codex" => return Outcome::Done(Picked { model: "codex".into(), endpoint: None }),
+                    "codex" => {
+                        let at = CODEX_MODELS.iter().position(|(m, ..)| *m == self.known.model).unwrap_or(0);
+                        self.go(Step::Agent("codex", CODEX_MODELS), at);
+                    }
                     _ => self.go(Step::Endpoint, 0),
                 }
                 Outcome::Stay
             }
-            Step::Claude => {
-                if arrows(&key, &mut self.selected, CLAUDE_MODELS.len()) {
+            Step::Agent(agent, models) => {
+                let (agent, models) = (*agent, *models);
+                if arrows(&key, &mut self.selected, models.len()) {
                     return Outcome::Stay;
                 }
                 let chosen = match (key.code, typed(&key)) {
                     (KeyCode::Enter, _) => self.selected,
-                    (_, Some(c @ '1'..='4')) => c as usize - '1' as usize,
+                    (_, Some(c @ '1'..='9')) if (c as usize - '1' as usize) < models.len() => c as usize - '1' as usize,
                     (KeyCode::Esc, _) => {
-                        self.go(Step::Provider, 0);
+                        self.go(Step::Provider, usize::from(agent == "codex"));
                         return Outcome::Stay;
                     }
                     _ => return Outcome::Stay,
                 };
-                Outcome::Done(Picked { model: CLAUDE_MODELS[chosen].0.into(), endpoint: None })
+                Outcome::Done(Picked { model: models[chosen].0.into(), endpoint: None })
             }
             Step::Endpoint | Step::Key => {
                 let on_key = matches!(self.step, Step::Key);
@@ -796,15 +811,20 @@ mod tests {
     fn claude_and_codex_are_picked_in_a_step_or_two_and_never_when_not_installed() {
         let mut picker = ModelPicker::new(known(vec!["claude", "codex"]), false);
         assert_eq!(picker.key(press(KeyCode::Enter)), Outcome::Stay, "Claude asks which of its models");
-        picker.key(press(KeyCode::Down));
         assert_eq!(
             picker.key(press(KeyCode::Enter)),
+            Outcome::Done(Picked { model: "claude:auto".into(), endpoint: None })
+        );
+        assert_eq!(picker.key(press(KeyCode::Char('9'))), Outcome::Stay, "no such row");
+        assert_eq!(
+            picker.key(press(KeyCode::Char('4'))),
             Outcome::Done(Picked { model: "claude:opus".into(), endpoint: None })
         );
         let mut picker = ModelPicker::new(known(vec!["claude", "codex"]), false);
+        assert_eq!(picker.key(press(KeyCode::Char('2'))), Outcome::Stay, "Codex too");
         assert_eq!(
-            picker.key(press(KeyCode::Char('2'))),
-            Outcome::Done(Picked { model: "codex".into(), endpoint: None })
+            picker.key(press(KeyCode::Enter)),
+            Outcome::Done(Picked { model: "codex:auto".into(), endpoint: None })
         );
         let mut picker = ModelPicker::new(known(vec![]), false);
         assert_eq!(picker.key(press(KeyCode::Char('2'))), Outcome::Stay);

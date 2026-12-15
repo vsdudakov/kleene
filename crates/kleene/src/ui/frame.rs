@@ -2,6 +2,7 @@
 //! the input box or the permission box, and the footer or the command list.
 
 use super::boxes;
+use super::core::Answer;
 use super::input::Editor;
 use crate::render;
 use crate::text::{Line, span, style};
@@ -63,10 +64,16 @@ pub struct Permission {
     pub effect: Effect,
     pub preview: Option<ToolView>,
     pub selected: usize,
+    /// It is the plan of plan mode (shown above the card) that is asked about.
+    pub plan: bool,
 }
 
 impl Permission {
     pub fn choices(&self) -> [String; 3] {
+        if self.plan {
+            return ["Yes, and use auto mode", "Yes, manually approve edits", "No, keep planning (esc)"]
+                .map(String::from);
+        }
         let always = match self.effect {
             Effect::Execute => {
                 let command = self.title.split_once('(').map_or("", |(_, c)| c.trim_end_matches(')'));
@@ -75,6 +82,21 @@ impl Permission {
             _ => "Yes, allow all edits during this session".to_string(),
         };
         ["Yes".to_string(), always, "No (esc)".to_string()]
+    }
+
+    /// What the choice of this number does: the mode it turns on, and the answer.
+    pub fn chosen(&self, choice: usize, mode: Mode) -> (Option<Mode>, Answer) {
+        match (self.plan, choice) {
+            (true, 0) => (Some(Mode::Auto), Answer::Yes),
+            (true, 1) => (Some(Mode::Manual), Answer::Yes),
+            (false, 0) => (None, Answer::Yes),
+            // (All edits allowed is accept-edits mode, as in Claude Code: the footer says so, Shift+Tab takes it back.)
+            (false, 1) if self.effect == Effect::Change && mode == Mode::Manual => {
+                (Some(Mode::AcceptEdits), Answer::Always)
+            }
+            (false, 1) => (None, Answer::Always),
+            _ => (None, Answer::No { say: None }),
+        }
     }
 }
 
@@ -92,6 +114,8 @@ pub struct View<'a> {
     pub effort: Effort,
     /// The model in use (`claude`, `codex`, a served model's name); empty before it is known.
     pub model: &'a str,
+    /// The model the turn at work was given, when the one in use chooses by the request (`claude:auto`).
+    pub chosen: Option<&'a str>,
     pub help: bool,
     pub popup: usize,
     pub flash: Option<&'a str>,
@@ -245,11 +269,14 @@ fn input_box(v: &View<'_>, width: usize) -> (Vec<Line>, (usize, usize)) {
 
 fn permission_box(p: &Permission, width: usize) -> Vec<Line> {
     let kind = match p.effect {
+        _ if p.plan => "Ready to start?",
         Effect::Execute => "Shell command",
         _ => "Edit file",
     };
     let mut content = vec![Line::styled(kind, style::bold()), Line::default()];
-    if let Some(view) = &p.preview {
+    if p.plan {
+        content.pop();
+    } else if let Some(view) = &p.preview {
         content.extend(render::view_lines(view, true).into_iter().skip(1).take(12));
     } else {
         let subject = p.title.split_once('(').map_or(p.title.as_str(), |(_, s)| s.strip_suffix(')').unwrap_or(s));
@@ -295,7 +322,12 @@ fn footer(v: &View<'_>, width: usize) -> Vec<Line> {
         n => format!("{n} agents · ↓ to manage · "),
     };
     let effort = format!("effort {} ", v.effort);
-    let model = if v.model.is_empty() { String::new() } else { format!("model {} · ", v.model) };
+    // (`claude:auto → opus`: the agent's name is not said twice.)
+    let name = match v.chosen {
+        Some(chosen) => format!("{} → {}", v.model, chosen.split_once(':').map_or(chosen, |(_, m)| m)),
+        None => v.model.to_string(),
+    };
+    let model = if name.is_empty() { String::new() } else { format!("model {name} · ") };
     // (One line when all of it fits: what the input is in on the left, the agents, the model and the effort on the
     // right. Else the left keeps the first line, beside the model, and the agents and the effort go under it.)
     let whole = format!("{agents}{model}{effort}");
@@ -303,7 +335,7 @@ fn footer(v: &View<'_>, width: usize) -> Vec<Line> {
     if left_of(v, true).width() + crate::text::width(&whole) < width || v.model.is_empty() {
         return vec![beside(v, &whole, width)];
     }
-    let model = format!("model {} ", v.model);
+    let model = format!("model {name} ");
     let under = format!("{agents}{effort}");
     let pad = " ".repeat(width.saturating_sub(crate::text::width(&under)));
     vec![beside(v, &model, width), Line::styled(format!("{pad}{under}"), style::dim()).truncated(width)]
@@ -328,13 +360,10 @@ fn left_of(v: &View<'_>, short: bool) -> Line {
     let line = |text: &str, tone| if short { Line::styled(format!("  {text}"), tone) } else { mode_line(text, tone) };
     match (v.flash, v.mode) {
         (Some(f), _) => Line::styled(format!("  {f}"), style::fg(style::warning())),
-        (None, Mode::Ask) => Line::styled("  ? for shortcuts", style::dim()),
-        (None, Mode::AcceptEdits) => line("⏵⏵ auto-accept edits on", style::fg(style::accent_soft())),
+        (None, Mode::Manual) => line("⏸ manual mode on", style::dim()),
+        (None, Mode::AcceptEdits) => line("⏵⏵ accept edits on", style::fg(style::accent_soft())),
         (None, Mode::Plan) => line("⏸ plan mode on", style::fg(style::success())),
-        (None, Mode::Auto) if short => line("⏵⏵ auto mode on", style::fg(style::warning())),
-        (None, Mode::Auto) => {
-            line("⏵⏵ auto mode on — runs everything, asks before posting or pushing", style::fg(style::warning()))
-        }
+        (None, Mode::Auto) => line("⏵⏵ auto mode on", style::fg(style::warning())),
     }
 }
 
@@ -370,6 +399,7 @@ mod tests {
             mode: Mode::AcceptEdits,
             effort: Effort::Medium,
             model: "",
+            chosen: None,
             help: false,
             popup: 0,
             flash: None,
@@ -392,6 +422,9 @@ mod tests {
         let (left, short) = (left_of(&v, false).text(), left_of(&v, true).text());
         assert!(wide[0].text().starts_with(&left), "{:?}", wide[0].text());
         assert!(wide[0].text().ends_with("model codex · effort medium "));
+        v.chosen = Some("codex:gpt-6.2-sol");
+        assert!(footer(&v, 120)[0].text().ends_with("model codex → gpt-6.2-sol · effort medium "));
+        v.chosen = None;
         v.mode = Mode::Auto;
         let auto = footer(&v, 93);
         assert_eq!(
@@ -420,7 +453,7 @@ mod tests {
         assert!(texts[0].starts_with("╭─") && texts[0].ends_with('╮'));
         assert!(texts[1].starts_with("│ > Привет"));
         assert_eq!(f.cursor, (1, 10));
-        assert!(texts[3].starts_with("  ⏵⏵ auto-accept edits"), "{}", texts[3]);
+        assert!(texts[3].starts_with("  ⏵⏵ accept edits"), "{}", texts[3]);
         assert!(f.rows.iter().all(|r| r.width() <= 39));
     }
 
@@ -462,11 +495,31 @@ mod tests {
             effect: Effect::Execute,
             preview: None,
             selected: 2,
+            plan: false,
         };
         let v = View { height: 5, permission: Some(&permission), ..view(&editor) };
         let f = frame(&v);
         assert!(f.rows.len() <= 5);
         assert!(f.rows[usize::from(f.cursor.0)].text().contains("3. No (esc)"));
+    }
+
+    #[test]
+    fn the_answers_turn_on_the_mode_they_name() {
+        let mut p = Permission {
+            id: 1,
+            title: "Update(a.rs)".into(),
+            question: String::new(),
+            effect: Effect::Change,
+            preview: None,
+            selected: 0,
+            plan: false,
+        };
+        assert_eq!(p.chosen(1, Mode::Manual), (Some(Mode::AcceptEdits), Answer::Always));
+        assert_eq!(p.chosen(1, Mode::Auto), (None, Answer::Always), "never a step back from auto");
+        p.plan = true;
+        assert_eq!(p.chosen(0, Mode::Plan), (Some(Mode::Auto), Answer::Yes));
+        assert_eq!(p.chosen(1, Mode::Plan), (Some(Mode::Manual), Answer::Yes));
+        assert_eq!(p.chosen(2, Mode::Plan), (None, Answer::No { say: None }));
     }
 
     #[test]

@@ -51,7 +51,7 @@ agents and flows, as files
   pictures and Unity projects, each measured and looked at. [An artist's work →](guides/artist.md)
 - **Hands-free.** Talk instead of typing, and hear the answer in a voice of your own, all on your computer.
   [Voice →](guides/voice.md)
-- **Your rules.** Your `allow` and `deny` rules, your hooks, and the mode (ask, auto, plan, accept edits). A
+- **Your rules.** Your `allow` and `deny` rules, your hooks, and the mode (manual, accept edits, plan, auto, as in Claude Code). A
   folder is used only once you trust it. [Configuration →](guides/configuration.md)
 - **Embeddable.** The agent core is a Rust library. [Rust library →](guides/embedding.md)
 

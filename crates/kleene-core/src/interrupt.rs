@@ -1,10 +1,14 @@
 //! A shared flag the UI raises (Esc, Ctrl+C) and long work checks.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
+use std::time::{Duration, Instant};
+
+/// How often what waits looks at the flag.
+pub const POLL: Duration = Duration::from_millis(50);
 
 #[derive(Clone, Default, Debug)]
-pub struct Interrupt(Arc<AtomicBool>, Option<std::time::Instant>);
+pub struct Interrupt(Arc<AtomicBool>, Option<Instant>);
 
 impl Interrupt {
     pub fn raise(&self) {
@@ -12,17 +16,39 @@ impl Interrupt {
     }
 
     pub fn is_raised(&self) -> bool {
-        self.0.load(Ordering::Relaxed) || self.1.is_some_and(|deadline| std::time::Instant::now() >= deadline)
+        self.0.load(Ordering::Relaxed) || self.1.is_some_and(|deadline| Instant::now() >= deadline)
     }
 
     /// A child deadline shares cancellation but cannot extend its parent's deadline.
-    pub fn with_timeout(&self, timeout: std::time::Duration) -> Self {
-        let deadline = std::time::Instant::now() + timeout;
+    pub fn with_timeout(&self, timeout: Duration) -> Self {
+        let deadline = Instant::now() + timeout;
         Self(Arc::clone(&self.0), Some(self.1.map_or(deadline, |parent| parent.min(deadline))))
     }
 
-    pub fn remaining(&self) -> Option<std::time::Duration> {
-        self.1.map(|deadline| deadline.saturating_duration_since(std::time::Instant::now()))
+    pub fn remaining(&self) -> Option<Duration> {
+        self.1.map(|deadline| deadline.saturating_duration_since(Instant::now()))
+    }
+
+    /// Sleeps for `time`, or until it is raised.
+    pub fn sleep(&self, time: Duration) {
+        let end = Instant::now() + time;
+        while !self.is_raised() && Instant::now() < end {
+            std::thread::sleep(POLL.min(end.saturating_duration_since(Instant::now())));
+        }
+    }
+
+    /// What `work` comes to, or `None` as soon as it is raised: work that cannot be stopped itself (a request with
+    /// no answer yet) is left to end on a thread of its own, its result dropped.
+    pub fn or_stopped<T: Send + 'static>(&self, work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+        let (done, result) = mpsc::channel();
+        std::thread::spawn(move || done.send(work()));
+        loop {
+            match result.recv_timeout(POLL) {
+                Ok(result) => return Some(result),
+                Err(mpsc::RecvTimeoutError::Timeout) if !self.is_raised() => {}
+                Err(_) => return None,
+            }
+        }
     }
 
     pub fn reset(&self) {
@@ -33,13 +59,29 @@ impl Interrupt {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_waits_ends_as_soon_as_it_is_raised() {
+        let stop = Interrupt::default();
+        assert_eq!(stop.or_stopped(|| 7), Some(7));
+        let raiser = stop.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            raiser.raise();
+        });
+        let started = Instant::now();
+        assert_eq!(stop.or_stopped(|| std::thread::sleep(Duration::from_secs(20))), None);
+        stop.sleep(Duration::from_secs(20));
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
     #[test]
     fn a_child_deadline_never_cancels_its_parent_or_gets_extended() {
         let parent = Interrupt::default();
-        let bounded = parent.with_timeout(std::time::Duration::ZERO);
+        let bounded = parent.with_timeout(Duration::ZERO);
         assert!(bounded.is_raised());
         assert!(!parent.is_raised());
-        assert!(bounded.with_timeout(std::time::Duration::from_secs(100)).is_raised());
+        assert!(bounded.with_timeout(Duration::from_secs(100)).is_raised());
         parent.raise();
         assert!(bounded.is_raised());
     }

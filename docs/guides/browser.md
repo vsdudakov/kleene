@@ -45,7 +45,7 @@ The browser is built in and deferred: its tools are loaded only when a task need
 | `screenshot` | What the page looks like, for the model to see |
 | `wait`, `javascript` | Wait for something; run a script in the page |
 
-Reading tools run without asking. The others follow your mode: auto runs them, ask asks first.
+Reading tools run without asking. The others follow your mode: auto runs them, manual asks first.
 
 ## How it connects
 

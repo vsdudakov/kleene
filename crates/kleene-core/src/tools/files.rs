@@ -7,7 +7,7 @@ use super::edit::{apply_edit, apply_loosely, nearest_excerpt};
 use super::{Diff, Effect, Outcome, Place, Spec, Tool, View, object, text};
 use crate::frontend::Frontend;
 use crate::model::images;
-use crate::paths::{contained, control_path};
+use crate::paths::{contained, controlled};
 use serde_json::{Value, json};
 use std::fmt::Write as _;
 use std::fs;
@@ -186,7 +186,7 @@ impl Tool for Write {
 /// `path` inside the project and outside the agent's control folders.
 pub(crate) fn writable(root: &Path, path: &str) -> Result<(String, std::path::PathBuf), String> {
     let (path, full) = contained(root, path)?;
-    if control_path(&path) {
+    if controlled(root, &path) {
         return Err(format!("{path} is in a folder no tool writes (.git, .kleene)."));
     }
     Ok((path, full))

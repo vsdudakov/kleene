@@ -316,6 +316,17 @@ fn codex_goes_on_in_one_turn_and_a_call_s_result_reaches_it_as_the_tool_s() {
 }
 
 #[test]
+fn codex_is_given_no_shell_and_no_tools_of_its_own() {
+    let model = CliModel::new("codex:gpt-6-luna").unwrap();
+    let (messages, tools) = ([json!({"role": "user", "content": "go"})], tools());
+    let command = model.command(&request(&messages, &tools), "S", Some(1), std::path::Path::new("/"), &[]);
+    let args: Vec<_> = command.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+    for off in CODEX_OFF {
+        assert!(args.windows(2).any(|w| w == ["-c", off]), "{off}: {args:?}");
+    }
+}
+
+#[test]
 fn another_conversation_is_a_session_of_its_own() {
     let tmp = tempfile::tempdir().unwrap();
     let model = CliModel::new("codex").unwrap().with_program(codex_in_session(tmp.path()));

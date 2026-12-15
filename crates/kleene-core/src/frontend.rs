@@ -22,6 +22,8 @@ pub struct Question {
     /// A question answered in words (an MCP server's question to the person), not a yes or a no: the words come back as
     /// [`Answer::No`]'s `say`.
     pub open: bool,
+    /// The plan to approve, for the question plan mode ends with.
+    pub plan: Option<String>,
 }
 
 pub trait Frontend: Send + Sync {
@@ -90,7 +92,7 @@ impl Frontend for Nobody {
         Answer::Nobody
     }
     fn mode(&self) -> Mode {
-        Mode::Ask
+        Mode::Manual
     }
     fn said(&self) -> Vec<String> {
         Vec::new()

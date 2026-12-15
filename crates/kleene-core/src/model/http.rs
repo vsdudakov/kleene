@@ -2,9 +2,10 @@
 
 use super::stream::{Accumulator, Sse, SseItem};
 use super::{Delta, Model, ModelError, Reply, Request};
-use crate::interrupt::Interrupt;
+use crate::interrupt::{Interrupt, POLL};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader};
+use std::sync::mpsc;
 use std::time::Duration;
 
 pub struct HttpModel {
@@ -148,12 +149,31 @@ impl Model for HttpModel {
         if let Some(remaining) = interrupt.remaining() {
             call = call.timeout(remaining);
         }
-        let response = call.send_json(&body).map_err(refusal);
-        if interrupt.is_raised() {
-            return Ok(Reply { interrupted: true, ..Reply::default() });
-        }
-        let response = response?;
-        read_stream(BufReader::new(response.into_reader()), interrupt, on)
+        // (Read on a thread of its own: a server may say nothing until the first token, and the person's stop does
+        // not wait for it. The thread ends with the first line nobody takes.)
+        let (line, lines) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut reader = match call.send_json(&body) {
+                Ok(response) => BufReader::new(response.into_reader()),
+                Err(e) => {
+                    let _ = line.send(Err(refusal(e)));
+                    return;
+                }
+            };
+            loop {
+                let mut text = String::new();
+                let read = match reader.read_line(&mut text) {
+                    Ok(0) => return,
+                    Ok(_) => Ok(text),
+                    Err(e) => Err(ModelError::Stream(e.to_string())),
+                };
+                let failed = read.is_err();
+                if line.send(read).is_err() || failed {
+                    return;
+                }
+            }
+        });
+        read_stream(&lines, interrupt, on)
     }
 }
 
@@ -166,22 +186,30 @@ fn openai_reasons(model: &str) -> bool {
 }
 
 fn read_stream(
-    mut reader: impl BufRead,
+    lines: &mpsc::Receiver<Result<String, ModelError>>,
     interrupt: &Interrupt,
     on: &mut dyn FnMut(&Delta),
 ) -> Result<Reply, ModelError> {
     let mut sse = Sse::default();
     let mut acc = Accumulator::default();
-    let mut line = String::new();
     let mut ended = false;
     loop {
         if interrupt.is_raised() {
             acc.reply.interrupted = true;
             break;
         }
-        line.clear();
-        let read = reader.read_line(&mut line).map_err(|e| ModelError::Stream(e.to_string()))?;
-        let item = if read == 0 { sse.finish() } else { sse.line(&line) };
+        let line = match lines.recv_timeout(POLL) {
+            Ok(line) => line,
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            // (The answer's end.)
+            Err(mpsc::RecvTimeoutError::Disconnected) => Ok(String::new()),
+        };
+        if line.is_err() && interrupt.is_raised() {
+            continue;
+        }
+        let line = line?;
+        let over = line.is_empty();
+        let item = if over { sse.finish() } else { sse.line(&line) };
         match item {
             Some(SseItem::Data(data)) => {
                 let Ok(chunk) = serde_json::from_str::<Value>(&data) else { continue };
@@ -194,7 +222,7 @@ fn read_stream(
                 ended = true;
                 break;
             }
-            None if read == 0 => break,
+            None if over => break,
             None => {}
         }
     }
@@ -221,13 +249,43 @@ fn refusal(error: ureq::Error) -> ModelError {
 mod tests {
     use super::*;
 
+    /// An answer's lines, as the thread that reads them gives them.
+    fn lines(text: &str) -> mpsc::Receiver<Result<String, ModelError>> {
+        let (line, lines) = mpsc::channel();
+        text.split_inclusive('\n').for_each(|l| line.send(Ok(l.to_string())).unwrap());
+        lines
+    }
+
+    #[test]
+    fn a_stop_does_not_wait_for_a_server_that_says_nothing() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let model = HttpModel::new(&format!("http://{}/v1", listener.local_addr().unwrap()), "silent");
+        let interrupt = Interrupt::default();
+        let raiser = interrupt.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            raiser.raise();
+        });
+        let request = Request {
+            messages: &[json!({"role": "user", "content": "hi"})],
+            tools: &Value::Null,
+            effort: super::super::Effort::Low,
+            max_tokens: 10,
+            require_tool: false,
+            schema: None,
+        };
+        let started = std::time::Instant::now();
+        assert!(model.complete(&request, &interrupt, &mut |_| {}).unwrap().interrupted);
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
     #[test]
     fn an_eof_without_completion_cannot_execute_a_partial_tool_call() {
         let partial = "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"name\":\"edit\",\"arguments\":\"{}\"}}]}}]}\n\n";
-        assert!(read_stream(std::io::Cursor::new(partial), &Interrupt::default(), &mut |_| {}).is_err());
+        assert!(read_stream(&lines(partial), &Interrupt::default(), &mut |_| {}).is_err());
         let finished =
             format!("{partial}data: {{\"choices\":[{{\"delta\":{{}},\"finish_reason\":\"tool_calls\"}}]}}\n\n");
-        assert!(read_stream(std::io::Cursor::new(finished), &Interrupt::default(), &mut |_| {}).is_ok());
+        assert!(read_stream(&lines(&finished), &Interrupt::default(), &mut |_| {}).is_ok());
     }
 
     #[test]
@@ -285,12 +343,12 @@ mod tests {
     fn a_stream_reads_to_a_reply_and_stops_on_interrupt() {
         let text = "data: {\"choices\":[{\"delta\":{\"content\":\"a\"}}]}\n\ndata: [DONE]\n\n";
         let mut seen = Vec::new();
-        let reply = read_stream(text.as_bytes(), &Interrupt::default(), &mut |d| seen.push(d.clone())).unwrap();
+        let reply = read_stream(&lines(text), &Interrupt::default(), &mut |d| seen.push(d.clone())).unwrap();
         assert_eq!(reply.content, "a");
         assert_eq!(seen, vec![Delta::Text("a".into())]);
         let stopped = Interrupt::default();
         stopped.raise();
-        assert!(read_stream(text.as_bytes(), &stopped, &mut |_| {}).unwrap().interrupted);
+        assert!(read_stream(&lines(text), &stopped, &mut |_| {}).unwrap().interrupted);
     }
 
     #[test]

@@ -31,7 +31,8 @@ flowchart TD
 - **The agent** (`agent.rs`) is the loop of one turn: ask the model, run the tool calls it makes (calls that do
   not depend on each other together), give it the results, until it answers without a tool call.
 - **The model** (`model/`) is Claude Code or Codex run headless under the person's own login, or an
-  OpenAI-compatible endpoint with tool calling. Every agent runs on the model and effort the person chose.
+  OpenAI-compatible endpoint with tool calling. Every agent runs on the model and effort the person chose;
+  with `claude:auto` or `codex:auto` (`auto.rs`, ADR 0017) each turn runs on the one its request needs.
 
 ## A turn
 
@@ -55,7 +56,8 @@ sequenceDiagram
     C-->>P: events: tools, thoughts, the answer
 ```
 
-A message the person adds while the agent works is answered at its next step. Esc stops the turn; Ctrl+B sends
+A message the person adds while the agent works is answered at its next step. Esc stops the turn at once, whatever it waits on,
+and gives back a message not yet read; Ctrl+B sends
 the turn at work to the background, where it goes on as an agent and the main agent is free.
 
 ## The gate
@@ -64,10 +66,12 @@ Every tool call is judged before it runs (`gate/`), in this order:
 
 1. Refused earlier this turn: a publication the person, a rule or a hook refused is not made another way.
 2. A deny rule of the person's: refused, whatever the mode.
-3. Plan mode: nothing that changes anything.
+3. Plan mode: nothing that changes anything. The plan is presented by a tool (`present_plan`), and the person's yes
+   changes the mode: the same turn then carries it out.
 4. A publication (a push, a pull request, a comment): allowed by a rule or an "always", else the person is
    asked. With nobody to ask, it is not made; what a rule allows still goes.
-5. The mode: auto runs commands and changes; accept-edits runs changes; ask asks.
+5. The mode: auto runs commands and changes but what cannot be undone (`gate/danger.rs`); accept-edits runs changes
+   of files, plain file commands too (`gate/editing.rs`); manual asks.
 6. An allow rule or an "always".
 7. The person.
 

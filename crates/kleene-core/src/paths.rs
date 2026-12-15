@@ -126,7 +126,18 @@ pub fn glob_match(pattern: &str, text: &str) -> bool {
 /// own `.git` and `.kleene` are still not).
 pub fn control_path(path: &str) -> bool {
     let inside = path.strip_prefix(".kleene/worktrees/").and_then(|rest| rest.split_once('/')).map(|(_, rest)| rest);
-    inside.unwrap_or(path).split('/').any(|part| [".git", ".kleene"].contains(&part))
+    // (In any case: `.GIT` is `.git` on a Mac's disk.)
+    inside.unwrap_or(path).split('/').any(|part| [".git", ".kleene"].iter().any(|c| part.eq_ignore_ascii_case(c)))
+}
+
+/// Whether `rel`, as [`contained`] gave it, is of an agent's control by its name or by where its links lead
+/// (`metadata/config` with `metadata` a link to `.git`).
+pub fn controlled(root: &Path, rel: &str) -> bool {
+    if control_path(rel) {
+        return true;
+    }
+    let (Some(real), Ok(base)) = (resolve_existing(&root.join(rel)), root.canonicalize()) else { return true };
+    control_path(&real.strip_prefix(&base).unwrap_or(&real).to_string_lossy())
 }
 
 /// Writes `text` as the whole of `path`, at once: a reader sees the old file or the new one, never a part.
@@ -174,10 +185,24 @@ mod tests {
     #[test]
     fn the_agent_s_own_control_folders_are_known() {
         assert!(control_path(".git/config") && control_path("a/.kleene/x"));
+        assert!(control_path(".GIT/config"));
         assert!(!control_path("src/git.rs"));
         // (A worktree's files are the work; its `.git` file and the folder of worktrees itself are not.)
         assert!(!control_path(".kleene/worktrees/fix-login/src/app.rs"));
         assert!(control_path(".kleene/worktrees/fix-login/.git") && control_path(".kleene/worktrees/fix-login"));
         assert!(control_path(".kleene/sessions/a.jsonl"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_a_control_folder_is_of_its_control() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        fs::create_dir(root.join(".git")).unwrap();
+        fs::create_dir(root.join("src")).unwrap();
+        std::os::unix::fs::symlink(".git", root.join("metadata")).unwrap();
+        std::os::unix::fs::symlink("src", root.join("lib")).unwrap();
+        assert!(controlled(root, "metadata/config") && controlled(root, "metadata") && controlled(root, ".git/x"));
+        assert!(!controlled(root, "lib/new/a.rs") && !controlled(root, "src/a.rs"));
     }
 }

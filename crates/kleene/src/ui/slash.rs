@@ -32,6 +32,7 @@ pub const COMMANDS: &[Slash] = &[
         args: "<none|minimal|low|medium|high|xhigh|max>",
         about: "the effort, for the agent and every agent it starts",
     },
+    Slash { name: "/plan", args: "[task]", about: "plan mode: look, change nothing, present a plan to approve" },
     Slash { name: "/model", args: "[name]", about: "choose the model: Claude, Codex or an API's" },
     Slash { name: "/voice", args: "", about: "talk instead of typing: turns the voice on or off" },
     Slash {
@@ -68,6 +69,8 @@ pub enum Parsed {
     Agents,
     /// Opens the card that chooses the model.
     PickModel,
+    /// Plan mode; with a task, for that task.
+    Plan(String),
     /// Updates kleene.
     Update,
     /// Turns the layout switch on or off (`None`: the other of what it is).
@@ -124,6 +127,7 @@ pub fn parse(text: &str) -> Option<Parsed> {
             Ok(effort) => Parsed::Core(Command::SetEffort { effort }),
             Err(why) => Parsed::Usage(why),
         },
+        "/plan" => Parsed::Plan(rest.into()),
         "/model" if rest.is_empty() => Parsed::PickModel,
         "/model" => Parsed::Core(Command::SetModel { model: rest.into(), endpoint: None }),
         "/voice" => Parsed::Voice,
@@ -184,6 +188,12 @@ mod tests {
         assert!(matches!(parse("/voice-language ru"), Some(Parsed::VoiceLanguage(Some("ru")))));
         assert!(matches!(parse("/voice-language EN"), Some(Parsed::VoiceLanguage(Some("en")))));
         assert!(matches!(parse("/voice-language de"), Some(Parsed::Usage(_))));
+    }
+
+    #[test]
+    fn plan_mode_takes_a_task_or_none() {
+        assert_eq!(parse("/plan"), Some(Parsed::Plan(String::new())));
+        assert_eq!(parse("/plan add a login page"), Some(Parsed::Plan("add a login page".into())));
     }
 
     #[test]

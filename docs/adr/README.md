@@ -22,6 +22,8 @@ these records explain the choices behind them.
 | [0014](0014-no-workflows-the-agent-alone.md) | No workflows: the agent alone, and the artist's tools as an MCP server | accepted |
 | [0015](0015-a-small-bench.md) | A small bench: run, pair, validate (partly supersedes 0012) | accepted |
 | [0016](0016-skills-agents-and-flows-of-ones-own.md) | Skills, agents and flows are the person's or the project's own files, on the one agent core | accepted |
+| [0017](0017-the-model-is-chosen-by-the-request.md) | With `auto`, the model is chosen by the request, one for a turn | accepted |
+| [0018](0018-permission-modes-as-in-claude-code.md) | The permission modes are Claude Code's, and auto goes by rules | accepted |
 
 ## Maintaining these records
 

@@ -32,18 +32,16 @@ impl Tool for Fetch {
         }
     }
 
-    fn call(&mut self, args: &Value, _: &Place, _: &dyn Frontend) -> Outcome {
+    fn call(&mut self, args: &Value, place: &Place, _: &dyn Frontend) -> Outcome {
         let url = text(args, "url");
         if !(url.starts_with("http://") || url.starts_with("https://")) {
             return Outcome::failed("Give an http or https `url`.");
         }
-        match self
-            .agent
-            .get(url)
-            .call()
-            .map_err(|e| e.to_string())
-            .and_then(|r| r.into_string().map_err(|e| e.to_string()))
-        {
+        let request = self.agent.get(url);
+        let page = place.interrupt.or_stopped(move || {
+            request.call().map_err(|e| e.to_string()).and_then(|r| r.into_string().map_err(|e| e.to_string()))
+        });
+        match page.unwrap_or_else(|| Err("stopped".into())) {
             Ok(body) => Outcome::done(
                 text_of(&body).chars().take(MOST_CHARS).collect::<String>(),
                 View::Summary(format!("Fetched {url}")),

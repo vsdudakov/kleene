@@ -1,6 +1,6 @@
 //! kleene, as its binary runs headless: `kleene run --json --auto [--then …] <task>`, each event a JSON line.
 //!
-//! Options (`kleene:effort=high,publish=ask`): `effort`, `context` (tokens), `temperature` and `structured` (a
+//! Options (`kleene:effort=high,publish=ask`): `model` (instead of `KLEENE_MODEL`), `effort`, `context` (tokens), `temperature` and `structured` (a
 //! model profile), `publish` (`allow`, the default, lets the pushes and posts a task asks for go ahead; `ask`
 //! leaves them to nobody), `dictated` (the request as the voice sends it), and `binary` (another kleene).
 
@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-const KNOWN: &[&str] = &["effort", "context", "temperature", "structured", "publish", "dictated"];
+const KNOWN: &[&str] = &["model", "effort", "context", "temperature", "structured", "publish", "dictated"];
 
 /// The publications a bench task may ask for: Claude Code and Codex are let make them in the bench
 /// (`--allowedTools Bash`, a writable sandbox), and kleene with nobody to ask refuses them otherwise.
@@ -77,7 +77,8 @@ fn settings_file(options: &BTreeMap<String, String>, protect: &[String], dir: &P
     }
     let mut settings = serde_json::json!({});
     if !profile.is_empty() {
-        settings["models"] = serde_json::json!({ model(): profile });
+        let named = options.get("model").cloned().unwrap_or_else(model);
+        settings["models"] = serde_json::json!({ named: profile });
     }
     let allow: &[&str] = if publish { PUBLICATIONS } else { &[] };
     settings["permissions"] = serde_json::json!({"allow": allow, "deny": deny});
@@ -104,7 +105,8 @@ impl Runner for Process {
 
     fn run(&self, task: &Task, dir: &Path, timeout: Duration) -> AgentRun {
         // (The model the readiness check asked for and the profile names, whatever the person's settings say.)
-        let mut args: Vec<String> = vec!["run".into(), "--json".into(), "--auto".into(), "--model".into(), model()];
+        let named = self.options.get("model").cloned().unwrap_or_else(model);
+        let mut args: Vec<String> = vec!["run".into(), "--json".into(), "--auto".into(), "--model".into(), named];
         for (k, flag) in [("effort", "--effort"), ("context", "--context-tokens")] {
             if let Some(v) = self.options.get(k) {
                 args.extend([flag.to_string(), v.clone()]);

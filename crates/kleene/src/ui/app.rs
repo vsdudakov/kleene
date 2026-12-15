@@ -41,6 +41,8 @@ struct Queued {
 #[derive(Default)]
 struct AgentUi {
     effort: Option<Effort>,
+    /// The model chosen for the turn at work (`claude:auto`).
+    model: Option<String>,
     busy: Option<Busy>,
     permission: Option<Permission>,
     person: Option<(u64, String)>,
@@ -292,19 +294,17 @@ impl App {
                 Heard::Answer { id, allow } => {
                     let main = self.main;
                     let Some(ui) = self.ui.get_mut(&main) else { continue };
-                    if ui.permission.as_ref().is_none_or(|p| p.id != id) {
-                        continue;
-                    }
-                    ui.permission = None;
+                    let Some(asked) = ui.permission.take_if(|p| p.id == id) else { continue };
                     if let Some(b) = &mut ui.busy {
                         b.answered();
                     }
-                    let answer = match allow {
-                        Allow::Yes => Answer::Yes,
-                        Allow::Always => Answer::Always,
-                        Allow::No => Answer::No { say: None },
+                    let choice = match (allow, asked.plan) {
+                        // (A plain yes to a plan approves the plan, not every change of it unseen.)
+                        (Allow::Yes, true) | (Allow::Always, false) => 1,
+                        (Allow::Yes, false) | (Allow::Always, true) => 0,
+                        (Allow::No, _) => 2,
                     };
-                    self.agents.send(Command::Answer { id, answer });
+                    self.answer(&asked, choice);
                 }
                 Heard::Gone(why) => {
                     self.voice = None;
@@ -379,6 +379,7 @@ impl App {
                 let effect = serde_json::to_value(effect).ok().and_then(|v| v.as_str().map(String::from));
                 voice.ask(*id, title, effect.as_deref().unwrap_or_default());
             }
+            Event::PlanAsked { id, .. } => voice.ask(*id, "Plan", "plan"),
             Event::QuestionAsked { question, .. } if self.voice_turn => voice.result("done", question),
             Event::TurnFinished { result } if self.voice_turn => {
                 self.voice_turn = false;
@@ -510,6 +511,7 @@ impl App {
             mode: self.mode,
             effort: here.and_then(|u| u.effort).unwrap_or(self.effort),
             model: &self.model,
+            chosen: here.and_then(|u| u.model.as_deref()),
             help: self.help,
             popup: self.popup.unwrap_or_default(),
             flash: self.flash.as_ref().map(|(f, _)| f.as_str()).or(self.voice_status.as_deref()),
@@ -579,6 +581,9 @@ impl App {
             let done = mine.len() - at_work;
             voice.progress((!mine.is_empty()).then(|| voice::talk::agents_progress(done, mine.len(), language)));
         }
+        if let Event::Unsent { text } = e {
+            self.take_back(text);
+        }
         if let Event::Settings { mode, effort, model } = e {
             if id == self.main {
                 self.model.clone_from(model);
@@ -626,7 +631,7 @@ impl App {
     fn notify(&mut self, id: AgentId, e: &Event) -> Result<()> {
         let name = self.name(id);
         match e {
-            Event::PermissionAsked { .. } | Event::QuestionAsked { .. } => {
+            Event::PermissionAsked { .. } | Event::PlanAsked { .. } | Event::QuestionAsked { .. } => {
                 self.flash(&format!("agent {name} needs you — ↓ to answer"));
             }
             Event::TurnFinished { result } => {
@@ -821,8 +826,21 @@ impl App {
     }
 
     fn cycle_mode(&mut self) {
-        self.mode = self.mode.cycled();
-        self.agents.send(Command::SetMode { mode: self.mode });
+        self.set_mode(self.mode.cycled());
+    }
+
+    fn set_mode(&mut self, mode: Mode) {
+        self.mode = mode;
+        self.agents.send(Command::SetMode { mode });
+    }
+
+    /// Answers what was asked; the mode the answer turns on is set first, for the agent goes on in it.
+    fn answer(&mut self, asked: &Permission, choice: usize) {
+        let (mode, answer) = asked.chosen(choice, self.mode);
+        if let Some(mode) = mode {
+            self.set_mode(mode);
+        }
+        self.agents.send(Command::Answer { id: asked.id, answer });
     }
 
     fn tray_len(&self) -> usize {
@@ -939,7 +957,7 @@ impl App {
     fn on_ctrl_c(&mut self) {
         if !self.editor.is_empty() {
             self.editor.clear();
-        } else if self.ui.get(&self.view).is_some_and(|u| u.busy.is_some()) {
+        } else if self.at_work() {
             self.agents.cancel(self.view);
         } else if self.exit_armed.is_some_and(|at| at.elapsed() < FLASH_FOR) {
             self.quit = true;
@@ -949,13 +967,33 @@ impl App {
         }
     }
 
+    /// Puts a message that was not sent back in the input, before what is typed there.
+    fn take_back(&mut self, text: &str) {
+        let draft = self.editor.take();
+        self.editor.set(text);
+        if !draft.trim().is_empty() {
+            self.editor.insert(&format!("\n{draft}"));
+        }
+        self.flash("Stopped. The message that waited is back in the input: ⏎ sends it");
+    }
+
+    /// Whether the agent in view works, or a `!` command runs: what Esc and Ctrl+C stop.
+    fn at_work(&self) -> bool {
+        self.ui.get(&self.view).is_some_and(|u| u.busy.is_some())
+            || (self.view == self.main && self.agents.runs_shell())
+    }
+
     fn on_esc(&mut self) -> Result<()> {
         if self.view != self.main {
             return self.switch(self.main);
         }
-        if self.ui.get(&self.view).is_some_and(|u| u.busy.is_some()) {
-            // Interrupted: what was queued goes right after, in order.
+        if self.at_work() {
+            // Interrupted: nothing goes on after it. What waited is back in the input (see `Event::Unsent` too).
             self.agents.cancel(self.view);
+            let waited: Vec<String> = self.here().queued.drain(..).map(|q| q.text).collect();
+            if !waited.is_empty() {
+                self.take_back(&waited.join("\n\n"));
+            }
         } else if self.help {
             self.help = false;
         } else if self.popup_open() {
@@ -1100,7 +1138,11 @@ impl App {
             return Ok(());
         }
         let starts_a_run = self.custom_command(&text).is_some()
-            || matches!(slash::parse(&text), None | Some(Parsed::Core(Command::Start { .. } | Command::Flow { .. })));
+            || match slash::parse(&text) {
+                None | Some(Parsed::Core(Command::Start { .. } | Command::Flow { .. })) => true,
+                Some(Parsed::Plan(task)) => !task.is_empty(),
+                Some(_) => false,
+            };
         if self.here().busy.is_some() && starts_a_run {
             // Shown above the input as queued; ↑ takes the last one back.
             self.here().queued.push(Queued { text, display, dictated: false });
@@ -1139,6 +1181,13 @@ impl App {
             Some(Parsed::PickModel) => {
                 self.open_picker();
                 return Ok(());
+            }
+            Some(Parsed::Plan(task)) => {
+                self.set_mode(Mode::Plan);
+                if task.is_empty() {
+                    return self.say("Plan mode: nothing is changed until you approve a plan. shift+tab leaves it.");
+                }
+                Command::Start { task }
             }
             Some(Parsed::Voice) => return self.toggle_voice(),
             Some(Parsed::Exit) => {
@@ -1328,17 +1377,12 @@ impl App {
         if let Some(b) = &mut ui.busy {
             b.answered();
         }
-        let answer = match choice {
-            0 => Answer::Yes,
-            1 => Answer::Always,
-            _ => Answer::No { say: None },
-        };
         if view == self.main
             && let Some(voice) = &self.voice
         {
             voice.asked(p.id);
         }
-        self.agents.send(Command::Answer { id: p.id, answer });
+        self.answer(&p, choice);
     }
 }
 
@@ -1367,8 +1411,9 @@ fn track(ui: &mut AgentUi, e: &Event) {
             ui.tasks.clear();
             ui.busy.get_or_insert_with(Busy::new);
         }
-        Event::ModelStarted { effort } => {
+        Event::ModelStarted { effort, model } => {
             ui.effort = Some(*effort);
+            ui.model.clone_from(model);
             if let Some(b) = &mut ui.busy {
                 b.earlier_tokens += b.tokens;
                 b.tokens = 0;
@@ -1405,6 +1450,21 @@ fn track(ui: &mut AgentUi, e: &Event) {
                 effect: *effect,
                 preview: preview.clone(),
                 selected: 0,
+                plan: false,
+            });
+        }
+        Event::PlanAsked { id, .. } => {
+            if let Some(b) = &mut ui.busy {
+                b.wait();
+            }
+            ui.permission = Some(Permission {
+                id: *id,
+                title: "Plan".into(),
+                question: "The plan is above. Would you like to proceed?".into(),
+                effect: kleene_core::tools::Effect::Observe,
+                preview: None,
+                selected: 0,
+                plan: true,
             });
         }
         Event::QuestionAsked { id, question, .. } => {
@@ -1415,6 +1475,7 @@ fn track(ui: &mut AgentUi, e: &Event) {
         }
         Event::TurnFinished { .. } | Event::TurnDetached { .. } => {
             ui.effort = None;
+            ui.model = None;
             ui.busy = None;
             ui.permission = None;
             ui.person = None;
@@ -1475,7 +1536,7 @@ mod tests {
             base_url: "http://127.0.0.1:9/v1".into(),
             api_key: None,
             effort: Effort::Medium,
-            mode: Mode::Ask,
+            mode: Mode::Manual,
             budget: kleene_core::budget::Budget::default(),
             settings_files: Vec::new(),
             instructions: Vec::new(),
@@ -1488,7 +1549,7 @@ mod tests {
             agent_dirs: Vec::new(),
             flow_dirs: Vec::new(),
         };
-        App::new(Agents::new(setup), Live::inline(), Mode::Ask, Effort::Medium, root.into())
+        App::new(Agents::new(setup), Live::inline(), Mode::Manual, Effort::Medium, root.into())
     }
 
     fn typed(text: &str, display: &str) -> Queued {
@@ -1525,15 +1586,19 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let mut app = app(tmp.path());
         let other = 1;
-        track(app.ui.entry(app.main).or_default(), &Event::ModelStarted { effort: Effort::Max });
-        track(app.ui.entry(other).or_default(), &Event::ModelStarted { effort: Effort::Low });
+        track(app.ui.entry(app.main).or_default(), &Event::ModelStarted { effort: Effort::Max, model: None });
+        track(app.ui.entry(other).or_default(), &Event::ModelStarted { effort: Effort::Low, model: None });
         assert_eq!(app.view().effort, Effort::Max);
         app.view = other;
         assert_eq!(app.view().effort, Effort::Low);
         app.view = app.main;
-        track(app.here(), &Event::ModelStarted { effort: Effort::None });
+        track(app.here(), &Event::ModelStarted { effort: Effort::None, model: None });
         assert_eq!(app.view().effort, Effort::None);
+        let opus = Some("claude:opus".to_string());
+        track(app.here(), &Event::ModelStarted { effort: Effort::Low, model: opus });
+        assert_eq!(app.view().chosen, Some("claude:opus"));
         track(app.here(), &Event::TurnFinished { result: result() });
+        assert_eq!(app.view().chosen, None);
         assert_eq!(app.view().effort, Effort::Medium);
         assert_eq!(app.ui[&other].effort, Some(Effort::Low));
     }

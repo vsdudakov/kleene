@@ -28,12 +28,12 @@ variable, a variable over the files.
 
 | Key | What it is | Also |
 | --- | --- | --- |
-| `model` | Who works, the agent and every agent it starts: `claude`, `claude:opus`, `codex`, `codex:<model>`, or a model of the endpoint | `--model`, `KLEENE_MODEL`, `/model` |
+| `model` | Who works, the agent and every agent it starts: `claude` or `codex` (the one of its models each request needs, the same as `claude:auto`), `claude:opus`, `codex:<model>`, `claude:default`, or a model of the endpoint | `--model`, `KLEENE_MODEL`, `/model` |
 | `tools` | Where Blender and Unity are (`blender`, `unity`); a command of yours that generates pictures (`imagegen`): for the artist's tools | `KLEENE_BLENDER`, `KLEENE_UNITY`, `KLEENE_IMAGEGEN` |
 | `permissions` | Rules: `allow` and `deny`, such as `Shell(git push:*)` or `Edit(src/**)`. "Always" writes to the project's file | `/permissions` |
 | `hooks` | Your commands around tool calls: `before_tool` (a failure blocks the call), `after_edit`, `turn_end` | |
 | `mcp` | Servers whose tools the model gets: a program to start, or an address | |
-| `mode` | `"ask"`: ask before every change and every command. Unset, they go ahead | `--ask`, `KLEENE_MODE` |
+| `mode` | The [permission mode](using.md#permission-modes) to start in: `"manual"`, `"acceptEdits"`, `"plan"` or `"auto"` (unset). `"ask"` is `"manual"` | `--permission-mode`, `--ask`, `--auto`, `KLEENE_MODE`, Shift+Tab |
 | `models` | A model's profile, by its name (below) | |
 | `layout_switch` | `true`: a word typed in the wrong keyboard layout (`ghbdtn`) is turned into the right one («привет») as you finish it, as Punto Switcher does; Ctrl+_ takes it back. Off unless set; Ctrl+T turns a word by hand either way | `/layout-switch [on\|off]`, `KLEENE_LAYOUT_SWITCH=1` |
 | `voice_language` | `"ru"`: the [voice](voice.md) hears and speaks Russian. English unless set; never guessed from the speech | `/voice-language [en\|ru]`, `KLEENE_VOICE_LANGUAGE=ru` |
@@ -89,8 +89,11 @@ description: Explain a file to a newcomer
 Explain $ARGUMENTS as you would to someone new to the project.
 ```
 
-The effort is `auto` by default: `low`, and `medium` for the turn's first step
-and for the step after a call that failed (a command, a check, an edit). The
+The effort is `auto` by default. With a model of an endpoint it is `low`, and
+`medium` for the turn's first step and for the step after a call that failed (a
+command, a check, an edit). Claude and Codex keep one effort for a turn:
+`medium`, or with `claude:auto` and `codex:auto` the one the request needs
+([Models](models.md#claude-code-and-codex)). The
 names `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, and `max` are passed
 directly as `reasoning_effort`, the same for the agent and every agent it starts
 (`--effort`, `/effort`). Model-server support

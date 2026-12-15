@@ -152,6 +152,8 @@ pub struct Agents {
     /// The `!` commands' outputs, from the threads they run on; and the stop of the one running.
     shell_done: (mpsc::Sender<String>, mpsc::Receiver<String>),
     shell_stop: kleene_core::Interrupt,
+    /// How many `!` commands are running.
+    shell_running: usize,
 }
 
 impl Agents {
@@ -167,6 +169,7 @@ impl Agents {
             pending: Vec::new(),
             shell_done: mpsc::channel(),
             shell_stop: kleene_core::Interrupt::default(),
+            shell_running: 0,
         }
     }
 
@@ -196,6 +199,11 @@ impl Agents {
         };
         self.set(MAIN_ID, AgentStatus::Running);
         let _ = self.handle.commands.send(events::Command::Say { text });
+    }
+
+    /// Whether a `!` command is running: Esc stops it, as it stops a turn.
+    pub fn runs_shell(&self) -> bool {
+        self.shell_running > 0
     }
 
     pub fn cancel(&mut self, id: AgentId) {
@@ -242,6 +250,7 @@ impl Agents {
     /// The events since the last look, each with the agent it is of.
     pub fn poll(&mut self) -> Vec<(AgentId, Event)> {
         while let Ok(text) = self.shell_done.1.try_recv() {
+            self.shell_running = self.shell_running.saturating_sub(1);
             self.shell.push(format!("The person ran a command; its output:\n{text}"));
             self.note(&text);
         }
@@ -283,7 +292,9 @@ impl Agents {
         }
         let status = match event {
             Event::TurnStarted { .. } | Event::ToolStarted { .. } | Event::ModelStarted { .. } => AgentStatus::Running,
-            Event::PermissionAsked { .. } | Event::QuestionAsked { .. } => AgentStatus::WaitingForYou,
+            Event::PermissionAsked { .. } | Event::PlanAsked { .. } | Event::QuestionAsked { .. } => {
+                AgentStatus::WaitingForYou
+            }
             Event::TurnFinished { result } => match (result.status, result.stop) {
                 (Status::Done, _) if id == MAIN_ID => AgentStatus::Idle,
                 (Status::Done, _) => AgentStatus::Done,
@@ -313,7 +324,11 @@ impl Agents {
     /// Runs a `!` command on a thread of its own (the screen goes on); its output comes at a later poll. Esc stops
     /// it.
     fn run_shell(&mut self, command: &str) {
-        self.shell_stop = kleene_core::Interrupt::default();
+        // (One stop for all that run together: Esc stops them all.)
+        if self.shell_running == 0 {
+            self.shell_stop = kleene_core::Interrupt::default();
+        }
+        self.shell_running += 1;
         let (stop, done) = (self.shell_stop.clone(), self.shell_done.0.clone());
         let (command, cmd) = (command.to_string(), kleene_core::process::shell(command, &self.root));
         std::thread::spawn(move || {

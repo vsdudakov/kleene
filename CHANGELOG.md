@@ -2,6 +2,25 @@
 
 What changed for someone who uses kleene. Versions follow [semantic versioning](https://semver.org/).
 
+## Unreleased
+
+- **The model is chosen for each request**: `claude` and `codex` alone are now `claude:auto` and `codex:auto`. A light
+  model judges how hard the request is, and Haiku, Sonnet, Opus or Fable (with Codex, Sol or Astra) does it, at the effort it
+  needs; the footer shows which. `claude:default` and `codex:default` are what `claude` and `codex` were.
+- **Permission modes as in Claude Code**: manual, accept edits, plan, auto, with Shift+Tab or `--permission-mode`.
+  Accept edits runs plain file commands inside the project (`mkdir`, `mv`, `rm`). Plan mode ends with a plan you
+  approve, which is then carried out; `/plan <task>` starts it. Auto mode now asks before what cannot be undone
+  (`git reset --hard`, `rm -rf` outside the project, `curl … | sh`, `terraform destroy`).
+- **Esc stops at once**: also right after Enter, before the model's first word, during the wait after a dropped
+  connection, a page being fetched and a `!` command. A message typed meanwhile comes back to the input; it used to
+  start as the next turn. A stopped turn is said to be stopped, not done.
+- **Codex gets kleene's tools only**: its own shell and other tools are off, and it sends about a third fewer tokens.
+- **Python's `__pycache__` stays where Python puts it**: kleene no longer moves it to `.kleene/pycache`.
+- **`**/name` finds a file in the project's root** too.
+- A wrong `mode` in the settings is an error; it was taken for auto.
+- **`.git` and `.kleene` are closed through links too**: a file tool could write there by a link to them. On a Mac,
+  `sed -I` was taken for a command that only reads, and ran without asking.
+
 ## 1.0.7
 
 - **The header no longer names the model**: it stays in the scrollback as it was printed, so after `/model` it

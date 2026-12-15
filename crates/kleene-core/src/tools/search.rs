@@ -32,10 +32,15 @@ impl Tool for Glob {
 
     fn call(&mut self, args: &Value, place: &Place, _: &dyn Frontend) -> Outcome {
         let pattern = text(args, "pattern").trim_start_matches("./");
-        let found: Vec<String> = project_files(&place.root).into_iter().filter(|f| glob_match(pattern, f)).collect();
+        let found: Vec<String> = project_files(&place.root).into_iter().filter(|f| matches_path(pattern, f)).collect();
         let summary = format!("Found {} files", found.len());
         Outcome::done(listed(found, "files"), View::Summary(summary))
     }
+}
+
+/// Whether the pattern matches: `**/` is any folders or none, so `**/a.rs` finds `a.rs` at the root too.
+fn matches_path(pattern: &str, path: &str) -> bool {
+    glob_match(pattern, path) || (pattern.contains("**/") && glob_match(&pattern.replace("**/", ""), path))
 }
 
 impl Tool for Grep {
@@ -68,7 +73,7 @@ impl Tool for Grep {
             if place.interrupt.is_raised() || found.len() > MOST {
                 break;
             }
-            if !only.is_empty() && !glob_match(only, &file) && !glob_match(&format!("*/{only}"), &file) {
+            if !only.is_empty() && !matches_path(only, &file) && !glob_match(&format!("*/{only}"), &file) {
                 continue;
             }
             let Ok(content) = std::fs::read_to_string(place.root.join(&file)) else { continue };
@@ -157,6 +162,11 @@ mod tests {
             request: String::new(),
         };
         assert_eq!(Glob.call(&json!({"pattern": "*.rs"}), &place, &crate::frontend::Nobody).for_model, "src/a.rs");
+        for pattern in ["**/a.rs", "src/**/a.rs", "**/*.rs"] {
+            let found = Glob.call(&json!({ "pattern": pattern }), &place, &crate::frontend::Nobody);
+            assert_eq!(found.for_model, "src/a.rs", "{pattern}");
+        }
+        assert!(matches_path("**/calc.py", "calc.py"));
         assert_eq!(
             Grep.call(&json!({"pattern": "fn o"}), &place, &crate::frontend::Nobody).for_model,
             "src/a.rs:2: fn other() {}"

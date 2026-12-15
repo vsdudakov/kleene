@@ -92,6 +92,8 @@ struct Cli {
         value_name = "MODEL",
         help_heading = "Model",
         long_help = "claude, claude:opus, codex, codex:<model>, or a model your endpoint serves\n\n\
+                     claude and codex alone (or :auto) choose one of their models for each request; \
+                     claude:default and codex:default are the model the agent itself picks. \
                      Used by the agent and every agent it starts; claude and codex run under your own login. \
                      Unset: $KLEENE_MODEL, else codex."
     )]
@@ -113,13 +115,18 @@ struct Cli {
     #[arg(long, global = true, default_value_t = 120_000, value_name = "N", help_heading = "Model")]
     context_tokens: usize,
     /// Changes and commands go ahead without asking (the default)
-    #[arg(long, global = true, conflicts_with = "ask", help_heading = "Permissions")]
+    #[arg(long, global = true, conflicts_with_all = ["ask", "permission_mode"], help_heading = "Permissions")]
     auto: bool,
-    /// Ask before every change, and every command that may change something
-    ///
-    /// Also "mode": "ask" in the settings.
-    #[arg(long, global = true, help_heading = "Permissions")]
+    /// Ask before every change, and every command that may change something: manual mode
+    #[arg(long, global = true, conflicts_with = "permission_mode", help_heading = "Permissions")]
     ask: bool,
+    /// What goes ahead without asking: manual, acceptEdits, plan or auto
+    ///
+    /// manual asks before every change and command; acceptEdits asks before commands; plan changes nothing and
+    /// presents a plan to approve; auto (the default) asks before a push, a post and what cannot be undone.
+    /// Shift+Tab changes it as you work. Also "mode" in the settings.
+    #[arg(long, global = true, value_name = "MODE", help_heading = "Permissions")]
+    permission_mode: Option<Mode>,
     /// Run commands in a sandbox: writes only in the project, temp and caches
     ///
     /// No network unless --web.
@@ -239,14 +246,19 @@ fn run(cli: Cli) -> Result<ExitCode> {
         settings::trust(&root).map_err(anyhow::Error::msg)?;
     }
     // Changes and commands go ahead unless the person asked to be asked: on the command line, or in the settings.
-    let auto = cli.auto || !(cli.ask || settings::asks(&root));
+    let mode = match cli.permission_mode {
+        Some(mode) => mode,
+        None if cli.auto => Mode::Auto,
+        None if cli.ask => Mode::Manual,
+        None => settings::mode(&root).map_err(anyhow::Error::msg)?.unwrap_or(Mode::Auto),
+    };
     let mut choices = settings::Choices {
         root: root.clone(),
         model: cli.model.clone(),
         endpoint: None,
         effort: cli.effort,
         context_tokens: cli.context_tokens,
-        mode: if auto { Mode::Auto } else { Mode::Ask },
+        mode,
         sandbox: cli.sandbox,
         web: cli.web,
     };

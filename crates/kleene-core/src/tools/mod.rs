@@ -14,6 +14,7 @@
 pub mod edit;
 pub mod files;
 pub mod memory;
+pub mod plan;
 pub mod search;
 pub mod shell;
 pub mod todo;
@@ -175,11 +176,13 @@ pub struct Toolbox {
     /// Each file a tool changed since this was last taken, as it was before (`None`: it was not there): what
     /// `/rewind` puts back.
     pub touched: BTreeMap<String, Option<String>>,
+    /// The turn began in plan mode: [`plan::PresentPlan`] is offered.
+    pub planning: bool,
 }
 
 impl Toolbox {
     pub fn new(tools: Vec<Box<dyn Tool>>) -> Toolbox {
-        Toolbox { tools, loaded: BTreeSet::new(), touched: BTreeMap::new() }
+        Toolbox { tools, loaded: BTreeSet::new(), touched: BTreeMap::new(), planning: false }
     }
 
     /// The servers the conversation already worked with (a conversation taken up again): loaded.
@@ -241,13 +244,19 @@ impl Toolbox {
         self.tools.push(tool);
     }
 
+    pub fn has(&self, name: &str) -> bool {
+        self.find(name).is_some()
+    }
+
     pub fn specs(&self) -> Vec<Spec> {
         self.tools.iter().map(|t| t.spec()).collect()
     }
 
     /// The `tools` of a request: the schema of each tool offered, and [`LOAD`] while a server is not loaded.
     pub fn schemas(&self) -> Value {
-        let offered = self.specs().into_iter().filter(|s| server_of(&s.name).is_none_or(|s| self.loaded.contains(s)));
+        let offered = self.specs().into_iter().filter(|s| {
+            server_of(&s.name).is_none_or(|s| self.loaded.contains(s)) && (self.planning || s.name != plan::NAME)
+        });
         Value::Array(offered.chain(self.load_spec()).map(|s| s.schema()).collect())
     }
 

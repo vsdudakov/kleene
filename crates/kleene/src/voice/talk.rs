@@ -534,6 +534,7 @@ fn wants(title: &str, effect: &str, full: bool, lang: &str) -> String {
             let file = inner.split([',', ' ']).next().unwrap_or_default();
             format!("{}{}", tr(lang, "изменить файл ", "change the file "), file.rsplit('/').next().unwrap_or(file))
         }
+        "plan" => tr(lang, "выполнить этот план", "carry out this plan").to_string(),
         _ => format!("{}{}", tr(lang, "выполнить: ", "run "), short(title, 100, lang)),
     }
 }

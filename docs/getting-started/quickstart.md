@@ -12,8 +12,9 @@ cd /path/to/your/project
 kleene
 ```
 
-Changes and commands in the project go ahead without asking (`--ask`, `"mode": "ask"` in the settings or
-`KLEENE_MODE=ask` to be asked first; a push, a pull request or a comment still asks unless a rule allows it). A
+kleene starts in auto mode: changes and commands go ahead, and a push, a post or what cannot be undone asks
+first. Shift+Tab changes the [mode](../guides/using.md#permission-modes), as in Claude Code
+(`--permission-mode manual` starts in another). A
 message goes to one agent, which reads, edits and runs commands with kleene's tools until the work is done, and
 may start agents in the background for parts that do not depend on each other.
 
@@ -47,8 +48,8 @@ The keys are Claude Code's.
 | --- | --- |
 | `/help`, `?` | Commands and shortcuts |
 | Enter while it works | The message goes to the run in progress, read at its next step; a slash command waits its turn |
-| Shift+Tab | Change permission mode |
-| Escape | Dismiss completion or interrupt the run |
+| Shift+Tab, `/plan [task]` | Change permission mode; plan mode at once |
+| Escape | Dismiss completion, or stop the run or the `!` command; a message that still waited is back in the input |
 | Escape Escape | With text, clear it (↑ brings it back); on an empty prompt, rewind |
 | ↑ ↓, Ctrl+P Ctrl+N | History (Ctrl+P first opens a collapsed paste) |
 | Ctrl+R | Search the history for the text typed; again for older |

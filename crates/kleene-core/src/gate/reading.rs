@@ -111,6 +111,15 @@ pub(crate) fn parts(command: &str) -> Option<Vec<Vec<String>>> {
             continue;
         }
         match c {
+            // (An empty word of its own, `''`: `sed -i '' …` on a Mac.)
+            '\'' | '"' if word.is_empty() && chars.peek() == Some(&c) => {
+                chars.next();
+                if chars.peek().is_none_or(|next| next.is_whitespace() || ";|&".contains(*next))
+                    && let Some(last) = parts.last_mut()
+                {
+                    last.push(String::new());
+                }
+            }
             '\'' | '"' => quote = Some(c),
             '$' if matches!(chars.peek(), Some('(' | '{' | '\'')) => return None,
             '>' => {
@@ -179,7 +188,7 @@ fn harmless_redirect(before: &str, chars: &mut std::iter::Peekable<std::str::Cha
         || (target.starts_with('&') && target[1..].chars().all(|c| c.is_ascii_digit()) && target.len() > 1)
 }
 
-fn reads_only(words: &[String]) -> bool {
+pub(super) fn reads_only(words: &[String]) -> bool {
     let Some(program) = words.first().map(String::as_str) else { return false };
     let args = &words[1..];
     if args.iter().any(|a| WRITING_FLAGS.contains(&a.as_str()) || a.starts_with("--output=")) {
@@ -216,7 +225,8 @@ fn sed_reads_only(args: &[String]) -> bool {
                 named_script = true;
             }
         } else if let Some(short) = arg.strip_prefix('-').filter(|s| !s.is_empty()) {
-            if short.contains(['i', 'f']) {
+            // (`-I` is a Mac's `-i`.)
+            if short.contains(['i', 'I', 'f']) {
                 return false;
             }
             if let Some(at) = short.find('e') {
@@ -239,7 +249,7 @@ fn sed_reads_only(args: &[String]) -> bool {
 
 /// One `sed` script: every command is one that only prints or edits the
 /// stream. What cannot be read asks.
-fn sed_script_reads_only(script: &str) -> bool {
+pub(super) fn sed_script_reads_only(script: &str) -> bool {
     let chars: Vec<char> = script.chars().collect();
     let mut i = 0;
     // Up to and past the next unescaped `delim`; `None` when it never comes.

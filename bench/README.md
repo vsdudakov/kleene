@@ -66,7 +66,8 @@ the same session. `kind` says what the task is, for its grading; it is never pas
 
 ## Agents
 
-- `kleene[:k=v,…]`: the kleene built here, or `binary=<path>`. Options: `effort`, `context` (tokens),
+- `kleene[:k=v,…]`: the kleene built here, or `binary=<path>`. Options: `model` (instead of
+  `KLEENE_MODEL`: two models of one kleene against each other), `effort`, `context` (tokens),
   `temperature`, `structured`, `publish` (`allow`, the default, lets the pushes and posts a task asks for go
   ahead; `ask` leaves them to nobody), `dictated` (the request as the voice sends it).
 - `opencode:<agent>`: `opencode run --agent <agent>`, on its own configuration (`KLEENE_BENCH_OPENCODE_MODEL`

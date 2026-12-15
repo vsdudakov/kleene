@@ -6,16 +6,23 @@
 //! 2. A deny rule of the person's refuses.
 //! 3. In plan mode, only what reads runs.
 //! 4. A publication runs only by the person's allow rule or their "always", or it asks: no mode allows it.
-//! 5. The mode allows what it allows: reading always; changes in accept-edits; everything in auto.
+//! 5. The mode allows what it allows: reading always; changes of files in accept-edits; in auto everything but what
+//!    cannot be undone.
 //! 6. An allow rule, or the person's "always" earlier this session, allows.
 //! 7. Otherwise the person is asked.
 //!
 //! A call allowed then passes the person's `before_tool` hooks, which may still refuse it.
 //!
+//! The plan of plan mode ([`crate::tools::plan`]) is approved here too.
+//!
+//! - [`danger`]: what auto mode asks about first.
+//! - [`editing`]: the commands that only change the project's files, for accept-edits.
 //! - [`rules`]: the person's allow and deny rules, from the settings files.
 //! - [`reading`]: whether a shell command only reads.
 //! - [`publishing`]: what a shell command publishes.
 
+pub mod danger;
+pub mod editing;
 pub mod publishing;
 pub mod reading;
 pub mod rules;
@@ -24,7 +31,7 @@ use crate::events::{Answer, Mode, Stop};
 use crate::frontend::{Frontend, Question};
 use crate::hooks::{self, Hooks};
 use crate::interrupt::Interrupt;
-use crate::tools::{Admission, Diff, Effect, Gate, Spec, View};
+use crate::tools::{Admission, Diff, Effect, Gate, Spec, View, plan};
 use publishing::{Refusal, refusals_of};
 use rules::{Rule, Rules, save_allow};
 use serde_json::Value;
@@ -91,6 +98,9 @@ impl<'a> TurnGate<'a> {
     }
 
     fn decide(&mut self, spec: &Spec, title: &str, args: &Value) -> Admission {
+        if spec.name == plan::NAME {
+            return self.approve(args);
+        }
         let command = if spec.effect == Effect::Execute { text(args, "command") } else { String::new() };
         let classes = publishing::classes(&command);
         let publication = !classes.is_empty();
@@ -144,10 +154,19 @@ impl<'a> TurnGate<'a> {
                 );
             }
             drop(permissions);
-            return self.ask(spec, title, args, &command);
+            return self.ask(spec, title, args, &command, None);
         }
         // 5. The mode.
-        let by_mode = reads || mode == Mode::Auto || (mode == Mode::AcceptEdits && spec.effect == Effect::Change);
+        let danger = if mode == Mode::Auto && !reads { danger::danger(&command, &self.root) } else { None };
+        let by_mode = reads
+            || match mode {
+                Mode::Auto => danger.is_none(),
+                Mode::AcceptEdits => {
+                    spec.effect == Effect::Change
+                        || (spec.name == "shell" && editing::edits_files(&command, &self.root))
+                }
+                Mode::Manual | Mode::Plan => false,
+            };
         // 6. An allow rule or an "always".
         let by_yes = rule == Some(true)
             || match spec.effect {
@@ -160,13 +179,60 @@ impl<'a> TurnGate<'a> {
         }
         // 7. The person.
         drop(permissions);
-        self.ask(spec, title, args, &command)
+        self.ask(spec, title, args, &command, danger)
     }
 
-    fn ask(&mut self, spec: &Spec, title: &str, args: &Value, command: &str) -> Admission {
+    /// The plan the person is asked to approve: a yes lets the tool say so to the model.
+    fn approve(&mut self, args: &Value) -> Admission {
+        if self.interrupt.is_raised() {
+            return Admission::Refuse("Not run: the person stopped the turn.".into());
+        }
+        // (The person left plan mode meanwhile: nothing to approve.)
+        if self.frontend.mode() != Mode::Plan {
+            return Admission::Allow;
+        }
+        let answer = self.frontend.ask(Question {
+            title: "Plan".into(),
+            question: "Carry out this plan?".into(),
+            effect: Effect::Observe,
+            preview: None,
+            publication: false,
+            agent: 0,
+            open: false,
+            plan: Some(text(args, "plan")),
+        });
+        match answer {
+            Answer::Yes | Answer::Always => Admission::Allow,
+            Answer::Nobody => Admission::Refuse(
+                "Nobody is there to approve it: answer with the whole plan, as your last words.".into(),
+            ),
+            Answer::No { say: Some(say) } if !say.trim().is_empty() => {
+                Admission::Refuse(format!("The person keeps planning, and says: {say}"))
+            }
+            Answer::No { .. } => {
+                self.stop = self.stop.max(Some(Stop::Refused));
+                Admission::Refuse("The person keeps planning: wait for what they say next.".into())
+            }
+        }
+    }
+
+    /// `danger`: why auto mode asks.
+    fn ask(
+        &mut self,
+        spec: &Spec,
+        title: &str,
+        args: &Value,
+        command: &str,
+        danger: Option<&'static str>,
+    ) -> Admission {
+        // (Stopped already: no question for work the person ended.)
+        if self.interrupt.is_raised() {
+            return Admission::Refuse("Not run: the person stopped the turn.".into());
+        }
         // (See `remembered`: an "always" is to this tool's command, never to another tool's.)
         let publication = publishing::publishes(command);
         let question = match spec.effect {
+            Effect::Execute if let Some(why) = danger => format!("Auto mode asks first: {why}. Do you want to run it?"),
             Effect::Execute => format!("Do you want to run {command}?"),
             _ => format!("Do you want to make this change: {title}?"),
         };
@@ -178,6 +244,7 @@ impl<'a> TurnGate<'a> {
             publication,
             agent: 0,
             open: false,
+            plan: None,
         });
         match answer {
             Answer::Yes => Admission::Allow,
@@ -197,18 +264,20 @@ impl<'a> TurnGate<'a> {
                     }
                     permissions.rules.allow.push(rule);
                     permissions.commands.insert(remembered(&spec.label, command));
-                } else {
+                } else if self.frontend.mode() != Mode::AcceptEdits {
+                    // (In the terminal the answer turns accept-edits on, and Shift+Tab takes it back.)
                     permissions.changes = true;
                 }
                 Admission::Allow
             }
             Answer::Nobody => {
                 self.unasked.extend(refusals_of(command));
-                Admission::Refuse(
-                    "Not run: it needs the person's yes, and there is nobody to ask. It is not done by this command \
-                     or any other the person's rules do not allow: go on with the rest, and say that it was not done."
-                        .into(),
-                )
+                let why = danger.map(|why| format!(" ({why})")).unwrap_or_default();
+                Admission::Refuse(format!(
+                    "Not run: it needs the person's yes{why}, and there is nobody to ask. It is not done by this \
+                     command or any other the person's rules do not allow: go on with the rest, and say that it was \
+                     not done."
+                ))
             }
             Answer::No { say: Some(say) } if !say.trim().is_empty() => {
                 self.refuse(command, format!("The person said no, and: {say}"))
@@ -311,7 +380,7 @@ mod tests {
     #[test]
     fn always_to_one_tool_with_no_command_is_not_a_yes_to_another() {
         let tool = |label: &str| Spec { name: label.into(), label: label.into(), subject: None, ..shell() };
-        let (permissions, who) = (rules(&[], &[]), person(Mode::Ask, Answer::Always));
+        let (permissions, who) = (rules(&[], &[]), person(Mode::Manual, Answer::Always));
         let mut gate = TurnGate::new(&permissions, &who, ".".into(), Interrupt::default());
         assert_eq!(gate.admit(&tool("jira:create"), "jira:create", &json!({})), Admission::Allow);
         assert_eq!(gate.admit(&tool("jira:create"), "jira:create", &json!({})), Admission::Allow);
@@ -374,7 +443,7 @@ mod tests {
         let mut gate = TurnGate::new(&permissions, &who, ".".into(), Interrupt::default());
         assert!(matches!(admit(&mut gate, "rm -rf build"), Admission::Refuse(_)));
         assert_eq!(gate.stop, None, "the agent goes on, and says what was not done");
-        let (permissions, who) = (rules(&[], &[]), person(Mode::Ask, Answer::No { say: None }));
+        let (permissions, who) = (rules(&[], &[]), person(Mode::Manual, Answer::No { say: None }));
         let mut gate = TurnGate::new(&permissions, &who, ".".into(), Interrupt::default());
         assert!(matches!(admit(&mut gate, "make"), Admission::Refuse(_)));
         assert_eq!(gate.stop, Some(Stop::Refused));
@@ -382,7 +451,7 @@ mod tests {
 
     #[test]
     fn an_allow_rule_for_a_push_runs_it_and_plan_mode_runs_only_what_reads() {
-        let (permissions, who) = (rules(&["Shell(git push:*)"], &[]), person(Mode::Ask, Answer::Nobody));
+        let (permissions, who) = (rules(&["Shell(git push:*)"], &[]), person(Mode::Manual, Answer::Nobody));
         let mut gate = TurnGate::new(&permissions, &who, ".".into(), Interrupt::default());
         assert_eq!(admit(&mut gate, "git push origin main"), Admission::Allow);
         assert!(matches!(admit(&mut gate, "gh pr create --fill"), Admission::Refuse(_)));
@@ -394,8 +463,50 @@ mod tests {
     }
 
     #[test]
+    fn auto_asks_before_what_cannot_be_undone_and_a_rule_allows_it() {
+        let (permissions, who) = (rules(&["Shell(git clean:*)"], &[]), person(Mode::Auto, Answer::Nobody));
+        let mut gate = TurnGate::new(&permissions, &who, ".".into(), Interrupt::default());
+        let hard = admit(&mut gate, "git reset --hard");
+        assert!(matches!(hard, Admission::Refuse(why) if why.contains("not committed")));
+        assert_eq!(admit(&mut gate, "git clean -fd"), Admission::Allow, "the rule is the person's yes");
+        assert_eq!(who.asked.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn accept_edits_runs_plain_file_commands_and_asks_for_the_rest() {
+        let (permissions, who) = (rules(&[], &[]), person(Mode::AcceptEdits, Answer::Yes));
+        let mut gate = TurnGate::new(&permissions, &who, ".".into(), Interrupt::default());
+        assert_eq!(admit(&mut gate, "mkdir -p src/new"), Admission::Allow);
+        assert_eq!(who.asked.lock().unwrap().len(), 0);
+        assert_eq!(admit(&mut gate, "make"), Admission::Allow);
+        assert_eq!(who.asked.lock().unwrap().len(), 1, "a program asks");
+    }
+
+    #[test]
+    fn a_plan_asks_the_person_and_a_bare_no_waits_for_them() {
+        use crate::tools::Tool;
+        let spec = plan::PresentPlan.spec();
+        let present = |gate: &mut TurnGate<'_>| gate.admit(&spec, "Plan", &json!({"plan": "1. Do it"}));
+        let permissions = rules(&[], &[]);
+        for (answer, allowed, stop) in [
+            (Answer::Yes, true, None),
+            (Answer::Nobody, false, None),
+            (Answer::No { say: Some("smaller".into()) }, false, None),
+            (Answer::No { say: None }, false, Some(Stop::Refused)),
+        ] {
+            let who = person(Mode::Plan, answer);
+            let mut gate = TurnGate::new(&permissions, &who, ".".into(), Interrupt::default());
+            assert_eq!(present(&mut gate) == Admission::Allow, allowed);
+            assert_eq!(gate.stop, stop);
+        }
+        let who = person(Mode::Auto, Answer::Nobody);
+        let mut gate = TurnGate::new(&permissions, &who, ".".into(), Interrupt::default());
+        assert_eq!(present(&mut gate), Admission::Allow, "out of plan mode there is nothing to approve");
+    }
+
+    #[test]
     fn always_for_a_command_lasts_the_session() {
-        let (permissions, who) = (rules(&[], &[]), person(Mode::Ask, Answer::Always));
+        let (permissions, who) = (rules(&[], &[]), person(Mode::Manual, Answer::Always));
         let mut gate = TurnGate::new(&permissions, &who, ".".into(), Interrupt::default());
         assert_eq!(admit(&mut gate, "make"), Admission::Allow);
         let mut next = TurnGate::new(&permissions, &who, ".".into(), Interrupt::default());

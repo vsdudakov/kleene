@@ -195,6 +195,7 @@ impl Chat {
         let mut tools = boxed(&self.served);
         tools.extend(self.agents.tools());
         tools.extend(remember(self.memory.as_ref()));
+        tools.push(Box::new(tools::plan::PresentPlan));
         make_agent(&self.setup, &self.permissions, tools)
     }
 
@@ -206,8 +207,8 @@ impl Chat {
 
     /// Starts a turn on the person's message, on a thread of its own.
     pub fn begin(&mut self, text: &str) -> Turn {
-        let interrupt = Interrupt::default();
-        *self.stop.lock().unwrap_or_else(PoisonError::into_inner) = interrupt.clone();
+        // (The stop made ready when the last turn ended: the person may have raised it already, before this one began.)
+        let interrupt = self.stop.lock().unwrap_or_else(PoisonError::into_inner).clone();
         let frontend = Arc::new(Tagged::new(0, Arc::clone(&self.frontend)));
         let before = self.conversation.clone();
         // (The agent and the conversation go to the turn's thread; a stand-in holds their place until they are back.)
@@ -232,6 +233,7 @@ impl Chat {
         match ended.recv() {
             Ok(Ended::Done(done)) => {
                 let (mut agent, conversation, result) = *done;
+                self.ready();
                 let touched = std::mem::take(&mut agent.tools.touched);
                 self.past.push(Past { said: text.clone(), messages: before.messages().len(), touched });
                 (self.agent, self.conversation) = (agent, conversation);
@@ -242,7 +244,7 @@ impl Chat {
                 let id = self.agents.adopt(&text, interrupt.clone());
                 frontend.set(id);
                 // (Esc now stops the main agent's next turn, not this one: agent `id` is stopped as the others are.)
-                *self.stop.lock().unwrap_or_else(PoisonError::into_inner) = Interrupt::default();
+                self.ready();
                 let agents = self.agents.clone();
                 std::thread::spawn(move || {
                     while let Ok(ended) = ended.recv() {
@@ -268,7 +270,12 @@ impl Chat {
         }
     }
 
-    /// What stops the main agent's turn at work.
+    /// A new stop for the next turn: a stop of the turn that ended is not one of the next.
+    pub fn ready(&self) {
+        *self.stop.lock().unwrap_or_else(PoisonError::into_inner) = Interrupt::default();
+    }
+
+    /// What stops the main agent's turn: the one at work, or the next.
     pub fn interrupt(&self) -> Stopper {
         Stopper(Arc::clone(&self.stop))
     }
@@ -437,14 +444,14 @@ impl Chat {
         heading: &str,
         work: impl FnOnce(&Agents, &Interrupt) -> Result<String, String>,
     ) -> TurnResult {
-        let interrupt = Interrupt::default();
-        *self.stop.lock().unwrap_or_else(PoisonError::into_inner) = interrupt.clone();
+        let interrupt = self.stop.lock().unwrap_or_else(PoisonError::into_inner).clone();
         let frontend = Tagged::new(0, Arc::clone(&self.frontend));
         let started = std::time::Instant::now();
         let turn = format!("run-{}", now());
         frontend.emit(Event::TurnStarted { turn: turn.clone() });
         frontend.emit(Event::ToolStarted { title: title.to_string() });
         let ran = work(&self.agents, &interrupt);
+        self.ready();
         let view = tools::View::Summary(if ran.is_ok() { "Done".into() } else { "Stopped".into() });
         frontend.emit(Event::ToolFinished { title: title.to_string(), ok: ran.is_ok(), view });
         let (ok, report) = match ran {
@@ -571,7 +578,7 @@ fn make_agent(setup: &Setup, permissions: &Arc<Mutex<Permissions>>, more: Vec<Bo
 /// The prompt, then the project's place and instructions, then what memory keeps.
 fn system_prompt(setup: &Setup, memory: Option<&Memory>) -> String {
     let mut prompt = format!("{PROMPT}\nThe project is at {}.", setup.root.display());
-    if let Some(scratch) = crate::process::scratch(&setup.root) {
+    if let Some(scratch) = crate::process::scratch() {
         prompt.push_str(&format!(
             " Scratch files (a script run once, a dump) go in {}, a folder of this session's own (`$TMPDIR`): never in \
              `/tmp`, which other programs share, nor in the project.",
@@ -631,6 +638,29 @@ fn new_session() -> SessionInfo {
 }
 
 #[cfg(test)]
+pub(crate) fn setup_for_tests(root: &std::path::Path, base_url: &str) -> Setup {
+    Setup {
+        root: root.into(),
+        model: "test".into(),
+        base_url: base_url.into(),
+        api_key: None,
+        effort: Effort::Medium,
+        mode: Mode::Auto,
+        budget: Budget::default(),
+        settings_files: Vec::new(),
+        instructions: Vec::new(),
+        sessions_dir: None,
+        sandbox: None,
+        servers: Vec::new(),
+        memory: None,
+        alone: false,
+        skill_dirs: Vec::new(),
+        agent_dirs: Vec::new(),
+        flow_dirs: Vec::new(),
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::events::{Answer, Status};
@@ -682,25 +712,7 @@ mod tests {
     }
 
     fn chat(root: &std::path::Path, script: Script) -> Chat {
-        let setup = Setup {
-            root: root.into(),
-            model: "test".into(),
-            base_url: "http://127.0.0.1:9/v1".into(),
-            api_key: None,
-            effort: Effort::Medium,
-            mode: Mode::Auto,
-            budget: Budget::default(),
-            settings_files: Vec::new(),
-            instructions: Vec::new(),
-            sessions_dir: None,
-            sandbox: None,
-            servers: Vec::new(),
-            memory: None,
-            alone: false,
-            skill_dirs: Vec::new(),
-            agent_dirs: Vec::new(),
-            flow_dirs: Vec::new(),
-        };
+        let setup = setup_for_tests(root, "http://127.0.0.1:9/v1");
         let mut chat = Chat::new(setup, Arc::new(Person));
         chat.agent.model = Arc::new(script);
         chat

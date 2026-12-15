@@ -20,6 +20,7 @@ a feature, a question, a Git operation or an artist's work are all requests to t
 | `/clear` | Start a new conversation |
 | `/resume [id]` | List kept conversations, or continue one |
 | `/rewind [n] [code\|chat]` | Go back to before turn `n`: its files, its conversation, or both |
+| `/plan [task]` | Plan mode: look, change nothing, present a plan to approve |
 | `/effort <level>` | How hard the model thinks, for the agent and every agent it starts |
 | `/model [name]` | Show the models, or switch |
 | `/voice` | Talk instead of typing |
@@ -31,6 +32,33 @@ a feature, a question, a Git operation or an artist's work are all requests to t
 
 `/fix` and `/review` are requests in so many words; "review the changes" means what is not committed, else what
 the branch has over the branch it came from, and with none the answer is that there is nothing to review.
+
+## Permission modes
+
+The modes are Claude Code's, by its names. Shift+Tab goes from one to the next; the line under the input says
+which is on. `--permission-mode <mode>`, `"mode"` in the settings or `KLEENE_MODE` sets the one to start in: `auto`
+unless you say.
+
+| Mode | Goes ahead without asking |
+| --- | --- |
+| `manual` | What only reads |
+| `acceptEdits` | Changes of files: the file tools, and `mkdir`, `touch`, `rm`, `rmdir`, `mv`, `cp`, `sed -i` on plain paths inside the project |
+| `plan` | What only reads. The agent looks, then shows a plan: "Yes, and use auto mode" and "Yes, manually approve edits" carry it out at once, "No, keep planning" waits for what you say |
+| `auto` | Everything but what is named below |
+
+In every mode a push, a pull request or a post asks unless a rule of yours allows it, and your deny rules hold.
+Auto mode also asks before what cannot be undone or reaches past the project:
+
+- uncommitted work thrown away: `git reset --hard`, `git checkout .`, `git restore .`, `git clean -f`,
+  `git stash drop`; `git remote add` and `set-url`;
+- `rm -r` of the project itself, of `.git`, or outside the project and the temporary folders;
+- a program run straight from the network (`curl … | sh`);
+- `terraform apply` and `destroy`, changes to a Kubernetes cluster, `npm publish` and the like, a deploy to
+  production, a dropped database, a disk erased.
+
+Claude Code has a second model judge each command in auto mode. kleene goes by this list instead: it costs no time
+and no tokens, and a danger not on it is not seen. An allow rule (`Shell(git clean:*)`) lets one of these go ahead.
+With nobody to ask (`kleene run`), it is not run, and the agent says so.
 
 ## A folder you trust
 
@@ -45,7 +73,8 @@ change made through the shell has no history to go back to.
 
 ## Keys
 
-- **Esc** stops the turn at work. **Esc Esc** on an empty line lists the turns to go back to.
+- **Esc** stops the turn at work, or the `!` command. A message you typed meanwhile that the agent had not read is
+  back in the input, not sent. **Esc Esc** on an empty line lists the turns to go back to.
 - **Ctrl+B** sends the turn at work to the background: it goes on as an agent (↓ to see it), and the main agent
   is free for your next message.
 - A message typed while the agent works goes to it, and is answered at its next step.

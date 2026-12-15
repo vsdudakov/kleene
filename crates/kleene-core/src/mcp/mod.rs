@@ -143,6 +143,7 @@ impl Handler for Person<'_> {
             publication: meta["kleene/publication"] == true,
             agent: 0,
             open: meta["kleene/kind"] == "question",
+            plan: None,
         };
         Ok(match self.frontend.ask(question) {
             Answer::Yes => json!({"action": "accept", "content": {"answer": "yes"}}),

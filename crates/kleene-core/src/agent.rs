@@ -18,11 +18,11 @@
 //! - past [`MOST_STEPS`] model calls the model is asked, without tools, to say what it did and what remains.
 
 use crate::conversation::Conversation;
-use crate::events::{Event, Phase, Stats, Status, Stop, Tone, TurnResult};
+use crate::events::{Event, Mode, Phase, Stats, Status, Stop, Tone, TurnResult};
 use crate::frontend::Frontend;
 use crate::gate::{Permissions, TurnGate};
 use crate::model::{Delta, Effort, Model, ModelError, Reply, Request};
-use crate::tools::{Place, Toolbox, View};
+use crate::tools::{Place, Toolbox, View, plan};
 use serde_json::Value;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -52,23 +52,53 @@ pub struct Agent {
 impl Agent {
     /// One turn: works on `message` until the model answers in words, or the turn stops.
     pub fn turn(&mut self, conversation: &mut Conversation, message: &str, frontend: &dyn Frontend) -> TurnResult {
-        let turn = Turn::new();
+        let turn = Turn::new(Arc::clone(&self.model));
         frontend.emit(Event::TurnStarted { turn: turn.id.clone() });
-        conversation.push_user(message);
+        self.tools.planning = frontend.mode() == Mode::Plan;
+        if self.tools.planning {
+            conversation.push_user(&format!("{message}\n\n{}", plan::note(self.tools.has(plan::NAME))));
+        } else {
+            conversation.push_user(message);
+        }
         self.place.request = message.to_string();
         let mut turn = turn;
+        self.choose(conversation, frontend, &mut turn);
         let (status, stop, reason) = self.work(conversation, frontend, &mut turn);
+        if stop == Some(Stop::Cancelled) {
+            // (Else the model takes the work up again with the next message.)
+            conversation.push_user("(The person stopped this request here.)");
+        }
         let result = TurnResult {
             turn: turn.id,
             status,
             stop,
             reason,
-            answer: conversation.last_answer().to_string(),
+            // (One stopped before a word has none: the last answer is an earlier turn's.)
+            answer: if turn.spoke { conversation.last_answer().to_string() } else { String::new() },
             files_changed: turn.changed,
             stats: Stats { elapsed_ms: turn.started.elapsed().as_millis() as u64, ..turn.stats },
         };
         frontend.emit(Event::TurnFinished { result: result.clone() });
         result
+    }
+
+    /// The turn's model, where the agent's one chooses by the request.
+    fn choose(&self, conversation: &Conversation, frontend: &dyn Frontend, turn: &mut Turn) {
+        let started = Instant::now();
+        let Some(chosen) = self.model.for_turn(conversation.messages(), &self.place.interrupt) else { return };
+        (turn.model, turn.chosen) = (chosen.model, true);
+        if let Some(usage) = chosen.usage {
+            let ms = started.elapsed().as_millis() as u64;
+            turn.stats.tokens_sent += usage.prompt;
+            turn.stats.tokens_received += usage.completion;
+            frontend.emit(Event::ModelUsage {
+                ttft_ms: ms,
+                ms,
+                prompt: usage.prompt,
+                cached: usage.cached,
+                completion: usage.completion,
+            });
+        }
     }
 
     fn work(
@@ -95,7 +125,7 @@ impl Agent {
             }
             conversation.compact(&self.place.budget);
             self.tools.recall(conversation.messages());
-            let reply = match self.ask(conversation, !last, frontend, turn) {
+            let mut reply = match self.ask(conversation, !last, frontend, turn) {
                 Ok(reply) => reply,
                 Err(e) if interrupt.is_raised() => {
                     return (Status::Stopped, Some(Stop::Cancelled), Some(format!("The person stopped it ({e}).")));
@@ -103,6 +133,14 @@ impl Agent {
                 // (The error's own words: a dropped connection is told apart by them, as no failure of the work.)
                 Err(e) => return (Status::Failed, None, Some(e.to_string())),
             };
+            // (Stopped while it answered: what it said so far is kept, the calls it did not finish are not.)
+            if reply.interrupted {
+                reply.tool_calls.clear();
+                if !reply.content.trim().is_empty() {
+                    conversation.push_reply(&reply, false);
+                }
+                return (Status::Stopped, Some(Stop::Cancelled), Some("The person stopped it.".into()));
+            }
             conversation.push_reply(&reply, self.replay_reasoning && !reply.tool_calls.is_empty());
             if last {
                 return (Status::Stopped, Some(Stop::Limit), Some(format!("{MOST_STEPS} model calls")));
@@ -126,6 +164,14 @@ impl Agent {
         }
     }
 
+    /// The effort of a step of `turn`, `careful` or not.
+    fn effort_at(&self, turn: &Turn, careful: bool) -> Effort {
+        match (self.effort, turn.model.turn_effort()) {
+            (Effort::Auto, Some(effort)) => effort,
+            (effort, _) => effort.at_step(careful),
+        }
+    }
+
     /// One model call, streamed: its progress, its reasoning and its words go to the frontend.
     fn ask(
         &self,
@@ -135,8 +181,9 @@ impl Agent {
         turn: &mut Turn,
     ) -> Result<Reply, ModelError> {
         let tools = if with_tools { self.tools.schemas() } else { Value::Array(Vec::new()) };
-        // (`auto`: the turn's first step and the one after a failed call are thought through, the rest quickly.)
-        let effort = self.effort.at_step(turn.stats.model_calls == 0 || turn.stumbled);
+        // (`auto`: the turn's first step and the one after a failed call are thought through, the rest quickly.
+        // A model that keeps one effort for a turn says which.)
+        let effort = self.effort_at(turn, turn.stats.model_calls == 0 || turn.stumbled);
         let request = Request {
             messages: conversation.messages(),
             tools: &tools,
@@ -145,12 +192,12 @@ impl Agent {
             require_tool: false,
             schema: None,
         };
-        frontend.emit(Event::ModelStarted { effort });
+        frontend.emit(Event::ModelStarted { effort, model: turn.chosen.then(|| turn.model.name().to_string()) });
         let started = Instant::now();
         let mut attempt = 0;
         let (reply, first_token) = loop {
             let (mut tokens, mut phase, mut first_token) = (0u64, Phase::Thinking, None);
-            let reply = self.model.complete(&request, &self.place.interrupt, &mut |delta| {
+            let reply = turn.model.complete(&request, &self.place.interrupt, &mut |delta| {
                 tokens += 1;
                 first_token.get_or_insert_with(Instant::now);
                 let now = match delta {
@@ -173,7 +220,7 @@ impl Agent {
                 tone: Tone::Warning,
                 text: format!("The connection to the model dropped: asking again in {}s.", wait.as_secs()),
             });
-            std::thread::sleep(wait);
+            self.place.interrupt.sleep(wait);
         };
         let ms = started.elapsed().as_millis() as u64;
         turn.stats.model_calls += 1;
@@ -193,6 +240,7 @@ impl Agent {
             frontend.emit(Event::Thought { text: reply.reasoning.clone(), seconds: ms as f64 / 1000.0 });
         }
         if !reply.content.trim().is_empty() {
+            turn.spoke = true;
             frontend.emit(Event::Answer { text: reply.content.clone() });
         }
         Ok(reply)
@@ -219,7 +267,7 @@ impl Agent {
                 .into();
         }
         frontend.emit(Event::ToolStarted { title: title.clone() });
-        (self.place.model, self.place.effort) = (self.model.name().to_string(), self.effort.at_step(true));
+        (self.place.model, self.place.effort) = (self.model.name().to_string(), self.effort_at(turn, true));
         let outcome = self.tools.call(name, args, gate, &self.place, frontend);
         turn.stats.tool_calls += 1;
         turn.stumbled |= !outcome.ok;
@@ -237,6 +285,9 @@ impl Agent {
 /// What one turn keeps while it works.
 struct Turn {
     id: String,
+    /// The agent's model, or the one it chose for this turn.
+    model: Arc<dyn Model>,
+    chosen: bool,
     started: Instant,
     stats: Stats,
     /// Files changed by the file tools.
@@ -245,20 +296,25 @@ struct Turn {
     recent: Vec<String>,
     /// A call of the last step failed: the next step is thought through (`auto`).
     stumbled: bool,
+    /// The model said something in words.
+    spoke: bool,
 }
 
 impl Turn {
-    fn new() -> Turn {
+    fn new(model: Arc<dyn Model>) -> Turn {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
         Turn {
             id: format!("{now}-{}-{n}", std::process::id()),
+            model,
+            chosen: false,
             started: Instant::now(),
             stats: Stats::default(),
             changed: Vec::new(),
             recent: Vec::new(),
             stumbled: false,
+            spoke: false,
         }
     }
 }
@@ -275,7 +331,7 @@ fn stop_reason(stop: Stop) -> &'static str {
 mod tests {
     use super::*;
     use crate::budget::Budget;
-    use crate::events::{Answer, Mode};
+    use crate::events::Answer;
     use crate::frontend::Question;
     use crate::interrupt::Interrupt;
     use crate::model::ToolCall;
@@ -389,12 +445,51 @@ mod tests {
         let efforts: Vec<Effort> = events
             .iter()
             .filter_map(|e| match e {
-                Event::ModelStarted { effort } => Some(*effort),
+                Event::ModelStarted { effort, .. } => Some(*effort),
                 _ => None,
             })
             .collect();
         // (First; after the read that failed; after a write and a read that went well.)
         assert_eq!(efforts, [Effort::Medium, Effort::Medium, Effort::Low, Effort::Low]);
+    }
+
+    /// A model that works through a turn at one effort, as Claude Code and Codex do.
+    struct OneEffort(Script);
+
+    impl Model for OneEffort {
+        fn name(&self) -> &'static str {
+            "one-effort"
+        }
+        fn turn_effort(&self) -> Option<Effort> {
+            Some(Effort::High)
+        }
+        fn complete(
+            &self,
+            request: &Request<'_>,
+            interrupt: &crate::Interrupt,
+            on: &mut dyn FnMut(&Delta),
+        ) -> Result<Reply, ModelError> {
+            self.0.complete(request, interrupt, on)
+        }
+    }
+
+    #[test]
+    fn auto_is_one_effort_for_a_turn_where_the_model_cannot_change_it_and_a_named_one_stays() {
+        for (asked, worked) in [(Effort::Auto, Effort::High), (Effort::Low, Effort::Low)] {
+            let tmp = tempfile::tempdir().unwrap();
+            let person = Person { mode: Mode::Auto, answer: Answer::Yes, events: M::new(Vec::new()) };
+            let mut agent = agent(tmp.path(), Vec::new());
+            let replies = vec![calls(&[("read", serde_json::json!({"path": "missing.txt"}))]), words("Done.")];
+            agent.model = Arc::new(OneEffort(Script(M::new(replies))));
+            agent.effort = asked;
+            agent.turn(&mut Conversation::new("s"), "read it", &person);
+            let events = person.events.lock().unwrap();
+            let efforts = events.iter().filter_map(|e| match e {
+                Event::ModelStarted { effort, .. } => Some(*effort),
+                _ => None,
+            });
+            assert_eq!(efforts.collect::<Vec<_>>(), [worked, worked]);
+        }
     }
 
     #[test]
@@ -404,7 +499,7 @@ mod tests {
             ("shell", serde_json::json!({"command": "touch one"})),
             ("shell", serde_json::json!({"command": "touch two"})),
         ])];
-        let person = Person { mode: Mode::Ask, answer: Answer::No { say: None }, events: M::new(Vec::new()) };
+        let person = Person { mode: Mode::Manual, answer: Answer::No { say: None }, events: M::new(Vec::new()) };
         let result = agent(tmp.path(), replies).turn(&mut Conversation::new("s"), "touch", &person);
         assert_eq!((result.status, result.stop), (Status::Stopped, Some(Stop::Refused)));
         assert!(!tmp.path().join("one").exists() && !tmp.path().join("two").exists());
@@ -420,7 +515,7 @@ mod tests {
             Answer::Yes
         }
         fn mode(&self) -> Mode {
-            Mode::Ask
+            Mode::Manual
         }
         fn said(&self) -> Vec<String> {
             Vec::new()
@@ -439,6 +534,80 @@ mod tests {
         let result = agent.turn(&mut Conversation::new("s"), "touch", &person);
         assert_eq!((result.status, result.stop), (Status::Stopped, Some(Stop::Cancelled)));
         assert!(!tmp.path().join("two").exists(), "the call after the stop never ran");
+    }
+
+    /// A person in plan mode who approves the plan, and lets the agent work in auto mode.
+    struct Approves(M<Mode>, M<Vec<String>>);
+
+    impl Frontend for Approves {
+        fn emit(&self, _: Event) {}
+        fn ask(&self, question: Question) -> Answer {
+            self.1.lock().unwrap().extend(question.plan);
+            *self.0.lock().unwrap() = Mode::Auto;
+            Answer::Yes
+        }
+        fn mode(&self) -> Mode {
+            *self.0.lock().unwrap()
+        }
+        fn said(&self) -> Vec<String> {
+            Vec::new()
+        }
+    }
+
+    #[test]
+    fn plan_mode_changes_nothing_until_the_plan_is_approved_and_then_does_it_in_the_same_turn() {
+        let tmp = tempfile::tempdir().unwrap();
+        let write = |path: &str| calls(&[("write", serde_json::json!({"path": path, "content": "hi"}))]);
+        let replies = vec![
+            write("early.txt"),
+            calls(&[(plan::NAME, serde_json::json!({"plan": "1. Write a.txt"}))]),
+            write("a.txt"),
+            words("Done."),
+        ];
+        let mut agent = agent(tmp.path(), replies);
+        agent.tools.add(Box::new(plan::PresentPlan));
+        let person = Approves(M::new(Mode::Plan), M::new(Vec::new()));
+        let mut conversation = Conversation::new("s");
+        let result = agent.turn(&mut conversation, "write a.txt", &person);
+        assert_eq!((result.status, result.files_changed), (Status::Done, vec!["a.txt".to_string()]));
+        assert!(!tmp.path().join("early.txt").exists());
+        assert_eq!(*person.1.lock().unwrap(), ["1. Write a.txt"]);
+        assert!(conversation.messages()[1]["content"].as_str().unwrap().contains("Plan mode is on"));
+        assert!(agent.tools.schemas().to_string().contains(plan::NAME));
+        agent.turn(&mut conversation, "thanks", &person);
+        assert!(!agent.tools.schemas().to_string().contains(plan::NAME), "offered in plan mode alone");
+    }
+
+    /// A model the person stops while it answers.
+    struct Cut;
+
+    impl Model for Cut {
+        fn name(&self) -> &'static str {
+            "cut"
+        }
+        fn complete(
+            &self,
+            _: &Request<'_>,
+            _: &crate::Interrupt,
+            _: &mut dyn FnMut(&Delta),
+        ) -> Result<Reply, ModelError> {
+            Ok(Reply { interrupted: true, ..Reply::default() })
+        }
+    }
+
+    #[test]
+    fn a_turn_stopped_while_the_model_answers_is_cancelled_not_done() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut agent = agent(tmp.path(), Vec::new());
+        let person = Person { mode: Mode::Auto, answer: Answer::Yes, events: M::new(Vec::new()) };
+        let mut conversation = Conversation::new("s");
+        assert_eq!(agent.turn(&mut conversation, "hello", &person).answer, "(nothing more)");
+        agent.model = Arc::new(Cut);
+        let result = agent.turn(&mut conversation, "delete it all", &person);
+        assert_eq!((result.status, result.stop), (Status::Stopped, Some(Stop::Cancelled)));
+        assert_eq!(result.answer, "", "not the answer of the turn before");
+        let last = conversation.messages().last().unwrap();
+        assert!(last["content"].as_str().unwrap().contains("stopped this request"));
     }
 
     #[test]

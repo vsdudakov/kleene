@@ -39,10 +39,28 @@ Instead of an endpoint, Kleene can ask the terminal agents you are signed in
 to, run headless (`claude -p`, `codex exec`), one process a model call:
 
 ```sh
-kleene --model claude            # Claude Code's own default model
+kleene --model claude            # claude:auto: the model each request needs
+kleene --model claude:default    # the model Claude Code itself picks
 kleene --model claude:opus       # or KLEENE_MODEL=claude:opus
-kleene --model codex             # Codex's default; codex:<model> names one
+kleene --model codex             # codex:auto; codex:default, codex:<model>
 ```
+
+With `auto`, a light model (Haiku; `gpt-6.2-sol`) is first asked one short
+question, how hard the request is, and the whole turn is then the work of one
+model, at one effort unless you set yours:
+
+| The request | Claude | Codex | Effort |
+| --- | --- | --- | --- |
+| small: a greeting, a short question, a commit | Haiku | `gpt-6.2-sol` | `low` |
+| usual: a fix, a small feature, an explanation | Sonnet | `gpt-6.2-sol` | `medium` |
+| hard: a review, an unclear bug, a wide change | Opus | `gpt-6.3-astra` | `medium` |
+| hardest: long work with many dependent parts | Fable | `gpt-6.3-astra` | `high` |
+
+The footer shows the choice while the turn runs (`claude:auto → opus`). Each
+background agent's task is judged by itself. A model your plan has none of left
+is passed over for another, and not asked again for ten minutes. The question
+takes a call of its own before each turn: about two seconds with Claude, four
+with Codex. To do without it, name a model.
 
 `/model claude:sonnet` switches in a running terminal. The agent is used as a
 model only: its own tools, settings, hooks and MCP servers are left out,

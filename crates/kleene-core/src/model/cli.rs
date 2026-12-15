@@ -1,14 +1,15 @@
 //! Claude Code and Codex as models: `claude -p` and `codex exec`, the
 //! terminal agents run headless under the person's own login, one process a
-//! call. The agent is used as a model only. Its own tools are off (Claude) or
-//! of no use (Codex: a read-only sandbox in an empty directory); the step's
+//! call. The agent is used as a model only. Its own tools are off (Claude), or
+//! those that can be are (Codex, in a read-only sandbox in an empty directory: [`CODEX_OFF`]); the step's
 //! tools are offered to it by a server of this process ([`stub`]), so it
 //! calls them as its own. A call it makes is read from its output and the
 //! process is ended: the engine runs the tool, as with any model, and asks
 //! again with the result in the transcript.
 //!
 //! A model is named `claude` or `codex`, with the agent's own model after a
-//! colon where one is wanted: `claude:opus`, `codex:gpt-5.2`.
+//! colon where one is wanted: `claude:opus`, `codex:gpt-5.2`; `claude:default` is the one the agent picks
+//! itself. (`claude` and `claude:auto` choose by the request: [`super::auto`].)
 //! Checked with Claude Code 2.1.346 and codex-cli 0.176.0.
 
 mod live;
@@ -28,6 +29,24 @@ const SERVER: &str = "kleene";
 const CLAUDE_PREFIX: &str = "mcp__kleene__";
 /// The tool Claude Code answers a `--json-schema` request through.
 const STRUCTURED: &str = "StructuredOutput";
+/// What Codex has of its own and kleene has no use for. Its shell stands in an empty read-only folder: gpt-6-luna
+/// worked with it, not with kleene's tools, and answered that the project has no files. The rest is sent with every
+/// call of the model, a third of the 15,000 tokens Codex 0.176 adds to each; its account of the folder, the sandbox
+/// and the approvals is of that empty folder, not of the project.
+const CODEX_OFF: [&str; 12] = [
+    "features.shell_tool=false",
+    "features.apps=false",
+    "features.browser_use=false",
+    "features.browser_use_external=false",
+    "features.computer_use=false",
+    "features.image_generation=false",
+    "features.multi_agent=false",
+    "features.plugins=false",
+    "web_search=\"disabled\"",
+    "include_permissions_instructions=false",
+    "include_apps_instructions=false",
+    "include_environment_context=false",
+];
 /// Codex has its calls refused one after another as fast as it makes them;
 /// this long with no further call after one, and its answer was that batch.
 const BATCH_QUIET: Duration = Duration::from_millis(400);
@@ -94,7 +113,7 @@ impl CliModel {
         Some(CliModel {
             cli,
             name: name.trim().to_string(),
-            model: model.map(String::from),
+            model: model.filter(|m| *m != "default").map(String::from),
             program: cli.program().into(),
             overhead: std::sync::Mutex::new(None),
             sessions: live::Sessions::default(),
@@ -166,11 +185,17 @@ impl CliModel {
             Cli::Codex => {
                 cmd.args(["exec", "--json", "--sandbox", "read-only", "--skip-git-repo-check", "--ephemeral"]);
                 cmd.args(["--ignore-user-config", "--color", "never"]);
+                for setting in CODEX_OFF {
+                    cmd.args(["-c", setting]);
+                }
                 // (A JSON string is a TOML basic string.)
                 cmd.args(["-c", &format!("developer_instructions={}", Value::String(system.into()))]);
                 cmd.args(["-c", &format!("model_reasoning_effort=\"{}\"", codex_effort(request.effort))]);
                 if let Some(port) = port {
                     cmd.args(["-c", &format!("mcp_servers.{SERVER}.url=\"{}\"", stub::url(port))]);
+                    // (Waited for: else the first request may go before the tools are listed, and the model answers
+                    // that it has none.)
+                    cmd.args(["-c", &format!("mcp_servers.{SERVER}.required=true")]);
                 }
                 if let Some(model) = &self.model {
                     cmd.args(["-m", model]);
@@ -355,6 +380,11 @@ impl CliModel {
 impl Model for CliModel {
     fn name(&self) -> &str {
         &self.name
+    }
+
+    /// (Claude Code 2.1.347 says yes to a new effort sent to it within a turn, and goes on at the old one.)
+    fn turn_effort(&self) -> Option<Effort> {
+        (!self.one_shot).then_some(Effort::Medium)
     }
 
     fn complete(

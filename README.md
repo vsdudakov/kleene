@@ -38,7 +38,7 @@ of your own**, and is made for **full-stack developers and 3D artists**. You can
 | 🛠️ **Full-stack** | Code, tests, the shell, the dev server and the browser in one loop: it changes the code, runs the check and looks at the result before it says it is done. |
 | 🎨 **3D artists** | Blender run and measured by its own tools: models, textures, bakes, renders, pictures and Unity projects, each measured and looked at. |
 | 🎙️ **Voice** | Talk instead of typing, and hear the answer, in a voice of your own. Everything runs on your computer. |
-| 🛡️ **Your rules** | Every change and command goes through your `allow`/`deny` rules, your hooks and the mode (ask, auto, plan). A push or a post is asked about unless a rule of yours allows it. |
+| 🛡️ **Your rules** | Every change and command goes through your `allow`/`deny` rules, your hooks and the mode (manual, accept edits, plan, auto, as in Claude Code). A push or a post is asked about unless a rule of yours allows it. |
 
 ## Set it up in three steps
 
@@ -109,8 +109,8 @@ trade's words (`git`, `ls`, `R`) left as they are. The system's layout is not to
 
 | Model | How |
 | --- | --- |
-| Claude Code | `/model` → Claude, or `kleene --model claude` (`claude:opus`, `claude:sonnet`, `claude:haiku`) |
-| Codex | `/model` → Codex, or `kleene --model codex` |
+| Claude Code | `/model` → Claude, or `kleene --model claude`: the model each request needs (or one by name: `claude:fable`, `claude:opus`, `claude:sonnet`, `claude:haiku`, `claude:default`) |
+| Codex | `/model` → Codex, or `kleene --model codex`: likewise (`codex:default`, `codex:<model>`) |
 | OpenAI API | `/model` → OpenAI API: endpoint, key, model |
 | Your own server | `/model` → OpenAI API with its URL, or `KLEENE_BASE_URL=http://127.0.0.1:8000/v1 KLEENE_MODEL=<name>` |
 

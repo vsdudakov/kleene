@@ -73,11 +73,10 @@ pub fn files(root: &Path) -> Vec<PathBuf> {
     .collect()
 }
 
-/// Whether changes and commands are asked about before they are made:
-/// `KLEENE_MODE=ask`, or `"mode": "ask"` in a settings file. Otherwise they go ahead.
-pub fn asks(root: &Path) -> bool {
-    let named = variable("MODE").or_else(|| named(&files(root), "mode"));
-    named.is_some_and(|mode| mode.trim().eq_ignore_ascii_case("ask"))
+/// The permission mode the person set: `KLEENE_MODE=plan`, or `"mode": "plan"` in a settings file. A name that is
+/// none is an error: taken for the default, it would let go ahead what the person meant to be asked about.
+pub fn mode(root: &Path) -> Result<Option<Mode>, String> {
+    variable("MODE").or_else(|| named(&files(root), "mode")).map(|mode| mode.parse()).transpose()
 }
 
 /// The chat's setup for the core: the model and the effort the person chose, for the main agent and every agent;
