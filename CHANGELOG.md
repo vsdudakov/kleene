@@ -2,6 +2,11 @@
 
 What changed for someone who uses kleene. Versions follow [semantic versioning](https://semver.org/).
 
+## Unreleased
+
+- **A term the voice heard wrong is understood by its sense**: the model is told that a developer or a 3D artist may be
+  speaking, and that a word out of place is likely a term that sounds like it («сохрани вглубь» is GLB).
+
 ## 1.0.8
 
 - **The model is chosen for each request**: `claude` and `codex` alone are now `claude:auto` and `codex:auto`. A light

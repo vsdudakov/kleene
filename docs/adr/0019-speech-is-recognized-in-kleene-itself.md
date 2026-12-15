@@ -54,3 +54,10 @@ Not taken: terms favoured inside the decoder. At the strength that gained anythi
 A 3D artist's phrases (43, half held out, 129 recordings): terms right 10 of 63 before their terms were added, 33 after;
 word errors 45% and 34%. They showed «перепеки» taken for `cherry-pick`: the first sound has to be right since, and a
 term too like a plain word is `exact`.
+
+What the terms leave wrong is the agent's to understand: its note says who may be speaking, and that a word out of place
+is likely a term that sounds like it. On the 120 held-out recordings with terms (156 terms), asked to say what it
+understood: the recognition with the terms put right alone 91; Haiku with the old note 116, with the new one 128; Sonnet
+134 and 137 (one run each, so Sonnet's gain is within chance), in the same time. Not taken: a quick model that rewrites
+the text before the agent sees it. It got 120 right, added a second (three in the slowest tenth), and at times put in
+words that were not said, which the agent could no longer tell.
