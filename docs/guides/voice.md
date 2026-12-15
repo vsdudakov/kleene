@@ -87,8 +87,8 @@ microphone; `kleene voice reset` writes both files out again as this kleene has 
 
 ### Your own terms
 
-kleene knows about a hundred terms of the trade by how they are said in Russian. Names of your own (a project, a
-service) go to `~/.config/kleene/terms.toml`, read when the voice starts; they come before kleene's:
+kleene knows about 140 terms, of a developer and of a 3D artist, by how they are said in Russian. Names of your own
+(a project, a service) go to `~/.config/kleene/terms.toml`, read when the voice starts; they come before kleene's:
 
 ```toml
 [[term]]
@@ -97,7 +97,7 @@ said = ["графана локи", "локи"]
 ```
 
 `said` is how it sounds, in Russian letters. Endings («в локи», «из Графаны») are allowed for, and in a longer word one
-sound heard wrong. A name of four letters or fewer takes only the endings you write: `said = ["локи", "локах"]`.
+sound heard wrong. A name of four letters or fewer takes only the endings you write, and `exact = true` allows no wrong sound: `said = ["локи", "локах"]`.
 
 | System | The microphone and the speakers | The system's voice |
 | --- | --- | --- |

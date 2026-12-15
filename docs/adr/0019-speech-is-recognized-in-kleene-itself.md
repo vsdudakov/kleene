@@ -50,3 +50,7 @@ letters or fewer takes only the endings written out for it, and a voiced consona
 it is heard. About twenty of those words are still changed, nearly all of them the terms themselves («питон», «кодекс»).
 
 Not taken: terms favoured inside the decoder. At the strength that gained anything (67 of 93) it spoiled plain words.
+
+A 3D artist's phrases (43, half held out, 129 recordings): terms right 10 of 63 before their terms were added, 33 after;
+word errors 45% and 34%. They showed «перепеки» taken for `cherry-pick`: the first sound has to be right since, and a
+term too like a plain word is `exact`.

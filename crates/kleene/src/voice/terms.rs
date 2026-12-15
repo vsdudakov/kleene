@@ -40,6 +40,9 @@ struct Raw {
     write: String,
     #[serde(default)]
     said: Vec<String>,
+    /// Only as `said` has it, no sound heard wrong: it is too like a plain word.
+    #[serde(default)]
+    exact: bool,
 }
 
 /// The terms this program carries.
@@ -130,8 +133,8 @@ impl Terms {
                 let letters: String = small(said).split_whitespace().collect();
                 // (Names of letters make any word there is: «си эл ай» is «силой».)
                 let spelled_out = said.split_whitespace().all(|word| word.chars().count() <= 3);
-                let sounds =
-                    Some(sounds(&letters)).filter(|s| s.len() >= BY_SOUND && !spelled_out && !short(said) && !russian);
+                let sounds = Some(sounds(&letters))
+                    .filter(|s| s.len() >= BY_SOUND && !spelled_out && !short(said) && !russian && !raw.exact);
                 Said { letters, sounds }
             });
             Term { russian, said: said.collect(), write: raw.write }
@@ -159,8 +162,10 @@ impl Terms {
                 })
                 .min_by_key(|(off, n, _)| (*off, WORDS - n));
             // (Inside a file's name or an address it is written as it should be: `index.html`.)
-            let joined = |c: Option<char>| c.is_some_and(|c| "/_-.@".contains(c));
+            // (A hyphen joins a name in Latin letters, `my-main`; «докер-контейнер» is docker all the same.)
             let inside = |n: usize| {
+                let latin = !heard[words[i].start..words[i + n - 1].end].chars().any(is_cyrillic);
+                let joined = |c: Option<char>| c.is_some_and(|c| "/_.@".contains(c) || (latin && c == '-'));
                 let mut after = heard[words[i + n - 1].end..].chars();
                 joined(heard[..words[i].start].chars().next_back())
                     || (joined(after.next()) && after.next().is_some_and(char::is_alphanumeric))
@@ -201,7 +206,10 @@ impl Terms {
                     let declined = !ending.is_empty() && said.letters.chars().count() < BY_SOUND;
                     let (off, long) = match &said.sounds {
                         _ if said.letters == form && !declined => (0, false),
-                        Some(its) if !spelled => (apart(&sounded, its), its.len().min(sounded.len()) >= ONE_WRONG),
+                        // (The first sound is heard right: «перепеки» is no cherry-pick.)
+                        Some(its) if !spelled && sounded.first() == its.first() => {
+                            (apart(&sounded, its), its.len().min(sounded.len()) >= ONE_WRONG)
+                        }
                         _ => continue,
                     };
                     let forgiven = usize::from(one && long);
@@ -254,6 +262,7 @@ mod tests {
             "read me the error message and check out the rest",
             "открой index.html и делай дальше, поэтому при ошибке дай скрипт",
             "что осталось по этой задаче",
+            "я поправила развёртку, перепеки, и в квесте три двери, а драконы грызли брокколи",
             "число ошибок не должно расти, бетон и принтер не трогай силой",
             "да, всегда",
         ] {
@@ -269,5 +278,18 @@ mod tests {
         let (terms, wrong) = Terms::new(Some("term = 3"));
         assert!(wrong.is_some());
         assert_eq!(terms.put_right("ридми"), "README", "this program's are still known");
+    }
+
+    #[test]
+    fn a_3d_artist_s_terms_are_put_right() {
+        let (terms, _) = Terms::new(None);
+        for (heard, meant) in [
+            ("запеки эй о в два ка", "запеки AO в 2K"),
+            ("экспортируй в эф би икс для анрила", "экспортируй в FBX для Unreal"),
+            ("поправь ю ви-развёртку и лод-группу", "поправь UV-развёртку и LOD-группу"),
+            ("собери билд под квест 3", "собери билд под Quest 3"),
+        ] {
+            assert_eq!(terms.put_right(heard), meant);
+        }
     }
 }

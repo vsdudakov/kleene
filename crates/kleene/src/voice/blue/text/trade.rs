@@ -17,7 +17,7 @@ pub fn spelled(text: &str, lang: &str) -> String {
 // `src/app.rs:42` is «app точка R S»: the folders are for the eye.
 re!(
     FILE,
-    r"(?<![\p{L}\p{N}_@.\/-])(?:\.{0,2}\/)?(?:[\w.-]+\/)*([A-Za-z_][\w-]*(?:\.[\w-]+)*)?\.(rs|pyi?|tsx?|jsx?|mjs|json|toml|ya?ml|md|html?|s?css|sh|txt|lock|sql|swift|kts?|java|go|rb|php|cpp|hpp|png|jpe?g|svg|pdf|csv|log|env|cfg|ini|conf|xml|wav|mp3|blend|glb|gitignore)(?![\p{L}\p{N}_/]|\.\w)(?::\d+)?",
+    r"(?<![\p{L}\p{N}_@.\/-])(?:\.{0,2}\/)?(?:[\w.-]+\/)*([A-Za-z_][\w-]*(?:\.[\w-]+)*)?\.(rs|pyi?|tsx?|jsx?|mjs|json|toml|ya?ml|md|html?|s?css|sh|txt|lock|sql|swift|kts?|java|go|rb|php|cpp|hpp|png|jpe?g|svg|pdf|csv|log|env|cfg|ini|conf|xml|wav|mp3|mp4|blend|glb|gltf|fbx|obj|stl|usdz?|hdr|exr|psd|tga|webp|zip|apk|gitignore)(?![\p{L}\p{N}_/]|\.\w)(?::\d+)?",
     "gu"
 );
 
@@ -58,7 +58,19 @@ fn files(text: &str, dot: &str) -> String {
             "xml" => "XML",
             "cfg" | "conf" => "config",
             "mp3" => "M P 3",
+            "mp4" => "M P 4",
             "glb" => "GLB",
+            "gltf" => "GLTF",
+            "fbx" => "FBX",
+            "stl" => "STL",
+            "usd" => "USD",
+            "usdz" => "USDZ",
+            "hdr" => "HDR",
+            "exr" => "EXR",
+            "psd" => "PSD",
+            "tga" => "TGA",
+            "webp" => "web P",
+            "apk" => "APK",
             "gitignore" => "git ignore",
             other => other,
         };
@@ -93,7 +105,11 @@ fn versions(text: &str, ru: bool) -> String {
 }
 
 // («с» and «ч» alone are words and initials too often: «в 5 с половиной».)
-re!(UNIT, r"(\d+(?:[.,]\d+)?)[  ]?(мс|сек|мин|[кК]Б|МБ|ГБ|ТБ|ms|KB|MB|GB|TB|px)(\.)?(?![\p{L}\p{N}/])", "gu");
+re!(
+    UNIT,
+    r"(\d+(?:[.,]\d+)?)[  ]?(мс|сек|мин|[кК]Б|МБ|ГБ|ТБ|ms|KB|MB|GB|TB|px|тыс|мм|см|км|м|°)(\.)?(?![\p{L}\p{N}/])",
+    "gu"
+);
 
 fn unit(written: &str) -> [&'static str; 3] {
     match written {
@@ -104,6 +120,12 @@ fn unit(written: &str) -> [&'static str; 3] {
         "МБ" | "MB" => ["мегабайт", "мегабайта", "мегабайт"],
         "ГБ" | "GB" => ["гигабайт", "гигабайта", "гигабайт"],
         "ТБ" | "TB" => ["терабайт", "терабайта", "терабайт"],
+        "тыс" => ["тысяча", "тысячи", "тысяч"],
+        "мм" => ["миллиметр", "миллиметра", "миллиметров"],
+        "см" => ["сантиметр", "сантиметра", "сантиметров"],
+        "км" => ["километр", "километра", "километров"],
+        "м" => ["метр", "метра", "метров"],
+        "°" => ["градус", "градуса", "градусов"],
         _ => ["пиксель", "пикселя", "пикселей"],
     }
 }
@@ -166,7 +188,8 @@ re!(
 );
 
 /// Words that follow a number and are not what it counts.
-const OTHERS: [&str; 41] = [
+const OTHERS: [&str; 42] = [
+    "точка",
     "или",
     "при",
     "если",
@@ -379,6 +402,8 @@ mod tests {
             ("Вес 1,6 ГБ. Мало.", "Вес 1,6 гигабайта. Мало."),
             ("Жди `5 мин.` Потом тесты.", "Жди `5 минут.` Потом тесты."),
             ("Жди 5 мин. «Потом» тесты.", "Жди 5 минут. «Потом» тесты."),
+            ("Сетка 3,5–5 тыс. треугольников, свет 30°.", "Сетка 3,5–5 тысяч треугольников, свет 30 градусов."),
+            ("Сохранил house_01.fbx и a.gltf.", "Сохранил house 01 точка FBX и a точка GLTF."),
             ("Ждать 5 мин. или 2 сек.", "Ждать 5 минут или две секунды."),
             ("Правки в 3 файлах.", "Правки в трёх файлах."),
             ("Правки в 12 новых файлах.", "Правки в двенадцати новых файлах."),

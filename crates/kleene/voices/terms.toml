@@ -4,6 +4,8 @@
 #
 # A term of four letters or fewer takes only the endings written here («мейне»).
 #
+# `exact = true`: no sound may be wrong, for a term that is too like a plain word.
+#
 # Your own go to ~/.config/kleene/terms.toml, written the same way: they come before these.
 
 # ── Git and GitHub ───────────────────────────────────────────────────────────
@@ -381,3 +383,166 @@ said = ["блендер"]
 [[term]]
 write = "Unity"
 said = ["юнити"]
+
+# ── 3D ────────────────────────────────────────────────────────────────────────
+[[term]]
+write = "Unreal"
+said = ["анриал", "анрил", "анреал", "анриал энджин"]
+
+[[term]]
+write = "Substance Painter"
+said = ["сабстанс пейнтер", "сабстанс пэйнтер", "сабстенс пейнтер", "субстанс пейнтер"]
+
+[[term]]
+write = "Substance Designer"
+said = ["сабстанс дизайнер"]
+
+[[term]]
+write = "ZBrush"
+said = ["зибраш", "збраш", "зи браш"]
+
+[[term]]
+write = "Marmoset"
+said = ["мармосет"]
+exact = true
+
+[[term]]
+write = "SpeedTree"
+said = ["спидтри", "спид три"]
+
+[[term]]
+write = "Photoshop"
+said = ["фотошоп"]
+
+[[term]]
+write = "Three.js"
+said = ["три джей эс", "три джи эс", "триджиэс"]
+
+[[term]]
+write = "Cycles"
+said = ["сайклс"]
+
+[[term]]
+write = "Eevee"
+said = ["иви", "и ви"]
+
+[[term]]
+write = "Shrinkwrap"
+said = ["шринкврап", "шринк врап", "шринг врап"]
+
+[[term]]
+write = "wireframe"
+said = ["вайрфрейм", "вайр фрейм"]
+
+[[term]]
+write = "Weighted Normals"
+said = ["вейтед нормалс", "вейтед нормал", "ветит нормалс"]
+
+[[term]]
+write = "Auto Smooth"
+said = ["авто смус", "авто смуз"]
+
+[[term]]
+write = "Array"
+said = ["эррей", "эрей"]
+
+[[term]]
+write = "UV"
+said = ["ю ви", "юви", "ювы"]
+
+[[term]]
+write = "AO"
+said = ["эй о", "эйо"]
+
+[[term]]
+write = "PBR"
+said = ["пи би ар", "пибиар", "пи биар"]
+
+[[term]]
+write = "HDRI"
+said = ["эйч ди ар ай", "эйч диарай", "эйч диар ай", "эйч диар", "эйчдиар"]
+
+[[term]]
+write = "LOD"
+said = ["лод", "лода", "лоды", "лодов", "лодам", "лодах", "лоде"]
+
+[[term]]
+write = "FBX"
+said = ["эф би икс", "эфбиикс", "фбх"]
+
+[[term]]
+write = "GLB"
+said = ["глб", "джи эл би", "гэ эл бэ"]
+
+[[term]]
+write = "glTF"
+said = ["джи эл ти эф", "глтф"]
+
+[[term]]
+write = "STL"
+said = ["эс тэ эл", "эс ти эл", "стл"]
+
+[[term]]
+write = "WebP"
+said = ["веб пи", "вебпи"]
+
+[[term]]
+write = "URP"
+said = ["ю ар пи", "юарпи"]
+
+[[term]]
+write = "FPS"
+said = ["эф пи эс", "фпс"]
+
+[[term]]
+write = "VR"
+said = ["ви ар", "виар"]
+
+[[term]]
+write = "Quest 3"
+said = ["квест 3", "квест три"]
+exact = true
+
+[[term]]
+write = "рендер"
+said = ["рейндер", "риндер", "рэндер"]
+
+[[term]]
+write = "2K"
+said = ["два ка"]
+exact = true
+
+[[term]]
+write = "4K"
+said = ["четыре ка"]
+exact = true
+
+[[term]]
+write = "roughness"
+said = ["рафнес", "роафнес", "раф нес"]
+
+[[term]]
+write = "metallic"
+said = ["металлик"]
+exact = true
+
+[[term]]
+write = "base color"
+said = ["бейс колор", "бэйс колор"]
+
+[[term]]
+write = "normal map"
+said = ["нормал мап", "нормал мапа", "нормал мапу", "нормал мапы"]
+
+[[term]]
+write = "draw calls"
+said = ["дро коллы", "дроу коллы", "дро колы"]
+exact = true
+
+[[term]]
+write = "Poly Haven"
+said = ["поли хэвен", "поли хевен", "полихэвен"]
+
+[[term]]
+write = "Pico"
+said = ["пико"]

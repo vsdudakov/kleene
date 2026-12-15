@@ -520,3 +520,24 @@ lang = "ru"
 find = '~ ?(?=\d)'
 say = "около "
 lang = "ru"
+
+# ── 3D ───────────────────────────────────────────────────────────────────────
+[[respell]]
+find = '\bEEVEE\b'
+say = "иви"
+case = false
+lang = "ru"
+
+[[respell]]
+find = '\bLOD(?=\d|\b)'
+say = "лод "
+lang = "ru"
+
+[[respell]]
+find = '\bWebP\b'
+say = "вэб пи"
+lang = "ru"
+
+[[respell]]
+find = '\bglTF\b'
+say = "GLTF"
