@@ -1,7 +1,7 @@
 //! A sandbox for the commands the model runs: on macOS through
 //! `sandbox-exec`, on Linux through `bwrap` (bubblewrap), writes only where the sandbox allows (the project, temp
 //! and the caches the caller names), the network only when allowed. On Windows through a token of fewer rights, which
-//! holds the writes and not the network ([`limits`]).
+//! holds the writes, and neither deleting nor the network ([`limits`]).
 //! Elsewhere the command runs as it is, and the session says so ([`missing`]).
 
 #[cfg(windows)]
@@ -21,9 +21,10 @@ pub fn enter() {
 /// What the sandbox does not hold on this computer, for the person who asked for it; `None` where it holds all.
 pub fn limits() -> Option<&'static str> {
     (cfg!(windows) && missing().is_none()).then_some(
-        "--sandbox does not cut the network on Windows: commands reach it without --web too. They write only in the \
-         project, kleene's own temp folder, the caches, and folders open to every user. The project and the caches \
-         keep an entry in their permissions for it, which lets no account in.",
+        "--sandbox holds less on Windows. Commands make and change files only in the project, kleene's own temp \
+         folder, the caches, and folders open to every user; but they can delete and rename your files anywhere, and \
+         change their permissions. The network is not cut: they reach it without --web too. The project and the \
+         caches keep an entry in their permissions for it, which lets no account in.",
     )
 }
 

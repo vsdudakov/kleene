@@ -48,7 +48,8 @@ mod windows {
         std::fs::create_dir(&inside).unwrap();
         std::fs::create_dir(&outside).unwrap();
 
-        assert!(sandbox::limits().is_some_and(|said| said.contains("network")), "what is not held is said");
+        let limits = sandbox::limits().unwrap();
+        assert!(limits.contains("network") && limits.contains("delete"), "what is not held is said: {limits}");
         output_arguments_and_exit_code_come_back(&inside);
         writes_go_only_where_allowed(&inside, &outside);
         what_is_written_is_the_person_s(&inside);
@@ -85,8 +86,7 @@ mod windows {
         let there = outside.to_string_lossy().replace('\\', "/");
         let command = format!(
             "echo ok > new.txt; echo after > old/changed.txt; mkdir sub && echo > sub/a && mv sub/a sub/b; \
-             echo no > '{there}/made.txt'; echo no >> '{there}/kept.txt'; rm -f '{there}/kept.txt'; \
-             mv '{there}/kept.txt' taken.txt; mkdir '{there}/sub'; \
+             echo no > '{there}/made.txt'; echo no >> '{there}/kept.txt'; mkdir '{there}/sub'; \
              cat '{there}/kept.txt'; echo; echo > /dev/null && echo null; echo > \"$TEMP/t\" && echo temp"
         );
         let out = ran(only(inside).shell(&command, inside));

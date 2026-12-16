@@ -26,8 +26,9 @@ What changed for someone who uses kleene. Versions follow [semantic versioning](
 - **A model of `auto` that fails at the work gives way to the next stronger one** in the next turn, until the work is
   done; a line says which takes over and why.
 - **`--sandbox` isolates commands on Windows too**: they write only in the project, kleene's temp folder and the
-  caches. It needs `busybox` (`scoop install busybox`), and kleene says so where it isolates nothing. The network is not
-  cut there, with or without `--web`: kleene says that at the start.
+  caches. It needs `busybox` (`scoop install busybox`), and kleene says so where it isolates nothing. It holds less
+  than elsewhere, and kleene says that at the start: a command can still delete and rename files anywhere, and reaches
+  the network with or without `--web`.
 - **`unity_check` says what is really missing**: every missing asset was called a pink material, a texture too. It now
   says what each was for and what you will see, and reports a reference to an object its asset cannot have.
 - **`model_facts` says how much of the outline a lighter model keeps** (`source`: the model it was made from), and a

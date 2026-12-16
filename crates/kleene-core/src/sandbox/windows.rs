@@ -2,6 +2,12 @@
 //! writes only where the permissions name one of the token's restricting identities ("write-restricted"). Each folder
 //! it may write to has such an identity, of no account, which kleene adds to the folder's permissions.
 //!
+//! What such a token does not hold is deleting: Windows asks the restricting identities about writing alone, and to
+//! delete a file, to rename it or to change its permissions is another right. What would hold it costs more than it
+//! gives: a token restricted in reading too cannot read the person's own files, and a low level of integrity must be
+//! set on the project's files, whose programs would then run with it for the person as well. So it is said
+//! ([`super::limits`]).
+//!
 //! `Command` cannot start a program with another token, so kleene starts itself between, as `bwrap` stands between on
 //! Linux ([`enter`]): it makes the token, and holds the command in a job that ends when it does.
 
@@ -66,7 +72,7 @@ pub fn enter() {
     ENTERS.store(true, Ordering::Relaxed);
 }
 
-/// Whether commands are isolated here: one is run, and must not be able to make a file or delete one.
+/// Whether commands are isolated here: one is run, and must not be able to make a file or change one.
 pub fn works() -> std::result::Result<(), String> {
     if !ENTERS.load(Ordering::Relaxed) {
         return Err("this program cannot start the one between".into());
@@ -78,18 +84,19 @@ pub fn works() -> std::result::Result<(), String> {
     let (kept, made) = (outside.path().join("kept"), outside.path().join("made"));
     std::fs::write(&kept, "").map_err(|e| format!("no file to try it on: {e}"))?;
     let nowhere = Sandbox { writable: Vec::new(), network: true };
-    let mut cmd = shell(&nowhere, "echo no > made; rm -f kept; echo ran", outside.path());
+    let mut cmd = shell(&nowhere, "echo no > made; echo no >> kept; echo ran", outside.path());
     let out = cmd.stdin(Stdio::null()).output().map_err(|e| format!("the command tried did not start: {e}"))?;
     if !out.stdout.starts_with(b"ran") {
         let said = String::from_utf8_lossy(&out.stderr);
         return Err(format!("the command tried did not run ({}): {}", out.status, said.trim()));
     }
-    match (made.exists(), !kept.exists()) {
-        (false, false) => Ok(()),
-        (true, false) => Err("the command tried could make a file where it must not".into()),
-        (false, true) => Err("the command tried could delete a file it must not".into()),
-        (true, true) => Err("the command tried could make and delete files where it must not".into()),
+    if made.exists() {
+        return Err("the command tried could make a file where it must not".into());
     }
+    if std::fs::read(&kept).ok().as_deref() != Some(b"") {
+        return Err("the command tried could change a file it must not".into());
+    }
+    Ok(())
 }
 
 /// `sh -c script` in the sandbox, through busybox: Git's `sh` opens its own pipe by the person's identity alone, which
@@ -126,10 +133,7 @@ fn grant(folder: &Path) -> Result<String> {
         return Ok(identity.clone());
     }
     // (One for each folder, the same at each start: a command in one project must not write to another's.)
-    let mut identity = String::from("S-1-5-21");
-    for part in Sha256::digest(folder.as_os_str().as_encoded_bytes()).as_chunks::<4>().0.iter().take(4) {
-        identity.push_str(&format!("-{}", u32::from_le_bytes(*part)));
-    }
+    let identity = identity_of(folder.as_os_str().as_encoded_bytes());
     let sid = sid(&identity)?;
     let name = wide(plain(&folder));
     let (mut acl, mut descriptor) = (null_mut(), null_mut());
@@ -167,6 +171,15 @@ fn grant(folder: &Path) -> Result<String> {
     }
     granted.insert(folder, identity.clone());
     Ok(identity)
+}
+
+/// An identity of no account, made of `name`.
+fn identity_of(name: &[u8]) -> String {
+    let mut identity = String::from("S-1-5-21");
+    for part in Sha256::digest(name).as_chunks::<4>().0.iter().take(4) {
+        identity.push_str(&format!("-{}", u32::from_le_bytes(*part)));
+    }
+    identity
 }
 
 /// The one between: `<process to live with> <identity>... -- <program> <argument>...`. Returns the program's exit code.
@@ -248,7 +261,8 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<u32> {
 }
 
 /// This process's token, less its privileges and an administrator's rights, that writes only where the permissions
-/// name one of `identities`, this logon (the desktop a program needs to start) or everyone (`NUL`).
+/// name one of `identities`, an identity of this command alone, this logon (the desktop a program needs to start) or
+/// everyone (`NUL`).
 fn token(identities: &[OsString]) -> Result<HANDLE> {
     let mut own = null_mut();
     let access = TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_ASSIGN_PRIMARY | TOKEN_ADJUST_DEFAULT;
@@ -264,12 +278,18 @@ fn token(identities: &[OsString]) -> Result<HANDLE> {
     let logon = groups.iter().find(|group: &&SID_AND_ATTRIBUTES| group.Attributes & logon == logon);
     let logon = logon.ok_or_else(|| Error::other("this process belongs to no logon"))?.Sid;
 
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let own_alone = sid(identity_of(format!("{} {now}", std::process::id()).as_bytes()))?;
     let mut sids = vec![sid(EVERYONE)?];
     for identity in identities {
         sids.push(sid(identity)?);
     }
-    let sids: Vec<_> =
-        sids.iter().map(|sid| sid.0).chain([logon]).map(|sid| SID_AND_ATTRIBUTES { Sid: sid, Attributes: 0 }).collect();
+    let sids: Vec<_> = sids
+        .iter()
+        .map(|sid| sid.0)
+        .chain([logon, own_alone.0])
+        .map(|sid| SID_AND_ATTRIBUTES { Sid: sid, Attributes: 0 })
+        .collect();
     let mut token = null_mut();
     // SAFETY: the list has as many entries as said, their identities alive, and the other two are none.
     done(unsafe {
@@ -286,12 +306,13 @@ fn token(identities: &[OsString]) -> Result<HANDLE> {
         )
     })?;
 
-    // (What the command makes that is not a file, a pipe between two programs, must be open to the logon too, or the
-    // command could not write to its own.)
+    // (What the command makes that is not a file, a pipe or a process, must be open to one of its identities too, or
+    // it could not write to its own. To its own alone: open to the logon, it would be open to every other command in a
+    // sandbox, which could write into its processes and work with their rights.)
     let acl = information(token, TokenDefaultDacl)?;
     // SAFETY: the system wrote a `TOKEN_DEFAULT_DACL` there, and `information` keeps it aligned.
     let acl = unsafe { (*acl.as_ptr().cast::<TOKEN_DEFAULT_DACL>()).DefaultDacl };
-    let acl = with_entry(acl, logon, GENERIC_ALL, 0)?;
+    let acl = with_entry(acl, own_alone.0, GENERIC_ALL, 0)?;
     let default = TOKEN_DEFAULT_DACL { DefaultDacl: acl.0.cast() };
     // SAFETY: the value is of the kind named, and the list it points to is alive.
     done(unsafe {

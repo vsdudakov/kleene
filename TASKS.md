@@ -26,8 +26,9 @@ Checked against the code on 2026-12-15.
 
 ### Agent
 
-- [ ] The Windows sandbox does not pass its own check on CI's Windows (2026-12-16: "isolates nothing here"), so
-  `--sandbox` must not be released as working there until it does; then tried by a person, and the network cut there.
+- [ ] The Windows sandbox holds writes, and neither deleting, renaming and changes of permissions nor the network
+  (2026-12-16): a write-restricted token is not asked about them. kleene says so at the start. To be held too, and
+  tried by a person.
 - [ ] A running command's log opened by a click, and an agent shown by a click on its row: tried in tmux only, not in
   the person's terminals. While there is something to click, the first turn of the wheel or drag goes to kleene, not
   the terminal: see whether that gets in the way.
