@@ -4,6 +4,8 @@ What changed for someone who uses kleene. Versions follow [semantic versioning](
 
 ## Unreleased
 
+## 1.0.16
+
 - **`kleene --resume <id>` continues that conversation**, and leaving kleene says the command that comes back to the
   one you were in.
 - **Ctrl+B sends the running command or agent to the background, and the turn goes on**, as in Claude Code; it no
