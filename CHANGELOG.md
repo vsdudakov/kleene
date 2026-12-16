@@ -4,6 +4,8 @@ What changed for someone who uses kleene. Versions follow [semantic versioning](
 
 ## Unreleased
 
+## 1.0.14
+
 - **The agent manages its background agents**: it lists them, tells one more while it works, and stops one or all.
 - **A message typed while the agent works is shown as "not read yet"** until the model reads it, and the model is told
   to answer you before it goes on. With a background agent in view, what you type goes to that agent.
