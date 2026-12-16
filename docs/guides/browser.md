@@ -6,7 +6,7 @@ description: "Let kleene use your own Chrome: install the extension, and what it
 # Your browser
 
 kleene can use **your own Chrome**, with your sign-ins: open your app, click through it, type, read the page and
-take screenshots. It works only in its own green **kleene** tab group; your other tabs are never read or touched.
+take screenshots. It works only in its own cyan **kleene** tab group; your other tabs are never read or touched.
 For full-stack work this closes the loop: change the code, run the tests, open the page, and check what you would
 check.
 
@@ -49,8 +49,8 @@ Reading tools run without asking. The others follow your mode: auto runs them, m
 
 ## How it connects
 
-When a task looks for the browser, kleene listens on the first free port from 18760 to 18769 on 127.0.0.1, and
-the extension connects to each kleene there. A connection is taken only from this extension (its `Origin`), so no
+From the start of a conversation kleene listens on the first free port from 18760 to 18769 on 127.0.0.1, and the
+extension connects to each kleene there; the model is offered the browser's tools once a task needs them. A connection is taken only from this extension (its `Origin`), so no
 web page can drive your browser through kleene. Several kleene at once each get the browser.
 
 Clicks and typing are DOM events from a content script, not the debugger: a page that trusts only real input may

@@ -1,7 +1,7 @@
 # kleene for Chrome
 
 Lets kleene, in your terminal, use this browser: open tabs, read pages, click, type, take screenshots. It works
-only in its own green **kleene** tab group; your other tabs are never read or touched.
+only in its own cyan **kleene** tab group; your other tabs are never read or touched.
 
 ## Install
 
@@ -17,14 +17,14 @@ itself: this one click is yours. The extension's id is
 
 ## How it works
 
-The browser is built into kleene and deferred: the model finds its tools with `tool_search`, and only then does
-kleene listen on the first free port of 18760–18769 on 127.0.0.1. The extension's service worker connects to all
+The browser is built into kleene: from the start of a conversation kleene listens on the first free port of
+18760–18769 on 127.0.0.1. Its tools are deferred: the model is offered them once it loads them with `load_tools`. The extension's service worker connects to all
 of them, so every kleene that uses the browser has it. kleene takes a connection only from this extension (its
 `Origin`), so no web page can drive the browser through it.
 
 Tools (kleene names them `browser__<tool>`): `tabs`, `open`, `navigate`, `read`, `find`, `click`, `type`,
 `press`, `scroll`, `screenshot`, `wait`, `javascript`, `close`. Reading tools run without asking; the others are
-asked about as kleene's mode says (auto runs them, ask asks).
+asked about as kleene's mode says (auto runs them, manual asks).
 
 Clicks and typing are DOM events from a content script, not the debugger: a page that only trusts real input may
 ignore them. `javascript` runs in the page's own world and a strict content security policy may forbid it.

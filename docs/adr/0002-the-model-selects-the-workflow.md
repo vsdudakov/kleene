@@ -34,9 +34,9 @@ points have their own planner contract, including a rules planner; legacy
 in-flow progress hints also still use text heuristics. They must not be described
 as model-based classification.
 
-Implementation: [routing](../../crates/kleene-core/src/session/routing.rs),
-[routing tests](../../crates/kleene-core/src/session/routing_tests.rs),
-[typed planner](../../crates/kleene-core/src/planning.rs).
+Implementation: [routing](https://github.com/vsdudakov/kleene/blob/04dec84eb6f36b26f607e835ff2a43b7bdb26e72/crates/kleene-core/src/session/routing.rs),
+[routing tests](https://github.com/vsdudakov/kleene/blob/04dec84eb6f36b26f607e835ff2a43b7bdb26e72/crates/kleene-core/src/session/routing_tests.rs),
+[typed planner](https://github.com/vsdudakov/kleene/blob/e0d997f394c1647cc4d063cce3ca9089ac319ec8/crates/kleene-core/src/planning.rs).
 
 ## Consequences
 

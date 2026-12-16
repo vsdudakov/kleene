@@ -26,7 +26,10 @@ Checked against the code on 2026-12-15.
 
 ### Agent
 
-- [ ] Commands isolated by the system on Linux and Windows: the sandbox is macOS's only.
+- [ ] The `after_edit` and `turn_end` hooks run again: since the new core (ADR 0013) they are read from the settings
+  and never run; only `before_tool` is.
+- [ ] Commands isolated by the system on Linux and Windows: the sandbox is macOS's only, and `--sandbox` elsewhere
+  runs them as they are without saying so.
 - [ ] `/rewind` puts back what a shell command changed: today only what kleene's own tools changed.
 - [ ] Web search for models with none of their own: kleene's web tool only fetches a page.
 - [ ] A stronger model after repeated failure: `auto` passes over a model that refuses, not one that fails at the work.

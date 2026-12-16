@@ -33,7 +33,7 @@ state-machine flows of your own**, listens and speaks, and has tools for **3D ar
 | | |
 | --- | --- |
 | 🔁 **Claude and Codex, one memory** | Use the plans you already pay for. The conversation and the project's memory are kept by kleene, not by the client: when one is down or out of limit, `/model codex` goes on **in the same conversation**. |
-| ⚡ **Auto model, auto effort** | Each request is judged first: a commit goes to a light model, an unclear bug to a strong one. [A much lower cost, and with Claude about half the tokens](#auto-the-model-and-the-effort), with nothing to choose. |
+| ⚡ **Auto model, auto effort** | Each request is judged first: a commit goes to a light model, an unclear bug to a strong one. On our quick tasks: [a much lower cost, and with Claude about half the tokens](#auto-the-model-and-the-effort), with nothing to choose. |
 | 🌐 **Your browser, with any model** | An extension for **your own Chrome**, with your sign-ins, as Claude has, and it works with Codex and local models too: opens your app, clicks, reads, takes screenshots, in its own tab group. |
 | 🏠 **Local models** | Any OpenAI-compatible server (vLLM, Ollama, LM Studio, llama.cpp). Broken tool calls of small models are mended, and the context is kept small and cached. |
 | 🧩 **Skills, agents, flows** | Claude Code's skills and subagents work as written. **Flows** are state machines of your own: you draw the graph, and choose which agent and which model works in each step. |
@@ -42,12 +42,20 @@ state-machine flows of your own**, listens and speaks, and has tools for **3D ar
 | 🛠️ **Full-stack** | Code, tests, the shell, the dev server and the browser in one loop: it looks at the result before it says it is done. |
 | 🛡️ **Your rules** | Every change and command passes your `allow`/`deny` rules, your hooks and the mode (manual, accept edits, plan, auto). A push or a post is asked about unless a rule of yours allows it. `/rewind` takes back a turn. |
 
+### Why "kleene"
+
+After the **Kleene star**, the `*` of regular expressions, named for the mathematician Stephen Cole Kleene: `a*` is
+`a` repeated as many times as it takes. The agent works the same way: one small step (read, edit, run, check),
+repeated until the work is done. Kleene also proved that regular expressions and finite state machines describe the
+same things, and a [flow](#agents-skills-and-flows-of-your-own) here is a state machine of your own. The ✱ in the
+logo is his star.
+
 ## Set it up in three steps
 
 ### 1. Install
 
 ```sh
-brew install vsdudakov/tap/kleene                       # macOS, Linux
+brew install vsdudakov/tap/kleene                       # macOS (Apple silicon), Linux
 scoop bucket add kleene https://github.com/vsdudakov/scoop-bucket; scoop install git kleene   # Windows
 ```
 
@@ -81,8 +89,9 @@ On the first start it asks two things, each on one card:
 
 - **Do you trust this folder?** It will read the files there and use what the project sets up.
 - **Which model should do the work?**
-  - **Claude**: Claude Code, signed in (`npm i -g @anthropic-ai/claude-code`), then Opus, Sonnet or Haiku.
-  - **Codex**: Codex, signed in (`npm i -g @openai/codex`).
+  - **Claude**: Claude Code, signed in (`npm i -g @anthropic-ai/claude-code`), then Auto (the model each
+    request needs), Claude Code's default, or Fable, Opus, Sonnet or Haiku.
+  - **Codex**: Codex, signed in (`npm i -g @openai/codex`), then Auto or Codex's default.
   - **OpenAI API**: the endpoint (OpenAI's is filled in), your API key, then a model from the endpoint's list.
 
 The answers are kept. The API key stays on your computer (`~/.config/kleene/keys.json`, readable only by you) and
@@ -95,9 +104,9 @@ kleene browser install
 ```
 
 It writes the extension to `~/.config/kleene/extension`. In Chrome, open `chrome://extensions`, turn on
-**Developer mode**, click **Load unpacked** and choose that folder. You do this once; after an update, press ↻ on
-the extension. (Each release also has `kleene-extension-<version>.zip` to unpack and load. Edge, Brave and Arc
-load it the same way.)
+**Developer mode**, click **Load unpacked** and choose that folder. You do this once; after an update, run
+`kleene browser install` again and press ↻ on the extension. (Each release also has
+`kleene-extension-<version>.zip` to unpack and load. Edge, Brave and Arc load it the same way.)
 
 **Optional:** [voice](https://vsdudakov.github.io/kleene/guides/voice/) (`kleene --voice`) ·
 [Blender for 3D work](https://vsdudakov.github.io/kleene/guides/artist/) ·
@@ -288,5 +297,3 @@ cargo test --workspace --locked
 | `docs/` | The documentation site |
 
 [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Apache License 2.0](LICENSE)
-
-*The name is the Kleene star: small steps, repeated until the work is done.*

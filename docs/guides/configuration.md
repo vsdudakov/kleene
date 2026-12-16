@@ -18,7 +18,7 @@ variable, a variable over the files.
     "imagegen": "my-imagegen"
   },
   "permissions": {"allow": ["Shell(cargo test:*)"], "deny": ["Shell(rm:*)"]},
-  "hooks": {"after_edit": ["cargo fmt"]},
+  "hooks": {"before_tool": ["./scripts/check-tool.sh"]},
   "mcp": {
     "tracker": {"url": "https://mcp.example.com/mcp", "headers": {"Authorization": "Bearer $TRACKER_TOKEN"}},
     "logs": {"command": "logs-mcp-server", "args": [], "env": {"LOGS_TOKEN": "$LOGS_TOKEN"}}
@@ -31,7 +31,7 @@ variable, a variable over the files.
 | `model` | Who works, the agent and every agent it starts: `claude` or `codex` (the one of its models each request needs, the same as `claude:auto`), `claude:opus`, `codex:<model>`, `claude:default`, or a model of the endpoint | `--model`, `KLEENE_MODEL`, `/model` |
 | `tools` | Where Blender and Unity are (`blender`, `unity`); a command of yours that generates pictures (`imagegen`): for the artist's tools | `KLEENE_BLENDER`, `KLEENE_UNITY`, `KLEENE_IMAGEGEN` |
 | `permissions` | Rules: `allow` and `deny`, such as `Shell(git push:*)` or `Edit(src/**)`. "Always" writes to the project's file | `/permissions` |
-| `hooks` | Your commands around tool calls: `before_tool` (a failure blocks the call), `after_edit`, `turn_end` | |
+| `hooks` | Your commands run before a tool call, `before_tool`: one that fails blocks the call, and its output says why. It sees `KLEENE_TOOL` (`Shell`, `Update`, …) and `KLEENE_TITLE` (the call as it is shown). `after_edit` and `turn_end` are read but not run yet | |
 | `mcp` | Servers whose tools the model gets: a program to start, or an address | |
 | `mode` | The [permission mode](using.md#permission-modes) to start in: `"manual"`, `"acceptEdits"`, `"plan"` or `"auto"` (unset). `"ask"` is `"manual"` | `--permission-mode`, `--ask`, `--auto`, `KLEENE_MODE`, Shift+Tab |
 | `models` | A model's profile, by its name (below) | |

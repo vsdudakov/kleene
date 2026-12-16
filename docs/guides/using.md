@@ -17,6 +17,7 @@ a feature, a question, a Git operation or an artist's work are all requests to t
 | `/review [description \| PR \| --base ref]` | Review the changes, a pull request or named code |
 | `/bg <task>` | Start an agent in the background (or just ask: "run an agent to …") |
 | `/agents` | List the agents |
+| `/flow [name input]` | List your [flows](#flows-of-your-own), or run one |
 | `/clear` | Start a new conversation |
 | `/resume [id]` | List kept conversations, or continue one |
 | `/rewind [n] [code\|chat]` | Go back to before turn `n`: its files, its conversation, or both |
@@ -29,7 +30,8 @@ a feature, a question, a Git operation or an artist's work are all requests to t
 | `/layout-switch [on\|off]` | Fix words typed in the wrong keyboard layout as you type (Ctrl+T: the word before the cursor) |
 | `/memory`, `/remember [--me] <text>` | Show the memory; keep a line for this project (`--me`: for you, everywhere) |
 | `/permissions` | Show the saved allow and deny rules |
-| `/help`, `/exit` | |
+| `/update` | Update kleene, the way it was installed |
+| `/help`, `/exit` | Commands and shortcuts; leave |
 
 `/fix` and `/review` are requests in so many words; "review the changes" means what is not committed, else what
 the branch has over the branch it came from, and with none the answer is that there is nothing to review.

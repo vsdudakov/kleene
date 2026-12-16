@@ -101,10 +101,10 @@ the benchmark includes child usage in task cost.
 
 The proposal remains open until the model-backed quality gates below pass.
 
-The current starting points are [split units](../../crates/kleene-core/src/split.rs),
-[split/merge harness](../../crates/kleene-core/src/engine/harness/split.rs),
+The current starting points are [split units](https://github.com/vsdudakov/kleene/blob/04dec84eb6f36b26f607e835ff2a43b7bdb26e72/crates/kleene-core/src/split.rs),
+[split/merge harness](https://github.com/vsdudakov/kleene/blob/04dec84eb6f36b26f607e835ff2a43b7bdb26e72/crates/kleene-core/src/engine/harness/split.rs),
 [agent supervision](../../crates/kleene-core/src/agents.rs), and
-[isolated branches](../../crates/kleene-core/src/session/isolated.rs).
+[isolated branches](https://github.com/vsdudakov/kleene/blob/04dec84eb6f36b26f607e835ff2a43b7bdb26e72/crates/kleene-core/src/session/isolated.rs).
 
 ## Consequences
 

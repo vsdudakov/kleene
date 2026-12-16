@@ -17,11 +17,12 @@ and [ADR 0014](docs/adr/0014-no-workflows-the-agent-alone.md)).
 | `crates/kleene-core/src/chat.rs`, `session.rs` | One conversation with the main agent; on a thread of its own, driven by commands |
 | `crates/kleene-core/src/agent.rs`, `conversation.rs` | The loop of one turn; its messages |
 | `crates/kleene-core/src/agents.rs` | Agents in the background (four at once) |
-| `crates/kleene-core/src/tools/` | `read`, `edit`, `write`, `glob`, `grep`, `shell`, `todo`, `remember`, `fetch` |
+| `crates/kleene-core/src/tools/` | `read`, `edit`, `write`, `glob`, `grep`, `shell`, `todo`, `remember`, `recall`, `fetch`, `present_plan` |
+| `crates/kleene-core/src/skills.rs`, `subagents.rs`, `flows.rs` | Skills, agents and flows of one's own |
 | `crates/kleene-core/src/gate/` | Rules, hooks, modes, publications, refusals for the turn |
 | `crates/kleene-core/src/mcp/` | The MCP client: servers, tools, elicitation answered by the person |
 | `crates/kleene-core/src/model/` | Claude Code, Codex, OpenAI-compatible endpoints; pictures |
-| `crates/kleene-core/src/memory.rs` | The memory blocks: the person's and the project's |
+| `crates/kleene-core/src/memory.rs`, `memory/notes.rs` | The memory blocks, the person's and the project's; the project's notes |
 | `crates/kleene-core/prompts/agent.md` | The agent's instructions |
 | `crates/kleene-art/` | `kleene art mcp`: an artist's tools |
 | `crates/kleene-bench/`, `bench/` | Measurements on isolated fixtures |

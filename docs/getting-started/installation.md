@@ -45,7 +45,8 @@ description: Install kleene from source or from a release, and what it needs on 
     No Scoop yet? [scoop.sh](https://scoop.sh). Or run the `.msi` from the
     [release](https://github.com/vsdudakov/kleene/releases/latest): kleene goes to `Program Files\kleene`, on the PATH.
 
-Updates come the same way: `brew upgrade`, `sudo apt upgrade`, `sudo dnf upgrade`, `scoop update kleene`. The apt
+Updates come the same way: `brew upgrade`, `sudo apt upgrade`, `sudo dnf upgrade`, `scoop update kleene`; kleene says when a
+newer version is out, and `/update` updates it the way it was installed. The apt
 and dnf packages and their indexes are signed by [kleene's key](https://vsdudakov.github.io/packages/kleene.asc).
 
 ## From a release
@@ -112,8 +113,8 @@ it). `kleene run` never asks.
 
 | Choice | You need | Then |
 | --- | --- | --- |
-| **Claude** | [Claude Code](https://claude.com/claude-code) installed and signed in: `npm install -g @anthropic-ai/claude-code`, then `claude` once | Default, Opus, Sonnet or Haiku |
-| **Codex** | [Codex](https://github.com/openai/codex) installed and signed in: `npm install -g @openai/codex`, then `codex` once | — |
+| **Claude** | [Claude Code](https://claude.com/claude-code) installed and signed in: `npm install -g @anthropic-ai/claude-code`, then `claude` once | Auto (the model each request needs), Default, Fable, Opus, Sonnet or Haiku |
+| **Codex** | [Codex](https://github.com/openai/codex) installed and signed in: `npm install -g @openai/codex`, then `codex` once | Auto or Default |
 | **OpenAI API** | An API key, or a server of your own (vLLM, Ollama, LM Studio, llama.cpp, OpenRouter) | The endpoint (OpenAI's is filled in), the key, and a model from the endpoint's list |
 
 The choice is kept for the next start in `~/.config/kleene/settings.json` (`model`, `base_url`). The key goes to

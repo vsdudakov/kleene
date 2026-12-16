@@ -26,10 +26,10 @@ CLI, terminal UI, and benchmark consume the same events and results. Typed task
 pipelines build on these boundaries and retain their explicit acceptance rules;
 their presence does not make experimental acceptance gates passed.
 
-Implementation: [flows](../../crates/kleene-core/src/flow/mod.rs),
-[engine](../../crates/kleene-core/src/engine/mod.rs),
-[flow tests](../../crates/kleene-core/tests/flows.rs),
-[pipeline tests](../../crates/kleene-core/tests/pipeline.rs).
+Implementation: [flows](https://github.com/vsdudakov/kleene/blob/04dec84eb6f36b26f607e835ff2a43b7bdb26e72/crates/kleene-core/src/flow/mod.rs),
+[engine](https://github.com/vsdudakov/kleene/blob/04dec84eb6f36b26f607e835ff2a43b7bdb26e72/crates/kleene-core/src/engine/mod.rs),
+[flow tests](https://github.com/vsdudakov/kleene/blob/04dec84eb6f36b26f607e835ff2a43b7bdb26e72/crates/kleene-core/tests/flows.rs),
+[pipeline tests](https://github.com/vsdudakov/kleene/blob/04dec84eb6f36b26f607e835ff2a43b7bdb26e72/crates/kleene-core/tests/pipeline.rs).
 
 ## Consequences
 

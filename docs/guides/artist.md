@@ -41,5 +41,6 @@ kleene run 'Cut the chair out of chair.png'
 The settings' `tools` name the programs: `{"tools": {"blender": "/path/to/blender", "unity": "…",
 "imagegen": "…"}}`.
 
-Unity is not run: a model is exported for it (glTF or FBX), not imported into a
-project and checked there.
+A model for Unity is exported as glTF or FBX. Without Unity installed, a project is checked by its files alone
+(`unity_check`); `unity_run` needs the editor: the newest one Unity Hub installed on macOS, or the one
+`tools.unity` names.

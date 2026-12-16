@@ -61,8 +61,8 @@ agents and flows, as files
 
 ## Set it up
 
-1. **Install**: download for [macOS, Windows or Linux](https://github.com/vsdudakov/kleene/releases/latest), or
-   `cargo install --git https://github.com/vsdudakov/kleene --locked kleene`.
+1. **Install**: `brew install vsdudakov/tap/kleene` (macOS, Linux), [apt, dnf or Scoop](getting-started/installation.md),
+   or a download for [macOS, Windows or Linux](https://github.com/vsdudakov/kleene/releases/latest).
 2. **Start it in a project**: `cd your-project && kleene`. It asks whether you trust the folder, and which model
    to work with: Claude, Codex or OpenAI API.
 3. **Connect Chrome**: `kleene browser install`, then Load unpacked in `chrome://extensions`.
@@ -71,4 +71,7 @@ agents and flows, as files
 
 ## The name
 
-The Kleene star: small steps repeated until the work is done.
+After the **Kleene star**, the `*` of regular expressions, named for the mathematician Stephen Cole Kleene: `a*` is
+`a` repeated as many times as it takes. The agent works the same way: one small step (read, edit, run, check),
+repeated until the work is done. Kleene also proved that regular expressions and finite state machines describe the
+same things, and a [flow](guides/using.md#flows-of-your-own) here is a state machine of your own.

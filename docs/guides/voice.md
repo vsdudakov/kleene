@@ -1,6 +1,6 @@
 ---
 title: Voice
-description: Talk to kleene instead of typing: recognition and a voice of your own, on your computer.
+description: "Talk to kleene instead of typing: recognition and a voice of your own, on your computer."
 ---
 
 # Voice
@@ -115,7 +115,7 @@ microphone; `kleene voice reset` writes both files out again as this kleene has 
 
 ### Your own terms
 
-kleene knows about 140 terms, of a developer and of a 3D artist, by how they are said in Russian. Names of your own
+kleene knows about 130 terms, of a developer and of a 3D artist, by how they are said in Russian. Names of your own
 (a project, a service) go to `~/.config/kleene/terms.toml`, read when the voice starts; they come before kleene's:
 
 ```toml
@@ -127,6 +127,8 @@ said = ["графана локи", "локи"]
 `said` is how it sounds, in Russian letters. Endings («в локи», «из Графаны») are allowed for, and in a longer word one
 sound heard wrong. A name of four letters or fewer takes only the endings you write, and `exact = true` allows no wrong sound: `said = ["локи", "локах"]`.
 
+## On each system
+
 | System | The microphone and the speakers | The system's voice |
 | --- | --- | --- |
 | macOS | A small app of kleene's own, built at the first start (Xcode's command line tools); macOS asks permission for it once. What it plays is taken out of what it hears, so you can speak over the voice | `say` |
@@ -136,7 +138,3 @@ sound heard wrong. A name of four letters or fewer takes only the endings you wr
 On Linux and Windows nothing takes the voice out of what the microphone hears,
 so the microphone is given silence while the voice speaks: wait for it to
 finish, or stop it from the keyboard.
-
-Large pastes appear as `[Pasted text · N lines]`; the model receives the full text.
-The footer shows the actual effort of the agent being viewed and returns to the
-configured default when its run ends.

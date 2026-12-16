@@ -27,6 +27,7 @@ fn review(root: PathBuf) -> TurnResult {
         root,
         model: "codex".into(),
         base_url: "http://127.0.0.1:18000/v1".into(),
+        api_key: None,
         effort: Effort::Medium,
         mode: Mode::Auto,
         budget: Budget::default(),

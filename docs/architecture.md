@@ -87,18 +87,20 @@ is judged part by part, and git's own options (`-C`, `-c`, `--git-dir`) do not h
 | `edit` | Replaces text copied exactly from the file |
 | `write` | Creates a new file |
 | `glob`, `grep` | Files by name; lines by pattern |
-| `shell` | A command in the project, with a timeout; in a sandbox with `--sandbox` |
+| `shell` | A command in the project, with a timeout; in a sandbox with `--sandbox` (macOS only: elsewhere it runs as it is) |
 | `todo` | The task list of long work |
 | `remember` | Kept for the next conversations: a note of the project, or a line about the person |
 | `recall` | The project's notes that are about something, found by their words |
 | `fetch` | A web page |
 | `start_agent`, `agent_result` | An agent in the background (with `agent`, one of the person's own); its report |
 | `skill` | A skill's instructions, when there are skills |
+| `load_tools` | Offers the model the tools of an MCP server, which it is not offered until then |
+| `present_plan` | In plan mode: the plan, for the person to approve |
 
 Skills, agents and flows of one's own are files the person or the project writes ([ADR 0016](https://github.com/vsdudakov/kleene/blob/main/docs/adr/0016-skills-agents-and-flows-of-ones-own.md)):
 `skills.rs`, `subagents.rs` and `flows.rs` read them. As in Claude Code, a skill (`skill`) and an agent of one's
 own (`start_agent`'s `agent`) are offered to the model, each with what it is for; a message that names an agent
-with `@` is read with a note that the work is to be given to it (`subagents::noted`). A flow is the person's only. A flow is run only by the person (`/flow <name> <input>`, `Command::Flow`, `Chat::flow`), as a turn of
+with `@` is read with a note that the work is to be given to it (`subagents::noted`). A flow is run only by the person (`/flow <name> <input>`, `Command::Flow`, `Chat::flow`), as a turn of
 the main agent's place: it is no engine of its own, it starts background agents one after another and reads each
 report's last `NEXT:` line to choose the next state; the conversation then keeps what it did.
 

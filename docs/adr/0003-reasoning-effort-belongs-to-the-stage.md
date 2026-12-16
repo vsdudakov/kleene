@@ -30,7 +30,7 @@ concise response. An incomplete reply is never sufficient for completion.
 displays the viewed agent's setting, and restores the default after completion.
 
 Implementation: [effort](../../crates/kleene-core/src/model/mod.rs),
-[model steps](../../crates/kleene-core/src/engine/model_step.rs),
+[model steps](https://github.com/vsdudakov/kleene/blob/04dec84eb6f36b26f607e835ff2a43b7bdb26e72/crates/kleene-core/src/engine/model_step.rs),
 [terminal state](../../crates/kleene/src/ui/app.rs).
 
 ## Consequences
