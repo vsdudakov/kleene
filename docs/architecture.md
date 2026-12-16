@@ -110,7 +110,10 @@ the main agent's place: it is no engine of its own, it starts background agents 
 report's last `NEXT:` line to choose the next state; the conversation then keeps what it did.
 
 Before a change, the file is kept as it was: `/rewind` puts back the files and the conversation of the turns
-from the one named on.
+from the one named on. What a shell command will change is not known beforehand, so `touched.rs` looks at the
+project before it and after it: of a file Git has unchanged it notes the object, and reads it from Git if the command
+changed the file; any other file is copied before the command, once for as long as it stays the same. Git is only
+read. The copies are in one temporary file with no name, gone when the program ends.
 
 ## MCP
 

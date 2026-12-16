@@ -1,0 +1,988 @@
+//! The files a turn changed, as they were before it: what `/rewind` puts back.
+//!
+//! A tool that changes one file says so before and after ([`Touched::before_change`], [`Touched::keep`]). What a shell
+//! command will change nobody knows beforehand, so the project is looked at before it ([`Touched::before_command`])
+//! and again after it ([`Watch`], when dropped: from any thread, also after the turn that ran it). A file Git has
+//! unchanged is only noted by its object, and read from Git if the command changed it; any other is copied before
+//! the command, once for as long as it stays the same. Git is only read: not its index, its objects nor its refs are
+//! written.
+//!
+//! The copies are in one file with no name in the system's folder for temporary files: it is gone with the program,
+//! however that ends.
+//!
+//! Not looked at: what Git ignores, submodules and other repositories inside the project, `.git` and `.kleene`;
+//! outside Git, hidden folders and those of [`NOT_WALKED`]. What was looked at and could not be kept is said.
+
+use crate::gate::reading::is_read_only;
+use crate::paths::{control_path, resolve_existing};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ffi::OsString;
+use std::fs::{self, File, Metadata};
+use std::io::{self, BufRead as _, BufReader, Read as _, Seek as _, SeekFrom, Write as _};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant, SystemTime};
+
+/// The largest file copied before a command.
+const LARGEST: u64 = 10 << 20;
+/// The most copied before one command, the smallest files first, and the most copied in all.
+const MOST_AT_ONCE: u64 = 256 << 20;
+const MOST_IN_ALL: u64 = 1 << 30;
+/// With more files than this no command's changes are kept: in a Git repository, and outside one, where each is copied.
+const MOST_IN_GIT: usize = 200_000;
+const MOST_WALKED: usize = 50_000;
+/// Folders of made files, not looked at outside Git, where nothing says what to ignore.
+const NOT_WALKED: &[&str] = &["node_modules", "target", "__pycache__"];
+/// How much older than the moment it was made a file's time of birth may be (Linux rounds it down to its clock's tick).
+const TICK: Duration = Duration::from_millis(20);
+/// The most files named in what is said.
+const MOST_NAMED: usize = 10;
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The files the turn at work changes, for the tools of one agent. Keeps nothing until [`Touched::watch`]: an agent
+/// whose turns are not rewound pays nothing for it.
+#[derive(Clone, Default)]
+pub struct Touched(Arc<Mutex<Option<Project>>>);
+
+/// The project looked at, and the turn at work.
+#[derive(Clone)]
+struct Project {
+    /// The folder as it was given (for Git), and with its links resolved (for the files' names).
+    root: PathBuf,
+    base: PathBuf,
+    copies: Arc<Copies>,
+    turn: Arc<Turn>,
+}
+
+/// The files one turn changed.
+#[derive(Default)]
+pub struct Turn(Mutex<Record>);
+
+#[derive(Default)]
+struct Record {
+    files: BTreeMap<PathBuf, Before>,
+    /// The commands still running: what they changed so far is looked up when the turn is rewound.
+    running: Vec<Arc<(Project, Look)>>,
+}
+
+/// One file before it was changed.
+#[derive(Clone)]
+struct Before {
+    /// When it was so: of two changes the earlier one's counts, in whatever order they ended.
+    at: Instant,
+    was: Was,
+    copies: Arc<Copies>,
+    /// A command changed it: its permissions are put back too.
+    by_command: bool,
+}
+
+#[derive(Clone)]
+enum Was {
+    Absent,
+    /// A folder not there before: removed when nothing is left in it.
+    NoFolder,
+    File {
+        copy: Copy,
+        mode: u32,
+    },
+    Link(PathBuf),
+    /// Not kept, and why.
+    Unkept(String),
+}
+
+/// Where a file's bytes are among the [`Copies`].
+#[derive(Clone, Copy)]
+struct Copy {
+    at: u64,
+    len: u64,
+}
+
+/// The bytes of files as they were, for as long as anything refers to them.
+#[derive(Default)]
+struct Copies {
+    /// The file, and where it ends.
+    file: Mutex<(Option<File>, u64)>,
+    /// The copies made before commands, each good while its file stays the same.
+    known: Mutex<HashMap<PathBuf, (Stat, Copy)>>,
+    /// One look at a time: a command waits for the first one, begun ahead, instead of copying the same.
+    looking: Mutex<()>,
+    /// The first look was begun.
+    begun: AtomicBool,
+    /// The project has too many files: not listed again.
+    too_many: AtomicBool,
+}
+
+impl Copies {
+    fn add(&self, bytes: &[u8]) -> io::Result<Copy> {
+        let mut kept = lock(&self.file);
+        let (at, len) = (kept.1, bytes.len() as u64);
+        if at + len > MOST_IN_ALL {
+            return Err(io::Error::other("the copies take their most already"));
+        }
+        if kept.0.is_none() {
+            kept.0 = Some(tempfile::tempfile()?);
+        }
+        let file = kept.0.as_mut().expect("made above");
+        file.seek(SeekFrom::Start(at))?;
+        file.write_all(bytes)?;
+        kept.1 += len;
+        Ok(Copy { at, len })
+    }
+
+    fn read(&self, copy: Copy) -> io::Result<Vec<u8>> {
+        let mut bytes = vec![0; copy.len as usize];
+        if let Some(file) = lock(&self.file).0.as_mut() {
+            file.seek(SeekFrom::Start(copy.at))?;
+            file.read_exact(&mut bytes)?;
+        }
+        Ok(bytes)
+    }
+}
+
+/// What tells that a file changed, without reading it.
+#[derive(Clone, PartialEq)]
+struct Stat {
+    link: bool,
+    len: u64,
+    modified: Option<SystemTime>,
+    mode: u32,
+    /// The file itself, whatever its name, and when anything of it last changed.
+    id: (u64, u64),
+    changed: (i64, i64),
+}
+
+impl Stat {
+    /// Of a file or a link; none of anything else, or when it is not there.
+    fn of(path: &Path) -> Option<Stat> {
+        let meta = fs::symlink_metadata(path).ok()?;
+        if !meta.is_file() && !meta.is_symlink() {
+            return None;
+        }
+        let modified = meta.modified().ok();
+        #[cfg(unix)]
+        let (id, changed) = {
+            use std::os::unix::fs::MetadataExt as _;
+            ((meta.dev(), meta.ino()), (meta.ctime(), meta.ctime_nsec()))
+        };
+        // (Elsewhere a file renamed is known by its length and its time, which a new name does not change.)
+        #[cfg(not(unix))]
+        let (id, changed) = {
+            let since = modified.and_then(|m| m.duration_since(SystemTime::UNIX_EPOCH).ok());
+            ((meta.len(), since.map_or(0, |d| d.as_nanos() as u64)), (0, 0))
+        };
+        Some(Stat { link: meta.is_symlink(), len: meta.len(), modified, mode: mode(&meta), id, changed })
+    }
+
+    /// Whether its bytes may differ from the other's, by what does not read them.
+    fn looks_like(&self, other: &Stat) -> bool {
+        (self.link, self.len, self.modified, self.mode) == (other.link, other.len, other.modified, other.mode)
+    }
+}
+
+/// The permissions, where files have them as Unix does.
+fn mode(meta: &Metadata) -> u32 {
+    #[cfg(unix)]
+    return std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o7777;
+    #[cfg(not(unix))]
+    return u32::from(meta.permissions().readonly());
+}
+
+/// The project before a command.
+struct Look {
+    command: String,
+    at: Instant,
+    began: SystemTime,
+    /// Listed by Git, else by walking the folder.
+    git: bool,
+    files: HashMap<PathBuf, (Stat, Source)>,
+}
+
+/// Where a file's bytes before the command are.
+enum Source {
+    /// In Git, under this name.
+    Git(Box<str>),
+    Copy(Copy),
+    Link(PathBuf),
+    Unkept(String),
+}
+
+impl Touched {
+    /// Keeps what the tools change in `root` from now on.
+    pub fn watch(&self, root: &Path) {
+        let base = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+        let project = Project { root: root.to_path_buf(), base, copies: Arc::default(), turn: Arc::default() };
+        // (A person's home folder is not a project, and looking through it has the system ask them about each part.)
+        let home = crate::home().and_then(|home| Path::new(&home).canonicalize().ok());
+        project.copies.too_many.store(home.as_ref() == Some(&project.base), Ordering::Relaxed);
+        *lock(&self.0) = Some(project);
+    }
+
+    /// Begins the first look at the project on a thread of its own, while the model thinks: outside Git it copies
+    /// every file, and the first command would wait for that.
+    pub fn look_ahead(&self) {
+        if let Some(project) = self.project()
+            && !project.copies.begun.swap(true, Ordering::Relaxed)
+        {
+            std::thread::spawn(move || drop(project.look("")));
+        }
+    }
+
+    fn project(&self) -> Option<Project> {
+        lock(&self.0).clone()
+    }
+
+    /// The files of the turn that ended; what changes from now on is the next one's.
+    pub fn take(&self) -> Arc<Turn> {
+        lock(&self.0).as_mut().map(|p| std::mem::take(&mut p.turn)).unwrap_or_default()
+    }
+
+    /// The file at `full` before a tool changes it, for [`Touched::keep`] once it did; none when it cannot be read.
+    pub fn before_change(&self, full: &Path) -> Option<Change> {
+        let project = self.project()?;
+        // (A change through a link is one of the file it leads to.)
+        let path = resolve_existing(full)?;
+        let was = match fs::read(&path) {
+            Ok(bytes) => match project.copies.add(&bytes) {
+                Ok(copy) => Was::File { copy, mode: fs::metadata(&path).map_or(0o644, |m| mode(&m)) },
+                Err(e) => Was::Unkept(e.to_string()),
+            },
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Was::Absent,
+            Err(_) => return None,
+        };
+        let before = Before { at: Instant::now(), was, copies: project.copies, by_command: false };
+        Some(Change { turn: project.turn, path, before })
+    }
+
+    /// The change was made.
+    pub fn keep(&self, change: Option<Change>) {
+        if let Some(Change { turn, path, before }) = change {
+            lock(&turn.0).add(path, before);
+        }
+    }
+
+    /// The project before `command` runs; none for one that only reads. Drop it when the command has ended.
+    pub fn before_command(&self, command: &str) -> Option<Watch> {
+        if is_read_only(command) {
+            return None;
+        }
+        let project = self.project()?;
+        let Some(look) = project.look(command) else {
+            let why = format!(
+                "what commands changed here: kleene keeps that in folders of up to {MOST_IN_GIT} files, \
+                 {MOST_WALKED} outside Git, and not in your home folder"
+            );
+            lock(&project.turn.0).add(project.base.clone(), project.before(Instant::now(), Was::Unkept(why)));
+            return None;
+        };
+        let watch = Arc::new((project, look));
+        lock(&watch.0.turn.0).running.push(Arc::clone(&watch));
+        Some(Watch(watch))
+    }
+}
+
+/// A change about to be made to one file.
+pub struct Change {
+    turn: Arc<Turn>,
+    path: PathBuf,
+    before: Before,
+}
+
+/// A command at work. Dropped when it has ended, what it changed is added to the turn it was started in.
+pub struct Watch(Arc<(Project, Look)>);
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        let turn = Arc::clone(&self.0.0.turn);
+        turn.settle(&self.0);
+        lock(&turn.0).running.retain(|watch| !Arc::ptr_eq(watch, &self.0));
+    }
+}
+
+impl Record {
+    fn add(&mut self, path: PathBuf, before: Before) {
+        if self.files.get(&path).is_none_or(|known| before.at < known.at) {
+            self.files.insert(path, before);
+        }
+    }
+}
+
+impl Project {
+    fn before(&self, at: Instant, was: Was) -> Before {
+        Before { at, was, copies: Arc::clone(&self.copies), by_command: true }
+    }
+
+    /// The project as it is now; none when it has too many files.
+    fn look(&self, command: &str) -> Option<Look> {
+        let _one = lock(&self.copies.looking);
+        if self.copies.too_many.load(Ordering::Relaxed) {
+            return None;
+        }
+        let (at, began) = (Instant::now(), SystemTime::now());
+        let listed = match in_git(&self.root) {
+            Some(files) => (files.len() <= MOST_IN_GIT).then_some((true, files)),
+            None => walk(&self.root).map(|files| (false, files.into_iter().map(|path| (path, None)).collect())),
+        };
+        let Some((git, listed)) = listed else {
+            self.copies.too_many.store(true, Ordering::Relaxed);
+            return None;
+        };
+        let stats = in_parallel(&listed, |(path, _)| Stat::of(&self.base.join(path)));
+        let (mut files, mut to_copy) = (HashMap::with_capacity(listed.len()), Vec::new());
+        let known = lock(&self.copies.known);
+        for ((path, object), stat) in listed.into_iter().zip(stats) {
+            let Some(stat) = stat else { continue };
+            let source = match (object, known.get(&path)) {
+                _ if stat.link => match fs::read_link(self.base.join(&path)) {
+                    Ok(target) => Source::Link(target),
+                    Err(e) => Source::Unkept(e.to_string()),
+                },
+                (Some(object), _) => Source::Git(object),
+                (None, Some((same, copy))) if *same == stat => Source::Copy(*copy),
+                (None, _) if stat.len > LARGEST => Source::Unkept(format!("larger than {} MB", LARGEST >> 20)),
+                (None, _) => {
+                    to_copy.push((path, stat));
+                    continue;
+                }
+            };
+            files.insert(path, (stat, source));
+        }
+        drop(known);
+        to_copy.sort_by_key(|(_, stat)| stat.len);
+        let mut size = 0;
+        let fits = to_copy.partition_point(|(_, stat)| {
+            size += stat.len;
+            size <= MOST_AT_ONCE
+        });
+        let copied = in_parallel(&to_copy[..fits], |(path, _)| {
+            fs::read(self.base.join(path)).and_then(|bytes| self.copies.add(&bytes)).map_err(|e| e.to_string())
+        });
+        let too_much = || Err(format!("more than {} MB to copy before one command", MOST_AT_ONCE >> 20));
+        let mut known = lock(&self.copies.known);
+        for ((path, stat), copied) in
+            to_copy.into_iter().zip(copied.into_iter().chain(std::iter::repeat_with(too_much)))
+        {
+            let source = match copied {
+                Ok(copy) => {
+                    known.insert(path.clone(), (stat.clone(), copy));
+                    Source::Copy(copy)
+                }
+                Err(why) => Source::Unkept(why),
+            };
+            files.insert(path, (stat, source));
+        }
+        Some(Look { command: command.to_string(), at, began, git, files })
+    }
+
+    /// Each file that is not as `look` saw it, with what it was then.
+    fn changed_since(&self, look: &Look) -> Vec<(PathBuf, Before)> {
+        let before: Vec<_> = look.files.iter().collect();
+        let (listed, now) = std::thread::scope(|scope| {
+            let listed = scope.spawn(|| {
+                if look.git {
+                    git(&self.root, &["ls-files", "-z", "--cached", "--others", "--exclude-standard"])
+                        .map(|out| names(&out).filter(|path| looked_at(path)).collect())
+                } else {
+                    walk(&self.root)
+                }
+            });
+            let now = in_parallel(&before, |(path, _)| Stat::of(&self.base.join(path)));
+            (listed.join().unwrap_or_default(), now)
+        });
+        let mut found = Vec::new();
+        let mut add = |path: &Path, was| found.push((self.base.join(path), self.before(look.at, was)));
+        let mut from_git = Vec::new();
+        for ((path, (stat, source)), now) in before.into_iter().zip(now) {
+            if now.as_ref() == Some(stat) {
+                continue;
+            }
+            match source {
+                Source::Git(object) => from_git.push((path.as_path(), stat, now, object.as_ref())),
+                Source::Copy(copy) => {
+                    if !self.copies.read(*copy).is_ok_and(|bytes| self.still(path, stat, now.as_ref(), &bytes)) {
+                        add(path, Was::File { copy: *copy, mode: stat.mode });
+                    }
+                }
+                Source::Link(target) => {
+                    if fs::read_link(self.base.join(path)).ok().as_ref() != Some(target) {
+                        add(path, Was::Link(target.clone()));
+                    }
+                }
+                Source::Unkept(why) => {
+                    if !now.is_some_and(|now| now.looks_like(stat)) {
+                        add(path, Was::Unkept(why.clone()));
+                    }
+                }
+            }
+        }
+        let wanted: Vec<_> = from_git.iter().map(|(path, stat, _, object)| (*path, *object, stat.len)).collect();
+        objects(&self.root, &wanted, |i, bytes| {
+            let (path, stat, now, _) = &from_git[i];
+            let was = match bytes.map(|bytes| (self.still(path, stat, now.as_ref(), &bytes), self.copies.add(&bytes))) {
+                Some((true, _)) => return,
+                Some((false, Ok(copy))) => Was::File { copy, mode: stat.mode },
+                Some((false, Err(e))) => Was::Unkept(e.to_string()),
+                None => Was::Unkept("Git does not give it back as it was".into()),
+            };
+            add(path, was);
+        });
+        let Some(listed) = listed else {
+            add(Path::new(""), Was::Unkept("the files a command made here: they could not be listed after it".into()));
+            return found;
+        };
+        let new: Vec<PathBuf> = listed.into_iter().filter(|path| !look.files.contains_key(path)).collect();
+        if new.is_empty() {
+            return found;
+        }
+        // (Only a file made since, or one kept under another name, is removed on rewind: any other may be the only
+        // copy there is, moved here from outside the project or not ignored any more.)
+        let kept: HashSet<_> =
+            look.files.values().filter(|(_, s)| !matches!(s, Source::Unkept(_))).map(|(stat, _)| stat.id).collect();
+        let made = |path: &Path| {
+            let born = fs::symlink_metadata(path).and_then(|meta| meta.created());
+            born.is_ok_and(|born| born + TICK >= look.began)
+        };
+        let folders: HashSet<&Path> = look.files.keys().flat_map(|path| path.ancestors().skip(1)).collect();
+        let mut new_folders = HashSet::new();
+        for path in &new {
+            let full = self.base.join(path);
+            let Some(stat) = Stat::of(&full) else { continue };
+            if !made(&full) && !kept.contains(&stat.id) {
+                add(
+                    path,
+                    Was::Unkept("not made by the command: moved here, or ignored before it; left as it is".into()),
+                );
+                continue;
+            }
+            add(path, Was::Absent);
+            new_folders.extend(path.ancestors().skip(1).filter(|folder| !folders.contains(folder)));
+        }
+        for folder in new_folders.into_iter().filter(|folder| made(&self.base.join(folder))) {
+            add(folder, Was::NoFolder);
+        }
+        found
+    }
+
+    /// Whether the file is as it was after all (only touched): read, when nothing else tells.
+    fn still(&self, path: &Path, before: &Stat, now: Option<&Stat>, bytes: &[u8]) -> bool {
+        now.is_some_and(|now| (now.link, now.len, now.mode) == (before.link, before.len, before.mode))
+            && fs::read(self.base.join(path)).is_ok_and(|now| now == bytes)
+    }
+}
+
+/// Whether a file of the project is one to look at: not of the folders no tool writes.
+fn looked_at(path: &Path) -> bool {
+    !control_path(&path.to_string_lossy())
+}
+
+/// What a Git command that only reads says; none when it fails.
+fn git(root: &Path, args: &[&str]) -> Option<Vec<u8>> {
+    let out = git_command(root, args).stdin(Stdio::null()).output().ok()?;
+    out.status.success().then_some(out.stdout)
+}
+
+fn git_command(root: &Path, args: &[&str]) -> Command {
+    let mut command = Command::new("git");
+    command.arg("-C").arg(root).args(args).stderr(Stdio::null());
+    // (Not even the times in the index are written anew, and nobody is asked for a password.)
+    command.env("GIT_OPTIONAL_LOCKS", "0").env("GIT_TERMINAL_PROMPT", "0");
+    command
+}
+
+/// The paths Git lists, ended by NUL.
+fn names(out: &[u8]) -> impl Iterator<Item = PathBuf> {
+    out.split(|b| *b == 0).filter(|name| !name.is_empty()).map(path_of)
+}
+
+fn path_of(name: &[u8]) -> PathBuf {
+    #[cfg(unix)]
+    let name: OsString = std::os::unix::ffi::OsStringExt::from_vec(name.to_vec());
+    #[cfg(not(unix))]
+    let name: OsString = String::from_utf8_lossy(name).into_owned().into();
+    PathBuf::from(name)
+}
+
+/// The files Git tracks or would add, each with its object when Git has it as it is now; none outside Git.
+fn in_git(root: &Path) -> Option<Vec<(PathBuf, Option<Box<str>>)>> {
+    let (tracked, others, changed) = std::thread::scope(|scope| {
+        let tracked = scope.spawn(|| git(root, &["ls-files", "-z", "--stage", "-v"]));
+        let others = scope.spawn(|| git(root, &["ls-files", "-z", "--others", "--exclude-standard"]));
+        let changed = git(root, &["diff-files", "-z", "--name-only", "--relative"]);
+        (tracked.join().ok().flatten(), others.join().ok().flatten(), changed)
+    });
+    let (tracked, others, changed) = (tracked?, others?, changed?);
+    let changed: HashSet<PathBuf> = names(&changed).collect();
+    let mut files = HashMap::new();
+    // (`H 100644 <object> 0<tab><path>`. Another letter than H: a file Git was told not to look at, or in conflict.)
+    for line in tracked.split(|b| *b == 0) {
+        let Some(tab) = line.iter().position(|b| *b == b'\t') else { continue };
+        let (path, about) = (path_of(&line[tab + 1..]), String::from_utf8_lossy(&line[..tab]));
+        let about: Vec<&str> = about.split(' ').collect();
+        let [tag, _, object, stage] = about[..] else { continue };
+        let clean = tag == "H" && stage == "0" && !line.contains(&b'\n') && !changed.contains(&path);
+        files.insert(path, clean.then(|| object.into()));
+    }
+    files.extend(names(&others).map(|path| (path, None)));
+    Some(files.into_iter().filter(|(path, _)| looked_at(path)).collect())
+}
+
+/// The files under `root`, with no Git to list them; none when there are too many.
+fn walk(root: &Path) -> Option<Vec<PathBuf>> {
+    let (mut files, mut folders) = (Vec::new(), vec![PathBuf::new()]);
+    while let Some(folder) = folders.pop() {
+        let Ok(entries) = fs::read_dir(root.join(&folder)) else { continue };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let path = folder.join(&name);
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                let name = name.to_string_lossy();
+                if !name.starts_with('.') && !NOT_WALKED.contains(&name.as_ref()) {
+                    folders.push(path);
+                }
+            } else {
+                files.push(path);
+            }
+        }
+        if files.len() > MOST_WALKED {
+            return None;
+        }
+    }
+    Some(files)
+}
+
+/// Gives `each` the bytes of each file (its path, its object, its length in the project), by its place in `wanted`;
+/// none for one Git does not give with that length.
+fn objects(root: &Path, wanted: &[(&Path, &str, u64)], mut each: impl FnMut(usize, Option<Vec<u8>>)) {
+    if wanted.is_empty() {
+        return;
+    }
+    // (Git finds a path's filters, as for line ends, by its name from the repository's root.)
+    let prefix = git(root, &["rev-parse", "--show-prefix"]).unwrap_or_default();
+    let prefix = path_of(prefix.strip_suffix(b"\n").unwrap_or(&prefix));
+    let mut next = 0;
+    while next < wanted.len() {
+        let mut command = git_command(root, &["cat-file", "--batch", "--filters", "--buffer"]);
+        let Ok(mut child) = command.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn() else {
+            (next..wanted.len()).for_each(|i| each(i, None));
+            return;
+        };
+        let (mut to, from) = (child.stdin.take().expect("piped"), child.stdout.take().expect("piped"));
+        let mut from = BufReader::new(from);
+        std::thread::scope(|scope| {
+            let (rest, prefix) = (&wanted[next..], &prefix);
+            scope.spawn(move || {
+                let mut asked = Vec::new();
+                for (path, object, _) in rest {
+                    asked.extend_from_slice(object.as_bytes());
+                    asked.push(b' ');
+                    asked.extend_from_slice(prefix.join(path).as_os_str().as_encoded_bytes());
+                    asked.push(b'\n');
+                }
+                let _ = to.write_all(&asked);
+            });
+            // (The length Git says is that before its filters: the file's own is what is read. When Git gives
+            // another, where the next one begins is not known, and Git is asked again from there.)
+            for (_, object, len) in rest {
+                let mut said = String::new();
+                let there = from.read_line(&mut said).is_ok() && said.starts_with(&format!("{object} blob "));
+                let mut bytes = vec![0; *len as usize + 1];
+                let whole = there && from.read_exact(&mut bytes).is_ok() && bytes.pop() == Some(b'\n');
+                each(next, whole.then_some(bytes));
+                next += 1;
+                if !whole {
+                    break;
+                }
+            }
+            let _ = child.kill();
+        });
+        let _ = child.wait();
+    }
+}
+
+/// `work` on each item, on as many threads as help, the results in order.
+fn in_parallel<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(8)).min(items.len() / 64 + 1);
+    let work = &work;
+    std::thread::scope(|scope| {
+        let parts: Vec<_> = items
+            .chunks(items.len().div_ceil(threads).max(1))
+            .map(|part| scope.spawn(move || part.iter().map(work).collect::<Vec<R>>()))
+            .collect();
+        parts.into_iter().flat_map(|part| part.join().expect("a file is looked at without a panic")).collect()
+    })
+}
+
+/// What putting files back came to.
+#[derive(Default)]
+pub struct PutBack {
+    /// How many files are as they were.
+    pub files: usize,
+    /// What went wrong, to be tried again.
+    pub failed: Vec<String>,
+    /// What there is no copy of, and the commands still running: nothing to try again.
+    pub unkept: Vec<String>,
+}
+
+impl Turn {
+    pub fn is_empty(&self) -> bool {
+        lock(&self.0).files.is_empty()
+    }
+
+    /// Adds what a command changed up to now.
+    fn settle(&self, (project, look): &(Project, Look)) {
+        let changed = project.changed_since(look);
+        let mut record = lock(&self.0);
+        for (path, before) in changed {
+            record.add(path, before);
+        }
+    }
+}
+
+/// The files of these turns, the earliest first, as they were before the first that changed them.
+pub fn put_back(turns: &[Arc<Turn>]) -> PutBack {
+    let (mut done, mut earliest) = (PutBack::default(), BTreeMap::new());
+    for turn in turns {
+        let running = lock(&turn.0).running.clone();
+        for watch in running {
+            turn.settle(&watch);
+            done.unkept.push(format!("what `{}`, still running, changes from now on", watch.1.command));
+        }
+        for (path, before) in &lock(&turn.0).files {
+            earliest.entry(path.clone()).or_insert_with(|| before.clone());
+        }
+    }
+    // (What was not there goes first, a folder after what is in it: a file may have to take its place.)
+    let mut restored = HashSet::new();
+    let absent = |before: &Before| matches!(before.was, Was::Absent | Was::NoFolder);
+    let removed = earliest.iter().rev().filter(|(_, before)| absent(before));
+    for (path, before) in removed.chain(earliest.iter().filter(|(_, before)| !absent(before))) {
+        match before.restore(path) {
+            Ok(()) => {
+                done.files += usize::from(!matches!(before.was, Was::NoFolder | Was::Unkept(_)));
+                restored.insert(path.clone());
+            }
+            Err(e) => done.failed.push(format!("{}: {e}", path.display())),
+        }
+    }
+    let unkept = earliest.iter().filter_map(|(path, before)| match &before.was {
+        Was::Unkept(why) => Some(format!("{} ({why})", path.display())),
+        _ => None,
+    });
+    done.unkept.extend(unkept);
+    // (What could not be put back stays in every turn, to be tried again; and what has no copy, to be said again.)
+    for turn in turns {
+        lock(&turn.0).files.retain(|path, before| {
+            !restored.contains(path) || (!done.failed.is_empty() && matches!(before.was, Was::Unkept(_)))
+        });
+    }
+    done
+}
+
+/// The first of `what`, and how many more there are.
+pub fn listed(what: &[String]) -> String {
+    let more = what.len().saturating_sub(MOST_NAMED);
+    let mut said = what[..what.len() - more].join("; ");
+    if more > 0 {
+        said.push_str(&format!("; and {more} more"));
+    }
+    said
+}
+
+impl Before {
+    fn restore(&self, path: &Path) -> io::Result<()> {
+        let gone = |done: io::Result<()>| match done {
+            Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => Ok(()),
+            done => done,
+        };
+        match &self.was {
+            Was::Absent => gone(fs::remove_file(path)),
+            Was::NoFolder => {
+                // (Not empty: something else is in it now.)
+                let _ = fs::remove_dir(path);
+                Ok(())
+            }
+            Was::Unkept(_) => Ok(()),
+            Was::Link(target) => {
+                if fs::read_link(path).is_ok_and(|now| now == *target) {
+                    return Ok(());
+                }
+                make_way(path)?;
+                gone(fs::remove_file(path))?;
+                link(target, path)
+            }
+            Was::File { copy, mode } => self.write(path, &self.copies.read(*copy)?, *mode),
+        }
+    }
+
+    /// All or nothing: written beside it, then given its name.
+    fn write(&self, path: &Path, bytes: &[u8], mode: u32) -> io::Result<()> {
+        let now = fs::symlink_metadata(path).ok().filter(Metadata::is_file);
+        let mode = match &now {
+            // (A file this process may not write is refused, as an edit of it is.)
+            Some(meta) if !self.by_command => {
+                drop(fs::OpenOptions::new().write(true).open(path)?);
+                self::mode(meta)
+            }
+            _ => mode,
+        };
+        let dir = make_way(path)?;
+        let mut staged = tempfile::Builder::new().prefix(".kleene-").suffix(".tmp").tempfile_in(dir)?;
+        staged.write_all(bytes)?;
+        staged.flush()?;
+        let mut permissions = fs::metadata(staged.path())?.permissions();
+        #[cfg(unix)]
+        std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, mode);
+        #[cfg(not(unix))]
+        permissions.set_readonly(mode != 0);
+        fs::set_permissions(staged.path(), permissions)?;
+        staged.persist(path).map(drop).map_err(|e| e.error)
+    }
+}
+
+/// The folder `path` is to be in, made if it is gone; an empty folder in the place of `path` itself is removed.
+fn make_way(path: &Path) -> io::Result<&Path> {
+    let dir = path.parent().unwrap_or(Path::new("."));
+    fs::create_dir_all(dir)?;
+    if fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir()) {
+        fs::remove_dir(path)?;
+    }
+    Ok(dir)
+}
+
+fn link(target: &Path, path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    return std::os::unix::fs::symlink(target, path);
+    #[cfg(windows)]
+    return std::os::windows::fs::symlink_file(target, path);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run(root: &Path, command: &str) {
+        let done = crate::process::shell(command, root).output().unwrap();
+        assert!(done.status.success(), "{command}: {}", String::from_utf8_lossy(&done.stderr));
+    }
+
+    /// A folder with these files, watched; in a Git repository that has them committed when `git`.
+    fn project(git: bool, files: &[(&str, &[u8])]) -> (tempfile::TempDir, Touched) {
+        let tmp = tempfile::tempdir().unwrap();
+        for (name, bytes) in files {
+            fs::create_dir_all(tmp.path().join(name).parent().unwrap()).unwrap();
+            fs::write(tmp.path().join(name), bytes).unwrap();
+        }
+        if git {
+            run(tmp.path(), "git init -q . && git config user.name a && git config user.email a@b");
+            run(tmp.path(), "git config core.autocrlf false && git add -A && git commit -qm one");
+        }
+        let touched = Touched::default();
+        touched.watch(tmp.path());
+        (tmp, touched)
+    }
+
+    /// The command as `shell` runs it, in a turn of its own.
+    fn turn(touched: &Touched, root: &Path, command: &str) -> Arc<Turn> {
+        let watch = touched.before_command(command);
+        run(root, command);
+        drop(watch);
+        touched.take()
+    }
+
+    fn undone(turn: &Arc<Turn>) -> PutBack {
+        let done = put_back(std::slice::from_ref(turn));
+        assert!(done.failed.is_empty(), "{:?}", done.failed);
+        done
+    }
+
+    #[test]
+    fn what_a_command_changed_made_removed_and_renamed_is_put_back_in_git_and_outside() {
+        for git in [true, false] {
+            let binary: &[u8] = &[0, 159, 146, 150, b'\n', 255];
+            let files: &[(&str, &[u8])] =
+                &[("a.bin", binary), ("gone/b", b"b"), ("c", b"c"), ("d", b"same"), ("f", b"file"), ("g/h", b"h")];
+            let (tmp, touched) = project(git, files);
+            let root = tmp.path();
+            // (Not committed: copied, not read from Git.)
+            fs::write(root.join("new"), binary).unwrap();
+            let command = "echo x >> a.bin; rm -r gone; mv c c2; echo x >> c2; touch d; echo y > new; mkdir -p m/n; \
+                           echo z > m/n/o; rm f; mkdir f; echo in > f/in; mv g g2";
+            let done = undone(&turn(&touched, root, command));
+            assert!(done.unkept.is_empty(), "git: {git}: {:?}", done.unkept);
+            for (name, bytes) in files {
+                assert_eq!(fs::read(root.join(name)).unwrap(), *bytes, "{name}, git: {git}");
+            }
+            assert_eq!(fs::read(root.join("new")).unwrap(), binary);
+            assert!(!root.join("c2").exists() && !root.join("m").exists() && !root.join("g2/h").exists());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn permissions_and_links_come_back_as_they_were() {
+        use std::os::unix::fs::PermissionsExt as _;
+        for git in [true, false] {
+            let (tmp, touched) = project(git, &[("run.sh", b"#!/bin/sh\n"), ("plain", b"plain"), ("locked", b"l")]);
+            let root = tmp.path();
+            let set =
+                |name: &str, mode| fs::set_permissions(root.join(name), fs::Permissions::from_mode(mode)).unwrap();
+            set("run.sh", 0o755);
+            set("locked", 0o444);
+            link(Path::new("plain"), &root.join("link")).unwrap();
+            let command = "rm run.sh; chmod +x plain; rm link; ln -s run.sh link; chmod u+w locked; echo x > locked; \
+                           chmod 400 locked";
+            undone(&turn(&touched, root, command));
+            let mode = |name: &str| super::mode(&fs::symlink_metadata(root.join(name)).unwrap());
+            assert_eq!((mode("run.sh"), mode("plain") & 0o111, mode("locked")), (0o755, 0, 0o444), "git: {git}");
+            assert_eq!(fs::read_link(root.join("link")).unwrap(), Path::new("plain"));
+            assert_eq!(fs::read(root.join("locked")).unwrap(), b"l");
+        }
+    }
+
+    #[test]
+    fn git_itself_stays_as_the_commands_left_it() {
+        let (tmp, touched) = project(true, &[("a", b"one\n"), ("sub/b", b"b\n")]);
+        let root = tmp.path();
+        let state = || {
+            let mut state = Vec::new();
+            let mut folders = vec![root.join(".git")];
+            while let Some(folder) = folders.pop() {
+                for entry in fs::read_dir(folder).unwrap().flatten() {
+                    let (path, meta) = (entry.path(), entry.metadata().unwrap());
+                    if meta.is_dir() {
+                        folders.push(path);
+                    } else {
+                        state.push((path.clone(), meta.modified().unwrap(), fs::read(path).unwrap()));
+                    }
+                }
+            }
+            state.sort();
+            state
+        };
+        // (A file changed and not committed: what Git has of it is not the file.)
+        fs::write(root.join("a"), "mine\n").unwrap();
+        let before = state();
+        undone(&turn(&touched, root, "echo x > a; echo x > sub/b; echo x > c"));
+        assert!(state() == before, "not an object written, not a time in the index");
+        assert_eq!(fs::read(root.join("a")).unwrap(), b"mine\n");
+
+        let committed = turn(&touched, root, "echo two > a; git add -A; git commit -qm two; git checkout -qb other");
+        let before = state();
+        undone(&committed);
+        assert!(state() == before, "the commit and the branch stay");
+        assert_eq!(fs::read(root.join("a")).unwrap(), b"mine\n");
+        undone(&turn(&touched, root, "git checkout -q -f HEAD~1"));
+        assert_eq!(fs::read(root.join("a")).unwrap(), b"mine\n");
+    }
+
+    #[test]
+    fn what_could_not_be_kept_is_said_and_never_removed() {
+        let (tmp, touched) = project(true, &[(".gitignore", b"secret\nout/\n"), ("a", b"a")]);
+        let (root, elsewhere) = (tmp.path(), tempfile::tempdir().unwrap());
+        File::create(root.join("large")).unwrap().set_len(LARGEST + 1).unwrap();
+        fs::write(root.join("secret"), "the only copy").unwrap();
+        let photo = elsewhere.path().join("photo");
+        fs::write(&photo, "the only copy").unwrap();
+        std::thread::sleep(TICK * 2);
+        let photo = photo.to_string_lossy().replace('\\', "/");
+        let command = format!("echo x >> large; echo > .gitignore; mv '{photo}' photo; echo x > a");
+        let done = undone(&turn(&touched, root, &command));
+        for (name, why) in [("large", "larger than 10 MB"), ("photo", "moved here"), ("secret", "ignored before it")] {
+            let said = done.unkept.iter().any(|one| one.contains(name) && one.contains(why));
+            assert!(said, "{name}: {:?}", done.unkept);
+        }
+        for name in ["secret", "photo"] {
+            assert_eq!(fs::read(root.join(name)).unwrap(), b"the only copy");
+        }
+        assert_eq!(fs::read(root.join("a")).unwrap(), b"a");
+        let many: Vec<String> = (0..12).map(|n| n.to_string()).collect();
+        assert!(listed(&many).ends_with("9; and 2 more"));
+    }
+
+    #[test]
+    fn a_file_git_does_not_tell_the_changes_of_is_copied_and_one_it_filters_comes_back_filtered() {
+        let files: &[(&str, &[u8])] = &[
+            (".gitattributes", b"*.txt text eol=crlf\n"),
+            ("sub/hidden", b"committed"),
+            ("sub/crlf.txt", b"a\r\nb\r\n"),
+            ("sub/more.txt", b"c\r\n"),
+        ];
+        let (tmp, touched) = project(true, files);
+        let root = tmp.path().join("sub");
+        run(&root, "git update-index --assume-unchanged hidden");
+        fs::write(root.join("hidden"), "mine only").unwrap();
+        // (The project is a folder inside the repository.)
+        touched.watch(&root);
+        let done = undone(&turn(&touched, &root, "echo x > crlf.txt; rm more.txt; echo x > hidden"));
+        assert_eq!((done.files, done.unkept.len()), (3, 0), "{:?}", done.unkept);
+        let read = |name: &str| fs::read(root.join(name)).unwrap();
+        assert_eq!((read("crlf.txt"), read("more.txt")), (b"a\r\nb\r\n".to_vec(), b"c\r\n".to_vec()));
+        assert_eq!(read("hidden"), b"mine only");
+    }
+
+    #[test]
+    fn a_command_that_ends_after_its_turn_on_another_thread_is_still_of_that_turn() {
+        let (tmp, touched) = project(false, &[("a", b"a"), ("b", b"b")]);
+        let root = tmp.path().to_path_buf();
+        let watch = touched.before_command("make").unwrap();
+        fs::write(root.join("a"), "first").unwrap();
+        let first = touched.take();
+        // (A tool changes the file in the next turn, the command still at work.)
+        let change = touched.before_change(&root.join("a"));
+        fs::write(root.join("a"), "second").unwrap();
+        touched.keep(change);
+        assert_eq!(undone(&touched.take()).unkept.len(), 0);
+        assert_eq!(fs::read(root.join("a")).unwrap(), b"first");
+        // (Rewound while it runs: what it did so far, and that it goes on is said.)
+        let done = undone(&first);
+        assert!(done.files == 1 && done.unkept[0].contains("`make`, still running"), "{:?}", done.unkept);
+        assert_eq!(fs::read(root.join("a")).unwrap(), b"a");
+        let late = root.join("b");
+        let end = move || {
+            fs::write(late, "late").unwrap();
+            drop(watch);
+        };
+        std::thread::spawn(end).join().unwrap();
+        assert!(touched.take().is_empty());
+        assert_eq!(undone(&first).unkept.len(), 0);
+        assert_eq!(fs::read(root.join("b")).unwrap(), b"b");
+    }
+
+    #[test]
+    fn a_file_the_command_left_as_it_was_is_not_put_back_over_the_person_s_work() {
+        for git in [true, false] {
+            let (tmp, touched) = project(git, &[("a", b"a"), ("b", b"b")]);
+            let turn = turn(&touched, tmp.path(), "touch a; cp b c; mv c b; echo x > d");
+            for name in ["a", "b"] {
+                fs::write(tmp.path().join(name), "mine").unwrap();
+            }
+            assert_eq!(undone(&turn).files, 1, "only d");
+            for name in ["a", "b"] {
+                assert_eq!(fs::read(tmp.path().join(name)).unwrap(), b"mine", "{name}, git: {git}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_command_that_only_reads_is_not_looked_around_for_nor_one_of_an_agent_not_rewound() {
+        let (_tmp, touched) = project(false, &[("a", b"a")]);
+        assert!(touched.before_command("grep -r a . | head").is_none());
+        assert!(touched.before_command("make").is_some());
+        assert!(Touched::default().before_command("make").is_none());
+    }
+
+    #[test]
+    fn a_folder_with_too_many_files_is_not_looked_through_again_and_that_is_said() {
+        let (tmp, touched) = project(false, &[("a", b"a")]);
+        touched.look_ahead();
+        touched.project().unwrap().copies.too_many.store(true, Ordering::Relaxed);
+        let turn = turn(&touched, tmp.path(), "echo x > a");
+        assert!(undone(&turn).unkept[0].contains("what commands changed here"));
+        touched.watch(Path::new(&crate::home().unwrap()));
+        assert!(touched.before_command("make").is_none(), "the home folder");
+    }
+}

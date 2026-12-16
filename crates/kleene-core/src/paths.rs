@@ -63,7 +63,7 @@ fn in_worktree(root: &Path, path: &str) -> Option<(String, PathBuf)> {
 
 /// `full` with its links and `..` resolved, through the deepest part that
 /// exists: a new file's path resolves through its folder.
-fn resolve_existing(full: &Path) -> Option<PathBuf> {
+pub(crate) fn resolve_existing(full: &Path) -> Option<PathBuf> {
     let mut probe = full.to_path_buf();
     let mut rest = Vec::new();
     while fs::symlink_metadata(&probe).is_err() {

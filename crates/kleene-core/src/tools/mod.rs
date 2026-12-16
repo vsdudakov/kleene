@@ -25,6 +25,7 @@ use crate::budget::Budget;
 use crate::frontend::Frontend;
 use crate::interrupt::Interrupt;
 use crate::model::Effort;
+use crate::touched::Touched;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -180,16 +181,15 @@ pub struct Toolbox {
     tools: Vec<Box<dyn Tool>>,
     /// The servers whose tools the model is offered: those it loaded, or called a tool of.
     loaded: BTreeSet<String>,
-    /// Each file a tool changed since this was last taken, as it was before (`None`: it was not there): what
-    /// `/rewind` puts back.
-    pub touched: BTreeMap<String, Option<String>>,
+    /// The files the tools change, as they were before: what `/rewind` puts back.
+    pub touched: Touched,
     /// The turn began in plan mode: [`plan::PresentPlan`] is offered.
     pub planning: bool,
 }
 
 impl Toolbox {
     pub fn new(tools: Vec<Box<dyn Tool>>) -> Toolbox {
-        Toolbox { tools, loaded: BTreeSet::new(), touched: BTreeMap::new(), planning: false }
+        Toolbox { tools, loaded: BTreeSet::new(), touched: Touched::default(), planning: false }
     }
 
     /// The servers the conversation already worked with (a conversation taken up again): loaded.
@@ -321,18 +321,12 @@ impl Toolbox {
         // (The file as it was, when it can be read whole or is not there; kept only when the change was made.)
         // (The path as the file tools take it: relative to the project, or a full path inside it.)
         let before = match spec.subject.as_deref().map(|key| files::writable(&place.root, text(args, key))) {
-            Some(Ok((_, full))) if spec.effect == Effect::Change => match std::fs::read_to_string(&full) {
-                Ok(text) => Some((full.to_string_lossy().into_owned(), Some(text))),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some((full.to_string_lossy().into_owned(), None)),
-                Err(_) => None,
-            },
+            Some(Ok((_, full))) if spec.effect == Effect::Change => self.touched.before_change(&full),
             _ => None,
         };
         let mut outcome = self.tools[i].call(args, place, frontend);
-        if outcome.ok
-            && let Some((path, text)) = before
-        {
-            self.touched.entry(path).or_insert(text);
+        if outcome.ok {
+            self.touched.keep(before);
         }
         outcome.for_model = place.budget.clip(&outcome.for_model, "a narrower call");
         outcome

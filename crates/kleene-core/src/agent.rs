@@ -86,6 +86,7 @@ impl Agent {
             conversation.push_user(message);
         }
         self.place.request = message.to_string();
+        self.tools.touched.look_ahead();
         let mut turn = turn;
         self.choose(conversation, frontend, &mut turn);
         let (status, stop, reason) = self.work(conversation, frontend, &mut turn);
@@ -508,7 +509,7 @@ mod tests {
             effort: Effort::Medium,
             max_tokens: 1000,
             replay_reasoning: false,
-            tools: Toolbox::new(vec![Box::new(Read), Box::new(Write), Box::new(Shell { sandbox: None })]),
+            tools: Toolbox::new(vec![Box::new(Read), Box::new(Write), Box::new(Shell::default())]),
             place: Place {
                 root: root.into(),
                 interrupt: Interrupt::default(),

@@ -11,6 +11,7 @@
 //!    - [`paths`]: whether a path a model names is inside the project.
 //! 2. [`model`]: asking a model: Claude Code, Codex, or an OpenAI-compatible endpoint.
 //! 3. [`tools`]: what the agent can do, each tool an object of the one interface [`tools::Tool`].
+//!    [`touched`]: the files they changed, as they were before.
 //! 4. [`events`]: the words between the core and a frontend; [`frontend`]: what the core needs of one.
 //! 5. [`gate`]: whether a tool call may run.
 //! 6. [`mcp`]: the tools of other programs (the person's servers, the browser, the artist's tools).
@@ -52,6 +53,7 @@ pub mod sessions;
 pub mod skills;
 pub mod subagents;
 pub mod tools;
+pub mod touched;
 pub mod trouble;
 
 pub use interrupt::Interrupt;

@@ -5,6 +5,7 @@ use crate::background::{Background, GO_ON, Waiting};
 use crate::frontend::Frontend;
 use crate::process;
 use crate::sandbox::Sandbox;
+use crate::touched::Touched;
 use serde_json::{Value, json};
 use std::time::Duration;
 
@@ -14,8 +15,11 @@ const USUAL: Duration = Duration::from_secs(120);
 const LONGEST: Duration = Duration::from_secs(600);
 
 /// The shell, in the OS sandbox when the person asked for one.
+#[derive(Default)]
 pub struct Shell {
     pub sandbox: Option<Sandbox>,
+    /// The turn's files, as its agent's [`super::Toolbox`] keeps them.
+    pub touched: Touched,
 }
 
 impl Tool for Shell {
@@ -25,8 +29,7 @@ impl Tool for Shell {
             label: "Shell".into(),
             description:
                 "Run a shell command in the project's folder: git, a build, a test, a program. Not for files: \
-                          read one with `read`, change it with `edit`, create it with `write` (a file changed through \
-                          the shell is one the person cannot rewind). `timeout` is in seconds (at most 600)."
+                          read one with `read`, change it with `edit`, create it with `write`. `timeout` is in seconds (at most 600)."
                     .into(),
             parameters: object(json!({"command": {"type": "string"}, "timeout": {"type": "integer"}}), &["command"]),
             effect: Effect::Execute,
@@ -52,6 +55,8 @@ impl Tool for Shell {
             Some(sandbox) => sandbox.shell(&piped, &place.root),
             None => process::shell(&piped, &place.root),
         };
+        // (For `/rewind`: what the command changed is looked for when this is dropped, once the command has ended.)
+        let watch = self.touched.before_command(command);
         let waiting = place.background.as_ref().map(Background::wait);
         let sent = || waiting.as_ref().is_some_and(Waiting::sent);
         let ran = process::start(cmd)
@@ -60,7 +65,7 @@ impl Tool for Shell {
             (Ok((Some(out), _)), _) => out,
             (Ok((None, running)), Some(background)) => {
                 let said = running.said();
-                let id = background.keep(&self.spec().title(args), running);
+                let id = background.keep(&self.spec().title(args), running, watch);
                 let so_far = if said.trim().is_empty() { "nothing yet" } else { said.trim_end() };
                 return Outcome::done(
                     format!(
@@ -73,6 +78,7 @@ impl Tool for Shell {
             (Ok((None, _)), None) => unreachable!("only the person's key lets it go, and that needs a background"),
             (Err(e), _) => return Outcome::failed(format!("Could not run it: {e}")),
         };
+        drop(watch);
         let body = out.text.trim_end();
         // (141: a command was stopped because the one reading from it had read what it needed, as `head` does.
         // Not a failure of the work, unless a command joined to it by `&&` was skipped for it.)
@@ -142,7 +148,7 @@ mod tests {
             request: String::new(),
             background: None,
         };
-        let mut shell = Shell { sandbox: None };
+        let mut shell = Shell::default();
         let ok = shell.call(&json!({"command": "echo hi > a.txt && cat a.txt"}), &place, &crate::frontend::Nobody);
         assert!(ok.ok && ok.for_model.starts_with("hi\n"), "{}", ok.for_model);
         assert!(!shell.call(&json!({"command": "exit 3"}), &place, &crate::frontend::Nobody).ok);
@@ -170,7 +176,7 @@ mod tests {
             request: String::new(),
             background: None,
         };
-        let mut shell = Shell { sandbox: None };
+        let mut shell = Shell::default();
         let mut run = |command: &str| shell.call(&json!({ "command": command }), &place, &crate::frontend::Nobody);
         assert!(run("printf 'a\\nb\\n' | grep a | wc -l").ok);
         // (A shell without `pipefail`, as dash, runs the command as it is: the status is the pipe's last.)

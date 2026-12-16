@@ -27,7 +27,7 @@ use crate::sandbox::Sandbox;
 use crate::sessions::{self, SessionInfo};
 use crate::subagents::Subagent;
 use crate::tools::{self, Place, Tool, Toolbox};
-use std::collections::BTreeMap;
+use crate::touched::{self, Touched};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -103,8 +103,8 @@ struct Past {
     said: String,
     /// The conversation's length before it.
     messages: usize,
-    /// The files it changed (each its full path), as they were before it (`None`: not there).
-    touched: BTreeMap<String, Option<String>>,
+    /// The files it changed, as they were before it.
+    touched: Arc<touched::Turn>,
 }
 
 impl Chat {
@@ -174,6 +174,10 @@ impl Chat {
         let mut agent = make_agent(&self.setup, &self.permissions, tools);
         agent.ends_turns = true;
         agent.place.background = Some(self.background.clone());
+        // (Not for `kleene run`, which ends with its answer, nor for background agents: nobody rewinds their turns.)
+        if !self.setup.alone {
+            agent.tools.touched.watch(&self.setup.root);
+        }
         agent
     }
 
@@ -186,7 +190,7 @@ impl Chat {
         let words = crate::subagents::noted(self.agents.kinds(), text);
         let result = self.agent.turn(&mut self.conversation, &words, self.frontend.as_ref());
         self.ready();
-        let touched = std::mem::take(&mut self.agent.tools.touched);
+        let touched = self.agent.tools.touched.take();
         self.past.push(Past { said: text.into(), messages, touched });
         self.keep(text, &result);
         result
@@ -252,30 +256,15 @@ impl Chat {
         if turn >= self.past.len() {
             return Err(format!("There is no turn {}: this conversation has {}.", turn + 1, self.past.len()));
         }
-        let (mut failed, mut restored) = (Vec::new(), std::collections::BTreeSet::new());
+        let mut done = touched::PutBack::default();
         if code {
-            // (Each file once, as it was before the first of these turns changed it; what could not be put back
-            // stays in every turn, to be tried again.)
-            let mut earliest: BTreeMap<&String, &Option<String>> = BTreeMap::new();
-            for past in &self.past[turn..] {
-                for (path, before) in &past.touched {
-                    earliest.entry(path).or_insert(before);
-                }
-            }
-            for (path, before) in earliest {
-                match tools::files::put_back(std::path::Path::new(path), before.as_deref()) {
-                    Ok(()) => drop(restored.insert(path.clone())),
-                    Err(e) => failed.push(format!("{path}: {e}")),
-                }
-            }
-            for past in &mut self.past[turn..] {
-                past.touched.retain(|path, _| !restored.contains(path));
-            }
+            let turns: Vec<_> = self.past[turn..].iter().map(|past| Arc::clone(&past.touched)).collect();
+            done = touched::put_back(&turns);
         }
-        if !failed.is_empty() {
+        if !done.failed.is_empty() {
             return Err(format!(
                 "Not put back: {}. The conversation is as it was; /rewind {} again once that is fixed.",
-                failed.join("; "),
+                done.failed.join("; "),
                 turn + 1
             ));
         }
@@ -286,12 +275,15 @@ impl Chat {
         }
         let mut said = format!("Back to before turn {}", turn + 1);
         if code {
-            said.push_str(&format!(": {} file(s) as they were", restored.len()));
+            said.push_str(&format!(": {} file(s) as they were", done.files));
         }
         if chat {
             said.push_str(", and the conversation");
         }
         said.push('.');
+        if !done.unkept.is_empty() {
+            said.push_str(&format!("\nNot put back: {}.", touched::listed(&done.unkept)));
+        }
         Ok(said)
     }
 
@@ -389,7 +381,7 @@ impl Chat {
         // (A turn of its own for /rewind: going back to before it takes its report out of the conversation. The
         // files its agents changed are theirs, as a background agent's are.)
         let messages = self.conversation.messages().len();
-        self.past.push(Past { said: said.to_string(), messages, touched: BTreeMap::new() });
+        self.past.push(Past { said: said.to_string(), messages, touched: Arc::default() });
         self.conversation.push_user(&format!("{said}\n\n{heading}\n\n{report}"));
         if self.kept.title.is_empty() {
             self.kept.title = sessions::title_of(said);
@@ -472,13 +464,14 @@ fn open_model(setup: &Setup) -> (Arc<dyn Model>, u32, bool) {
 
 /// An agent with the core's tools and `more`.
 fn make_agent(setup: &Setup, permissions: &Arc<Mutex<Permissions>>, more: Vec<Box<dyn Tool>>) -> Agent {
+    let touched = Touched::default();
     let mut all: Vec<Box<dyn Tool>> = vec![
         Box::new(tools::files::Read),
         Box::new(tools::files::Edit),
         Box::new(tools::files::Write),
         Box::new(tools::search::Glob),
         Box::new(tools::search::Grep),
-        Box::new(tools::shell::Shell { sandbox: setup.sandbox.clone() }),
+        Box::new(tools::shell::Shell { sandbox: setup.sandbox.clone(), touched: touched.clone() }),
         Box::new(tools::web::Fetch::default()),
         Box::new(tools::todo::Todo),
     ];
@@ -491,13 +484,15 @@ fn make_agent(setup: &Setup, permissions: &Arc<Mutex<Permissions>>, more: Vec<Bo
         all.push(Box::new(crate::skills::SkillTool(skills)));
     }
     all.extend(more);
+    let mut tools = Toolbox::new(all);
+    tools.touched = touched;
     let (model, max_tokens, replay_reasoning) = open_model(setup);
     Agent {
         model,
         effort: setup.effort,
         max_tokens,
         replay_reasoning,
-        tools: Toolbox::new(all),
+        tools,
         place: Place {
             root: setup.root.clone(),
             interrupt: Interrupt::default(),
@@ -712,6 +707,37 @@ mod tests {
         assert_eq!(std::fs::read_to_string(tmp.path().join("c.txt")).unwrap(), "two");
         chat.rewind(0, true, true).unwrap();
         assert!(!tmp.path().join("c.txt").exists());
+    }
+
+    fn shell(command: &str) -> Reply {
+        let arguments = json!({ "command": command }).to_string();
+        Reply { tool_calls: vec![ToolCall { id: "1".into(), name: "shell".into(), arguments }], ..Reply::default() }
+    }
+
+    #[test]
+    fn rewind_puts_back_what_a_shell_command_changed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = |name: &str| tmp.path().join(name);
+        std::fs::write(file("a.txt"), "old").unwrap();
+        std::fs::write(file("gone.txt"), "gone").unwrap();
+        std::fs::write(file("name.txt"), "named").unwrap();
+        let replies = vec![
+            edit("a.txt", "old", "one"),
+            Reply::default(),
+            shell("echo two > a.txt; rm gone.txt; mv name.txt other.txt; mkdir new; echo n > new/b.txt"),
+            edit("a.txt", "two", "three"),
+        ];
+        let mut chat = chat(tmp.path(), Script { replies: Mutex::new(replies), gate: None });
+        chat.say("first");
+        chat.say("second");
+        assert_eq!(std::fs::read_to_string(file("a.txt")).unwrap(), "three\n");
+        chat.rewind(1, true, true).unwrap();
+        let read = |name: &str| std::fs::read_to_string(file(name)).ok();
+        assert_eq!(read("a.txt").as_deref(), Some("one"), "as it was before the command, not before the edit after it");
+        assert_eq!((read("gone.txt").as_deref(), read("name.txt").as_deref()), (Some("gone"), Some("named")));
+        assert!(!file("other.txt").exists() && !file("new").exists());
+        chat.rewind(0, true, true).unwrap();
+        assert_eq!(read("a.txt").as_deref(), Some("old"));
     }
 
     #[test]

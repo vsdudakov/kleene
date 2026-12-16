@@ -14,6 +14,7 @@ use crate::events::{Event, Status, Stop, TurnResult};
 use crate::frontend::{Frontend, Tagged};
 use crate::process::{Ended, Output, Running};
 use crate::tools::View;
+use crate::touched::Watch;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
@@ -93,7 +94,7 @@ impl Background {
     }
 
     /// Lets the command `title` run on in the background: its number there.
-    pub fn keep(&self, title: &str, mut running: Running) -> u32 {
+    pub fn keep(&self, title: &str, mut running: Running, watch: Option<Watch>) -> u32 {
         let stop = crate::Interrupt::default();
         let shown = Arc::new(Tagged::new(0, self.agents.frontend()));
         let id = self.agents.adopt_command(title, stop.clone(), Arc::clone(&shown));
@@ -109,6 +110,7 @@ impl Background {
                 Err(e) => Output { ended: Ended::Signalled, text: format!("{}\n{e}", running.said()) },
             };
             drop(running);
+            drop(watch);
             let view = View::Lines(out.text.lines().map(String::from).collect());
             shown.emit(Event::ToolFinished { title, ok: out.success(), view });
             let mut result = ended(turn, &out);

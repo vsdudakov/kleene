@@ -316,8 +316,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
 }
 
 /// Said at the start in a folder that is not in a Git repository.
-const NOT_GIT: &str = "Not a Git repository: kleene keeps the files it changes itself (/rewind), but a change made \
-                       through the shell has no history to go back to.";
+const NOT_GIT: &str = "Not a Git repository: /rewind puts back what a turn changed, for as long as this session \
+                       goes on; after it there is no history to go back to.";
 
 /// Asks the person, before anything of the folder is read, whether they trust it. Whether to go on.
 fn ask_trust(root: &std::path::Path) -> Result<bool> {
