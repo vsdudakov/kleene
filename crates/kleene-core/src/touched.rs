@@ -778,7 +778,9 @@ mod tests {
         }
         if git {
             run(tmp.path(), "git init -q . && git config user.name a && git config user.email a@b");
-            run(tmp.path(), "git config core.autocrlf false && git add -A && git commit -qm one");
+            // (No upkeep of Git's own in the background: it comes and goes in .git while a test looks.)
+            run(tmp.path(), "git config core.autocrlf false && git config maintenance.auto false");
+            run(tmp.path(), "git add -A && git commit -qm one");
         }
         let touched = Touched::default();
         touched.watch(tmp.path());
@@ -867,7 +869,13 @@ mod tests {
         fs::write(root.join("a"), "mine\n").unwrap();
         let before = state();
         undone(&turn(&touched, root, "echo x > a; echo x > sub/b; echo x > c"));
-        assert!(state() == before, "not an object written, not a time in the index");
+        // (Which files, when it fails: those only of one side.)
+        let differ = |was: &[(PathBuf, std::time::SystemTime, Vec<u8>)]| {
+            let now = state();
+            let gone = was.iter().filter(|file| !now.contains(file)).map(|file| file.0.clone());
+            gone.chain(now.iter().filter(|file| !was.contains(file)).map(|file| file.0.clone())).collect::<Vec<_>>()
+        };
+        assert_eq!(differ(&before), Vec::<PathBuf>::new(), "not an object written, not a time in the index");
         assert_eq!(fs::read(root.join("a")).unwrap(), b"mine\n");
 
         let committed = turn(&touched, root, "echo two > a; git add -A; git commit -qm two; git checkout -qb other");

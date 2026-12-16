@@ -45,7 +45,10 @@ mod windows {
             let folders = [tempfile::tempdir_in(kleene_core::home().unwrap()).unwrap(), tempfile::tempdir().unwrap()];
             let wrote = folders.map(|outside| {
                 ran(only(dir.path()).shell("echo no > made", outside.path()));
-                (outside.path().to_path_buf(), outside.path().join("made").exists())
+                // (Who the system lets write there.)
+                let mut listed = Command::new("icacls");
+                listed.arg(outside.path());
+                (outside.path().join("made").exists(), ran(listed).text)
             });
             let must = std::env::var_os("KLEENE_TEST_SANDBOX").is_some();
             assert!(!must, "{why}\n{:?}: {}\nwrote outside: {wrote:?}", tried.ended, tried.text);
