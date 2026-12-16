@@ -26,10 +26,14 @@ Checked against the code on 2026-12-15.
 
 ### Agent
 
-- [ ] Ctrl+S, Ctrl+C and Ctrl+B, each to the background. Today only Ctrl+B sends the turn at work there; Ctrl+S puts
-  the typed prompt aside and Ctrl+C clears, interrupts or exits. What the first two should do is to be settled.
-- [ ] A message typed while the agent works: once it is no longer "not read yet", the model answers it, saying what it
-  will do about it, so that the person sees it was taken. It is already told to (`agent.rs`); make sure it happens.
+- [ ] Ctrl+B, Ctrl+C and Ctrl+S as in Claude Code
+  ([its keys](https://code.claude.com/docs/en/interactive-mode.md)). Ctrl+B sends the running command or agent to
+  the background, and the turn goes on; today kleene sends the whole turn there. Ctrl+C interrupts what runs, and
+  only with nothing running clears the input, then exits; today it clears typed text first. Ctrl+S stashes the prompt
+  and brings it back, as it does already.
+- [ ] A step that runs long says on its own line that Ctrl+B sends it to the background.
+- [ ] A message typed while the agent works, as in Claude Code: shown as waiting until the model starts on it, then
+  answered with what will be done about it. The model is already told to (`agent.rs`); make sure it happens.
 - [ ] Commands isolated by the system on Windows: the sandbox is macOS's and Linux's (`bwrap`); on Windows kleene says
   that it isolates nothing. The Linux test runs only where `bwrap` works (`KLEENE_TEST_SANDBOX=1` demands it): CI
   does not yet.
