@@ -32,6 +32,9 @@ Checked against the code on 2026-12-15.
   only with nothing running clears the input, then exits; today it clears typed text first. Ctrl+S stashes the prompt
   and brings it back, as it does already.
 - [ ] A step that runs long says on its own line that Ctrl+B sends it to the background.
+- [ ] Ctrl+X Ctrl+S (and Ctrl+Enter) sends a waiting message at once, as in Claude Code: a command or agent at work
+  moves to the background and keeps running, and the model turns to the message in the same turn; a reply being
+  written, or work that cannot move, is interrupted and the message goes next. The waiting message says so on its line.
 - [ ] A message typed while the agent works, as in Claude Code: shown as waiting until the model starts on it, then
   answered with what will be done about it. The model is already told to (`agent.rs`); make sure it happens.
 - [ ] Commands isolated by the system on Windows: the sandbox is macOS's and Linux's (`bwrap`); on Windows kleene says
