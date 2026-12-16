@@ -4,7 +4,9 @@ What changed for someone who uses kleene. Versions follow [semantic versioning](
 
 ## Unreleased
 
-- **"engage" or «приём» sends a spoken request**, as "kleene" or «клини» begins it. "over and out" no longer does.
+- **"kleene send" sends a spoken request, "kleene don't send" drops it** («клини отправь», «клини не отправляй»).
+  There is no last word any more: "over and out" and «приём» send nothing, «отмена» alone no longer drops a dictation,
+  `voice_end` is not read, and `/voice-words` takes one word.
 
 ## 1.0.14
 

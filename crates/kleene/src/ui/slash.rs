@@ -47,8 +47,8 @@ pub const COMMANDS: &[Slash] = &[
     },
     Slash {
         name: "/voice-words",
-        args: "[<start> <send>|default]",
-        about: "the word that begins a spoken request and the word that sends it",
+        args: "[<word>|default]",
+        about: "the word a spoken request begins with; said again with \"send\", it is sent",
     },
     Slash { name: "/update", args: "", about: "update kleene, the way it was installed" },
     Slash {
@@ -67,14 +67,14 @@ pub const COMMANDS: &[Slash] = &[
     Slash { name: "/exit", args: "", about: "leave" },
 ];
 
-/// What `/voice-words` asks for, of the words a spoken request stands between.
+/// What `/voice-words` asks for, of the word a spoken request begins with.
 #[derive(Debug, PartialEq, Eq)]
 pub enum VoiceWords {
     Tell,
     /// kleene's own again.
     Own,
-    /// The one that begins a request, and the one that sends it.
-    Set(String, String),
+    /// The one that begins a request.
+    Set(String),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -170,8 +170,8 @@ pub fn parse(text: &str) -> Option<Parsed> {
         "/voice-words" => match rest.split_whitespace().collect::<Vec<_>>()[..] {
             [] => Parsed::VoiceWords(VoiceWords::Tell),
             ["default"] => Parsed::VoiceWords(VoiceWords::Own),
-            [start, end] => Parsed::VoiceWords(VoiceWords::Set(start.into(), end.into())),
-            _ => Parsed::Usage("Usage: /voice-words [<start> <send>|default], each one word".into()),
+            [word] => Parsed::VoiceWords(VoiceWords::Set(word.into())),
+            _ => Parsed::Usage("Usage: /voice-words [<word>|default], one word".into()),
         },
         "/update" => Parsed::Update,
         "/layout-switch" => match rest {
@@ -228,12 +228,12 @@ mod tests {
     }
 
     #[test]
-    fn the_voice_words_are_two_or_kleene_s_own() {
+    fn the_voice_word_is_one_or_kleene_s_own() {
         assert_eq!(parse("/voice-words"), Some(Parsed::VoiceWords(VoiceWords::Tell)));
         assert_eq!(parse("/voice-words default"), Some(Parsed::VoiceWords(VoiceWords::Own)));
-        let set = VoiceWords::Set("джарвис".into(), "поехали".into());
-        assert_eq!(parse("/voice-words джарвис поехали"), Some(Parsed::VoiceWords(set)));
-        assert!(matches!(parse("/voice-words one"), Some(Parsed::Usage(_))));
+        let set = VoiceWords::Set("джарвис".into());
+        assert_eq!(parse("/voice-words джарвис"), Some(Parsed::VoiceWords(set)));
+        assert!(matches!(parse("/voice-words one two"), Some(Parsed::Usage(_))));
     }
 
     #[test]

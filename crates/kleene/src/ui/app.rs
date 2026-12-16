@@ -326,33 +326,31 @@ impl App {
         Ok(())
     }
 
-    /// How to talk to the voice: its two words.
+    /// How to talk to the voice: its word.
     fn voice_words_said(&self) -> String {
-        let words = self.voice_setup.as_ref().map(|setup| setup.words().0);
-        let words = words.unwrap_or_else(|| voice::keywords::Keywords::new(None, None).0);
-        format!("Say «{}», then what to do, then «{}» to send it.", words.start.shown, words.end.shown)
+        let word = self.voice_setup.as_ref().map(|setup| setup.word().0);
+        let word = word.unwrap_or_else(|| voice::keywords::Keyword::new(None).0).shown;
+        format!("Say «{word}», then what to do, then «{word} send» to send it or «{word} don't send» to drop it.")
     }
 
-    /// `/voice-words`: tells the two words, or sets them and keeps them for the next start; a voice that is on starts
-    /// again with them.
+    /// `/voice-words`: tells how to talk to the voice, or sets its word and keeps it for the next start; a voice that
+    /// is on starts again with it.
     fn set_voice_words(&mut self, chosen: VoiceWords) -> Result<()> {
-        let words = match chosen {
+        let word = match chosen {
             VoiceWords::Tell => {
                 let how = self.voice_words_said();
-                return self
-                    .say(&format!("{how} /voice-words <start> <send> sets them, /voice-words default resets them."));
+                return self.say(&format!("{how} /voice-words <word> sets it, /voice-words default resets it."));
             }
             VoiceWords::Own => None,
-            VoiceWords::Set(start, end) => Some((start, end)),
+            VoiceWords::Set(word) => Some(word),
         };
         let Some(setup) = &mut self.voice_setup else { return Ok(()) };
-        let (start, end) = words.clone().unzip();
-        let new = voice::Setup { start, end, ..setup.clone() };
-        if let Some(wrong) = new.words().1 {
+        let new = voice::Setup { start: word.clone(), ..setup.clone() };
+        if let Some(wrong) = new.word().1 {
             return self.say(&format!("Not changed: {wrong}."));
         }
         *setup = new;
-        let kept = crate::settings::keep_voice_words(words.as_ref().map(|(s, e)| (s.as_str(), e.as_str())))
+        let kept = crate::settings::keep_voice_word(word.as_deref())
             .err()
             .map(|e| format!(" (Not kept for the next start: {e}.)"))
             .unwrap_or_default();

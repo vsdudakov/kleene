@@ -23,7 +23,7 @@ mod vad;
 pub use talk::{Allow, Heard};
 
 use ear::{Ear, FromEar};
-use keywords::Keywords;
+use keywords::Keyword;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -97,9 +97,8 @@ pub struct Setup {
     pub live: f64,
     /// The language spoken and said, `en` or `ru`: the recognition and the speech are held to it.
     pub language: &'static str,
-    /// The word that begins a request and the one that sends it, as the person has them in the settings.
+    /// The word that begins a request, as the person has it in the settings.
     pub start: Option<String>,
-    pub end: Option<String>,
 }
 
 impl Setup {
@@ -108,9 +107,9 @@ impl Setup {
         self.print.as_ref().filter(|_| self.who == Who::Human)
     }
 
-    /// The two words a request stands between, and what is wrong with the person's own.
-    pub fn words(&self) -> (Keywords, Option<String>) {
-        Keywords::new(self.start.as_deref(), self.end.as_deref())
+    /// The word a request begins with, and what is wrong with the person's own.
+    pub fn word(&self) -> (Keyword, Option<String>) {
+        Keyword::new(self.start.as_deref())
     }
 }
 
@@ -473,12 +472,12 @@ fn work(
         let _ =
             say.send(Heard::Log { kind: "error", text: format!("terms.toml: {wrong}; your own terms are left out.") });
     }
-    let (words, wrong) = setup.words();
+    let (word, wrong) = setup.word();
     if let Some(wrong) = wrong {
-        let text = format!("{wrong}: «{}» begins a request and «{}» sends it.", words.start.shown, words.end.shown);
+        let text = format!("{wrong}: «{}» begins a request.", word.shown);
         let _ = say.send(Heard::Log { kind: "error", text });
     }
-    let mut talk = Talk::new(setup.level, setup.language, words);
+    let mut talk = Talk::new(setup.level, setup.language, word);
     let mut sounding = Sounding::default();
     // (Turned off while it started, which may have taken long: `Close` waits unread, and no sound says it is ready.)
     if closed.load(Ordering::SeqCst) {
@@ -783,24 +782,22 @@ mod tests {
                     Who::Human => vec![format!("Клини, {phrase}")],
                 };
                 let mut mic = vec![0.0005f32; 16_000];
-                let say = |mic: &mut Vec<f32>, text: &str, lang: &str| {
-                    let spoken = speak::speak(text, tmp.path(), lang).expect("the system's speech");
+                let say = |mic: &mut Vec<f32>, text: &str| {
+                    let spoken = speak::speak(text, tmp.path(), "ru").expect("the system's speech");
                     assert!(spoken.len() > speak::RATE / 4, "{} samples", spoken.len());
                     mic.extend(spoken.chunks(3).map(|c| c.iter().sum::<f32>() / 3.0));
                 };
                 for (i, part) in parts.iter().enumerate() {
-                    say(&mut mic, part, "ru");
-                    // (The last word is English, and said as English: a Russian voice reads it as another word.)
+                    say(&mut mic, part);
                     if i + 1 == parts.len() {
-                        say(&mut mic, "Engage.", "en");
+                        say(&mut mic, "Клини, отправь.");
                     }
                     mic.extend(vec![0.0005f32; 16_000]);
                 }
                 let mut seg = vad::Segmenter::default();
                 let pieces = seg.feed(&mic);
                 assert!(!pieces.is_empty(), "the speech was cut into pieces");
-                let (mut talk, mut out, now) =
-                    (Talk::new(None, "ru", setup.words().0), Seen::default(), Instant::now());
+                let (mut talk, mut out, now) = (Talk::new(None, "ru", setup.word().0), Seen::default(), Instant::now());
                 let mut detector = speech::Detector::load().expect("the detector of speech");
                 for (audio, db) in pieces {
                     assert!(detector.speaks(&audio).expect("an answer"), "a piece of speech");

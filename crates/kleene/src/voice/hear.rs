@@ -101,7 +101,7 @@ impl Hearing {
     pub fn start(setup: &Setup) -> Result<Hearing, String> {
         #[cfg(target_os = "macos")]
         if by_the_system(setup) {
-            return system::Words::start(&setup.dir, setup.language, &setup.words().0).map(Hearing::System);
+            return system::Words::start(&setup.dir, setup.language, &setup.word().0).map(Hearing::System);
         }
         Ok(Hearing::Parakeet(Box::new(Parakeet::load(&folder(setup))?)))
     }
@@ -280,11 +280,13 @@ mod system {
     }
 
     impl Words {
-        pub fn start(dir: &Path, language: &str, words: &super::super::keywords::Keywords) -> Result<Words, String> {
+        pub fn start(dir: &Path, language: &str, word: &super::super::keywords::Keyword) -> Result<Words, String> {
+            let (send, dont) =
+                if language == "ru" { ("отправь", "не отправляй") } else { ("send", "don't send") };
             let mut child = Command::new(built(dir)?)
                 .arg(if language == "ru" { "ru-RU" } else { "en-US" })
                 .args(talk::terms(language))
-                .args([words.start.written(language), words.end.written(language)])
+                .args([word.written(language), send, dont])
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::null())

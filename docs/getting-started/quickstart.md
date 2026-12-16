@@ -81,7 +81,7 @@ The keys are Claude Code's.
 | `/model`, `/model <name>` | Choose the model on a card (Claude, Codex, OpenAI API), or switch by its name |
 | `/voice [human\|system\|off]` | Choose who speaks, or turn the voice off |
 | `/voice-language [en\|ru]` | The language the voice hears and speaks (English unless chosen), kept for the next start |
-| `/voice-words [<start> <send>\|default]` | The word that begins a spoken request, and the word that sends it |
+| `/voice-words [<word>\|default]` | The word a spoken request begins with; said again with "send", it is sent |
 | `/update` | Update kleene, the way it was installed |
 
 A large paste appears as `[Pasted text · N lines]`; the model receives the full text.

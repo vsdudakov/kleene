@@ -9,17 +9,19 @@ description: "Talk to kleene instead of typing: recognition and a voice of your 
 runs on your computer. It is made for work where the hands are busy: an artist keeps the pen and the mouse
 in Blender, says what is needed, and hears the answer.
 
-**A request stands between two words.** Say “**kleene**” («клини») and kleene
+**A request begins and ends with one word.** Say “**kleene**” («клини») and kleene
 listens: a tone says so, and the status line shows it. Then say what you want, with any pauses: nothing is sent while
-you think. Say “**engage**” and the request is sent, with two tones. Before the first word and after the last
-nothing is listened to. Both words are English in either of the voice's languages.
+you think. Say “**kleene send**” («клини, отправь») and the request is sent, with two tones; “**kleene don't send**”
+(«клини, не отправляй») drops and forgets it. The two stand side by side, at the end of what you say. While you
+dictate, the word alone or with another command is passed over. Before the word and after the sending nothing is
+listened to.
 
-> Kleene, run the tests and fix what fails… and update the changelog. Engage.
+> Kleene, run the tests and fix what fails… and update the changelog. Kleene, send.
 
 Then kleene says in a sentence or two what it is going to do, at the end what came of it, and in between only what you
 would want to know at once: the plan has changed, or something failed. It asks when it cannot decide without you.
 
-The short commands go right after the first word and need no last one:
+The short commands go right after the word and need no "send":
 
 | Say | What happens |
 | --- | --- |
@@ -30,7 +32,6 @@ The short commands go right after the first word and need no last one:
 | "kleene, new session" | The conversation starts afresh |
 | "kleene, how is it going?" while it works | What it is doing now |
 | "stop", alone, while it speaks | It falls silent |
-| "cancel", alone, while you dictate | The request is dropped |
 
 A request dictated while kleene works goes to the run at work, as a typed one does. The first word with nothing after
 it is forgotten in half a minute. Where macOS does the hearing (`/voice system`), wait for the tone after the first word:
@@ -39,19 +40,19 @@ said in one breath with the rest, a Russian «клини» is often written as a
 A permission is asked aloud and answered aloud: "yes", "yes, always", "no", or "read it all" for the whole
 command, with no first word; the keyboard answers it as well. The commands are understood in English and in Russian.
 
-## Your own two words
+## Your own word
 
-`/voice-words jarvis finito` sets the word that begins a request and the one that sends it, `/voice-words` tells them
-and `/voice-words default` brings kleene's own back. They are kept in `~/.config/kleene/settings.json`, where a word
+`/voice-words jarvis` sets the word in place of "kleene" (then "jarvis send" sends), `/voice-words` tells how to talk
+and `/voice-words default` brings kleene's own back. It is kept in `~/.config/kleene/settings.json`, where the word
 may also be a few words, and may have several spellings, parted by commas, for what the recognition makes of it:
 
 ```json
-{ "voice_start": "джарвис, jarvis", "voice_end": "конец связи" }
+{ "voice_start": "джарвис, jarvis" }
 ```
 
-(`KLEENE_VOICE_START` and `KLEENE_VOICE_END` set them for one start.) Choose long words that you do not say at work: a
-longer one is known even with a sound heard wrong, a short one only as it is spelled. What was heard is shown on the
-screen while you dictate, so you can see how your word is written down. Say a first word of several words in one breath.
+(`KLEENE_VOICE_START` sets it for one start.) Choose a long word that you do not say at work: a longer one is known
+even with a sound heard wrong, a short one only as it is spelled. What was heard is shown on the screen while you
+dictate, so you can see how your word is written down. Say a word of several words in one breath.
 
 ## Its language
 
