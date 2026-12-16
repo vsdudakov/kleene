@@ -67,18 +67,27 @@ pub fn enter() {
 }
 
 /// Whether commands are isolated here: one is run, and must not be able to make a file or delete one.
-pub fn works() -> bool {
+pub fn works() -> std::result::Result<(), String> {
+    if !ENTERS.load(Ordering::Relaxed) {
+        return Err("this program cannot start the one between".into());
+    }
     // (In the person's folder, as a project is: a temp folder may be open to every user, and writing there says
     // nothing of the rest.)
-    let Some(Ok(outside)) = crate::home().map(tempfile::tempdir_in) else { return false };
+    let home = crate::home().ok_or("there is no home folder to try it in")?;
+    let outside = tempfile::tempdir_in(home).map_err(|e| format!("no folder to try it in: {e}"))?;
     let (kept, made) = (outside.path().join("kept"), outside.path().join("made"));
-    if !ENTERS.load(Ordering::Relaxed) || std::fs::write(&kept, "").is_err() {
-        return false;
-    }
+    std::fs::write(&kept, "").map_err(|e| format!("no file to try it on: {e}"))?;
     let nowhere = Sandbox { writable: Vec::new(), network: true };
     let mut cmd = shell(&nowhere, "echo no > made; rm -f kept; echo ran", outside.path());
-    let ran = cmd.stdin(Stdio::null()).output().is_ok_and(|out| out.stdout.starts_with(b"ran"));
-    ran && kept.exists() && !made.exists()
+    let out = cmd.stdin(Stdio::null()).output().map_err(|e| format!("the command tried did not start: {e}"))?;
+    if !out.stdout.starts_with(b"ran") {
+        let said = String::from_utf8_lossy(&out.stderr);
+        return Err(format!("the command tried did not run ({}): {}", out.status, said.trim()));
+    }
+    if !kept.exists() || made.exists() {
+        return Err("the command tried could write where it must not".into());
+    }
+    Ok(())
 }
 
 /// `sh -c script` in the sandbox, through busybox: Git's `sh` opens its own pipe by the person's identity alone, which

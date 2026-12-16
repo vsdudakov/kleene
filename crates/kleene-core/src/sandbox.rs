@@ -30,11 +30,17 @@ pub fn limits() -> Option<&'static str> {
 /// Why commands are not isolated on this computer, for the person who asked for it; `None` where they are.
 #[cfg(windows)]
 pub fn missing() -> Option<&'static str> {
-    static WORKS: OnceLock<bool> = OnceLock::new();
-    (!*WORKS.get_or_init(windows::works)).then_some(
-        "--sandbox isolates nothing here: it needs `busybox` on the path (`scoop install busybox`), as Git's `sh` does \
-         not start with fewer rights, and a system that then refuses its writes. Commands run as they are.",
-    )
+    static MISSING: OnceLock<Option<String>> = OnceLock::new();
+    let missing = MISSING.get_or_init(|| {
+        windows::works().err().map(|why| {
+            format!(
+                "--sandbox isolates nothing here: it needs `busybox` on the path (`scoop install busybox`), as Git's \
+                 `sh` does not start with fewer rights, and a system that then refuses its writes. Commands run as \
+                 they are. What was tried: {why}."
+            )
+        })
+    });
+    missing.as_deref()
 }
 
 /// Why commands are not isolated on this computer, for the person who asked for it; `None` where they are.

@@ -38,20 +38,7 @@ mod windows {
             return;
         }
         if let Some(why) = sandbox::missing() {
-            // (A command tried as the sandbox would run it says why it is not isolated.)
-            let dir = tempfile::tempdir().unwrap();
-            let tried = ran(only(dir.path()).shell("echo ran; echo > made && echo made", dir.path()));
-            // (And whether it can write where it must not: in a folder of the person's, and in one of temp's.)
-            let folders = [tempfile::tempdir_in(kleene_core::home().unwrap()).unwrap(), tempfile::tempdir().unwrap()];
-            let wrote = folders.map(|outside| {
-                ran(only(dir.path()).shell("echo no > made", outside.path()));
-                // (Who the system lets write there.)
-                let mut listed = Command::new("icacls");
-                listed.arg(outside.path());
-                (outside.path().join("made").exists(), ran(listed).text)
-            });
-            let must = std::env::var_os("KLEENE_TEST_SANDBOX").is_some();
-            assert!(!must, "{why}\n{:?}: {}\nwrote outside: {wrote:?}", tried.ended, tried.text);
+            assert!(std::env::var_os("KLEENE_TEST_SANDBOX").is_none(), "{why}");
             println!("not run: {why}");
             return;
         }
