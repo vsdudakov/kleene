@@ -201,6 +201,8 @@ pub enum Command {
     /// What the person wrote while the turn works is read now: what the turn waits on goes to the background, and what
     /// cannot go there is stopped.
     SendNow,
+    /// What the person wrote and the turn has not read yet is theirs again, to change it (`Event::Unsent`).
+    TakeBack,
     /// Back to before turn `turn` (from 0): the files (`code`), the conversation (`chat`). With no turn, the turns
     /// are listed.
     Rewind {

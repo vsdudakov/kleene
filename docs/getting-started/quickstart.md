@@ -56,6 +56,7 @@ The keys are Claude Code's.
 | Ctrl+O | Show latest reasoning; toggle expanded reasoning |
 | Ctrl+B | Send the running command, or the agent waited for, to the background (twice in tmux) |
 | Ctrl+X Ctrl+S, Ctrl+Enter | Send a waiting message now |
+| ↑ on an empty input | Take back a waiting message, to change it and send it again |
 | Ctrl+S | Stash the prompt; on an empty prompt, bring it back |
 | Ctrl+G | Edit the prompt in `$VISUAL` / `$EDITOR` |
 | Ctrl+K, Ctrl+U, Ctrl+W, Alt+D / Ctrl+Y | Cut to line end, line start, previous space, word end / paste back |

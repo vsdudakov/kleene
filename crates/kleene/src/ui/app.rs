@@ -1168,6 +1168,10 @@ impl App {
                     self.editor.set(&last.text);
                 }
             }
+            // (One the model has not read yet is taken back too: it comes as `Event::Unsent`.)
+            KeyCode::Up if self.editor.is_empty() && self.view == self.main && !self.here().unread.is_empty() => {
+                self.agents.send(Command::TakeBack);
+            }
             KeyCode::Up => self.editor.up(),
             KeyCode::Down => self.editor.down(),
             _ => {}

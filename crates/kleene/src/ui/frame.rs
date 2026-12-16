@@ -450,6 +450,7 @@ pub const SHORTCUTS: &[&str] = &[
     "\\⏎ or shift+⏎ for a new line   ↑ ctrl+p ctrl+n for history   ctrl+r to search it",
     "esc to interrupt        esc esc to clear or rewind    ⏎ while it works: added to the run",
     "ctrl+x ctrl+s or ctrl+⏎ to send a waiting message now",
+    "↑ to take back a message not yet read",
     "ctrl+b a running command to background    ctrl+o to show reasoning    ctrl+g to edit in $EDITOR",
     "ctrl+s to stash         ctrl+_ to undo                ctrl+k ctrl+y to cut and paste back",
     "ctrl+l to redraw        ctrl+z to suspend             alt+p to switch model",

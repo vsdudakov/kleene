@@ -38,7 +38,10 @@ mod windows {
             return;
         }
         if let Some(why) = sandbox::missing() {
-            assert!(std::env::var_os("KLEENE_TEST_SANDBOX").is_none(), "{why}");
+            // (A command tried as the sandbox would run it says why it is not isolated.)
+            let dir = tempfile::tempdir().unwrap();
+            let tried = ran(only(dir.path()).shell("echo ran; echo > made && echo made", dir.path()));
+            assert!(std::env::var_os("KLEENE_TEST_SANDBOX").is_none(), "{why}\n{:?}: {}", tried.ended, tried.text);
             println!("not run: {why}");
             return;
         }

@@ -769,14 +769,22 @@ mod tests {
     #[test]
     fn a_command_sent_to_the_background_runs_on_and_so_does_the_turn() {
         let tmp = tempfile::tempdir().unwrap();
-        let command = "echo begun; while [ ! -f go ]; do sleep 0.05; done; echo over; exit 3";
+        let command = "echo begun; touch up; while [ ! -f go ]; do sleep 0.05; done; echo over; exit 3";
         let replies = vec![
             Reply { tool_calls: vec![call("shell", &json!({"command": command}))], ..Reply::default() },
             write("go", ""),
             Reply { tool_calls: vec![call("agent_result", &json!({"agent": 1, "wait": true}))], ..Reply::default() },
         ];
         let mut chat = chat(tmp.path(), Script { replies: Mutex::new(replies), gate: None });
-        let sent = send_when_it_waits(chat.background(), false);
+        let (background, up) = (chat.background(), tmp.path().join("up"));
+        // (Sent once it has printed, and what it printed was read.)
+        let sent = std::thread::spawn(move || {
+            while !up.exists() {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            std::thread::sleep(Duration::from_millis(300));
+            send_when_it_waits(background, false).join().unwrap();
+        });
         assert_eq!(chat.say("run it").status, Status::Done);
         sent.join().unwrap();
         let told: Vec<&str> = chat

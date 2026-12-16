@@ -86,6 +86,7 @@ session goes on, but after it there is no history to go back to.
   waits above the input, marked "waiting". With a background agent in view, the message is that agent's.
 - **Ctrl+X Ctrl+S** or **Ctrl+Enter** sends a waiting message now: the command or the agent waited for moves to the
   background; a reply being written, or other work, is stopped.
+- **↑** on an empty input takes a waiting message back, to change it and send it again. One the model has read stays.
 
 ## Agents in the background
 

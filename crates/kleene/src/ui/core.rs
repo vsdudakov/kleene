@@ -135,6 +135,8 @@ pub enum Command {
     SendToBackground,
     /// What was typed while the main agent works is read now (Ctrl+X Ctrl+S).
     SendNow,
+    /// A message not yet read comes back to the input.
+    TakeBack,
     /// Back to before a turn (`None`: lists them).
     Rewind {
         turn: Option<usize>,
@@ -246,6 +248,7 @@ impl Agents {
             Command::ShowPermissions => events::Command::ShowPermissions,
             Command::SendToBackground => events::Command::SendToBackground,
             Command::SendNow => events::Command::SendNow,
+            Command::TakeBack => events::Command::TakeBack,
             // (The person counts turns from 1.)
             Command::Rewind { turn, code, chat } => {
                 events::Command::Rewind { turn: turn.map(|n| n.saturating_sub(1)), code, chat }

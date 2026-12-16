@@ -74,6 +74,13 @@ pub fn spawn(setup: Setup) -> Handle {
                 Command::SendToBackground => {
                     background.send(false);
                 }
+                Command::TakeBack => {
+                    // (Under the lock the turn reads it with: what it has read is not taken back.)
+                    let mut said = channel.said.lock().unwrap_or_else(PoisonError::into_inner);
+                    if !said.is_empty() {
+                        channel.emit(Event::Unsent { text: std::mem::take(&mut *said).join("\n\n") });
+                    }
+                }
                 Command::SendNow => {
                     // (Under the lock the turn reads it with: nothing waits once it was read.)
                     let said = channel.said.lock().unwrap_or_else(PoisonError::into_inner);
@@ -203,6 +210,7 @@ fn run(mut chat: Chat, channel: &Channel, queue: &Receiver<Command>) {
             | Command::Background { .. }
             | Command::SendToBackground
             | Command::SendNow
+            | Command::TakeBack
             | Command::TellAgent { .. }
             | Command::StopAgent { .. } => {}
         }
@@ -436,6 +444,27 @@ mod tests {
         assert_eq!(stops.collect::<Vec<_>>(), [Some(crate::events::Stop::Cancelled)]);
         assert!(seen.contains(&Event::Heard { text: "and this".into() }), "{seen:?}");
         assert!(!seen.iter().any(|e| matches!(e, Event::Unsent { .. })), "{seen:?}");
+        send(Command::Shutdown);
+    }
+
+    #[test]
+    fn a_message_not_read_yet_is_taken_back_and_the_turn_works_on() {
+        let tmp = tempfile::tempdir().unwrap();
+        // (A server that takes the connection and never answers: the turn works, and reads nothing.)
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let session =
+            spawn(crate::chat::setup_for_tests(tmp.path(), &format!("http://{}/v1", silent.local_addr().unwrap())));
+        let send = |command| session.commands.send(command).unwrap();
+        send(Command::Say { text: "work".into() });
+        send(Command::Say { text: "and this".into() });
+        send(Command::TakeBack);
+        loop {
+            let event = session.events.recv_timeout(std::time::Duration::from_secs(20)).expect("the event");
+            assert!(!matches!(event, Event::TurnFinished { .. }), "{event:?}");
+            if event == (Event::Unsent { text: "and this".into() }) {
+                break;
+            }
+        }
         send(Command::Shutdown);
     }
 
