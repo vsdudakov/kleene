@@ -1,13 +1,44 @@
 //! A sandbox for the commands the model runs: on macOS through
 //! `sandbox-exec`, on Linux through `bwrap` (bubblewrap), writes only where the sandbox allows (the project, temp
-//! and the caches the caller names), the network only when allowed.
+//! and the caches the caller names), the network only when allowed. On Windows through a token of fewer rights, which
+//! holds the writes and not the network ([`limits`]).
 //! Elsewhere the command runs as it is, and the session says so ([`missing`]).
+
+#[cfg(windows)]
+mod windows;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
 
+/// To be called first in the `main` of a program that runs commands in the sandbox: on Windows it is started again
+/// between itself and the command. Elsewhere it does nothing.
+pub fn enter() {
+    #[cfg(windows)]
+    windows::enter();
+}
+
+/// What the sandbox does not hold on this computer, for the person who asked for it; `None` where it holds all.
+pub fn limits() -> Option<&'static str> {
+    (cfg!(windows) && missing().is_none()).then_some(
+        "--sandbox does not cut the network on Windows: commands reach it without --web too. They write only in the \
+         project, kleene's own temp folder, the caches, and folders open to every user. The project and the caches \
+         keep an entry in their permissions for it, which lets no account in.",
+    )
+}
+
 /// Why commands are not isolated on this computer, for the person who asked for it; `None` where they are.
+#[cfg(windows)]
+pub fn missing() -> Option<&'static str> {
+    static WORKS: OnceLock<bool> = OnceLock::new();
+    (!*WORKS.get_or_init(windows::works)).then_some(
+        "--sandbox isolates nothing here: it needs `busybox` on the path (`scoop install busybox`), as Git's `sh` does \
+         not start with fewer rights, and a system that then refuses its writes. Commands run as they are.",
+    )
+}
+
+/// Why commands are not isolated on this computer, for the person who asked for it; `None` where they are.
+#[cfg(not(windows))]
 pub fn missing() -> Option<&'static str> {
     static WORKS: OnceLock<bool> = OnceLock::new();
     if cfg!(target_os = "macos") {
@@ -72,6 +103,10 @@ impl Sandbox {
 
     /// Execute literal arguments under the same sandbox as shell commands.
     pub fn program(&self, program: &str, args: &[&str], root: &Path) -> Command {
+        #[cfg(windows)]
+        if missing().is_none() {
+            return windows::command(self, program, args, root);
+        }
         let mut command = if cfg!(target_os = "macos") {
             let mut command = Command::new("sandbox-exec");
             command.arg("-p").arg(self.profile());
@@ -90,6 +125,10 @@ impl Sandbox {
 
     /// `sh -c command` inside the sandbox, where the system has one.
     pub fn shell(&self, command: &str, root: &Path) -> Command {
+        #[cfg(windows)]
+        if missing().is_none() {
+            return windows::shell(self, command, root);
+        }
         self.program("sh", &["-c", command], root)
     }
 }

@@ -90,7 +90,7 @@ offers this once, this very command, or, where it can be told, every command of 
 | `edit` | Replaces text copied exactly from the file |
 | `write` | Creates a new file |
 | `glob`, `grep` | Files by name; lines by pattern |
-| `shell` | A command in the project, with a timeout; in a sandbox with `--sandbox` (macOS; Linux with `bwrap`; elsewhere it runs as it is, and kleene says so) |
+| `shell` | A command in the project, with a timeout; in a sandbox with `--sandbox` (macOS; Linux with `bwrap`; Windows with `busybox`, the writes and not the network; elsewhere it runs as it is, and kleene says so) |
 | `todo` | The task list of long work |
 | `remember` | Kept for the next conversations: a note of the project, or a line about the person |
 | `recall` | The project's notes that are about something, found by their words |

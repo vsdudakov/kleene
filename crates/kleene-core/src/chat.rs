@@ -153,7 +153,8 @@ impl Chat {
             stop: Arc::new(Mutex::new(Interrupt::default())),
         };
         chat.agent = chat.main_agent();
-        if let Some(why) = chat.setup.sandbox.as_ref().and_then(|_| crate::sandbox::missing()) {
+        let said = || crate::sandbox::missing().or_else(crate::sandbox::limits);
+        if let Some(why) = chat.setup.sandbox.as_ref().and_then(|_| said()) {
             chat.frontend.emit(Event::Note { tone: Tone::Warning, text: why.into() });
         }
         for wrong in crate::flows::load(&chat.setup.flow_dirs).1 {

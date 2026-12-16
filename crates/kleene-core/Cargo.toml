@@ -22,3 +22,20 @@ thiserror = "2.0.21"
 ureq = { version = "2", features = ["json"] }
 tempfile = "3.27.0"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Console",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_JobObjects",
+    "Win32_System_SystemServices",
+    "Win32_System_Threading",
+] }
+
+# (With a `main` of its own: the sandbox on Windows starts the program again, which a test's usual `main` cannot answer.)
+[[test]]
+name = "windows_sandbox"
+harness = false

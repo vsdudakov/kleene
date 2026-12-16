@@ -53,3 +53,6 @@ in `servers`) and a `Frontend` (`kleene_core::frontend`): it is shown every even
 and says the mode. `Nobody` shows nothing and answers every question `Answer::Nobody`, which refuses the step and
 not the turn. `kleene_core::session::spawn` runs a chat on a thread of its own, driven by commands, as a frontend
 that waits for nothing uses it. See the [architecture guide](../architecture.md).
+
+A program that gives a `sandbox` calls `kleene_core::sandbox::enter()` first in its `main`: on Windows it is started
+again between itself and each command. Without that call nothing is isolated there, and the chat says so.

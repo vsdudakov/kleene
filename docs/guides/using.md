@@ -97,8 +97,20 @@ The agent manages those at work: it lists them, tells one more while it works, a
 just ask ("stop all the agents"). Stopping its turn does not stop them.
 
 With `--sandbox` the commands the model runs write only in the project, temp and caches, and reach no network unless
-you allow it: on macOS, and on Linux with `bwrap` (the package bubblewrap). Elsewhere kleene says at the start that
-nothing is isolated.
+you allow it: on macOS, and on Linux with `bwrap` (the package bubblewrap). Where it cannot work, kleene says at the
+start that nothing is isolated.
+
+On Windows it holds the writes alone, with [busybox](https://frippery.org/busybox/) on the path: commands run through
+its `sh`, as Git's does not start with the rights left to them. `scoop install busybox` installs it; its author's
+`busybox64u.exe`, taken first when it is there, also reads letters outside the system's own language.
+
+- **The network is not cut**: commands reach it without `--web` too. kleene says so at the start.
+- Of the temp folder, only kleene's own is written to. A folder open to every user stays open, and so does a disk that
+  keeps no permissions (FAT, exFAT).
+- The project and the caches each keep one entry in their permissions, for an identity no account has
+  (`S-1-5-21-…`): it lets nobody in. Setting it goes through every file there, so the first command in a large
+  project waits for it.
+- What Git itself runs through its own `sh` (hooks, some helpers) does not start there.
 
 ## Worktrees
 

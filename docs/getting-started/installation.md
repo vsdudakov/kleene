@@ -81,7 +81,7 @@ cargo install --git https://github.com/vsdudakov/kleene --locked kleene
 | --- | --- |
 | macOS | Nothing more. The voice builds a small microphone app at its first start (Xcode's command line tools). |
 | Linux | `espeak-ng` for the system voice; to build from source, the sound library's headers (`libasound2-dev`, `alsa-lib-devel`). |
-| Windows | Git for Windows with its `sh` on the path: commands and checks run through `sh`. Windows is built, not tested. |
+| Windows | Git for Windows with its `sh` on the path: commands and checks run through `sh`. `busybox` for `--sandbox` (`scoop install busybox`). Windows is built, and of the tests only the sandbox's run there. |
 
 And a model: an OpenAI-compatible server that streams chat completions and calls tools, or
 [Claude Code](https://claude.com/claude-code) or [Codex](https://github.com/openai/codex) signed in.

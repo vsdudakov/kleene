@@ -129,7 +129,7 @@ struct Cli {
     permission_mode: Option<Mode>,
     /// Run commands in a sandbox: writes only in the project, temp and caches
     ///
-    /// No network unless --web.
+    /// No network unless --web (on Windows the network is not cut).
     #[arg(long, global = true, help_heading = "Permissions")]
     sandbox: bool,
     /// Let sandboxed commands reach the network
@@ -212,6 +212,7 @@ enum Action {
 }
 
 fn main() -> ExitCode {
+    kleene_core::sandbox::enter();
     theme::use_truecolor(settings::truecolor());
     let code = match run(Cli::parse()) {
         Ok(code) => code,

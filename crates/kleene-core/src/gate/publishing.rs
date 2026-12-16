@@ -6,7 +6,8 @@
 //!
 //! Only recognized commands can be classified. A publisher that cannot be read (a substitution, a heredoc, an
 //! unclosed quote) or whose target is unknown is `Unknown`, which every refusal covers. An arbitrary program
-//! that publishes on its own is not seen here; the OS sandbox is the boundary for that (`authority.rs`).
+//! that publishes on its own is not seen here; the OS sandbox is the boundary for that (`authority.rs`), but on
+//! Windows, where it does not cut the network.
 
 use std::collections::BTreeSet;
 
