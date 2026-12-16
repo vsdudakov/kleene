@@ -8,6 +8,7 @@ What changed for someone who uses kleene. Versions follow [semantic versioning](
   longer sends the whole turn there. A call that runs long says so.
 - **Ctrl+X Ctrl+S, or Ctrl+Enter, sends a waiting message now**, and a model that goes on without answering you is
   reminded once.
+- **The task list is kept up**: a model that works on without marking what is done is reminded of its list.
 - **Ctrl+C interrupts first**: with nothing at work it clears the text, then exits.
 - **A turn has no limit of steps**: it no longer stops after 150 model calls.
 - **`/rewind` puts back what a shell command changed**, made, removed or renamed, with its permissions; until now only

@@ -54,6 +54,11 @@ const MEANWHILE: &str = "(This came while you worked. Your next reply begins wit
 /// What it is told, once, when it went on without a word to the person.
 const UNANSWERED: &str = "(The person's message before these calls has no answer yet. Begin your next reply with it: say \
                           in words what you will do about it, then go on.)";
+/// The calls made with items of the task list still open and the list not touched, after which the model is reminded.
+const LIST_STALE: u32 = 15;
+/// What it is told then: the person watches the list, and saw nothing marked done through a whole request.
+const STALE_LIST: &str = "(Your task list has not changed for a while, and the person reads your progress from it. Mark \
+                          what is done with `todo`, then go on.)";
 /// How long to wait before asking again after the connection to the model dropped.
 const RETRIES: [Duration; 3] = [Duration::from_secs(2), Duration::from_secs(10), Duration::from_secs(30)];
 /// A progress event every this many streamed tokens.
@@ -208,8 +213,19 @@ impl Agent {
                 } else {
                     self.call(&call.name, &call.args(), &mut gate, frontend, turn)
                 };
+                turn.listed = match call.name.as_str() {
+                    "todo" => call.args()["items"]
+                        .as_array()
+                        .is_some_and(|i| i.iter().any(|i| i["done"] != true))
+                        .then_some(0),
+                    _ => turn.listed.map(|calls| calls + 1),
+                };
                 message_first |= self.place.background.as_ref().is_some_and(Background::message_first);
                 conversation.push_tool(&call.id, &content);
+            }
+            if turn.listed.is_some_and(|calls| calls >= LIST_STALE) {
+                turn.listed = Some(0);
+                conversation.push_user(STALE_LIST);
             }
             // (A model went on with its calls and no word to the person, who saw their message read and no answer.)
             if unanswered && reply.content.trim().is_empty() {
@@ -394,6 +410,8 @@ struct Turn {
     unfinished: String,
     /// Replies cut off one after another.
     cuts: u32,
+    /// The calls made since the task list, with items still open, was last kept; none without such a list.
+    listed: Option<u32>,
 }
 
 impl Turn {
@@ -411,6 +429,7 @@ impl Turn {
             recent: Vec::new(),
             stumbled: false,
             trouble: Trouble::default(),
+            listed: None,
             answer: String::new(),
             unfinished: String::new(),
             cuts: 0,
@@ -796,6 +815,22 @@ mod tests {
             assert_eq!(result.status, Status::Done);
             let said = |what: &str| conversation.messages().iter().filter(|m| m["content"] == what).count();
             assert_eq!(said(UNANSWERED), reminders);
+        }
+    }
+
+    #[test]
+    fn a_model_that_leaves_its_task_list_behind_is_reminded_of_it() {
+        for (done, reminders) in [(false, 1), (true, 0)] {
+            let tmp = tempfile::tempdir().unwrap();
+            let list = serde_json::json!({"items": [{"text": "read", "done": done}]});
+            let mut replies = vec![calls(&[("todo", list)])];
+            replies.extend((0..LIST_STALE).map(|i| calls(&[("read", serde_json::json!({"path": format!("{i}")}))])));
+            replies.push(words("Done."));
+            let person = Person { mode: Mode::Auto, answer: Answer::Yes, events: M::new(Vec::new()) };
+            let mut conversation = Conversation::new("s");
+            agent(tmp.path(), replies).turn(&mut conversation, "work", &person);
+            let said = conversation.messages().iter().filter(|m| m["content"] == STALE_LIST).count();
+            assert_eq!(said, reminders);
         }
     }
 
