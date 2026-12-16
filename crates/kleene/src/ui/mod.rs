@@ -5,6 +5,7 @@
 
 mod app;
 mod boxes;
+mod clipboard;
 mod core;
 mod frame;
 mod input;

@@ -393,6 +393,7 @@ pub const SHORTCUTS: &[&str] = &[
     "ctrl+s to stash         ctrl+_ to undo                ctrl+k ctrl+y to cut and paste back",
     "ctrl+l to redraw        ctrl+z to suspend             alt+p to switch model",
     "ctrl+c to clear or exit  ctrl+d to exit               ctrl+p to expand pasted text",
+    "ctrl+v to paste a picture (alt+v on Windows), or drop its file on the terminal",
     "ctrl+t to switch the last word's keyboard layout (ghbdtn → привет)",
 ];
 

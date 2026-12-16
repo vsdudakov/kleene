@@ -316,7 +316,7 @@ impl Chat {
 
     /// The person's messages of this conversation's turns, the first first: what `/rewind` goes back to.
     pub fn turns(&self) -> Vec<String> {
-        self.past.iter().map(|p| p.said.clone()).collect()
+        self.past.iter().map(|p| crate::model::images::readable(&p.said)).collect()
     }
 
     /// Back to before turn `turn` (counted from 0): the files its turns and the later ones changed as they were

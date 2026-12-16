@@ -1,5 +1,6 @@
 //! The input line editor: multiline text, a cursor, and history.
 
+use kleene_core::model::images;
 use unicode_width::UnicodeWidthStr;
 
 #[derive(Default)]
@@ -81,22 +82,51 @@ impl Editor {
         self.browsing = None;
     }
 
+    /// What is shown as one piece: the pictures (their markers, as `[Image #1]`) and the long pastes.
+    fn blocks(&self) -> Vec<(std::ops::Range<usize>, String)> {
+        let mut blocks: Vec<_> = self
+            .pastes
+            .iter()
+            .map(|p| (p.clone(), format!("[Pasted text · {} lines]", self.text[p.clone()].lines().count())))
+            .collect();
+        for (i, (range, _)) in images::markers(&self.text).into_iter().enumerate() {
+            if !self.pastes.iter().any(|p| p.start < range.end && range.start < p.end) {
+                blocks.push((range, images::label(i + 1)));
+            }
+        }
+        blocks.sort_by_key(|(range, _)| range.start);
+        blocks
+    }
+
+    /// The start of the block that ends at the cursor, or the end of the one that starts there.
+    fn block_before(&self) -> Option<usize> {
+        self.blocks().into_iter().find(|(b, _)| b.end == self.cursor).map(|(b, _)| b.start)
+    }
+
+    fn block_after(&self) -> Option<usize> {
+        self.blocks().into_iter().find(|(b, _)| b.start == self.cursor).map(|(b, _)| b.end)
+    }
+
+    /// The picture `at` is inside of: the cursor never stands there.
+    fn picture_around(&self, at: usize) -> Option<std::ops::Range<usize>> {
+        images::markers(&self.text).into_iter().map(|(range, _)| range).find(|r| r.start < at && at < r.end)
+    }
+
     fn displayed(&self) -> (String, usize) {
         let mut text = String::new();
         let mut previous = 0;
         let mut cursor = self.cursor;
-        for paste in &self.pastes {
+        for (block, label) in self.blocks() {
             // A cursor inside a block exposes it for editing.
-            if paste.start < self.cursor && self.cursor < paste.end {
+            if block.start < self.cursor && self.cursor < block.end {
                 continue;
             }
-            text.push_str(&self.text[previous..paste.start]);
-            let label = format!("[Pasted text · {} lines]", self.text[paste.clone()].lines().count());
+            text.push_str(&self.text[previous..block.start]);
             text.push_str(&label);
-            if paste.end <= self.cursor {
-                cursor = cursor - paste.len() + label.len();
+            if block.end <= self.cursor {
+                cursor = cursor + label.len() - block.len();
             }
-            previous = paste.end;
+            previous = block.end;
         }
         text.push_str(&self.text[previous..]);
         (text, cursor)
@@ -106,7 +136,7 @@ impl Editor {
     /// False when there is no word to turn.
     pub fn switch_layout(&mut self) -> bool {
         let range = super::layout::last_word(&self.text[..self.cursor]);
-        if range.is_empty() {
+        if range.is_empty() || self.picture_around(range.end).is_some() || self.picture_around(range.start).is_some() {
             return false;
         }
         let after = self.cursor - range.end;
@@ -230,7 +260,8 @@ impl Editor {
         let before = &self.text[..self.cursor];
         let word = |c: char| c.is_alphanumeric();
         let end = before.char_indices().rev().find(|(_, c)| word(*c)).map_or(0, |(i, c)| i + c.len_utf8());
-        before[..end].char_indices().rev().find(|(_, c)| !word(*c)).map_or(0, |(i, c)| i + c.len_utf8())
+        let at = before[..end].char_indices().rev().find(|(_, c)| !word(*c)).map_or(0, |(i, c)| i + c.len_utf8());
+        self.picture_around(at).map_or(at, |picture| picture.start)
     }
 
     /// Where the word after the cursor ends (Alt+F).
@@ -239,7 +270,8 @@ impl Editor {
         let word = |c: char| c.is_alphanumeric();
         let start = after.char_indices().find(|(_, c)| word(*c)).map_or(after.len(), |(i, _)| i);
         let end = after[start..].char_indices().find(|(_, c)| !word(*c)).map_or(after.len(), |(i, _)| start + i);
-        self.cursor + end
+        let at = self.cursor + end;
+        self.picture_around(at).map_or(at, |picture| picture.end)
     }
 
     /// Alt+B: a word back.
@@ -311,31 +343,27 @@ impl Editor {
     }
 
     pub fn backspace(&mut self) {
-        let start = self.pastes.iter().find(|p| p.end == self.cursor).map(|p| p.start).or_else(|| self.prev_boundary());
+        let start = self.block_before().or_else(|| self.prev_boundary());
         if let Some(i) = start {
             self.replace(i..self.cursor, "");
         }
     }
 
     pub fn delete(&mut self) {
-        let end = self.pastes.iter().find(|p| p.start == self.cursor).map(|p| p.end).or_else(|| self.next_boundary());
+        let end = self.block_after().or_else(|| self.next_boundary());
         if let Some(i) = end {
             self.replace(self.cursor..i, "");
         }
     }
 
     pub fn left(&mut self) {
-        if let Some(i) =
-            self.pastes.iter().find(|p| p.end == self.cursor).map(|p| p.start).or_else(|| self.prev_boundary())
-        {
+        if let Some(i) = self.block_before().or_else(|| self.prev_boundary()) {
             self.cursor = i;
         }
     }
 
     pub fn right(&mut self) {
-        if let Some(i) =
-            self.pastes.iter().find(|p| p.start == self.cursor).map(|p| p.end).or_else(|| self.next_boundary())
-        {
+        if let Some(i) = self.block_after().or_else(|| self.next_boundary()) {
             self.cursor = i;
         }
     }
@@ -353,6 +381,7 @@ impl Editor {
         let before = &self.text[..self.cursor];
         let trimmed = before.trim_end();
         let start = trimmed.char_indices().rev().find(|(_, c)| c.is_whitespace()).map_or(0, |(i, c)| i + c.len_utf8());
+        let start = self.picture_around(start).map_or(start, |picture| picture.start);
         self.kill(start..self.cursor);
     }
 
@@ -424,13 +453,20 @@ impl Editor {
     }
 
     fn move_to_line(&mut self, target: usize, col: usize) {
+        // (Along the line as it is shown, where a picture is as wide as its label.)
+        let blocks = self.blocks();
         let mut offset = 0;
         for (i, l) in self.text.split('\n').enumerate() {
             if i == target {
                 let mut used = 0;
                 let mut at = l.len();
                 for (b, c) in l.char_indices() {
-                    let w = crate::text::visible_text(c.encode_utf8(&mut [0; 4])).width();
+                    let block = blocks.iter().find(|(block, _)| block.contains(&(offset + b)));
+                    let w = match block {
+                        Some((block, label)) if block.start == offset + b => label.width(),
+                        Some(_) => continue,
+                        None => crate::text::visible_text(c.encode_utf8(&mut [0; 4])).width(),
+                    };
                     if used + w > col {
                         at = b;
                         break;
@@ -664,6 +700,40 @@ mod tests {
         e.down();
         e.down();
         assert_eq!(e.text(), "draft");
+    }
+
+    #[test]
+    fn a_picture_is_one_piece_of_the_input() {
+        let marker = format!("[[image:/my project/.kleene/images/{}.png]]", "a1".repeat(12));
+        let mut e = Editor::default();
+        e.insert(&format!("{marker} как {marker} "));
+        assert_eq!(e.display_text(), "[Image #1] как [Image #2] ");
+        assert_eq!(e.position(), (0, 26));
+        assert!(!e.has_pastes());
+        e.backspace();
+        assert!(!e.switch_layout(), "its path is not a word");
+        e.backspace();
+        assert_eq!(e.text(), format!("{marker} как "));
+        e.undo();
+        e.delete_word();
+        assert_eq!(e.text(), format!("{marker} как "), "a path with a space goes whole");
+        e.home();
+        e.word_right();
+        assert_eq!(e.cursor, marker.len());
+        e.word_left();
+        assert_eq!(e.cursor, 0);
+        e.right();
+        assert_eq!(e.cursor, marker.len());
+        e.end();
+        e.insert("\nabcdefghijkl");
+        e.up();
+        assert_eq!(e.position(), (0, 12), "up goes by what is shown");
+        e.set(&format!("{marker}\nabc"));
+        e.up();
+        assert_eq!(e.cursor, 0, "never inside it");
+        let sent = e.take();
+        e.up();
+        assert_eq!((e.display_text(), sent), ("[Image #1]\nabc".into(), format!("{marker}\nabc")));
     }
 
     #[test]

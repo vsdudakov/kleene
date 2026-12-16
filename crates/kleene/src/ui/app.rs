@@ -1,6 +1,7 @@
 //! The interactive app: the input, the agent being viewed, the tray of
 //! background agents, and what their events print.
 
+use super::clipboard;
 use super::core::{AgentId, AgentStatus, Agents, Answer, Command, MAIN_ID};
 use super::frame::{self, Busy, Permission};
 use super::input::Editor;
@@ -18,7 +19,7 @@ use crossterm::event::{self, Event as TermEvent, KeyCode, KeyEvent, KeyEventKind
 use crossterm::terminal;
 use kleene_core::events::Mode;
 use kleene_core::events::{Event, Phase, Tone};
-use kleene_core::model::Effort;
+use kleene_core::model::{Effort, images};
 use std::collections::HashMap;
 use std::io::{self, Stdout, Write};
 use std::time::{Duration, Instant};
@@ -485,7 +486,7 @@ impl App {
                     TermEvent::Paste(text) if self.here().permission.is_none() => {
                         self.popup = Some(0);
                         self.typed = 0;
-                        self.editor.paste(&text);
+                        self.on_paste(&text);
                     }
                     TermEvent::Resize(..) => self.live.resized(&mut self.out)?,
                     _ => {}
@@ -505,6 +506,34 @@ impl App {
         self.live.clear(&mut self.out)?;
         self.out.flush()?;
         Ok(())
+    }
+
+    /// Pasted text; a picture where its file was dropped on the terminal, or where the terminal had no text to paste
+    /// (Cmd+V with a picture in the clipboard, in some of them).
+    fn on_paste(&mut self, text: &str) {
+        if text.is_empty() {
+            if let Ok(marker) = clipboard::picture(&self.root) {
+                self.editor.insert(&format!("{marker} "));
+            }
+            return;
+        }
+        // (In a shell command a path is a path.)
+        let dropped = if self.editor.text().trim_start().starts_with('!') { None } else { clipboard::dropped(text) };
+        let kept: Option<Vec<String>> =
+            dropped.and_then(|files| files.iter().map(|f| Some(images::keep(&self.root, f).ok()?.marker())).collect());
+        match kept {
+            Some(markers) => self.editor.insert(&format!("{} ", markers.join(" "))),
+            None => self.editor.paste(text),
+        }
+    }
+
+    /// Ctrl+V: the clipboard's picture.
+    fn paste_picture(&mut self) {
+        self.popup = Some(0);
+        match clipboard::picture(&self.root) {
+            Ok(marker) => self.editor.insert(&format!("{marker} ")),
+            Err(why) => self.flash(&why),
+        }
     }
 
     /// A command for the main conversation (resuming a kept one, say).
@@ -807,6 +836,8 @@ impl App {
                 }
             }
             KeyCode::Char('g') if ctrl => self.edit_outside()?,
+            // (Alt+V too: Windows's terminal keeps Ctrl+V for itself.)
+            KeyCode::Char('v') if ctrl || alt => self.paste_picture(),
             KeyCode::Char('z') if ctrl => self.suspend()?,
             KeyCode::Char('n') if ctrl => self.editor.down(),
             KeyCode::Char('b') if alt => self.editor.word_left(),

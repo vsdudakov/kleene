@@ -81,8 +81,24 @@ pub fn kind(bytes: &[u8]) -> Option<(&'static str, u32, u32)> {
     None
 }
 
-/// The system's own converter (macOS): `from` as a PNG or JPEG no longer than [`LONG_SIDE`].
+/// `from` as a PNG or JPEG no longer than [`LONG_SIDE`]: by the system's own converter (macOS), else by kleene where
+/// it reads the kind (PNG, JPEG, WebP).
 fn converted(from: &Path, to: &Path, format: &str) -> bool {
+    by_sips(from, to, format) || by_kleene(from, to, format).is_some()
+}
+
+fn by_kleene(from: &Path, to: &Path, format: &str) -> Option<()> {
+    let picture = image::ImageReader::open(from).ok()?.with_guessed_format().ok()?.decode().ok()?;
+    let long = picture.width().max(picture.height());
+    let picture = if long > LONG_SIDE { picture.thumbnail(LONG_SIDE, LONG_SIDE) } else { picture };
+    if format == "jpeg" {
+        picture.to_rgb8().save_with_format(to, image::ImageFormat::Jpeg).ok()
+    } else {
+        picture.to_rgba8().save_with_format(to, image::ImageFormat::Png).ok()
+    }
+}
+
+fn by_sips(from: &Path, to: &Path, format: &str) -> bool {
     Command::new("sips")
         .args(["-Z", &LONG_SIDE.to_string(), "-s", "format", format])
         .arg(from)
@@ -119,7 +135,7 @@ pub fn keep(root: &Path, full: &Path) -> Result<Picture, String> {
     let kept = dir.join(format!("{}.{ext}", &name[..24]));
     if !kept.exists() && !converted(full, &kept, to) {
         return Err(match found {
-            Some(_) => "the picture is too large to show and could not be made smaller (needs macOS's `sips`).".into(),
+            Some(_) => "the picture could not be made smaller to show it.".into(),
             None => {
                 "not a picture this can show (PNG, JPEG, GIF, WebP; others where macOS's `sips` reads them).".into()
             }
@@ -134,52 +150,49 @@ pub fn keep(root: &Path, full: &Path) -> Result<Picture, String> {
     Ok(Picture { kept, width, height, format })
 }
 
-/// The pictures a message of the person's names by their paths (in the
-/// project, or anywhere when the path is whole), at most four: each with
-/// the marker of its kept copy.
-pub fn named_in(root: &Path, message: &str) -> Vec<(String, String)> {
-    let mut found: Vec<(String, String)> = Vec::new();
-    for word in message.split_whitespace() {
-        let word = word.trim_matches(|c: char| "\"'`,;:()[]<>«»“”".contains(c)).trim_end_matches(['.', '!', '?']);
-        if !named(word) || found.iter().any(|(path, _)| path == word) {
-            continue;
-        }
-        let full = if Path::new(word).is_absolute() { PathBuf::from(word) } else { root.join(word) };
-        if full.is_file()
-            && let Ok(picture) = keep(root, &full)
+/// Where `text` has the markers of kept pictures, and the copy each names (by its form: the file may be gone).
+pub fn markers(text: &str) -> Vec<(std::ops::Range<usize>, PathBuf)> {
+    let mut found = Vec::new();
+    let mut from = 0;
+    while let Some(start) = text[from..].find(OPEN).map(|at| from + at) {
+        from = start + OPEN.len();
+        let Some(end) = text[from..].find("]]").map(|at| from + at) else { break };
+        let path = Path::new(&text[from..end]);
+        let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
+        let ext = path.extension().and_then(|s| s.to_str()).unwrap_or_default();
+        if path.parent().is_some_and(|dir| dir.ends_with(KEPT))
+            && path.is_absolute()
+            && stem.len() == 24
+            && stem.bytes().all(|b| b.is_ascii_hexdigit())
+            && matches!(ext, "png" | "jpg")
         {
-            found.push((word.to_string(), picture.marker()));
-            if found.len() == 4 {
-                break;
-            }
+            found.push((start..end + 2, path.to_path_buf()));
+            from = end + 2;
         }
     }
     found
 }
 
+/// How the `n`th picture of a message is shown to the person, in its marker's place.
+pub fn label(n: usize) -> String {
+    format!("[Image #{n}]")
+}
+
+/// `text` as the person reads it: each marker as `[Image #1]`.
+pub fn readable(text: &str) -> String {
+    let mut out = String::new();
+    let mut from = 0;
+    for (i, (range, _)) in markers(text).into_iter().enumerate() {
+        out.push_str(&text[from..range.start]);
+        out.push_str(&label(i + 1));
+        from = range.end;
+    }
+    out + &text[from..]
+}
+
 /// The kept pictures a tool's result names, in order.
 pub fn shown(result: &str) -> Vec<PathBuf> {
-    let mut found = Vec::new();
-    let mut rest = result;
-    while let Some(at) = rest.find(OPEN) {
-        rest = &rest[at + OPEN.len()..];
-        let Some(end) = rest.find("]]") else { break };
-        let path = Path::new(&rest[..end]);
-        let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
-        let ext = path.extension().and_then(|s| s.to_str()).unwrap_or_default();
-        let kept_here = path.parent().is_some_and(|dir| dir.ends_with(KEPT));
-        if kept_here
-            && path.is_absolute()
-            && stem.len() == 24
-            && stem.bytes().all(|b| b.is_ascii_hexdigit())
-            && matches!(ext, "png" | "jpg")
-            && path.is_file()
-        {
-            found.push(path.to_path_buf());
-        }
-        rest = &rest[end..];
-    }
-    found
+    markers(result).into_iter().map(|(_, path)| path).filter(|path| path.is_file()).collect()
 }
 
 /// For each message, the pictures to send with it: those the tools' results
@@ -254,8 +267,6 @@ mod tests {
         let other = format!("[[image:{}]] [[image:/etc/passwd]] [[image:", root.join("ref.png").display());
         assert!(shown(&other).is_empty());
         assert!(keep(&root, &root.join("nothing.png")).is_err());
-        let said = named_in(&root, "Сделай как на «ref.png», и как на ref.png. Не как в notes.txt или none.png");
-        assert_eq!(said, [("ref.png".to_string(), picture.marker())]);
         std::fs::write(root.join("notes.png"), "words").unwrap();
         assert!(keep(&root, &root.join("notes.png")).is_err(), "named as a picture and is not one");
 
@@ -268,6 +279,23 @@ mod tests {
         let sent = of_messages(&messages);
         assert!(sent[0].is_empty() && sent[1].is_empty(), "the model's words, and the oldest picture");
         assert_eq!(sent.iter().map(Vec::len).sum::<usize>(), SENT);
+    }
+
+    #[test]
+    fn a_marker_reads_as_a_numbered_picture() {
+        let at = |c: char| format!("[[image:/p/.kleene/images/{}.png]]", c.to_string().repeat(24));
+        let text = format!("{} как {}, не [[image:/etc/a.png]]", at('a'), at('b'));
+        assert_eq!(readable(&text), "[Image #1] как [Image #2], не [[image:/etc/a.png]]");
+        assert_eq!(readable("no [[image: here"), "no [[image: here");
+    }
+
+    #[test]
+    fn a_large_picture_is_made_smaller_without_the_systems_converter() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (from, to) = (tmp.path().join("a.png"), tmp.path().join("b.png"));
+        image::RgbaImage::new(LONG_SIDE * 2, 20).save(&from).unwrap();
+        by_kleene(&from, &to, "png").unwrap();
+        assert_eq!(kind(&std::fs::read(&to).unwrap()), Some(("png", LONG_SIDE, 10)));
     }
 
     #[test]

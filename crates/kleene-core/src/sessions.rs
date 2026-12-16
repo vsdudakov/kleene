@@ -60,6 +60,7 @@ pub fn list(dir: &Path) -> Vec<SessionInfo> {
 
 /// `kleene`'s title for a session: the first words of its first message.
 pub fn title_of(task: &str) -> String {
+    let task = crate::model::images::readable(task);
     let words: Vec<&str> = task.split_whitespace().take(8).collect();
     words.join(" ")
 }

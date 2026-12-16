@@ -6,6 +6,8 @@ What changed for someone who uses kleene. Versions follow [semantic versioning](
 
 ## 1.0.11
 
+- **Pictures are pasted into a message**, as in Claude Code: Ctrl+V (Alt+V on Windows) puts the clipboard's picture in
+  as `[Image #1]`, and so does its file dropped on the terminal. A large one is made smaller on Linux and Windows too.
 - **The footer shows what is left of your plan** with Claude and Codex, and when it resets: `week 19% left, resets in
   2d 0h`, and the 5-hour limit where the plan has one. It is asked of the agent itself and spends no tokens.
 - **A new voice**, made of a longer and louder recording.

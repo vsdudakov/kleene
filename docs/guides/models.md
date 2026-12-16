@@ -80,8 +80,10 @@ agents' recorded output.
 ## Pictures
 
 A model that sees is shown pictures: `read` of a picture file (PNG, JPEG, GIF,
-WebP and what macOS's `sips` converts) shows it, and a picture a message names
-by its path is shown with the message. `claude` and `codex` always see; an
+WebP and what macOS's `sips` converts) shows it, and so does a picture put in
+the message: Ctrl+V pastes the clipboard's (Alt+V on Windows; on Linux by
+`wl-paste` or `xclip`), and its file can be dropped on the terminal. It is
+`[Image #1]` in the input, and Backspace takes it out whole. `claude` and `codex` always see; an
 endpoint's model does when its profile says `"vision": true`. A copy no longer
 than 1568 px is kept under `.kleene/images/` and only such a copy is ever sent;
 the last eight pictures of a conversation go with a request.
