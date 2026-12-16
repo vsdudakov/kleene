@@ -5,9 +5,9 @@
 [![Docs](https://img.shields.io/badge/docs-vsdudakov.github.io%2Fkleene-2EC4B6.svg)](https://vsdudakov.github.io/kleene/)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 
-**A coding agent in your terminal that also uses your browser.**
-It works with **Claude Code, Codex or any OpenAI-compatible model**, runs **agents, skills and state-machine flows
-of your own**, and is made for **full-stack developers and 3D artists**. You can talk to it, too.
+**One coding agent over Claude Code, Codex and your own local models, with one memory and one history.**
+It picks the model and effort each request needs, works in **your own Chrome**, runs **skills, agents and
+state-machine flows of your own**, listens and speaks, and has tools for **3D artists**.
 
 ```text
 ⎛ █ ▄▀ ⎞✱  kleene · claude:opus · ~/projects/shop
@@ -32,13 +32,15 @@ of your own**, and is made for **full-stack developers and 3D artists**. You can
 
 | | |
 | --- | --- |
-| 🧠 **Any model** | Claude Code or Codex with the plan you already pay for, or an API: OpenAI's, or your own server (vLLM, Ollama, LM Studio, OpenRouter). `/model` switches in a second. |
-| 🌐 **Your browser** | It opens your app in **your own Chrome**, with your sign-ins, clicks through it, reads it and takes screenshots, in its own tab group. |
-| 🧩 **Agents, skills, flows** | Claude Code's skills and subagents work as written. **Flows** are state machines of your own: each step goes to an agent, and the next step follows from its report. |
-| 🛠️ **Full-stack** | Code, tests, the shell, the dev server and the browser in one loop: it changes the code, runs the check and looks at the result before it says it is done. |
-| 🎨 **3D artists** | Blender run and measured by its own tools: models, textures, bakes, renders, pictures and Unity projects, each measured and looked at. |
-| 🎙️ **Voice** | Talk instead of typing, and hear the answer, in a voice of your own. Everything runs on your computer. |
-| 🛡️ **Your rules** | Every change and command goes through your `allow`/`deny` rules, your hooks and the mode (manual, accept edits, plan, auto, as in Claude Code). A push or a post is asked about unless a rule of yours allows it. |
+| 🔁 **Claude and Codex, one memory** | Use the plans you already pay for. The conversation and the project's memory are kept by kleene, not by the client: when one is down or out of limit, `/model codex` goes on **in the same conversation**. |
+| ⚡ **Auto model, auto effort** | Each request is judged first: a commit goes to a light model, an unclear bug to a strong one. [A much lower cost, and with Claude about half the tokens](#auto-the-model-and-the-effort), with nothing to choose. |
+| 🌐 **Your browser, with any model** | An extension for **your own Chrome**, with your sign-ins, as Claude has, and it works with Codex and local models too: opens your app, clicks, reads, takes screenshots, in its own tab group. |
+| 🏠 **Local models** | Any OpenAI-compatible server (vLLM, Ollama, LM Studio, llama.cpp). Broken tool calls of small models are mended, and the context is kept small and cached. |
+| 🧩 **Skills, agents, flows** | Claude Code's skills and subagents work as written. **Flows** are state machines of your own: you draw the graph, and choose which agent and which model works in each step. |
+| 🎙️ **Voice** | Say what you need and hear the answer, when your hands are busy or you cannot look at the screen. English and Russian, recognized and spoken on your computer. |
+| 🎨 **3D artists** | Blender and Unity as tools: models, textures, bakes, renders and pictures, each measured and looked at. |
+| 🛠️ **Full-stack** | Code, tests, the shell, the dev server and the browser in one loop: it looks at the result before it says it is done. |
+| 🛡️ **Your rules** | Every change and command passes your `allow`/`deny` rules, your hooks and the mode (manual, accept edits, plan, auto). A push or a post is asked about unless a rule of yours allows it. `/rewind` takes back a turn. |
 
 ## Set it up in three steps
 
@@ -114,6 +116,43 @@ trade's words (`git`, `ls`, `R`) left as they are. The system's layout is not to
 | OpenAI API | `/model` → OpenAI API: endpoint, key, model |
 | Your own server | `/model` → OpenAI API with its URL, or `KLEENE_BASE_URL=http://127.0.0.1:8000/v1 KLEENE_MODEL=<name>` |
 
+### One memory, whichever works
+
+Conversations (`.kleene/sessions/`) and memory (`.kleene/memory/`) are plain files of the project, the same for every
+model. Claude has reached its limit? `/model codex`, and the next message goes on where you were; `/resume` opens an
+earlier conversation with any model. The agent notes by itself what took it effort to find out, and the next
+conversation knows it, whoever does the work. The footer shows what is left of your plan and when it resets.
+
+### Auto: the model and the effort
+
+With `claude` or `codex`, a light model first judges how hard the request is, and one model does the whole turn:
+
+| The request | Claude | Codex | Effort |
+| --- | --- | --- | --- |
+| small: a question, a commit | Haiku | `gpt-6.2-sol` | low |
+| usual: a fix, a small feature | Sonnet | `gpt-6.2-sol` | medium |
+| hard: a review, an unclear bug | Opus | `gpt-6.3-astra` | medium |
+| hardest: long work of many parts | Fable | `gpt-6.3-astra` | high |
+
+On our 13 quick tasks `claude:auto` passed all of them with about half the tokens of Claude Code's default model, at
+about 2¢ a task instead of 11¢ (API prices). `codex:auto` costs about 60% less than Codex's default, but does not use
+fewer tokens ([the measurements](docs/adr/0017-the-model-is-chosen-by-the-request.md)). Inside one client, a model
+that is out of its limit is passed over for another.
+
+### Local and small models
+
+With a model of your own server, kleene makes up for what small models get wrong:
+
+- tool calls with broken JSON (a missing brace, a raw line break, a stray comma) are mended and run;
+- an edit whose indentation is off still applies, and one that misses is answered with the nearest lines;
+- old tool results are shortened and the beginning of the prompt stays the same, so the server's prefix cache holds
+  (`--context-tokens` sets the size);
+- `auto` effort thinks harder on a turn's first step and after a failed call, and answers the rest quickly;
+- a [flow](#agents-skills-and-flows-of-your-own) keeps long work on a fixed path.
+
+It is tried on `inkling-2-mini` with kleene's own [bench](https://vsdudakov.github.io/kleene/guides/benchmarks/). The
+server must stream and support tool calls.
+
 [Models →](https://vsdudakov.github.io/kleene/guides/models/)
 
 ## Agents, skills and flows of your own
@@ -148,6 +187,21 @@ task = "Review the uncommitted fix of: {find}"
 on = { approved = "done", changes = "fix" }
 ```
 
+The graph is yours and fixed: the model cannot skip a step or make up a new one, and where the path forks, the step's
+report picks one of the ways you gave. This helps most with small local models, which lose their way in long work.
+Each step can have a model of its own, set in its agent's file: let a local model find and fix, and a strong one
+review.
+
+```markdown
+---
+name: reviewer
+description: Reviews a change for bugs
+tools: Read, Grep, Glob, Bash
+model: claude:opus
+---
+You review code. Read the diff, then …
+```
+
 [Skills, agents and flows →](https://vsdudakov.github.io/kleene/guides/using/#skills)
 
 ## For full-stack work
@@ -163,22 +217,40 @@ kleene run 'Explain how authentication works'             # one request, nobody 
 kleene run --json --then 'and open a PR' 'Fix the tax calculation'
 ```
 
+## Voice
+
+`/voice`, then: “**Kleene**, run the tests and fix what fails. **Over and out**.” It says what it is going to do, works,
+and tells you what came of it.
+
+- **For busy hands**: draw or model, and keep the pen and the mouse.
+- **Without looking at the screen**: answers, questions and permissions are spoken, and you answer by voice.
+- **English and Russian** (`/voice-language ru`), with a developer's and an artist's terms understood in Russian speech.
+- **On your computer**: the recognition and the voice run locally; only the text goes to the model.
+- **A voice of your own**: kleene's voice is a file made from a ten-second recording; put another
+  [BlueTTS](https://huggingface.co/notmax123/BlueV3-onnx) voice in `~/.config/kleene/voice.json` and it speaks with that.
+
+[Voice →](https://vsdudakov.github.io/kleene/guides/voice/)
+
 ## For 3D artists
 
 Blender run and measured by kleene's artist's tools: the agent reads the guide for the kind of work, makes the
 files, and measures and looks at each before it says the work is done.
 
+```sh
+kleene run 'A shipping crate 1200 x 800 x 600 mm for Unity, under 2000 triangles: crate.glb'
+kleene run 'A seamless old plaster texture 1024 with its normal map'
+```
+
 | Tools (`art__…`) | What they do |
 | --- | --- |
 | `model_facts`, `model_views` | A model's size in mm, triangles and faults; views from its sides |
 | `blender`, `model_bake`, `model_render` | A script in Blender; baked maps; a still or a turnaround |
-| `image_generate`, `image_cutout` | A picture made from words; a subject cut out |
+| `image_generate`, `image_cutout` | A picture made from words (by Codex, or a command of yours); a subject cut out (macOS) |
 | `unity_check`, `unity_run` | A Unity project read as files; Unity run without its window |
+| `asset_restore` | A file as it was before a tool wrote over it (the last twelve versions) |
 
-With `/voice` your hands stay on the pen and the mouse: say “kleene”, what is needed and
-“over and out”, and hear the answer. It hears and speaks English, or Russian after `/voice-language ru`.
-[An artist's work →](https://vsdudakov.github.io/kleene/guides/artist/) ·
-[Voice →](https://vsdudakov.github.io/kleene/guides/voice/)
+You need Blender, and Unity for `unity_run`.
+[An artist's work →](https://vsdudakov.github.io/kleene/guides/artist/)
 
 ## Documentation
 

@@ -1,13 +1,13 @@
 ---
-title: Kleene — a coding agent in your terminal that also uses your browser
-description: Kleene is a coding agent in your terminal that also uses your browser. It works with Claude Code, Codex or any OpenAI-compatible model, runs agents, skills and state-machine flows of your own, and is made for full-stack developers and 3D artists, with voice.
+title: Kleene — one coding agent over Claude Code, Codex and local models
+description: One coding agent over Claude Code, Codex and your own local models, with one memory. It picks the model and effort each request needs, works in your Chrome, runs skills, agents and state-machine flows of your own, and has voice and 3D tools (Blender, Unity).
 ---
 
 # Kleene
 
-**A coding agent in your terminal that also uses your browser.** It works with **Claude Code, Codex or any
-OpenAI-compatible model**, runs **agents, skills and state-machine flows of your own**, and is made for
-**full-stack developers and 3D artists**. You can talk to it, too.
+**One coding agent over Claude Code, Codex and your own local models, with one memory and one history.** It picks the
+model and effort each request needs, works in **your own Chrome**, runs **skills, agents and state-machine flows of
+your own**, listens and speaks, and has tools for **3D artists**.
 
 [![CI](https://github.com/vsdudakov/kleene/actions/workflows/ci.yml/badge.svg)](https://github.com/vsdudakov/kleene/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/vsdudakov/kleene?include_prereleases&label=release)](https://github.com/vsdudakov/kleene/releases)
@@ -37,10 +37,14 @@ agents and flows, as files
 
 ## What it is
 
-- **Any model.** Claude Code or Codex with the plan you already have, or an API: OpenAI's, or your own server.
-  `/model` picks one on a card, and the choice is kept. [Models →](guides/models.md)
-- **Your browser.** It opens your app in your own Chrome, with your sign-ins, clicks through it, reads it and
-  takes screenshots, in its own tab group. [Your browser →](guides/browser.md)
+- **Claude and Codex, one memory.** Use the plans you already have. The conversation and the memory are kleene's: when
+  one client is out of limit, `/model codex` goes on in the same conversation. [Models →](guides/models.md)
+- **Auto model, auto effort.** Each request is judged first, and gets the model and effort it needs: a strong one only
+  where it is hard. [How it chooses →](guides/models.md#claude-code-and-codex)
+- **Your browser, with any model.** It opens your app in your own Chrome, with your sign-ins, clicks through it, reads
+  it and takes screenshots, with Claude, Codex or a local model. [Your browser →](guides/browser.md)
+- **Local models.** Any OpenAI-compatible server; the broken tool calls of small models are mended.
+  [Your own model →](guides/models.md#your-own-model)
 - **Agents, skills and flows of your own.** Claude Code's skills (`SKILL.md`) and subagents (`agents/<name>.md`)
   work as written. A flow (`.kleene/flows/<name>.toml`) is a state machine of yours: each step goes to an agent,
   and the next step follows from its report. [Working with kleene →](guides/using.md#skills)
