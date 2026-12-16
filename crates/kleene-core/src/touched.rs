@@ -462,13 +462,14 @@ impl Project {
             return found;
         }
         // (Only a file made since, or one kept under another name, is removed on rewind: any other may be the only
-        // copy there is, moved here from outside the project or not ignored any more.)
-        let kept: HashSet<_> = look
+        // copy there is, moved here from outside the project or not ignored any more.
+        // One there before, with no copy of it, is never: under its new name too it may be the only one.)
+        let (lost, kept): (Vec<_>, Vec<_>) = look
             .files
             .values()
-            .filter(|(stat, source)| !matches!(source, Source::Unkept(_)) && !lost.contains(&stat.id))
-            .map(|(stat, _)| stat.id)
-            .collect();
+            .partition(|(stat, source)| matches!(source, Source::Unkept(_)) || lost.contains(&stat.id));
+        let ids = |files: Vec<&(Stat, Source)>| files.into_iter().map(|(stat, _)| stat.id).collect::<HashSet<_>>();
+        let (lost, kept) = (ids(lost), ids(kept));
         let made = |path: &Path| {
             let born = fs::symlink_metadata(path).and_then(|meta| meta.created());
             born.is_ok_and(|born| born + TICK >= look.began)
@@ -480,7 +481,7 @@ impl Project {
         for path in &new {
             let full = self.base.join(path);
             let Some(stat) = Stat::of(&full) else { continue };
-            if !(kept.contains(&stat.id) || made(&full) && written(&stat)) {
+            if lost.contains(&stat.id) || !(kept.contains(&stat.id) || made(&full) && written(&stat)) {
                 add(
                     path,
                     Was::Unkept(
