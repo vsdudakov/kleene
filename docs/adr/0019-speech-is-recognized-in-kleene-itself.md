@@ -61,3 +61,19 @@ understood: the recognition with the terms put right alone 91; Haiku with the ol
 134 and 137 (one run each, so Sonnet's gain is within chance), in the same time. Not taken: a quick model that rewrites
 the text before the agent sees it. It got 120 right, added a second (three in the slowest tenth), and at times put in
 words that were not said, which the agent could no longer tell.
+
+## Two words around a request (2026-12-16)
+
+Anything said was a request, and two seconds of quiet sent it: the room's talk came through, and a pause to think cut a
+request in two. A request now stands between two words, "kleene" and "over and out" («приём» in Russian), both of
+which the person can change.
+
+There is no separate detector of the first word: every piece of speech loud enough is recognised on this computer, as
+before, and dropped unless it begins with the word. The last word is what ends one's turn on a radio: it
+sounds natural and is seldom said at work. Both recognitions wrote «приём» and "over and out" right each time, alone
+and at a request's end, said by macOS's voice and kleene's. (Not taken: «абракадабра», long; «эврика», which came out
+as "Every"; «аминь», as "Amein".)
+
+"Kleene" comes out as "Clean", «Клини», «Клине» and the like: those spellings are all taken, so a sentence that begins with "Clean" or «Клин»
+begins a request too. macOS's recognition is told both words; in Russian it still wrote «Клини, запусти тесты», said by
+macOS's own voice in one breath, as «Линия запусти тесты», and the word alone right. Living speech is not measured.

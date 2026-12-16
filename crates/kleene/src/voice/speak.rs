@@ -30,25 +30,6 @@ fn tone(parts: &[(f32, usize, f32)]) -> Vec<f32> {
     out
 }
 
-/// Notes that ring out and overlap, as a soft bell's do: (Hz, starts at ms, rings for ms).
-fn bell(notes: &[(f32, usize, usize)]) -> Vec<f32> {
-    let length = notes.iter().map(|&(_, at, ms)| at + ms).max().unwrap_or(0);
-    let mut out = vec![0.0; RATE * length / 1000];
-    for &(hz, at, ms) in notes {
-        let (from, n) = (RATE * at / 1000, RATE * ms / 1000);
-        let (rise, fall) = (RATE as f32 * 0.012, n as f32 / 5.0);
-        for i in 0..n.min(out.len() - from) {
-            let t = i as f32;
-            // (An octave above it, quieter and gone sooner, is what makes it a bell and not a beep.)
-            let edge = (t / rise).min((n - 1 - i) as f32 / (RATE as f32 * 0.03)).min(1.0);
-            let w = std::f32::consts::TAU * hz * t / RATE as f32;
-            out[from + i] +=
-                0.07 * edge * ((-t / fall).exp() * w.sin() + 0.25 * (-t / (fall / 2.0)).exp() * (2.0 * w).sin());
-        }
-    }
-    out
-}
-
 pub fn sound(sound: Sound) -> Vec<f32> {
     match sound {
         Sound::Heard => tone(&[(880.0, 90, 0.12)]),
@@ -61,7 +42,6 @@ pub fn sound(sound: Sound) -> Vec<f32> {
         Sound::Ready => {
             tone(&[(523.0, 80, 0.12), (0.0, 30, 0.0), (659.0, 80, 0.12), (0.0, 30, 0.0), (784.0, 120, 0.12)])
         }
-        Sound::Rest => bell(&[(784.0, 0, 420), (587.0, 130, 520)]),
     }
 }
 
@@ -343,7 +323,7 @@ mod tests {
 
     #[test]
     fn the_tones_are_short_and_quiet_and_a_wav_s_samples_are_read() {
-        for s in [Sound::Heard, Sound::Sent, Sound::Off, Sound::Error, Sound::Ask, Sound::Ready, Sound::Rest] {
+        for s in [Sound::Heard, Sound::Sent, Sound::Off, Sound::Error, Sound::Ask, Sound::Ready] {
             let samples = sound(s);
             assert!(samples.len() > RATE / 20 && samples.len() < RATE, "{s:?}");
             assert!(samples.iter().all(|x| x.abs() <= 0.13), "{s:?}");

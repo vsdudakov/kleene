@@ -45,6 +45,11 @@ pub const COMMANDS: &[Slash] = &[
         args: "[en|ru]",
         about: "the language the voice hears and speaks (en unless chosen)",
     },
+    Slash {
+        name: "/voice-words",
+        args: "[<start> <send>|default]",
+        about: "the word that begins a spoken request and the word that sends it",
+    },
     Slash { name: "/update", args: "", about: "update kleene, the way it was installed" },
     Slash {
         name: "/layout-switch",
@@ -61,6 +66,16 @@ pub const COMMANDS: &[Slash] = &[
     Slash { name: "/help", args: "", about: "commands and shortcuts" },
     Slash { name: "/exit", args: "", about: "leave" },
 ];
+
+/// What `/voice-words` asks for, of the words a spoken request stands between.
+#[derive(Debug, PartialEq, Eq)]
+pub enum VoiceWords {
+    Tell,
+    /// kleene's own again.
+    Own,
+    /// The one that begins a request, and the one that sends it.
+    Set(String, String),
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Parsed {
@@ -86,6 +101,7 @@ pub enum Parsed {
     Voice(Option<Who>),
     /// Sets the voice's language (`en`, `ru`); `None` tells which it is.
     VoiceLanguage(Option<&'static str>),
+    VoiceWords(VoiceWords),
 }
 
 /// The commands as suggestions: (name, args and about).
@@ -151,6 +167,12 @@ pub fn parse(text: &str) -> Option<Parsed> {
             "ru" | "russian" | "русский" => Parsed::VoiceLanguage(Some("ru")),
             _ => Parsed::Usage("Usage: /voice-language [en|ru]".into()),
         },
+        "/voice-words" => match rest.split_whitespace().collect::<Vec<_>>()[..] {
+            [] => Parsed::VoiceWords(VoiceWords::Tell),
+            ["default"] => Parsed::VoiceWords(VoiceWords::Own),
+            [start, end] => Parsed::VoiceWords(VoiceWords::Set(start.into(), end.into())),
+            _ => Parsed::Usage("Usage: /voice-words [<start> <send>|default], each one word".into()),
+        },
         "/update" => Parsed::Update,
         "/layout-switch" => match rest {
             "" => Parsed::LayoutSwitch(None),
@@ -203,6 +225,15 @@ mod tests {
         assert_eq!(parse("/voice System"), Some(Parsed::Voice(Some(Who::System))));
         assert_eq!(parse("/voice off"), Some(Parsed::Voice(None)));
         assert!(matches!(parse("/voice on"), Some(Parsed::Usage(_))));
+    }
+
+    #[test]
+    fn the_voice_words_are_two_or_kleene_s_own() {
+        assert_eq!(parse("/voice-words"), Some(Parsed::VoiceWords(VoiceWords::Tell)));
+        assert_eq!(parse("/voice-words default"), Some(Parsed::VoiceWords(VoiceWords::Own)));
+        let set = VoiceWords::Set("джарвис".into(), "поехали".into());
+        assert_eq!(parse("/voice-words джарвис поехали"), Some(Parsed::VoiceWords(set)));
+        assert!(matches!(parse("/voice-words one"), Some(Parsed::Usage(_))));
     }
 
     #[test]

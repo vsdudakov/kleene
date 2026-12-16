@@ -175,8 +175,8 @@ files, and measures and looks at each before it says the work is done.
 | `image_generate`, `image_cutout` | A picture made from words; a subject cut out |
 | `unity_check`, `unity_run` | A Unity project read as files; Unity run without its window |
 
-With `/voice` your hands stay on the pen and the mouse: say what is needed, and hear the answer. It hears and
-speaks English, or Russian after `/voice-language ru`.
+With `/voice` your hands stay on the pen and the mouse: say “kleene”, what is needed and
+“over and out”, and hear the answer. It hears and speaks English, or Russian after `/voice-language ru`.
 [An artist's work →](https://vsdudakov.github.io/kleene/guides/artist/) ·
 [Voice →](https://vsdudakov.github.io/kleene/guides/voice/)
 

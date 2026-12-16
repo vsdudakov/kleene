@@ -4,6 +4,11 @@ What changed for someone who uses kleene. Versions follow [semantic versioning](
 
 ## Unreleased
 
+- **The voice waits for a word**: say "kleene", then what you want, with any pauses, then "over and out"
+  («приём» in Russian) to send it. Before the first word nothing is listened to, and silence no longer sends a request. Commands go right after the first
+  word ("kleene, cancel").
+- **The two words are yours to choose**: `/voice-words jarvis finito`, or `voice_start` and `voice_end` in the settings.
+
 ## 1.0.11
 
 - **Pictures are pasted into a message**, as in Claude Code: Ctrl+V (Alt+V on Windows) puts the clipboard's picture in

@@ -9,7 +9,7 @@ use super::live::Live;
 use super::mentions;
 use super::picker::{self, Ask, ModelPicker, Outcome};
 use super::plan::Plan;
-use super::slash::{self, Parsed};
+use super::slash::{self, Parsed, VoiceWords};
 use super::tray;
 use crate::render::{self, Options};
 use crate::text::{Line, style};
@@ -300,6 +300,49 @@ impl App {
         Ok(())
     }
 
+    /// How to talk to the voice: its two words.
+    fn voice_words_said(&self) -> String {
+        let words = self.voice_setup.as_ref().map(|setup| setup.words().0);
+        let words = words.unwrap_or_else(|| voice::keywords::Keywords::new(None, None, "en").0);
+        format!("Say «{}», then what to do, then «{}» to send it.", words.start.shown, words.end.shown)
+    }
+
+    /// `/voice-words`: tells the two words, or sets them and keeps them for the next start; a voice that is on starts
+    /// again with them.
+    fn set_voice_words(&mut self, chosen: VoiceWords) -> Result<()> {
+        let words = match chosen {
+            VoiceWords::Tell => {
+                let how = self.voice_words_said();
+                return self
+                    .say(&format!("{how} /voice-words <start> <send> sets them, /voice-words default resets them."));
+            }
+            VoiceWords::Own => None,
+            VoiceWords::Set(start, end) => Some((start, end)),
+        };
+        let Some(setup) = &mut self.voice_setup else { return Ok(()) };
+        let (start, end) = words.clone().unzip();
+        let new = voice::Setup { start, end, ..setup.clone() };
+        if let Some(wrong) = new.words().1 {
+            return self.say(&format!("Not changed: {wrong}."));
+        }
+        *setup = new;
+        let kept = crate::settings::keep_voice_words(words.as_ref().map(|(s, e)| (s.as_str(), e.as_str())))
+            .err()
+            .map(|e| format!(" (Not kept for the next start: {e}.)"))
+            .unwrap_or_default();
+        // (As with the language: a dictated request at work keeps the voice it was asked in.)
+        if self.voice.is_some() && self.voice_turn {
+            return self
+                .say(&format!("From the voice's next start, /voice off and on once this request is done.{kept}"));
+        }
+        let how = self.voice_words_said();
+        self.say(&format!("{how}{kept}"))?;
+        if self.voice.take().is_some() {
+            self.start_voice();
+        }
+        Ok(())
+    }
+
     /// The voice's language (`en`, `ru`): what it hears and says. The one it was started in while it is on (a new
     /// choice waits for its next start), else the one chosen.
     fn voice_language(&self) -> &'static str {
@@ -325,7 +368,8 @@ impl App {
             match message {
                 Heard::Ready => {
                     self.voice_status = None;
-                    self.say("Voice on: just say what to do. /voice off turns it off.")?;
+                    let how = self.voice_words_said();
+                    self.say(&format!("Voice on. {how} /voice off turns it off."))?;
                 }
                 Heard::Log { kind, text } => match kind {
                     "heard" => self.print(&[Line::styled(format!("  🎙 {text}"), style::dim())])?,
@@ -335,6 +379,15 @@ impl App {
                         self.say(&format!("Voice: {text}"))?;
                     }
                     "start" if self.voice_status.is_some() => self.voice_status = Some(format!("voice: {text}")),
+                    // (Shown for as long as it listens.)
+                    "recording" => {
+                        self.flash = None;
+                        self.voice_status = Some(text);
+                    }
+                    "rest" => {
+                        self.voice_status = None;
+                        self.flash(&format!("voice: {text}"));
+                    }
                     "start" | "state" => self.flash(&format!("voice: {text}")),
                     _ => {}
                 },
@@ -358,6 +411,7 @@ impl App {
                 }
                 Heard::Gone(why) => {
                     self.voice = None;
+                    self.voice_status = None;
                     self.voice_turn = false;
                     self.say(&format!("The voice stopped: {why}"))?;
                 }
@@ -1281,6 +1335,7 @@ impl App {
                 return self.say(&format!("{text}{kept}"));
             }
             Some(Parsed::VoiceLanguage(chosen)) => return self.set_voice_language(chosen),
+            Some(Parsed::VoiceWords(chosen)) => return self.set_voice_words(chosen),
             Some(Parsed::PickModel) => {
                 self.open_picker();
                 return Ok(());

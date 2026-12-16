@@ -1,32 +1,31 @@
-//! What the voice does with what it hears: there is nothing to say first, no name to call. What is said
-//! at the microphone is the prompt, sent when the speaker has been quiet for two seconds; the answer is
-//! said, shortly (the model writes what to say itself, in `<say>`). Made for work without a screen and
-//! with the hands busy: every state has a sound, and nothing waits for a key.
+//! What the voice does with what it hears. Nothing said is listened to until the word that begins a request
+//! («kleene»); from then on all that is said is the request, with any pauses, until the word that sends it
+//! («приём»), and then nothing is listened to again ([`super::keywords`]). The answer is said, shortly (the
+//! model writes what to say itself, in `<say>`). Made for work without a screen and with the hands busy: every state
+//! has a sound, and nothing waits for a key.
 //!
-//!   idle        silence. A piece of speech starts a dictation
-//!   dictating   a high tone when speech was heard; two tones when the prompt is sent
-//!   working     a few words about what it is doing every minute, and when asked how it goes
-//!   asking      a rising tone and a question: yes, always, no; "read it all" reads the whole command
+//!   idle        silence. The first word begins a dictation
+//!   dictating   a high tone when it began; two tones when the request is sent. "Cancel" alone drops it
+//!   working     the first word begins a message to the run at work
+//!   asking      a rising tone and a question: yes, always, no; "read it all" reads the whole command. (The voice
+//!               asked: the answer needs no first word.)
+//!
+//! A short command goes right after the first word and needs no last one: stop, cancel, repeat, more, a new session,
+//! how it goes. "Stop" alone silences the voice while it speaks.
 //!
 //! Whose speech: the one at the microphone is louder than the room. A piece quieter than its user's own
-//! by 10 dB and more is not listened to; the user's own loudness is that of the prompts that were to the
-//! point.
-//! Said at any time: stop (silence), cancel (drops the dictation, stops the run); and repeat, more, a new
-//! session. A model's name said first out of habit is taken off, and that model takes the prompt.
+//! by 10 dB and more is not listened to; the user's own loudness is that of the pieces that began a request.
+//! A model's name said first is taken off, and that model takes the request.
 //!
 //! Nothing here touches a microphone or a clock of its own: what is heard
 //! comes in as words, the time as an argument, and what to do goes out
 //! through [`Out`].
 
+use super::keywords::Keywords;
 use std::time::{Duration, Instant};
 
-const QUIET_SENDS: Duration = Duration::from_secs(2);
-/// Speech that came to no words: how long a dictation waits for some.
-const NAME_ALONE: Duration = Duration::from_secs(6);
-/// After an answer: speech with no name is a prompt.
-const TALK: Duration = Duration::from_secs(20);
-/// The same when the answer was a question.
-const TALK_ASKED: Duration = Duration::from_secs(120);
+/// The first word and nothing after it: how long a dictation waits for some (it may have been misheard).
+const WORD_ALONE: Duration = Duration::from_secs(30);
 /// A question with no answer is asked again after this, once, then it is a no.
 const ASK_WAITS: Duration = Duration::from_secs(60);
 /// How long after its own words they can still come back through the microphone.
@@ -93,8 +92,6 @@ pub enum Sound {
     Error,
     Ask,
     Ready,
-    /// The talk without a name is over.
-    Rest,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -141,10 +138,15 @@ enum Mode {
 }
 
 struct Dictation {
-    codex: Option<bool>,
-    pieces: Vec<Vec<f32>>,
-    texts: Vec<String>,
-    named: bool,
+    /// The sound of what was said, to be heard again as one; none once it is longer than the recognition takes.
+    pieces: Option<Vec<Vec<f32>>>,
+    /// The words, without the first and the last.
+    text: String,
+    /// Whether the first word, and the last, are in `pieces`.
+    start_in: bool,
+    end_in: bool,
+    /// The last word was said.
+    done: bool,
     at: Instant,
 }
 
@@ -160,16 +162,10 @@ struct Asking {
 pub struct Talk {
     mode: Mode,
     dict: Option<Dictation>,
-    /// The model whose name began the prompt, if one did (Codex or Claude).
-    named: Option<bool>,
+    words: Keywords,
     speaking: bool,
     /// Its own last words, and when it finished them: heard back just after, they are no one's request.
     echo: Option<(String, Option<Instant>)>,
-    /// Until when speech with no name is a prompt.
-    window_until: Option<Instant>,
-    /// The window that opens when what is being said has been said.
-    window_after: Option<Duration>,
-    rest_due: bool,
     asking: Option<Asking>,
     waiting: Vec<(u64, String, String)>,
     last: Option<(String, String)>,
@@ -180,7 +176,7 @@ pub struct Talk {
     begun: Option<String>,
     /// A dictation began while a run was at work: it is a message to that run.
     at_work: bool,
-    /// The loudness of its user's last named pieces.
+    /// The loudness of the last pieces that began a request.
     own: Vec<f32>,
     level: Option<f32>,
     /// The language it speaks and is spoken to in (`en`, `ru`).
@@ -195,6 +191,21 @@ pub fn plain(text: &str) -> String {
 
 fn is_one_of(p: &str, phrases: &[&str]) -> bool {
     phrases.contains(&p)
+}
+
+/// What stood before the last word, without the comma that parted them.
+fn without_comma(said: &str) -> &str {
+    said.trim_end_matches(|c: char| c.is_whitespace() || c == ',')
+}
+
+/// Whether the voice takes `p` (plain) for a command, a yes or a no, so that it cannot be one of its two words.
+pub(super) fn reserved(p: &str) -> bool {
+    [STOP, CANCEL, REPEAT, MORE, NEW].iter().any(|its| is_one_of(p, its)) || says_yes(p) || says_no(p)
+}
+
+/// Whether `p` (plain), said while a run is at work, asks how it goes.
+fn asks_of_work(p: &str) -> bool {
+    p.split(' ').count() <= 5 && ASKS_HOW.iter().chain(OF_THE_WORK).any(|asked| p.contains(asked))
 }
 
 const STOP: &[&str] = &["стоп", "хватит", "тихо", "замолчи", "помолчи", "stop"];
@@ -349,8 +360,9 @@ pub fn name(text: &str) -> Option<(bool, usize)> {
     let stem = |stems: &[&str], more: usize| {
         stems.iter().any(|s| token.strip_prefix(s).is_some_and(|rest| rest.chars().count() <= more))
     };
+    // («Плод» and «флот»: «Клод» right after «Клини», as Parakeet and macOS were seen to write it.)
     let claude = stem(&["клод", "клоуд", "клауд"], 2)
-        || ["клот", "claude", "cloud", "claud", "clot", "klod"].contains(&token.as_str())
+        || ["клот", "плод", "флот", "claude", "cloud", "claud", "clot", "klod"].contains(&token.as_str())
         || (token.starts_with("clod") && token[3..].chars().all(|c| c == 'd'));
     let codex = stem(&["кодекс", "кодэкс"], 2) || ["кодакс", "codex"].contains(&token.as_str());
     if !claude && !codex {
@@ -543,18 +555,46 @@ fn wants(title: &str, effect: &str, full: bool, lang: &str) -> String {
     }
 }
 
+impl Dictation {
+    /// A piece of what is said, its words without the last one. (That one may have come in two pieces, with a pause
+    /// inside it: it is looked for at the end of all that was said.)
+    fn add(&mut self, text: &str, audio: Vec<f32>, words: &Keywords) {
+        if plain(text).is_empty() {
+            return;
+        }
+        let before = self.text.len();
+        if before > 0 {
+            self.text.push(' ');
+        }
+        self.text.push_str(text.trim());
+        if let Some(at) = words.end.ends(&self.text) {
+            self.done = true;
+            // (Nothing in this piece but the last word: its sound is not needed.)
+            let alone = at >= before && plain(&self.text[before..at]).is_empty();
+            self.text.truncate(without_comma(&self.text[..at]).len());
+            if alone {
+                return;
+            }
+            self.end_in = true;
+        }
+        if let Some(pieces) = &mut self.pieces {
+            pieces.push(audio);
+            if pieces.iter().map(Vec::len).sum::<usize>() > LONGEST {
+                self.pieces = None;
+            }
+        }
+    }
+}
+
 impl Talk {
     /// `level`: speech quieter than this (dB) is the room's; `None` learns the line from its user.
-    pub fn new(level: Option<f32>, lang: &'static str) -> Talk {
+    pub fn new(level: Option<f32>, lang: &'static str, words: Keywords) -> Talk {
         Talk {
             mode: Mode::Idle,
             dict: None,
-            named: None,
+            words,
             speaking: false,
             echo: None,
-            window_until: None,
-            window_after: None,
-            rest_due: false,
             asking: None,
             waiting: Vec::new(),
             last: None,
@@ -604,10 +644,6 @@ impl Talk {
         if let Some((_, ended)) = &mut self.echo {
             ended.get_or_insert(now);
         }
-        if let Some(window) = self.window_after.take() {
-            self.window_until = Some(now + window);
-            self.rest_due = true;
-        }
         if let Some(asking) = &mut self.asking {
             asking.since.get_or_insert(now);
         }
@@ -626,68 +662,145 @@ impl Talk {
         {
             return out.emit(Heard::Log { kind: "state", text: "its own voice, heard back: ignored".into() });
         }
-        out.emit(Heard::Log { kind: "heard", text: format!("{text}  ({db:.0} dB)") });
+        let heard = |out: &mut dyn Out| {
+            out.emit(Heard::Log { kind: "heard", text: format!("{text}  ({db:.0} dB)") });
+        };
+        let begins = self.words.start.begins(text);
+        let rest = begins.map_or("", |at| &text[at..]);
+        let command = plain(rest);
         if self.asking.is_some() {
-            return self.answer(out, &p, now);
+            heard(out);
+            return self.answer(out, if command.is_empty() { &p } else { &command }, now);
         }
-        let (stop, cancel) = (is_one_of(&p, STOP), is_one_of(&p, CANCEL));
-        if stop || cancel {
-            if self.mode == Mode::Dictating {
-                self.dict = None;
-                self.mode = Mode::Idle;
-                out.play(Sound::Off);
-            } else if self.mode == Mode::Working && (cancel || !self.speaking) {
-                self.hush(out, now);
-                out.emit(Heard::Stop);
-                self.say(out, tr(self.lang, "Останавливаю.", "Stopping."));
-            } else if self.speaking {
-                self.hush(out, now);
-            }
-            return;
-        }
+        // (A pause after the first word, to hear its tone: a short command is one all the same.)
+        let short = self.is_short(if begins.is_some() { &command } else { &p });
         if let (Mode::Dictating, Some(dict)) = (self.mode, &mut self.dict) {
-            dict.pieces.push(audio);
-            dict.texts.push(text.to_string());
-            return;
-        }
-        let named = name(text);
-        if self.mode == Mode::Working {
-            // Asked how it goes, or only called by name: answered. Anything else said meanwhile is a message
-            // to the run at work, as a typed one is: dictated below, and read by the run at its next step.
-            let rest = named.map_or(p.as_str(), |(_, rest)| text.get(rest..).unwrap_or_default());
-            let only_called = named.is_some() && plain(rest).split_whitespace().count() <= 2;
-            let asks_how = ASKS_HOW.iter().chain(OF_THE_WORK).any(|asked| p.contains(asked));
-            if only_called || asks_how {
-                if !self.speaking {
-                    let still = format!(
-                        "{}{}",
-                        self.status(),
-                        tr(self.lang, " Для остановки скажи «отмена».", " Say \"cancel\" to stop.")
-                    );
-                    self.say(out, &still);
-                }
+            if dict.done {
                 return;
             }
+            heard(out);
+            let command = if begins.is_some() { &command } else { &p };
+            if dict.text.is_empty() && short {
+                if !self.at_work && (is_one_of(command, STOP) || is_one_of(command, CANCEL)) {
+                    out.play(Sound::Off);
+                }
+                self.drop_dictation(out, "a command", now);
+                self.short(out, command, false);
+                return;
+            }
+            if is_one_of(&p, CANCEL) || is_one_of(command, CANCEL) {
+                out.play(Sound::Off);
+                return self.drop_dictation(out, "the request was dropped", now);
+            }
+            return dict.add(text, audio, &self.words);
         }
-        // (While it speaks only «стоп» is listened for: its own voice must not become a prompt. Nor what
-        // comes just after it fell silent: that was caught while it spoke, and recognised late.)
-        if self.speaking {
+        let Some(at) = begins else {
+            // (Nothing else is listened to: the room's talk is not even shown.)
+            if self.speaking && is_one_of(&p, STOP) {
+                heard(out);
+                self.hush(out, now);
+            }
             return;
-        }
-        if let Some((_, Some(ended))) = &self.echo
-            && now.saturating_duration_since(*ended) < TAIL
+        };
+        // (Its own voice saying the word, caught by the microphone, calls nobody.)
+        if let Some((said, ended)) = &self.echo
+            && ended.is_none_or(|ended| now.saturating_duration_since(ended) < TAIL)
+            && self.words.start.within(said)
         {
-            return out.emit(Heard::Log { kind: "state", text: "caught while it spoke: ignored".into() });
+            return out.emit(Heard::Log { kind: "state", text: "its own voice, heard back: ignored".into() });
         }
-        // Anything said is a prompt. (A model's name first, out of habit: taken off, and that model's.)
+        heard(out);
         self.own.push(db);
         if self.own.len() > 7 {
             self.own.remove(0);
         }
+        let was_speaking = self.speaking;
         self.hush(out, now);
-        self.named = named.map(|(codex, _)| codex);
-        let rest = named.map_or(0, |(_, rest)| rest);
-        self.begin(out, text[rest..].to_string(), audio, named.is_some(), now);
+        if self.short(out, &command, was_speaking) {
+            return;
+        }
+        self.at_work = self.mode == Mode::Working;
+        self.mode = Mode::Dictating;
+        let mut dict = Dictation {
+            pieces: Some(Vec::new()),
+            text: String::new(),
+            start_in: false,
+            end_in: false,
+            done: false,
+            at: now,
+        };
+        dict.add(&text[at..], audio, &self.words);
+        dict.start_in = !dict.text.is_empty();
+        self.dict = Some(dict);
+        out.play(Sound::Heard);
+        out.emit(Heard::Log {
+            kind: "recording",
+            text: format!("● Listening: say «{}» to send it", self.words.end.shown),
+        });
+    }
+
+    /// Whether `p`, said right after the first word, is a short command, which needs no last word.
+    fn is_short(&self, p: &str) -> bool {
+        let working = self.mode == Mode::Working || self.at_work;
+        [STOP, CANCEL, NEW, REPEAT, MORE].iter().any(|its| is_one_of(p, its)) || (working && asks_of_work(p))
+    }
+
+    /// Carries out the short command `p`, when it is one. (`was_speaking`: a stop was for the voice alone.)
+    fn short(&mut self, out: &mut dyn Out, p: &str, was_speaking: bool) -> bool {
+        let cancel = is_one_of(p, CANCEL);
+        if cancel || is_one_of(p, STOP) {
+            if self.mode == Mode::Working && (cancel || !was_speaking) {
+                out.emit(Heard::Stop);
+                self.say(out, tr(self.lang, "Останавливаю.", "Stopping."));
+            }
+            return true;
+        }
+        if self.command(out, p) {
+            return true;
+        }
+        // (Asked how it goes: answered. Anything else said meanwhile is a message to the run at work, as a typed one
+        // is, and the run reads it at its next step.)
+        if self.mode != Mode::Working || !asks_of_work(p) {
+            return false;
+        }
+        let start = &self.words.start.shown;
+        let how = match self.lang {
+            "ru" => format!(" Для остановки скажи «{start}, отмена»."),
+            _ => format!(" Say \"{start}, cancel\" to stop."),
+        };
+        let still = self.status() + &how;
+        self.say(out, &still);
+        true
+    }
+
+    /// A dictation ends with nothing sent: what it was begun in goes on.
+    fn drop_dictation(&mut self, out: &mut dyn Out, why: &str, now: Instant) {
+        self.dict = None;
+        self.mode = if std::mem::take(&mut self.at_work) { Mode::Working } else { Mode::Idle };
+        out.emit(Heard::Log { kind: "rest", text: why.to_string() });
+        self.next_question(out, now);
+    }
+
+    /// A command to the voice itself, when `p` is one: carried out.
+    fn command(&mut self, out: &mut dyn Out, p: &str) -> bool {
+        if is_one_of(p, NEW) {
+            self.mode = Mode::Idle;
+            out.emit(Heard::Fresh);
+            self.say(out, tr(self.lang, "Новая сессия.", "A new session."));
+        } else if is_one_of(p, REPEAT) {
+            let again = self.last.as_ref().map_or_else(
+                || tr(self.lang, "Пока нечего повторять.", "Nothing to repeat yet.").to_string(),
+                |(say, _)| say.clone(),
+            );
+            self.say(out, &again);
+        } else if is_one_of(p, MORE) {
+            let all = self.last.as_ref().map(|(_, full)| whole(full, self.lang)).filter(|w| !w.is_empty());
+            let all = all.unwrap_or_else(|| tr(self.lang, "Больше ничего нет.", "There is nothing more.").to_string());
+            self.say(out, &all);
+        } else {
+            return false;
+        }
+        true
     }
 
     /// The prompt just sent was no request (talk in the room): its loudness is not its user's, and
@@ -699,17 +812,7 @@ impl Talk {
         out.emit(Heard::Log { kind: "state", text: "an aside: ignored".into() });
     }
 
-    fn begin(&mut self, out: &mut dyn Out, text: String, audio: Vec<f32>, named: bool, now: Instant) {
-        self.at_work = self.mode == Mode::Working;
-        self.mode = Mode::Dictating;
-        self.rest_due = false;
-        self.dict = Some(Dictation { codex: self.named, pieces: vec![audio], texts: vec![text], named, at: now });
-        out.play(Sound::Heard);
-        out.emit(Heard::Log { kind: "state", text: "dictating".into() });
-    }
-
-    /// Time passes. `speaking_now` and `quiet` are the microphone's: is its
-    /// user speaking, and for how long they have not. `hear` makes words of
+    /// Time passes. `speaking_now` is the microphone's: is its user speaking. `hear` makes words of
     /// sound (a dictation said in several pieces is heard again as one: the
     /// words of a sentence help one another).
     pub fn tick(
@@ -717,20 +820,14 @@ impl Talk {
         out: &mut dyn Out,
         now: Instant,
         speaking_now: bool,
-        quiet: Duration,
         hear: &mut dyn FnMut(&[f32]) -> Option<String>,
     ) {
-        if self.mode == Mode::Dictating && !speaking_now {
-            let nothing = self.dict.as_ref().is_none_or(|d| plain(&d.texts.join(" ")).is_empty());
-            if nothing {
-                if self.dict.as_ref().is_none_or(|d| now.duration_since(d.at) > NAME_ALONE) {
-                    self.dict = None;
-                    self.mode = Mode::Idle;
-                    out.play(Sound::Off);
-                    out.emit(Heard::Log { kind: "state", text: "nothing was said".into() });
-                }
-            } else if quiet >= QUIET_SENDS {
+        if let Some(dict) = &self.dict {
+            if dict.done {
                 self.send(out, now, hear);
+            } else if !speaking_now && dict.text.is_empty() && now.duration_since(dict.at) > WORD_ALONE {
+                out.play(Sound::Off);
+                self.drop_dictation(out, "nothing was said", now);
             }
         }
         if self.asking.as_ref().is_some_and(|a| a.since.is_some_and(|since| now.duration_since(since) >= ASK_WAITS)) {
@@ -746,69 +843,44 @@ impl Talk {
                 self.decide(out, Allow::No, now);
             }
         }
-        if self.rest_due
-            && self.mode == Mode::Idle
-            && !self.speaking
-            && self.window_until.is_some_and(|until| now >= until)
-        {
-            self.rest_due = false;
-            out.play(Sound::Rest);
-        }
     }
 
-    fn send(&mut self, out: &mut dyn Out, _now: Instant, hear: &mut dyn FnMut(&[f32]) -> Option<String>) {
+    fn send(&mut self, out: &mut dyn Out, now: Instant, hear: &mut dyn FnMut(&[f32]) -> Option<String>) {
         let Some(dict) = self.dict.take() else { return };
-        let mut text = dict.texts.join(" ");
-        let samples: usize = dict.pieces.iter().map(Vec::len).sum();
-        if dict.pieces.len() > 1 && samples <= LONGEST {
-            let all: Vec<f32> = dict.pieces.concat();
-            if let Some(again) = hear(&all).filter(|again| !plain(again).is_empty()) {
-                text = match name(&again).filter(|_| dict.named) {
-                    Some((_, rest)) => again[rest..].to_string(),
-                    None => again,
-                };
-            }
-        }
+        let again = dict.pieces.as_ref().filter(|pieces| pieces.len() > 1).and_then(|pieces| hear(&pieces.concat()));
+        // (Heard as one, the two words are taken off again; where they are not found, what was heard first stands.)
+        let again = again.and_then(|again| {
+            let from = if dict.start_in { self.words.start.begins(&again)? } else { 0 };
+            let to = if dict.end_in { self.words.end.ends(&again)? } else { again.len() };
+            again.get(from..to).filter(|text| !plain(text).is_empty()).map(|text| without_comma(text).to_string())
+        });
+        let text = again.unwrap_or(dict.text);
         let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
         let p = plain(&text);
-        self.named = dict.codex;
-        self.mode = Mode::Idle;
-        if is_one_of(&p, NEW) {
-            out.emit(Heard::Fresh);
-            self.window_after = Some(TALK);
-            return self.say(out, tr(self.lang, "Новая сессия.", "A new session."));
+        if p.is_empty() {
+            out.play(Sound::Off);
+            return self.drop_dictation(out, "nothing was said", now);
         }
-        if is_one_of(&p, REPEAT) {
-            let again = self.last.as_ref().map_or_else(
-                || tr(self.lang, "Пока нечего повторять.", "Nothing to repeat yet.").to_string(),
-                |(say, _)| say.clone(),
-            );
-            self.window_after = Some(TALK);
-            return self.say(out, &again);
-        }
-        if is_one_of(&p, MORE) {
-            let all = self.last.as_ref().map(|(_, full)| whole(full, self.lang)).filter(|w| !w.is_empty());
-            self.window_after = Some(TALK);
-            return self.say(
-                out,
-                &all.unwrap_or_else(|| tr(self.lang, "Больше ничего нет.", "There is nothing more.").to_string()),
-            );
+        out.emit(Heard::Log { kind: "rest", text: "sent".into() });
+        let at_work = std::mem::take(&mut self.at_work);
+        self.mode = if at_work { Mode::Working } else { Mode::Idle };
+        if self.command(out, &p) {
+            return self.next_question(out, now);
         }
         // (A message to the run at work goes on with it: its first words were said already.)
-        if !std::mem::take(&mut self.at_work) {
+        if !at_work {
             self.tool.clear();
             self.begun = None;
         }
         self.mode = Mode::Working;
-        self.window_until = None;
         out.play(Sound::Sent);
         // (The model that is in use takes it, unless another was named.)
-        let agent = match self.named.take() {
-            Some(true) => "codex",
-            Some(false) => "claude",
-            None => "",
+        let (agent, from) = match name(&text) {
+            Some((codex, rest)) if rest < text.len() => (if codex { "codex" } else { "claude" }, rest),
+            _ => ("", 0),
         };
-        out.emit(Heard::Prompt { agent, text });
+        out.emit(Heard::Prompt { agent, text: text[from..].to_string() });
+        self.next_question(out, now);
     }
 
     /// The run a prompt started ended (`done`, `stuck`, `failed`, `cancelled`) with these words.
@@ -817,6 +889,7 @@ impl Talk {
         // what they say goes on as a prompt of its own.)
         if self.mode == Mode::Dictating && std::mem::take(&mut self.at_work) {
             self.begun = None;
+            self.waiting.clear();
             self.last = Some((said(text, self.lang), text.to_string()));
             return out.emit(Heard::Log { kind: "state", text: "the run ended while dictating: kept".into() });
         }
@@ -828,14 +901,10 @@ impl Talk {
         let begun = self.begun.take();
         self.asking = None;
         self.waiting.clear();
-        self.window_after = Some(TALK);
         match status {
             "cancelled" => self.say(out, tr(self.lang, "Остановлено.", "Stopped.")),
             "done" => {
                 let say = said(text, self.lang);
-                if say.trim_end().ends_with('?') {
-                    self.window_after = Some(TALK_ASKED);
-                }
                 self.last = Some((say.clone(), text.to_string()));
                 // (A run of one reply: its words were said as it began, and are not said twice.)
                 if begun.as_deref() != Some(say.as_str()) {
@@ -912,10 +981,12 @@ impl Talk {
     /// The run wants to do what it may not do by itself: asked aloud, one
     /// question at a time (the next is asked when this one is answered).
     pub fn ask(&mut self, out: &mut dyn Out, id: u64, title: &str, effect: &str, now: Instant) {
-        if self.mode != Mode::Working {
+        let dictating = self.mode == Mode::Dictating && self.at_work;
+        if self.mode != Mode::Working && !dictating {
             return; // (typed, not dictated: asked on the screen alone)
         }
-        if self.asking.is_some() {
+        // (Not over the words of one who is dictating: asked once that is sent.)
+        if self.asking.is_some() || dictating {
             self.waiting.push((id, title.to_string(), effect.to_string()));
             return;
         }
@@ -1018,10 +1089,14 @@ mod tests {
         None
     }
 
-    /// Says `text`, then is quiet long enough for a dictation to be sent.
+    fn talk(lang: &'static str) -> Talk {
+        Talk::new(None, lang, Keywords::new(None, None, lang).0)
+    }
+
+    /// Says `text` between the two words.
     fn dictate(talk: &mut Talk, out: &mut Seen, text: &str, at: Instant) {
-        talk.piece(out, text, -20.0, vec![0.0; 16], at);
-        talk.tick(out, at + Duration::from_secs(3), false, Duration::from_secs(3), &mut none);
+        talk.piece(out, &format!("Клини, {text}, приём."), -20.0, vec![0.0; 16], at);
+        talk.tick(out, at, false, &mut none);
     }
 
     #[test]
@@ -1032,6 +1107,8 @@ mod tests {
         assert_eq!(name("Codex run it").map(|n| n.0), Some(true));
         assert_eq!(name("Cloud, hello").map(|n| n.0), Some(false));
         assert_eq!(name("Clodd"), Some((false, 5)));
+        assert_eq!(name("плод, запусти тесты").map(|n| n.0), Some(false));
+        assert_eq!(name("плоды"), None);
         assert_eq!(name("Клодиус сказал"), None, "a longer word is another word");
         assert_eq!(name("сделай ревью, Клод"), None, "a name begins a prompt");
         assert_eq!(name("Кодекс2 готов"), None);
@@ -1097,127 +1174,234 @@ mod tests {
     }
 
     #[test]
-    fn what_is_said_is_the_prompt_with_no_name_and_an_aside_is_not_its_user_s_voice() {
-        let (mut talk, mut out, t) = (Talk::new(None, "ru"), Seen::default(), Instant::now());
+    fn nothing_is_listened_to_before_the_first_word_and_nothing_sent_before_the_last() {
+        let (mut talk, mut out, t) = (talk("ru"), Seen::default(), Instant::now());
+        for said in ["запусти тесты", "Стоп", "Отмена", "Приём", "повтори"] {
+            talk.piece(&mut out, said, -20.0, vec![0.0; 8], t);
+            talk.tick(&mut out, t, false, &mut none);
+        }
+        assert!(out.heard.is_empty() && out.sounds.is_empty() && out.said.is_empty() && !talk.dictating());
+        talk.piece(&mut out, "Клини.", -20.0, vec![0.0; 8], t);
+        assert!(talk.dictating() && out.sounds == [Sound::Heard]);
+        talk.piece(&mut out, "Запусти тесты", -20.0, vec![0.0; 8], t);
+        // (However long one thinks; and "stop" in it is a word like any other.)
+        let t = t + Duration::from_secs(600);
+        talk.tick(&mut out, t, false, &mut none);
+        talk.piece(&mut out, "Стоп.", -20.0, vec![0.0; 8], t);
+        talk.piece(&mut out, "и почини, что упало.", -20.0, vec![0.0; 8], t);
+        talk.tick(&mut out, t, false, &mut none);
+        assert!(out.heard.is_empty() && talk.dictating());
+        talk.piece(&mut out, "Приём.", -20.0, vec![0.0; 8], t);
+        talk.tick(&mut out, t, false, &mut none);
+        let text = "Запусти тесты Стоп. и почини, что упало.".to_string();
+        assert_eq!(out.heard, [Heard::Prompt { agent: "", text }]);
+        assert_eq!(out.sounds, [Sound::Heard, Sound::Sent]);
+        talk.piece(&mut out, "и ещё кое-что", -20.0, vec![], t);
+        talk.tick(&mut out, t + Duration::from_secs(60), false, &mut none);
+        assert_eq!(out.heard.len(), 1, "sent: nothing is listened to again");
+    }
+
+    #[test]
+    fn its_user_s_loudness_is_that_of_requests_and_an_aside_teaches_nothing() {
+        let (mut talk, mut out, t) = (talk("ru"), Seen::default(), Instant::now());
+        talk.piece(&mut out, "разговор в комнате", -5.0, vec![], t);
+        assert!(talk.line().is_infinite(), "the room's talk teaches nothing");
         dictate(&mut talk, &mut out, "запусти тесты", t);
-        assert_eq!(out.heard, [Heard::Prompt { agent: "", text: "запусти тесты".into() }], "the model in use takes it");
         assert!((talk.line() - -30.0).abs() < 0.01, "its user's own loudness, less ten");
-        // (Talk in the room that came through: the model says so, and it teaches nothing.)
         talk.aside(&mut out);
         assert!(talk.line() == f32::NEG_INFINITY && !talk.dictating());
-        dictate(&mut talk, &mut out, "и ещё линтер", t + Duration::from_secs(10));
-        assert_eq!(out.heard.len(), 2, "and the next thing said is listened to");
+        dictate(&mut talk, &mut out, "и ещё линтер", t);
+        assert_eq!(out.heard.len(), 2, "and the next request is taken");
     }
 
     #[test]
-    fn a_name_said_first_is_taken_off_and_names_the_model() {
-        let (mut talk, mut out, t) = (Talk::new(None, "ru"), Seen::default(), Instant::now());
-        talk.piece(&mut out, "Кодекс, запусти", -20.0, vec![0.0; 8], t);
-        assert!(talk.dictating() && out.sounds == [Sound::Heard]);
-        talk.piece(&mut out, "тесты", -21.0, vec![0.0; 8], t);
-        talk.tick(&mut out, t + Duration::from_secs(1), true, Duration::ZERO, &mut none);
-        talk.tick(&mut out, t + Duration::from_secs(2), false, Duration::from_secs(1), &mut none);
-        assert!(out.heard.is_empty(), "still speaking, then not quiet for long enough");
-        // (Heard again as one, the name it began with is taken off again.)
-        let mut heard_as_one = |all: &[f32]| (all.len() == 16).then(|| "Кодекс, запусти тесты.".to_string());
-        talk.tick(&mut out, t + Duration::from_secs(4), false, Duration::from_secs(2), &mut heard_as_one);
-        assert_eq!(out.heard, [Heard::Prompt { agent: "codex", text: "запусти тесты.".into() }]);
-        assert_eq!(out.sounds, [Sound::Heard, Sound::Sent]);
-        assert!((talk.line() - -30.0).abs() < 0.01, "its user's own loudness, less ten");
+    fn a_request_in_pieces_is_heard_again_as_one_without_the_two_words() {
+        let say = |whole: &'static str| {
+            let (mut talk, mut out, t) = (talk("ru"), Seen::default(), Instant::now());
+            talk.piece(&mut out, "Клини, Кодекс, запусти", -20.0, vec![0.0; 8], t);
+            talk.piece(&mut out, "тест, приём", -21.0, vec![0.0; 8], t);
+            talk.tick(&mut out, t, false, &mut |all| (all.len() == 16).then(|| whole.to_string()));
+            out.heard
+        };
+        let prompt = |text: &str| [Heard::Prompt { agent: "codex", text: text.into() }];
+        assert_eq!(say("Клине, Кодекс, запусти тесты. Приём."), prompt("запусти тесты."));
+        assert_eq!(say("Калинин, кодекс, запусти тесты, приём"), prompt("запусти тест"), "the first stands");
+        assert_eq!(say("Клини, кодекс, запусти тесты"), prompt("запусти тест"));
     }
 
     #[test]
-    fn the_answer_is_said_and_a_correction_after_it_needs_no_name() {
-        let (mut talk, mut out, t) = (Talk::new(None, "ru"), Seen::default(), Instant::now());
+    fn a_long_request_keeps_its_words_and_not_its_sound() {
+        let (mut talk, mut out, t) = (talk("ru"), Seen::default(), Instant::now());
+        talk.piece(&mut out, "Клини, раз", -20.0, vec![0.0; LONGEST], t);
+        talk.piece(&mut out, "два", -20.0, vec![0.0; 8], t);
+        assert!(talk.dict.as_ref().unwrap().pieces.is_none());
+        talk.piece(&mut out, "приём", -20.0, vec![0.0; 8], t);
+        talk.tick(&mut out, t, false, &mut |_| panic!("too long to be heard as one"));
+        assert_eq!(out.heard, [Heard::Prompt { agent: "", text: "раз два".into() }]);
+    }
+
+    #[test]
+    fn the_first_word_alone_waits_and_then_rests_and_a_cancel_drops_the_request() {
+        let (mut talk, mut out, t) = (talk("ru"), Seen::default(), Instant::now());
+        talk.piece(&mut out, "Клини", -20.0, vec![], t);
+        talk.tick(&mut out, t + Duration::from_secs(20), false, &mut none);
+        assert!(talk.dictating());
+        talk.tick(&mut out, t + Duration::from_secs(31), true, &mut none);
+        assert!(talk.dictating(), "something is being said");
+        talk.tick(&mut out, t + Duration::from_secs(31), false, &mut none);
+        assert!(!talk.dictating() && out.sounds.last() == Some(&Sound::Off));
+        talk.piece(&mut out, "Клини, сделай", -20.0, vec![], t);
+        talk.piece(&mut out, "Отмена.", -20.0, vec![], t);
+        assert!(!talk.dictating() && out.sounds.last() == Some(&Sound::Off));
+        talk.piece(&mut out, "Клини, приём", -20.0, vec![], t);
+        talk.tick(&mut out, t, false, &mut none);
+        assert!(!talk.dictating() && out.heard.is_empty(), "nothing between the two");
+    }
+
+    #[test]
+    fn the_answer_is_said_and_a_message_meanwhile_goes_to_the_run_at_work() {
+        let (mut talk, mut out, t) = (talk("ru"), Seen::default(), Instant::now());
         dictate(&mut talk, &mut out, "Клод, почини скидку", t);
-        talk.piece(&mut out, "Клод, ты тут?", -20.0, vec![], t);
-        assert_eq!(out.said, ["Ещё работаю. Для остановки скажи «отмена»."]);
-        talk.spoken(&mut out, t);
-        // (Asked how it goes: answered. Anything else said meanwhile is not a second prompt.)
-        talk.piece(&mut out, "Что ты делаешь сейчас, расскажи.", -20.0, vec![], t);
-        assert_eq!(out.said.len(), 2);
-        talk.spoken(&mut out, t);
-        talk.piece(&mut out, "а ещё поправь тесты", -20.0, vec![], t);
-        assert_eq!((out.said.len(), out.heard.len()), (2, 1));
-        out.said.pop();
+        assert_eq!(out.heard, [Heard::Prompt { agent: "claude", text: "почини скидку".into() }]);
         talk.tool("Shell(cargo test)");
-        talk.tick(&mut out, t + Duration::from_secs(64), false, Duration::from_secs(60), &mut none);
-        assert_eq!(out.said.len(), 1, "a long run is not told of every minute");
         talk.reply(&mut out, "Plan:\n1. a\n<say>Чиню скидку и запущу тесты.</say>");
-        assert_eq!(out.said.last().unwrap(), "Чиню скидку и запущу тесты.", "what the work will be, as it begins");
+        assert_eq!(out.said, ["Чиню скидку и запущу тесты."], "what the work will be, as it begins");
         talk.spoken(&mut out, t);
         talk.reply(&mut out, "<say>Ещё одно.</say>");
-        assert_eq!(out.said.len(), 2, "only the first reply's words are said");
-        let t = t + Duration::from_secs(70);
-        talk.result(&mut out, "done", "Changed a.py.\n<say>Починил. Запустить тесты?</say>", t);
-        assert_eq!(out.said.last().unwrap(), "Починил. Запустить тесты?");
-        talk.piece(&mut out, "да, запусти", -20.0, vec![], t);
-        assert_eq!(out.heard.len(), 1, "not while it speaks");
+        assert_eq!(out.said.len(), 1, "only the first reply's words are said");
+        talk.piece(&mut out, "Клини, как успехи?", -20.0, vec![], t);
+        assert_eq!(out.said.last().unwrap(), "Ещё выполняю команды. Для остановки скажи «kleene, отмена».");
         talk.spoken(&mut out, t);
-        dictate(&mut talk, &mut out, "да, запусти", t + Duration::from_secs(100));
-        assert_eq!(
-            out.heard.last(),
-            Some(&Heard::Prompt { agent: "", text: "да, запусти".into() }),
-            "what is said after an answer is the next prompt"
-        );
+        talk.progress(Some(agents_progress(5, 9, "ru")));
+        talk.piece(&mut out, "Клини, что делаешь", -20.0, vec![], t + Duration::from_secs(9));
+        assert!(out.said.last().unwrap().starts_with("Работают агенты: готово 5 из 9."));
+        talk.spoken(&mut out, t);
+        dictate(&mut talk, &mut out, "и проверь ещё тесты", t + Duration::from_secs(20));
+        assert_eq!(out.heard.last(), Some(&Heard::Prompt { agent: "", text: "и проверь ещё тесты".into() }));
+        // (Dropped, it leaves the run at work as it was.)
+        talk.piece(&mut out, "Клини, и ещё", -20.0, vec![], t + Duration::from_secs(30));
+        talk.piece(&mut out, "Отмена", -20.0, vec![], t + Duration::from_secs(30));
+        talk.result(&mut out, "done", "Changed a.py.\n<say>Починил. Запустить тесты?</say>", t);
+        assert_eq!(out.said.last().unwrap(), "Починил. Запустить тесты?", "how the run ends is said");
+        assert!(talk.progress.is_none());
+        talk.spoken(&mut out, t + Duration::from_secs(40));
+        talk.piece(&mut out, "да, запусти", -20.0, vec![], t + Duration::from_secs(50));
+        assert!(!talk.dictating(), "an answer's question is answered between the two words too");
+        dictate(&mut talk, &mut out, "да", t + Duration::from_secs(50));
         talk.result(&mut out, "stuck", "The check fails.", t);
         assert_eq!(out.said.last().unwrap(), "Не получилось. The check fails.");
-        talk.spoken(&mut out, t);
-        talk.tick(&mut out, t + Duration::from_secs(31), false, Duration::from_secs(9), &mut none);
-        assert_eq!(out.sounds.last(), Some(&Sound::Rest), "the talk has rested");
-        talk.piece(&mut out, "и ещё одно", -20.0, vec![], t + Duration::from_secs(40));
-        assert!(talk.dictating(), "and what is said after any pause is a prompt all the same");
     }
 
     #[test]
-    fn the_words_said_at_any_time_and_after_a_name() {
-        let (mut talk, mut out, t) = (Talk::new(None, "ru"), Seen::default(), Instant::now());
-        talk.piece(&mut out, "Клод, сделай", -20.0, vec![], t);
-        talk.piece(&mut out, "Отмена.", -20.0, vec![], t);
-        assert!(!talk.dictating() && out.sounds.last() == Some(&Sound::Off) && out.heard.is_empty());
-        dictate(&mut talk, &mut out, "Клод, повтори", t + Duration::from_secs(5));
+    fn a_run_that_ends_while_its_user_dictates_is_kept_and_the_request_is_a_new_one() {
+        let (mut talk, mut out, t) = (talk("ru"), Seen::default(), Instant::now());
+        dictate(&mut talk, &mut out, "почини скидку", t);
+        talk.piece(&mut out, "Клини, а теперь", -20.0, vec![], t);
+        talk.ask(&mut out, 1, "Shell(ls)", "execute", t);
+        assert!(out.said.is_empty(), "not asked over the words of one who dictates");
+        talk.result(&mut out, "done", "<say>Готово, починил.</say>", t);
+        assert!(out.said.is_empty() && talk.dictating());
+        talk.piece(&mut out, "линтер, приём", -20.0, vec![], t);
+        talk.tick(&mut out, t, false, &mut none);
+        assert_eq!(out.heard.last(), Some(&Heard::Prompt { agent: "", text: "а теперь линтер".into() }));
+        assert!(out.said.is_empty(), "the run that asked is over");
+        talk.result(&mut out, "done", "<say>И линтер.</say>", t);
+        assert_eq!(out.said, ["И линтер."]);
+    }
+
+    #[test]
+    fn a_question_that_came_while_its_user_dictated_is_asked_once_that_is_sent() {
+        let (mut talk, mut out, t) = (talk("ru"), Seen::default(), Instant::now());
+        dictate(&mut talk, &mut out, "почини скидку", t);
+        talk.piece(&mut out, "Клини, и ещё", -20.0, vec![], t);
+        talk.ask(&mut out, 7, "Shell(ls)", "execute", t);
+        talk.piece(&mut out, "линтер, приём", -20.0, vec![], t);
+        talk.tick(&mut out, t, false, &mut none);
+        assert_eq!(out.said, ["Хочу выполнить команду: ls. Разрешить?"]);
+        talk.spoken(&mut out, t);
+        talk.piece(&mut out, "Клини, да", -20.0, vec![], t);
+        assert_eq!(out.heard.last(), Some(&Heard::Answer { id: 7, allow: Allow::Yes }));
+    }
+
+    #[test]
+    fn a_command_goes_right_after_the_first_word() {
+        let (mut talk, mut out, t) = (talk("ru"), Seen::default(), Instant::now());
+        talk.piece(&mut out, "Клини, повтори", -20.0, vec![], t);
         assert_eq!(out.said, ["Пока нечего повторять."]);
-        talk.spoken(&mut out, t);
-        dictate(&mut talk, &mut out, "Клод, новая сессия", t + Duration::from_secs(10));
-        assert_eq!(
-            (out.heard.last(), out.said.last().map(String::as_str)),
-            (Some(&Heard::Fresh), Some("Новая сессия."))
-        );
-        talk.spoken(&mut out, t);
-        dictate(&mut talk, &mut out, "Клод, сделай ревью", t + Duration::from_secs(15));
         talk.piece(&mut out, "Стоп", -20.0, vec![], t);
+        assert!(!talk.speaking, "it is silenced with no first word");
+        talk.piece(&mut out, "Клини, новая сессия", -20.0, vec![], t);
+        assert_eq!((out.heard.last(), out.said.len()), (Some(&Heard::Fresh), 2));
+        talk.spoken(&mut out, t);
+        dictate(&mut talk, &mut out, "сделай ревью", t);
+        talk.piece(&mut out, "Отмена", -20.0, vec![], t);
+        assert_eq!(out.heard.len(), 2, "said in the room");
+        talk.piece(&mut out, "Клини, отмена", -20.0, vec![], t);
         assert_eq!(out.heard.last(), Some(&Heard::Stop));
         talk.result(&mut out, "cancelled", "", t);
         assert_eq!(out.said.last().unwrap(), "Остановлено.");
-        talk.spoken(&mut out, t);
-        let t = t + Duration::from_secs(20);
-        talk.piece(&mut out, "Клод", -20.0, vec![], t);
-        talk.tick(&mut out, t + Duration::from_secs(7), false, Duration::from_secs(7), &mut none);
-        assert!(!talk.dictating() && out.sounds.last() == Some(&Sound::Off), "a name and nothing after it");
+        assert!(!talk.dictating());
     }
 
     #[test]
-    fn asked_of_the_work_while_it_goes_on_it_says_how_the_agents_stand() {
-        let (mut talk, mut out, t) = (Talk::new(None, "ru"), Seen::default(), Instant::now());
-        dictate(&mut talk, &mut out, "сделай ревью папки", t);
-        talk.piece(&mut out, "Ты же уже вроде ревьюешь.", -26.0, vec![], t + Duration::from_secs(5));
-        assert_eq!(out.said, ["Ещё работаю. Для остановки скажи «отмена»."]);
+    fn a_command_after_a_pause_is_one_all_the_same_but_not_inside_a_request() {
+        let (mut talk, mut out, t) = (talk("ru"), Seen::default(), Instant::now());
+        talk.piece(&mut out, "Клини", -20.0, vec![], t);
+        talk.piece(&mut out, "Повтори", -20.0, vec![], t);
+        assert_eq!(out.said, ["Пока нечего повторять."]);
+        assert!(!talk.dictating());
         talk.spoken(&mut out, t);
-        talk.progress(Some(agents_progress(5, 9, "ru")));
-        talk.piece(&mut out, "Как происходит процесс ревью?", -28.0, vec![], t + Duration::from_secs(9));
-        assert_eq!(out.said.last().unwrap(), "Работают агенты: готово 5 из 9. Для остановки скажи «отмена».");
+        dictate(&mut talk, &mut out, "сделай ревью", t);
+        talk.piece(&mut out, "Клини", -20.0, vec![], t);
+        talk.piece(&mut out, "Как успехи?", -20.0, vec![], t);
+        assert!(out.said.last().unwrap().starts_with("Ещё работаю.") && !talk.dictating());
         talk.spoken(&mut out, t);
-        // (Not every minute, only when asked.)
-        talk.tick(&mut out, t + Duration::from_secs(70), false, Duration::from_secs(60), &mut none);
-        assert_eq!(out.said.len(), 2);
-        // (Anything else said is a message to the run at work, sent as a typed one is.)
-        talk.piece(&mut out, "и проверь ещё тесты", -26.0, vec![], t + Duration::from_secs(80));
-        talk.tick(&mut out, t + Duration::from_secs(84), false, Duration::from_secs(4), &mut none);
-        assert_eq!(out.heard.last(), Some(&Heard::Prompt { agent: "", text: "и проверь ещё тесты".into() }));
-        assert_eq!(out.said.len(), 2, "nothing said of it: the run goes on");
-        talk.result(&mut out, "done", "<say>Готово.</say>", t + Duration::from_secs(90));
-        assert_eq!(out.said.last().unwrap(), "Готово.", "how the run ends is said");
-        assert!(talk.progress.is_none());
+        // (Its answer named the first word: it is not listened to until the sound of that is gone.)
+        let t = t + Duration::from_secs(5);
+        talk.piece(&mut out, "Клини, проверь и", -20.0, vec![], t);
+        talk.piece(&mut out, "повтори", -20.0, vec![], t);
+        talk.piece(&mut out, "приём", -20.0, vec![], t);
+        talk.tick(&mut out, t, false, &mut none);
+        assert_eq!(out.heard.last(), Some(&Heard::Prompt { agent: "", text: "проверь и повтори".into() }));
+        talk.piece(&mut out, "Клини", -20.0, vec![], t);
+        talk.piece(&mut out, "Стоп", -20.0, vec![], t);
+        assert_eq!(out.heard.last(), Some(&Heard::Stop), "the run at work");
+    }
+
+    #[test]
+    fn a_stop_after_the_first_word_and_a_pause_ends_the_listening() {
+        let (mut talk, mut out, t) = (talk("ru"), Seen::default(), Instant::now());
+        for stop in ["Стоп", "Отмена"] {
+            talk.piece(&mut out, "Клини", -20.0, vec![], t);
+            talk.piece(&mut out, stop, -20.0, vec![], t);
+            assert!(!talk.dictating() && out.heard.is_empty() && out.sounds.last() == Some(&Sound::Off), "{stop}");
+        }
+    }
+
+    #[test]
+    fn a_last_word_said_with_a_pause_inside_it_is_one() {
+        let words = Keywords::new(None, Some("конец связи"), "ru").0;
+        let (mut talk, mut out, t) = (Talk::new(None, "ru", words), Seen::default(), Instant::now());
+        for said in ["Клини, запусти тесты", "и линтер, конец", "связи"] {
+            talk.piece(&mut out, said, -20.0, vec![0.0; 8], t);
+        }
+        talk.tick(&mut out, t, false, &mut none);
+        assert_eq!(out.heard, [Heard::Prompt { agent: "", text: "запусти тесты и линтер".into() }]);
+    }
+
+    #[test]
+    fn the_first_word_in_its_own_voice_calls_nobody_and_its_user_may_speak_over_it() {
+        let (mut talk, mut out, t) = (talk("ru"), Seen::default(), Instant::now());
+        dictate(&mut talk, &mut out, "что нового", t);
+        talk.result(&mut out, "done", "<say>Вышла новая версия. Kleene готов.</say>", t);
+        talk.piece(&mut out, "Клини готов", -24.0, vec![], t);
+        talk.spoken(&mut out, t);
+        talk.piece(&mut out, "Клини готов", -24.0, vec![], t + Duration::from_secs(1));
+        assert!(!talk.dictating());
+        dictate(&mut talk, &mut out, "расскажи", t + Duration::from_secs(5));
+        talk.result(&mut out, "done", "<say>Исправлены ошибки.</say>", t);
+        talk.piece(&mut out, "Клини, хорошо", -20.0, vec![], t);
+        assert!(talk.dictating() && !talk.speaking, "it falls silent and listens");
     }
 
     #[test]
@@ -1228,32 +1412,6 @@ mod tests {
             background(3, "ru").contains("3 агента работают") && background(30, "ru").contains("30 агентов работают")
         );
         assert!(background(11, "ru").contains("11 агентов") && background(21, "ru").contains("21 агент работает"));
-    }
-
-    #[test]
-    fn its_own_words_heard_back_just_after_are_not_a_request() {
-        let (mut talk, mut out, t) = (Talk::new(None, "ru"), Seen::default(), Instant::now());
-        dictate(&mut talk, &mut out, "привет", t);
-        talk.result(&mut out, "done", "Привет! Чем помочь сегодня?", t);
-        talk.spoken(&mut out, t + Duration::from_secs(2));
-        // (The whole of it, and a part of it of two words and more.)
-        talk.piece(&mut out, "Привет, чем помочь сегодня?", -24.0, vec![], t + Duration::from_secs(4));
-        talk.piece(&mut out, "Чем помочь", -24.0, vec![], t + Duration::from_secs(5));
-        assert!(!talk.dictating() && out.heard.len() == 1, "its own voice");
-        // (Anything at all that comes the moment it fell silent was caught while it spoke.)
-        talk.piece(&mut out, "Не получилось", -24.0, vec![], t + Duration::from_millis(2900));
-        assert!(!talk.dictating());
-        // (One word of it is anyone's word, and after a few seconds so is all of it.)
-        talk.piece(&mut out, "сегодня", -24.0, vec![], t + Duration::from_secs(4));
-        assert!(talk.dictating());
-        let (mut talk, mut out) = (Talk::new(None, "ru"), Seen::default());
-        dictate(&mut talk, &mut out, "привет", t);
-        talk.result(&mut out, "done", "Привет!", t);
-        talk.spoken(&mut out, t);
-        talk.piece(&mut out, "Привет.", -24.0, vec![], t + Duration::from_secs(3));
-        assert!(!talk.dictating(), "the same word soon after is the echo");
-        talk.piece(&mut out, "Привет.", -24.0, vec![], t + Duration::from_secs(9));
-        assert!(talk.dictating(), "and later it is said to it");
     }
 
     #[test]
@@ -1276,7 +1434,7 @@ mod tests {
 
     #[test]
     fn a_server_s_error_is_for_the_screen_and_its_json_is_not_read_aloud() {
-        let (mut talk, mut out, t) = (Talk::new(None, "ru"), Seen::default(), Instant::now());
+        let (mut talk, mut out, t) = (talk("ru"), Seen::default(), Instant::now());
         dictate(&mut talk, &mut out, "сделай ревью", t);
         let error = "the model server reported an error: {\"type\":\"error\",\"status\":400}";
         talk.result(&mut out, "failed", error, t);
@@ -1291,7 +1449,7 @@ mod tests {
 
     #[test]
     fn a_permission_is_asked_aloud_one_at_a_time_and_a_yes_is_a_few_words() {
-        let (mut talk, mut out, t) = (Talk::new(None, "ru"), Seen::default(), Instant::now());
+        let (mut talk, mut out, t) = (talk("ru"), Seen::default(), Instant::now());
         talk.ask(&mut out, 1, "Shell(git push)", "execute", t);
         assert!(out.said.is_empty(), "a run that was typed asks on the screen alone");
         dictate(&mut talk, &mut out, "Кодекс, запушь", t);
@@ -1315,10 +1473,10 @@ mod tests {
 
         talk.ask(&mut out, 3, "Shell(rm -rf build)", "execute", t);
         talk.spoken(&mut out, t);
-        talk.tick(&mut out, t + Duration::from_secs(61), false, Duration::from_secs(61), &mut none);
+        talk.tick(&mut out, t + Duration::from_secs(61), false, &mut none);
         assert_eq!(out.said.last().unwrap(), "Хочу выполнить команду: rm build. Разрешить?", "asked again, once");
         talk.spoken(&mut out, t + Duration::from_secs(61));
-        talk.tick(&mut out, t + Duration::from_secs(122), false, Duration::from_secs(122), &mut none);
+        talk.tick(&mut out, t + Duration::from_secs(122), false, &mut none);
         assert_eq!(out.heard.last(), Some(&Heard::Answer { id: 3, allow: Allow::No }));
         assert_eq!(out.said.last().unwrap(), "Ответа нет, отказываю.");
 
@@ -1331,7 +1489,7 @@ mod tests {
 
     #[test]
     fn in_english_a_permission_is_asked_in_english_and_a_refusal_with_okay_allows_nothing() {
-        let (mut talk, mut out, t) = (Talk::new(None, "en"), Seen::default(), Instant::now());
+        let (mut talk, mut out, t) = (talk("en"), Seen::default(), Instant::now());
         dictate(&mut talk, &mut out, "Codex, push it", t);
         for (id, refusal) in [(1, "Okay, don't execute."), (2, "Okay, cancel."), (3, "okay stop it")] {
             talk.ask(&mut out, id, "Shell(git push)", "execute", t);

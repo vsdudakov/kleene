@@ -1,5 +1,5 @@
-//! The voice (`/voice`, `--voice`): the microphone waits for a model's name,
-//! what is said after it is a prompt for the main conversation, and how its
+//! The voice (`/voice`, `--voice`): the microphone waits for a word
+//! ([`keywords`]), what is said from it to another word is a prompt for the main conversation, and how its
 //! run ends is said aloud. All of it runs on this computer: the microphone's
 //! app ([`ear`]), the pieces of speech ([`vad`]), their words ([`hear`]),
 //! what it does with them ([`talk`]) and its own sound ([`speak`]). On macOS the microphone is an app of
@@ -13,6 +13,7 @@ mod ear;
 #[path = "ear_cpal.rs"]
 mod ear;
 mod hear;
+pub mod keywords;
 mod speak;
 pub mod talk;
 mod terms;
@@ -21,8 +22,9 @@ mod vad;
 pub use talk::{Allow, Heard};
 
 use ear::{Ear, FromEar};
+use keywords::Keywords;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -94,12 +96,20 @@ pub struct Setup {
     pub live: f64,
     /// The language spoken and said, `en` or `ru`: the recognition and the speech are held to it.
     pub language: &'static str,
+    /// The word that begins a request and the one that sends it, as the person has them in the settings.
+    pub start: Option<String>,
+    pub end: Option<String>,
 }
 
 impl Setup {
     /// The voice's file to speak with; none where the system speaks.
     pub fn own_voice(&self) -> Option<&String> {
         self.print.as_ref().filter(|_| self.who == Who::Human)
+    }
+
+    /// The two words a request stands between, and what is wrong with the person's own.
+    pub fn words(&self) -> (Keywords, Option<String>) {
+        Keywords::new(self.start.as_deref(), self.end.as_deref(), self.language)
     }
 }
 
@@ -230,8 +240,6 @@ struct Shared {
     line: AtomicI32,
     /// Its user is speaking (a piece loud enough is being heard).
     speaking: AtomicBool,
-    /// When its user was last heard speaking, in ms since the start.
-    last_voice: AtomicU64,
     /// The utterance being said; a later one makes an earlier one stale.
     /// Held while its sound is given to be played and while it is cut
     /// short, so that none of a cancelled utterance is given after the cut.
@@ -301,12 +309,6 @@ impl Sounding {
         self.queued = Some(utterance);
         false
     }
-}
-
-/// How long its user has not been heard, at `now`; both in ms since the
-/// start. The microphone may have moved `last_voice` past a `now` read before it.
-fn quiet(now: u64, last_voice: u64) -> Duration {
-    Duration::from_millis(now.saturating_sub(last_voice))
 }
 
 const NO_LINE: i32 = i32::MIN;
@@ -395,7 +397,6 @@ fn work(
     log("opening the microphone…");
     let shared = Arc::new(Shared::default());
     shared.line.store(NO_LINE, Ordering::Relaxed);
-    let started = Instant::now();
     let segmenter = Mutex::new(vad::Segmenter::default());
     let (mic, heard_by) = (own.clone(), Arc::clone(&shared));
     let ear = Arc::new(ear::open(&app, move |said| match said {
@@ -411,9 +412,6 @@ fn work(
             }
             let theirs = seg.voiced_now() && seg.loud().is_some_and(near);
             heard_by.speaking.store(theirs, Ordering::Relaxed);
-            if theirs {
-                heard_by.last_voice.store(started.elapsed().as_millis() as u64, Ordering::Relaxed);
-            }
         }
         #[cfg(target_os = "macos")]
         FromEar::Played => {
@@ -472,7 +470,12 @@ fn work(
         let _ =
             say.send(Heard::Log { kind: "error", text: format!("terms.toml: {wrong}; your own terms are left out.") });
     }
-    let mut talk = Talk::new(setup.level, setup.language);
+    let (words, wrong) = setup.words();
+    if let Some(wrong) = wrong {
+        let text = format!("{wrong}: «{}» begins a request and «{}» sends it.", words.start.shown, words.end.shown);
+        let _ = say.send(Heard::Log { kind: "error", text });
+    }
+    let mut talk = Talk::new(setup.level, setup.language, words);
     let mut sounding = Sounding::default();
     // (Turned off while it started, which may have taken long: `Close` waits unread, and no sound says it is ready.)
     if closed.load(Ordering::SeqCst) {
@@ -538,12 +541,9 @@ fn work(
             }
             Ok(Msg::Close) | Err(RecvTimeoutError::Disconnected) => break Ok(()),
             Err(RecvTimeoutError::Timeout) => {
-                // (The mark first: read after the time, the microphone could have moved it past that time.)
-                let last_voice = shared.last_voice.load(Ordering::Relaxed);
-                let quiet = quiet(started.elapsed().as_millis() as u64, last_voice);
                 let speaking = shared.speaking.load(Ordering::Relaxed);
                 let mut again = |all: &[f32]| hearing.words(all).ok();
-                talk.tick(&mut out, now, speaking, quiet, &mut again);
+                talk.tick(&mut out, now, speaking, &mut again);
             }
         }
     };
@@ -629,12 +629,6 @@ mod tests {
         assert_eq!(model_for("codex", "claude:opus"), Some("codex".into()));
         assert_eq!(model_for("claude", "inkling-2-mini"), Some("claude".into()));
         assert_eq!(model_for("someone", "claude"), None);
-    }
-
-    #[test]
-    fn the_silence_is_nothing_when_the_microphone_moved_the_mark_past_the_time_read() {
-        assert_eq!(quiet(1_000, 400), Duration::from_millis(600));
-        assert_eq!(quiet(1_000, 1_020), Duration::ZERO);
     }
 
     #[test]
@@ -778,30 +772,37 @@ mod tests {
             let mut hearing = hear::Hearing::start(&setup).expect("the recognition");
             let tmp = tempfile::tempdir().unwrap();
             let mut heard_as = |phrase: &str| {
-                let spoken = speak::speak(phrase, tmp.path(), "ru").expect("the system's speech");
-                assert!(spoken.len() > speak::RATE / 2, "{} samples", spoken.len());
+                // (macOS's recognition knows the Russian first word alone, and not in one breath with the rest.)
+                let parts = match who {
+                    Who::System => vec!["Клини.".to_string(), phrase.to_string()],
+                    Who::Human => vec![format!("Клини, {phrase}")],
+                };
                 let mut mic = vec![0.0005f32; 16_000];
-                mic.extend(spoken.chunks(3).map(|c| c.iter().sum::<f32>() / 3.0));
-                mic.extend(vec![0.0005f32; 16_000]);
+                for part in &parts {
+                    let spoken = speak::speak(part, tmp.path(), "ru").expect("the system's speech");
+                    assert!(spoken.len() > speak::RATE / 4, "{} samples", spoken.len());
+                    mic.extend(spoken.chunks(3).map(|c| c.iter().sum::<f32>() / 3.0));
+                    mic.extend(vec![0.0005f32; 16_000]);
+                }
                 let mut seg = vad::Segmenter::default();
                 let pieces = seg.feed(&mic);
                 assert!(!pieces.is_empty(), "the speech was cut into pieces");
-                let (mut talk, mut out, now) = (Talk::new(None, "ru"), Seen::default(), Instant::now());
+                let (mut talk, mut out, now) =
+                    (Talk::new(None, "ru", setup.words().0), Seen::default(), Instant::now());
                 for (audio, db) in pieces {
                     let text = hearing.words(&audio).expect("words");
                     talk.piece(&mut out, &text, db, audio, now);
                 }
                 let mut again = |all: &[f32]| hearing.words(all).ok();
-                talk.tick(&mut out, now + Duration::from_secs(3), false, Duration::from_secs(3), &mut again);
+                talk.tick(&mut out, now, false, &mut again);
                 out.0.into_iter().find_map(|h| match h {
                     Heard::Prompt { agent, text } => Some((agent, text.to_lowercase())),
                     _ => None,
                 })
             };
-            let (agent, text) = heard_as("Клод, запусти тесты и скажи, что упало.").expect("a prompt");
-            // (macOS hears its own voice's «Клод» as «Флот»: the request is the same, for the model in use.)
-            assert!((agent == "claude" || who == Who::System) && text.contains("тест"), "{agent}: {text}");
-            let (agent, text) = heard_as("Кодекс, сделай ревью последнего коммита.").expect("a prompt");
+            let (agent, text) = heard_as("Клод, запусти тесты и скажи, что упало. Приём.").expect("a prompt");
+            assert!(agent == "claude" && text.contains("тест"), "{agent}: {text}");
+            let (agent, text) = heard_as("Кодекс, сделай ревью последнего коммита. Приём.").expect("a prompt");
             assert!(agent == "codex" && text.contains("ревью"), "{agent}: {text}");
         }
     }

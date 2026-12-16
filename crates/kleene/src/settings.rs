@@ -287,10 +287,14 @@ fn rewrite(
 /// (`~/.config/kleene/voice.json`, or the one `KLEENE_VOICE` names), at `KLEENE_VOICE_SPEED` (0.5 to 2,
 /// 1.1 unless said) and as lively as `KLEENE_VOICE_LIVE` (0 to 1). The language spoken and said, `en` unless
 /// `"voice_language": "ru"` in the settings (or `KLEENE_VOICE_LANGUAGE=ru`): both the recognition and the speech
-/// are held to it, never guessed.
+/// are held to it, never guessed. `"voice_start"` and `"voice_end"` (`KLEENE_VOICE_START`, `KLEENE_VOICE_END`) are the
+/// words a request stands between.
 pub fn voice(files: &[PathBuf]) -> crate::voice::Setup {
     let home = kleene_core::home().map_or_else(|| PathBuf::from("."), PathBuf::from);
     let dir = home.join(".cache/kleene/voice");
+    let word = |name: &str, key: &str| {
+        variable(name).or_else(|| setting(files, key).and_then(|v| v.as_str().map(str::to_string)))
+    };
     crate::voice::Setup {
         who: setting(files, "voice").and_then(|v| v.as_str()?.parse().ok()).unwrap_or(crate::voice::Who::Human),
         level: variable("VOICE_LEVEL").and_then(|l| l.trim().parse().ok()),
@@ -304,11 +308,9 @@ pub fn voice(files: &[PathBuf]) -> crate::voice::Setup {
         terms: std::fs::read_to_string(config_dir().join("terms.toml")).ok(),
         speed: variable("VOICE_SPEED").and_then(|s| s.trim().parse().ok()).unwrap_or(1.1),
         live: variable("VOICE_LIVE").and_then(|s| s.trim().parse().ok()).unwrap_or(0.0),
-        language: language(
-            variable("VOICE_LANGUAGE")
-                .or_else(|| setting(files, "voice_language").and_then(|v| v.as_str().map(str::to_string)))
-                .as_deref(),
-        ),
+        language: language(word("VOICE_LANGUAGE", "voice_language").as_deref()),
+        start: word("VOICE_START", "voice_start"),
+        end: word("VOICE_END", "voice_end"),
         dir,
     }
 }
@@ -325,6 +327,18 @@ pub fn language(given: Option<&str>) -> &'static str {
 pub fn keep_voice_language(language: &str) -> Result<(), String> {
     rewrite(&config_dir().join("settings.json"), false, |all| {
         all.insert("voice_language".into(), language.into());
+    })
+}
+
+/// Keeps the words a request stands between in the person's settings, for the next start; none, kleene's own again.
+pub fn keep_voice_words(words: Option<(&str, &str)>) -> Result<(), String> {
+    rewrite(&config_dir().join("settings.json"), false, |all| {
+        all.remove("voice_start");
+        all.remove("voice_end");
+        if let Some((start, end)) = words {
+            all.insert("voice_start".into(), start.into());
+            all.insert("voice_end".into(), end.into());
+        }
     })
 }
 

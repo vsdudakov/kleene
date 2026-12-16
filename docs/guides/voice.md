@@ -9,22 +9,46 @@ description: Talk to kleene instead of typing: recognition and a voice of your o
 runs on your computer. It is made for work where the hands are busy: an artist keeps the pen and the mouse
 in Blender, says what is needed, and hears the answer.
 
-**There is nothing to say first.** Start it and talk: what you say is the request. A tone says you are
-heard; two tones, once you have been quiet for two seconds, that the request is sent. The answer is said
-aloud, and what you say next is the next request.
+**A request stands between two words.** Say “**kleene**” («клини») and kleene
+listens: a tone says so, and the status line shows it. Then say what you want, with any pauses: nothing is sent while
+you think. Say “**over and out**” («приём») and the request is sent, with two tones. Before the first word and
+after the last nothing is listened to.
+
+> Kleene, run the tests and fix what fails… and update the changelog. Over and out.
+
+The short commands go right after the first word and need no last one:
 
 | Say | What happens |
 | --- | --- |
-| anything | It is the request |
-| "stop" | It falls silent |
-| "cancel" | The dictation is dropped, or the run is stopped |
-| "repeat" | The last answer again |
-| "more" | The whole answer, not its short form |
-| "new session" | The conversation starts afresh |
-| "how is it going?" while it works | What it is doing now |
+| "kleene, stop" | It falls silent, or the run is stopped |
+| "kleene, cancel" | The run is stopped |
+| "kleene, repeat" | The last answer again |
+| "kleene, more" | The whole answer, not its short form |
+| "kleene, new session" | The conversation starts afresh |
+| "kleene, how is it going?" while it works | What it is doing now |
+| "stop", alone, while it speaks | It falls silent |
+| "cancel", alone, while you dictate | The request is dropped |
+
+A request dictated while kleene works goes to the run at work, as a typed one does. The first word with nothing after
+it is forgotten in half a minute. Where macOS does the hearing (`/voice system`), wait for the tone after the first word:
+said in one breath with the rest, a Russian «клини» is often written as another word.
 
 A permission is asked aloud and answered aloud: "yes", "yes, always", "no", or "read it all" for the whole
-command; the keyboard answers it as well. The commands are understood in English and in Russian.
+command, with no first word; the keyboard answers it as well. The commands are understood in English and in Russian.
+
+## Your own two words
+
+`/voice-words jarvis finito` sets the word that begins a request and the one that sends it, `/voice-words` tells them
+and `/voice-words default` brings kleene's own back. They are kept in `~/.config/kleene/settings.json`, where a word
+may also be a few words, and may have several spellings, parted by commas, for what the recognition makes of it:
+
+```json
+{ "voice_start": "джарвис, jarvis", "voice_end": "конец связи" }
+```
+
+(`KLEENE_VOICE_START` and `KLEENE_VOICE_END` set them for one start.) Choose long words that you do not say at work: a
+longer one is known even with a sound heard wrong, a short one only as it is spelled. What was heard is shown on the
+screen while you dictate, so you can see how your word is written down. Say a first word of several words in one breath.
 
 ## Its language
 
@@ -38,16 +62,15 @@ the agent as «обнови README и запушь в main» ([your own terms](#
 
 ## Whose speech it is
 
-A microphone hears the room too. Two things keep the room out:
+A microphone hears the room too. Three things keep the room out:
 
+- **The first word.** Nothing said before it is listened to, shown or sent.
 - **Loudness.** The one at the microphone is louder than the room: speech quieter than yours by 10 dB is not
   listened to. kleene learns your loudness from your requests; `KLEENE_VOICE_LEVEL` (dB) fixes the line.
 - **Sense.** Speech that came through all the same and asks for nothing (talk in the room, a phrase to
   someone else) is told apart by the agent itself: a dictated request is sent with a note that it was spoken,
   and the agent answers what is no request to it with an aside alone. It is marked *not a request: left
   alone*, and nothing is done with it.
-
-While kleene speaks or works, only "stop", "cancel" and a question about how it goes are listened for.
 
 ## What it needs
 

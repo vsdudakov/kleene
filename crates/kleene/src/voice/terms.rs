@@ -65,17 +65,17 @@ const BESIDE: [&str; 20] = [
 const ENDINGS: [&str; 17] =
     ["ами", "ям", "ях", "ам", "ах", "ов", "ев", "ом", "ем", "ой", "а", "у", "е", "ы", "и", "я", "ю"];
 
-fn small(text: &str) -> String {
+pub(super) fn small(text: &str) -> String {
     text.to_lowercase().replace(['ё', 'э'], "е")
 }
 
-fn is_cyrillic(c: char) -> bool {
+pub(super) fn is_cyrillic(c: char) -> bool {
     ('\u{400}'..='\u{4ff}').contains(&c)
 }
 
 /// The sounds of Russian letters, those that are heard one for another as one: vowels with no stress, and a voiced
 /// consonant at a word's end or before a voiceless one (anywhere else it is told from its pair: «бетон» is no Python).
-fn sounds(letters: &str) -> Vec<char> {
+pub(super) fn sounds(letters: &str) -> Vec<char> {
     let letters: Vec<char> = letters.replace('щ', "сч").chars().filter(|c| !matches!(c, 'ь' | 'ъ')).collect();
     let mut out: Vec<char> = Vec::new();
     for (i, &c) in letters.iter().enumerate() {
@@ -100,7 +100,7 @@ fn sounds(letters: &str) -> Vec<char> {
 }
 
 /// How many sounds of `a` are to be changed, added or left out to make `b`.
-fn apart(a: &[char], b: &[char]) -> usize {
+pub(super) fn apart(a: &[char], b: &[char]) -> usize {
     let mut row: Vec<usize> = (0..=b.len()).collect();
     for (i, x) in a.iter().enumerate() {
         let mut before = row[0];
