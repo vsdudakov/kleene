@@ -506,9 +506,13 @@ mod tests {
         ) -> Result<Reply, ModelError> {
             let task = request.messages.last().and_then(|m| m["content"].as_str()).unwrap_or_default().to_string();
             while !stop.is_raised() {
-                if self.0.lock().unwrap().recv_timeout(Duration::from_millis(10)).is_ok() {
+                // (It waits with the lock let go: agents that held it as they waited could keep another from it, which
+                // then never saw that it was stopped.)
+                let let_go = self.0.lock().unwrap().try_recv().is_ok();
+                if let_go {
                     return Ok(Reply { content: format!("did {task}"), ..Reply::default() });
                 }
+                std::thread::sleep(Duration::from_millis(10));
             }
             Ok(Reply { interrupted: true, ..Reply::default() })
         }
