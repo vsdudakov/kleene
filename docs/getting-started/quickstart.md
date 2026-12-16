@@ -61,7 +61,8 @@ The keys are Claude Code's.
 | Alt+B, Alt+F, Ctrl+A, Ctrl+E | Word back, word forward, line start, line end |
 | Ctrl+_ | Undo the last edit |
 | Ctrl+V | Paste the clipboard's picture: `[Image #1]` in the message (Alt+V on Windows); a picture's file dropped on the terminal does the same |
-| Ctrl+T | Switch the word before the cursor to the other keyboard layout: `ghbdtn` → «привет», again → back (`"layout_switch": true` does it as you type) |
+| A click on the text you type | Put the cursor there (the wheel and selecting stay the terminal's) |
+| Ctrl+T | Switch the word before the cursor to the other keyboard layout: `ghbdtn` → «привет», `сщььше` → "commit", again → back (`"layout_switch": true` does it as you type) |
 | Ctrl+L | Redraw the screen |
 | Ctrl+Z | Suspend (Unix); `fg` resumes |
 | Alt+P | Choose the model |

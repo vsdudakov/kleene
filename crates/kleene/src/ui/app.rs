@@ -15,7 +15,9 @@ use crate::render::{self, Options};
 use crate::text::{Line, style};
 use crate::voice::{self, Allow, Heard, Voice, Who};
 use anyhow::Result;
-use crossterm::event::{self, Event as TermEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crossterm::event::{
+    self, Event as TermEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
 use crossterm::terminal;
 use kleene_core::events::Mode;
 use kleene_core::events::{Event, Phase, Tone};
@@ -26,6 +28,8 @@ use std::time::{Duration, Instant};
 
 const TICK: Duration = Duration::from_millis(80);
 const FLASH_FOR: Duration = Duration::from_secs(3);
+/// How long the mouse stays the terminal's after the wheel or a press beside the input.
+const MOUSE_LEFT_FOR: Duration = Duration::from_secs(5);
 const MAIN: &str = "main";
 const MOST_SUGGESTIONS: usize = 8;
 
@@ -121,6 +125,10 @@ pub struct App {
     /// What the voice is doing while it starts (fetching its models, loading them): shown until it is ready or
     /// fails, not for `FLASH_FOR` only, since a model's next percent can be longer in coming than that.
     voice_status: Option<String>,
+    /// The terminal tells of clicks now.
+    clicks: bool,
+    /// When the mouse was last used for something that is the terminal's own.
+    mouse_left: Option<Instant>,
     /// The person's own commands: markdown in `.kleene/commands` and their kleene folder's `commands`.
     custom: Vec<crate::commands::CustomCommand>,
     /// The person's flows, each with what it is for: `/<name>` runs one as `/flow <name>` does.
@@ -198,6 +206,8 @@ impl App {
             layout_switch: false,
             typed: 0,
             voice_status: None,
+            clicks: false,
+            mouse_left: None,
             custom,
             flows,
             named_agents,
@@ -450,7 +460,10 @@ impl App {
             }
             return Ok(());
         }
-        let task = format!("{text}\n\n[{}]", voice::talk::spoken(self.voice_language()));
+        let task = format!(
+            "{text}\n\n[{}]",
+            voice::talk::spoken(self.voice_language(), self.voice_setup.as_ref().is_some_and(voice::Setup::mans))
+        );
         if self.ui.entry(main).or_default().busy.is_some() {
             // As a typed message: what is said while it works goes to the run in progress, which reads it at its
             // next step. The person speaks to that run now, so how it ends is said.
@@ -543,9 +556,11 @@ impl App {
                         self.on_paste(&text);
                     }
                     TermEvent::Resize(..) => self.live.resized(&mut self.out)?,
+                    TermEvent::Mouse(mouse) => self.on_mouse(mouse),
                     _ => {}
                 }
             }
+            self.ask_for_clicks()?;
             self.tick += 1;
             if self.flash.as_ref().is_some_and(|(_, at)| at.elapsed() > FLASH_FOR) {
                 self.flash = None;
@@ -560,6 +575,45 @@ impl App {
         self.live.clear(&mut self.out)?;
         self.out.flush()?;
         Ok(())
+    }
+
+    /// Clicks are asked for only while there is a text to click on, and not for a while after the mouse was used for
+    /// something else: the wheel and a selection are the terminal's own.
+    fn ask_for_clicks(&mut self) -> Result<()> {
+        let resting = self.mouse_left.is_some_and(|at| at.elapsed() < MOUSE_LEFT_FOR);
+        let wanted = !self.editor.is_empty() && !resting && self.live.top().is_some();
+        if wanted != self.clicks {
+            self.clicks = wanted;
+            super::clicks(&mut self.out, wanted)?;
+        }
+        Ok(())
+    }
+
+    /// A click on the input's text puts the cursor there. Anything else is left to the terminal from here on: the
+    /// next turn of the wheel scrolls, the next drag selects.
+    fn on_mouse(&mut self, mouse: MouseEvent) {
+        match mouse.kind {
+            MouseEventKind::Down(MouseButton::Left) => {
+                let f = frame::frame(&self.view());
+                let row = self.live.top().and_then(|top| mouse.row.checked_sub(top)).map(usize::from);
+                match row.and_then(|row| f.input.iter().find(|r| r.row == row)) {
+                    Some(r) => {
+                        let col = usize::from(mouse.column).saturating_sub(frame::INPUT_LEFT);
+                        // (Past the end of a row that goes on: the row's last letter, not the next row's first.)
+                        let col = if r.goes_on { col.min(r.width.saturating_sub(1)) } else { col };
+                        self.editor.click(r.line, r.from + col);
+                        self.typed = 0;
+                    }
+                    None => self.mouse_left = Some(Instant::now()),
+                }
+            }
+            MouseEventKind::Down(_)
+            | MouseEventKind::ScrollUp
+            | MouseEventKind::ScrollDown
+            | MouseEventKind::ScrollLeft
+            | MouseEventKind::ScrollRight => self.mouse_left = Some(Instant::now()),
+            _ => {}
+        }
     }
 
     /// Pasted text; a picture where its file was dropped on the terminal, or where the terminal had no text to paste
@@ -1227,6 +1281,7 @@ impl App {
             .unwrap_or_else(|| "vi".into());
         self.live.clear(&mut self.out)?;
         self.out.flush()?;
+        self.clicks = false;
         let ran = super::outside(|| {
             let mut words = editor.split_whitespace();
             let program = words.next().unwrap_or("vi");
@@ -1252,6 +1307,7 @@ impl App {
         }
         self.live.clear(&mut self.out)?;
         self.out.flush()?;
+        self.clicks = false;
         super::outside(|| {
             let _ = std::process::Command::new("kill").arg("-TSTP").arg(std::process::id().to_string()).status();
         });
@@ -1434,6 +1490,7 @@ impl App {
         self.print(&[Line::styled(format!("  Updating kleene to {version}: {command}"), style::dim())])?;
         self.live.clear(&mut self.out)?;
         self.out.flush()?;
+        self.clicks = false;
         let ran = super::outside(|| std::process::Command::new("sh").arg("-c").arg(command).status());
         // (A package manager may end well and change nothing, its repository not having the version yet: what is
         // installed now is asked of the program itself.)

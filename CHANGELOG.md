@@ -8,6 +8,11 @@ What changed for someone who uses kleene. Versions follow [semantic versioning](
   («приём» in Russian) to send it. Before the first word nothing is listened to, and silence no longer sends a request. Commands go right after the first
   word ("kleene, cancel").
 - **The two words are yours to choose**: `/voice-words jarvis finito`, or `voice_start` and `voice_end` in the settings.
+- **A click puts the cursor** where you click in the text you are typing. The wheel and selecting text are the
+  terminal's: the first turn of the wheel, or a press beside the input, gives them back for a few seconds.
+- **The layout switch knows English typed in Russian letters** much better: `сщььше` is "commit", `руддщб` "hello,",
+  `вщтэе` "don't"; and Russian words after an English one («шеф», «суд») stay as they are.
+- In Russian, kleene's own voice speaks of itself as a man, the system's with no gender.
 
 ## 1.0.11
 

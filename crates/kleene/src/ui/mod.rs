@@ -116,7 +116,7 @@ fn ask_before<A: picker::Ask>(mut card: A) -> Result<Option<A::Answer>> {
                 let first = row.saturating_sub(height / 2).min(rows.len().saturating_sub(height));
                 let rows: Vec<Line> = rows.into_iter().skip(first).take(height).collect();
                 let cursor = (u16::try_from(row - first).unwrap_or(0), u16::try_from(column).unwrap_or(0));
-                live.draw(&mut out, &live::Frame { rows, cursor })?;
+                live.draw(&mut out, &live::Frame { rows, cursor, input: Vec::new() })?;
             }
             changed = card.poll();
             if event::poll(std::time::Duration::from_millis(80))? {
@@ -149,6 +149,19 @@ pub enum Resume {
     Chosen(String),
 }
 
+/// Asks the terminal to tell of clicks (and the wheel), or to keep them to itself again: while it tells, a text cannot
+/// be selected nor the output scrolled as usual. (Not crossterm's own, which asks for every move of the mouse as well;
+/// on Windows there is no other.)
+pub(crate) fn clicks(out: &mut impl Write, on: bool) -> io::Result<()> {
+    #[cfg(windows)]
+    return if on { execute!(out, event::EnableMouseCapture) } else { execute!(out, event::DisableMouseCapture) };
+    #[cfg(not(windows))]
+    {
+        out.write_all(if on { b"\x1b[?1000h\x1b[?1006h" } else { b"\x1b[?1006l\x1b[?1000l" })?;
+        out.flush()
+    }
+}
+
 /// Runs `f` with the terminal as a program outside the UI expects it (no raw mode, no bracketed paste):
 /// an editor for Ctrl+G, the shell for Ctrl+Z. The UI's terminal is put back after.
 pub(crate) fn outside<T>(f: impl FnOnce() -> T) -> T {
@@ -157,6 +170,7 @@ pub(crate) fn outside<T>(f: impl FnOnce() -> T) -> T {
     if enhanced {
         let _ = execute!(out, PopKeyboardEnhancementFlags);
     }
+    let _ = clicks(&mut out, false);
     let _ = execute!(out, event::DisableBracketedPaste);
     let _ = terminal::disable_raw_mode();
     let result = f();
@@ -184,6 +198,7 @@ fn restore(enhanced: bool, restored: &AtomicBool) -> bool {
     if enhanced {
         let _ = execute!(out, PopKeyboardEnhancementFlags);
     }
+    let _ = clicks(&mut out, false);
     let _ = execute!(out, event::DisableBracketedPaste);
     let _ = terminal::disable_raw_mode();
     true

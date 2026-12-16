@@ -4,6 +4,7 @@
 use super::boxes;
 use super::core::Answer;
 use super::input::Editor;
+use super::live::InputRow;
 use crate::render;
 use crate::text::{Line, span, style};
 use kleene_core::events::Mode;
@@ -160,6 +161,7 @@ pub fn frame(v: &View<'_>) -> super::live::Frame {
         rows.push(Line::styled(format!("  +{} more queued", v.queued.len() - MOST_QUEUED), style::dim()));
     }
     let cursor;
+    let mut input_rows = Vec::new();
     if let Some(card) = &v.card {
         // (The tray and the footer below it take a few rows.)
         let below = v.tray.len() + footer(v, width).len().max(2);
@@ -173,8 +175,12 @@ pub fn frame(v: &View<'_>) -> super::live::Frame {
         rows.extend(permission);
     } else {
         let top = rows.len();
-        let (input, (r, c)) = input_box(v, width);
+        let (input, (r, c), shown) = input_box(v, width);
         rows.extend(input);
+        input_rows = shown;
+        for row in &mut input_rows {
+            row.row += top;
+        }
         cursor = (top + r, c);
     }
     rows.extend(v.tray.iter().cloned());
@@ -185,7 +191,9 @@ pub fn frame(v: &View<'_>) -> super::live::Frame {
     let first = cursor.0.saturating_sub(height / 2).min(rows.len().saturating_sub(height));
     let rows = rows.into_iter().skip(first).take(height).map(|r| r.truncated(width)).collect();
     let cursor = ((cursor.0 - first) as u16, cursor.1.min(width.saturating_sub(1)) as u16);
-    super::live::Frame { rows, cursor }
+    let input =
+        input_rows.into_iter().filter(|r| r.row >= first).map(|r| InputRow { row: r.row - first, ..r }).collect();
+    super::live::Frame { rows, cursor, input }
 }
 
 /// How far the task list is: `2/5 · 40% · `, or nothing without a list. It
@@ -229,12 +237,16 @@ fn busy_rows(b: &Busy, tasks: &[(String, bool)], tick: usize, width: usize) -> V
     rows
 }
 
-/// The input box and the cursor's row and column within it.
-fn input_box(v: &View<'_>, width: usize) -> (Vec<Line>, (usize, usize)) {
+/// The columns before the input's text: the box's side and the prompt.
+pub const INPUT_LEFT: usize = 4;
+
+/// The input box, the cursor's row and column within it, and which of its rows show what of the text.
+fn input_box(v: &View<'_>, width: usize) -> (Vec<Line>, (usize, usize), Vec<InputRow>) {
     let inner = width.saturating_sub(8).max(1);
     let (cursor_line, cursor_col) = v.editor.position();
     let mut content = Vec::new();
     let mut cursor = (1, 4);
+    let mut shown = Vec::new();
     if v.editor.is_empty() {
         let hint = v.person.map_or("", |_| "type your answer").to_string();
         content.push(Line::new(vec![span("> ", style::plain()), span(hint, style::dim())]));
@@ -260,14 +272,18 @@ fn input_box(v: &View<'_>, width: usize) -> (Vec<Line>, (usize, usize)) {
                 col = col.saturating_sub(cells);
             }
         }
+        let (mut from, last) = (0, wrapped.len() - 1);
         for (j, row) in wrapped.into_iter().enumerate() {
+            let cells = row.width();
+            shown.push(InputRow { row: 1 + content.len(), line: i, from, width: cells, goes_on: j < last });
+            from += cells;
             let prompt = if i == 0 && j == 0 { "> " } else { "  " };
             let mut line = Line::plain(prompt);
             line.spans.extend(row.spans);
             content.push(line);
         }
     }
-    (boxes::boxed(content, Some(width), style::fg(style::accent())), cursor)
+    (boxes::boxed(content, Some(width), style::fg(style::accent())), cursor, shown)
 }
 
 fn permission_box(p: &Permission, width: usize) -> Vec<Line> {
@@ -474,6 +490,20 @@ mod tests {
         assert!(usual[0].ends_with("effort medium ") && usual[1].ends_with(&format!("  {plan} ")), "{usual:?}");
         assert_eq!(texts(40).len(), 3);
         assert!(footer(&v, 20).iter().all(|l| l.width() <= 20));
+    }
+
+    #[test]
+    fn a_click_is_told_by_the_rows_the_text_is_on() {
+        let mut editor = Editor::default();
+        editor.insert(&format!("{}\nsecond", "a".repeat(100)));
+        let f = frame(&view(&editor));
+        let first = f.input[0];
+        assert!(first.goes_on && first.line == 0 && first.from == 0);
+        assert_eq!((f.input[1].line, f.input[1].from), (0, first.width));
+        let last = *f.input.last().unwrap();
+        assert!(last.line == 1 && last.from == 0 && !last.goes_on);
+        assert!(f.rows[last.row].text().contains("second"));
+        assert!(frame(&view(&Editor::default())).input.is_empty());
     }
 
     #[test]

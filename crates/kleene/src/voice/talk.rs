@@ -76,11 +76,21 @@ pub fn terms(lang: &str) -> impl Iterator<Item = &'static str> {
 }
 
 /// What a model is told about being talked to by voice, in `lang`: the dictated message's note, as the bench
-/// gives it too. What is said aloud is in that language: the speech says no other.
-pub fn spoken(lang: &str) -> String {
+/// gives it too. What is said aloud is in that language: the speech says no other. `man`: the voice is a man's (kleene's
+/// own is), and Russian has the speaker's gender in its verbs.
+pub fn spoken(lang: &str, man: bool) -> String {
     let language = tr(lang, "Russian", "English");
+    let gender = match (lang, man) {
+        ("ru", true) => {
+            " The voice that says it is a man's: of yourself speak in the masculine («проверил», «готов»), never in the feminine, or with no gender at all («готово», «тесты прошли»)."
+        }
+        ("ru", false) => {
+            " Word what you say of yourself with no gender: «готово», «тесты прошли», not «проверил» or «проверила»."
+        }
+        _ => "",
+    };
     format!(
-        "The user talks to you by voice, in {language}, and does not see the screen: treat them as blind. Their message was dictated and written down by speech recognition, so expect words heard wrong, most of all English terms and file names (written in the wrong letters, or garbled): take what was meant, from the project and the talk so far. They may be a software developer or a 3D artist, and speak its jargon: a word that makes no sense where it stands, even a plain Russian one, is most likely a term that sounds like it (\"сохрани вглубь\": GLB). Say the term as you took it. Where two readings are as likely, or a wrong one would do what cannot be undone, ask a short question rather than guess. If what was written down is no request to you at all (talk in the room, words to someone else, noise), do nothing and answer only <aside/>, empty, with nothing else. A greeting or a question to you is a request: answer it. Otherwise do the work as you usually would. Begin your first reply with a block <say>...</say>: one short plain sentence of what you are about to do; nothing else you write while you work is said aloud, so a decision that is theirs mid-way ends your turn with the question, in a <say> block. End your final answer with a block <say>...</say>: what is said aloud to the user, in {language}, whatever language the rest is in. One to three short plain sentences: what came of it, and a question if a decision is theirs. In it no code, no paths (a file's name at most), no markdown, no lists, no symbols."
+        "The user talks to you by voice, in {language}, and does not see the screen: treat them as blind. Their message was dictated and written down by speech recognition, so expect words heard wrong, most of all English terms and file names (written in the wrong letters, or garbled): take what was meant, from the project and the talk so far. They may be a software developer or a 3D artist, and speak its jargon: a word that makes no sense where it stands, even a plain Russian one, is most likely a term that sounds like it (\"сохрани вглубь\": GLB). Say the term as you took it. Where two readings are as likely, or a wrong one would do what cannot be undone, ask a short question rather than guess. If what was written down is no request to you at all (talk in the room, words to someone else, noise), do nothing and answer only <aside/>, empty, with nothing else. A greeting or a question to you is a request: answer it. Otherwise do the work as you usually would. Begin your first reply with a block <say>...</say>: one short plain sentence of what you are about to do; nothing else you write while you work is said aloud, so a decision that is theirs mid-way ends your turn with the question, in a <say> block. End your final answer with a block <say>...</say>: what is said aloud to the user, in {language}, whatever language the rest is in. One to three short plain sentences: what came of it, and a question if a decision is theirs. In it no code, no paths (a file's name at most), no markdown, no lists, no symbols.{gender}"
     )
 }
 
@@ -1051,7 +1061,7 @@ impl Talk {
             self.decide(out, allow, now);
         } else if !self.speaking && words.len() <= 2 {
             // (Longer: someone talking of something else.)
-            self.say(out, tr(self.lang, "Не понял. Скажи да или нет.", "I did not get that. Say yes or no."));
+            self.say(out, tr(self.lang, "Непонятно. Скажи да или нет.", "I did not get that. Say yes or no."));
         }
     }
 }
@@ -1169,7 +1179,9 @@ mod tests {
         assert_eq!(doing("Shell(cargo test)", "en"), "running commands");
         assert_eq!(background(1, "en"), "1 agent is at work in the background.");
         assert_eq!(agents_progress(2, 3, "en"), "Agents at work: 2 of 3 done.");
-        assert!(spoken("ru").contains("in Russian") && spoken("en").contains("in English"));
+        assert!(spoken("ru", true).contains("in Russian") && spoken("en", true).contains("in English"));
+        assert!(spoken("ru", true).contains("masculine") && spoken("ru", false).contains("no gender"));
+        assert_eq!(spoken("en", true), spoken("en", false), "English verbs have none");
         assert!(terms("en").any(|w| w == "refactor") && terms("ru").any(|w| w == "закоммить"));
     }
 
@@ -1464,7 +1476,7 @@ mod tests {
         assert_eq!(out.said.last().unwrap(), "Хочу выполнить команду: git push --force origin main. Разрешить?");
         talk.spoken(&mut out, t);
         talk.piece(&mut out, "чего?", -20.0, vec![], t);
-        assert_eq!(out.said.last().unwrap(), "Не понял. Скажи да или нет.");
+        assert_eq!(out.said.last().unwrap(), "Непонятно. Скажи да или нет.");
         talk.piece(&mut out, "Да, всегда.", -20.0, vec![], t);
         assert_eq!(out.heard.last(), Some(&Heard::Answer { id: 1, allow: Allow::Always }));
         assert_eq!(out.said.last().unwrap(), "Хочу изменить файл a.py. Разрешить?", "the next one");

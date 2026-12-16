@@ -33,6 +33,21 @@ struct Anchor {
 pub struct Frame {
     pub rows: Vec<Line>,
     pub cursor: (u16, u16),
+    /// The rows that show the input's text, for a click on it.
+    pub input: Vec<InputRow>,
+}
+
+/// A row of the frame that shows a part of the input's text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InputRow {
+    /// The frame's row.
+    pub row: usize,
+    /// The text's line as it is shown, the column the row begins at, and how many it has.
+    pub line: usize,
+    pub from: usize,
+    pub width: usize,
+    /// The line goes on in the next row.
+    pub goes_on: bool,
 }
 
 impl Live {
@@ -47,6 +62,11 @@ impl Live {
         out.queue(Clear(ClearType::All))?.queue(MoveTo(0, 0))?;
         let (_, height) = size();
         Ok(Live { cursor_row: 0, anchor: Some(Anchor { content_row: 0, live_top: height }) })
+    }
+
+    /// The terminal's row the live area begins at, where it is known.
+    pub fn top(&self) -> Option<u16> {
+        self.anchor.map(|a| a.live_top)
     }
 
     /// Clears the live area, leaving the cursor at its first row.

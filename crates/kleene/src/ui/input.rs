@@ -132,6 +132,44 @@ impl Editor {
         (text, cursor)
     }
 
+    /// Puts the cursor where the text was clicked: on this line of what is shown, at this column of it. (On a block,
+    /// to its nearer side.)
+    pub fn click(&mut self, line: usize, col: usize) {
+        let (shown, _) = self.displayed();
+        let start: usize = shown.split('\n').take(line).map(|l| l.len() + 1).sum();
+        let Some(clicked) = shown.split('\n').nth(line) else { return };
+        // (The width of all that is before, not of each character: a joined emoji, `👩‍💻`, is two cells, as it is drawn.)
+        let wide = |to: usize| crate::text::visible_text(&clicked[..to]).width();
+        let mut target = start;
+        for end in clicked.char_indices().map(|(b, c)| b + c.len_utf8()) {
+            // (Wider only for a moment, `👩` and then its other half, it is not past the click yet.)
+            if wide(end) <= col {
+                target = start + end;
+            } else if wide(end) > col + 1 {
+                break;
+            }
+        }
+        // (From what is shown to the text: a block is as long as its label there.)
+        let (mut at, mut previous) = (0, 0);
+        for (block, label) in self.blocks() {
+            if block.start < self.cursor && self.cursor < block.end {
+                continue;
+            }
+            let before = block.start - previous;
+            if target <= at + before {
+                break;
+            }
+            at += before;
+            if target < at + label.len() {
+                self.cursor = if target - at < label.len() / 2 { block.start } else { block.end };
+                return;
+            }
+            at += label.len();
+            previous = block.end;
+        }
+        self.cursor = previous + (target - at);
+    }
+
     /// Ctrl+T: the word before the cursor, in the other keyboard layout (`ghbdtn` → «привет»; pressed again, back).
     /// False when there is no word to turn.
     pub fn switch_layout(&mut self) -> bool {
@@ -484,6 +522,38 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_click_puts_the_cursor_where_the_text_is() {
+        let mut e = Editor::default();
+        e.insert("привет мир\nвторая");
+        for (line, col, before) in [(0, 0, ""), (0, 7, "привет "), (0, 99, "привет мир"), (1, 2, "привет мир\nвт")]
+        {
+            e.click(line, col);
+            assert_eq!(&e.text()[..e.cursor], before, "{line}:{col}");
+        }
+        e.click(5, 0);
+        assert_eq!(&e.text()[..e.cursor], "привет мир\nвт", "no such line");
+        let mut e = Editor::default();
+        e.insert("👩‍💻abc");
+        e.click(0, 2);
+        assert_eq!(&e.text()[e.cursor..], "abc");
+        e.click(0, 1);
+        assert_eq!(e.cursor, 0, "the emoji's second cell");
+        // (A pasted block is one piece, its lines not lines of what is shown.)
+        let mut e = Editor::default();
+        e.insert("a ");
+        let pasted = "x\n".repeat(40);
+        e.paste(&pasted);
+        e.insert(" end");
+        e.click(0, 3);
+        assert_eq!(e.cursor, 2, "before the block");
+        let label = e.lines()[0].chars().count() - " end".len();
+        e.click(0, label - 1);
+        assert_eq!(e.cursor, 2 + pasted.len(), "after it");
+        e.click(0, label + 1);
+        assert_eq!(&e.text()[e.cursor..], "end");
+    }
 
     #[test]
     fn ctrl_t_switches_the_last_word_and_back() {
