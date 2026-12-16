@@ -95,6 +95,7 @@ offers this once, this very command, or, where it can be told, every command of 
 | `remember` | Kept for the next conversations: a note of the project, or a line about the person |
 | `recall` | The project's notes that are about something, found by their words |
 | `fetch` | A web page |
+| `web_search` | What a search service finds, when `search` names one |
 | `start_agent`, `agent_result` | An agent in the background (with `agent`, one of the person's own); its report |
 | `list_agents`, `tell_agent`, `stop_agent` | The background agents: listed, told more while they work, stopped one or all |
 | `skill` | A skill's instructions, when there are skills |

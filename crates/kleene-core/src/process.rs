@@ -141,6 +141,9 @@ pub struct Running {
 /// Starts `cmd`. The process gets a group of its own so everything it started is stopped with it.
 pub fn start(mut cmd: Command) -> std::io::Result<Running> {
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    for key in crate::tools::web::KEY_VARIABLES {
+        cmd.env_remove(key);
+    }
     own_group(&mut cmd);
     let mut child = cmd.spawn()?;
     let group = child.id();
@@ -365,6 +368,15 @@ pub(crate) fn write_script(path: &Path, script: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_command_is_not_given_the_keys_of_search_services() {
+        let root = tempfile::tempdir().unwrap();
+        let mut cmd = shell("echo \"[$KLEENE_BRAVE_KEY$KLEENE_TAVILY_KEY]\"", root.path());
+        cmd.env("KLEENE_BRAVE_KEY", "secret").env("KLEENE_TAVILY_KEY", "secret");
+        let out = run(cmd, Duration::from_secs(5), &Interrupt::default()).unwrap();
+        assert_eq!(out.text.trim(), "[]");
+    }
 
     #[test]
     fn commands_keep_scratch_files_in_a_folder_of_this_program_s_own() {

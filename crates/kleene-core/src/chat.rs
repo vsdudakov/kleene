@@ -62,6 +62,8 @@ pub struct Setup {
     pub sessions_dir: Option<PathBuf>,
     /// Where commands run sandboxed; `None`: as they are.
     pub sandbox: Option<Sandbox>,
+    /// Who answers the agents' web searches; `None`: they have no `web_search`.
+    pub search: Option<tools::web::SearchService>,
     /// MCP servers of the program's own (the browser, the artist's tools), beside the person's.
     pub servers: Vec<Server>,
     /// Where the memory blocks are; `None` keeps no memory.
@@ -480,6 +482,10 @@ fn make_agent(setup: &Setup, permissions: &Arc<Mutex<Permissions>>, more: Vec<Bo
         Box::new(tools::web::Fetch::default()),
         Box::new(tools::todo::Todo),
     ];
+    // (For every model: an endpoint's has no search of its own, and Claude Code's and Codex's are off.)
+    if let Some(service) = &setup.search {
+        all.push(Box::new(tools::web::WebSearch::new(service.clone())));
+    }
     let skills = crate::skills::load(&setup.skill_dirs);
     if skills.iter().any(|s| s.by_model) {
         all.push(Box::new(crate::skills::SkillTool(skills)));
@@ -583,6 +589,7 @@ pub(crate) fn setup_for_tests(root: &std::path::Path, base_url: &str) -> Setup {
         instructions: Vec::new(),
         sessions_dir: None,
         sandbox: None,
+        search: None,
         servers: Vec::new(),
         memory: None,
         alone: false,
@@ -658,6 +665,19 @@ mod tests {
     fn edit(path: &str, old: &str, new: &str) -> Reply {
         let arguments = json!({"path": path, "old": old, "new": new}).to_string();
         Reply { tool_calls: vec![ToolCall { id: "1".into(), name: "edit".into(), arguments }], ..Reply::default() }
+    }
+
+    #[test]
+    fn a_web_search_is_offered_only_where_a_service_is_named() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut setup = setup_for_tests(tmp.path(), "http://127.0.0.1:9/v1");
+        let offered = |setup: &Setup| {
+            let agent = make_agent(setup, &Arc::new(Mutex::new(Permissions::default())), Vec::new());
+            agent.tools.schemas().to_string().contains("web_search")
+        };
+        assert!(!offered(&setup));
+        setup.search = Some(tools::web::SearchService::Searxng("http://127.0.0.1:9".into()));
+        assert!(offered(&setup));
     }
 
     #[test]

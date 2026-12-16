@@ -265,6 +265,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
         web: cli.web,
     };
     let mut moved = moved;
+    if let Err(why) = settings::search() {
+        moved.push(why);
+    }
     if !settings::in_git(&root) {
         moved.push(NOT_GIT.into());
     }

@@ -5,7 +5,7 @@
 //! [`Gate`] whether it may run, runs it, and cuts its output to the budget.
 //!
 //! The tools of the core: `read`, `edit`, `write` ([`files`]), `glob`, `grep` ([`search`]), `shell` ([`shell`]),
-//! `fetch` ([`web`]) and `todo` ([`todo`]). The tools of MCP servers and of the agents come from their own modules,
+//! `fetch` and `web_search` ([`web`]) and `todo` ([`todo`]). The tools of MCP servers and of the agents come from their own modules,
 //! through the same interface.
 //!
 //! A server's tools (`<server>__<tool>`) are offered to the model only once it loads them with [`LOAD`], naming the

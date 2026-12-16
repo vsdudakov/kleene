@@ -38,6 +38,7 @@ variable, a variable over the files.
 | `layout_switch` | `true`: a word typed in the wrong keyboard layout (`ghbdtn`) is turned into the right one («привет») as you finish it, as Punto Switcher does; Ctrl+_ takes it back. Off unless set; Ctrl+T turns a word by hand either way | `/layout-switch [on\|off]`, `KLEENE_LAYOUT_SWITCH=1` |
 | `voice` | `"human"` or `"system"`: who speaks and hears when the [voice](voice.md) is on. Human unless chosen | `/voice human\|system` |
 | `voice_language` | `"ru"`: the [voice](voice.md) hears and speaks Russian. English unless set; never guessed from the speech | `/voice-language [en\|ru]`, `KLEENE_VOICE_LANGUAGE=ru` |
+| `search` | Who answers the agent's web searches: `brave`, `tavily` or the address of a SearXNG instance (its JSON format on). Keys: `KLEENE_BRAVE_KEY`, `KLEENE_TAVILY_KEY`, or `"brave"`, `"tavily"` in `~/.config/kleene/keys.json`. Without it there is no `web_search`. Read from your settings only, never a project's | `KLEENE_SEARCH` |
 | `voice_start` | The word that begins a spoken request; said again with "send", it is sent ([voice](voice.md#your-own-word)). `kleene` («клини») unless set | `/voice-words <word>`, `KLEENE_VOICE_START` |
 | `update_check` | `false`: kleene does not ask, once a day, whether a newer version is out | `KLEENE_NO_UPDATE_CHECK=1` |
 

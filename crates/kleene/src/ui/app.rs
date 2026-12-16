@@ -1937,6 +1937,7 @@ mod tests {
             instructions: Vec::new(),
             sessions_dir: None,
             sandbox: None,
+            search: None,
             servers: Vec::new(),
             memory: None,
             alone: false,

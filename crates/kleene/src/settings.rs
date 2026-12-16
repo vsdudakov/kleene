@@ -3,7 +3,8 @@
 //! This is the only place that reads the environment.
 
 use kleene_core::events::Mode;
-use kleene_core::model::Effort;
+use kleene_core::model::{Effort, Key};
+use kleene_core::tools::web::SearchService;
 use std::path::{Path, PathBuf};
 
 pub const DEFAULT_BASE_URL: &str = "http://127.0.0.1:18000/v1";
@@ -19,7 +20,7 @@ pub struct Choices {
     /// The model named on the command line, before the environment's.
     pub model: Option<String>,
     /// The endpoint of a model of an API chosen at this start (its URL and key), before the environment's.
-    pub endpoint: Option<(String, Option<kleene_core::model::Key>)>,
+    pub endpoint: Option<(String, Option<Key>)>,
     pub effort: Effort,
     pub context_tokens: usize,
     pub mode: Mode,
@@ -147,6 +148,7 @@ pub fn setup(choices: &Choices) -> kleene_core::chat::Setup {
         skill_dirs: skill_dirs(&root),
         agent_dirs: agent_dirs(&root),
         flow_dirs: flow_dirs(&root),
+        search: search().unwrap_or(None),
         settings_files,
         root,
     }
@@ -159,6 +161,44 @@ pub fn model_named(choices: &Choices) -> bool {
     given(choices.model.clone()) || given(variable("MODEL")) || named(&files(&choices.root), "model").is_some()
 }
 
+/// Who answers web searches, none unless the person says: `KLEENE_SEARCH`, else `"search"` of their settings:
+/// `brave`, `tavily` (each with its key in `KLEENE_BRAVE_KEY` or `KLEENE_TAVILY_KEY`, else under that name in
+/// `keys.json`) or the address of a `SearXNG` instance. A project's settings are not asked: what is searched for
+/// goes there.
+pub fn search() -> Result<Option<SearchService>, String> {
+    let own = [config_dir().join("settings.json")];
+    let named = variable("SEARCH").filter(|s| !s.trim().is_empty()).or_else(|| named(&own, "search"));
+    search_service(named.as_deref(), |service| {
+        let variable = std::env::var(format!("KLEENE_{}_KEY", service.to_uppercase())).ok();
+        variable.as_deref().and_then(Key::of).or_else(|| kept_key(&keys_file(), service))
+    })
+}
+
+fn search_service(named: Option<&str>, key: impl Fn(&str) -> Option<Key>) -> Result<Option<SearchService>, String> {
+    let Some(named) = named.map(str::trim) else { return Ok(None) };
+    let keyed = |service: &str, of: fn(Key) -> SearchService| {
+        let upper = service.to_uppercase();
+        let none =
+            format!("Web search is off: no key for {service} (KLEENE_{upper}_KEY, or \"{service}\" in keys.json).");
+        key(service).map(of).map(Some).ok_or(none)
+    };
+    match named {
+        "brave" => keyed("brave", SearchService::Brave),
+        "tavily" => keyed("tavily", SearchService::Tavily),
+        url if url.starts_with("http://") || url.starts_with("https://") => {
+            Ok(Some(SearchService::Searxng(url.into())))
+        }
+        _ => Err("Web search is off: `search` is `brave`, `tavily` or a SearXNG instance's address.".into()),
+    }
+}
+
+/// The key kept in `keys.json` under `name`: an endpoint's URL, or a search service.
+fn kept_key(file: &Path, name: &str) -> Option<Key> {
+    let text = std::fs::read_to_string(file).ok()?;
+    let all: serde_json::Value = serde_json::from_str(&text).ok()?;
+    all[name].as_str().and_then(Key::of)
+}
+
 /// The endpoint a model of an API is asked at: `KLEENE_BASE_URL`, else `base_url` of the settings, else the
 /// local server's.
 pub fn base_url(files: &[PathBuf]) -> String {
@@ -169,7 +209,7 @@ pub fn base_url(files: &[PathBuf]) -> String {
 /// The key of the endpoint at `base_url`: `KLEENE_API_KEY` for the endpoint it is set beside (`KLEENE_BASE_URL`,
 /// else the local server's; never one the settings name, which `/model` changes), else the one kept for that very
 /// endpoint, else `OPENAI_API_KEY` for `OpenAI`'s own. A key is never sent to an endpoint it was not given for.
-pub fn api_key(base_url: &str) -> Option<kleene_core::model::Key> {
+pub fn api_key(base_url: &str) -> Option<Key> {
     let own_url = variable("BASE_URL").filter(|u| !u.trim().is_empty()).unwrap_or_else(|| DEFAULT_BASE_URL.into());
     let own = variable("API_KEY");
     let openai = std::env::var("OPENAI_API_KEY").ok();
@@ -177,18 +217,8 @@ pub fn api_key(base_url: &str) -> Option<kleene_core::model::Key> {
 }
 
 /// `own`: a key given for one endpoint (its URL, the key).
-fn key_for(
-    kept: &Path,
-    base_url: &str,
-    own: Option<(&str, &str)>,
-    openai: Option<&str>,
-) -> Option<kleene_core::model::Key> {
-    use kleene_core::model::Key;
-    let kept = || {
-        let text = std::fs::read_to_string(kept).ok()?;
-        let all: serde_json::Value = serde_json::from_str(&text).ok()?;
-        all[same_url(base_url)].as_str().and_then(Key::of)
-    };
+fn key_for(kept: &Path, base_url: &str, own: Option<(&str, &str)>, openai: Option<&str>) -> Option<Key> {
+    let kept = || kept_key(kept, same_url(base_url));
     let openai = || openai.filter(|_| same_url(base_url) == OPENAI_URL).and_then(Key::of);
     let own = own.filter(|(url, _)| same_url(url) == same_url(base_url)).and_then(|(_, key)| Key::of(key));
     own.or_else(kept).or_else(openai)
@@ -207,7 +237,7 @@ fn keys_file() -> PathBuf {
 /// Keeps the person's choice of model in their settings (`~/.config/kleene/settings.json`), so the next start
 /// begins with it: the model, and for a model of an API its endpoint, with its key in `keys.json`.
 /// A project's settings that name a model still win in that project.
-pub fn keep_model(model: &str, endpoint: Option<(&str, Option<&kleene_core::model::Key>)>) -> Result<(), String> {
+pub fn keep_model(model: &str, endpoint: Option<(&str, Option<&Key>)>) -> Result<(), String> {
     keep_model_in(&config_dir(), model, endpoint)
 }
 
@@ -218,11 +248,7 @@ pub fn keep_layout_switch(on: bool) -> Result<(), String> {
     })
 }
 
-fn keep_model_in(
-    dir: &Path,
-    model: &str,
-    endpoint: Option<(&str, Option<&kleene_core::model::Key>)>,
-) -> Result<(), String> {
+fn keep_model_in(dir: &Path, model: &str, endpoint: Option<(&str, Option<&Key>)>) -> Result<(), String> {
     rewrite(&dir.join("settings.json"), false, |all| {
         all.insert("model".into(), model.into());
         if let Some((url, _)) = endpoint {
@@ -579,8 +605,18 @@ mod tests {
     }
 
     #[test]
+    fn web_search_is_on_only_with_a_service_it_can_use() {
+        let key = |service: &str| (service == "brave").then(|| Key("k".into()));
+        assert_eq!(search_service(None, key), Ok(None));
+        assert_eq!(search_service(Some(" brave "), key), Ok(Some(SearchService::Brave(Key("k".into())))));
+        let url = "http://127.0.0.1:8888";
+        assert_eq!(search_service(Some(url), key), Ok(Some(SearchService::Searxng(url.into()))));
+        assert!(search_service(Some("tavily"), key).unwrap_err().contains("KLEENE_TAVILY_KEY"));
+        assert!(search_service(Some("google"), key).is_err());
+    }
+
+    #[test]
     fn a_chosen_model_is_kept_with_its_endpoint_and_its_key_apart() {
-        use kleene_core::model::Key;
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path();
         std::fs::write(dir.join("settings.json"), r#"{"mode": "ask", "model": "old"}"#).unwrap();

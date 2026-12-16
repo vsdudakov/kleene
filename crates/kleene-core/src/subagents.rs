@@ -190,6 +190,7 @@ fn kleene_names(name: &str) -> Vec<String> {
         "Grep" => &["grep"],
         "Bash" => &["shell"],
         "WebFetch" => &["fetch"],
+        "WebSearch" => &["web_search"],
         "TodoWrite" => &["todo"],
         "Skill" => &["skill"],
         _ => &[],
