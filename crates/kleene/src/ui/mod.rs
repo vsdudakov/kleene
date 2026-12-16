@@ -116,7 +116,7 @@ fn ask_before<A: picker::Ask>(mut card: A) -> Result<Option<A::Answer>> {
                 let first = row.saturating_sub(height / 2).min(rows.len().saturating_sub(height));
                 let rows: Vec<Line> = rows.into_iter().skip(first).take(height).collect();
                 let cursor = (u16::try_from(row - first).unwrap_or(0), u16::try_from(column).unwrap_or(0));
-                live.draw(&mut out, &live::Frame { rows, cursor, input: Vec::new() })?;
+                live.draw(&mut out, &live::Frame { rows, cursor, input: Vec::new(), targets: Vec::new() })?;
             }
             changed = card.poll();
             if event::poll(std::time::Duration::from_millis(80))? {

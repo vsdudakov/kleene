@@ -35,6 +35,11 @@ pub fn listed(infos: &[AgentInfo], main: AgentId) -> Vec<&AgentInfo> {
     out
 }
 
+/// Which agent of [`listed`] the tray's first row shows.
+pub fn first(focus: Option<usize>) -> usize {
+    focus.map_or(0, |f| f.saturating_sub(MOST_ROWS - 1))
+}
+
 /// The tray's rows; `focus` is the selected row's index in [`listed`].
 pub fn rows(
     infos: &[AgentInfo],
@@ -45,7 +50,7 @@ pub fn rows(
     width: usize,
 ) -> Vec<Line> {
     let listed = listed(infos, main);
-    let first = focus.map_or(0, |f| f.saturating_sub(MOST_ROWS - 1));
+    let first = self::first(focus);
     let mut lines: Vec<Line> = listed
         .iter()
         .enumerate()

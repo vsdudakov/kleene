@@ -97,6 +97,10 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         waits: bool,
     },
+    /// The last lines the running tool has printed, newest last: each replaces the one before.
+    ToolProgress {
+        lines: Vec<String>,
+    },
     ToolFinished {
         title: String,
         ok: bool,

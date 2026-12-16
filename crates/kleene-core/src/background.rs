@@ -104,7 +104,14 @@ impl Background {
         shown.emit(Event::ToolStarted { title: title.to_string(), waits: false });
         let (agents, title, started) = (self.agents.clone(), title.to_string(), Instant::now());
         std::thread::spawn(move || {
-            let out = match running.wait(None, &stop, &|| false) {
+            let news = running.news();
+            let told = || {
+                if let Some(lines) = news.lines() {
+                    shown.emit(Event::ToolProgress { lines });
+                }
+                false
+            };
+            let out = match running.wait(None, &stop, &told) {
                 Ok(Some(out)) => out,
                 Ok(None) => unreachable!("nothing lets it go twice"),
                 Err(e) => Output { ended: Ended::Signalled, text: format!("{}\n{e}", running.said()) },

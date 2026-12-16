@@ -5,7 +5,7 @@ use super::clipboard;
 use super::core::{AgentId, AgentStatus, Agents, Answer, Command, MAIN_ID};
 use super::frame::{self, Busy, Permission};
 use super::input::Editor;
-use super::live::Live;
+use super::live::{Live, Target};
 use super::mentions;
 use super::picker::{self, Ask, ModelPicker, Outcome};
 use super::plan::Plan;
@@ -577,7 +577,7 @@ impl App {
                         self.on_paste(&text);
                     }
                     TermEvent::Resize(..) => self.live.resized(&mut self.out)?,
-                    TermEvent::Mouse(mouse) => self.on_mouse(mouse),
+                    TermEvent::Mouse(mouse) => self.on_mouse(mouse)?,
                     _ => {}
                 }
             }
@@ -598,11 +598,41 @@ impl App {
         Ok(())
     }
 
-    /// Clicks are asked for only while there is a text to click on, and not for a while after the mouse was used for
+    /// Whether the command running in the view has printed anything to open.
+    fn has_log(&self) -> bool {
+        self.ui.get(&self.view).and_then(|u| u.busy.as_ref()).is_some_and(|b| !b.log.is_empty())
+    }
+
+    fn toggle_log(&mut self) {
+        if let Some(b) = &mut self.here().busy {
+            b.log_open = !b.log_open;
+        }
+    }
+
+    /// What a click on this row of the screen does, if anything.
+    fn target_under(&self, mouse: MouseEvent) -> Option<Target> {
+        let row = usize::from(mouse.row).checked_sub(usize::from(self.live.top()?))?;
+        frame::frame(&self.view()).targets.iter().find(|(r, _)| *r == row).map(|(_, target)| *target)
+    }
+
+    fn click_target(&mut self, target: Target) -> Result<()> {
+        match target {
+            Target::Log => self.toggle_log(),
+            Target::Agent(index) => {
+                if let Some(id) = self.tray_id(index) {
+                    self.switch(id)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Clicks are asked for only while there is something to click on, and not for a while after the mouse was used for
     /// something else: the wheel and a selection are the terminal's own.
     fn ask_for_clicks(&mut self) -> Result<()> {
         let resting = self.mouse_left.is_some_and(|at| at.elapsed() < MOUSE_LEFT_FOR);
-        let wanted = !self.editor.is_empty() && !resting && self.live.top().is_some();
+        let wanted =
+            !resting && self.live.top().is_some() && (!self.editor.is_empty() || self.has_log() || self.tray_len() > 0);
         if wanted != self.clicks {
             self.clicks = wanted;
             super::clicks(&mut self.out, wanted)?;
@@ -613,12 +643,15 @@ impl App {
     /// The mouse on the input's text: a click puts the cursor there, a drag or a double click selects, the right
     /// button copies what is selected, else pastes. Beside it the mouse is left to the terminal from here on: the next
     /// turn of the wheel scrolls, the next drag selects.
-    fn on_mouse(&mut self, mouse: MouseEvent) {
+    fn on_mouse(&mut self, mouse: MouseEvent) -> Result<()> {
         match mouse.kind {
             MouseEventKind::Down(MouseButton::Left) => {
+                if let Some(target) = self.target_under(mouse) {
+                    return self.click_target(target);
+                }
                 let Some((line, col)) = self.under_mouse(mouse, false) else {
                     self.mouse_left = Some(Instant::now());
-                    return;
+                    return Ok(());
                 };
                 let again = self.pressed.take().is_some_and(|(at, column, row)| {
                     at.elapsed() < DOUBLE_CLICK && (column, row) == (mouse.column, mouse.row)
@@ -657,6 +690,7 @@ impl App {
             | MouseEventKind::ScrollRight => self.mouse_left = Some(Instant::now()),
             _ => {}
         }
+        Ok(())
     }
 
     /// The line of what is shown and the column of it under the mouse, when it is on the input's text; `near`: else
@@ -797,6 +831,8 @@ impl App {
             popup: self.popup.unwrap_or_default(),
             flash: self.flash.as_ref().map(|(f, _)| f.as_str()).or(self.voice_status.as_deref()),
             tray,
+            tray_first: tray::first(self.tray_focus),
+            clickable: self.live.top().is_some(),
             agents: others,
             suggestions: self.suggestions(),
             tasks: here.filter(|u| u.busy.is_some()).map(|u| u.tasks.clone()).unwrap_or_default(),
@@ -1090,6 +1126,7 @@ impl App {
             KeyCode::Char('f') if alt => self.editor.word_right(),
             KeyCode::Char('d') if alt => self.editor.delete_word_forward(),
             KeyCode::Char('p') if alt => self.open_picker(),
+            KeyCode::Char('o') if ctrl && self.has_log() => self.toggle_log(),
             KeyCode::Char('o') if ctrl => {
                 self.reasoning = !self.reasoning;
                 if self.reasoning {
@@ -1826,11 +1863,18 @@ fn track(ui: &mut AgentUi, e: &Event) {
             if let Some(b) = &mut ui.busy {
                 b.tool = Some(title.clone());
                 b.waits_from = waits.then(|| b.working());
+                (b.log, b.log_open) = (Vec::new(), false);
+            }
+        }
+        Event::ToolProgress { lines } => {
+            if let Some(b) = &mut ui.busy {
+                b.log.clone_from(lines);
             }
         }
         Event::ToolFinished { view, .. } => {
             if let Some(b) = &mut ui.busy {
                 (b.tool, b.waits_from) = (None, None);
+                (b.log, b.log_open) = (Vec::new(), false);
             }
             if let kleene_core::tools::View::Checklist(items) = view {
                 ui.tasks.clone_from(items);
@@ -2014,6 +2058,25 @@ mod tests {
         assert!(app.tray_focus.is_none());
         app.on_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL)).unwrap();
         assert!(app.quit);
+    }
+
+    #[test]
+    fn ctrl_o_opens_the_log_of_a_running_command_and_the_next_command_starts_closed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = app(tmp.path());
+        app.here().busy = Some(Busy::new());
+        track(app.here(), &Event::ToolStarted { title: "Shell(make)".into(), waits: false });
+        track(app.here(), &Event::ToolProgress { lines: vec!["step 1".into()] });
+        let ctrl_o = KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL);
+        app.on_key(ctrl_o).unwrap();
+        assert!(app.here().busy.as_ref().unwrap().log_open);
+        app.on_key(ctrl_o).unwrap();
+        assert!(!app.here().busy.as_ref().unwrap().log_open);
+        assert!(!app.reasoning, "the log took the key");
+        app.click_target(Target::Log).unwrap();
+        track(app.here(), &Event::ToolStarted { title: "Shell(make test)".into(), waits: false });
+        let busy = app.here().busy.as_ref().unwrap();
+        assert!(busy.log.is_empty() && !busy.log_open);
     }
 
     #[test]

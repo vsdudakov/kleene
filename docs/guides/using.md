@@ -87,6 +87,11 @@ session goes on, but after it there is no history to go back to.
 - **Ctrl+X Ctrl+S** or **Ctrl+Enter** sends a waiting message now: the command or the agent waited for moves to the
   background; a reply being written, or other work, is stopped.
 - **↑** on an empty input takes a waiting message back, to change it and send it again. One the model has read stays.
+- **Ctrl+O** opens the output of the running command, and closes it: closed, its last line is shown under it. A click
+  on the command does the same, and a click on an agent's row under the input shows that agent.
+
+A click reaches kleene once the input is at the bottom of the screen. While there is something to click, a turn of the
+wheel or a drag beside it gives the mouse back to the terminal, to scroll and select.
 
 ## Agents in the background
 

@@ -10,6 +10,8 @@ What changed for someone who uses kleene. Versions follow [semantic versioning](
   reminded once.
 - **The task list is kept up**: a model that works on without marking what is done is reminded of its list.
 - **↑ takes back a message not yet read**, to change it and send it again.
+- **A running command shows its last line**, and a click on it, or Ctrl+O, opens its output. A click on an agent under
+  the input shows that agent.
 - **Ctrl+C interrupts first**: with nothing at work it clears the text, then exits.
 - **A turn has no limit of steps**: it no longer stops after 150 model calls.
 - **`/rewind` puts back what a shell command changed**, made, removed or renamed, with its permissions; until now only

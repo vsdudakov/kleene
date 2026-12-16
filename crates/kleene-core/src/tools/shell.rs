@@ -2,6 +2,7 @@
 
 use super::{Effect, Outcome, Place, Spec, Tool, View, object, text};
 use crate::background::{Background, GO_ON, Waiting};
+use crate::events::Event;
 use crate::frontend::Frontend;
 use crate::process;
 use crate::sandbox::Sandbox;
@@ -37,7 +38,7 @@ impl Tool for Shell {
         }
     }
 
-    fn call(&mut self, args: &Value, place: &Place, _: &dyn Frontend) -> Outcome {
+    fn call(&mut self, args: &Value, place: &Place, frontend: &dyn Frontend) -> Outcome {
         let command = text(args, "command").trim();
         if command.is_empty() {
             return Outcome::failed("Give `command`.");
@@ -58,9 +59,17 @@ impl Tool for Shell {
         // (For `/rewind`: what the command changed is looked for when this is dropped, once the command has ended.)
         let watch = self.touched.before_command(command);
         let waiting = place.background.as_ref().map(Background::wait);
-        let sent = || waiting.as_ref().is_some_and(Waiting::sent);
-        let ran = process::start(cmd)
-            .and_then(|mut running| Ok((running.wait(Some(timeout), &place.interrupt, &sent)?, running)));
+        let ran = process::start(cmd).and_then(|mut running| {
+            // (Asked at every look at the process: what it has printed since is told on the way.)
+            let news = running.news();
+            let sent = || {
+                if let Some(lines) = news.lines() {
+                    frontend.emit(Event::ToolProgress { lines });
+                }
+                waiting.as_ref().is_some_and(Waiting::sent)
+            };
+            Ok((running.wait(Some(timeout), &place.interrupt, &sent)?, running))
+        });
         let out = match (ran, &place.background) {
             (Ok((Some(out), _)), _) => out,
             (Ok((None, running)), Some(background)) => {
@@ -135,6 +144,48 @@ fn read_all(paths: &[String], place: &Place) -> Outcome {
 mod tests {
     use super::*;
     use crate::{budget::Budget, interrupt::Interrupt};
+
+    #[derive(Default)]
+    struct Told(std::sync::Mutex<Vec<Vec<String>>>);
+
+    impl Frontend for Told {
+        fn emit(&self, event: Event) {
+            if let Event::ToolProgress { lines } = event {
+                self.0.lock().unwrap().push(lines);
+            }
+        }
+        fn ask(&self, question: crate::frontend::Question) -> crate::events::Answer {
+            crate::frontend::Nobody.ask(question)
+        }
+        fn mode(&self) -> crate::events::Mode {
+            crate::frontend::Nobody.mode()
+        }
+        fn said(&self) -> Vec<String> {
+            Vec::new()
+        }
+    }
+
+    #[test]
+    fn what_a_command_prints_is_told_while_it_runs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let place = Place {
+            root: tmp.path().into(),
+            interrupt: Interrupt::default(),
+            budget: Budget::default(),
+            model: String::new(),
+            effort: crate::model::Effort::Medium,
+            request: String::new(),
+            background: None,
+        };
+        let told = Told::default();
+        // (More than one look apart, so that each is news of its own.)
+        let command = "seq 1 40; sleep 1; echo; echo after; sleep 1";
+        Shell::default().call(&json!({"command": command}), &place, &told);
+        let told = told.0.lock().unwrap();
+        let ends: Vec<&str> = told.iter().map(|lines| lines.last().unwrap().as_str()).collect();
+        assert_eq!(ends, ["40", "after"]);
+        assert_eq!(told[0].len(), 15, "{:?}", told[0]);
+    }
 
     #[test]
     fn a_command_runs_in_the_project_and_its_status_is_said() {

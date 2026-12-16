@@ -35,6 +35,16 @@ pub struct Frame {
     pub cursor: (u16, u16),
     /// The rows that show the input's text, for a click on it.
     pub input: Vec<InputRow>,
+    /// Its rows a click does something on.
+    pub targets: Vec<(usize, Target)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Target {
+    /// The running command: its log opens and closes.
+    Log,
+    /// An agent of the tray, by its place in the tray's list: it is shown.
+    Agent(usize),
 }
 
 /// A row of the frame that shows a part of the input's text.

@@ -278,7 +278,10 @@ impl Agents {
                 event => (MAIN_ID, event),
             };
             self.track(id, &event);
-            self.transcripts.entry(id).or_default().push(event.clone());
+            // (The news of a running command is for now only: its whole output comes when it ends.)
+            if !matches!(event, Event::ToolProgress { .. }) {
+                self.transcripts.entry(id).or_default().push(event.clone());
+            }
             out.push((id, event));
         }
         out

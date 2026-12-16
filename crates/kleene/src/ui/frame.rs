@@ -4,7 +4,7 @@
 use super::boxes;
 use super::core::Answer;
 use super::input::Editor;
-use super::live::InputRow;
+use super::live::{InputRow, Target};
 use crate::render;
 use crate::text::{Line, span, style};
 use crossterm::style::Attribute;
@@ -25,6 +25,9 @@ pub struct Busy {
     pub tool: Option<String>,
     /// Where the clock stood when a call began whose wait can go on in the background (Ctrl+B); none for any other.
     pub waits_from: Option<Duration>,
+    /// The last lines the running command has printed; and whether all of them are shown, not only the last.
+    pub log: Vec<String>,
+    pub log_open: bool,
     /// Since when the run waits for the person's answer.
     pub waiting_since: Option<Instant>,
     /// Time already spent waiting, left out of the clock.
@@ -40,6 +43,8 @@ impl Busy {
             phase: Phase::Thinking,
             tool: None,
             waits_from: None,
+            log: Vec::new(),
+            log_open: false,
             waiting_since: None,
             waited: Duration::ZERO,
         }
@@ -136,6 +141,10 @@ pub struct View<'a> {
     pub flash: Option<&'a str>,
     /// The agents tray's rows, already laid out.
     pub tray: Vec<Line>,
+    /// Which of the agents the tray's first row is.
+    pub tray_first: usize,
+    /// A click reaches the interface: where it cannot, the keys alone are named.
+    pub clickable: bool,
     /// How many agents there are besides the main conversation.
     pub agents: usize,
     /// What the input could be completed to: (insert, about).
@@ -159,11 +168,15 @@ const WIDE: usize = 60;
 pub fn frame(v: &View<'_>) -> super::live::Frame {
     let width = usize::from(v.width.saturating_sub(1).max(1));
     let mut rows = Vec::new();
+    let mut targets = Vec::new();
     if !v.tasks.is_empty() {
         rows.extend(crate::render::checklist(&v.tasks));
     }
     if let Some(b) = v.busy {
-        rows.extend(busy_rows(b, &v.tasks, v.tick, width));
+        let top = rows.len();
+        let (busy, log) = busy_rows(b, v, width);
+        rows.extend(busy);
+        targets.extend(log.map(|row| (top + row, Target::Log)));
     }
     for (waiting, how) in [(&v.unread, "waiting"), (&v.queued, "queued")] {
         for (i, text) in waiting.iter().take(MOST_QUEUED).enumerate() {
@@ -205,6 +218,9 @@ pub fn frame(v: &View<'_>) -> super::live::Frame {
         }
         cursor = (top + r, c);
     }
+    // (The line that says how many more there are is none of theirs.)
+    let agents = 0..v.tray.len().min(super::tray::MOST_ROWS);
+    targets.extend(agents.map(|i| (rows.len() + i, Target::Agent(v.tray_first + i))));
     rows.extend(v.tray.iter().cloned());
     rows.extend(footer(v, width));
     let height = usize::from(v.height.max(1));
@@ -215,7 +231,9 @@ pub fn frame(v: &View<'_>) -> super::live::Frame {
     let cursor = ((cursor.0 - first) as u16, cursor.1.min(width.saturating_sub(1)) as u16);
     let input =
         input_rows.into_iter().filter(|r| r.row >= first).map(|r| InputRow { row: r.row - first, ..r }).collect();
-    super::live::Frame { rows, cursor, input }
+    let targets = targets.into_iter().filter(|(row, _)| (first..first + height).contains(row));
+    let targets = targets.map(|(row, target)| (row - first, target)).collect();
+    super::live::Frame { rows, cursor, input, targets }
 }
 
 /// How far the task list is: `2/5 · 40% · `, or nothing without a list. It
@@ -236,12 +254,20 @@ fn background_keys() -> &'static str {
     if std::env::var_os("TMUX").is_some() { "ctrl+b ctrl+b" } else { "ctrl+b" }
 }
 
-fn busy_rows(b: &Busy, tasks: &[(String, bool)], tick: usize, width: usize) -> Vec<Line> {
+/// The running command's rows, and which of them a click opens or closes its log on.
+fn busy_rows(b: &Busy, v: &View<'_>, width: usize) -> (Vec<Line>, std::ops::Range<usize>) {
+    let (tasks, tick) = (&v.tasks, v.tick);
     let mut rows = Vec::new();
+    let mut log = 0..0;
     let waiting = b.waiting_since.is_some();
     if let Some(tool) = &b.tool {
         let color = if waiting || tick % 10 < 5 { style::accent() } else { style::dim_color() };
         rows.push(render::tool_header(tool, color));
+        if !b.log.is_empty() && !waiting {
+            rows.extend(log_rows(b, v, width));
+            // (The command's name too: all of what stands for it.)
+            log = 0..rows.len();
+        }
     }
     if waiting {
         let mut line = Line::styled("⏸ ", style::fg(style::accent()));
@@ -249,7 +275,7 @@ fn busy_rows(b: &Busy, tasks: &[(String, bool)], tick: usize, width: usize) -> V
         line.push(format!(" ({}s working)", b.working().as_secs()), style::dim());
         rows.push(line.truncated(width));
         rows.push(Line::default());
-        return rows;
+        return (rows, log);
     }
     if b.waits_from.is_some_and(|from| b.working().saturating_sub(from) >= LONG) {
         rows.push(Line::styled(format!("  ⎿  {} to run in the background", background_keys()), style::dim()));
@@ -267,6 +293,30 @@ fn busy_rows(b: &Busy, tasks: &[(String, bool)], tick: usize, width: usize) -> V
     line.push(format!(" ({}{secs}s · ↓ {tokens} tokens · esc to interrupt)", progress(tasks)), style::dim());
     rows.push(line.truncated(width));
     rows.push(Line::default());
+    (rows, log)
+}
+
+/// What the running command has printed: its last line, or with the log open its last lines, and how to switch.
+fn log_rows(b: &Busy, v: &View<'_>, width: usize) -> Vec<Line> {
+    let how = if v.clickable { "click or ctrl+o" } else { "ctrl+o" };
+    if !b.log_open {
+        // (A narrow terminal keeps its columns for what the command said.)
+        let hint = if width >= WIDE { format!("  · {how} to expand") } else { "  · ctrl+o".to_string() };
+        let room = width.saturating_sub(crate::text::width(&hint));
+        let last = b.log.last().map_or("", String::as_str);
+        let mut row = Line::styled(format!("  ⎿  {last}"), style::dim()).truncated(room);
+        row.push(hint, style::dim());
+        return vec![row];
+    }
+    // (Half the screen at most: the input stays in sight.)
+    let shown = b.log.len().min(usize::from(v.height / 2).max(1));
+    let mut rows: Vec<Line> = b.log[b.log.len() - shown..]
+        .iter()
+        .enumerate()
+        .map(|(i, l)| Line::styled(format!("{}{l}", if i == 0 { "  ⎿  " } else { "     " }), style::dim()))
+        .map(|row| row.truncated(width))
+        .collect();
+    rows.push(Line::styled(format!("     {how} to collapse"), style::dim()));
     rows
 }
 
@@ -451,7 +501,7 @@ pub const SHORTCUTS: &[&str] = &[
     "esc to interrupt        esc esc to clear or rewind    ⏎ while it works: added to the run",
     "ctrl+x ctrl+s or ctrl+⏎ to send a waiting message now",
     "↑ to take back a message not yet read",
-    "ctrl+b a running command to background    ctrl+o to show reasoning    ctrl+g to edit in $EDITOR",
+    "ctrl+b a running command to background    ctrl+o to show reasoning or a log    ctrl+g to edit in $EDITOR",
     "ctrl+s to stash         ctrl+_ to undo                ctrl+k ctrl+y to cut and paste back",
     "ctrl+l to redraw        ctrl+z to suspend             alt+p to switch model",
     "ctrl+c to interrupt, clear or exit    ctrl+d to exit    ctrl+p to expand pasted text",
@@ -483,6 +533,8 @@ mod tests {
             popup: 0,
             flash: None,
             tray: Vec::new(),
+            tray_first: 0,
+            clickable: true,
             agents: 0,
             suggestions: Vec::new(),
             tasks: Vec::new(),
@@ -655,7 +707,7 @@ mod tests {
         busy.started = Instant::now().checked_sub(Duration::from_secs(10)).unwrap();
         busy.waiting_since = Instant::now().checked_sub(Duration::from_secs(4));
         assert_eq!(busy.working().as_secs(), 6);
-        let rows = busy_rows(&busy, &[], 0, 80);
+        let rows = busy_rows(&busy, &view(&Editor::default()), 80).0;
         assert_eq!(progress(&[("a".into(), true), ("b".into(), false), ("c".into(), false)]), "1/3 · 33% · ");
         assert_eq!(rows[0].text(), "⏸ Waiting for your answer… (6s working)");
         busy.answered();
@@ -683,8 +735,10 @@ mod tests {
 
     #[test]
     fn a_call_that_runs_long_says_it_can_go_to_the_background() {
-        let said =
-            |busy: &Busy| busy_rows(busy, &[], 0, 80).iter().any(|r| r.text().contains("to run in the background"));
+        let editor = Editor::default();
+        let said = |busy: &Busy| {
+            busy_rows(busy, &view(&editor), 80).0.iter().any(|r| r.text().contains("to run in the background"))
+        };
         let mut busy = Busy::new();
         busy.started = Instant::now().checked_sub(Duration::from_secs(60)).unwrap();
         busy.tool = Some("Shell(make)".into());
@@ -695,6 +749,39 @@ mod tests {
         assert!(said(&busy));
         busy.wait();
         assert!(!said(&busy), "it waits for the person");
+    }
+
+    #[test]
+    fn a_running_command_shows_its_last_line_and_opens_its_log() {
+        let editor = Editor::default();
+        let mut busy = Busy::new();
+        busy.tool = Some("Shell(make)".into());
+        busy.log = (1..=15).map(|i| format!("step {i} of a build that says a great deal about itself")).collect();
+        let tray = vec![Line::plain("main conversation"), Line::plain("agent")];
+        let v = View { busy: Some(&busy), tray, ..view(&editor) };
+        let f = frame(&v);
+        let texts: Vec<String> = f.rows.iter().map(Line::text).collect();
+        assert!(texts[1].starts_with("  ⎿  step 15") && texts[1].ends_with("…  · ctrl+o"), "{texts:?}");
+        assert!(f.rows.iter().all(|r| r.width() < 40), "{texts:?}");
+        let wide = frame(&View { width: 100, busy: Some(&busy), ..view(&editor) });
+        assert!(wide.rows[1].text().ends_with("  · click or ctrl+o to expand"));
+        // (The command's name and its line open the log; each row of the tray shows its agent.)
+        let agent = texts.iter().position(|t| t == "agent").unwrap();
+        assert_eq!(
+            f.targets,
+            [(0, Target::Log), (1, Target::Log), (agent - 1, Target::Agent(0)), (agent, Target::Agent(1))]
+        );
+        let keys = View { width: 100, clickable: false, ..v };
+        assert!(frame(&keys).rows[1].text().ends_with("· ctrl+o to expand"));
+
+        busy.log_open = true;
+        let v = View { busy: Some(&busy), ..view(&editor) };
+        let f = frame(&v);
+        let texts: Vec<String> = f.rows.iter().map(Line::text).collect();
+        // (Half of the 24 rows at most.)
+        assert!(texts[1].starts_with("  ⎿  step 4 ") && texts[12].starts_with("     step 15"), "{texts:?}");
+        assert_eq!(texts[13], "     click or ctrl+o to collapse");
+        assert_eq!(f.targets.len(), 14);
     }
 
     #[test]

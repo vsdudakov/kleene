@@ -41,6 +41,57 @@ impl ProgramCommand {
 /// Output kept from one process; the rest is dropped.
 const KEPT_BYTES: usize = 4 << 20;
 const POLL: Duration = Duration::from_millis(25);
+/// What a running command printed last, for whoever watches it: so many lines, out of so many of its last bytes,
+/// told at most so often.
+const NEWS_LINES: usize = 15;
+const NEWS_BYTES: usize = 8 << 10;
+const NEWS_EVERY: Duration = Duration::from_millis(400);
+
+/// The newest output of a process (of all of it, past what is kept too) and how many bytes it has printed.
+#[derive(Default)]
+struct Newest {
+    bytes: Vec<u8>,
+    printed: u64,
+}
+
+impl Newest {
+    fn add(&mut self, chunk: &[u8]) {
+        self.printed += chunk.len() as u64;
+        self.bytes.extend_from_slice(chunk);
+        let over = self.bytes.len().saturating_sub(NEWS_BYTES);
+        self.bytes.drain(..over);
+    }
+
+    fn lines(&self) -> Vec<String> {
+        let text = String::from_utf8_lossy(&self.bytes);
+        let mut lines: Vec<String> =
+            text.lines().rev().filter(|l| !l.trim().is_empty()).take(NEWS_LINES).map(String::from).collect();
+        lines.reverse();
+        lines
+    }
+}
+
+/// The news of a running process's output: its last lines, when it has printed more since they were last asked for.
+pub struct News {
+    newest: Arc<Mutex<Newest>>,
+    told: std::cell::Cell<(Instant, u64)>,
+}
+
+impl News {
+    pub fn lines(&self) -> Option<Vec<String>> {
+        let (when, printed) = self.told.get();
+        if when.elapsed() < NEWS_EVERY {
+            return None;
+        }
+        let newest = self.newest.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if newest.printed == printed {
+            return None;
+        }
+        self.told.set((Instant::now(), newest.printed));
+        Some(newest.lines())
+    }
+}
+
 /// How long output may stay open after the process exited.
 const DRAIN_GRACE: Duration = Duration::from_millis(500);
 /// Between SIGTERM and SIGKILL.
@@ -133,6 +184,7 @@ pub struct Running {
     /// Its group: everything it started.
     group: u32,
     sink: Arc<Mutex<Vec<u8>>>,
+    newest: Arc<Mutex<Newest>>,
     /// Each of its outputs tells here that it closed; and how many are open.
     finished: mpsc::Receiver<()>,
     open: usize,
@@ -148,6 +200,7 @@ pub fn start(mut cmd: Command) -> std::io::Result<Running> {
     let mut child = cmd.spawn()?;
     let group = child.id();
     let sink = Arc::new(Mutex::new(Vec::new()));
+    let newest = Arc::new(Mutex::new(Newest::default()));
     let (done, finished) = mpsc::channel();
     let mut open = 0;
     for stream in [
@@ -157,11 +210,11 @@ pub fn start(mut cmd: Command) -> std::io::Result<Running> {
     .into_iter()
     .flatten()
     {
-        collect(stream, Arc::clone(&sink), done.clone());
+        collect(stream, Arc::clone(&sink), Arc::clone(&newest), done.clone());
         open += 1;
     }
     AT_WORK.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(group);
-    Ok(Running { child, group, sink, finished, open })
+    Ok(Running { child, group, sink, newest, finished, open })
 }
 
 /// The groups of the processes at work.
@@ -186,6 +239,11 @@ impl Running {
     pub fn said(&self) -> String {
         let bytes = self.sink.lock().map(|b| b.clone()).unwrap_or_default();
         String::from_utf8_lossy(&bytes).into_owned()
+    }
+
+    /// What it goes on to print, for whoever watches it run.
+    pub fn news(&self) -> News {
+        News { newest: Arc::clone(&self.newest), told: std::cell::Cell::new((Instant::now(), 0)) }
     }
 
     /// Waits for its end, `timeout` (none: however long it takes) or the interrupt, whichever is first; or until
@@ -254,12 +312,20 @@ impl Running {
     }
 }
 
-fn collect(mut stream: Box<dyn Read + Send>, sink: Arc<Mutex<Vec<u8>>>, done: mpsc::Sender<()>) {
+fn collect(
+    mut stream: Box<dyn Read + Send>,
+    sink: Arc<Mutex<Vec<u8>>>,
+    newest: Arc<Mutex<Newest>>,
+    done: mpsc::Sender<()>,
+) {
     thread::spawn(move || {
         let mut chunk = [0u8; 8192];
         while let Ok(n) = stream.read(&mut chunk) {
             if n == 0 {
                 break;
+            }
+            if let Ok(mut newest) = newest.lock() {
+                newest.add(&chunk[..n]);
             }
             if let Ok(mut kept) = sink.lock() {
                 let room = KEPT_BYTES.saturating_sub(kept.len());
