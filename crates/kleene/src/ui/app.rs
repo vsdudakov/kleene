@@ -24,10 +24,15 @@ use kleene_core::events::{Event, Phase, Tone};
 use kleene_core::model::{Effort, images};
 use std::collections::HashMap;
 use std::io::{self, Stdout, Write};
+use std::sync::mpsc::RecvTimeoutError;
 use std::time::{Duration, Instant};
 
 const TICK: Duration = Duration::from_millis(80);
+/// How long what is typed waits for the clipboard to answer.
+const PASTE_WAIT: Duration = Duration::from_secs(5);
 const FLASH_FOR: Duration = Duration::from_secs(3);
+/// How soon a second press on the same cell is a double click.
+const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 /// How long the mouse stays the terminal's after the wheel or a press beside the input.
 const MOUSE_LEFT_FOR: Duration = Duration::from_secs(5);
 const MAIN: &str = "main";
@@ -129,6 +134,12 @@ pub struct App {
     clicks: bool,
     /// When the mouse was last used for something that is the terminal's own.
     mouse_left: Option<Instant>,
+    /// What the clipboard has, on its way to the input, and since when.
+    pasting: Option<(std::sync::mpsc::Receiver<Result<clipboard::Content, String>>, Instant)>,
+    /// The left button was pressed on the input's text and is still down.
+    dragging: bool,
+    /// When and where it was last pressed there, for a double click.
+    pressed: Option<(Instant, u16, u16)>,
     /// The person's own commands: markdown in `.kleene/commands` and their kleene folder's `commands`.
     custom: Vec<crate::commands::CustomCommand>,
     /// The person's flows, each with what it is for: `/<name>` runs one as `/flow <name>` does.
@@ -208,6 +219,9 @@ impl App {
             voice_status: None,
             clicks: false,
             mouse_left: None,
+            pasting: None,
+            dragging: false,
+            pressed: None,
             custom,
             flows,
             named_agents,
@@ -538,7 +552,10 @@ impl App {
             let at_work = self.ui.get(&self.view).and_then(|u| u.model.as_ref()).unwrap_or(&self.model);
             changed |= self.plan.poll(at_work);
             changed |= self.picker.as_mut().is_some_and(Ask::poll);
-            if event::poll(TICK)? {
+            // (What is typed after a paste waits for it in the terminal: an Enter must not send the message without it.)
+            if self.pasting.is_some() {
+                changed |= self.on_clipboard(TICK);
+            } else if event::poll(TICK)? {
                 changed = true;
                 match event::read()? {
                     TermEvent::Key(key) if key.kind != KeyEventKind::Release => self.on_key(key)?,
@@ -586,22 +603,44 @@ impl App {
         Ok(())
     }
 
-    /// A click on the input's text puts the cursor there. Anything else is left to the terminal from here on: the
-    /// next turn of the wheel scrolls, the next drag selects.
+    /// The mouse on the input's text: a click puts the cursor there, a drag or a double click selects, the right
+    /// button copies what is selected, else pastes. Beside it the mouse is left to the terminal from here on: the next
+    /// turn of the wheel scrolls, the next drag selects.
     fn on_mouse(&mut self, mouse: MouseEvent) {
         match mouse.kind {
             MouseEventKind::Down(MouseButton::Left) => {
-                let f = frame::frame(&self.view());
-                let row = self.live.top().and_then(|top| mouse.row.checked_sub(top)).map(usize::from);
-                match row.and_then(|row| f.input.iter().find(|r| r.row == row)) {
-                    Some(r) => {
-                        let col = usize::from(mouse.column).saturating_sub(frame::INPUT_LEFT);
-                        // (Past the end of a row that goes on: the row's last letter, not the next row's first.)
-                        let col = if r.goes_on { col.min(r.width.saturating_sub(1)) } else { col };
-                        self.editor.click(r.line, r.from + col);
-                        self.typed = 0;
-                    }
-                    None => self.mouse_left = Some(Instant::now()),
+                let Some((line, col)) = self.under_mouse(mouse, false) else {
+                    self.mouse_left = Some(Instant::now());
+                    return;
+                };
+                let again = self.pressed.take().is_some_and(|(at, column, row)| {
+                    at.elapsed() < DOUBLE_CLICK && (column, row) == (mouse.column, mouse.row)
+                });
+                self.editor.click(line, col);
+                if again {
+                    self.editor.select_word();
+                } else {
+                    self.pressed = Some((Instant::now(), mouse.column, mouse.row));
+                }
+                self.dragging = !again;
+                self.typed = 0;
+            }
+            MouseEventKind::Drag(MouseButton::Left) if self.dragging => {
+                if let Some((line, col)) = self.under_mouse(mouse, true) {
+                    self.editor.drag(line, col);
+                }
+            }
+            MouseEventKind::Up(MouseButton::Left) => {
+                self.dragging = false;
+                if self.editor.selected_text().is_some() {
+                    self.flash("ctrl+c or right click copies · ctrl+x cuts");
+                }
+            }
+            MouseEventKind::Down(MouseButton::Right) if self.under_mouse(mouse, false).is_some() => {
+                if self.editor.selected_text().is_some() {
+                    self.copy_selection();
+                } else {
+                    self.paste_clipboard();
                 }
             }
             MouseEventKind::Down(_)
@@ -613,13 +652,43 @@ impl App {
         }
     }
 
+    /// The line of what is shown and the column of it under the mouse, when it is on the input's text; `near`: else
+    /// those of the text's nearest row (a drag goes on beside it).
+    fn under_mouse(&self, mouse: MouseEvent, near: bool) -> Option<(usize, usize)> {
+        let f = frame::frame(&self.view());
+        let row = usize::from(mouse.row).saturating_sub(usize::from(self.live.top()?));
+        let on = f.input.iter().find(|r| r.row == row);
+        let r = if near { on.or_else(|| f.input.iter().min_by_key(|r| r.row.abs_diff(row)))? } else { on? };
+        let col = usize::from(mouse.column).saturating_sub(frame::INPUT_LEFT);
+        // (Past the end of a row that goes on: the row's last letter, not the next row's first.)
+        let col = if r.goes_on { col.min(r.width.saturating_sub(1)) } else { col };
+        Some((r.line, r.from + col))
+    }
+
+    fn copy_selection_and_delete(&mut self) {
+        let Some(text) = self.editor.selected_text() else { return };
+        match clipboard::copy(text, &mut self.out) {
+            Ok(()) => {
+                self.editor.delete_selection();
+            }
+            Err(e) => self.flash(&format!("Not cut: {e}")),
+        }
+    }
+
+    fn copy_selection(&mut self) {
+        let Some(text) = self.editor.selected_text() else { return };
+        match clipboard::copy(text, &mut self.out) {
+            Ok(()) => self.flash("Copied"),
+            Err(e) => self.flash(&format!("Not copied: {e}")),
+        }
+        self.editor.deselect();
+    }
+
     /// Pasted text; a picture where its file was dropped on the terminal, or where the terminal had no text to paste
     /// (Cmd+V with a picture in the clipboard, in some of them).
     fn on_paste(&mut self, text: &str) {
         if text.is_empty() {
-            if let Ok(marker) = clipboard::picture(&self.root) {
-                self.editor.insert(&format!("{marker} "));
-            }
+            self.paste_clipboard();
             return;
         }
         // (In a shell command a path is a path.)
@@ -632,13 +701,27 @@ impl App {
         }
     }
 
-    /// Ctrl+V: the clipboard's picture.
-    fn paste_picture(&mut self) {
+    /// Ctrl+V: the clipboard's picture, else its text.
+    fn paste_clipboard(&mut self) {
         self.popup = Some(0);
-        match clipboard::picture(&self.root) {
-            Ok(marker) => self.editor.insert(&format!("{marker} ")),
+        self.pasting = Some((clipboard::read(&self.root), Instant::now()));
+    }
+
+    /// Waits up to `wait` for the clipboard, and puts what it has in the input; false while it has not answered.
+    fn on_clipboard(&mut self, wait: Duration) -> bool {
+        let Some((answer, since)) = &self.pasting else { return false };
+        let content = match answer.recv_timeout(wait) {
+            Ok(content) => content,
+            Err(RecvTimeoutError::Timeout) if since.elapsed() < PASTE_WAIT => return false,
+            Err(_) => Err("The clipboard does not answer: nothing is pasted".into()),
+        };
+        self.pasting = None;
+        match content {
+            Ok(clipboard::Content::Picture(marker)) => self.editor.insert(&format!("{marker} ")),
+            Ok(clipboard::Content::Text(text)) => self.editor.paste(&text),
             Err(why) => self.flash(&why),
         }
+        true
     }
 
     /// A command for the main conversation (resuming a kept one, say).
@@ -921,6 +1004,29 @@ impl App {
                 _ => self.search = None,
             }
         }
+        if self.editor.selected_text().is_some() {
+            let command = ctrl || key.modifiers.contains(KeyModifiers::SUPER);
+            match key.code {
+                KeyCode::Char('c') if command => {
+                    self.copy_selection();
+                    return Ok(());
+                }
+                KeyCode::Char('x') if command => {
+                    self.copy_selection_and_delete();
+                    return Ok(());
+                }
+                KeyCode::Esc => {
+                    self.editor.deselect();
+                    return Ok(());
+                }
+                // (These put their text in its place, or delete it.)
+                KeyCode::Backspace | KeyCode::Delete => {}
+                KeyCode::Char('v') if ctrl || alt => {}
+                KeyCode::Char('y' | 'j') if ctrl => {}
+                KeyCode::Char(_) if plain => {}
+                _ => self.editor.deselect(),
+            }
+        }
         match key.code {
             KeyCode::Char('c') if ctrl => self.on_ctrl_c(),
             KeyCode::Char('d') if ctrl && self.editor.is_empty() => self.quit = true,
@@ -942,7 +1048,7 @@ impl App {
             }
             KeyCode::Char('g') if ctrl => self.edit_outside()?,
             // (Alt+V too: Windows's terminal keeps Ctrl+V for itself.)
-            KeyCode::Char('v') if ctrl || alt => self.paste_picture(),
+            KeyCode::Char('v') if ctrl || alt => self.paste_clipboard(),
             KeyCode::Char('z') if ctrl => self.suspend()?,
             KeyCode::Char('n') if ctrl => self.editor.down(),
             KeyCode::Char('b') if alt => self.editor.word_left(),

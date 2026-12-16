@@ -7,6 +7,7 @@ use super::input::Editor;
 use super::live::InputRow;
 use crate::render;
 use crate::text::{Line, span, style};
+use crossterm::style::Attribute;
 use kleene_core::events::Mode;
 use kleene_core::events::Phase;
 use kleene_core::model::Effort;
@@ -251,11 +252,22 @@ fn input_box(v: &View<'_>, width: usize) -> (Vec<Line>, (usize, usize), Vec<Inpu
         let hint = v.person.map_or("", |_| "type your answer").to_string();
         content.push(Line::new(vec![span("> ", style::plain()), span(hint, style::dim())]));
     }
+    let selection = v.editor.shown_selection();
+    // (Where each line begins in what is shown.)
+    let mut start = 0;
     for (i, text) in v.editor.lines().iter().enumerate() {
         if v.editor.is_empty() {
             break;
         }
-        let mut wrapped = Line::plain(text.as_str()).wrapped(inner);
+        let within = |at: usize| at.saturating_sub(start).min(text.len());
+        let chosen = selection.as_ref().map_or(0..0, |s| within(s.start)..within(s.end));
+        start += text.len() + 1;
+        let parts = [
+            span(&text[..chosen.start], style::plain()),
+            span(&text[chosen.clone()], style::with(style::plain(), Attribute::Reverse)),
+            span(&text[chosen.end..], style::plain()),
+        ];
+        let mut wrapped = Line::new(parts.into_iter().filter(|s| !s.text.is_empty()).collect()).wrapped(inner);
         if i == cursor_line {
             let mut col = cursor_col;
             for row in 0..wrapped.len() {
@@ -409,7 +421,8 @@ pub const SHORTCUTS: &[&str] = &[
     "ctrl+s to stash         ctrl+_ to undo                ctrl+k ctrl+y to cut and paste back",
     "ctrl+l to redraw        ctrl+z to suspend             alt+p to switch model",
     "ctrl+c to clear or exit  ctrl+d to exit               ctrl+p to expand pasted text",
-    "ctrl+v to paste a picture (alt+v on Windows), or drop its file on the terminal",
+    "ctrl+v to paste (alt+v on Windows); drop a picture's file on the terminal",
+    "drag to select, then ctrl+c copies, ctrl+x cuts; right click pastes",
     "ctrl+t to switch the last word's keyboard layout (ghbdtn → привет)",
 ];
 

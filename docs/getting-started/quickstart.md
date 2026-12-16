@@ -60,8 +60,10 @@ The keys are Claude Code's.
 | Ctrl+K, Ctrl+U, Ctrl+W, Alt+D / Ctrl+Y | Cut to line end, line start, previous space, word end / paste back |
 | Alt+B, Alt+F, Ctrl+A, Ctrl+E | Word back, word forward, line start, line end |
 | Ctrl+_ | Undo the last edit |
-| Ctrl+V | Paste the clipboard's picture: `[Image #1]` in the message (Alt+V on Windows); a picture's file dropped on the terminal does the same |
-| A click on the text you type | Put the cursor there (the wheel and selecting stay the terminal's) |
+| Ctrl+V | Paste the clipboard: its picture as `[Image #1]` in the message, else its text (Alt+V on Windows); a picture's file dropped on the terminal does the same |
+| A click on the text you type | Put the cursor there; a drag or a double click selects (beside it the wheel and selecting stay the terminal's) |
+| Ctrl+C, Ctrl+X, or a right click, with a selection | Copy it, cut it, copy it; typing or pasting replaces it |
+| Right click on the text you type | Paste, as Ctrl+V does (with nothing selected) |
 | Ctrl+T | Switch the word before the cursor to the other keyboard layout: `ghbdtn` → «привет», `сщььше` → "commit", again → back (`"layout_switch": true` does it as you type) |
 | Ctrl+L | Redraw the screen |
 | Ctrl+Z | Suspend (Unix); `fg` resumes |

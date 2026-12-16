@@ -8,6 +8,8 @@ pub struct Editor {
     text: String,
     /// A byte offset on a character boundary.
     cursor: usize,
+    /// Where a selection by the mouse was begun: it goes from there to the cursor.
+    anchor: Option<usize>,
     history: Vec<String>,
     /// Where in the history up/down is, and the draft it left.
     browsing: Option<(usize, String)>,
@@ -35,11 +37,11 @@ impl Editor {
 
     pub fn insert(&mut self, s: &str) {
         let s = s.replace("\r\n", "\n").replace('\r', "\n");
-        self.replace(self.cursor..self.cursor, &s);
+        self.replace(self.selection().unwrap_or(self.cursor..self.cursor), &s);
     }
 
     pub fn paste(&mut self, text: &str) {
-        let start = self.cursor;
+        let start = self.selection().map_or(self.cursor, |s| s.start);
         self.insert(text);
         let end = self.cursor;
         let pasted = &self.text[start..end];
@@ -79,6 +81,7 @@ impl Editor {
             .collect();
         self.text.replace_range(range.clone(), replacement);
         self.cursor = range.start + replacement.len();
+        self.anchor = None;
         self.browsing = None;
     }
 
@@ -112,6 +115,70 @@ impl Editor {
         images::markers(&self.text).into_iter().map(|(range, _)| range).find(|r| r.start < at && at < r.end)
     }
 
+    /// What is selected, when something is.
+    fn selection(&self) -> Option<std::ops::Range<usize>> {
+        let anchor = self.anchor?;
+        (anchor != self.cursor).then(|| anchor.min(self.cursor)..anchor.max(self.cursor))
+    }
+
+    pub fn selected_text(&self) -> Option<&str> {
+        self.selection().map(|s| &self.text[s])
+    }
+
+    pub fn deselect(&mut self) {
+        self.anchor = None;
+    }
+
+    /// The mouse dragged with its button held: what is between where it was pressed and here is selected.
+    pub fn drag(&mut self, line: usize, col: usize) {
+        self.keep_open();
+        let anchor = self.anchor.unwrap_or(self.cursor);
+        self.click(line, col);
+        self.anchor = Some(anchor);
+    }
+
+    /// A long paste the cursor is inside of stays in full: collapsed again as the cursor leaves it, it would hide
+    /// where a selection was begun.
+    fn keep_open(&mut self) {
+        let cursor = self.cursor;
+        self.pastes.retain(|p| !(p.start < cursor && cursor < p.end));
+    }
+
+    /// A double click: the word the cursor is in is selected, never a part of a block beside it.
+    pub fn select_word(&mut self) {
+        self.keep_open();
+        let blocks = self.blocks();
+        let from = blocks.iter().map(|(b, _)| b.end).filter(|end| *end <= self.cursor).max().unwrap_or(0);
+        let to = blocks.iter().map(|(b, _)| b.start).find(|start| *start >= self.cursor).unwrap_or(self.text.len());
+        let word = |c: &char| c.is_alphanumeric() || *c == '_';
+        let before: usize = self.text[from..self.cursor].chars().rev().take_while(word).map(char::len_utf8).sum();
+        let after: usize = self.text[self.cursor..to].chars().take_while(word).map(char::len_utf8).sum();
+        self.anchor = Some(self.cursor - before);
+        self.cursor += after;
+    }
+
+    /// Deletes what is selected; false when nothing is.
+    pub fn delete_selection(&mut self) -> bool {
+        let Some(selection) = self.selection() else { return false };
+        self.replace(selection, "");
+        true
+    }
+
+    /// The selection in what is shown: its bytes of `display_text`.
+    pub fn shown_selection(&self) -> Option<std::ops::Range<usize>> {
+        let selection = self.selection()?;
+        let shown = |at: usize| {
+            let mut out = at;
+            for (block, label) in self.blocks() {
+                if block.end <= at && !(block.start < self.cursor && self.cursor < block.end) {
+                    out = out + label.len() - block.len();
+                }
+            }
+            out
+        };
+        Some(shown(selection.start)..shown(selection.end))
+    }
+
     fn displayed(&self) -> (String, usize) {
         let mut text = String::new();
         let mut previous = 0;
@@ -135,6 +202,7 @@ impl Editor {
     /// Puts the cursor where the text was clicked: on this line of what is shown, at this column of it. (On a block,
     /// to its nearer side.)
     pub fn click(&mut self, line: usize, col: usize) {
+        self.anchor = None;
         let (shown, _) = self.displayed();
         let start: usize = shown.split('\n').take(line).map(|l| l.len() + 1).sum();
         let Some(clicked) = shown.split('\n').nth(line) else { return };
@@ -250,6 +318,7 @@ impl Editor {
     pub fn undo(&mut self) -> bool {
         let Some((text, cursor, pastes)) = self.undo.pop() else { return false };
         (self.text, self.cursor, self.pastes) = (text, cursor, pastes);
+        self.anchor = None;
         self.browsing = None;
         true
     }
@@ -262,6 +331,7 @@ impl Editor {
             let text = std::mem::take(&mut self.text);
             self.stash = Some((text, self.cursor, std::mem::take(&mut self.pastes)));
             self.cursor = 0;
+            self.anchor = None;
             self.browsing = None;
             return Some(true);
         }
@@ -342,6 +412,7 @@ impl Editor {
     pub fn set(&mut self, s: &str) {
         self.text = s.to_string();
         self.cursor = self.text.len();
+        self.anchor = None;
         self.pastes.clear();
     }
 
@@ -355,6 +426,7 @@ impl Editor {
     pub fn take(&mut self) -> String {
         let text = std::mem::take(&mut self.text);
         self.cursor = 0;
+        self.anchor = None;
         self.browsing = None;
         self.pastes.clear();
         if !text.trim().is_empty() && self.history.last() != Some(&text) {
@@ -381,6 +453,9 @@ impl Editor {
     }
 
     pub fn backspace(&mut self) {
+        if self.delete_selection() {
+            return;
+        }
         let start = self.block_before().or_else(|| self.prev_boundary());
         if let Some(i) = start {
             self.replace(i..self.cursor, "");
@@ -388,6 +463,9 @@ impl Editor {
     }
 
     pub fn delete(&mut self) {
+        if self.delete_selection() {
+            return;
+        }
         let end = self.block_after().or_else(|| self.next_boundary());
         if let Some(i) = end {
             self.replace(self.cursor..i, "");
@@ -553,6 +631,72 @@ mod tests {
         assert_eq!(e.cursor, 2 + pasted.len(), "after it");
         e.click(0, label + 1);
         assert_eq!(&e.text()[e.cursor..], "end");
+    }
+
+    #[test]
+    fn what_the_mouse_selected_is_replaced_and_deleted() {
+        let mut e = Editor::default();
+        e.insert("один два три");
+        e.click(0, 5);
+        e.drag(0, 8);
+        assert_eq!(e.selected_text(), Some("два"));
+        e.insert("2");
+        assert_eq!((e.text(), e.selected_text()), ("один 2 три", None));
+        e.undo();
+        assert_eq!(e.text(), "один два три");
+        // (Dragged leftwards, and over the line's end.)
+        e.click(0, 8);
+        e.drag(0, 4);
+        assert_eq!(e.selected_text(), Some(" два"));
+        e.backspace();
+        assert_eq!(e.text(), "один три");
+        e.click(0, 6);
+        e.select_word();
+        assert_eq!(e.selected_text(), Some("три"));
+        e.delete();
+        assert_eq!(e.text(), "один ");
+    }
+
+    #[test]
+    fn a_selection_takes_a_collapsed_paste_whole() {
+        let mut e = Editor::default();
+        e.insert("a ");
+        let pasted = "x\n".repeat(40);
+        e.paste(&pasted);
+        e.insert(" end");
+        e.click(0, 0);
+        e.drag(0, 99);
+        assert_eq!(e.selected_text(), Some(e.text()));
+        assert_eq!(e.shown_selection(), Some(0..e.display_text().len()));
+        e.paste("new");
+        assert_eq!(e.display_text(), "new");
+    }
+
+    #[test]
+    fn a_double_click_beside_a_collapsed_paste_takes_the_word_alone() {
+        let mut e = Editor::default();
+        e.insert("один");
+        e.paste("слово\n".repeat(40).trim_end());
+        e.insert("два");
+        let shown = e.display_text();
+        e.click(0, 2);
+        e.select_word();
+        assert_eq!((e.selected_text(), e.display_text()), (Some("один"), shown.clone()));
+        e.click(0, shown.width() - 1);
+        e.select_word();
+        assert_eq!((e.selected_text(), e.display_text()), (Some("два"), shown));
+    }
+
+    #[test]
+    fn a_selection_begun_inside_a_paste_goes_out_of_it() {
+        let mut e = Editor::default();
+        e.paste(&"слово\n".repeat(40));
+        e.insert("конец");
+        e.cursor = "сл".len();
+        e.drag(40, 3);
+        assert_eq!(e.selected_text(), Some(&e.text()["сл".len()..e.text().len() - "ец".len()]));
+        let shown = e.display_text();
+        assert_eq!(&shown[e.shown_selection().unwrap()], e.selected_text().unwrap());
     }
 
     #[test]

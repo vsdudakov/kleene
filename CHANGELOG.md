@@ -4,6 +4,12 @@ What changed for someone who uses kleene. Versions follow [semantic versioning](
 
 ## Unreleased
 
+## 1.0.13
+
+- **The mouse selects in the text you are typing**: drag, or double click a word; Ctrl+C or a right click copies it,
+  Ctrl+X cuts it, and what you type or paste takes its place. A right click with nothing selected pastes, and Ctrl+V
+  pastes the clipboard's text too, not only a picture.
+
 ## 1.0.12
 
 - **kleene remembers by itself** what took it effort to find out or you told it: how the tests are run, a decision, a

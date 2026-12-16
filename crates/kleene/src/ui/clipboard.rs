@@ -1,17 +1,20 @@
-//! A picture from the clipboard (Ctrl+V), or one whose file was dropped on the terminal, as in Claude Code.
+//! The clipboard's text, copied to and pasted from the input; a picture from it (Ctrl+V), or one whose file was
+//! dropped on the terminal, as in Claude Code.
 
 use kleene_core::interrupt::Interrupt;
 use kleene_core::model::images;
 use kleene_core::process;
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
 /// How long the system's own program has to give the picture.
 const PATIENCE: Duration = Duration::from_secs(10);
 
 /// The marker of the clipboard's picture, its copy kept under `root`; why there is none, in words.
-pub fn picture(root: &Path) -> Result<String, String> {
+fn picture(root: &Path) -> Result<String, String> {
     let file = tempfile_in_scratch().ok_or("no folder for the clipboard's picture")?;
     let taken = take(&file);
     let kept = match taken {
@@ -20,6 +23,103 @@ pub fn picture(root: &Path) -> Result<String, String> {
     };
     let _ = std::fs::remove_file(&file);
     kept
+}
+
+/// Puts `text` in the clipboard: by the system's program, and where that is not the person's own computer (over SSH)
+/// or has none, by asking the terminal (OSC 52, written to `out`; not every terminal does it).
+pub fn copy(text: &str, out: &mut impl Write) -> std::io::Result<()> {
+    if std::env::var_os("SSH_CONNECTION").is_none() && give(text) {
+        return Ok(());
+    }
+    write!(out, "\x1b]52;c;{}\x07", images::base64(text.as_bytes()))?;
+    out.flush()
+}
+
+/// What the clipboard has for the input.
+pub enum Content {
+    /// The marker of a picture, kept.
+    Picture(String),
+    Text(String),
+}
+
+/// The clipboard's picture, else its text, else why there is nothing: read on a thread of its own, since the system's
+/// programs can be slow to answer.
+pub fn read(root: &Path) -> Receiver<Result<Content, String>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let root = root.to_path_buf();
+    std::thread::spawn(move || {
+        let _ = tx.send(match picture(&root) {
+            Ok(marker) => Ok(Content::Picture(marker)),
+            Err(why) => text().map(Content::Text).ok_or(why),
+        });
+    });
+    rx
+}
+
+/// The clipboard's text, when it has one.
+fn text() -> Option<String> {
+    printed(taker()).filter(|t| !t.is_empty())
+}
+
+fn give(text: &str) -> bool {
+    // (Not `process::run`: on Linux the program leaves one behind that holds the clipboard, and it must live on.)
+    givers().into_iter().any(|mut cmd| {
+        cmd.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null());
+        let Ok(mut child) = cmd.spawn() else { return false };
+        let written = child.stdin.take().is_some_and(|mut to| to.write_all(text.as_bytes()).is_ok());
+        child.wait().is_ok_and(|status| status.success()) && written
+    })
+}
+
+/// (macOS's programs read and write ASCII alone where no locale says more.)
+#[cfg(target_os = "macos")]
+fn utf8(program: &str) -> Command {
+    let mut cmd = Command::new(program);
+    cmd.env("LC_ALL", "en_US.UTF-8");
+    cmd
+}
+
+#[cfg(target_os = "macos")]
+fn givers() -> Vec<Command> {
+    vec![utf8("pbcopy")]
+}
+
+#[cfg(target_os = "macos")]
+fn taker() -> Command {
+    utf8("pbpaste")
+}
+
+#[cfg(windows)]
+fn powershell(script: &str) -> Command {
+    let mut cmd = Command::new("powershell");
+    cmd.args(["-NoProfile", "-NonInteractive", "-Command", script]);
+    cmd
+}
+
+#[cfg(windows)]
+fn givers() -> Vec<Command> {
+    vec![powershell(
+        "[Console]::InputEncoding = [Text.Encoding]::UTF8; Set-Clipboard -Value ([Console]::In.ReadToEnd())",
+    )]
+}
+
+#[cfg(windows)]
+fn taker() -> Command {
+    powershell("[Console]::OutputEncoding = [Text.Encoding]::UTF8; [Console]::Out.Write((Get-Clipboard -Raw))")
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
+fn givers() -> Vec<Command> {
+    let mut xclip = Command::new("xclip");
+    xclip.args(["-selection", "clipboard", "-i"]);
+    vec![Command::new("wl-copy"), xclip]
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
+fn taker() -> Command {
+    let mut cmd = Command::new("sh");
+    cmd.args(["-c", "wl-paste --no-newline 2>/dev/null || xclip -selection clipboard -o 2>/dev/null"]);
+    cmd
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -31,9 +131,14 @@ fn tempfile_in_scratch() -> Option<PathBuf> {
     Some(process::scratch()?.join("clipboard.png"))
 }
 
-fn said(cmd: Command) -> Option<String> {
+/// What the program wrote, to the last line break.
+fn printed(cmd: Command) -> Option<String> {
     let out = process::run(cmd, PATIENCE, &Interrupt::default()).ok()?;
-    out.success().then(|| out.text.trim_end_matches(['\r', '\n']).to_string())
+    out.success().then_some(out.text)
+}
+
+fn said(cmd: Command) -> Option<String> {
+    printed(cmd).map(|text| text.trim_end_matches(['\r', '\n']).to_string())
 }
 
 /// The picture's file: the one copied in the file manager, else the clipboard's picture written to `file`.

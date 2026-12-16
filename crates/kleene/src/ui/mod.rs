@@ -149,15 +149,15 @@ pub enum Resume {
     Chosen(String),
 }
 
-/// Asks the terminal to tell of clicks (and the wheel), or to keep them to itself again: while it tells, a text cannot
-/// be selected nor the output scrolled as usual. (Not crossterm's own, which asks for every move of the mouse as well;
-/// on Windows there is no other.)
+/// Asks the terminal to tell of clicks, drags and the wheel, or to keep them to itself again: while it tells, a text
+/// cannot be selected nor the output scrolled as usual. (Not crossterm's own, which asks for every move of the mouse as
+/// well; on Windows there is no other.)
 pub(crate) fn clicks(out: &mut impl Write, on: bool) -> io::Result<()> {
     #[cfg(windows)]
     return if on { execute!(out, event::EnableMouseCapture) } else { execute!(out, event::DisableMouseCapture) };
     #[cfg(not(windows))]
     {
-        out.write_all(if on { b"\x1b[?1000h\x1b[?1006h" } else { b"\x1b[?1006l\x1b[?1000l" })?;
+        out.write_all(if on { b"\x1b[?1000h\x1b[?1002h\x1b[?1006h" } else { b"\x1b[?1006l\x1b[?1002l\x1b[?1000l" })?;
         out.flush()
     }
 }
