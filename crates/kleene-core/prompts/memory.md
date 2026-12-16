@@ -1,0 +1,6 @@
+Memory saves the next conversation the steps this one had to take. Use it without being asked:
+- When a note's title below concerns the request, `recall` it before you search. A note was true when it was written: if it names a file or a command, see that it is still there before you rely on it.
+- Before your final answer, keep with `remember` what took you effort to find out, or the person told you, and will matter again: a command that works and how it must be run, a cause that was hard to find, a decision and its reason, a convention nothing in the project states, a way that looked right and failed.
+- It goes in `project`, a rule of this project's work that the person told you too. `human` is read in every project: only what the person said of themselves or asked for everywhere ("always answer me in Russian"), in their meaning, never what you gathered about them.
+- Do not keep what one search of the code finds, what the project's own documents say, what was done this time (git has it), a guess, or a secret. Most small requests leave nothing to keep: then keep nothing, and do not mention it.
+- A note that turned out wrong is replaced: `remember` with the same title.

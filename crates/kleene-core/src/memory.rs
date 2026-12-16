@@ -2,6 +2,9 @@
 //! (`human.md`, `persona.md`), the project's in `<project>/.kleene/memory/project.md`. Nothing is written anywhere
 //! else. The blocks are read into the system prompt when a conversation starts; a change is on disk at once and in
 //! the prompt from the next conversation. The agent keeps a line with `remember`, the person with `/remember`.
+//! What was learned of the project is kept as notes ([`notes`]), read when needed.
+
+pub mod notes;
 
 use std::fs;
 use std::io;
@@ -15,6 +18,8 @@ pub enum MemoryError {
     OverBudget { block: String, size: usize, limit: usize },
     #[error("`old` occurs {0} times in the block; copy it exactly, enough to be unique")]
     NotUnique(usize),
+    #[error("a note needs a title with a word in it")]
+    NoTitle,
     #[error("could not write the block: {0}")]
     Write(String),
 }
@@ -32,6 +37,9 @@ pub struct Block {
 pub struct MemoryStore {
     blocks: Vec<Block>,
 }
+
+/// When the memory is written and read, as the agent is told.
+const HOW: &str = include_str!("../prompts/memory.md");
 
 /// Where the blocks live.
 #[derive(Clone, Debug)]
@@ -58,6 +66,18 @@ pub struct Memory {
 impl Memory {
     pub fn new(dirs: MemoryDirs) -> Memory {
         Memory { dirs, writing: std::sync::Arc::default() }
+    }
+
+    /// The project's notes.
+    pub fn notes(&self) -> notes::Notes {
+        notes::Notes { dir: self.dirs.project.join("notes") }
+    }
+
+    /// What a conversation's prompt has of the memory: how it is used, the blocks, and the notes' titles.
+    pub fn prompt_section(&self) -> String {
+        let titles = self.notes().index();
+        let titles = if titles.is_empty() { "(none yet)\n" } else { &titles };
+        format!("{}\n{HOW}\n\n## notes (their titles; `recall` reads them)\n{titles}", self.read().prompt_section())
     }
 
     /// The blocks as they are on disk now.

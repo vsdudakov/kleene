@@ -101,9 +101,18 @@ tools for that reason.
 
 ## Memory
 
-The agent keeps what is worth keeping with its `remember` tool, and you with `/remember`: a line for this
-project (`<project>/.kleene/memory/`), or with `--me` for you in every project (`~/.config/kleene/memory/`).
-Both are in every conversation's instructions. Asking to keep something is a change, so the gate judges it.
+The agent keeps by itself what took it effort to find out, or you told it, and will matter again: how the tests must
+be run, why something is as it is, a decision. The next conversation then does not look for it again. You keep a line
+yourself with `/remember`, and `/memory` shows everything.
+
+| What | Where | When it is read |
+| --- | --- | --- |
+| Notes of this project, one fact a file | `<project>/.kleene/memory/notes/` | The titles in every conversation; a note when it is needed (the `recall` tool finds it by its words) |
+| Your own lines for this project (`/remember`) | `<project>/.kleene/memory/project.md` | In every conversation |
+| You, in every project (`/remember --me`) | `~/.config/kleene/memory/human.md` | In every conversation |
+
+They are plain text: change or delete them as any file. Keeping something is a change, so the gate judges it; reading
+is not. Where code is, the agent searches for each time: a note of that would only grow old.
 
 ## Commands of your own
 

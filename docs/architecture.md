@@ -14,7 +14,7 @@ flowchart TD
     Chat --> Agent[The main agent: one loop a turn]
     Agent --> Model[Model: Claude Code, Codex, an OpenAI-compatible endpoint]
     Agent --> Gate[Gate: rules, hooks, mode]
-    Gate --> Tools[read, edit, write, glob, grep, shell, todo, remember, fetch]
+    Gate --> Tools[read, edit, write, glob, grep, shell, todo, remember, recall, fetch]
     Gate --> MCP[MCP client]
     MCP --> Browser[kleene browser mcp]
     MCP --> Art[kleene art mcp]
@@ -89,7 +89,8 @@ is judged part by part, and git's own options (`-C`, `-c`, `--git-dir`) do not h
 | `glob`, `grep` | Files by name; lines by pattern |
 | `shell` | A command in the project, with a timeout; in a sandbox with `--sandbox` |
 | `todo` | The task list of long work |
-| `remember` | A line kept in the memory: the project's, or the person's |
+| `remember` | Kept for the next conversations: a note of the project, or a line about the person |
+| `recall` | The project's notes that are about something, found by their words |
 | `fetch` | A web page |
 | `start_agent`, `agent_result` | An agent in the background (with `agent`, one of the person's own); its report |
 | `skill` | A skill's instructions, when there are skills |

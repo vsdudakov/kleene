@@ -371,9 +371,10 @@ impl Chat {
     /// The memory blocks, as they are on disk now.
     pub fn memory(&self) -> String {
         let Some(memory) = &self.memory else { return "Memory is off.".into() };
-        let memory = memory.read();
-        let shown: Vec<String> =
+        let (notes, memory) = (memory.notes(), memory.read());
+        let mut shown: Vec<String> =
             memory.blocks().iter().map(|b| format!("{} ({}):\n{}", b.name, b.path.display(), b.text.trim())).collect();
+        shown.push(format!("notes ({}):\n{}", notes.dir.display(), notes.index().trim()));
         shown.join("\n\n")
     }
 
@@ -590,7 +591,7 @@ fn system_prompt(setup: &Setup, memory: Option<&Memory>) -> String {
         prompt.push_str(ALONE);
     }
     let instructions = crate::instructions::section(&setup.instructions, &setup.root, setup.budget.instructions_chars);
-    let remembered = memory.map(|m| m.read().prompt_section());
+    let remembered = memory.map(Memory::prompt_section);
     let skills = Some(crate::skills::prompt_section(&crate::skills::load(&setup.skill_dirs)));
     for section in [Some(instructions), skills, remembered].into_iter().flatten().filter(|s| !s.trim().is_empty()) {
         prompt.push_str("\n\n");
@@ -599,9 +600,10 @@ fn system_prompt(setup: &Setup, memory: Option<&Memory>) -> String {
     prompt
 }
 
-/// The `remember` tool, when there is memory.
+/// The `remember` and `recall` tools, when there is memory.
 fn remember(memory: Option<&Memory>) -> Vec<Box<dyn Tool>> {
-    memory.map(|m| Box::new(tools::memory::Remember(m.clone())) as Box<dyn Tool>).into_iter().collect()
+    let Some(memory) = memory else { return Vec::new() };
+    vec![Box::new(tools::memory::Remember(memory.clone())), Box::new(tools::memory::Recall(memory.notes()))]
 }
 
 /// The MCP tools of the setup's servers, on connections of their own; what fails is said.
