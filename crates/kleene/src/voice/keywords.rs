@@ -5,7 +5,7 @@
 //! spellings, and a longer one by its sounds too.
 
 use super::talk::{plain, reserved};
-use super::terms::{apart, is_cyrillic, small, sounds};
+use super::terms::{apart, small, sounds};
 
 /// "kleene", as the recognition was seen to write it (synthetic voices, Russian and English).
 const START: &str = "kleene, клини, клине, клин, клиня, клині, клейни, клинэ, к лене, как лини, clean, cleany, cleeny, \
@@ -48,8 +48,9 @@ impl Keyword {
 
     /// The word as `lang` is written: what macOS's recognition is told to expect (told "kleene" for Russian speech, it
     /// wrote «Линия»).
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub fn written(&self, lang: &str) -> &str {
-        let its = self.spellings.iter().find(|s| s.chars().any(is_cyrillic) == (lang == "ru"));
+        let its = self.spellings.iter().find(|s| s.chars().any(super::terms::is_cyrillic) == (lang == "ru"));
         its.unwrap_or(&self.shown)
     }
 

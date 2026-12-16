@@ -541,7 +541,7 @@ fn sum(bytes: &[u8]) -> String {
 }
 
 /// The template this program carries for `name`.
-pub fn template(name: &str) -> &'static str {
+fn template(name: &str) -> &'static str {
     VOICE_TEMPLATES.iter().find(|(n, _)| *n == name).map_or("", |(_, t)| t)
 }
 

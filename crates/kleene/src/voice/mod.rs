@@ -108,11 +108,6 @@ impl Setup {
         self.print.as_ref().filter(|_| self.who == Who::Human)
     }
 
-    /// Whether a man's voice speaks: kleene's own is one; whose another file's or the system's is, is not known.
-    pub fn mans(&self) -> bool {
-        self.own_voice().is_some_and(|print| print == crate::settings::template("voice.json"))
-    }
-
     /// The two words a request stands between, and what is wrong with the person's own.
     pub fn words(&self) -> (Keywords, Option<String>) {
         Keywords::new(self.start.as_deref(), self.end.as_deref(), self.language)

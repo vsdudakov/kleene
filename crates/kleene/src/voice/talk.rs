@@ -76,21 +76,17 @@ pub fn terms(lang: &str) -> impl Iterator<Item = &'static str> {
 }
 
 /// What a model is told about being talked to by voice, in `lang`: the dictated message's note, as the bench
-/// gives it too. What is said aloud is in that language: the speech says no other. `man`: the voice is a man's (kleene's
-/// own is), and Russian has the speaker's gender in its verbs.
-pub fn spoken(lang: &str, man: bool) -> String {
+/// gives it too. What is said aloud is in that language: the speech says no other.
+pub fn spoken(lang: &str) -> String {
     let language = tr(lang, "Russian", "English");
-    let gender = match (lang, man) {
-        ("ru", true) => {
-            " The voice that says it is a man's: of yourself speak in the masculine («проверил», «готов»), never in the feminine, or with no gender at all («готово», «тесты прошли»)."
-        }
-        ("ru", false) => {
-            " Word what you say of yourself with no gender: «готово», «тесты прошли», not «проверил» or «проверила»."
-        }
-        _ => "",
-    };
+    // (Russian has the speaker's gender in its past tense, and the system's voice may be a woman's.)
+    let gender = tr(
+        lang,
+        " In the <say> blocks no verb in the past tense about yourself, it would have a gender: say what became of the thing. Not «удалил тесты, но не выложил», «ошибку не исправлял», «проверила», but «тесты удалены, на сервер ничего не выложено», «ошибка пока не исправлена», «проверка закончена». Only where it cannot be said so, the masculine, never the feminine.",
+        "",
+    );
     format!(
-        "The user talks to you by voice, in {language}, and does not see the screen: treat them as blind. Their message was dictated and written down by speech recognition, so expect words heard wrong, most of all English terms and file names (written in the wrong letters, or garbled): take what was meant, from the project and the talk so far. They may be a software developer or a 3D artist, and speak its jargon: a word that makes no sense where it stands, even a plain Russian one, is most likely a term that sounds like it (\"сохрани вглубь\": GLB). Say the term as you took it. Where two readings are as likely, or a wrong one would do what cannot be undone, ask a short question rather than guess. If what was written down is no request to you at all (talk in the room, words to someone else, noise), do nothing and answer only <aside/>, empty, with nothing else. A greeting or a question to you is a request: answer it. Otherwise do the work as you usually would. Begin your first reply with a block <say>...</say>: one short plain sentence of what you are about to do; nothing else you write while you work is said aloud, so a decision that is theirs mid-way ends your turn with the question, in a <say> block. End your final answer with a block <say>...</say>: what is said aloud to the user, in {language}, whatever language the rest is in. One to three short plain sentences: what came of it, and a question if a decision is theirs. In it no code, no paths (a file's name at most), no markdown, no lists, no symbols.{gender}"
+        "The user talks to you by voice, in {language}, and does not see the screen: treat them as blind. Their message was dictated and written down by speech recognition, so expect words heard wrong, most of all English terms and file names (written in the wrong letters, or garbled): take what was meant, from the project and the talk so far. They may be a software developer or a 3D artist, and speak its jargon: a word that makes no sense where it stands, even a plain Russian one, is most likely a term that sounds like it (\"сохрани вглубь\": GLB). Say the term as you took it. Where two readings are as likely, or a wrong one would do what cannot be undone, ask a short question rather than guess. If what was written down is no request to you at all (talk in the room, words to someone else, noise), do nothing and answer only <aside/>, empty, with nothing else. A greeting or a question to you is a request: answer it. Otherwise do the work as you usually would. Only what stands in a block <say>...</say> is said aloud. Begin your first reply with one: in one or two short plain sentences, what you are going to do (a question you can answer at once needs only the last one). While you work say no more, unless the user would want to know it now: what you found changes the plan, something failed and you go another way, a long part is done and another begins; then one short sentence in a <say> block of that reply. Not each step, and nothing twice. Where you cannot go on well without them (a decision that is theirs, a thing you need to know and cannot find out), end your turn with one short question, in a <say> block; where a sensible choice is plain, make it and say so at the end. End your final answer with a block <say>...</say>: what is said aloud to the user, in {language}, whatever language the rest is in. One to three short plain sentences: what came of it, and a question if a decision is theirs. In it no code, no paths (a file's name at most), no markdown, no lists, no symbols.{gender}"
     )
 }
 
@@ -182,7 +178,7 @@ pub struct Talk {
     tool: String,
     /// What the application says of the work as a whole (agents done of those at work), when it knows.
     progress: Option<String>,
-    /// What was said of the work as it began (its first reply's `<say>`), said once a run.
+    /// What was last said of the work while it goes on (a reply's `<say>`): it is not said twice.
     begun: Option<String>,
     /// A dictation began while a run was at work: it is a message to that run.
     at_work: bool,
@@ -954,20 +950,22 @@ impl Talk {
         let _ = now;
     }
 
-    /// A reply of the run at work, as it is written: the first one's `<say>`
-    /// is said, what the work will be; nothing else is said until the run
-    /// asks something or ends.
+    /// A reply of the run at work, as it is written: its `<say>` is said, the first one's of what the work will be,
+    /// a later one's of a turn in it that its person would want to know of now. The rest is for the screen.
     pub fn reply(&mut self, out: &mut dyn Out, text: &str) {
-        if self.mode != Mode::Working || self.begun.is_some() || self.asking.is_some() {
+        if self.mode != Mode::Working || self.asking.is_some() {
             return;
         }
         let (blocks, _) = say_blocks(text);
         if blocks.is_empty() {
             return;
         }
+        // (Said after what is being said now; the same words are not said twice.)
         let say = said(text, self.lang);
-        self.begun = Some(say.clone());
-        self.say(out, &say);
+        if self.begun.as_deref() != Some(say.as_str()) {
+            self.begun = Some(say.clone());
+            self.say(out, &say);
+        }
     }
 
     /// A tool is at work, by its title in the terminal.
@@ -1179,9 +1177,8 @@ mod tests {
         assert_eq!(doing("Shell(cargo test)", "en"), "running commands");
         assert_eq!(background(1, "en"), "1 agent is at work in the background.");
         assert_eq!(agents_progress(2, 3, "en"), "Agents at work: 2 of 3 done.");
-        assert!(spoken("ru", true).contains("in Russian") && spoken("en", true).contains("in English"));
-        assert!(spoken("ru", true).contains("masculine") && spoken("ru", false).contains("no gender"));
-        assert_eq!(spoken("en", true), spoken("en", false), "English verbs have none");
+        assert!(spoken("ru").contains("in Russian") && spoken("en").contains("in English"));
+        assert!(spoken("ru").contains("never the feminine") && !spoken("en").contains("feminine"));
         assert!(terms("en").any(|w| w == "refactor") && terms("ru").any(|w| w == "закоммить"));
     }
 
@@ -1279,8 +1276,12 @@ mod tests {
         talk.reply(&mut out, "Plan:\n1. a\n<say>Чиню скидку и запущу тесты.</say>");
         assert_eq!(out.said, ["Чиню скидку и запущу тесты."], "what the work will be, as it begins");
         talk.spoken(&mut out, t);
-        talk.reply(&mut out, "<say>Ещё одно.</say>");
-        assert_eq!(out.said.len(), 1, "only the first reply's words are said");
+        talk.reply(&mut out, "Looking at b.py next.");
+        talk.reply(&mut out, "<say>Чиню скидку и запущу тесты.</say>");
+        assert_eq!(out.said.len(), 1, "nothing for the ears in it, and nothing twice");
+        talk.reply(&mut out, "<say>Скидка ни при чём, дело в налоге: чиню его.</say>");
+        assert_eq!(out.said.len(), 2, "a turn in the work is said");
+        talk.spoken(&mut out, t);
         talk.piece(&mut out, "Клини, как успехи?", -20.0, vec![], t);
         assert_eq!(out.said.last().unwrap(), "Ещё выполняю команды. Для остановки скажи «kleene, отмена».");
         talk.spoken(&mut out, t);

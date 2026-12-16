@@ -16,6 +16,9 @@ after the last nothing is listened to.
 
 > Kleene, run the tests and fix what fails… and update the changelog. Over and out.
 
+Then kleene says in a sentence or two what it is going to do, at the end what came of it, and in between only what you
+would want to know at once: the plan has changed, or something failed. It asks when it cannot decide without you.
+
 The short commands go right after the first word and need no last one:
 
 | Say | What happens |

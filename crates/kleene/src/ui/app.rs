@@ -460,10 +460,7 @@ impl App {
             }
             return Ok(());
         }
-        let task = format!(
-            "{text}\n\n[{}]",
-            voice::talk::spoken(self.voice_language(), self.voice_setup.as_ref().is_some_and(voice::Setup::mans))
-        );
+        let task = format!("{text}\n\n[{}]", voice::talk::spoken(self.voice_language()));
         if self.ui.entry(main).or_default().busy.is_some() {
             // As a typed message: what is said while it works goes to the run in progress, which reads it at its
             // next step. The person speaks to that run now, so how it ends is said.
