@@ -1,6 +1,6 @@
 # Tasks
 
-Updated 2026-12-15. What is open comes first; what is done is kept only for the core in use.
+Updated 2026-12-16. What is open comes first; what is done is kept only for the core in use.
 The lists of the old core (ADR 0012's stages, the workflows, the review harness) went with it and are in Git history.
 
 ## Open
@@ -26,15 +26,67 @@ Checked against the code on 2026-12-15.
 
 ### Agent
 
-- [ ] Commands isolated by the system on Linux and Windows: the sandbox is macOS's only, and `--sandbox` elsewhere
-  runs them as they are without saying so.
+- [ ] `--sandbox` on Linux and Windows says that it isolates nothing: today the commands run as they are, without a word.
+- [ ] Commands isolated by the system on Linux and Windows: the sandbox is macOS's only.
 - [ ] `/rewind` puts back what a shell command changed: today only what kleene's own tools changed.
 - [ ] Web search for models with none of their own: kleene's web tool only fetches a page.
 - [ ] A stronger model after repeated failure: `auto` passes over a model that refuses, not one that fails at the work.
 - [ ] Underdy over MCP, tried for real.
+- [ ] The agent manages the background agents it started: it lists them, stops one or all, and tells one more while
+  it works. Today it has only `start_agent` and `agent_result`, so asked to stop everything it cannot: stopping its
+  turn leaves them working, and the person can only stop each by hand (`x` in the list of agents).
+- [ ] A message typed while the agent works is shown in the transcript at once, as if read: it waits until the model
+  gets it (after a long command, minutes). Show it above the input as waiting until it is read (`ui/app.rs`, the
+  `add` path near line 1449).
+- [ ] A message that reaches the model in a command's result is read after the command: tell the model to answer the
+  person first, and check on the bench with a long command (a `sleep` of minutes) and a message sent during it.
+
+### More clients, beside Claude Code and Codex
+
+From the clients' own documentation, read on 2026-12-16; none was run. kleene uses a client as a model only
+(`crates/kleene-core/src/model/cli.rs`), so each must: turn its own tools off, take kleene's MCP server for one run,
+stream its calls as JSON, and allow this use in its plan's terms. A client is accepted on `smoke` with no task lost.
+
+- [ ] What a client is in one place: today `Cli::Claude` and `Cli::Codex` are matched in `cli.rs`, `live.rs`, `plan.rs`,
+  `auto.rs` and the model picker. First, as every client below needs it.
+- [ ] Grok Build (`grok`), which Cursor became: `-p`, `--output-format streaming-json`, `--tools`, `--effort`,
+  `--system-prompt-override`. To find out: an MCP server for one run (the documentation names only
+  `~/.grok/config.toml`), whether the stream has the tool calls, the terms. `cursor-agent` is now documented for cloud
+  workers only.
+- [ ] GitHub Copilot CLI (`copilot`): `-p`, `--output-format json`, `--available-tools`, `--additional-mcp-config`,
+  `--effort`, `--no-custom-instructions`; or its SDK, which has a Rust crate. To find out: a system prompt of our own,
+  the terms.
+- [ ] Kimi: by the API key a Kimi Code plan gives for other tools, as an endpoint. Its terms: interactive use only (no
+  scripted batches, so not the bench), and the client never disguised. Else Kimi Code CLI (`kimi -p`, `--output-format
+  stream-json`, `--agent-file` with its own `tools` and prompt); the older `kimi-cli` is archived.
+- [ ] Gemini: by a Gemini API key, as an endpoint. Not through Antigravity CLI (`agy`), which took the personal plans
+  over from Gemini CLI: its terms forbid it as "a raw model proxy for an external agent loop", which is how kleene
+  would use it. A Google AI Ultra plan works in "participating" apps: how does kleene become one?
+- [ ] Qwen Code (`qwen`): `-p`, `--output-format stream-json`, `--system-prompt`, `--exclude-tools`. To find out: an MCP
+  server for one run, the terms.
+- [ ] Mistral Vibe (`vibe`): `--prompt`, `--output streaming`, `--enabled-tools`, `--system-prompt-file`, `--thinking`. To
+  find out: an MCP server for one run, the terms.
+- [ ] Factory Droid (`droid exec`): `--output-format stream-json`, `--only-tools`, `--reasoning-effort`; the system prompt
+  is only added to. To find out: an MCP server for one run, the terms.
+- [ ] GLM (Z.ai): its Coding Plan is for the tools Z.ai supports only, so ask for kleene to be one; its ordinary API is
+  an endpoint.
+- [ ] Looked at by name only: Kiro CLI, OpenCode, Amp, Auggie, Cline, Goose, Junie, Qoder. Which have a plan or models a
+  person cannot reach through an endpoint?
+- [ ] The terms of Claude Code and Codex read for the same use, as Antigravity's were.
+
+### Extension and documentation
+
+- [ ] The extension's window (`extension/popup.html`) calls the **kleene** tab group green: it is cyan.
+- [ ] The Rust example of `docs/guides/embedding.md` compiled by a test: it had stopped compiling, and nothing said so.
+- [ ] The rest of the documentation checked against the code: `docs/design`, the research note and the guides of
+  `crates/kleene-art`. On 2026-12-16 only their links were.
 
 ### Ideas, not begun
 
+- [ ] Other agents as helpers, not as models: a tool that gives a task to an agent over the
+  [Agent Client Protocol](https://agentclientprotocol.com/get-started/agents) and takes its report. One client of the
+  protocol reaches Grok Build, Copilot, Kimi, Antigravity, Qwen Code, OpenCode and some forty more. Each works with its
+  own tools, so kleene's gate must answer what it asks permission for.
 - [ ] The computer as a tool, as the browser is: an MCP server of kleene's own (`kleene computer mcp`) that sees a
   window and works its mouse and keyboard. First the window's tree of elements (the Accessibility API on macOS, UI
   Automation on Windows, AT-SPI on Linux), a screenshot only where there is none. A permission for each program,
@@ -51,33 +103,6 @@ its tools, its gate, background agents (four at once) and MCP servers: its own (
 `kleene art mcp`) and the person's. Each commit changes one behaviour. A bug fix first adds the failing request
 to the corpus. A capability comes back as a tool or a rule of the prompt, accepted on the bench, never as a
 second engine.
-
-- [x] The new core (ADR 0013): one agent loop, kleene's tools, the gate (rules, hooks, modes; a rule, a hook or
-  nobody to ask refuses the step and not the turn), an MCP client that answers elicitation. The program, its
-  terminal, `kleene run` and the bench's runner are on it.
-- [x] What the old program had is back on the new core: memory, `/rewind`, the person's own commands, Ctrl+B,
-  the voice's aside, a server's question answered in words. `KLEENE_CONFIG_DIR` names kleene's folder; the bench
-  gives each run an empty one, a git config of its own, and hides its start ref from the agent.
-- [x] A/B of the workflows (2026-12-14): `ab-all`, 49 tasks × 2 runs, inkling-2-mini, `--parallel 4`, one frozen
-  build with the workflows' MCP server and without it, in one paired session. Without: 86/98, p50 91.6 s; with:
-  85/98, p50 96.8 s; −1.0 pp, 95% interval −7.1 to +5.1 pp. The agent called a workflow in 6 of 52 runs, only
-  `review`, and three of those ran past 900 s. No measured help.
-- [x] `kleene-flows` removed (ADR 0014), with `kleene flows`, the workflows' slash commands, the `flow:` line of
-  a person's command, the settings `flows`, `choose_by_model` and `reviewer`, and the bench's `flows=off`. What
-  the workflows knew is in the agent's prompt.
-- [x] The artist's tools are `crates/kleene-art`, served as `kleene art mcp` (`art__…`).
-- [x] The artist's tools without the brief and the picture tools (2026-12-14): `asset_brief`, `asset_check`,
-  `image_info`, `image_tile`, `image_compare`, `image_edit` and `image_atlas` removed. On `art` (32 tasks,
-  inkling-2-mini, pair at `--parallel 16`) with them 20/32, without 19/32, −3.1 pp, 95% interval −12.5 to +6.2;
-  166K tokens a pass against 249K. Without the art server at all (12/16 against 13/16 on the 16 fast tasks)
-  the model ran out of time on a Blender bake and an export; with only these seven gone it passed both.
-- [x] The bench made small (ADR 0015): `run`, `pair` and `validate`; suites `smoke` (13), `dev` (97) and `art`
-  (32), their tasks in `bench/tasks`; the gates of ADR 0012 (`protect`, `verdict`, `gate`, `pipeline-gate`), the
-  reports and the tunnel script are gone. Every agent's runs are judged alike: a run the endpoint went away under is
-  not measured, whichever agent it was.
-- [x] The model is chosen by the request (ADR 0017): `claude:auto` and `codex:auto`, on `smoke` no task lost.
-- [x] The voice is human, system or off, and hears with no server to install (ADR 0019).
-- [x] Permission modes as in Claude Code (ADR 0018), and Esc that stops at once.
 
 ### Checking
 
