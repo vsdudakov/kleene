@@ -94,7 +94,7 @@ jobs:
           cd "$RUNNER_TEMP/busybox"
           curl -fsSL --retry 5 --retry-all-errors -o busybox.nupkg \
             https://community.chocolatey.org/api/v2/package/busybox/6354.0.0
-          unzip -j busybox.nupkg tools/busybox64.exe
+          7z e busybox.nupkg tools/busybox64.exe
           echo "95343c871869cc0ab57ecec26b2f9af0370eb9c954f7e5ddd017163e4e0d09a0 *busybox64.exe" | sha256sum --check
           mv busybox64.exe busybox.exe
           cygpath -w "$PWD" >> "$GITHUB_PATH"
