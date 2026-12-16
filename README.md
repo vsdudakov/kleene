@@ -252,7 +252,7 @@ kleene run 'A seamless old plaster texture 1024 with its normal map'
 
 | Tools (`art__…`) | What they do |
 | --- | --- |
-| `model_facts`, `model_views` | A model's size in mm, triangles and faults; views from its sides |
+| `model_facts`, `model_views` | A model's size in mm, triangles and faults, and how much of its source's outline it keeps; views from its sides |
 | `blender`, `model_bake`, `model_render` | A script in Blender; baked maps; a still or a turnaround |
 | `image_generate`, `image_cutout` | A picture made from words (by Codex, or a command of yours); a subject cut out (macOS) |
 | `unity_check`, `unity_run` | A Unity project read as files; Unity run without its window |

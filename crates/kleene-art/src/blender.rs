@@ -323,15 +323,37 @@ pub fn render(model: &Path, spec: &serde_json::Value, timeout: Duration, interru
     own(RENDER, model, &[given.as_os_str()], timeout, interrupt)
 }
 
-/// How alike two models' outlines are, seen from the front, the right, the
-/// top and a corner: the least, over the four, of the part of the two
-/// outlines they share (1 the same outline, 0 nothing in common). What a
-/// simplified model must keep of the one it was made from.
-pub fn outline_kept(a: &Path, b: &Path, timeout: Duration, interrupt: &Interrupt) -> Result<f32, String> {
+/// How much of the outline of the model at `source` the one at `model` keeps.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Outline {
+    /// Seen from each of [`Outline::SIDES`], the part of the two outlines they share (1 the same outline, 0 nothing
+    /// in common).
+    pub kept: [f32; 4],
+}
+
+impl Outline {
     const SIDES: [&str; 4] = ["front", "right", "top", "corner"];
-    let seen_a = seen(a, &SIDES, 384, true, timeout, interrupt)?;
-    let seen_b = seen(b, &SIDES, 384, true, timeout, interrupt)?;
-    Ok(seen_a.iter().zip(&seen_b).map(|(a, b)| shared(a, b)).fold(1.0, f32::min))
+
+    pub fn least(&self) -> f32 {
+        self.kept.into_iter().fold(1.0, f32::min)
+    }
+
+    pub fn told(&self, source: &str) -> String {
+        let sides: Vec<String> =
+            Self::SIDES.iter().zip(self.kept).map(|(side, kept)| format!("{side} {:.1}%", kept * 100.0)).collect();
+        format!(
+            "Keeps {:.1}% of the outline of {source} from its worst side ({}). Each model is framed by its own size: a difference in size or place is not in this number.",
+            self.least() * 100.0,
+            sides.join(", ")
+        )
+    }
+}
+
+/// What a simplified model at `model` keeps of the outline of the one it was made from.
+pub fn outline(model: &Path, source: &Path, timeout: Duration, interrupt: &Interrupt) -> Result<Outline, String> {
+    let model = seen(model, &Outline::SIDES, 384, true, timeout, interrupt)?;
+    let source = seen(source, &Outline::SIDES, 384, true, timeout, interrupt)?;
+    Ok(Outline { kept: std::array::from_fn(|side| shared(&model[side], &source[side])) })
 }
 
 /// The part of two outlines (white on black) they share.
@@ -447,7 +469,24 @@ mod tests {
         assert_eq!(said("a\n\nBlender quit\n"), "a");
     }
 
-    /// With Blender itself: `cargo test -p kleene-core --lib art::blender -- --ignored`.
+    #[test]
+    fn an_outline_is_kept_as_much_as_the_two_share_and_its_worst_side_is_said() {
+        // (A square of half the picture's width, and the same moved by half of its own.)
+        let square = |left: u32| {
+            image::RgbaImage::from_fn(40, 40, |x, y| {
+                let inside = (left..left + 20).contains(&x) && (10..30).contains(&y);
+                image::Rgba(if inside { [255; 4] } else { [0, 0, 0, 255] })
+            })
+        };
+        assert!((shared(&square(10), &square(10)) - 1.0).abs() < 1e-6);
+        assert!((shared(&square(10), &square(0)) - 1.0 / 3.0).abs() < 1e-6);
+        let told = Outline { kept: [1.0, 0.875, 0.99, 0.95] }.told("tree.fbx");
+        assert!(
+            told.starts_with("Keeps 87.5% of the outline of tree.fbx from its worst side (front 100.0%, right 87.5%")
+        );
+    }
+
+    /// With Blender itself: `cargo test -p kleene-art --lib blender -- --ignored`.
     #[test]
     #[ignore = "runs Blender"]
     fn blender_measures_and_shows_a_model_it_made() {
@@ -471,8 +510,8 @@ mod tests {
         std::fs::write(tmp.path().join("ball.py"), "import bpy\nbpy.ops.wm.read_factory_settings(use_empty=True)\nbpy.ops.mesh.primitive_uv_sphere_add(radius=0.2, location=(0,0,0.2))\nbpy.ops.export_scene.gltf(filepath='ball.glb')\n").unwrap();
         script(tmp.path(), &tmp.path().join("ball.py"), None, &[], wait, &go).unwrap();
         let (crate_, ball) = (tmp.path().join("crate.glb"), tmp.path().join("ball.glb"));
-        assert!(outline_kept(&crate_, &crate_, wait, &go).unwrap() > 0.999);
-        assert!(outline_kept(&crate_, &ball, wait, &go).unwrap() < 0.9);
+        assert!(outline(&crate_, &crate_, wait, &go).unwrap().least() > 0.999);
+        assert!(outline(&crate_, &ball, wait, &go).unwrap().least() < 0.9);
         std::fs::write(&make, "raise RuntimeError('no such thing')\n").unwrap();
         let failed = script(tmp.path(), &make, None, &[], wait, &go).unwrap_err();
         assert!(failed.contains("no such thing"), "{failed}");

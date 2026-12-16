@@ -3,7 +3,7 @@
 //! file put back as it was. The work itself is in this crate.
 
 use crate::tools::{CallContext, Effect, Outcome, ToolSpec, ToolView};
-use crate::{blender, generate, pixels, unity, video};
+use crate::{blender, generate, gltf, pixels, unity, video};
 use image::RgbaImage;
 use kleene_core::model::images;
 use kleene_core::paths::{contained, glob_match};
@@ -330,11 +330,19 @@ impl Art {
 
     fn model_facts(&self, args: &Value, context: &CallContext) -> Result<Outcome, String> {
         let (path, full) = self.existing(text(args, "path"))?;
+        let source = args["source"].as_str().filter(|s| !s.is_empty()).map(|s| self.existing(s)).transpose()?;
         let facts = blender::facts(&full, self.timeout, &context.interrupt)?;
-        Ok(Outcome::done(
-            format!("{path}\n{}", facts.told()),
-            ToolView::Summary(format!("Measured {path}: {} triangles", facts.triangles)),
-        ))
+        let mut told = format!("{path}\n{}", facts.told());
+        if gltf::is_gltf(&full) {
+            told = format!("{told}\n{}", gltf::read(&full)?.told());
+        }
+        let mut summary = format!("Measured {path}: {} triangles", facts.triangles);
+        if let Some((source, source_full)) = source {
+            let outline = blender::outline(&full, &source_full, self.timeout, &context.interrupt)?;
+            told = format!("{told}\n{}", outline.told(&source));
+            summary = format!("{summary}, {:.0}% of the outline of {source}", outline.least() * 100.0);
+        }
+        Ok(Outcome::done(told, ToolView::Summary(summary)))
     }
 
     fn model_views(&self, args: &Value, context: &CallContext) -> Result<Outcome, String> {
@@ -490,8 +498,8 @@ impl Art {
                 "Measure",
                 Observe,
                 "path",
-                "Measure a 3D model file (.blend, .glb, .gltf, .fbx, .obj, .stl, .ply, .usd) with Blender: its size in millimetres along X, Y and Z, triangles, and each object's faults (holes, faces pointing inward, missing UVs, scale not applied).",
-                object(json!({"path": s}), &["path"]),
+                "Measure a 3D model file (.blend, .glb, .gltf, .fbx, .obj, .stl, .ply, .usd) with Blender: its size in millimetres along X, Y and Z, triangles, and each object's faults (holes, faces pointing inward, missing UVs, scale not applied); of a .glb or .gltf also its tangents, second UVs, compression and the format of its pictures. `source`: the model it was made from, to say also how much of that one's outline it keeps, from the front, the right, the top and a corner.",
+                object(json!({"path": s, "source": s}), &["path"]),
             ),
             spec(
                 "model_views",
@@ -552,7 +560,7 @@ impl Art {
                 "Unity check",
                 Observe,
                 "project",
-                "Read a Unity project as files, without running Unity: assets with no .meta, .meta files of assets that are gone, a GUID two assets have, and scenes, prefabs and materials that name an asset nothing has (what shows as a pink material, a missing prefab or a missing script). `project`: its folder (the one holding Assets), `.` by default.",
+                "Read a Unity project as files, without running Unity: assets with no .meta, .meta files of assets that are gone, a GUID two assets have, and scenes, prefabs and materials that name an asset nothing has (with what it was for and what is seen of it: a missing material or shader shows pink, a missing texture untextured, a missing mesh not at all) or by an object it cannot have. `project`: its folder (the one holding Assets), `.` by default.",
                 object(json!({"project": s}), &[]),
             ),
             spec(
@@ -637,6 +645,27 @@ mod tests {
         let scratch = tempfile::Builder::new().suffix(".py").tempfile().unwrap();
         let named = scratch.path().to_string_lossy().to_string();
         assert_eq!(art.script_of(&json!({ "script": named })).unwrap().1, scratch.path());
+    }
+
+    /// With Blender itself: `cargo test -p kleene-art --lib model_s_facts -- --ignored`.
+    #[test]
+    #[ignore = "runs Blender"]
+    fn a_model_s_facts_say_what_it_keeps_of_its_source_s_outline_and_what_its_gltf_holds() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut art = art(&tmp.path().canonicalize().unwrap());
+        let code = "import bpy\nfor name, segments in (('ball', 64), ('light', 16), ('worse', 4)):\n    bpy.ops.wm.read_factory_settings(use_empty=True)\n    bpy.ops.mesh.primitive_uv_sphere_add(segments=segments, ring_count=max(segments // 2, 3))\n    bpy.ops.export_scene.gltf(filepath=name + '.glb')\n";
+        let made = call(&mut art, "blender", &json!({ "code": code }));
+        assert!(made.ok, "{}", made.for_model);
+        let mut kept = |model: &str| {
+            let said = call(&mut art, "model_facts", &json!({"path": model, "source": "ball.glb"}));
+            assert!(said.ok && said.for_model.contains("glTF: 1 primitive(s)"), "{}", said.for_model);
+            let least = said.for_model.split("Keeps ").nth(1).and_then(|s| s.split('%').next()).unwrap();
+            least.parse::<f32>().unwrap()
+        };
+        let (same, light, worse) = (kept("ball.glb"), kept("light.glb"), kept("worse.glb"));
+        assert!(same > 99.9 && (92.0..99.5).contains(&light) && worse < 85.0, "{same} {light} {worse}");
+        let alone = call(&mut art, "model_facts", &json!({"path": "ball.glb"}));
+        assert!(alone.ok && !alone.for_model.contains("outline"), "{}", alone.for_model);
     }
 
     #[test]

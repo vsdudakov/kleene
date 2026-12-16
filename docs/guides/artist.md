@@ -13,11 +13,13 @@ and measures and looks at each before it says the work is done. Pictures it chan
 | Measured | By |
 | --- | --- |
 | A model's size in mm, triangles, closed surface, normals, UVs, applied scale (`model_facts`) | Blender, with kleene's own script |
+| How much of its source's outline a lighter model keeps, from four sides (`model_facts` with `source`) | Blender, the two outlines laid over each other |
+| A glTF file's tangents, second UVs, compression and picture formats (`model_facts`) | the file itself |
 | A model seen from its sides (`model_views`) | Blender |
 | A baked normal map: its pixels being directions, rays that missed are not (`model_bake`) | its pixels |
 | A render: something seen in it, lit, none of it the pink of a missing texture (`model_render`) | its pixels |
 | A video's size and length, and its frames showing something (`model_render`) | `ffprobe`, `ffmpeg` |
-| A Unity project: every asset with its `.meta`, nothing naming an asset that is not there (`unity_check`) | its files, without Unity |
+| A Unity project: every asset with its `.meta`, nothing naming an asset that is not there (said with what it was for and what is seen: pink for a material or a shader, untextured for a texture) or an object its asset cannot have (`unity_check`) | its files, without Unity |
 
 The tools: `model_facts`, `model_views`, `model_bake` (a detailed model onto
 a light one, or a model's own materials into pictures; named with the model
