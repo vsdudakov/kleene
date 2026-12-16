@@ -62,9 +62,11 @@ the agent as «обнови README и запушь в main» ([your own terms](#
 
 ## Whose speech it is
 
-A microphone hears the room too. Three things keep the room out:
+A microphone hears the room too. Four things keep the room out:
 
 - **The first word.** Nothing said before it is listened to, shown or sent.
+- **Speech alone.** A knock, a cough or a keyboard is told from speech by a small model inside kleene
+  ([Silero VAD](https://github.com/snakers4/silero-vad), MIT), and no words are made of it.
 - **Loudness.** The one at the microphone is louder than the room: speech quieter than yours by 10 dB is not
   listened to. kleene learns your loudness from your requests; `KLEENE_VOICE_LEVEL` (dB) fixes the line.
 - **Sense.** Speech that came through all the same and asks for nothing (talk in the room, a phrase to

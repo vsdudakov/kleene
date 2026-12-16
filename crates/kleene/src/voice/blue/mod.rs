@@ -19,7 +19,7 @@ mod ziggurat;
 use std::path::Path;
 
 pub use files::{File, STOPPED, absent, absent_of, ensure_all, missing, missing_of, model};
-pub use graphs::{environment, session};
+pub use graphs::{environment, session, session_of};
 
 /// The voice, loaded: about three seconds, and 600 MB of memory.
 pub struct Voice {

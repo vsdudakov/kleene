@@ -94,6 +94,11 @@ pub fn session(env: &ort::environment::Environment, path: &Path) -> Result<Sessi
     builder.commit_from_file(path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
+/// A graph this program carries, loaded.
+pub fn session_of(env: &ort::environment::Environment, graph: &[u8]) -> Result<Session, String> {
+    Session::builder(env).map_err(failed)?.commit_from_memory(graph).map_err(failed)
+}
+
 fn tensor(data: Vec<f32>, shape: &[usize]) -> Result<Tensor<f32>, String> {
     Tensor::from_array((shape.to_vec(), data)).map_err(failed)
 }

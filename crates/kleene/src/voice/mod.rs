@@ -15,6 +15,7 @@ mod ear;
 mod hear;
 pub mod keywords;
 mod speak;
+mod speech;
 pub mod talk;
 mod terms;
 mod vad;
@@ -399,6 +400,8 @@ fn work(
     if closed.load(Ordering::SeqCst) {
         return Ok(());
     }
+    // (Without it loudness alone tells speech, as it does where it stops.)
+    let mut detector = speech::Detector::load().map_err(|why| log(&why)).ok();
     log("opening the microphone…");
     let shared = Arc::new(Shared::default());
     shared.line.store(NO_LINE, Ordering::Relaxed);
@@ -493,6 +496,8 @@ fn work(
         let mut out = Mouth { ear: &ear, shared: &shared, speaker: &speaker, say, own, terms: &terms };
         let now = Instant::now();
         match from.recv_timeout(Duration::from_millis(100)) {
+            // (A knock, a cough, a keyboard: no words are made of it.)
+            Ok(Msg::Piece(audio, _)) if detector.as_mut().is_some_and(|d| d.speaks(&audio) == Ok(false)) => {}
             Ok(Msg::Piece(audio, db)) => match hearing.words(&audio) {
                 Ok(text) => {
                     talk.piece(&mut out, &text, db, audio, Instant::now());
@@ -794,7 +799,9 @@ mod tests {
                 assert!(!pieces.is_empty(), "the speech was cut into pieces");
                 let (mut talk, mut out, now) =
                     (Talk::new(None, "ru", setup.words().0), Seen::default(), Instant::now());
+                let mut detector = speech::Detector::load().expect("the detector of speech");
                 for (audio, db) in pieces {
+                    assert!(detector.speaks(&audio).expect("an answer"), "a piece of speech");
                     let text = hearing.words(&audio).expect("words");
                     talk.piece(&mut out, &text, db, audio, now);
                 }
