@@ -8,11 +8,14 @@
   .on { color: #2f6f4e; } .off { color: #8a5a00; }
   code { background: #f1f3f2; padding: 1px 4px; border-radius: 3px; }
   p { margin: 6px 0; line-height: 1.4; }
+  input { font: inherit; width: 100%; box-sizing: border-box; margin-top: 4px; padding: 4px 6px; }
 </style>
 </head>
 <body>
 <h1>kleene</h1>
 <p id="state">…</p>
+<p><label>This profile's name, for kleene
+<input id="profile" maxlength="40" placeholder="work, personal…" autocomplete="off" spellcheck="false"></label></p>
 <p>kleene works only in its own cyan <b>kleene</b> tab group; your other tabs are never read.</p>
 <script src="popup.js"></script>
 </body>

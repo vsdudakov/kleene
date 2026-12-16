@@ -20,6 +20,7 @@ use crate::sandbox::Sandbox;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs::{self, File, Metadata};
+use std::hash::{DefaultHasher, Hasher as _};
 use std::io::{self, BufRead as _, BufReader, Read as _, Seek as _, SeekFrom, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -70,6 +71,8 @@ pub struct Turn(Mutex<Record>);
 #[derive(Default)]
 struct Record {
     files: BTreeMap<PathBuf, Before>,
+    /// What the turn left each of them as, and when it was seen so: one that is something else now was changed since.
+    left: HashMap<PathBuf, (Instant, State)>,
     /// The commands still running: what they changed so far is looked up when the turn is rewound.
     running: Vec<Arc<(Project, Look)>>,
 }
@@ -97,6 +100,40 @@ enum Was {
     Link(PathBuf),
     /// Not kept, and why.
     Unkept(String),
+}
+
+/// What a name in the project is at a moment, as far as tells a change of it.
+#[derive(Clone, PartialEq)]
+pub enum State {
+    /// Nothing, or a folder.
+    NoFile,
+    Link(PathBuf),
+    /// Its length, and what its bytes come to.
+    File(u64, u64),
+    /// Its length and time: too large to read, or it cannot be read.
+    Unread(u64, Option<SystemTime>),
+}
+
+impl State {
+    fn of(path: &Path) -> State {
+        let Ok(meta) = fs::symlink_metadata(path) else { return State::NoFile };
+        if meta.is_symlink() {
+            return fs::read_link(path).map_or(State::NoFile, State::Link);
+        }
+        if !meta.is_file() {
+            return State::NoFile;
+        }
+        match (meta.len() <= LARGEST).then(|| fs::read(path)) {
+            Some(Ok(bytes)) => State::bytes(&bytes),
+            _ => State::Unread(meta.len(), meta.modified().ok()),
+        }
+    }
+
+    fn bytes(bytes: &[u8]) -> State {
+        let mut hasher = DefaultHasher::new();
+        hasher.write(bytes);
+        State::File(bytes.len() as u64, hasher.finish())
+    }
 }
 
 /// Where a file's bytes are among the [`Copies`].
@@ -269,8 +306,26 @@ impl Touched {
     /// The change was made.
     pub fn keep(&self, change: Option<Change>) {
         if let Some(Change { turn, path, before }) = change {
-            lock(&turn.0).add(path, before);
+            let left = (Instant::now(), State::of(&path));
+            lock(&turn.0).add(path, before, left);
         }
+    }
+
+    /// Runs the person's hooks after a change or a turn: what they make of the files the turn changed is the turn's.
+    pub fn with_hooks<T>(&self, hooks: impl FnOnce() -> T) -> T {
+        let Some(project) = self.project() else { return hooks() };
+        // (Not of one that was something else before them: someone changed it.)
+        let left: Vec<_> =
+            lock(&project.turn.0).left.iter().map(|(path, (_, left))| (path.clone(), left.clone())).collect();
+        let as_left = in_parallel(&left, |(path, left)| State::of(path) == *left);
+        let done = hooks();
+        let at = Instant::now();
+        let now = in_parallel(&left, |(path, _)| State::of(path));
+        let mut record = lock(&project.turn.0);
+        for (((path, _), now), _) in left.into_iter().zip(now).zip(as_left).filter(|(_, as_left)| *as_left) {
+            record.leave(path, (at, now));
+        }
+        done
     }
 
     /// The project before `command` runs; none for one that only reads. Drop it when the command has ended.
@@ -284,7 +339,12 @@ impl Touched {
                 "what commands changed here: kleene keeps that in folders of up to {MOST_IN_GIT} files, \
                  {MOST_WALKED} outside Git, and not in your home folder"
             );
-            lock(&project.turn.0).add(project.base.clone(), project.before(Instant::now(), Was::Unkept(why)));
+            let now = Instant::now();
+            lock(&project.turn.0).add(
+                project.base.clone(),
+                project.before(now, Was::Unkept(why)),
+                (now, State::NoFile),
+            );
             return None;
         };
         let watch = Arc::new((project, look));
@@ -312,9 +372,17 @@ impl Drop for Watch {
 }
 
 impl Record {
-    fn add(&mut self, path: PathBuf, before: Before) {
+    fn add(&mut self, path: PathBuf, before: Before, left: (Instant, State)) {
+        self.leave(path.clone(), left);
         if self.files.get(&path).is_none_or(|known| before.at < known.at) {
             self.files.insert(path, before);
+        }
+    }
+
+    /// Of two looks at a file the later one counts.
+    fn leave(&mut self, path: PathBuf, left: (Instant, State)) {
+        if self.left.get(&path).is_none_or(|known| known.0 <= left.0) {
+            self.left.insert(path, left);
         }
     }
 }
@@ -744,11 +812,42 @@ impl Turn {
     /// Adds what a command changed up to now.
     fn settle(&self, (project, look): &(Project, Look)) {
         let changed = project.changed_since(look);
+        let at = Instant::now();
+        // (Also of one this command's look has no copy of: an earlier change of the turn may have one.)
+        let left = in_parallel(&changed, |(path, _)| State::of(path));
         let mut record = lock(&self.0);
-        for (path, before) in changed {
-            record.add(path, before);
+        for ((path, before), left) in changed.into_iter().zip(left) {
+            record.add(path, before, (at, left));
         }
     }
+}
+
+/// The files putting these turns back would overwrite or remove though they were changed after the turns did, and what
+/// they are now.
+pub fn changed_after(turns: &[Arc<Turn>]) -> Vec<(PathBuf, State)> {
+    let mut files: BTreeMap<PathBuf, (Before, (Instant, State))> = BTreeMap::new();
+    for turn in turns {
+        let running = lock(&turn.0).running.clone();
+        for watch in running {
+            turn.settle(&watch);
+        }
+        let record = lock(&turn.0);
+        for (path, before) in &record.files {
+            let Some(left) = record.left.get(path) else { continue };
+            match files.get_mut(path) {
+                Some((_, last)) if last.0 <= left.0 => *last = left.clone(),
+                Some(_) => {}
+                None => drop(files.insert(path.clone(), (before.clone(), left.clone()))),
+            }
+        }
+    }
+    let files: Vec<_> = files.into_iter().collect();
+    let now = in_parallel(&files, |(path, _)| State::of(path));
+    let changed = files.into_iter().zip(now).filter(|((_, (before, (_, left))), now)| {
+        // (With no file there now, nothing is lost.)
+        now != left && *now != State::NoFile && !before.is(now)
+    });
+    changed.map(|((path, _), now)| (path, now)).collect()
 }
 
 /// The files of these turns, the earliest first, as they were before the first that changed them.
@@ -802,6 +901,16 @@ pub fn listed(what: &[String]) -> String {
 }
 
 impl Before {
+    /// Whether a file that is `now` needs no putting back, or is never put back.
+    fn is(&self, now: &State) -> bool {
+        match &self.was {
+            Was::Unkept(_) | Was::NoFolder => true,
+            Was::Absent => *now == State::NoFile,
+            Was::Link(target) => matches!(now, State::Link(to) if to == target),
+            Was::File { copy, .. } => self.copies.read(*copy).is_ok_and(|bytes| State::bytes(&bytes) == *now),
+        }
+    }
+
     fn restore(&self, path: &Path) -> io::Result<()> {
         let gone = |done: io::Result<()>| match done {
             Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => Ok(()),
@@ -1089,6 +1198,55 @@ mod tests {
                 assert_eq!(fs::read(tmp.path().join(name)).unwrap(), b"mine", "{name}, git: {git}");
             }
         }
+    }
+
+    #[test]
+    fn a_file_changed_after_the_turn_is_known_and_one_left_as_the_turn_made_it_is_not() {
+        for git in [true, false] {
+            let (tmp, touched) = project(git, &[("a", b"a"), ("b", b"b"), ("c", b"c"), ("e", b"e"), ("f", b"f")]);
+            let file = |name: &str| tmp.path().canonicalize().unwrap().join(name);
+            let first = turn(&touched, tmp.path(), "for f in a b c d e f; do echo one > $f; done");
+            let second = turn(&touched, tmp.path(), "echo two > b");
+            let both = [first, second];
+            let changed = |turns: &[Arc<Turn>]| changed_after(turns).into_iter().map(|(p, _)| p).collect::<Vec<_>>();
+            assert!(changed(&both).is_empty(), "git: {git}");
+            assert_eq!(changed(&both[..1]), [file("b")], "the second turn's is not the first's");
+            // (Written anew with the same in it, put back by hand, and removed: nothing of these is lost.)
+            fs::write(file("a"), "one\n").unwrap();
+            fs::write(file("e"), "e").unwrap();
+            fs::remove_file(file("f")).unwrap();
+            assert!(changed(&both).is_empty(), "git: {git}");
+            fs::write(file("c"), "mine").unwrap();
+            fs::write(file("d"), "mine").unwrap();
+            assert_eq!(changed(&both), [file("c"), file("d")], "git: {git}");
+        }
+    }
+
+    #[test]
+    fn a_file_grown_too_large_to_copy_and_changed_again_is_as_the_turn_left_it() {
+        let (tmp, touched) = project(false, &[("a", b"a")]);
+        let grow = format!("head -c {} /dev/zero > a", LARGEST + 1);
+        let turns = [turn(&touched, tmp.path(), &grow), turn(&touched, tmp.path(), "echo more >> a")];
+        assert!(changed_after(&turns).is_empty());
+    }
+
+    #[test]
+    fn what_the_hooks_make_of_the_turns_files_is_the_turns_and_what_a_person_made_before_them_is_not() {
+        let (tmp, touched) = project(false, &[("a", b"a"), ("b", b"b")]);
+        let file = |name: &str| tmp.path().canonicalize().unwrap().join(name);
+        for name in ["a", "b"] {
+            let change = touched.before_change(&file(name));
+            fs::write(file(name), "new").unwrap();
+            touched.keep(change);
+        }
+        fs::write(file("b"), "mine").unwrap();
+        touched.with_hooks(|| {
+            for name in ["a", "b"] {
+                fs::write(file(name), "formatted").unwrap();
+            }
+        });
+        let changed: Vec<_> = changed_after(&[touched.take()]).into_iter().map(|(path, _)| path).collect();
+        assert_eq!(changed, [file("b")]);
     }
 
     #[test]

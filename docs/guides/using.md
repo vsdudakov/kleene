@@ -144,9 +144,10 @@ permissions. What to know of it:
   was, or whose filters (`.gitattributes`, line ends) the command changed; what is past 256 MB to copy before one command or 1 GB in a session; and every command's changes in a folder of
   more than 200,000 files (50,000 outside Git) or in your home folder. A file that a command moved into the project
   is left where it is, as it may be the only copy; so is one it unpacked or copied with an older time.
-- **A file you changed after the turn is put back as well**, over your change, when the turn had changed it. So is one
-  you, or an agent in the background, changed while a command of the turn was running: kleene cannot tell whose
-  change it was.
+- **A file changed after the turn did**, by you or by something else, is not lost without a word: kleene names it and
+  puts nothing back. The same `/rewind` again puts it back too, over that change.
+- A file you, or an agent in the background, changed while a command of the turn was running is put back with no
+  question: kleene cannot tell whose change it was.
 - A command still running is rewound as far as it got; what it changes later is not, and kleene says so.
 
 The files of a background agent's work are not rewound. The copies last as long as the session: a conversation taken

@@ -60,6 +60,17 @@ const MOST_SNIPPET: usize = 500;
 /// Where the keys of the search services are given: theirs are no command's and no server's to read.
 pub const KEY_VARIABLES: [&str; 2] = ["KLEENE_BRAVE_KEY", "KLEENE_TAVILY_KEY"];
 
+/// The tool of kleene's browser server a search in the person's Chrome is made with.
+pub const CHROME_SEARCH: &str = "browser__search";
+
+/// Where the agents search the web.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Search {
+    Service(SearchService),
+    /// In the person's Chrome, through kleene's extension ([`CHROME_SEARCH`]).
+    Chrome,
+}
+
 /// Who answers a search: a service the person has a key of, or a `SearXNG` instance at its address.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SearchService {
@@ -68,7 +79,7 @@ pub enum SearchService {
     Searxng(String),
 }
 
-/// `web_search`: offered only when the person named a service.
+/// `web_search` of a service the person named.
 pub struct WebSearch {
     service: SearchService,
     /// Where the service is asked.
@@ -136,16 +147,68 @@ impl WebSearch {
     }
 }
 
+/// `web_search`, whoever answers it.
+fn spec() -> Spec {
+    Spec {
+        name: "web_search".into(),
+        label: "WebSearch".into(),
+        description: "Search the web: titles, addresses and snippets. Read a page found with `fetch`.".into(),
+        parameters: object(json!({"query": {"type": "string"}}), &["query"]),
+        effect: Effect::Execute,
+        subject: Some("query".into()),
+    }
+}
+
+/// The results as the model reads them, numbered; `snippet` names the words of each.
+fn listed(results: &Value, snippet: &str) -> Outcome {
+    let found: Vec<String> = results
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|r| !text(r, "url").is_empty())
+        .take(MOST_RESULTS)
+        .enumerate()
+        .map(|(i, r)| {
+            let line = |key: &str| text(r, key).split_whitespace().collect::<Vec<_>>().join(" ");
+            let snippet: String = line(snippet).chars().take(MOST_SNIPPET).collect();
+            format!("{}. {}\n   {}\n   {snippet}", i + 1, line("title"), line("url")).trim_end().to_string()
+        })
+        .collect();
+    let view = match found.len() {
+        0 => return Outcome::done("Nothing found.", View::Summary("Nothing found".into())),
+        1 => "1 result".to_string(),
+        n => format!("{n} results"),
+    };
+    Outcome::done(found.join("\n"), View::Summary(view))
+}
+
+/// `web_search` in the person's Chrome, through the tool of kleene's browser server.
+pub struct ChromeSearch(pub Box<dyn Tool>);
+
+impl Tool for ChromeSearch {
+    fn spec(&self) -> Spec {
+        spec()
+    }
+
+    fn call(&mut self, args: &Value, place: &Place, frontend: &dyn Frontend) -> Outcome {
+        let query = text(args, "query").trim();
+        if query.is_empty() {
+            return Outcome::failed("Give `query`.");
+        }
+        let said = self.0.call(&json!({"query": query}), place, frontend);
+        if !said.ok {
+            return Outcome::failed(format!("The search failed: {}", said.for_model));
+        }
+        match serde_json::from_str::<Value>(&said.for_model) {
+            Ok(answer) => listed(&answer["results"], "content"),
+            Err(e) => Outcome::failed(format!("The search failed: the answer is not JSON ({e})")),
+        }
+    }
+}
+
 impl Tool for WebSearch {
     fn spec(&self) -> Spec {
-        Spec {
-            name: "web_search".into(),
-            label: "WebSearch".into(),
-            description: "Search the web: titles, addresses and snippets. Read a page found with `fetch`.".into(),
-            parameters: object(json!({"query": {"type": "string"}}), &["query"]),
-            effect: Effect::Execute,
-            subject: Some("query".into()),
-        }
+        spec()
     }
 
     fn call(&mut self, args: &Value, place: &Place, _: &dyn Frontend) -> Outcome {
@@ -162,25 +225,7 @@ impl Tool for WebSearch {
             SearchService::Brave(_) => (&answer["web"]["results"], "description"),
             SearchService::Tavily(_) | SearchService::Searxng(_) => (&answer["results"], "content"),
         };
-        let found: Vec<String> = results
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|r| !text(r, "url").is_empty())
-            .take(MOST_RESULTS)
-            .enumerate()
-            .map(|(i, r)| {
-                let line = |key: &str| text(r, key).split_whitespace().collect::<Vec<_>>().join(" ");
-                let snippet: String = line(snippet).chars().take(MOST_SNIPPET).collect();
-                format!("{}. {}\n   {}\n   {snippet}", i + 1, line("title"), line("url")).trim_end().to_string()
-            })
-            .collect();
-        let view = match found.len() {
-            0 => return Outcome::done("Nothing found.", View::Summary("Nothing found".into())),
-            1 => "1 result".to_string(),
-            n => format!("{n} results"),
-        };
-        Outcome::done(found.join("\n"), View::Summary(view))
+        listed(results, snippet)
     }
 }
 
@@ -246,7 +291,12 @@ mod tests {
             SearchService::Searxng(_) => WebSearch::new(SearchService::Searxng(format!("{base}/"))),
             keyed => WebSearch { address: format!("{base}/search"), ..WebSearch::new(keyed) },
         };
-        let place = Place {
+        let outcome = tool.call(&json!({"query": "rust vec & co"}), &place(), &crate::frontend::Nobody);
+        (outcome, server.join().unwrap())
+    }
+
+    fn place() -> Place {
+        Place {
             root: ".".into(),
             interrupt: crate::Interrupt::default(),
             budget: crate::budget::Budget::default(),
@@ -254,9 +304,7 @@ mod tests {
             effort: crate::model::Effort::Low,
             request: String::new(),
             background: None,
-        };
-        let outcome = tool.call(&json!({"query": "rust vec & co"}), &place, &crate::frontend::Nobody);
-        (outcome, server.join().unwrap())
+        }
     }
 
     fn key() -> Key {
@@ -296,6 +344,33 @@ mod tests {
             assert_eq!(outcome.view, View::Summary("2 results".into()));
             assert!(asked.starts_with(line) && asked.contains(header) && asked.ends_with(end), "{asked}");
         }
+    }
+
+    #[test]
+    fn a_search_in_chrome_is_the_same_tool_and_says_what_the_browser_said_when_it_fails() {
+        struct Browser;
+        impl Tool for Browser {
+            fn spec(&self) -> Spec {
+                Spec { name: CHROME_SEARCH.into(), ..super::spec() }
+            }
+            fn call(&mut self, args: &Value, _: &Place, _: &dyn Frontend) -> Outcome {
+                match text(args, "query") {
+                    "rust" => {
+                        let found =
+                            r#"{"results": [{"title": "Rust", "url": "https://r.example", "content": "fast"}]}"#;
+                        Outcome::done(found, View::Lines(Vec::new()))
+                    }
+                    _ => Outcome::failed("Chrome is not connected"),
+                }
+            }
+        }
+        let mut tool = ChromeSearch(Box::new(Browser));
+        assert_eq!(tool.spec().name, "web_search");
+        let found = tool.call(&json!({"query": " rust "}), &place(), &crate::frontend::Nobody);
+        assert_eq!(found.for_model, "1. Rust\n   https://r.example\n   fast");
+        assert_eq!(found.view, View::Summary("1 result".into()));
+        let failed = tool.call(&json!({"query": "else"}), &place(), &crate::frontend::Nobody);
+        assert!(!failed.ok && failed.for_model.contains("Chrome is not connected"), "{failed:?}");
     }
 
     #[test]

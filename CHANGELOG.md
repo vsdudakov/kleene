@@ -16,11 +16,16 @@ What changed for someone who uses kleene. Versions follow [semantic versioning](
   the input shows that agent.
 - **Ctrl+C interrupts first**: with nothing at work it clears the text, then exits.
 - **A turn has no limit of steps**: it no longer stops after 150 model calls.
+- **`/rewind` no longer overwrites your own changes without a word**: a file changed after the turn did is named, and
+  nothing is put back until you ask the same again.
 - **`/rewind` puts back what a shell command changed**, made, removed or renamed, with its permissions; until now only
   what kleene's own tools changed. What it could not keep (a file over 10 MB that Git does not have, one moved in from
   elsewhere) it names. Commits and branches stay as they are, and what Git ignores is not looked at.
-- **The agent searches the web** (`web_search`) through Brave Search, Tavily or a SearXNG instance, when `search` in
-  your settings or `KLEENE_SEARCH` names one.
+- **The agent searches the web** (`web_search`): through your Chrome, with no key, once `kleene browser install` was run;
+  or through Brave Search, Tavily or a SearXNG instance, when `search` in your settings or `KLEENE_SEARCH` names one.
+  `"search": "off"` turns it off.
+- **Several Chrome profiles at once**: give each a name in kleene's extension, and say which to work in. Until now the
+  one connected last was used. Run `kleene browser install` and press ↻ on the extension's card.
 - **A reply cut off at the token limit no longer ends the turn as done**: the model goes on from where it stopped, a
   call cut inside its arguments is never run, and after four cuts running the turn says the answer is not whole.
 - **A model of `auto` that fails at the work gives way to the next stronger one** in the next turn, until the work is

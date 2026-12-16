@@ -15,13 +15,17 @@ use std::io::Write;
 use std::net::{TcpListener, TcpStream};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tungstenite::{Message, WebSocket};
 
 /// The ports the extension looks for kleene on.
 pub const PORTS: std::ops::Range<u16> = 18760..18770;
 /// The extension's id, fixed by the public key in its manifest.
 pub const EXTENSION_ID: &str = "jabbdhnnjliklkdnbkiedhmdfpjhgpjd";
+/// How long after its start kleene waits for the extension before a search fails: it looks for kleene every 30 s.
+const LOOKED_FOR: Duration = Duration::from_secs(35);
+/// How long a new connection has to say which profile it is; an older extension never does.
+const INTRODUCED: Duration = Duration::from_secs(2);
 /// How long a call waits for the browser.
 const CALL_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -153,12 +157,80 @@ const TOOLS: &[Tool] = &[
         required: &["tab"],
         reads: false,
     },
+    // (The core's `web_search` is made of it; the model is not offered it by this name.)
+    Tool {
+        name: "search",
+        description: "Search the web: titles, addresses and snippets.",
+        properties: || json!({"query": {"type": "string"}}),
+        required: &["query"],
+        reads: false,
+    },
 ];
 
-/// The extension's connection, the newest one: calls go to it, its answers come back through `answers`.
+/// The extension's connections, one for each Chrome profile it is in: calls go to one, the answers of all come back
+/// through `answers`.
 #[derive(Clone, Default)]
 struct Link {
-    socket: Arc<Mutex<Option<WebSocket<TcpStream>>>>,
+    profiles: Arc<Mutex<Vec<Profile>>>,
+}
+
+type Socket = Arc<Mutex<WebSocket<TcpStream>>>;
+
+/// A Chrome profile at the other end of a connection.
+#[derive(Clone)]
+struct Profile {
+    /// What tells the extension of one profile from another's; none until it has said so, and in an older extension.
+    id: Option<String>,
+    /// The name the person gave it in the extension; empty when they gave none.
+    name: String,
+    /// When it connected; none once it said which profile it is.
+    new: Option<Instant>,
+    socket: Socket,
+}
+
+impl Link {
+    fn profiles(&self) -> std::sync::MutexGuard<'_, Vec<Profile>> {
+        self.profiles.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn drop_one(&self, socket: &Socket) {
+        self.profiles().retain(|p| !Arc::ptr_eq(&p.socket, socket));
+    }
+
+    /// The profile at the other end of `socket` says which it is; its connection before this one is over.
+    fn named(&self, socket: &Socket, hello: &Value) {
+        let id = hello["id"].as_str().map(String::from);
+        let mut profiles = self.profiles();
+        // (A connection that is over may still have said something.)
+        if !profiles.iter().any(|p| Arc::ptr_eq(&p.socket, socket)) {
+            return;
+        }
+        profiles.retain(|p| Arc::ptr_eq(&p.socket, socket) || id.is_none() || p.id != id);
+        if let Some(profile) = profiles.iter_mut().find(|p| Arc::ptr_eq(&p.socket, socket)) {
+            (profile.id, profile.new) = (id, None);
+            profile.name = hello["profile"].as_str().unwrap_or_default().trim().chars().take(40).collect();
+        }
+    }
+
+    fn holds(&self, socket: &Socket) -> bool {
+        self.profiles().iter().any(|p| Arc::ptr_eq(&p.socket, socket))
+    }
+
+    /// The profiles connected, by name. One that has just connected is waited for to say which it is: a call must not
+    /// go to it for another.
+    fn connected(&self) -> Vec<Profile> {
+        let unsaid = |p: &Profile| p.new.is_some_and(|since| since.elapsed() < INTRODUCED);
+        let mut all = loop {
+            let profiles = self.profiles();
+            if !profiles.iter().any(unsaid) {
+                break profiles.clone();
+            }
+            drop(profiles);
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        all.sort_by_key(|p| p.name.to_lowercase());
+        all
+    }
 }
 
 /// Listens on the first free port of [`PORTS`]; `None` when every one is taken.
@@ -171,7 +243,7 @@ fn trusted(origin: Option<&str>, extension: &str) -> bool {
     origin.is_some_and(|o| o.trim_end_matches('/') == format!("chrome-extension://{extension}"))
 }
 
-/// Takes the extension's connections as they come, the newest in `link`, and reads what each sends:
+/// Takes the extension's connections as they come into `link`, and reads what each sends:
 /// answers go to `answers`, keep-alive pings are dropped.
 fn accept(listener: &TcpListener, link: &Link, answers: &Sender<Value>, extension: &str) {
     for mut stream in listener.incoming().flatten() {
@@ -200,11 +272,18 @@ fn accept(listener: &TcpListener, link: &Link, answers: &Sender<Value>, extensio
         };
         let Ok(socket) = tungstenite::accept_hdr(stream, check) else { continue };
         let _ = socket.get_ref().set_read_timeout(Some(Duration::from_millis(50)));
-        if let Ok(mut held) = link.socket.lock() {
-            *held = Some(socket);
-        }
+        let socket: Socket = Arc::new(Mutex::new(socket));
+        link.profiles().push(Profile {
+            id: None,
+            name: String::new(),
+            new: Some(Instant::now()),
+            socket: Arc::clone(&socket),
+        });
         let (link, answers) = (link.clone(), answers.clone());
-        std::thread::spawn(move || read(&link, &answers));
+        std::thread::spawn(move || {
+            read(&link, &socket, &answers);
+            link.drop_one(&socket);
+        });
     }
 }
 
@@ -230,12 +309,11 @@ fn upgrade(stream: &TcpStream) -> bool {
     String::from_utf8_lossy(&head[..seen]).to_ascii_lowercase().contains("upgrade: websocket")
 }
 
-/// Reads the current connection until it closes.
-fn read(link: &Link, answers: &Sender<Value>) {
-    loop {
+/// Reads a connection until it closes, or the same profile has connected anew.
+fn read(link: &Link, socket: &Socket, answers: &Sender<Value>) {
+    while link.holds(socket) {
         let message = {
-            let Ok(mut held) = link.socket.lock() else { return };
-            let Some(socket) = held.as_mut() else { return };
+            let Ok(mut socket) = socket.lock() else { return };
             match socket.read() {
                 Ok(message) => Some(message),
                 Err(tungstenite::Error::Io(e))
@@ -243,17 +321,15 @@ fn read(link: &Link, answers: &Sender<Value>) {
                 {
                     None
                 }
-                Err(_) => {
-                    *held = None;
-                    return;
-                }
+                Err(_) => return,
             }
         };
         match message {
             Some(Message::Text(text)) => {
-                if let Ok(value) = serde_json::from_str::<Value>(&text)
-                    && value.get("id").is_some()
-                {
+                let Ok(value) = serde_json::from_str::<Value>(&text) else { continue };
+                if value["type"] == "hello" {
+                    link.named(socket, &value);
+                } else if value.get("id").is_some() {
                     let _ = answers.send(value);
                 }
             }
@@ -270,6 +346,10 @@ struct Bridge {
     port: Option<u16>,
     next: u64,
     shots: std::path::PathBuf,
+    /// Until when the extension may still be on its way.
+    looked_for: Instant,
+    /// The profile the person's settings name, for a call that names none.
+    usual: Option<String>,
 }
 
 /// How to reach the extension's folder in the window that chooses it: it is under a folder whose name starts with
@@ -282,27 +362,94 @@ const HIDDEN: &str = if cfg!(target_os = "macos") {
     "(The folder is hidden: in that window press Ctrl+L and paste the path, or Ctrl+H to show hidden folders.)"
 };
 
+/// A profile as the model and the person are told of it.
+fn called(profile: &Profile) -> String {
+    if profile.name.is_empty() { "(no name)".into() } else { format!("`{}`", profile.name) }
+}
+
 impl Bridge {
-    /// Asks the extension to run `tool`; its text, or why there is none.
+    /// Searches the web for what `args` ask: in the usual profile, else the first by name.
+    fn search(&mut self, args: &Value) -> Result<String, String> {
+        let here = |bridge: &Bridge| match &bridge.usual {
+            Some(usual) => bridge.profile(Some(usual)).is_ok(),
+            None => !bridge.link.profiles().is_empty(),
+        };
+        while self.port.is_some() && !here(self) && Instant::now() < self.looked_for {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let profile = match (&self.usual, self.link.connected().into_iter().next()) {
+            (None, Some(first)) => first,
+            (usual, _) => self.profile(usual.as_deref())?,
+        };
+        self.ask(&profile, "search", args).map_err(|why| {
+            if why.starts_with("no browser tool") {
+                "kleene's extension in Chrome is older than this kleene: run `kleene browser install`, then press ↻ on \
+                 its card in chrome://extensions."
+                    .into()
+            } else {
+                why
+            }
+        })
+    }
+
+    /// Runs `tool` in the profile `args` name, else the usual one, else the only one there is; its text, or why there
+    /// is none. With several and none named, `tabs` lists those of each.
     fn call(&mut self, tool: &str, args: &Value) -> Result<String, String> {
+        let named = args["profile"].as_str().map(str::trim).filter(|name| !name.is_empty());
+        let all = self.link.connected();
+        if tool == "tabs" && named.is_none() && all.len() > 1 {
+            let of_each = all.iter().map(|profile| {
+                let tabs = self.ask(profile, tool, args).unwrap_or_else(|why| why);
+                format!("Profile {}:\n{tabs}", called(profile))
+            });
+            return Ok(of_each.collect::<Vec<_>>().join("\n\n"));
+        }
+        let profile = self.profile(named.or(self.usual.as_deref()))?;
+        self.ask(&profile, tool, args)
+    }
+
+    /// The profile called `name`, else the only one connected. (With several none is chosen for the model: each is
+    /// signed in as someone else.)
+    fn profile(&self, name: Option<&str>) -> Result<Profile, String> {
+        let mut all = self.link.connected();
+        if all.is_empty() {
+            return Err(match self.port {
+                Some(_) => format!(
+                    "Chrome is not connected: kleene's extension is not loaded or not running. In Chrome: chrome://extensions → Developer mode → Load unpacked → {} (`kleene browser install` writes it there).",
+                    extension_dir().display()
+                ),
+                None => format!(
+                    "every port from {} to {} is taken: too many kleenes are running",
+                    PORTS.start,
+                    PORTS.end - 1
+                ),
+            });
+        }
+        let there = all.iter().map(called).collect::<Vec<_>>().join(", ");
+        if let Some(name) = name {
+            all.retain(|p| p.name.to_lowercase() == name.to_lowercase());
+        }
+        match (all.len(), name) {
+            (1, _) => Ok(all.remove(0)),
+            (0, Some(name)) => Err(format!("No Chrome profile `{name}` is connected; there are: {there}.")),
+            (_, Some(name)) => Err(format!(
+                "Several Chrome profiles are called `{name}`: the person gives each a name of its own in the window of \
+                 kleene's extension."
+            )),
+            (_, None) => Err(format!(
+                "Several Chrome profiles are connected: give `profile`, one of: {there}. (The person names each in the \
+                 window of kleene's extension there.)"
+            )),
+        }
+    }
+
+    /// Asks the extension in `profile` to run `tool`.
+    fn ask(&mut self, profile: &Profile, tool: &str, args: &Value) -> Result<String, String> {
         self.next += 1;
         let id = self.next;
         let request = json!({"id": id, "tool": tool, "args": args}).to_string();
         {
-            let mut held = self.link.socket.lock().map_err(|_| "the connection broke")?;
-            let Some(socket) = held.as_mut() else {
-                return Err(match self.port {
-                    Some(_) => format!(
-                        "Chrome is not connected: kleene's extension is not loaded or not running. In Chrome: chrome://extensions → Developer mode → Load unpacked → {} (`kleene browser install` writes it there).",
-                        extension_dir().display()
-                    ),
-                    None => format!(
-                        "every port from {} to {} is taken: too many kleenes are running",
-                        PORTS.start,
-                        PORTS.end - 1
-                    ),
-                });
-            };
+            let mut socket = profile.socket.lock().map_err(|_| "the connection broke")?;
             socket.send(Message::text(request)).map_err(|e| format!("could not reach Chrome: {e}"))?;
         }
         loop {
@@ -352,7 +499,7 @@ pub struct Browser {
 
 impl Browser {
     /// Listens on the first free port of [`PORTS`] for the extension.
-    pub fn start() -> Browser {
+    pub fn start(usual: Option<String>) -> Browser {
         let link = Link::default();
         let (send, answers) = mpsc::channel();
         let port = listen().map(|(listener, port)| {
@@ -361,13 +508,22 @@ impl Browser {
             port
         });
         let shots = std::env::temp_dir().join("kleene-browser");
-        Browser { bridge: Bridge { link, answers, port, next: 0, shots } }
+        Browser {
+            bridge: Bridge { link, answers, port, next: 0, shots, looked_for: Instant::now() + LOOKED_FOR, usual },
+        }
     }
+}
+
+/// A tool's arguments, with the profile it works in.
+fn in_profile(mut properties: Value) -> Value {
+    properties["profile"] = json!({"type": "string", "description":
+        "The Chrome profile to work in, by its name; needed only when several are connected (`tabs` lists them)."});
+    properties
 }
 
 /// Answers MCP requests from `input` on `output` until `input` ends: the browser's tools, each call sent to Chrome.
 pub fn serve(input: impl std::io::BufRead, mut output: impl Write) -> std::io::Result<()> {
-    let mut browser = Browser::start();
+    let mut browser = Browser::start(crate::settings::browser_profile());
     for line in input.lines() {
         let Ok(request) = serde_json::from_str::<Value>(&line?) else { continue };
         let Some(id) = request.get("id").cloned() else { continue };
@@ -377,13 +533,18 @@ pub fn serve(input: impl std::io::BufRead, mut output: impl Write) -> std::io::R
             "tools/list" => json!({"tools": TOOLS.iter().map(|t| json!({
                 "name": t.name,
                 "description": t.description,
-                "inputSchema": {"type": "object", "properties": (t.properties)(), "required": t.required},
+                "inputSchema": {"type": "object", "properties": in_profile((t.properties)()), "required": t.required},
                 "annotations": {"readOnlyHint": t.reads},
             })).collect::<Vec<_>>()}),
             "tools/call" => {
                 let tool = request["params"]["name"].as_str().unwrap_or_default();
                 let args = request["params"]["arguments"].clone();
-                match TOOLS.iter().find(|t| t.name == tool).map(|_| browser.bridge.call(tool, &args)) {
+                let bridge = &mut browser.bridge;
+                let ran = TOOLS.iter().find(|t| t.name == tool).map(|_| match tool {
+                    "search" => bridge.search(&args),
+                    _ => bridge.call(tool, &args),
+                });
+                match ran {
                     Some(Ok(text)) => json!({"content": [{"type": "text", "text": text}]}),
                     Some(Err(why)) => json!({"content": [{"type": "text", "text": why}], "isError": true}),
                     None => {
@@ -404,6 +565,7 @@ const EXTENSION: &[(&str, &[u8])] = &[
     ("manifest.json", include_bytes!("../../../extension/manifest.json")),
     ("background.js", include_bytes!("../../../extension/background.js")),
     ("page.js", include_bytes!("../../../extension/page.js")),
+    ("search.js", include_bytes!("../../../extension/search.js")),
     ("popup.html", include_bytes!("../../../extension/popup.html")),
     ("popup.js", include_bytes!("../../../extension/popup.js")),
     ("README.md", include_bytes!("../../../extension/README.md")),
@@ -527,22 +689,42 @@ mod tests {
         let mut answer = String::new();
         std::io::Read::read_to_string(&mut probe, &mut answer).unwrap();
         assert!(answer.starts_with("HTTP/1.1 204"), "{answer}");
-        let mut chrome = extension(port, "chrome-extension://kleenetest").expect("the extension connects");
         let shots = tempfile::tempdir().unwrap();
-        let mut browser =
-            Browser { bridge: Bridge { link, answers, port: Some(port), next: 0, shots: shots.path().into() } };
+        let mut browser = Browser {
+            bridge: Bridge {
+                link,
+                answers,
+                port: Some(port),
+                next: 0,
+                shots: shots.path().into(),
+                looked_for: Instant::now() + LOOKED_FOR,
+                usual: None,
+            },
+        };
         let chrome_side = std::thread::spawn(move || {
-            for _ in 0..2 {
+            // (It looks for kleene only now and then: a search waits for it.)
+            std::thread::sleep(Duration::from_millis(300));
+            let mut chrome = extension(port, "chrome-extension://kleenetest").expect("the extension connects");
+            for _ in 0..4 {
                 let Message::Text(text) = chrome.read().unwrap() else { panic!("a call") };
                 let call: Value = serde_json::from_str(&text).unwrap();
                 let result = match call["tool"].as_str().unwrap() {
+                    "search" if call["args"]["query"] == "old" => {
+                        let reply = json!({"id": call["id"], "error": "no browser tool search"});
+                        chrome.send(Message::text(reply.to_string())).unwrap();
+                        continue;
+                    }
+                    "search" => json!({"results": [{"title": "T", "url": "https://t.example", "content": "c"}]}),
                     "tabs" => json!("[1] Example — https://example.com (active)"),
                     _ => json!({"image": "data:image/png;base64,iVBORw0KGgo="}),
                 };
                 chrome.send(Message::text(json!({"id": call["id"], "result": result}).to_string())).unwrap();
             }
         });
-        std::thread::sleep(Duration::from_millis(100));
+        let found = browser.bridge.search(&json!({"query": "new"})).unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&found).unwrap()["results"][0]["url"], "https://t.example");
+        let old = browser.bridge.search(&json!({"query": "old"})).unwrap_err();
+        assert!(old.contains("kleene browser install"), "{old}");
         let listed = browser.bridge.call("tabs", &json!({})).unwrap();
         assert_eq!(listed, "[1] Example — https://example.com (active)");
         let shot = browser.bridge.call("screenshot", &json!({"tab": 1})).unwrap();
@@ -551,13 +733,85 @@ mod tests {
     }
 
     #[test]
+    fn each_chrome_profile_is_worked_in_by_its_name() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let link = Link::default();
+        let (send, answers) = mpsc::channel();
+        {
+            let link = link.clone();
+            std::thread::spawn(move || accept(&listener, &link, &send, "kleenetest"));
+        }
+        // (Each answers with its own name, until the test ends.)
+        let connect = |id: &str, name: &str| {
+            let mut chrome = extension(port, "chrome-extension://kleenetest").unwrap();
+            chrome.send(Message::text(json!({"type": "hello", "id": id, "profile": name}).to_string())).unwrap();
+            let name = name.to_string();
+            std::thread::spawn(move || {
+                while let Ok(Message::Text(text)) = chrome.read() {
+                    let call: Value = serde_json::from_str(&text).unwrap();
+                    let reply = json!({"id": call["id"], "result": format!("in {name}")}).to_string();
+                    chrome.send(Message::text(reply)).unwrap();
+                }
+            });
+        };
+        let until = |names: &[&str]| {
+            let end = Instant::now() + Duration::from_secs(10);
+            while link.connected().iter().map(|p| p.name.clone()).collect::<Vec<_>>() != names {
+                assert!(Instant::now() < end, "never {names:?}");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        let shots = std::env::temp_dir();
+        let looked_for = Instant::now();
+        let mut bridge =
+            Bridge { link: link.clone(), answers, port: Some(port), next: 0, shots, looked_for, usual: None };
+        connect("1", "Work");
+        until(&["Work"]);
+        assert_eq!(bridge.call("read", &json!({"tab": 1})).unwrap(), "in Work", "the only one needs no name");
+        connect("2", "home");
+        until(&["home", "Work"]);
+        assert_eq!(bridge.call("read", &json!({"tab": 1, "profile": "work"})).unwrap(), "in Work");
+        assert_eq!(bridge.call("read", &json!({"tab": 1, "profile": "home"})).unwrap(), "in home");
+        let why = bridge.call("read", &json!({"tab": 1})).unwrap_err();
+        assert!(why.contains("`home`, `Work`"), "{why}");
+        assert!(bridge.call("read", &json!({"tab": 1, "profile": "x"})).unwrap_err().contains("No Chrome profile `x`"));
+        let tabs = bridge.call("tabs", &json!({})).unwrap();
+        assert_eq!(tabs, "Profile `home`:\nin home\n\nProfile `Work`:\nin Work");
+        assert_eq!(bridge.search(&json!({"query": "a"})).unwrap(), "in home", "the first by name");
+        bridge.usual = Some("work".into());
+        assert_eq!(bridge.search(&json!({"query": "a"})).unwrap(), "in Work");
+        assert_eq!(bridge.call("read", &json!({"tab": 1})).unwrap(), "in Work");
+        // (The same profile connects again, under another name: its connection before is over.)
+        connect("2", "private");
+        until(&["private", "Work"]);
+        // (One that says nothing, as an older extension, is there with no name.)
+        let _old = extension(port, "chrome-extension://kleenetest").unwrap();
+        until(&["", "private", "Work"]);
+        // (What a connection that is over said last changes nothing.)
+        let over = link.connected().remove(0).socket;
+        link.drop_one(&over);
+        link.named(&over, &json!({"type": "hello", "id": "1", "profile": "Work"}));
+        until(&["private", "Work"]);
+    }
+
+    #[test]
     fn without_chrome_a_call_says_how_to_load_the_extension() {
         let (_, answers) = mpsc::channel();
         let mut browser = Browser {
-            bridge: Bridge { link: Link::default(), answers, port: Some(18760), next: 0, shots: std::env::temp_dir() },
+            bridge: Bridge {
+                link: Link::default(),
+                answers,
+                port: Some(18760),
+                next: 0,
+                shots: std::env::temp_dir(),
+                looked_for: Instant::now(),
+                usual: None,
+            },
         };
         let why = browser.bridge.call("tabs", &json!({})).unwrap_err();
         assert!(why.contains("Load unpacked"), "{why}");
+        assert!(browser.bridge.search(&json!({"query": "a"})).unwrap_err().contains("Load unpacked"));
     }
 
     #[test]

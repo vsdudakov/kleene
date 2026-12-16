@@ -57,3 +57,25 @@ Clicks and typing are DOM events from a content script, not the debugger: a page
 ignore them. `javascript` runs in the page's own world, and a strict content security policy may forbid it.
 
 `KLEENE_NO_BROWSER=1` turns the browser off.
+
+## Several Chrome profiles
+
+An extension belongs to one Chrome profile. Load kleene's in each profile you want it in, click its icon there and give
+the profile a name: `work`, `personal`. kleene is connected to all of them at once, and you say which to work in:
+"open the board in my work profile".
+
+- With one profile connected no name is needed. With several, kleene works only in one that is named, as each is signed
+  in as someone else.
+- `"browser_profile": "work"` in your settings (or `KLEENE_BROWSER_PROFILE`) is the one used when none is named.
+
+## Searching the web
+
+Once you ran `kleene browser install`, and named no [search service](configuration.md), the agent's `web_search` goes
+through your Chrome: it opens DuckDuckGo (Google, when that gives no results) in a tab behind yours, reads the results
+and closes it. No key is needed. What to know of it:
+
+- The search is made as you: it is in the browser's history, and an engine may ask whether a person is searching. Then
+  the search fails, and says so.
+- With several profiles it is made in `browser_profile`, else in the first by name.
+- `"search": "off"` in your settings turns it off; `"search": "chrome"` turns it on where the extension was loaded from
+  a release's zip.

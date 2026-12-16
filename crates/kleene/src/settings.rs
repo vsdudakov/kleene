@@ -4,7 +4,7 @@
 
 use kleene_core::events::Mode;
 use kleene_core::model::{Effort, Key};
-use kleene_core::tools::web::SearchService;
+use kleene_core::tools::web::{Search, SearchService};
 use std::path::{Path, PathBuf};
 
 pub const DEFAULT_BASE_URL: &str = "http://127.0.0.1:18000/v1";
@@ -113,7 +113,7 @@ pub fn setup(choices: &Choices) -> kleene_core::chat::Setup {
     if variable("NO_ART").is_none_or(|v| v != "1") {
         servers.push(own("art", &["art", "mcp"], 3600));
     }
-    if variable("NO_BROWSER").is_none_or(|v| v != "1") {
+    if browser_on() {
         servers.push(own("browser", &["browser", "mcp"], 120));
     }
     kleene_core::chat::Setup {
@@ -161,34 +161,61 @@ pub fn model_named(choices: &Choices) -> bool {
     given(choices.model.clone()) || given(variable("MODEL")) || named(&files(&choices.root), "model").is_some()
 }
 
-/// Who answers web searches, none unless the person says: `KLEENE_SEARCH`, else `"search"` of their settings:
+/// Whether kleene has the person's Chrome.
+fn browser_on() -> bool {
+    variable("NO_BROWSER").is_none_or(|v| v != "1")
+}
+
+/// The Chrome profile kleene works in when several are connected and none is named: `KLEENE_BROWSER_PROFILE`, else
+/// `"browser_profile"` of the person's settings. (Not a project's: each profile is signed in as someone.)
+pub fn browser_profile() -> Option<String> {
+    let own = [config_dir().join("settings.json")];
+    let name = variable("BROWSER_PROFILE").or_else(|| named(&own, "browser_profile"))?;
+    Some(name.trim().to_string()).filter(|name| !name.is_empty())
+}
+
+/// Where the web is searched: `KLEENE_SEARCH`, else `"search"` of the person's settings: `chrome`, `off`,
 /// `brave`, `tavily` (each with its key in `KLEENE_BRAVE_KEY` or `KLEENE_TAVILY_KEY`, else under that name in
 /// `keys.json`) or the address of a `SearXNG` instance. A project's settings are not asked: what is searched for
-/// goes there.
-pub fn search() -> Result<Option<SearchService>, String> {
+/// goes there. With none named it is their Chrome, once kleene's extension was installed for it.
+pub fn search() -> Result<Option<Search>, String> {
     let own = [config_dir().join("settings.json")];
     let named = variable("SEARCH").filter(|s| !s.trim().is_empty()).or_else(|| named(&own, "search"));
-    search_service(named.as_deref(), |service| {
+    let extension = browser_on().then(|| crate::browser::extension_dir().join("manifest.json").is_file());
+    search_by(named.as_deref(), extension, |service| {
         let variable = std::env::var(format!("KLEENE_{}_KEY", service.to_uppercase())).ok();
         variable.as_deref().and_then(Key::of).or_else(|| kept_key(&keys_file(), service))
     })
 }
 
-fn search_service(named: Option<&str>, key: impl Fn(&str) -> Option<Key>) -> Result<Option<SearchService>, String> {
-    let Some(named) = named.map(str::trim) else { return Ok(None) };
+/// `extension`: whether kleene's extension was installed; none when the browser is turned off.
+fn search_by(
+    named: Option<&str>,
+    extension: Option<bool>,
+    key: impl Fn(&str) -> Option<Key>,
+) -> Result<Option<Search>, String> {
+    let Some(named) = named.map(str::trim) else {
+        return Ok((extension == Some(true)).then_some(Search::Chrome));
+    };
     let keyed = |service: &str, of: fn(Key) -> SearchService| {
         let upper = service.to_uppercase();
         let none =
             format!("Web search is off: no key for {service} (KLEENE_{upper}_KEY, or \"{service}\" in keys.json).");
-        key(service).map(of).map(Some).ok_or(none)
+        key(service).map(of).map(Search::Service).map(Some).ok_or(none)
     };
     match named {
+        "off" => Ok(None),
+        "chrome" if extension.is_some() => Ok(Some(Search::Chrome)),
+        "chrome" => Err("Web search is off: it is to go through Chrome, which KLEENE_NO_BROWSER=1 turns off.".into()),
         "brave" => keyed("brave", SearchService::Brave),
         "tavily" => keyed("tavily", SearchService::Tavily),
         url if url.starts_with("http://") || url.starts_with("https://") => {
-            Ok(Some(SearchService::Searxng(url.into())))
+            Ok(Some(Search::Service(SearchService::Searxng(url.into()))))
         }
-        _ => Err("Web search is off: `search` is `brave`, `tavily` or a SearXNG instance's address.".into()),
+        _ => {
+            Err("Web search is off: `search` is `chrome`, `brave`, `tavily`, a SearXNG instance's address or `off`."
+                .into())
+        }
     }
 }
 
@@ -607,12 +634,19 @@ mod tests {
     #[test]
     fn web_search_is_on_only_with_a_service_it_can_use() {
         let key = |service: &str| (service == "brave").then(|| Key("k".into()));
-        assert_eq!(search_service(None, key), Ok(None));
-        assert_eq!(search_service(Some(" brave "), key), Ok(Some(SearchService::Brave(Key("k".into())))));
+        let search_service = |named| search_by(named, Some(true), key);
+        let service = |service| Ok(Some(Search::Service(service)));
+        assert_eq!(search_service(Some(" brave ")), service(SearchService::Brave(Key("k".into()))));
         let url = "http://127.0.0.1:8888";
-        assert_eq!(search_service(Some(url), key), Ok(Some(SearchService::Searxng(url.into()))));
-        assert!(search_service(Some("tavily"), key).unwrap_err().contains("KLEENE_TAVILY_KEY"));
-        assert!(search_service(Some("google"), key).is_err());
+        assert_eq!(search_service(Some(url)), service(SearchService::Searxng(url.into())));
+        assert!(search_service(Some("tavily")).unwrap_err().contains("KLEENE_TAVILY_KEY"));
+        assert!(search_service(Some("google")).is_err());
+        // (Chrome, when nothing is named and kleene's extension was installed; or by its name.)
+        assert_eq!(search_service(None), Ok(Some(Search::Chrome)));
+        assert_eq!(search_service(Some("off")), Ok(None));
+        assert_eq!((search_by(None, Some(false), key), search_by(None, None, key)), (Ok(None), Ok(None)));
+        assert_eq!(search_by(Some("chrome"), Some(false), key), Ok(Some(Search::Chrome)));
+        assert!(search_by(Some("chrome"), None, key).unwrap_err().contains("KLEENE_NO_BROWSER"));
     }
 
     #[test]

@@ -108,7 +108,11 @@ impl Agent {
             // (Else the model takes the work up again with the next message.)
             conversation.push_user("(The person stopped this request here.)");
         } else if self.ends_turns {
-            turn_ended(&self.permissions, &self.place.root, &self.place.interrupt, frontend);
+            let hooks = || turn_ended(&self.permissions, &self.place.root, &self.place.interrupt, frontend);
+            let any = !self.permissions.lock().unwrap_or_else(PoisonError::into_inner).hooks.turn_end.is_empty();
+            if any {
+                self.tools.touched.with_hooks(hooks);
+            }
         }
         let result = TurnResult {
             turn: turn.id,
@@ -377,7 +381,12 @@ impl Agent {
         let commands = self.permissions.lock().unwrap_or_else(PoisonError::into_inner).hooks.after_edit.clone();
         let label = self.tools.specs().into_iter().find(|s| s.name == tool)?.label;
         let env = [("KLEENE_TOOL", label.as_str()), ("KLEENE_TITLE", title), ("KLEENE_FILE", path)];
-        hooks::follow(&commands, &self.place.root, &env, &self.place.interrupt, frontend)
+        if commands.is_empty() {
+            return None;
+        }
+        self.tools
+            .touched
+            .with_hooks(|| hooks::follow(&commands, &self.place.root, &env, &self.place.interrupt, frontend))
     }
 }
 

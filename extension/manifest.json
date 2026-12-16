@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "kleene",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Lets kleene, the coding agent in your terminal, use this browser: its own tabs, reading pages, clicking, typing, screenshots.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAmI9/2Ay0N25tJr2YmC8uo9HiKLqFLL2yN19BTEiHMLVkuM8OaGV1/8vQM/tUqSSQLmtRTyzyIt+I5EoX8DqFyTQCXow+Cygjwhe5zJZ5/jJe97r+zfxHIDhsuzAYw0G4Dg/ptURDhTlj5cgeWWpUIs4TINK7gcyIr3lhS+q7dMrHCUDu4qxKj9Yk6Yssc4nY+5+s9uPsN+d4cZPhTRKgEv6LHljrYxp1pQXvDMCRcavlra6CQAgpUGC4ErSiVNND8Q5oxeE5R/SqDTPXJAyK7JtMEd/I4kCI7/tIZ/6bjiLL3PSc8YgcxqwAxGph4KQ94oZKgodwiFPTRLYABa+K4wIDAQAB",
   "minimum_chrome_version": "116",

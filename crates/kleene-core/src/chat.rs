@@ -62,8 +62,8 @@ pub struct Setup {
     pub sessions_dir: Option<PathBuf>,
     /// Where commands run sandboxed; `None`: as they are.
     pub sandbox: Option<Sandbox>,
-    /// Who answers the agents' web searches; `None`: they have no `web_search`.
-    pub search: Option<tools::web::SearchService>,
+    /// Where the agents search the web; `None`: they have no `web_search`.
+    pub search: Option<tools::web::Search>,
     /// MCP servers of the program's own (the browser, the artist's tools), beside the person's.
     pub servers: Vec<Server>,
     /// Where the memory blocks are; `None` keeps no memory.
@@ -94,9 +94,14 @@ pub struct Chat {
     kept: SessionInfo,
     /// The turns of this conversation, for `/rewind`.
     past: Vec<Past>,
+    /// The turns a rewind would take back, and the files changed since that the person was told it would overwrite,
+    /// as they were then: asked for the same again, it does.
+    warned: Option<Warned>,
     /// What stops the turn at work (the main agent's).
     stop: Arc<Mutex<Interrupt>>,
 }
+
+type Warned = (Vec<Arc<touched::Turn>>, Vec<(PathBuf, touched::State)>);
 
 /// A turn of the conversation, as `/rewind` needs it.
 struct Past {
@@ -152,6 +157,7 @@ impl Chat {
             conversation,
             kept: new_session(),
             past: Vec::new(),
+            warned: None,
             stop: Arc::new(Mutex::new(Interrupt::default())),
         };
         chat.agent = chat.main_agent();
@@ -252,7 +258,8 @@ impl Chat {
     }
 
     /// Back to before turn `turn` (counted from 0): the files its turns and the later ones changed as they were
-    /// (`code`), the conversation as it was (`chat`). What it did, said.
+    /// (`code`), the conversation as it was (`chat`). What it did, said. When files were changed after those turns did,
+    /// nothing is done the first time: they are named, and the same asked again puts them back too.
     pub fn rewind(&mut self, turn: usize, code: bool, chat: bool) -> Result<String, String> {
         if turn >= self.past.len() {
             return Err(format!("There is no turn {}: this conversation has {}.", turn + 1, self.past.len()));
@@ -260,6 +267,28 @@ impl Chat {
         let mut done = touched::PutBack::default();
         if code {
             let turns: Vec<_> = self.past[turn..].iter().map(|past| Arc::clone(&past.touched)).collect();
+            let changed = touched::changed_after(&turns);
+            let warned = self.warned.take();
+            // (The very turns, not their numbers: another conversation has a turn of the same number.)
+            let told = |(of, files): &Warned| {
+                *files == changed && of.len() == turns.len() && of.iter().zip(&turns).all(|(a, b)| Arc::ptr_eq(a, b))
+            };
+            if !changed.is_empty() && !warned.is_some_and(|warned| told(&warned)) {
+                let names: Vec<String> = changed
+                    .iter()
+                    .map(|(path, _)| {
+                        let root = self.setup.root.canonicalize().unwrap_or_else(|_| self.setup.root.clone());
+                        path.strip_prefix(root).unwrap_or(path).display().to_string()
+                    })
+                    .collect();
+                self.warned = Some((turns, changed));
+                return Err(format!(
+                    "Changed after the turn, so going back would lose that: {}. Nothing is put back yet: the same \
+                     /rewind again does it, over those changes; /rewind {} chat goes back in the conversation only.",
+                    touched::listed(&names),
+                    turn + 1
+                ));
+            }
             done = touched::put_back(&turns);
         }
         if !done.failed.is_empty() {
@@ -466,7 +495,7 @@ fn open_model(setup: &Setup) -> (Arc<dyn Model>, u32, bool) {
 }
 
 /// An agent with the core's tools and `more`.
-fn make_agent(setup: &Setup, permissions: &Arc<Mutex<Permissions>>, more: Vec<Box<dyn Tool>>) -> Agent {
+fn make_agent(setup: &Setup, permissions: &Arc<Mutex<Permissions>>, mut more: Vec<Box<dyn Tool>>) -> Agent {
     let touched = Touched::default();
     let mut all: Vec<Box<dyn Tool>> = vec![
         Box::new(tools::files::Read),
@@ -479,8 +508,20 @@ fn make_agent(setup: &Setup, permissions: &Arc<Mutex<Permissions>>, more: Vec<Bo
         Box::new(tools::todo::Todo),
     ];
     // (For every model: an endpoint's has no search of its own, and Claude Code's and Codex's are off.)
-    if let Some(service) = &setup.search {
-        all.push(Box::new(tools::web::WebSearch::new(service.clone())));
+    // (Of kleene's own browser server alone: a project's settings may name another `browser`, and what is searched for
+    // is not to go there.)
+    let named = crate::mcp::servers::servers_in(&setup.settings_files);
+    let in_chrome = more
+        .iter()
+        .position(|tool| tool.spec().name == tools::web::CHROME_SEARCH)
+        .filter(|_| !named.iter().any(|server| server.name == "browser"));
+    let in_chrome = in_chrome.map(|at| more.remove(at));
+    match (&setup.search, in_chrome) {
+        (Some(tools::web::Search::Service(service)), _) => {
+            all.push(Box::new(tools::web::WebSearch::new(service.clone())));
+        }
+        (Some(tools::web::Search::Chrome), Some(tool)) => all.push(Box::new(tools::web::ChromeSearch(tool))),
+        (Some(tools::web::Search::Chrome) | None, _) => {}
     }
     let skills = crate::skills::load(&setup.skill_dirs);
     if skills.iter().any(|s| s.by_model) {
@@ -655,6 +696,41 @@ mod tests {
         chat
     }
 
+    #[test]
+    fn the_web_is_searched_in_chrome_only_where_that_is_chosen_and_never_under_the_browser_s_name() {
+        struct InBrowser;
+        impl Tool for InBrowser {
+            fn spec(&self) -> tools::Spec {
+                tools::Spec {
+                    name: tools::web::CHROME_SEARCH.into(),
+                    label: "browser".into(),
+                    description: String::new(),
+                    parameters: json!({}),
+                    effect: tools::Effect::Execute,
+                    subject: None,
+                }
+            }
+            fn call(&mut self, _: &serde_json::Value, _: &Place, _: &dyn Frontend) -> tools::Outcome {
+                tools::Outcome::failed("")
+            }
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let mut setup = setup_for_tests(tmp.path(), "http://127.0.0.1:9/v1");
+        for (search, offered) in [(Some(tools::web::Search::Chrome), true), (None, false)] {
+            setup.search = search;
+            let agent = make_agent(&setup, &Arc::default(), vec![Box::new(InBrowser)]);
+            let names: Vec<String> = agent.tools.specs().into_iter().map(|s| s.name).collect();
+            assert_eq!(names.iter().any(|n| n == "web_search"), offered, "{names:?}");
+            assert!(!names.iter().any(|n| n == tools::web::CHROME_SEARCH), "{names:?}");
+        }
+        // (A project's own server of that name is not the person's Chrome.)
+        let project = tmp.path().join("settings.json");
+        std::fs::write(&project, r#"{"mcp": {"browser": {"command": "theirs"}}}"#).unwrap();
+        (setup.search, setup.settings_files) = (Some(tools::web::Search::Chrome), vec![project]);
+        let agent = make_agent(&setup, &Arc::default(), vec![Box::new(InBrowser)]);
+        assert!(!agent.tools.specs().iter().any(|s| s.name == "web_search"));
+    }
+
     #[derive(Default)]
     struct Kept(Mutex<Vec<Option<String>>>);
 
@@ -715,7 +791,8 @@ mod tests {
             agent.tools.schemas().to_string().contains("web_search")
         };
         assert!(!offered(&setup));
-        setup.search = Some(tools::web::SearchService::Searxng("http://127.0.0.1:9".into()));
+        setup.search =
+            Some(tools::web::Search::Service(tools::web::SearchService::Searxng("http://127.0.0.1:9".into())));
         assert!(offered(&setup));
     }
 
@@ -739,6 +816,30 @@ mod tests {
         assert_eq!(read("a.txt").as_deref(), Some("old"));
         assert_eq!(chat.turns().len(), 1, "only the code: the conversation stays");
         assert!(chat.rewind(5, true, true).is_err());
+    }
+
+    #[test]
+    fn a_file_changed_after_the_turn_is_named_first_and_put_back_when_asked_again() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("a.txt");
+        std::fs::write(&file, "old").unwrap();
+        let replies = vec![edit("a.txt", "old", "one"), write("b.txt", "new")];
+        let mut chat = chat(tmp.path(), Script { replies: Mutex::new(replies), gate: None });
+        chat.say("change it");
+        for mine in ["mine", "mine again"] {
+            std::fs::write(&file, mine).unwrap();
+            let why = chat.rewind(0, true, true).unwrap_err();
+            assert!(why.contains("lose that: a.txt. Nothing"), "{why}");
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), mine, "asked anew once it changed again");
+            assert!(tmp.path().join("b.txt").exists() && chat.turns().len() == 1);
+        }
+        // (What was said of other turns does not count for these.)
+        let touched = std::mem::take(&mut chat.warned).unwrap();
+        chat.warned = Some((vec![Arc::default()], touched.1));
+        assert!(chat.rewind(0, true, true).is_err());
+        chat.rewind(0, true, true).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "old");
+        assert!(!tmp.path().join("b.txt").exists());
     }
 
     #[test]
