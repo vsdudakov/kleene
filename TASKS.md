@@ -32,7 +32,6 @@ Checked against the code on 2026-12-15.
 - [ ] `/rewind` puts back what a shell command changed: today only what kleene's own tools changed.
 - [ ] Web search for models with none of their own: kleene's web tool only fetches a page.
 - [ ] A stronger model after repeated failure: `auto` passes over a model that refuses, not one that fails at the work.
-- [ ] Underdy over MCP, tried for real.
 - [ ] The model is told to answer a message that came while it worked before it goes on (`agent.rs`): checked once
   by hand with a `sleep`, not on the bench, which sends no message during a turn.
 - [ ] A reply cut off at the token limit ends the turn as done: `finish_reason` is kept (`model/stream.rs`) and read
@@ -40,51 +39,15 @@ Checked against the code on 2026-12-15.
 - [ ] `unity_check` calls every missing GUID a pink material, a texture's too; the type of a model reference is not
   checked (`kleene-art/src/unity.rs`). The guide asks for an outline kept, and no tool reports it (`gltf.rs` unused).
 
-### More clients, beside Claude Code and Codex
+### Cursor as a model, beside Claude Code and Codex
 
-From the clients' own documentation, read on 2026-12-16; none was run. kleene uses a client as a model only
-(`crates/kleene-core/src/model/cli.rs`), so each must: turn its own tools off, take kleene's MCP server for one run,
-stream its calls as JSON, and allow this use in its plan's terms. A client is accepted on `smoke` with no task lost.
-
-- [ ] What a client is in one place: today `Cli::Claude` and `Cli::Codex` are matched in `cli.rs`, `live.rs`, `plan.rs`,
-  `auto.rs` and the model picker. First, as every client below needs it.
-- [ ] Grok Build (`grok`), which Cursor became: `-p`, `--output-format streaming-json`, `--tools`, `--effort`,
-  `--system-prompt-override`. To find out: an MCP server for one run (the documentation names only
-  `~/.grok/config.toml`), whether the stream has the tool calls, the terms. `cursor-agent` is now documented for cloud
-  workers only.
-- [ ] GitHub Copilot CLI (`copilot`): `-p`, `--output-format json`, `--available-tools`, `--additional-mcp-config`,
-  `--effort`, `--no-custom-instructions`; or its SDK, which has a Rust crate. To find out: a system prompt of our own,
-  the terms.
-- [ ] Kimi: by the API key a Kimi Code plan gives for other tools, as an endpoint. Its terms: interactive use only (no
-  scripted batches, so not the bench), and the client never disguised. Else Kimi Code CLI (`kimi -p`, `--output-format
-  stream-json`, `--agent-file` with its own `tools` and prompt); the older `kimi-cli` is archived.
-- [ ] Gemini: by a Gemini API key, as an endpoint. Not through Antigravity CLI (`agy`), which took the personal plans
-  over from Gemini CLI: its terms forbid it as "a raw model proxy for an external agent loop", which is how kleene
-  would use it. A Google AI Ultra plan works in "participating" apps: how does kleene become one?
-- [ ] Qwen Code (`qwen`): `-p`, `--output-format stream-json`, `--system-prompt`, `--exclude-tools`. To find out: an MCP
-  server for one run, the terms.
-- [ ] Mistral Vibe (`vibe`): `--prompt`, `--output streaming`, `--enabled-tools`, `--system-prompt-file`, `--thinking`. To
-  find out: an MCP server for one run, the terms.
-- [ ] Factory Droid (`droid exec`): `--output-format stream-json`, `--only-tools`, `--reasoning-effort`; the system prompt
-  is only added to. To find out: an MCP server for one run, the terms.
-- [ ] GLM (Z.ai): its Coding Plan is for the tools Z.ai supports only, so ask for kleene to be one; its ordinary API is
-  an endpoint.
-- [ ] Looked at by name only: Kiro CLI, OpenCode, Amp, Auggie, Cline, Goose, Junie, Qoder. Which have a plan or models a
-  person cannot reach through an endpoint?
-- [ ] Claude Code's terms for this use: a person signed in to the unchanged program is allowed on a platform that hosts
-  it, a third party sending requests through a plan "on behalf of their users" is not, and our own system prompt and
-  tools are not spoken of ([legal and compliance](https://code.claude.com/docs/en/legal-and-compliance)). Ask
-  Anthropic.
-- [ ] Read on 2026-12-16, to check before each client: Mistral Vibe's and Kiro's terms need a written permission or
-  forbid it; Factory Droid's forbid benchmarking; Qwen's and GLM's coding plans forbid it, their APIs do not; Copilot
-  has an SDK with our own system prompt, and no ban was found.
+- [ ] `cursor-agent`: kleene uses a client as a model only (`crates/kleene-core/src/model/cli.rs`), so it must turn its
+  own tools off, take kleene's MCP server for one run, stream its calls as JSON, and allow this use in its terms. On
+  2026-12-16 cursor.com/docs served Grok Build's pages and named `cursor-agent` for cloud workers only: first find out
+  whether it can still be installed and run. Accepted on `smoke` with no task lost.
 
 ### Ideas, not begun
 
-- [ ] Other agents as helpers, not as models: a tool that gives a task to an agent over the
-  [Agent Client Protocol](https://agentclientprotocol.com/get-started/agents) and takes its report. One client of the
-  protocol reaches Grok Build, Copilot, Kimi, Antigravity, Qwen Code, OpenCode and some forty more. Each works with its
-  own tools, so kleene's gate must answer what it asks permission for.
 - [ ] The computer as a tool, as the browser is: an MCP server of kleene's own (`kleene computer mcp`) that sees a
   window and works its mouse and keyboard. First the window's tree of elements (the Accessibility API on macOS, UI
   Automation on Windows, AT-SPI on Linux), a screenshot only where there is none. A permission for each program,
