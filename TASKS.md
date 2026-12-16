@@ -26,18 +26,13 @@ Checked against the code on 2026-12-15.
 
 ### Agent
 
-- [ ] Commands isolated by the system on Windows: the sandbox is macOS's and Linux's (`bwrap`); on Windows kleene says
-  that it isolates nothing. The Linux test runs only where `bwrap` works (`KLEENE_TEST_SANDBOX=1` demands it): CI
-  does not yet.
-- [ ] `/rewind` puts back what a shell command changed: today only what kleene's own tools changed.
-- [ ] Web search for models with none of their own: kleene's web tool only fetches a page.
-- [ ] A stronger model after repeated failure: `auto` passes over a model that refuses, not one that fails at the work.
+- [ ] The Windows sandbox tried by a person on Windows (CI alone runs it), and the network cut there.
+- [ ] `/rewind` overwrites without a word a file the person changed after the turn did.
+- [ ] `web_search` tried against the real services: only against stubs so far.
+- [ ] `KLEENE_API_KEY` and `OPENAI_API_KEY` reach the commands the agent runs; the keys of search services do not.
 - [ ] The model is told to answer a message that came while it worked before it goes on, and reminded once when it
   does not (`agent.rs`): covered by tests, not by the bench, which sends no message during a turn.
-- [ ] A reply cut off at the token limit ends the turn as done: `finish_reason` is kept (`model/stream.rs`) and read
-  only when it is missing. Found by reading, not reproduced.
-- [ ] `unity_check` calls every missing GUID a pink material, a texture's too; the type of a model reference is not
-  checked (`kleene-art/src/unity.rs`). The guide asks for an outline kept, and no tool reports it (`gltf.rs` unused).
+- [ ] `unity_check`'s new findings tried on a real Unity project: they rest on Unity's documented format.
 
 ### Cursor as a model, beside Claude Code and Codex
 

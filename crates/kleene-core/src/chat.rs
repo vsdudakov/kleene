@@ -792,6 +792,21 @@ mod tests {
     }
 
     #[test]
+    fn rewind_puts_back_what_a_command_changed_after_it_went_to_the_background() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("a.txt"), "old").unwrap();
+        let replies = vec![shell("while [ ! -f go ]; do sleep 0.05; done; echo new > a.txt")];
+        let mut chat = chat(tmp.path(), Script { replies: Mutex::new(replies), gate: None });
+        let sent = send_when_it_waits(chat.background(), false);
+        chat.say("run it");
+        sent.join().unwrap();
+        std::fs::write(tmp.path().join("go"), "").unwrap();
+        chat.agents().result(1, true, Duration::from_secs(10), &|| false).unwrap().unwrap();
+        chat.rewind(0, true, true).unwrap();
+        assert_eq!(std::fs::read_to_string(tmp.path().join("a.txt")).unwrap(), "old");
+    }
+
+    #[test]
     fn a_command_in_the_background_is_stopped_as_an_agent_is() {
         let tmp = tempfile::tempdir().unwrap();
         let replies =
