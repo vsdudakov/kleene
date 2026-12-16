@@ -333,7 +333,10 @@ jobs:
         env:
           ARCH: ${{ matrix.arch }}
         run: |
-          sudo apt-get update -q && sudo apt-get install -y -q libasound2-dev > /dev/null
+          # (A repository of the runner's own that does not answer, as Microsoft's, is not ours to wait for: what is
+          # needed comes from Ubuntu's, and the install fails by itself when it cannot.)
+          sudo apt-get update -q || true
+          sudo apt-get install -y -q libasound2-dev > /dev/null
           chmod +x bin/kleene
           version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
           packaging/linux/build.sh bin/kleene "$version" "$ARCH"
@@ -407,7 +410,10 @@ jobs:
         env:
           GPG_KEY: ${{ secrets.PACKAGES_GPG_KEY }}
         run: |
-          sudo apt-get update -q && sudo apt-get install -y -q apt-utils createrepo-c > /dev/null
+          # (A repository of the runner's own that does not answer, as Microsoft's, is not ours to wait for: what is
+          # needed comes from Ubuntu's, and the install fails by itself when it cannot.)
+          sudo apt-get update -q || true
+          sudo apt-get install -y -q apt-utils createrepo-c > /dev/null
           echo "$GPG_KEY" | gpg --batch --import
           echo "FPR=$(gpg --list-secret-keys --with-colons | awk -F: '/^fpr/{print $10; exit}')" >> "$GITHUB_ENV"
       - name: Push to vsdudakov/packages
