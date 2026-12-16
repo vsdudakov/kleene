@@ -228,7 +228,7 @@ kleene run --json --then 'and open a PR' 'Fix the tax calculation'
 
 ## Voice
 
-`/voice`, then: “**Kleene**, run the tests and fix what fails. **Over and out**.” It says what it is going to do, works,
+`/voice`, then: “**Kleene**, run the tests and fix what fails. **Engage**.” It says what it is going to do, works,
 and tells you what came of it.
 
 - **For busy hands**: draw or model, and keep the pen and the mouse.

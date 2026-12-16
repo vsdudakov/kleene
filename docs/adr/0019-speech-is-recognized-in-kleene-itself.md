@@ -65,14 +65,15 @@ words that were not said, which the agent could no longer tell.
 ## Two words around a request (2026-12-16)
 
 Anything said was a request, and two seconds of quiet sent it: the room's talk came through, and a pause to think cut a
-request in two. A request now stands between two words, "kleene" and "over and out" («приём» in Russian), both of
-which the person can change.
+request in two. A request now stands between two words, "kleene" and "engage", both of which the person can change.
+Each is one word, English in either language.
 
 There is no separate detector of the first word: every piece of speech loud enough is recognised on this computer, as
-before, and dropped unless it begins with the word. The last word is what ends one's turn on a radio: it
-sounds natural and is seldom said at work. Both recognitions wrote «приём» and "over and out" right each time, alone
-and at a request's end, said by macOS's voice and kleene's. (Not taken: «абракадабра», long; «эврика», which came out
-as "Every"; «аминь», as "Amein".)
+before, and dropped unless it begins with the word. The last word is a ship captain's order to go: one word that fits
+and is seldom said at work. kleene's recognition wrote it right every time it was tried in Russian speech, in Latin or
+as «Ингейдж», said by a Russian and an English voice of macOS. (Not taken: "over", said too often; "over and out",
+three words; «приём», not English; "execute", "proceed" and "wilco", written as other words; "roger", which macOS's
+recognition wrote as «Врача».)
 
 "Kleene" comes out as "Clean", «Клини», «Клине» and the like: those spellings are all taken, so a sentence that begins with "Clean" or «Клин»
 begins a request too. macOS's recognition is told both words; in Russian it still wrote «Клини, запусти тесты», said by

@@ -329,7 +329,7 @@ impl App {
     /// How to talk to the voice: its two words.
     fn voice_words_said(&self) -> String {
         let words = self.voice_setup.as_ref().map(|setup| setup.words().0);
-        let words = words.unwrap_or_else(|| voice::keywords::Keywords::new(None, None, "en").0);
+        let words = words.unwrap_or_else(|| voice::keywords::Keywords::new(None, None).0);
         format!("Say «{}», then what to do, then «{}» to send it.", words.start.shown, words.end.shown)
     }
 

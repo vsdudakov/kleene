@@ -38,7 +38,7 @@ variable, a variable over the files.
 | `layout_switch` | `true`: a word typed in the wrong keyboard layout (`ghbdtn`) is turned into the right one («привет») as you finish it, as Punto Switcher does; Ctrl+_ takes it back. Off unless set; Ctrl+T turns a word by hand either way | `/layout-switch [on\|off]`, `KLEENE_LAYOUT_SWITCH=1` |
 | `voice` | `"human"` or `"system"`: who speaks and hears when the [voice](voice.md) is on. Human unless chosen | `/voice human\|system` |
 | `voice_language` | `"ru"`: the [voice](voice.md) hears and speaks Russian. English unless set; never guessed from the speech | `/voice-language [en\|ru]`, `KLEENE_VOICE_LANGUAGE=ru` |
-| `voice_start`, `voice_end` | The word that begins a spoken request, and the word that sends it ([voice](voice.md#your-own-two-words)). `kleene` and `over and out` («приём» in Russian) unless set | `/voice-words <start> <send>`, `KLEENE_VOICE_START`, `KLEENE_VOICE_END` |
+| `voice_start`, `voice_end` | The word that begins a spoken request, and the word that sends it ([voice](voice.md#your-own-two-words)). `kleene` and `engage` unless set, in either language | `/voice-words <start> <send>`, `KLEENE_VOICE_START`, `KLEENE_VOICE_END` |
 | `update_check` | `false`: kleene does not ask, once a day, whether a newer version is out | `KLEENE_NO_UPDATE_CHECK=1` |
 
 A profile is for what a model's endpoint wants; an agent needs none.

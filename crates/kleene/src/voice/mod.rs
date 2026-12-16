@@ -110,7 +110,7 @@ impl Setup {
 
     /// The two words a request stands between, and what is wrong with the person's own.
     pub fn words(&self) -> (Keywords, Option<String>) {
-        Keywords::new(self.start.as_deref(), self.end.as_deref(), self.language)
+        Keywords::new(self.start.as_deref(), self.end.as_deref())
     }
 }
 
@@ -783,10 +783,17 @@ mod tests {
                     Who::Human => vec![format!("Клини, {phrase}")],
                 };
                 let mut mic = vec![0.0005f32; 16_000];
-                for part in &parts {
-                    let spoken = speak::speak(part, tmp.path(), "ru").expect("the system's speech");
+                let say = |mic: &mut Vec<f32>, text: &str, lang: &str| {
+                    let spoken = speak::speak(text, tmp.path(), lang).expect("the system's speech");
                     assert!(spoken.len() > speak::RATE / 4, "{} samples", spoken.len());
                     mic.extend(spoken.chunks(3).map(|c| c.iter().sum::<f32>() / 3.0));
+                };
+                for (i, part) in parts.iter().enumerate() {
+                    say(&mut mic, part, "ru");
+                    // (The last word is English, and said as English: a Russian voice reads it as another word.)
+                    if i + 1 == parts.len() {
+                        say(&mut mic, "Engage.", "en");
+                    }
                     mic.extend(vec![0.0005f32; 16_000]);
                 }
                 let mut seg = vad::Segmenter::default();
@@ -807,9 +814,9 @@ mod tests {
                     _ => None,
                 })
             };
-            let (agent, text) = heard_as("Клод, запусти тесты и скажи, что упало. Приём.").expect("a prompt");
+            let (agent, text) = heard_as("Клод, запусти тесты и скажи, что упало.").expect("a prompt");
             assert!(agent == "claude" && text.contains("тест"), "{agent}: {text}");
-            let (agent, text) = heard_as("Кодекс, сделай ревью последнего коммита. Приём.").expect("a prompt");
+            let (agent, text) = heard_as("Кодекс, сделай ревью последнего коммита.").expect("a prompt");
             assert!(agent == "codex" && text.contains("ревью"), "{agent}: {text}");
         }
     }

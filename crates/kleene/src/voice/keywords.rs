@@ -10,10 +10,10 @@ use super::terms::{apart, small, sounds};
 /// "kleene", as the recognition was seen to write it (synthetic voices, Russian and English).
 const START: &str = "kleene, клини, клине, клин, клиня, клині, клейни, клинэ, к лене, как лини, clean, cleany, cleeny, \
                      kleeny, kleen, klini";
-/// What ends one's turn on a radio: said naturally, seldom at work, and written right by both recognitions each time
-/// it was tried.
-const END_RU: &str = "приём, over and out";
-const END_EN: &str = "over and out, приём";
+/// The word that sends: one word, seldom said at work, and English whatever the voice's language, as "kleene" is.
+/// After the first spelling, which is the word, is how the recognition was seen to write it in Russian speech: only
+/// known, never shown or expected.
+const END: &str = "engage, ингейдж";
 
 /// Said before the first word out of habit.
 const CALLS: [&str; 8] = ["эй", "хей", "окей", "ок", "ну", "hey", "okay", "ok"];
@@ -117,25 +117,29 @@ pub struct Keywords {
 impl Keywords {
     /// The words given in the settings, each kleene's own where none is; why they cannot be used, when they cannot
     /// (kleene's own are, then).
-    pub fn new(start: Option<&str>, end: Option<&str>, lang: &str) -> (Keywords, Option<String>) {
-        let own_end = if lang == "ru" { END_RU } else { END_EN };
+    pub fn new(start: Option<&str>, end: Option<&str>) -> (Keywords, Option<String>) {
         let own = |text: &str| Keyword::of(text).expect("kleene's own word has letters");
-        // (kleene's own word, given by its name, is known in all its spellings.)
-        let named = |given: Option<&str>, its: &str| {
-            let given = given.filter(|g| !its.split(", ").any(|own| own == small(g.trim())));
-            given.map_or_else(|| Some(own(its)), Keyword::of)
+        let kleenes = || {
+            let mut end = own(END);
+            end.spellings.truncate(1);
+            Keywords { start: own(START), end }
         };
-        match (named(start, START), named(end, own_end)) {
+        // (kleene's own word, given by its name, is known in all its spellings.)
+        let named = |given: Option<&str>, its: &str, mine: Keyword| {
+            let given = given.filter(|g| !its.split(", ").any(|own| own == small(g.trim())));
+            given.map_or(Some(mine), Keyword::of)
+        };
+        let mine = kleenes();
+        match (named(start, START, mine.start), named(end, END, mine.end)) {
             (Some(start), Some(end)) if start.taken() || end.taken() => (
-                Keywords { start: own(START), end: own(own_end) },
+                kleenes(),
                 Some("a word that is a command of the voice, a yes or a no cannot be one of the two".into()),
             ),
             (Some(start), Some(end)) if !start.like(&end) => (Keywords { start, end }, None),
-            (Some(_), Some(_)) => (
-                Keywords { start: own(START), end: own(own_end) },
-                Some("the word that begins and the one that sends sound the same".into()),
-            ),
-            _ => (Keywords { start: own(START), end: own(own_end) }, Some("a word needs letters".into())),
+            (Some(_), Some(_)) => {
+                (kleenes(), Some("the word that begins and the one that sends sound the same".into()))
+            }
+            _ => (kleenes(), Some("a word needs letters".into())),
         }
     }
 }
@@ -162,7 +166,7 @@ mod tests {
 
     #[test]
     fn the_first_word_is_known_as_the_recognition_writes_it_and_only_first() {
-        let words = Keywords::new(None, None, "ru").0;
+        let words = Keywords::new(None, None).0;
         for said in
             ["Клини, запусти тесты.", "Клине, Запусти тесты.", "Clean, запусти тесты.", "Эй, клини, запусти тесты."]
         {
@@ -180,37 +184,36 @@ mod tests {
 
     #[test]
     fn the_last_word_ends_what_is_said_and_one_sound_may_be_wrong() {
-        for lang in ["ru", "en"] {
-            let words = Keywords::new(None, None, lang).0;
-            for word in ["Приём.", "прием", "Over and out!", "over end out"] {
-                let said = format!("Поправь футер, {word}");
-                assert_eq!(words.end.ends(&said), Some("Поправь футер, ".len()), "{said}");
-                assert_eq!(words.end.ends(word), Some(0));
-            }
-            assert_eq!(words.end.ends("Приём это слово"), None);
-            assert_eq!(words.end.ends("Поправь футер."), None);
+        let words = Keywords::new(None, None).0;
+        for word in ["Engage!", "engage", "Ингейдж.", "Энгейдж."] {
+            let said = format!("Поправь футер, {word}");
+            assert_eq!(words.end.ends(&said), Some("Поправь футер, ".len()), "{said}");
+            assert_eq!(words.end.ends(word), Some(0));
         }
-        assert_eq!(Keywords::new(None, None, "ru").0.end.shown, "приём");
-        assert_eq!(Keywords::new(None, None, "en").0.end.shown, "over and out");
+        assert_eq!(words.end.ends("Engage это слово"), None);
+        assert_eq!(words.end.ends("Поправь футер."), None);
+        assert_eq!(words.end.ends("Поправь футер, приём."), None);
+        assert_eq!(words.end.ends("Поправь футер, over."), None);
+        assert_eq!(words.end.shown, "engage");
     }
 
     #[test]
     fn a_word_is_told_to_the_recognition_as_its_language_is_written() {
-        for (lang, start, end) in [("ru", "клини", "приём"), ("en", "kleene", "over and out")] {
-            let words = Keywords::new(None, None, lang).0;
-            assert_eq!((words.start.written(lang), words.end.written(lang)), (start, end));
+        for (lang, start) in [("ru", "клини"), ("en", "kleene")] {
+            let words = Keywords::new(None, None).0;
+            assert_eq!((words.start.written(lang), words.end.written(lang)), (start, "engage"));
         }
-        assert_eq!(Keywords::new(Some("jarvis"), None, "ru").0.start.written("ru"), "jarvis");
+        assert_eq!(Keywords::new(Some("jarvis"), None).0.start.written("ru"), "jarvis");
     }
 
     #[test]
     fn the_person_s_own_words_take_their_place() {
-        let (words, wrong) = Keywords::new(Some("джарвис, jarvis"), Some("конец связи"), "ru");
+        let (words, wrong) = Keywords::new(Some("джарвис, jarvis"), Some("конец связи"));
         assert!(wrong.is_none());
         assert_eq!((words.start.shown.as_str(), words.end.shown.as_str()), ("джарвис", "конец связи"));
         assert!(words.start.begins("Jarvis, привет").is_some() && words.start.begins("Клини, привет").is_none());
         assert_eq!(words.end.ends("Запусти тесты. Конец связи."), Some("Запусти тесты. ".len()));
-        let (words, _) = Keywords::new(Some("Kleene"), None, "ru");
+        let (words, _) = Keywords::new(Some("Kleene"), None);
         assert!(words.start.begins("Клини, привет").is_some(), "kleene's own, named");
         for (start, end) in [
             (Some("готово"), Some("Готово")),
@@ -222,9 +225,9 @@ mod tests {
             (None, Some("конец, стоп")),
             (Some("да"), None),
         ] {
-            let (words, wrong) = Keywords::new(start, end, "ru");
+            let (words, wrong) = Keywords::new(start, end);
             assert!(wrong.is_some(), "{start:?} {end:?}");
-            assert_eq!(words.end.shown, "приём");
+            assert_eq!(words.end.shown, "engage");
         }
     }
 }

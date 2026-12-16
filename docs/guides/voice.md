@@ -11,10 +11,10 @@ in Blender, says what is needed, and hears the answer.
 
 **A request stands between two words.** Say “**kleene**” («клини») and kleene
 listens: a tone says so, and the status line shows it. Then say what you want, with any pauses: nothing is sent while
-you think. Say “**over and out**” («приём») and the request is sent, with two tones. Before the first word and
-after the last nothing is listened to.
+you think. Say “**engage**” and the request is sent, with two tones. Before the first word and after the last
+nothing is listened to. Both words are English in either of the voice's languages.
 
-> Kleene, run the tests and fix what fails… and update the changelog. Over and out.
+> Kleene, run the tests and fix what fails… and update the changelog. Engage.
 
 Then kleene says in a sentence or two what it is going to do, at the end what came of it, and in between only what you
 would want to know at once: the plan has changed, or something failed. It asks when it cannot decide without you.
