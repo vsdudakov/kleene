@@ -26,25 +26,14 @@ Checked against the code on 2026-12-15.
 
 ### Agent
 
-- [ ] Ctrl+B, Ctrl+C and Ctrl+S as in Claude Code
-  ([its keys](https://code.claude.com/docs/en/interactive-mode.md)). Ctrl+B sends the running command or agent to
-  the background, and the turn goes on; today kleene sends the whole turn there. Ctrl+C interrupts what runs, and
-  only with nothing running clears the input, then exits; today it clears typed text first. Ctrl+S stashes the prompt
-  and brings it back, as it does already.
-- [ ] A step that runs long says on its own line that Ctrl+B sends it to the background.
-- [ ] Ctrl+X Ctrl+S (and Ctrl+Enter) sends a waiting message at once, as in Claude Code: a command or agent at work
-  moves to the background and keeps running, and the model turns to the message in the same turn; a reply being
-  written, or work that cannot move, is interrupted and the message goes next. The waiting message says so on its line.
-- [ ] A message typed while the agent works, as in Claude Code: shown as waiting until the model starts on it, then
-  answered with what will be done about it. The model is already told to (`agent.rs`); make sure it happens.
 - [ ] Commands isolated by the system on Windows: the sandbox is macOS's and Linux's (`bwrap`); on Windows kleene says
   that it isolates nothing. The Linux test runs only where `bwrap` works (`KLEENE_TEST_SANDBOX=1` demands it): CI
   does not yet.
 - [ ] `/rewind` puts back what a shell command changed: today only what kleene's own tools changed.
 - [ ] Web search for models with none of their own: kleene's web tool only fetches a page.
 - [ ] A stronger model after repeated failure: `auto` passes over a model that refuses, not one that fails at the work.
-- [ ] The model is told to answer a message that came while it worked before it goes on (`agent.rs`): checked once
-  by hand with a `sleep`, not on the bench, which sends no message during a turn.
+- [ ] The model is told to answer a message that came while it worked before it goes on, and reminded once when it
+  does not (`agent.rs`): covered by tests, not by the bench, which sends no message during a turn.
 - [ ] A reply cut off at the token limit ends the turn as done: `finish_reason` is kept (`model/stream.rs`) and read
   only when it is missing. Found by reading, not reproduced.
 - [ ] `unity_check` calls every missing GUID a pink material, a texture's too; the type of a model reference is not

@@ -1,6 +1,7 @@
 //! `shell`: one command in the project's folder, with a timeout and the interrupt.
 
 use super::{Effect, Outcome, Place, Spec, Tool, View, object, text};
+use crate::background::{Background, GO_ON, Waiting};
 use crate::frontend::Frontend;
 use crate::process;
 use crate::sandbox::Sandbox;
@@ -51,9 +52,26 @@ impl Tool for Shell {
             Some(sandbox) => sandbox.shell(&piped, &place.root),
             None => process::shell(&piped, &place.root),
         };
-        let out = match process::run(cmd, timeout, &place.interrupt) {
-            Ok(out) => out,
-            Err(e) => return Outcome::failed(format!("Could not run it: {e}")),
+        let waiting = place.background.as_ref().map(Background::wait);
+        let sent = || waiting.as_ref().is_some_and(Waiting::sent);
+        let ran = process::start(cmd)
+            .and_then(|mut running| Ok((running.wait(Some(timeout), &place.interrupt, &sent)?, running)));
+        let out = match (ran, &place.background) {
+            (Ok((Some(out), _)), _) => out,
+            (Ok((None, running)), Some(background)) => {
+                let said = running.said();
+                let id = background.keep(&self.spec().title(args), running);
+                let so_far = if said.trim().is_empty() { "nothing yet" } else { said.trim_end() };
+                return Outcome::done(
+                    format!(
+                        "The person sent this command to the background: it runs on, with no time limit, as number \
+                         {id} (`stop_agent` stops it). {GO_ON}\nIts output so far:\n{so_far}"
+                    ),
+                    View::Summary(format!("Runs on in the background as {id} — ↓ to see it")),
+                );
+            }
+            (Ok((None, _)), None) => unreachable!("only the person's key lets it go, and that needs a background"),
+            (Err(e), _) => return Outcome::failed(format!("Could not run it: {e}")),
         };
         let body = out.text.trim_end();
         // (141: a command was stopped because the one reading from it had read what it needed, as `head` does.
@@ -71,6 +89,10 @@ impl Tool for Shell {
         let piped = command.replace("||", "").contains('|');
         let ok = out.success() || (reader_stopped && piped && !command.contains("&&"));
         Outcome { ok, refused: false, for_model, view }
+    }
+
+    fn waits(&self, _: &Value) -> bool {
+        true
     }
 }
 
@@ -118,6 +140,7 @@ mod tests {
             model: String::new(),
             effort: crate::model::Effort::Medium,
             request: String::new(),
+            background: None,
         };
         let mut shell = Shell { sandbox: None };
         let ok = shell.call(&json!({"command": "echo hi > a.txt && cat a.txt"}), &place, &crate::frontend::Nobody);
@@ -145,6 +168,7 @@ mod tests {
             model: String::new(),
             effort: crate::model::Effort::Medium,
             request: String::new(),
+            background: None,
         };
         let mut shell = Shell { sandbox: None };
         let mut run = |command: &str| shell.call(&json!({ "command": command }), &place, &crate::frontend::Nobody);

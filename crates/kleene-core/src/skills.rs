@@ -350,6 +350,7 @@ mod tests {
             model: String::new(),
             effort: crate::model::Effort::Medium,
             request: String::new(),
+            background: None,
         };
         let done = tool.call(&json!({"name": "deploy", "arguments": "staging"}), &place, &crate::frontend::Nobody);
         let dir = tmp.path().join("deploy").display().to_string();

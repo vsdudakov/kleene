@@ -160,6 +160,7 @@ mod tests {
             model: String::new(),
             effort: crate::model::Effort::Medium,
             request: String::new(),
+            background: None,
         };
         assert_eq!(Glob.call(&json!({"pattern": "*.rs"}), &place, &crate::frontend::Nobody).for_model, "src/a.rs");
         for pattern in ["**/a.rs", "src/**/a.rs", "**/*.rs"] {

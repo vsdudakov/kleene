@@ -13,10 +13,10 @@
 //!   └──────┘ the results go back to the model
 //! ```
 //!
-//! Two safety limits only stop; they never send the work anywhere else:
-//! - the same call made again and again is not run again: the model is told so;
-//! - past [`MOST_STEPS`] model calls the model is asked, without tools, to say what it did and what remains.
+//! A turn has no limit of steps: it goes on until the model answers or the person stops it. Only the same call made
+//! again and again is not run again: the model is told so.
 
+use crate::background::Background;
 use crate::conversation::Conversation;
 use crate::events::{Event, Mode, Phase, Stats, Status, Stop, Tone, TurnResult};
 use crate::frontend::Frontend;
@@ -30,14 +30,15 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-/// The most model calls of one turn.
-pub const MOST_STEPS: u32 = 150;
 /// One call made this many times running is not run again.
 const SAME_CALL: usize = 3;
 /// What the model is told of a message that came while it worked. (It reads it after the call it was sent during,
 /// which may have taken minutes: the result above it is no reason to let the person wait on.)
 const MEANWHILE: &str = "(This came while you worked. Your next reply begins with your answer to it, in words; when work \
                          is still to be done, the next call goes in that same reply.)";
+/// What it is told, once, when it went on without a word to the person.
+const UNANSWERED: &str = "(The person's message before these calls has no answer yet. Begin your next reply with it: say \
+                          in words what you will do about it, then go on.)";
 /// How long to wait before asking again after the connection to the model dropped.
 const RETRIES: [Duration; 3] = [Duration::from_secs(2), Duration::from_secs(10), Duration::from_secs(30)];
 /// A progress event every this many streamed tokens.
@@ -125,18 +126,16 @@ impl Agent {
             if interrupt.is_raised() {
                 return (Status::Stopped, Some(Stop::Cancelled), Some("The person stopped it.".into()));
             }
+            let mut unanswered = false;
             for said in frontend.said() {
                 // (What the person adds is their request too.)
                 self.place.request.push_str(&format!("\n\n{said}"));
                 conversation.push_user(&format!("{said}\n\n{MEANWHILE}"));
-            }
-            let last = turn.stats.model_calls + 1 >= MOST_STEPS;
-            if last {
-                conversation.push_user("Stop here: say what you did and what remains. No tool calls.");
+                unanswered = true;
             }
             conversation.compact(&self.place.budget);
             self.tools.recall(conversation.messages());
-            let mut reply = match self.ask(conversation, !last, frontend, turn) {
+            let mut reply = match self.ask(conversation, frontend, turn) {
                 Ok(reply) => reply,
                 Err(e) if interrupt.is_raised() => {
                     return (Status::Stopped, Some(Stop::Cancelled), Some(format!("The person stopped it ({e}).")));
@@ -153,21 +152,26 @@ impl Agent {
                 return (Status::Stopped, Some(Stop::Cancelled), Some("The person stopped it.".into()));
             }
             conversation.push_reply(&reply, self.replay_reasoning && !reply.tool_calls.is_empty());
-            if last {
-                return (Status::Stopped, Some(Stop::Limit), Some(format!("{MOST_STEPS} model calls")));
-            }
             if reply.tool_calls.is_empty() {
                 return (Status::Done, None, None);
             }
             turn.stumbled = false;
+            let mut message_first = false;
             for call in &reply.tool_calls {
                 // (Stopped by the person or by the gate: the calls after it in the same reply are not run.)
                 let content = if gate.stop.is_some() || self.place.interrupt.is_raised() {
                     "Not run: the turn stopped before it.".to_string()
+                } else if message_first {
+                    "Not run: the person wrote meanwhile, and their message comes first.".to_string()
                 } else {
                     self.call(&call.name, &call.args(), &mut gate, frontend, turn)
                 };
+                message_first |= self.place.background.as_ref().is_some_and(Background::message_first);
                 conversation.push_tool(&call.id, &content);
+            }
+            // (A model went on with its calls and no word to the person, who saw their message read and no answer.)
+            if unanswered && reply.content.trim().is_empty() {
+                conversation.push_user(UNANSWERED);
             }
             if let Some(stop) = gate.stop {
                 return (Status::Stopped, Some(stop), Some(stop_reason(stop).into()));
@@ -184,14 +188,8 @@ impl Agent {
     }
 
     /// One model call, streamed: its progress, its reasoning and its words go to the frontend.
-    fn ask(
-        &self,
-        conversation: &Conversation,
-        with_tools: bool,
-        frontend: &dyn Frontend,
-        turn: &mut Turn,
-    ) -> Result<Reply, ModelError> {
-        let tools = if with_tools { self.tools.schemas() } else { Value::Array(Vec::new()) };
+    fn ask(&self, conversation: &Conversation, frontend: &dyn Frontend, turn: &mut Turn) -> Result<Reply, ModelError> {
+        let tools = self.tools.schemas();
         // (`auto`: the turn's first step and the one after a failed call are thought through, the rest quickly.
         // A model that keeps one effort for a turn says which.)
         let effort = self.effort_at(turn, turn.stats.model_calls == 0 || turn.stumbled);
@@ -277,7 +275,8 @@ impl Agent {
                     Do something else, or answer."
                 .into();
         }
-        frontend.emit(Event::ToolStarted { title: title.clone() });
+        let waits = self.place.background.is_some() && self.tools.waits(name, args);
+        frontend.emit(Event::ToolStarted { title: title.clone(), waits });
         (self.place.model, self.place.effort) = (self.model.name().to_string(), self.effort_at(turn, true));
         let outcome = self.tools.call(name, args, gate, &self.place, frontend);
         turn.stats.tool_calls += 1;
@@ -360,7 +359,6 @@ impl Turn {
 
 fn stop_reason(stop: Stop) -> &'static str {
     match stop {
-        Stop::Limit => "the turn's limit of model calls",
         Stop::Refused => "the person said no",
         Stop::Cancelled => "the person stopped it",
     }
@@ -443,6 +441,7 @@ mod tests {
                 model: String::new(),
                 effort: crate::model::Effort::Medium,
                 request: String::new(),
+                background: None,
             },
             permissions: Arc::new(Mutex::new(Permissions::default())),
             ends_turns: false,
@@ -690,6 +689,50 @@ mod tests {
         assert_eq!(result.answer, "", "not the answer of the turn before");
         let last = conversation.messages().last().unwrap();
         assert!(last["content"].as_str().unwrap().contains("stopped this request"));
+    }
+
+    /// A person who writes once, while the agent works.
+    struct Writes(M<Vec<String>>);
+
+    impl Frontend for Writes {
+        fn emit(&self, _: Event) {}
+        fn ask(&self, _: Question) -> Answer {
+            Answer::Yes
+        }
+        fn mode(&self) -> Mode {
+            Mode::Auto
+        }
+        fn said(&self) -> Vec<String> {
+            std::mem::take(&mut *self.0.lock().unwrap())
+        }
+    }
+
+    #[test]
+    fn a_model_that_goes_on_without_a_word_to_the_person_is_reminded_once() {
+        let read = |path: &str| calls(&[("read", serde_json::json!({"path": path}))]);
+        let spoken = |path: &str| Reply { content: "I will.".into(), ..read(path) };
+        for (first, reminders) in [(read("a"), 1), (spoken("a"), 0)] {
+            let tmp = tempfile::tempdir().unwrap();
+            let replies = vec![first, read("b"), words("Done.")];
+            let person = Writes(M::new(vec!["and the tests".into()]));
+            let mut conversation = Conversation::new("s");
+            let result = agent(tmp.path(), replies).turn(&mut conversation, "work", &person);
+            assert_eq!(result.status, Status::Done);
+            let said = |what: &str| conversation.messages().iter().filter(|m| m["content"] == what).count();
+            assert_eq!(said(UNANSWERED), reminders);
+        }
+    }
+
+    #[test]
+    fn a_turn_takes_as_many_steps_as_its_work() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut replies: Vec<Reply> =
+            (0..300).map(|i| calls(&[("read", serde_json::json!({"path": format!("{i}.txt")}))])).collect();
+        replies.push(words("Read them all."));
+        let person = Person { mode: Mode::Auto, answer: Answer::Yes, events: M::new(Vec::new()) };
+        let result = agent(tmp.path(), replies).turn(&mut Conversation::new("s"), "read them", &person);
+        assert_eq!((result.status, result.answer.as_str()), (Status::Done, "Read them all."));
+        assert_eq!(result.stats.tool_calls, 300);
     }
 
     #[test]

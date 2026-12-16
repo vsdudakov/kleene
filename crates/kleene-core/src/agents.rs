@@ -10,6 +10,7 @@
 //! a flow of theirs; it works with its instructions and tools.
 
 use crate::agent::Agent;
+use crate::background::{Background, GO_ON, Waiting};
 use crate::conversation::Conversation;
 use crate::events::{Status, TurnResult};
 use crate::frontend::{Frontend, Tagged};
@@ -52,9 +53,16 @@ struct Entry {
     earlier: Option<TurnResult>,
     interrupt: crate::Interrupt,
     frontend: Arc<Tagged>,
+    /// A command the person sent to the background, not an agent: it is told nothing.
+    command: bool,
 }
 
 impl Entry {
+    /// What it is, in a word.
+    fn word(&self) -> &'static str {
+        if self.command { "Command" } else { "Agent" }
+    }
+
     fn works(&self) -> bool {
         self.result.is_none()
     }
@@ -75,6 +83,10 @@ impl Agents {
         Agents { shared, make, frontend, kinds: Arc::new(kinds) }
     }
 
+    pub fn frontend(&self) -> Arc<dyn Frontend> {
+        Arc::clone(&self.frontend)
+    }
+
     /// The agents of one's own there are.
     pub fn kinds(&self) -> &[Subagent] {
         &self.kinds
@@ -89,7 +101,7 @@ impl Agents {
         let stop = crate::Interrupt::default();
         let listed = kind.map_or_else(|| task.to_string(), |kind| format!("({}) {task}", kind.name));
         let frontend = Arc::new(Tagged::new(0, Arc::clone(&self.frontend)));
-        let id = self.adopt(&listed, stop.clone(), Arc::clone(&frontend));
+        let id = self.adopt(&listed, stop.clone(), Arc::clone(&frontend), false);
         let (agents, mut message) = (self.clone(), task.to_string());
         let kind = kind.cloned();
         std::thread::spawn(move || {
@@ -116,15 +128,20 @@ impl Agents {
         id
     }
 
-    /// Takes in as agent `task` work that runs on a thread of its own (the main agent's turn sent to the background
-    /// is at work already), stopped by `stop` and shown by `frontend`, which takes its number: that number.
-    /// [`Agents::finish`] gives its result.
-    pub fn adopt(&self, task: &str, stop: crate::Interrupt, frontend: Arc<Tagged>) -> u32 {
+    /// Takes in the command `title`, at work already ([`crate::background`]): its number.
+    pub fn adopt_command(&self, title: &str, stop: crate::Interrupt, frontend: Arc<Tagged>) -> u32 {
+        self.adopt(title, stop, frontend, true)
+    }
+
+    /// Takes in work that runs on a thread of its own, stopped by `stop` and shown by `frontend`, which takes its
+    /// number: that number. [`Agents::finish`] gives its result.
+    fn adopt(&self, task: &str, stop: crate::Interrupt, frontend: Arc<Tagged>, command: bool) -> u32 {
         let mut registry = self.registry();
         registry.next += 1;
         let id = registry.next;
         frontend.set(id);
-        registry.agents.insert(id, Entry { task: task.into(), result: None, earlier: None, interrupt: stop, frontend });
+        let entry = Entry { task: task.into(), result: None, earlier: None, interrupt: stop, frontend, command };
+        registry.agents.insert(id, entry);
         id
     }
 
@@ -155,6 +172,7 @@ impl Agents {
         let registry = self.registry();
         let entry = registry.agents.get(&id).ok_or_else(|| format!("There is no agent {id}."))?;
         match entry.state() {
+            _ if entry.command => Err(format!("{id} is a command, not an agent: it reads no messages.")),
             "working" => {
                 entry.frontend.tell(text);
                 Ok(())
@@ -166,14 +184,14 @@ impl Agents {
         }
     }
 
-    /// How agent `id` ended; with `wait`, waits for it up to `longest`, or until `stop` is raised. `None` while it
+    /// How agent `id` ended; with `wait`, waits for it up to `longest`, or until `stop` says so. `None` while it
     /// works.
     pub fn result(
         &self,
         id: u32,
         wait: bool,
         longest: Duration,
-        stop: &crate::Interrupt,
+        stop: &dyn Fn() -> bool,
     ) -> Option<Result<TurnResult, String>> {
         let (lock, changed) = &*self.shared;
         let mut registry = lock.lock().unwrap_or_else(PoisonError::into_inner);
@@ -184,11 +202,11 @@ impl Agents {
                 return Some(Ok(result.clone()));
             }
             let left = deadline.saturating_duration_since(std::time::Instant::now());
-            if !wait || left.is_zero() || stop.is_raised() {
+            if !wait || left.is_zero() || stop() {
                 return None;
             }
             registry = changed
-                .wait_timeout(registry, left.min(Duration::from_millis(500)))
+                .wait_timeout(registry, left.min(Duration::from_millis(100)))
                 .unwrap_or_else(PoisonError::into_inner)
                 .0;
         }
@@ -301,8 +319,8 @@ impl Tool for AgentResult {
         Spec {
             name: "agent_result".into(),
             label: "Agent result".into(),
-            description: "The report of an agent you started: with `wait` true, waits for it to finish (up to 30 \
-                minutes)."
+            description: "The report of an agent you started, or the output of a command the person sent to the \
+                background: with `wait` true, waits for it to finish (up to 30 minutes)."
                 .into(),
             parameters: object(json!({"agent": {"type": "integer"}, "wait": {"type": "boolean"}}), &["agent"]),
             effect: Effect::Observe,
@@ -315,9 +333,22 @@ impl Tool for AgentResult {
         let wait = args["wait"].as_bool().unwrap_or(false);
         // (Waiting stops when the main agent is stopped.)
         let longest = place.interrupt.remaining().unwrap_or(Duration::from_mins(30)).min(Duration::from_mins(30));
-        match self.0.result(id, wait, longest, &place.interrupt) {
-            None => Outcome::done(format!("Agent {id} is still working."), View::Summary(format!("Agent {id} works"))),
+        let waiting = place.background.as_ref().filter(|_| wait).map(Background::wait);
+        let sent = || waiting.as_ref().is_some_and(Waiting::sent);
+        let word = self.0.registry().agents.get(&id).map_or("Agent", Entry::word);
+        match self.0.result(id, wait, longest, &|| place.interrupt.is_raised() || sent()) {
+            None if sent() => Outcome::done(
+                format!("{word} {id} is still working: the person wants you not to wait for it. {GO_ON}"),
+                View::Summary(format!("{word} {id} works on in the background")),
+            ),
+            None => {
+                Outcome::done(format!("{word} {id} is still working."), View::Summary(format!("{word} {id} works")))
+            }
             Some(Err(why)) => Outcome::failed(why),
+            Some(Ok(result)) if word == "Command" => Outcome::done(
+                format!("Command {id} ended.\n{}", result.answer),
+                View::Summary(format!("Command {id}: {}", result.reason.as_deref().unwrap_or("done"))),
+            ),
             Some(Ok(result)) => {
                 let word = if result.status == Status::Done { "finished" } else { "stopped" };
                 Outcome::done(
@@ -326,6 +357,10 @@ impl Tool for AgentResult {
                 )
             }
         }
+    }
+
+    fn waits(&self, args: &Value) -> bool {
+        args["wait"].as_bool().unwrap_or(false)
     }
 }
 
@@ -337,8 +372,8 @@ impl Tool for ListAgents {
         Spec {
             name: "list_agents".into(),
             label: "Agents".into(),
-            description: "The background agents of this conversation, those the person sent to the background too: \
-                each one's number, whether it works, and its task."
+            description: "The background agents of this conversation, and the commands the person sent to the \
+                background: each one's number, whether it works, and its task."
                 .into(),
             parameters: object(json!({}), &[]),
             effect: Effect::Observe,
@@ -356,7 +391,7 @@ impl Tool for ListAgents {
                 if task.chars().count() > LISTED_TASK {
                     task = task.chars().take(LISTED_TASK).chain(['…']).collect();
                 }
-                format!("Agent {id}, {}: {task}", entry.state())
+                format!("{} {id}, {}: {task}", entry.word(), entry.state())
             })
             .collect();
         if listed.is_empty() {
@@ -403,8 +438,8 @@ impl Tool for StopAgent {
         Spec {
             name: "stop_agent".into(),
             label: "Stop agent".into(),
-            description: "Stop a background agent: the one with the number `agent`, or with `all` true every one that \
-                still works. What it changed stays."
+            description: "Stop a background agent or command: the one with the number `agent`, or with `all` true \
+                every one that still works. What it changed stays."
                 .into(),
             parameters: object(json!({"agent": {"type": "integer"}, "all": {"type": "boolean"}}), &[]),
             effect: Effect::Observe,
@@ -489,6 +524,7 @@ mod tests {
             model: String::new(),
             effort: Effort::Medium,
             request: String::new(),
+            background: None,
         }
     }
 
@@ -548,7 +584,7 @@ mod tests {
         // (Whether it read it at its first step or after it, nothing of it is lost.)
         go.send(()).unwrap();
         go.send(()).unwrap();
-        let result = agents.result(id, true, Duration::from_secs(10), &crate::Interrupt::default()).unwrap().unwrap();
+        let result = agents.result(id, true, Duration::from_secs(10), &|| false).unwrap().unwrap();
         assert!(result.answer.contains("and the second"), "{}", result.answer);
         let late = TellAgent(agents.clone()).call(&json!({"agent": id, "message": "a third"}), &place(), &Nobody);
         assert!(!late.ok && late.for_model.contains("agent_result"), "{}", late.for_model);
@@ -569,7 +605,7 @@ mod tests {
         let mut stop = StopAgent(agents.clone());
         assert_eq!(stop.call(&json!({"agent": "2"}), &place(), &Nobody).for_model, "Stopped: agent 2.");
         let ended = |id| {
-            let result = agents.result(id, true, Duration::from_secs(10), &crate::Interrupt::default());
+            let result = agents.result(id, true, Duration::from_secs(10), &|| false);
             result.unwrap().unwrap().stop
         };
         assert_eq!(ended(2), Some(crate::events::Stop::Cancelled));
@@ -585,12 +621,11 @@ mod tests {
         let agents = agents_with(Arc::new(Echo), Arc::new(Nobody));
         let ids: Vec<u32> = (0..6).map(|i| agents.start(&format!("task {i}"), None)).collect();
         for (i, id) in ids.iter().enumerate() {
-            let result =
-                agents.result(*id, true, Duration::from_secs(10), &crate::Interrupt::default()).unwrap().unwrap();
+            let result = agents.result(*id, true, Duration::from_secs(10), &|| false).unwrap().unwrap();
             assert_eq!(result.answer, format!("did task {i}"));
         }
         assert!(agents.list().iter().all(|(_, _, done)| *done));
-        assert!(matches!(agents.result(99, false, Duration::ZERO, &crate::Interrupt::default()), Some(Err(_))));
+        assert!(matches!(agents.result(99, false, Duration::ZERO, &|| false), Some(Err(_))));
         let taken = AgentResult(agents.clone()).call(&json!({"agent": "1", "wait": true}), &place(), &Nobody);
         assert!(taken.ok && taken.for_model.contains("did task 0"), "{}", taken.for_model);
         // (A wait the turn's stop ends at once: the main agent is free again.)
@@ -598,7 +633,7 @@ mod tests {
         let stopped = crate::Interrupt::default();
         stopped.raise();
         let started = std::time::Instant::now();
-        assert!(agents.result(slow, true, Duration::from_secs(10), &stopped).is_none());
+        assert!(agents.result(slow, true, Duration::from_secs(10), &|| stopped.is_raised()).is_none());
         assert!(started.elapsed() < Duration::from_secs(1));
     }
 }

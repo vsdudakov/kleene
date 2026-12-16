@@ -15,7 +15,7 @@
 //! 5. [`gate`]: whether a tool call may run.
 //! 6. [`mcp`]: the tools of other programs (the person's servers, the browser, the artist's tools).
 //! 7. [`conversation`]: the messages of one conversation; [`agent`]: the loop of one turn.
-//! 8. [`agents`]: agents in parallel, in the background.
+//! 8. [`agents`]: agents in parallel, in the background; [`background`]: what the person sends there.
 //! 9. [`chat`]: one conversation of the person's with the main agent; [`session`]: a chat on a thread of its
 //!    own, driven by [`events::Command`]s, as a frontend that waits for nothing uses it.
 //!
@@ -30,6 +30,7 @@ pub fn home() -> Option<std::ffi::OsString> {
     ["HOME", "USERPROFILE"].into_iter().filter_map(std::env::var_os).find(|v| !v.is_empty())
 }
 pub mod agents;
+pub mod background;
 pub mod budget;
 pub mod chat;
 pub mod conversation;

@@ -20,6 +20,7 @@ pub mod shell;
 pub mod todo;
 pub mod web;
 
+use crate::background::Background;
 use crate::budget::Budget;
 use crate::frontend::Frontend;
 use crate::interrupt::Interrupt;
@@ -140,12 +141,18 @@ pub struct Place {
     /// The person's own words this turn answers (a background agent's: its task): what a server's tool is also given,
     /// for what the caller's summary of it may leave out (a pull request's link).
     pub request: String,
+    /// Where what a call waits on goes when the person sends it to the background; none but for the main agent's.
+    pub background: Option<Background>,
 }
 
 /// A tool. Each one is an object of its own; it may keep state between calls (`&mut self`).
 pub trait Tool: Send {
     fn spec(&self) -> Spec;
     fn call(&mut self, args: &Value, place: &Place, _: &dyn Frontend) -> Outcome;
+    /// Whether what the call waits on can go on in the background.
+    fn waits(&self, _args: &Value) -> bool {
+        false
+    }
 }
 
 /// Whether a call may run.
@@ -331,6 +338,11 @@ impl Toolbox {
         outcome
     }
 
+    /// Whether what the call waits on can go on in the background.
+    pub fn waits(&self, name: &str, args: &Value) -> bool {
+        self.find(name).is_some_and(|i| self.tools[i].waits(args))
+    }
+
     fn find(&self, name: &str) -> Option<usize> {
         self.tools.iter().position(|t| t.spec().name == name)
     }
@@ -384,6 +396,7 @@ mod tests {
             model: String::new(),
             effort: crate::model::Effort::Medium,
             request: String::new(),
+            background: None,
         }
     }
 

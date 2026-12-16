@@ -216,7 +216,7 @@ You review code. Read the diff, then …
 ## For full-stack work
 
 One agent with the tools of the whole stack: `read`, `edit`, `write`, `glob`, `grep`, `shell`, a task list,
-agents in the background (four at once, `/bg` or Ctrl+B), and your browser. It runs the tests, starts the server,
+agents in the background (four at once, `/bg`), and your browser. It runs the tests, starts the server,
 opens the page, and fixes what it sees. Each turn's files can be rewound (`/rewind`, Esc Esc), a conversation
 resumed (`/resume`), and a memory is kept per project (`/remember`).
 

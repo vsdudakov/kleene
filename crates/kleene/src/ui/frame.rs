@@ -23,6 +23,8 @@ pub struct Busy {
     pub tokens: u64,
     pub phase: Phase,
     pub tool: Option<String>,
+    /// Where the clock stood when a call began whose wait can go on in the background (Ctrl+B); none for any other.
+    pub waits_from: Option<Duration>,
     /// Since when the run waits for the person's answer.
     pub waiting_since: Option<Instant>,
     /// Time already spent waiting, left out of the clock.
@@ -37,6 +39,7 @@ impl Busy {
             tokens: 0,
             phase: Phase::Thinking,
             tool: None,
+            waits_from: None,
             waiting_since: None,
             waited: Duration::ZERO,
         }
@@ -143,10 +146,14 @@ pub struct View<'a> {
     pub unread: Vec<String>,
     /// Messages typed while the agent in view works, in the order they go.
     pub queued: Vec<String>,
+    /// What waits can be sent at once: the main agent is in view.
+    pub sends_now: bool,
 }
 
 /// Waiting messages listed above the input; the rest counted.
 const MOST_QUEUED: usize = 3;
+/// The columns from which a waiting message's row has room for the keys that send it.
+const WIDE: usize = 60;
 
 /// The rows of the live area and the cursor's place among them.
 pub fn frame(v: &View<'_>) -> super::live::Frame {
@@ -158,10 +165,11 @@ pub fn frame(v: &View<'_>) -> super::live::Frame {
     if let Some(b) = v.busy {
         rows.extend(busy_rows(b, &v.tasks, v.tick, width));
     }
-    for (waiting, how) in [(&v.unread, "not read yet"), (&v.queued, "queued")] {
-        for text in waiting.iter().take(MOST_QUEUED) {
+    for (waiting, how) in [(&v.unread, "waiting"), (&v.queued, "queued")] {
+        for (i, text) in waiting.iter().take(MOST_QUEUED).enumerate() {
             let first = text.lines().next().unwrap_or_default();
-            let mark = format!("  · {how}");
+            let keys = if i == 0 && v.sends_now && width >= WIDE { " · ctrl+x ctrl+s to send now" } else { "" };
+            let mark = format!("  · {how}{keys}");
             let room = width.saturating_sub(mark.chars().count());
             let mut row = Line::styled(format!("> {first}"), style::plain());
             if row.width() > room {
@@ -220,6 +228,14 @@ fn progress(tasks: &[(String, bool)]) -> String {
     format!("{done}/{} · {}% · ", tasks.len(), done * 100 / tasks.len())
 }
 
+/// How long a call runs before it is said that it can go to the background.
+const LONG: Duration = Duration::from_secs(5);
+
+/// The keys that send a call to the background. (tmux keeps the first Ctrl+B for itself.)
+fn background_keys() -> &'static str {
+    if std::env::var_os("TMUX").is_some() { "ctrl+b ctrl+b" } else { "ctrl+b" }
+}
+
 fn busy_rows(b: &Busy, tasks: &[(String, bool)], tick: usize, width: usize) -> Vec<Line> {
     let mut rows = Vec::new();
     let waiting = b.waiting_since.is_some();
@@ -234,6 +250,9 @@ fn busy_rows(b: &Busy, tasks: &[(String, bool)], tick: usize, width: usize) -> V
         rows.push(line.truncated(width));
         rows.push(Line::default());
         return rows;
+    }
+    if b.waits_from.is_some_and(|from| b.working().saturating_sub(from) >= LONG) {
+        rows.push(Line::styled(format!("  ⎿  {} to run in the background", background_keys()), style::dim()));
     }
     let verb = match (&b.tool, b.phase) {
         (Some(_), _) => "Running…",
@@ -430,10 +449,11 @@ pub const SHORTCUTS: &[&str] = &[
     "/ for commands          shift+tab to cycle modes      ! for a shell command",
     "\\⏎ or shift+⏎ for a new line   ↑ ctrl+p ctrl+n for history   ctrl+r to search it",
     "esc to interrupt        esc esc to clear or rewind    ⏎ while it works: added to the run",
-    "ctrl+b to background    ctrl+o to show reasoning      ctrl+g to edit in $EDITOR",
+    "ctrl+x ctrl+s or ctrl+⏎ to send a waiting message now",
+    "ctrl+b a running command to background    ctrl+o to show reasoning    ctrl+g to edit in $EDITOR",
     "ctrl+s to stash         ctrl+_ to undo                ctrl+k ctrl+y to cut and paste back",
     "ctrl+l to redraw        ctrl+z to suspend             alt+p to switch model",
-    "ctrl+c to clear or exit  ctrl+d to exit               ctrl+p to expand pasted text",
+    "ctrl+c to interrupt, clear or exit    ctrl+d to exit    ctrl+p to expand pasted text",
     "ctrl+v to paste (alt+v on Windows); drop a picture's file on the terminal",
     "drag to select, then ctrl+c copies, ctrl+x cuts; right click pastes",
     "ctrl+t to switch the last word's keyboard layout (ghbdtn → привет)",
@@ -467,6 +487,7 @@ mod tests {
             tasks: Vec::new(),
             unread: Vec::new(),
             queued: Vec::new(),
+            sends_now: true,
         }
     }
 
@@ -647,11 +668,32 @@ mod tests {
         let unread = vec!["a message longer than the forty columns there are".to_string()];
         let v = View { unread, queued, ..view(&editor) };
         let texts: Vec<String> = frame(&v).rows.iter().map(Line::text).collect();
-        assert!(texts[0].starts_with("> a message") && texts[0].ends_with("…  · not read yet"), "{texts:?}");
+        assert!(texts[0].starts_with("> a message") && texts[0].ends_with("…  · waiting"), "{texts:?}");
         assert!(frame(&v).rows[0].width() < 40, "{texts:?}");
         assert!(texts[1].starts_with("> first thing") && texts[1].ends_with("queued"), "{texts:?}");
         assert!(texts[2].starts_with("> second thing"), "{texts:?}");
         assert!(texts[3].starts_with("╭─"), "{texts:?}");
+        let wide = View { width: 100, ..v };
+        let texts: Vec<String> = frame(&wide).rows.iter().map(Line::text).collect();
+        assert!(texts[0].ends_with("  · waiting · ctrl+x ctrl+s to send now"), "{texts:?}");
+        let agents = View { sends_now: false, ..wide };
+        assert!(frame(&agents).rows[0].text().ends_with("  · waiting"));
+    }
+
+    #[test]
+    fn a_call_that_runs_long_says_it_can_go_to_the_background() {
+        let said =
+            |busy: &Busy| busy_rows(busy, &[], 0, 80).iter().any(|r| r.text().contains("to run in the background"));
+        let mut busy = Busy::new();
+        busy.started = Instant::now().checked_sub(Duration::from_secs(60)).unwrap();
+        busy.tool = Some("Shell(make)".into());
+        assert!(!said(&busy), "it cannot go there");
+        busy.waits_from = Some(Duration::from_secs(58));
+        assert!(!said(&busy), "it has only begun");
+        busy.waits_from = Some(Duration::from_secs(50));
+        assert!(said(&busy));
+        busy.wait();
+        assert!(!said(&busy), "it waits for the person");
     }
 
     #[test]

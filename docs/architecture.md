@@ -57,8 +57,9 @@ sequenceDiagram
 ```
 
 A message the person adds while the agent works is answered at its next step. Esc stops the turn at once, whatever it waits on,
-and gives back a message not yet read; Ctrl+B sends
-the turn at work to the background, where it goes on as an agent and the main agent is free.
+and gives back a message not yet read. Ctrl+B sends the command or the agent the turn waits on to the background, and
+the turn goes on. Ctrl+X Ctrl+S has the message read at once: what can move to the background moves, and what cannot
+is stopped.
 
 ## The gate
 

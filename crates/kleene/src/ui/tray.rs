@@ -131,6 +131,9 @@ fn detail(a: &AgentInfo) -> String {
         AgentStatus::WaitingForYou => "needs you · ",
         _ => "",
     };
+    if a.command {
+        return format!("{} ", clock(elapsed));
+    }
     format!(
         "{state}{} · {} call{} · ↓ {} ",
         clock(elapsed),
@@ -155,6 +158,7 @@ mod tests {
             name: name.into(),
             status,
             parent,
+            command: false,
             started: None,
             elapsed: Some(Duration::from_secs(75)),
             model_calls: 2,

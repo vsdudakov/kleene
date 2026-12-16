@@ -404,7 +404,7 @@ impl Editor {
         self.history[..end].iter().enumerate().rev().find(|(_, h)| h.contains(query)).map(|(i, h)| (i, h.clone()))
     }
 
-    /// Esc Esc with text: the text is cleared and kept in the history (↑ brings it back).
+    /// Esc Esc or Ctrl+C with text: the text is cleared and kept in the history (↑ brings it back).
     pub fn discard_to_history(&mut self) {
         let _ = self.take();
     }
@@ -413,12 +413,6 @@ impl Editor {
         self.text = s.to_string();
         self.cursor = self.text.len();
         self.anchor = None;
-        self.pastes.clear();
-    }
-
-    pub fn clear(&mut self) {
-        self.set("");
-        self.browsing = None;
         self.pastes.clear();
     }
 
@@ -776,12 +770,12 @@ mod tests {
         assert_eq!(e.stash(), Some(true));
         assert!(e.is_empty());
         e.insert("other");
-        e.clear();
+        e.set("");
         assert_eq!(e.stash(), Some(false));
         assert_eq!(e.text(), "fix/main.rs ");
         assert_eq!(e.stash(), Some(true));
         assert_eq!(e.stash(), Some(false));
-        e.clear();
+        e.set("");
         assert_eq!(e.stash(), None);
     }
 

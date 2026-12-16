@@ -43,8 +43,7 @@ pub trait Frontend: Send + Sync {
 
 /// The frontend of one agent's turn: the main agent's (number 0) as the person's frontend is, a background agent's
 /// under its number (its events go out wrapped, its questions name it, and what the person types goes to the main
-/// agent, not to it: it is told things with [`Tagged::tell`]). A main agent's turn sent to the background takes a
-/// number while it runs ([`Tagged::set`]).
+/// agent, not to it: it is told things with [`Tagged::tell`]).
 pub struct Tagged {
     agent: AtomicU32,
     inner: Arc<dyn Frontend>,

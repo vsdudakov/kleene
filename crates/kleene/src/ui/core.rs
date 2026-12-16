@@ -43,6 +43,8 @@ pub struct AgentInfo {
     pub status: AgentStatus,
     /// The agent that started it: the main agent, for every background agent.
     pub parent: Option<AgentId>,
+    /// A command sent to the background, not an agent.
+    pub command: bool,
     /// When its turn began, while it works; how long it took, once it is done.
     pub started: Option<std::time::Instant>,
     pub elapsed: Option<std::time::Duration>,
@@ -57,6 +59,7 @@ impl AgentInfo {
             name,
             status: AgentStatus::Idle,
             parent,
+            command: false,
             started: None,
             elapsed: None,
             model_calls: 0,
@@ -128,8 +131,10 @@ pub enum Command {
     Shell {
         command: String,
     },
-    /// Sends the main agent's turn at work to the background (Ctrl+B).
-    Detach,
+    /// Sends the command or the agent the main agent waits on to the background (Ctrl+B).
+    SendToBackground,
+    /// What was typed while the main agent works is read now (Ctrl+X Ctrl+S).
+    SendNow,
     /// Back to before a turn (`None`: lists them).
     Rewind {
         turn: Option<usize>,
@@ -239,7 +244,8 @@ impl Agents {
             Command::Resume { id } => events::Command::Resume { id },
             Command::ListSessions => events::Command::ListSessions,
             Command::ShowPermissions => events::Command::ShowPermissions,
-            Command::Detach => events::Command::Detach,
+            Command::SendToBackground => events::Command::SendToBackground,
+            Command::SendNow => events::Command::SendNow,
             // (The person counts turns from 1.)
             Command::Rewind { turn, code, chat } => {
                 events::Command::Rewind { turn: turn.map(|n| n.saturating_sub(1)), code, chat }
@@ -279,11 +285,12 @@ impl Agents {
         if self.info(id).is_none() {
             self.infos.push(AgentInfo::new(id, format!("agent {id}"), Some(MAIN_ID)));
         }
-        // (The main agent's turn goes on as agent `agent`: listed at once, at work, to be seen and stopped.)
-        if let Event::TurnDetached { agent } = event
+        // (The command runs on under the number `agent`: listed at once, by what it runs, to be seen and stopped.)
+        if let Event::SentToBackground { agent, title } = event
             && self.info(*agent).is_none()
         {
-            let mut info = AgentInfo::new(*agent, format!("agent {agent}"), Some(MAIN_ID));
+            let mut info = AgentInfo::new(*agent, title.clone(), Some(MAIN_ID));
+            info.command = true;
             (info.status, info.started) = (AgentStatus::Running, Some(std::time::Instant::now()));
             self.infos.push(info);
         }
@@ -310,7 +317,6 @@ impl Agents {
                 (Status::Stopped, _) => AgentStatus::Stuck,
                 (Status::Failed, _) => AgentStatus::Failed,
             },
-            Event::TurnDetached { .. } => AgentStatus::Idle,
             _ => return,
         };
         self.set(id, status);

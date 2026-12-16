@@ -93,6 +93,9 @@ pub enum Event {
     },
     ToolStarted {
         title: String,
+        /// What it waits on can go on in the background ([`Command::SendToBackground`]).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        waits: bool,
     },
     ToolFinished {
         title: String,
@@ -111,10 +114,11 @@ pub enum Event {
         /// The kind of command [`Answer::AlwaysKind`] would allow; none when there is none.
         kind: Option<String>,
     },
-    /// The main agent's turn at work was sent to the background: it goes on as agent `agent`, and the main agent
-    /// waits for the next message.
-    TurnDetached {
+    /// The command the main agent waited on was sent to the background: it runs on under the number `agent`, and the
+    /// turn goes on.
+    SentToBackground {
         agent: u32,
+        title: String,
     },
     /// The plan of plan mode: whether to carry it out. A yes ([`Answer`]) comes after the mode to do it in
     /// ([`Command::SetMode`]).
@@ -192,8 +196,11 @@ pub enum Command {
     Background {
         task: String,
     },
-    /// Sends the main agent's turn at work to the background.
-    Detach,
+    /// Sends what the main agent waits on (a command, another agent) to the background: the turn goes on.
+    SendToBackground,
+    /// What the person wrote while the turn works is read now: what the turn waits on goes to the background, and what
+    /// cannot go there is stopped.
+    SendNow,
     /// Back to before turn `turn` (from 0): the files (`code`), the conversation (`chat`). With no turn, the turns
     /// are listed.
     Rewind {
@@ -287,8 +294,6 @@ impl Status {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Stop {
-    /// The agent kept working past the turn's limit of steps.
-    Limit,
     /// The person said no.
     Refused,
     /// The person stopped the turn.

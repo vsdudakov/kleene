@@ -54,7 +54,8 @@ The keys are Claude Code's.
 | ↑ ↓, Ctrl+P Ctrl+N | History (Ctrl+P first opens a collapsed paste) |
 | Ctrl+R | Search the history for the text typed; again for older |
 | Ctrl+O | Show latest reasoning; toggle expanded reasoning |
-| Ctrl+B | Send the running turn to the background as an agent |
+| Ctrl+B | Send the running command, or the agent waited for, to the background (twice in tmux) |
+| Ctrl+X Ctrl+S, Ctrl+Enter | Send a waiting message now |
 | Ctrl+S | Stash the prompt; on an empty prompt, bring it back |
 | Ctrl+G | Edit the prompt in `$VISUAL` / `$EDITOR` |
 | Ctrl+K, Ctrl+U, Ctrl+W, Alt+D / Ctrl+Y | Cut to line end, line start, previous space, word end / paste back |
@@ -68,7 +69,7 @@ The keys are Claude Code's.
 | Ctrl+L | Redraw the screen |
 | Ctrl+Z | Suspend (Unix); `fg` resumes |
 | Alt+P | Choose the model |
-| Ctrl+C, Ctrl+D | Clear, interrupt or exit; Ctrl+D with text deletes forward |
+| Ctrl+C, Ctrl+D | Ctrl+C interrupts what runs; with nothing running it clears the text (↑ brings it back), then exits. Ctrl+D with text deletes forward |
 | `/resume`, `/rewind [n] [code\|chat]` | Resume a session, or go back to before a turn (its files, the conversation, or both) |
 | `/bg <task>`, `/agents` | Start an agent in the background; list the agents |
 | `@<agent> <task>` | Give the work to an agent of yours (`@` offers them, then files) |

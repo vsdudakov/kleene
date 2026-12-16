@@ -233,6 +233,7 @@ for line in sys.stdin:
             model: String::new(),
             effort: crate::model::Effort::Medium,
             request: String::new(),
+            background: None,
         };
         let person = Yes(Mutex::new(Vec::new()));
         let outcome = tools[0].call(&json!({"key": "PROJ-1"}), &place, &person);

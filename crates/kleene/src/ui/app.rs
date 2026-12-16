@@ -94,6 +94,8 @@ pub struct App {
     newer: Option<String>,
     flash: Option<(String, Instant)>,
     exit_armed: Option<Instant>,
+    /// Ctrl+X was the last key: the next one may end the chord.
+    chord: bool,
     tick: usize,
     quit: bool,
     /// When Esc was last pressed on an empty input: twice lists the turns to rewind to.
@@ -198,6 +200,7 @@ impl App {
             newer: None,
             flash: None,
             exit_armed: None,
+            chord: false,
             tick: 0,
             quit: false,
             last_esc: None,
@@ -505,7 +508,7 @@ impl App {
     fn tell_voice(&mut self, e: &Event) {
         let Some(voice) = &self.voice else { return };
         match e {
-            Event::ToolStarted { title } => voice.tool(title),
+            Event::ToolStarted { title, .. } => voice.tool(title),
             Event::Answer { text } if self.voice_turn => voice.reply(text),
             Event::PermissionAsked { id, title, effect, .. } => {
                 let effect = serde_json::to_value(effect).ok().and_then(|v| v.as_str().map(String::from));
@@ -799,6 +802,7 @@ impl App {
             tasks: here.filter(|u| u.busy.is_some()).map(|u| u.tasks.clone()).unwrap_or_default(),
             unread: here.map(|u| u.unread.iter().map(|q| q.display.clone()).collect()).unwrap_or_default(),
             queued: here.map(|u| u.queued.iter().map(|q| q.display.clone()).collect()).unwrap_or_default(),
+            sends_now: self.view == self.main,
         }
     }
 
@@ -839,13 +843,6 @@ impl App {
         track(self.ui.entry(id).or_default(), e);
         if matches!(e, Event::TurnFinished { .. }) {
             self.plan.spent();
-        }
-        // (A dictated request sent to the background: how it ends is still said.)
-        if let Event::TurnDetached { agent } = e
-            && self.voice_turn
-            && self.voice_agent == Some(id)
-        {
-            self.voice_agent = Some(*agent);
         }
         // (A dictated run that hands out agents goes on in the background: how it ends is still said.)
         if id == self.main || (self.voice_turn && self.voice_agent == Some(id)) {
@@ -945,8 +942,9 @@ impl App {
             Event::TurnFinished { result } => {
                 // (One that is done leaves the tray: there is nothing below to open.)
                 let hint = if result.status == kleene_core::events::Status::Done { "" } else { " — ↓ to inspect" };
+                let what = if self.agents.info(id).is_some_and(|a| a.command) { "Command" } else { "Agent" };
                 let text = format!(
-                    "Agent \"{name}\" {} · {:.1}s{hint}",
+                    "{what} \"{name}\" {} · {:.1}s{hint}",
                     status_word(result),
                     result.stats.elapsed_ms as f64 / 1000.0
                 );
@@ -954,7 +952,7 @@ impl App {
                     &Event::Note { tone: kleene_core::events::Tone::Info, text },
                     self.options(),
                 ))?;
-                self.flash(&format!("agent {name}: {} — ↓ to see it", status_word(result)));
+                self.flash(&format!("{} {name}: {} — ↓ to see it", what.to_lowercase(), status_word(result)));
             }
             _ => {}
         }
@@ -963,6 +961,7 @@ impl App {
 
     fn on_key(&mut self, key: KeyEvent) -> Result<()> {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let chord = std::mem::take(&mut self.chord);
         // (Typing one character after another goes on only with a plain character: any other key ends it.)
         let plain = matches!(key.code, KeyCode::Char(_))
             && !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER);
@@ -1063,6 +1062,11 @@ impl App {
             KeyCode::Char('d') if ctrl && self.editor.is_empty() => self.quit = true,
             KeyCode::Char('d') if ctrl => self.editor.delete(),
             KeyCode::Char('b') if ctrl => self.send_to_background(),
+            KeyCode::Char('x') if ctrl => {
+                self.chord = true;
+                self.flash("ctrl+x · ctrl+s sends the waiting message now");
+            }
+            KeyCode::Char('s') if ctrl && chord => self.send_now()?,
             KeyCode::Char('r') if ctrl => self.search_history(),
             KeyCode::Char('s') if ctrl => match self.editor.stash() {
                 Some(true) => self.flash("Prompt stashed: ctrl+s on an empty prompt brings it back"),
@@ -1134,6 +1138,7 @@ impl App {
             KeyCode::Enter if key.modifiers.intersects(KeyModifiers::SHIFT | KeyModifiers::ALT) => {
                 self.editor.insert("\n");
             }
+            KeyCode::Enter if ctrl => self.send_now()?,
             KeyCode::Enter => self.on_enter()?,
             KeyCode::Tab => self.complete(),
             KeyCode::BackTab => self.cycle_mode(),
@@ -1304,11 +1309,13 @@ impl App {
         self.popup = Some(0);
     }
 
+    /// Ctrl+C: what works is interrupted; with nothing at work the text is cleared, then kleene is left.
     fn on_ctrl_c(&mut self) {
-        if !self.editor.is_empty() {
-            self.editor.clear();
-        } else if self.at_work() {
-            self.agents.cancel(self.view);
+        if self.at_work() {
+            self.interrupt();
+        } else if !self.editor.is_empty() {
+            self.editor.discard_to_history();
+            self.flash("Cleared: ↑ brings it back");
         } else if self.exit_armed.is_some_and(|at| at.elapsed() < FLASH_FOR) {
             self.quit = true;
         } else {
@@ -1333,17 +1340,42 @@ impl App {
             || (self.view == self.main && self.agents.runs_shell())
     }
 
+    /// Stops what works in the view: nothing goes on after it. What waited is back in the input (see
+    /// `Event::Unsent` too).
+    fn interrupt(&mut self) {
+        self.agents.cancel(self.view);
+        let waited: Vec<String> = self.here().queued.drain(..).map(|q| q.text).collect();
+        if !waited.is_empty() {
+            self.take_back(&waited.join("\n\n"));
+        }
+    }
+
+    /// Ctrl+X Ctrl+S, Ctrl+Enter: what waits, and what is typed, goes to the main agent now. The command or the agent
+    /// it waits on runs on in the background; a reply being written, or what cannot go there, is stopped.
+    fn send_now(&mut self) -> Result<()> {
+        let typed = !self.editor.is_empty();
+        if typed {
+            self.on_enter()?;
+        }
+        let main = self.view == self.main;
+        let here = self.here();
+        if main && !here.unread.is_empty() {
+            self.agents.send(Command::SendNow);
+        } else if main && !here.queued.is_empty() {
+            // (The first of the queue starts as soon as the turn has ended.)
+            self.agents.cancel(self.main);
+        } else if !typed {
+            self.flash("No message waits to be sent");
+        }
+        Ok(())
+    }
+
     fn on_esc(&mut self) -> Result<()> {
         if self.view != self.main {
             return self.switch(self.main);
         }
         if self.at_work() {
-            // Interrupted: nothing goes on after it. What waited is back in the input (see `Event::Unsent` too).
-            self.agents.cancel(self.view);
-            let waited: Vec<String> = self.here().queued.drain(..).map(|q| q.text).collect();
-            if !waited.is_empty() {
-                self.take_back(&waited.join("\n\n"));
-            }
+            self.interrupt();
         } else if self.help {
             self.help = false;
         } else if self.popup_open() {
@@ -1374,16 +1406,14 @@ impl App {
         Some(Command::Start { task })
     }
 
-    /// Ctrl+B: the main agent's turn at work goes on as a background agent, and the main agent is free for the
-    /// next message.
+    /// Ctrl+B: the command or the agent the main agent waits on goes on in the background, and so does the turn
+    /// without it.
     fn send_to_background(&mut self) {
-        let main = self.ui.get(&self.main);
-        if self.view != self.main || main.is_none_or(|u| u.busy.is_none()) {
-            self.flash("nothing running to send to the background");
-        } else if main.is_some_and(|u| u.permission.is_some() || u.person.is_some()) {
-            self.flash("answer its question first");
+        let busy = self.ui.get(&self.main).and_then(|u| u.busy.as_ref());
+        if self.view == self.main && busy.is_some_and(|b| b.waits_from.is_some()) {
+            self.agents.send(Command::SendToBackground);
         } else {
-            self.agents.send(Command::Detach);
+            self.flash("No command running to send to the background");
         }
     }
 
@@ -1788,14 +1818,15 @@ fn track(ui: &mut AgentUi, e: &Event) {
                 b.tokens = *tokens;
             }
         }
-        Event::ToolStarted { title } => {
+        Event::ToolStarted { title, waits } => {
             if let Some(b) = &mut ui.busy {
                 b.tool = Some(title.clone());
+                b.waits_from = waits.then(|| b.working());
             }
         }
         Event::ToolFinished { view, .. } => {
             if let Some(b) = &mut ui.busy {
-                b.tool = None;
+                (b.tool, b.waits_from) = (None, None);
             }
             if let kleene_core::tools::View::Checklist(items) = view {
                 ui.tasks.clone_from(items);
@@ -1837,7 +1868,7 @@ fn track(ui: &mut AgentUi, e: &Event) {
             }
             ui.person = Some((*id, question.clone()));
         }
-        Event::TurnFinished { .. } | Event::TurnDetached { .. } => {
+        Event::TurnFinished { .. } => {
             ui.effort = None;
             ui.model = None;
             ui.busy = None;

@@ -211,7 +211,7 @@ pub fn run(flow: &Flow, input: &str, agents: &Agents, stop: &Interrupt) -> Resul
         let kind = state.agent.as_ref().and_then(|a| agents.kinds().iter().find(|k| &k.name == a));
         let id = agents.start(&task_of(state, input, &reports, last.as_deref()), kind);
         // (A step waits until its agent ends; the person's stop stops the step's agent too.)
-        let result = agents.result(id, true, Duration::from_hours(24), stop);
+        let result = agents.result(id, true, Duration::from_hours(24), &|| stop.is_raised());
         let Some(Ok(result)) = result.filter(|r| r.as_ref().is_ok_and(|r| r.status == Status::Done)) else {
             agents.stop(id);
             trail.push(format!("Step `{at}` (agent {id}) did not finish."));

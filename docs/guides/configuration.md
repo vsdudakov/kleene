@@ -103,7 +103,7 @@ varies; kleene does not silently replace a rejected level.
 
 ## Execution limits
 
-There is no token-spending ceiling and no wall-clock deadline for a turn.
-`--context-tokens` (120,000 by default) is the model's context per request. A
-turn stops after 150 model calls, and a shell command after its timeout (120
-seconds unless the agent asks for more, at most 600).
+A turn has no limit of steps, of tokens or of time: it goes on until the agent
+answers or you stop it. `--context-tokens` (120,000 by default) is the model's
+context per request. A shell command stops after its timeout (120 seconds unless
+the agent asks for more, at most 600); one sent to the background has none.

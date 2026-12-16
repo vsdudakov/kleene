@@ -6,12 +6,12 @@
 //!
 //! The chat keeps one model and one effort, for the main agent and for every agent it starts.
 //!
-//! A turn runs on a thread of its own ([`Chat::begin`], [`Chat::finish`]), so that the person may send it to the
-//! background while it works ([`Detacher`]): it goes on there as a background agent, and the chat goes on with a
-//! new main agent. Each turn's files, as they were before it changed them, are kept for [`Chat::rewind`].
+//! What a turn waits on the person may send to the background while the turn goes on ([`Chat::background`]).
+//! Each turn's files, as they were before it changed them, are kept for [`Chat::rewind`].
 
 use crate::agent::Agent;
 use crate::agents::{Agents, Maker};
+use crate::background::Background;
 use crate::budget::Budget;
 use crate::conversation::Conversation;
 use crate::events::{Event, Mode, Status, Tone, TurnResult};
@@ -29,7 +29,6 @@ use crate::subagents::Subagent;
 use crate::tools::{self, Place, Tool, Toolbox};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 
 /// The system prompt of every agent.
@@ -88,6 +87,7 @@ pub struct Chat {
     served: Vec<McpTool>,
     agent: Agent,
     agents: Agents,
+    background: Background,
     conversation: Conversation,
     kept: SessionInfo,
     /// The turns of this conversation, for `/rewind`.
@@ -103,38 +103,6 @@ struct Past {
     messages: usize,
     /// The files it changed (each its full path), as they were before it (`None`: not there).
     touched: BTreeMap<String, Option<String>>,
-}
-
-/// A turn at work on its thread.
-pub struct Turn {
-    text: String,
-    before: Conversation,
-    frontend: Arc<Tagged>,
-    interrupt: Interrupt,
-    ended: Receiver<Ended>,
-    detach: Sender<Ended>,
-}
-
-/// How a turn's thread ends: done (its agent and conversation back), or sent to the background.
-enum Ended {
-    Done(Box<(Agent, Conversation, TurnResult)>),
-    Detached,
-}
-
-/// Sends the turn at work to the background.
-#[derive(Clone)]
-pub struct Detacher(Sender<Ended>);
-
-impl Detacher {
-    pub fn detach(&self) {
-        let _ = self.0.send(Ended::Detached);
-    }
-}
-
-impl Turn {
-    pub fn detacher(&self) -> Detacher {
-        Detacher(self.detach.clone())
-    }
 }
 
 impl Chat {
@@ -177,6 +145,7 @@ impl Chat {
             permissions,
             memory,
             served,
+            background: Background::new(agents.clone()),
             agents,
             conversation,
             kept: new_session(),
@@ -201,80 +170,28 @@ impl Chat {
         tools.push(Box::new(tools::plan::PresentPlan));
         let mut agent = make_agent(&self.setup, &self.permissions, tools);
         agent.ends_turns = true;
+        agent.place.background = Some(self.background.clone());
         agent
     }
 
     /// One turn of the main agent on the person's message.
     pub fn say(&mut self, text: &str) -> TurnResult {
-        let turn = self.begin(text);
-        self.finish(turn).expect("a turn nobody sent to the background ends here")
-    }
-
-    /// Starts a turn on the person's message, on a thread of its own.
-    pub fn begin(&mut self, text: &str) -> Turn {
         // (The stop made ready when the last turn ended: the person may have raised it already, before this one began.)
-        let interrupt = self.stop.lock().unwrap_or_else(PoisonError::into_inner).clone();
-        let frontend = Arc::new(Tagged::new(0, Arc::clone(&self.frontend)));
-        let before = self.conversation.clone();
-        // (The agent and the conversation go to the turn's thread; a stand-in holds their place until they are back.)
-        let mut agent = std::mem::replace(&mut self.agent, make_agent(&self.setup, &self.permissions, Vec::new()));
-        agent.place.interrupt = interrupt.clone();
-        let mut conversation = std::mem::replace(&mut self.conversation, Conversation::new(""));
-        let (detach, ended) = mpsc::channel();
+        self.agent.place.interrupt = self.stop.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        let messages = self.conversation.messages().len();
         // (An agent of the person's own named with @ is to be given the work, as in Claude Code.)
         let words = crate::subagents::noted(self.agents.kinds(), text);
-        let (done, tagged) = (detach.clone(), Arc::clone(&frontend));
-        std::thread::spawn(move || {
-            let result = agent.turn(&mut conversation, &words, tagged.as_ref());
-            let _ = done.send(Ended::Done(Box::new((agent, conversation, result))));
-        });
-        Turn { text: text.into(), before, frontend, interrupt, ended, detach }
+        let result = self.agent.turn(&mut self.conversation, &words, self.frontend.as_ref());
+        self.ready();
+        let touched = std::mem::take(&mut self.agent.tools.touched);
+        self.past.push(Past { said: text.into(), messages, touched });
+        self.keep(text, &result);
+        result
     }
 
-    /// Waits for the turn: how it ended, or `None` when the person sent it to the background, where it goes on
-    /// as an agent; the chat then goes on with a new main agent.
-    pub fn finish(&mut self, turn: Turn) -> Option<TurnResult> {
-        let Turn { text, before, frontend, interrupt, ended, detach: _ } = turn;
-        match ended.recv() {
-            Ok(Ended::Done(done)) => {
-                let (mut agent, conversation, result) = *done;
-                self.ready();
-                let touched = std::mem::take(&mut agent.tools.touched);
-                self.past.push(Past { said: text.clone(), messages: before.messages().len(), touched });
-                (self.agent, self.conversation) = (agent, conversation);
-                self.keep(&text, &result);
-                Some(result)
-            }
-            Ok(Ended::Detached) | Err(_) => {
-                let id = self.agents.adopt(&text, interrupt, Arc::clone(&frontend));
-                // (Esc now stops the main agent's next turn, not this one: agent `id` is stopped as the others are.)
-                self.ready();
-                let agents = self.agents.clone();
-                std::thread::spawn(move || {
-                    while let Ok(ended) = ended.recv() {
-                        if let Ended::Done(done) = ended {
-                            let (mut agent, mut conversation, mut result) = *done;
-                            while let Some(more) = agents.finish(id, result) {
-                                result = agent.turn(&mut conversation, &more, frontend.as_ref());
-                            }
-                            return;
-                        }
-                    }
-                });
-                // (The main agent's own connections: the turn in the background keeps those it works with.)
-                self.served = connect(&self.setup, self.frontend.as_ref());
-                self.agent = self.main_agent();
-                let messages = before.messages().len();
-                self.conversation = before;
-                self.conversation.push_user(&format!(
-                    "{text}\n\n(The person sent this request to the background: it goes on as agent {id}, and \
-                     `agent_result` with {id} gives its report.)"
-                ));
-                self.past.push(Past { said: text, messages, touched: BTreeMap::new() });
-                self.frontend.emit(Event::TurnDetached { agent: id });
-                None
-            }
-        }
+    /// What sends to the background what the main agent waits on.
+    pub fn background(&self) -> Background {
+        self.background.clone()
     }
 
     /// A new stop for the next turn: a stop of the turn that ended is not one of the next.
@@ -457,7 +374,7 @@ impl Chat {
         let started = std::time::Instant::now();
         let turn = format!("run-{}", now());
         frontend.emit(Event::TurnStarted { turn: turn.clone() });
-        frontend.emit(Event::ToolStarted { title: title.to_string() });
+        frontend.emit(Event::ToolStarted { title: title.to_string(), waits: false });
         let ran = work(&self.agents, &interrupt);
         self.ready();
         let view = tools::View::Summary(if ran.is_ok() { "Done".into() } else { "Stopped".into() });
@@ -581,6 +498,7 @@ fn make_agent(setup: &Setup, permissions: &Arc<Mutex<Permissions>>, more: Vec<Bo
             model: String::new(),
             effort: Effort::Medium,
             request: String::new(),
+            background: None,
         },
         permissions: Arc::clone(permissions),
         ends_turns: false,
@@ -788,22 +706,71 @@ mod tests {
         assert_eq!(std::fs::read_to_string(tmp.path().join("a.txt")).unwrap(), "kept");
     }
 
+    fn call(name: &str, arguments: &serde_json::Value) -> ToolCall {
+        ToolCall { id: name.into(), name: name.into(), arguments: arguments.to_string() }
+    }
+
+    /// Sends what the turn waits on to the background, once it waits.
+    fn send_when_it_waits(background: Background, message_first: bool) -> std::thread::JoinHandle<()> {
+        std::thread::spawn(move || {
+            while !background.send(message_first) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        })
+    }
+
     #[test]
-    fn a_turn_sent_to_the_background_goes_on_as_an_agent_and_the_chat_is_free() {
+    fn a_command_sent_to_the_background_runs_on_and_so_does_the_turn() {
         let tmp = tempfile::tempdir().unwrap();
-        let gate = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
-        let script = Script { replies: Mutex::new(Vec::new()), gate: Some(Arc::clone(&gate)) };
-        let mut chat = chat(tmp.path(), script);
-        let turn = chat.begin("a long task");
-        turn.detacher().detach();
-        assert!(chat.finish(turn).is_none(), "the chat does not wait for it");
-        let said = chat.conversation.messages().last().unwrap()["content"].as_str().unwrap().to_string();
-        assert!(said.starts_with("a long task") && said.contains("agent 1"), "{said}");
-        // (Esc now stops the main agent's next turn, not the one in the background.)
-        chat.interrupt().raise();
-        *gate.0.lock().unwrap() = true;
-        gate.1.notify_all();
-        let result = chat.agents().result(1, true, Duration::from_secs(10), &Interrupt::default()).unwrap().unwrap();
-        assert_eq!((result.status, result.answer.as_str()), (Status::Done, "done"));
+        let command = "echo begun; while [ ! -f go ]; do sleep 0.05; done; echo over; exit 3";
+        let replies = vec![
+            Reply { tool_calls: vec![call("shell", &json!({"command": command}))], ..Reply::default() },
+            write("go", ""),
+            Reply { tool_calls: vec![call("agent_result", &json!({"agent": 1, "wait": true}))], ..Reply::default() },
+        ];
+        let mut chat = chat(tmp.path(), Script { replies: Mutex::new(replies), gate: None });
+        let sent = send_when_it_waits(chat.background(), false);
+        assert_eq!(chat.say("run it").status, Status::Done);
+        sent.join().unwrap();
+        let told: Vec<&str> = chat
+            .conversation
+            .messages()
+            .iter()
+            .filter(|m| m["role"] == "tool")
+            .map(|m| m["content"].as_str().unwrap())
+            .collect();
+        assert!(told[0].contains("as number 1") && told[0].ends_with("begun"), "{told:?}");
+        assert_eq!(told[2], "Command 1 ended.\nbegun\nover\n(exit code 3)");
+        assert!(chat.agents().tell(1, "more").unwrap_err().contains("is a command"));
+    }
+
+    #[test]
+    fn a_command_in_the_background_is_stopped_as_an_agent_is() {
+        let tmp = tempfile::tempdir().unwrap();
+        let replies =
+            vec![Reply { tool_calls: vec![call("shell", &json!({"command": "sleep 600"}))], ..Reply::default() }];
+        let mut chat = chat(tmp.path(), Script { replies: Mutex::new(replies), gate: None });
+        let sent = send_when_it_waits(chat.background(), false);
+        chat.say("run it");
+        sent.join().unwrap();
+        assert!(chat.agents().stop(1));
+        let result = chat.agents().result(1, true, Duration::from_secs(10), &|| false).unwrap().unwrap();
+        assert_eq!((result.status, result.stop), (Status::Stopped, Some(crate::events::Stop::Cancelled)));
+    }
+
+    #[test]
+    fn with_a_message_to_read_first_the_calls_after_the_one_sent_away_are_not_run() {
+        let tmp = tempfile::tempdir().unwrap();
+        let both = vec![
+            call("shell", &json!({"command": "sleep 600"})),
+            call("write", &json!({"path": "late.txt", "content": "x"})),
+        ];
+        let replies = vec![Reply { tool_calls: both, ..Reply::default() }];
+        let mut chat = chat(tmp.path(), Script { replies: Mutex::new(replies), gate: None });
+        let sent = send_when_it_waits(chat.background(), true);
+        chat.say("run it");
+        sent.join().unwrap();
+        assert!(!tmp.path().join("late.txt").exists());
+        chat.agents().stop_all();
     }
 }

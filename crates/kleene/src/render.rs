@@ -35,9 +35,6 @@ pub fn event(event: &Event, options: Options) -> Vec<Line> {
         Event::Heard { text } => user(text),
         Event::QuestionAsked { question, .. } => answer(question),
         Event::PlanAsked { plan, .. } => answer(plan),
-        Event::TurnDetached { agent } => {
-            note(Tone::Info, &format!("Sent to the background: agent {agent} — ↓ to see it."))
-        }
         Event::TurnFinished { result } => finished(result),
         // (A background agent's: its finished tools and its end, under its number.)
         Event::Agent { agent, event } => match event.as_ref() {

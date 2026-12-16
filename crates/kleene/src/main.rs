@@ -220,6 +220,7 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     };
+    kleene_core::process::stop_all();
     kleene_core::process::remove_scratch();
     code
 }

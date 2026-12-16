@@ -100,6 +100,7 @@ mod tests {
             model: String::new(),
             effort: crate::model::Effort::Medium,
             request: String::new(),
+            background: None,
         };
         let mut remember = Remember(memory.clone());
         let mut keep = |args: Value| remember.call(&args, &place, &crate::frontend::Nobody);

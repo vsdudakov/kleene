@@ -4,6 +4,13 @@ What changed for someone who uses kleene. Versions follow [semantic versioning](
 
 ## Unreleased
 
+- **Ctrl+B sends the running command or agent to the background, and the turn goes on**, as in Claude Code; it no
+  longer sends the whole turn there. A call that runs long says so.
+- **Ctrl+X Ctrl+S, or Ctrl+Enter, sends a waiting message now**, and a model that goes on without answering you is
+  reminded once.
+- **Ctrl+C interrupts first**: with nothing at work it clears the text, then exits.
+- **A turn has no limit of steps**: it no longer stops after 150 model calls.
+
 ## 1.0.15
 
 - **A permission question offers what to allow**: this once, this very command, any command of its kind
