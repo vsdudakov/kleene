@@ -84,10 +84,12 @@ pub fn works() -> std::result::Result<(), String> {
         let said = String::from_utf8_lossy(&out.stderr);
         return Err(format!("the command tried did not run ({}): {}", out.status, said.trim()));
     }
-    if !kept.exists() || made.exists() {
-        return Err("the command tried could write where it must not".into());
+    match (made.exists(), !kept.exists()) {
+        (false, false) => Ok(()),
+        (true, false) => Err("the command tried could make a file where it must not".into()),
+        (false, true) => Err("the command tried could delete a file it must not".into()),
+        (true, true) => Err("the command tried could make and delete files where it must not".into()),
     }
-    Ok(())
 }
 
 /// `sh -c script` in the sandbox, through busybox: Git's `sh` opens its own pipe by the person's identity alone, which
