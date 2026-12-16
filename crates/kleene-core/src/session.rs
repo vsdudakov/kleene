@@ -284,14 +284,14 @@ impl Frontend for Channel {
     fn ask(&self, question: Question) -> Answer {
         let id = self.next_id.fetch_add(1, Ordering::SeqCst) + 1;
         let (answer, wait) = mpsc::channel();
-        let Question { title, question, effect, preview, publication, agent, open, plan } = question;
+        let Question { title, question, effect, preview, publication, agent, open, plan, kind } = question;
         self.waiting.lock().unwrap_or_else(PoisonError::into_inner).insert(id, (agent, answer));
         let asked = if let Some(plan) = plan {
             Event::PlanAsked { id, plan }
         } else if open {
             Event::QuestionAsked { id, title, question }
         } else {
-            Event::PermissionAsked { id, title, question, effect, preview, publication }
+            Event::PermissionAsked { id, title, question, effect, preview, publication, kind }
         };
         // (A background agent's question is shown under its number, as its other events are.)
         self.emit(if agent == 0 { asked } else { Event::Agent { agent, event: Box::new(asked) } });
@@ -349,6 +349,7 @@ mod tests {
             agent,
             open: false,
             plan: None,
+            kind: None,
         };
         std::thread::spawn(move || channel.ask(question))
     }

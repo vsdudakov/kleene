@@ -25,7 +25,7 @@ were instruction files that lie beside changed files, below the root, read in a 
   the validated report ([0004](0004-review-drafts-are-not-final-reports.md)), never a draft.
 - The command passes the same gate a model's shell command would. It is a publication, and a publication
   is the person's to allow in every mode, as in Claude Code: unless a rule allows it
-  (`Shell(gh pr comment:*)`), the terminal asks, automatic mode included; "always" saves that rule. A run
+  (`Shell(gh pr comment:*)`), the terminal asks, automatic mode included; "don't ask again for any …" saves such a rule. A run
   with nobody to ask (`kleene run`, the bench) refuses it (`agents::NOBODY_TO_PUBLISH`).
 - A request to post a review already given ("post it") posts the report kept from the last review of a
   pull request named by its link, and reviews nothing again.

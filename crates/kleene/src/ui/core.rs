@@ -70,6 +70,7 @@ impl AgentInfo {
 pub enum Answer {
     Yes,
     Always,
+    AlwaysKind,
     No { say: Option<String> },
     Text { text: String },
 }
@@ -79,6 +80,7 @@ impl Answer {
         match self {
             Answer::Yes => events::Answer::Yes,
             Answer::Always => events::Answer::Always,
+            Answer::AlwaysKind => events::Answer::AlwaysKind,
             Answer::No { say } => events::Answer::No { say },
             Answer::Text { text } => events::Answer::No { say: Some(text) },
         }

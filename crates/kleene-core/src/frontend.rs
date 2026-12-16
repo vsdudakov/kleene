@@ -24,6 +24,8 @@ pub struct Question {
     pub open: bool,
     /// The plan to approve, for the question plan mode ends with.
     pub plan: Option<String>,
+    /// The kind of command [`Answer::AlwaysKind`] would allow (`` `git push *` ``); none when there is none.
+    pub kind: Option<String>,
 }
 
 pub trait Frontend: Send + Sync {

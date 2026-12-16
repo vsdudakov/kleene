@@ -68,22 +68,29 @@ pub struct Permission {
     pub selected: usize,
     /// It is the plan of plan mode (shown above the card) that is asked about.
     pub plan: bool,
+    /// The kind of command that may be allowed whole (`` `git push *` ``).
+    pub kind: Option<String>,
 }
 
 impl Permission {
-    pub fn choices(&self) -> [String; 3] {
+    /// The answers to choose from; the last is the no.
+    pub fn choices(&self) -> Vec<String> {
         if self.plan {
             return ["Yes, and use auto mode", "Yes, manually approve edits", "No, keep planning (esc)"]
-                .map(String::from);
+                .map(String::from)
+                .to_vec();
         }
         let always = match self.effect {
             Effect::Execute => {
                 let command = self.title.split_once('(').map_or("", |(_, c)| c.trim_end_matches(')'));
-                format!("Yes, and don't ask again for {command}")
+                format!("Yes, and don't ask again for exactly {command}")
             }
             _ => "Yes, allow all edits during this session".to_string(),
         };
-        ["Yes".to_string(), always, "No (esc)".to_string()]
+        let mut choices = vec!["Yes, this time".to_string(), always];
+        choices.extend(self.kind.as_ref().map(|kind| format!("Yes, and don't ask again for any {kind}")));
+        choices.push("No (esc)".to_string());
+        choices
     }
 
     /// What the choice of this number does: the mode it turns on, and the answer.
@@ -97,6 +104,7 @@ impl Permission {
                 (Some(Mode::AcceptEdits), Answer::Always)
             }
             (false, 1) => (None, Answer::Always),
+            (false, 2) if self.kind.is_some() => (None, Answer::AlwaysKind),
             _ => (None, Answer::No { say: None }),
         }
     }
@@ -177,7 +185,7 @@ pub fn frame(v: &View<'_>) -> super::live::Frame {
         rows.extend(card);
     } else if let Some(p) = v.permission {
         let permission = permission_box(p, width);
-        cursor = (rows.len() + permission.len().saturating_sub(4) + p.selected, 2);
+        cursor = (rows.len() + permission.len().saturating_sub(p.choices().len() + 1) + p.selected, 2);
         rows.extend(permission);
     } else {
         let top = rows.len();
@@ -575,13 +583,16 @@ mod tests {
             question: "Run it?".into(),
             effect: Effect::Execute,
             preview: None,
-            selected: 2,
+            selected: 3,
             plan: false,
+            kind: Some("`cargo test *`".into()),
         };
         let v = View { height: 5, permission: Some(&permission), ..view(&editor) };
         let f = frame(&v);
         assert!(f.rows.len() <= 5);
-        assert!(f.rows[usize::from(f.cursor.0)].text().contains("3. No (esc)"));
+        assert!(f.rows[usize::from(f.cursor.0)].text().contains("4. No (esc)"));
+        assert_eq!(permission.chosen(2, Mode::Manual), (None, Answer::AlwaysKind));
+        assert_eq!(permission.chosen(3, Mode::Manual), (None, Answer::No { say: None }));
     }
 
     #[test]
@@ -594,6 +605,7 @@ mod tests {
             preview: None,
             selected: 0,
             plan: false,
+            kind: None,
         };
         assert_eq!(p.chosen(1, Mode::Manual), (Some(Mode::AcceptEdits), Answer::Always));
         assert_eq!(p.chosen(1, Mode::Auto), (None, Answer::Always), "never a step back from auto");

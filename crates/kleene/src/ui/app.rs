@@ -429,7 +429,7 @@ impl App {
                         // (A plain yes to a plan approves the plan, not every change of it unseen.)
                         (Allow::Yes, true) | (Allow::Always, false) => 1,
                         (Allow::Yes, false) | (Allow::Always, true) => 0,
-                        (Allow::No, _) => 2,
+                        (Allow::No, _) => asked.choices().len() - 1,
                     };
                     self.answer(&asked, choice);
                 }
@@ -1714,21 +1714,22 @@ impl App {
     fn on_permission_key(&mut self, key: KeyEvent) {
         let view = self.view;
         let Some(p) = self.ui.get_mut(&view).and_then(|u| u.permission.as_mut()) else { return };
+        let last = p.choices().len() - 1;
         let choice = match key.code {
             KeyCode::Up => {
                 p.selected = p.selected.saturating_sub(1);
                 None
             }
             KeyCode::Down => {
-                p.selected = (p.selected + 1).min(2);
+                p.selected = (p.selected + 1).min(last);
                 None
             }
-            KeyCode::Char(c @ '1'..='3') => Some(c as usize - '1' as usize),
+            KeyCode::Char(c @ '1'..='4') if c as usize - '1' as usize <= last => Some(c as usize - '1' as usize),
             KeyCode::Enter => Some(p.selected),
-            KeyCode::Esc => Some(2),
+            KeyCode::Esc => Some(last),
             KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                 self.agents.cancel(view);
-                Some(2)
+                Some(last)
             }
             _ => None,
         };
@@ -1800,7 +1801,7 @@ fn track(ui: &mut AgentUi, e: &Event) {
                 ui.tasks.clone_from(items);
             }
         }
-        Event::PermissionAsked { id, title, question, effect, preview, .. } => {
+        Event::PermissionAsked { id, title, question, effect, preview, kind, .. } => {
             if let Some(b) = &mut ui.busy {
                 b.wait();
             }
@@ -1812,6 +1813,7 @@ fn track(ui: &mut AgentUi, e: &Event) {
                 preview: preview.clone(),
                 selected: 0,
                 plan: false,
+                kind: kind.clone(),
             });
         }
         Event::PlanAsked { id, .. } => {
@@ -1825,6 +1827,7 @@ fn track(ui: &mut AgentUi, e: &Event) {
                 effect: kleene_core::tools::Effect::Observe,
                 preview: None,
                 selected: 0,
+                kind: None,
                 plan: true,
             });
         }

@@ -4,6 +4,10 @@ What changed for someone who uses kleene. Versions follow [semantic versioning](
 
 ## Unreleased
 
+- **A permission question offers what to allow**: this once, this very command, any command of its kind
+  (`git push *`), or no. "Don't ask again" to a push no longer allows every push unasked: that is the third answer.
+- **An allow rule covers only what it names**: `git push && rm -rf ~` ran unasked under a rule for `git push`, and
+  `cargo test:*` allowed whatever followed `cargo test;`. The parts of a command are now judged one by one.
 - **"kleene send" sends a spoken request, "kleene don't send" drops it** («клини отправь», «клини не отправляй»).
   There is no last word any more: "over and out" and «приём» send nothing, «отмена» alone no longer drops a dictation,
   `voice_end` is not read, and `/voice-words` takes one word.

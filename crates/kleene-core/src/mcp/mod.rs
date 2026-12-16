@@ -144,10 +144,11 @@ impl Handler for Person<'_> {
             agent: 0,
             open: meta["kleene/kind"] == "question",
             plan: None,
+            kind: None,
         };
         Ok(match self.frontend.ask(question) {
             Answer::Yes => json!({"action": "accept", "content": {"answer": "yes"}}),
-            Answer::Always => json!({"action": "accept", "content": {"answer": "always"}}),
+            Answer::Always | Answer::AlwaysKind => json!({"action": "accept", "content": {"answer": "always"}}),
             Answer::No { say } => {
                 json!({"action": "accept", "content": {"answer": "no", "say": say.unwrap_or_default()}})
             }

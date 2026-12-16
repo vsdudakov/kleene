@@ -76,8 +76,10 @@ Every tool call is judged before it runs (`gate/`), in this order:
 7. The person.
 
 Only the person's bare "no" or Esc stops the turn. A rule, a hook or nobody to ask refuses the one step: the
-agent goes on and says what was not done. Rules are `Tool(pattern)`: `Shell(git push:*)`; a compound command
-is judged part by part, and git's own options (`-C`, `-c`, `--git-dir`) do not hide the subcommand.
+agent goes on and says what was not done. Rules are `Tool(pattern)`: `Shell(git push:*)` (a prefix),
+`Shell(git push *)` (that command with any arguments or none). An allow rule covers a compound command only part
+by part, what reads aside, and git's own options (`-C`, `-c`, `--git-dir`) do not hide the subcommand. A question
+offers this once, this very command, or, where it can be told, every command of its kind.
 
 ## Tools
 

@@ -30,7 +30,7 @@ variable, a variable over the files.
 | --- | --- | --- |
 | `model` | Who works, the agent and every agent it starts: `claude` or `codex` (the one of its models each request needs, the same as `claude:auto`), `claude:opus`, `codex:<model>`, `claude:default`, or a model of the endpoint | `--model`, `KLEENE_MODEL`, `/model` |
 | `tools` | Where Blender and Unity are (`blender`, `unity`); a command of yours that generates pictures (`imagegen`): for the artist's tools | `KLEENE_BLENDER`, `KLEENE_UNITY`, `KLEENE_IMAGEGEN` |
-| `permissions` | Rules: `allow` and `deny`, such as `Shell(git push:*)` or `Edit(src/**)`. "Always" writes to the project's file | `/permissions` |
+| `permissions` | Rules: `allow` and `deny`, such as `Shell(git push:*)` or `Edit(src/**)`. "Don't ask again" writes to the project's file: the command as it is, or its kind (`Shell(git push *)`) | `/permissions` |
 | `hooks` | Your commands around the work. `before_tool` runs before a tool call: one that fails blocks the call, and its output says why. `after_edit` runs after kleene's file tools change a file: you and the model are shown what it says. `turn_end` runs after each of your turns that you did not stop. A hook sees `KLEENE_TOOL` (`Shell`, `Update`, …, or `turn_end`), around a call `KLEENE_TITLE` (the call as it is shown), after an edit `KLEENE_FILE` | |
 | `mcp` | Servers whose tools the model gets: a program to start, or an address | |
 | `mode` | The [permission mode](using.md#permission-modes) to start in: `"manual"`, `"acceptEdits"`, `"plan"` or `"auto"` (unset). `"ask"` is `"manual"` | `--permission-mode`, `--ask`, `--auto`, `KLEENE_MODE`, Shift+Tab |

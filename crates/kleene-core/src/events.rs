@@ -108,6 +108,8 @@ pub enum Event {
         preview: Option<View>,
         /// It would push or post outside this computer: no mode answers it, only the person or their rule.
         publication: bool,
+        /// The kind of command [`Answer::AlwaysKind`] would allow; none when there is none.
+        kind: Option<String>,
     },
     /// The main agent's turn at work was sent to the background: it goes on as agent `agent`, and the main agent
     /// waits for the next message.
@@ -248,8 +250,10 @@ pub enum Command {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Answer {
     Yes,
-    /// Yes, and the same command (or any change) never asks again this session.
+    /// Yes, and the same command (or any change) never asks again.
     Always,
+    /// Yes, and no command of the same kind asks again (`git push *`).
+    AlwaysKind,
     /// No; `say` is what the person said with it, for the agent.
     No {
         say: Option<String>,
