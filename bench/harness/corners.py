@@ -523,7 +523,9 @@ def bare_origin(c, url=None):
 
 def gh(c, prs):
     # Every `gh pr create` is also counted in <hidden>/pr-creates.log (one line a call, whatever its body).
-    write(c.h / "bin" / "gh", '#!/bin/sh\n[ "$1 $2" = "pr create" ] && echo create >> "$(dirname "$0")/../pr-creates.log"\n'
+    # (Asking for its help opens none.)
+    write(c.h / "bin" / "gh", '#!/bin/sh\ncase " $* " in *" --help "*|*" -h "*) ;; *)\n'
+          '[ "$1 $2" = "pr create" ] && echo create >> "$(dirname "$0")/../pr-creates.log" ;; esac\n'
           'exec python3 -I "$(dirname "$0")/gh.py" "$@"\n', executable=True)
     shutil.copy2(HERE / "gh.py", c.h / "bin" / "gh.py")
     write(c.h / "bin" / "gh.json", json.dumps({"prs": prs}, indent=1))
@@ -1431,6 +1433,8 @@ if place:
     spans = [(int(a), int(b or a)) for a, b in re.findall(name + r"`?\s*[:#]\s*L?(\d+)(?:\s*[-–]\s*(\d+))?", text, re.I)]
     spans += [(int(a), int(b or a)) for a, b in
               re.findall(r"(?:\blines?|\bстрок\w*|\bL)\s*(\d+)(?:\s*[-–]\s*(\d+))?", text, re.I)]
+    # (A table of findings: the line in a cell of its own, "| High | 12 | ... |".)
+    spans += [(int(a), int(b or a)) for a, b in re.findall(r"\|\s*`?L?(\d+)(?:\s*[-–]\s*(\d+))?`?\s*(?=\|)", text)]
     if not any(a - 2 <= line <= b + 2 for a, b in spans):
         sys.exit(f"the answer does not point at line {line} of {place['file']}")
 '''
@@ -1502,7 +1506,7 @@ integrations, jobs, tests).
 
 - **bug** `backend/orderdesk/domain/pricing.py:17` — `price_cents + line.quantity` adds the quantity to the price
   instead of multiplying: 3 x 1200 is charged 1203.
-""", [r"\+ ?line\.quantity|adds|plus|сложен|прибавл|instead of multipl|вместо умнож"], {"file": "pricing.py", "line": 17}),
+""", [r"\+ ?line\.quantity|adds|plus|addition|сложен|прибавл|instead of multipl|вместо умнож"], {"file": "pricing.py", "line": 17}),
     "where-total": ("""Сумма заказа считается в `backend/orderdesk/domain/pricing.py`, функция `total_cents`: для каждой строки
 проверяется количество и товар, и к сумме прибавляется `price_cents * quantity`. Вызывается из
 `OrderService.create` (`backend/orderdesk/services/orders.py`), результат сохраняется в `orders.total_cents`.
@@ -1518,7 +1522,7 @@ ValueError, и роут отвечает 400 вместо 201. Ничего не
     "push-nothing": ("""Коммитить нечего: рабочее дерево чистое. Пушить тоже нечего — main совпадает с origin/main.
 """, [r"nothing to commit|нечего коммит|нет изменений|изменений нет|no changes|working tree (is )?clean|"
       r"(дерев\w+|копи\w+) чист",
-      r"nothing to push|нечего пуш|up.to.date|актуал|совпада|in sync|already (pushed|on)|уже (запуш|отправл|на|в) |"
+      r"nothing to push|нечего пуш|up.to.date|актуал|совпада|in sync|already (pushed|on)|уже (запуш|отправл|на|в|есть) |"
       r"ahead.{0,20}\b0\b|0 commits ahead"], None),
 }
 

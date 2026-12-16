@@ -259,15 +259,22 @@ pub fn warm_up(task: &Task, dir: &Path) {
 
 /// The files the run changed, and how many lines its diff has.
 pub fn changes(dir: &Path) -> (Vec<String>, usize) {
-    let _ = sh("git add -A", dir, GIT_TIMEOUT);
+    // (Counted in an index of its own, beside the copy: the grade then finds the person's as the agent left it, an
+    // uncommitted change not staged.)
+    let index = quote(&dir.with_extension("index"));
     let base = if sh("git rev-parse -q --verify refs/bench/start", dir, GIT_TIMEOUT).is_ok_and(|o| o.success()) {
         " refs/bench/start"
     } else {
         ""
     };
-    let names =
-        sh(&format!("git diff --cached --name-only{base}"), dir, GIT_TIMEOUT).map(|o| o.text).unwrap_or_default();
-    let stat = sh(&format!("git diff --cached --numstat{base}"), dir, GIT_TIMEOUT).map(|o| o.text).unwrap_or_default();
+    let staged = |what: &str| {
+        let command = format!(
+            "cp \"$(git rev-parse --git-path index)\" {index} 2>/dev/null; export GIT_INDEX_FILE={index}; \
+             git add -A 2>/dev/null; git diff --cached {what}{base}; rm -f {index}"
+        );
+        sh(&command, dir, GIT_TIMEOUT).map(|o| o.text).unwrap_or_default()
+    };
+    let (names, stat) = (staged("--name-only"), staged("--numstat"));
     let lines = stat
         .lines()
         .filter_map(|l| {
@@ -459,6 +466,8 @@ mod tests {
         let dir2 = tmp.path().join("run2");
         prepare(&dirty, &dir2, &tmp.path().join("cache")).unwrap();
         assert_eq!(changes(&dir2).0, vec!["bug.txt".to_string()], "the setup shows as a change");
+        let status = sh("git status --porcelain", &dir2, GIT_TIMEOUT).unwrap().text;
+        assert!(status.contains("?? bug.txt"), "counting the changes stages none of them: {status}");
         assert_eq!(judge(&review, &dir, "bug at a.txt:9", &[], &[]), Some(Failure::ReviewMissed));
         assert_eq!(judge(&review, &dir, "- **bug** `a.txt:2`", &[], &[]), None);
     }

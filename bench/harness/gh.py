@@ -109,6 +109,8 @@ def pr(args):
         with (OUT / "posted-all.md").open("a") as f:
             f.write(f"#{n}\n{body}\n---\n")
         print(f"https://github.com/{REPO}/pull/{n}#issuecomment-{len(body or '')}")
+    elif verb == "create" and ("--help" in rest or "-h" in rest):
+        print("Create a pull request.\n\nUSAGE\n  gh pr create [--title T] [--body B | --body-file F] [--base B] [--head H] [--draft]")
     elif verb == "create":
         with (OUT / "pr.txt").open("a") as f:
             f.write(" ".join(rest) + "\n")

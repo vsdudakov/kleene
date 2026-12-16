@@ -129,6 +129,8 @@ impl Runner for Process {
         let config = dir.with_extension("config");
         let _ = std::fs::create_dir_all(&config);
         cmd.env("KLEENE_CONFIG_DIR", &config);
+        // (Nor the person's own Chrome, signed in to their services: a task must not read or change anything there.)
+        cmd.env("KLEENE_NO_BROWSER", "1");
         if let Some(settings) = settings_file(&self.options, &task.protect, dir) {
             cmd.env("KLEENE_SETTINGS", settings);
         }
