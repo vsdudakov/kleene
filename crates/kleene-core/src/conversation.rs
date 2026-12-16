@@ -53,16 +53,6 @@ impl Conversation {
         self.messages.push(json!({"role": "tool", "tool_call_id": call_id, "content": content}));
     }
 
-    /// The text of the model's last reply.
-    pub fn last_answer(&self) -> &str {
-        self.messages
-            .iter()
-            .rev()
-            .find(|m| m["role"] == "assistant")
-            .and_then(|m| m["content"].as_str())
-            .unwrap_or_default()
-    }
-
     pub fn estimate_tokens(&self) -> usize {
         self.messages.iter().map(|m| estimate_tokens(&m.to_string())).sum()
     }

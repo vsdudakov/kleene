@@ -294,6 +294,8 @@ impl Status {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Stop {
+    /// The model's replies were cut off at the token limit again and again: the answer is not whole.
+    CutOff,
     /// The person said no.
     Refused,
     /// The person stopped the turn.

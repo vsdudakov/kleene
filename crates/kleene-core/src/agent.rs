@@ -13,8 +13,12 @@
 //!   └──────┘ the results go back to the model
 //! ```
 //!
-//! A turn has no limit of steps: it goes on until the model answers or the person stops it. Only the same call made
-//! again and again is not run again: the model is told so.
+//! A turn has no limit of steps: it goes on until the model answers or the person stops it.
+//! A reply cut off at the token limit ends nothing: the model is told so and goes on from where it stopped.
+//!
+//! Two safety limits only stop; they never send the work anywhere else:
+//! - the same call made again and again is not run again: the model is told so;
+//! - after [`MOST_CUTS`] replies cut off one after another the turn says that the answer is not whole.
 
 use crate::background::Background;
 use crate::conversation::Conversation;
@@ -32,6 +36,16 @@ use std::time::{Duration, Instant};
 
 /// One call made this many times running is not run again.
 const SAME_CALL: usize = 3;
+/// This many replies cut off at the token limit, one after another, and the model is not asked to go on again.
+const MOST_CUTS: u32 = 4;
+/// What the model is told of its reply that was cut off: in its words, before it said any, and inside a call.
+const CUT: &str = "(Your reply was cut off at the token limit. Go on from exactly where it stopped, in the middle of a \
+                   word too: what you wrote is kept and joined to what comes now. Do not repeat it.)";
+const CUT_UNSAID: &str = "(Your reply was cut off at the token limit while you were still thinking, and nothing of it is \
+                          kept. Think less this time: answer, or make the next call.)";
+const CUT_CALL: &str = "Not run: your reply was cut off at the token limit inside this call's arguments, and they are \
+                        not kept. Make the call again with shorter ones: a long file goes in parts, the first with \
+                        `write`, each next one with `edit`.";
 /// What the model is told of a message that came while it worked. (It reads it after the call it was sent during,
 /// which may have taken minutes: the result above it is no reason to let the person wait on.)
 const MEANWHILE: &str = "(This came while you worked. Your next reply begins with your answer to it, in words; when work \
@@ -74,6 +88,10 @@ impl Agent {
         let mut turn = turn;
         self.choose(conversation, frontend, &mut turn);
         let (status, stop, reason) = self.work(conversation, frontend, &mut turn);
+        // (Cut off, and its end never came: what there is of it is the person's all the same.)
+        if !turn.unfinished.is_empty() {
+            turn.say("", frontend);
+        }
         if stop == Some(Stop::Cancelled) {
             // (Else the model takes the work up again with the next message.)
             conversation.push_user("(The person stopped this request here.)");
@@ -85,8 +103,7 @@ impl Agent {
             status,
             stop,
             reason,
-            // (One stopped before a word has none: the last answer is an earlier turn's.)
-            answer: if turn.spoke { conversation.last_answer().to_string() } else { String::new() },
+            answer: turn.answer,
             files_changed: turn.changed,
             stats: Stats { elapsed_ms: turn.started.elapsed().as_millis() as u64, ..turn.stats },
         };
@@ -151,16 +168,31 @@ impl Agent {
                 }
                 return (Status::Stopped, Some(Stop::Cancelled), Some("The person stopped it.".into()));
             }
-            conversation.push_reply(&reply, self.replay_reasoning && !reply.tool_calls.is_empty());
+            let cut_calls = reply.drop_cut_arguments();
+            let cut = !cut_calls.is_empty() || (reply.cut_off() && reply.tool_calls.is_empty());
+            // (A reply of nothing is no message: an endpoint may refuse the conversation for it.)
+            if !cut || !reply.tool_calls.is_empty() || !reply.content.trim().is_empty() {
+                conversation.push_reply(&reply, self.replay_reasoning && !reply.tool_calls.is_empty());
+            }
+            turn.cuts = if cut { turn.cuts + 1 } else { 0 };
             if reply.tool_calls.is_empty() {
-                return (Status::Done, None, None);
+                if !cut {
+                    return (Status::Done, None, None);
+                }
+                if turn.cuts >= MOST_CUTS {
+                    return cut_short();
+                }
+                conversation.push_user(if reply.content.trim().is_empty() { CUT_UNSAID } else { CUT });
+                continue;
             }
             turn.stumbled = false;
             let mut message_first = false;
-            for call in &reply.tool_calls {
+            for (i, call) in reply.tool_calls.iter().enumerate() {
                 // (Stopped by the person or by the gate: the calls after it in the same reply are not run.)
                 let content = if gate.stop.is_some() || self.place.interrupt.is_raised() {
                     "Not run: the turn stopped before it.".to_string()
+                } else if cut_calls.contains(&i) {
+                    CUT_CALL.to_string()
                 } else if message_first {
                     "Not run: the person wrote meanwhile, and their message comes first.".to_string()
                 } else {
@@ -175,6 +207,9 @@ impl Agent {
             }
             if let Some(stop) = gate.stop {
                 return (Status::Stopped, Some(stop), Some(stop_reason(stop).into()));
+            }
+            if turn.cuts >= MOST_CUTS {
+                return cut_short();
             }
         }
     }
@@ -248,9 +283,11 @@ impl Agent {
         if !reply.reasoning.trim().is_empty() {
             frontend.emit(Event::Thought { text: reply.reasoning.clone(), seconds: ms as f64 / 1000.0 });
         }
-        if !reply.content.trim().is_empty() {
-            turn.spoke = true;
-            frontend.emit(Event::Answer { text: reply.content.clone() });
+        // (An answer cut off waits for its end: the person reads it whole, its tables and code unbroken.)
+        if reply.cut_off() && reply.tool_calls.is_empty() {
+            turn.unfinished.push_str(&reply.content);
+        } else if !reply.interrupted || !reply.content.trim().is_empty() {
+            turn.say(&reply.content, frontend);
         }
         Ok(reply)
     }
@@ -334,8 +371,12 @@ struct Turn {
     recent: Vec<String>,
     /// A call of the last step failed: the next step is thought through (`auto`).
     stumbled: bool,
-    /// The model said something in words.
-    spoke: bool,
+    /// The words of the model's last reply.
+    answer: String,
+    /// The answer so far, where it was cut off at the token limit and its end is still to come.
+    unfinished: String,
+    /// Replies cut off one after another.
+    cuts: u32,
 }
 
 impl Turn {
@@ -352,13 +393,30 @@ impl Turn {
             changed: Vec::new(),
             recent: Vec::new(),
             stumbled: false,
-            spoke: false,
+            answer: String::new(),
+            unfinished: String::new(),
+            cuts: 0,
+        }
+    }
+
+    /// The words of a reply, joined to what was cut off before them: the turn's answer so far, told to the person.
+    fn say(&mut self, words: &str, frontend: &dyn Frontend) {
+        self.answer = std::mem::take(&mut self.unfinished) + words;
+        if !self.answer.trim().is_empty() {
+            frontend.emit(Event::Answer { text: self.answer.clone() });
         }
     }
 }
 
+/// How a turn ends whose model was cut off again and again.
+fn cut_short() -> (Status, Option<Stop>, Option<String>) {
+    let why = format!("the answer is not whole: it was cut off at the token limit {MOST_CUTS} times running");
+    (Status::Stopped, Some(Stop::CutOff), Some(why))
+}
+
 fn stop_reason(stop: Stop) -> &'static str {
     match stop {
+        Stop::CutOff => "the answer was cut off at the token limit",
         Stop::Refused => "the person said no",
         Stop::Cancelled => "the person stopped it",
     }
@@ -744,5 +802,80 @@ mod tests {
         let result = agent(tmp.path(), replies).turn(&mut Conversation::new("s"), "log", &person);
         assert_eq!(result.status, Status::Done);
         assert_eq!(std::fs::read_to_string(tmp.path().join("log")).unwrap(), "x\nx\n");
+    }
+
+    /// A reply the server cut at the token limit.
+    fn cut(reply: Reply) -> Reply {
+        Reply { finish: Some("length".into()), ..reply }
+    }
+
+    #[test]
+    fn an_answer_cut_off_at_the_token_limit_goes_on_and_is_one_answer() {
+        let tmp = tempfile::tempdir().unwrap();
+        // (A cut while it still thought gives no words at all.)
+        let replies = vec![cut(words("")), cut(words("One, tw")), words("o, three.")];
+        let person = Person { mode: Mode::Auto, answer: Answer::Yes, events: M::new(Vec::new()) };
+        let mut conversation = Conversation::new("s");
+        let result = agent(tmp.path(), replies).turn(&mut conversation, "count", &person);
+        assert_eq!((result.status, result.answer.as_str()), (Status::Done, "One, two, three."));
+        let events = person.events.lock().unwrap();
+        let said: Vec<&str> = events
+            .iter()
+            .filter_map(|e| match e {
+                Event::Answer { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(said, ["One, two, three."]);
+        let messages = conversation.messages();
+        assert!(
+            messages.iter().all(|m| m["role"] != "assistant" || m["content"] != ""),
+            "no empty reply: {messages:?}"
+        );
+        assert!(messages[4]["content"].as_str().unwrap().contains("cut off"), "{messages:?}");
+    }
+
+    #[test]
+    fn a_call_cut_off_inside_its_arguments_never_runs_and_the_whole_one_before_it_does() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut reply = calls(&[
+            ("write", serde_json::json!({"path": "whole.txt", "content": "hi"})),
+            ("write", serde_json::json!({"path": "cut.txt", "content": "half of it"})),
+        ]);
+        reply.tool_calls[1].arguments = r#"{"path": "cut.txt", "content": "half"#.into();
+        let person = Person { mode: Mode::Auto, answer: Answer::Yes, events: M::new(Vec::new()) };
+        let mut conversation = Conversation::new("s");
+        let result = agent(tmp.path(), vec![cut(reply), words("Done.")]).turn(&mut conversation, "write both", &person);
+        assert_eq!((result.status, result.files_changed), (Status::Done, vec!["whole.txt".to_string()]));
+        assert!(!tmp.path().join("cut.txt").exists(), "half a file was written");
+        let messages = conversation.messages();
+        assert!(messages[4]["content"].as_str().unwrap().contains("cut off"), "{messages:?}");
+        // (An endpoint that reads the arguments back as JSON refuses the whole conversation for a broken one.)
+        let kept = messages[2]["tool_calls"][1]["function"]["arguments"].as_str().unwrap();
+        assert!(serde_json::from_str::<Value>(kept).is_ok(), "{kept}");
+    }
+
+    #[test]
+    fn a_model_cut_off_again_and_again_is_not_asked_forever_and_the_turn_says_so() {
+        let half_a_call = || {
+            let mut reply = calls(&[("write", Value::Null)]);
+            reply.tool_calls[0].arguments = r#"{"path": "a.txt", "content": "half"#.into();
+            cut(reply)
+        };
+        for (replies, answer) in [
+            ((0..9).map(|_| cut(words("more "))).collect::<Vec<_>>(), "more more more more "),
+            ((0..9).map(|_| half_a_call()).collect(), ""),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let person = Person { mode: Mode::Auto, answer: Answer::Yes, events: M::new(Vec::new()) };
+            let result = agent(tmp.path(), replies).turn(&mut Conversation::new("s"), "go", &person);
+            assert_eq!((result.status, result.stop), (Status::Stopped, Some(Stop::CutOff)));
+            assert!(result.reason.as_deref().unwrap().contains("cut off"), "{:?}", result.reason);
+            assert_eq!((result.stats.model_calls, result.answer.as_str()), (MOST_CUTS, answer));
+            assert!(!tmp.path().join("a.txt").exists());
+            let events = person.events.lock().unwrap();
+            let said = events.iter().filter(|e| matches!(e, Event::Answer { text } if text == answer)).count();
+            assert_eq!(said, usize::from(!answer.is_empty()), "what there is of it is shown once");
+        }
     }
 }

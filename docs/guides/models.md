@@ -77,6 +77,15 @@ Codex reports no token count for a reply that calls tools, and neither agent
 takes a reply limit: `max_tokens` is not applied. Scripted tests cover the
 agents' recorded output.
 
+## A reply cut off at the token limit
+
+A reply that reaches its token limit (16,384, or the `max_tokens` of the model's
+profile) does not end the turn: the model goes on from where it stopped, and you
+read one whole answer. A call cut off inside its arguments is never run; the
+model makes it again, shorter. After four cut replies running the turn stops and
+says that the answer is not whole. Claude Code goes on by itself first; Codex
+tells no such end, and its own error is shown.
+
 ## Pictures
 
 A model that sees is shown pictures: `read` of a picture file (PNG, JPEG, GIF,

@@ -129,6 +129,39 @@ fn claude_s_answer_in_words_ends_with_its_result_and_data_comes_as_json() {
 }
 
 #[test]
+fn claude_s_answer_cut_off_at_the_token_limit_says_so_and_one_it_went_on_with_is_whole() {
+    let text = |text: &str, stop: &str| {
+        [
+            json!({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}),
+            json!({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": text}}),
+            json!({"type": "message_delta", "delta": {"stop_reason": stop}, "usage": {"output_tokens": 9}}),
+            json!({"type": "message_stop"}),
+        ]
+        .map(|event| json!({"type": "stream_event", "event": event}).to_string())
+    };
+    let failed = json!({"type": "result", "subtype": "success", "is_error": true, "result": "exceeded the maximum"});
+    let ended = json!({"type": "result", "subtype": "success", "is_error": false, "result": "o."});
+    let messages = [json!({"role": "user", "content": "count"})];
+    let tools = tools();
+    for (then, last, one_shot, content, finish) in [
+        (text("o, thr", "max_tokens"), &failed, false, "One, two, thr", "length"),
+        (text("o.", "end_turn"), &ended, false, "One, two.", "stop"),
+        // (Ended by kleene at its first reply.)
+        (text("o.", "end_turn"), &ended, true, "One, tw", "length"),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut lines: Vec<String> = text("One, tw", "max_tokens").into_iter().chain(then).collect();
+        lines.push(last.to_string());
+        let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+        let model = CliModel::new("claude:opus").unwrap().with_program(recorded(tmp.path(), &lines, ""));
+        let model = if one_shot { model.one_shot() } else { model };
+        let reply = ask(&model, &request(&messages, &tools)).0.unwrap();
+        assert_eq!((reply.content.as_str(), reply.finish.as_deref()), (content, Some(finish)));
+        assert_eq!(reply.cut_off(), finish == "length");
+    }
+}
+
+#[test]
 fn a_refusal_of_the_agent_s_is_an_error_and_an_end_without_an_answer_says_why() {
     let tmp = tempfile::tempdir().unwrap();
     let refused =

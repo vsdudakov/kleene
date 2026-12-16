@@ -321,7 +321,12 @@ impl CliModel {
             reading.reply.reasoning = std::mem::take(&mut claude.reasoning);
             let mut reply = reading.reply;
             reply.usage = Some(claude.usage());
-            reply.finish = Some(if calls.is_empty() { "stop" } else { "tool_calls" }.into());
+            let finish = match calls.is_empty() {
+                true if claude.cut => "length",
+                true => "stop",
+                false => "tool_calls",
+            };
+            reply.finish = Some(finish.into());
             reply.tool_calls = calls;
             return Ok(reply);
         }
@@ -358,6 +363,9 @@ struct ClaudeTurn {
     current: (u64, u64, u64),
     /// The calls since the last reply, ended.
     spent: (u64, u64, u64),
+    /// The last model call ended at the token limit. (Claude Code asks it to go on by itself a few times; then its
+    /// turn ends as an error.)
+    cut: bool,
 }
 
 impl ClaudeTurn {
@@ -383,7 +391,10 @@ impl ClaudeTurn {
                         }
                     }
                     "content_block_start" if e["content_block"]["type"] == "text" && !self.content.is_empty() => {
-                        self.content.push_str("\n\n");
+                        // (After a cut it goes on from the middle of a line.)
+                        if !self.cut {
+                            self.content.push_str("\n\n");
+                        }
                     }
                     "content_block_start" => {
                         if let Some(tool) =
@@ -402,6 +413,9 @@ impl ClaudeTurn {
                             self.current.1.max(cached),
                             self.current.2.max(n("output_tokens")),
                         );
+                        if let Some(why) = e["delta"]["stop_reason"].as_str() {
+                            self.cut = why == "max_tokens";
+                        }
                     }
                     "message_stop" => {
                         let call = std::mem::take(&mut self.current);
@@ -412,6 +426,9 @@ impl ClaudeTurn {
                 Ok(false)
             }
             "result" => {
+                if self.cut && !self.content.trim().is_empty() {
+                    return Ok(true);
+                }
                 if m["is_error"] == true || m["subtype"].as_str().is_some_and(|s| s != "success") {
                     let why = m["result"].as_str().map_or_else(|| m["subtype"].to_string(), String::from);
                     return Err(ModelError::Server(why));
