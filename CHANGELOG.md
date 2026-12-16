@@ -4,6 +4,8 @@ What changed for someone who uses kleene. Versions follow [semantic versioning](
 
 ## Unreleased
 
+## 1.0.15
+
 - **A permission question offers what to allow**: this once, this very command, any command of its kind
   (`git push *`), or no. "Don't ask again" to a push no longer allows every push unasked: that is the third answer.
 - **An allow rule covers only what it names**: `git push && rm -rf ~` ran unasked under a rule for `git push`, and
