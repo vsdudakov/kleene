@@ -53,3 +53,8 @@ pub mod subagents;
 pub mod tools;
 
 pub use interrupt::Interrupt;
+
+/// The example of the guide to embedding, compiled as a test.
+#[cfg(doctest)]
+#[doc = include_str!("../../../docs/guides/embedding.md")]
+struct EmbeddingGuide;

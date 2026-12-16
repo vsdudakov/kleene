@@ -5,7 +5,7 @@ How the work goes:
 - Then the file to leave, the source it is made from, and what must hold (its size, how much may differ, transparency, how many times larger). Before you say it is done, measure the result against the source.
 - `image_generate` with the picture as input changes it by words: say exactly what goes ("remove the cable lying across the floor at the lower left") and that everything else, the framing and the size stay as they are. It takes about a minute, and may return another size: bring it back to the size.
 - `image_cutout` leaves the subject on a transparent background; the system finds the subject itself.
-- Change a picture exactly with a short Python script (Pillow is installed): resize, crop, power of two, grayscale, opaque.
+- Change a picture exactly with a short Python script (with Pillow; it may have to be installed): resize, crop, power of two, grayscale, opaque.
 - Compare before and after by looking at both with `read`.
 
 What a good result is:

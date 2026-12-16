@@ -4,6 +4,11 @@ What changed for someone who uses kleene. Versions follow [semantic versioning](
 
 ## Unreleased
 
+- **The agent manages its background agents**: it lists them, tells one more while it works, and stops one or all.
+- **A message typed while the agent works is shown as "not read yet"** until the model reads it, and the model is told
+  to answer you before it goes on. With a background agent in view, what you type goes to that agent.
+- **`--sandbox` isolates commands on Linux too** (with `bwrap`), and says so where it isolates nothing.
+- The artist's guides are corrected where they named arguments no tool has, or a wrong order of Blender steps.
 - **The `after_edit` and `turn_end` hooks run again**: they were read from the settings and never run. What they say is
   shown to you, and `after_edit`'s to the model too.
 - **A missing token is asked for**: kleene no longer looks for one in files nobody named (an old `.env.local`). What it

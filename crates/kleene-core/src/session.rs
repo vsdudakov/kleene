@@ -77,9 +77,14 @@ pub fn spawn(setup: Setup) -> Handle {
                         detacher.detach();
                     }
                 }
+                Command::TellAgent { agent, text } => {
+                    if let Err(why) = agents.tell(agent, &text) {
+                        channel.emit(Event::Agent { agent, event: Box::new(Event::Unsent { text }) });
+                        channel.emit(Event::Note { tone: Tone::Warning, text: why });
+                    }
+                }
                 Command::StopAgent { agent } => {
                     agents.stop(agent);
-                    channel.answer_agent(agent, &Answer::No { say: None });
                 }
                 Command::SetMode { mode } => {
                     *channel.mode.lock().unwrap_or_else(PoisonError::into_inner) = mode;
@@ -93,6 +98,8 @@ pub fn spawn(setup: Setup) -> Handle {
                         said.push(text);
                     } else {
                         channel.busy.store(true, Ordering::SeqCst);
+                        // (Sent as the turn before it ended: the frontend may hold it for one that waits.)
+                        channel.emit(Event::Heard { text: text.clone() });
                         let _ = work.send(Command::Say { text });
                     }
                 }
@@ -131,31 +138,12 @@ fn run(mut chat: Chat, channel: &Channel, queue: &Receiver<Command>) {
                 *channel.detacher.lock().unwrap_or_else(PoisonError::into_inner) = Some(turn.detacher());
                 chat.finish(turn);
                 channel.detacher.lock().unwrap_or_else(PoisonError::into_inner).take();
-                // (What the person typed and no model read before the turn ended is a turn of its own, next.)
-                let mut said = channel.said.lock().unwrap_or_else(PoisonError::into_inner);
-                let unheard = std::mem::take(&mut *said);
-                if !unheard.is_empty() {
-                    next.push_back(unheard.join("\n\n"));
-                }
-                // (Nothing more to do: a stop that came as the turn ended is not the next message's.)
-                if next.is_empty() {
-                    chat.ready();
-                }
-                channel.busy.store(!next.is_empty(), Ordering::SeqCst);
+                channel.turn_over(&mut next, &chat);
             }
             Command::Flow { args } => {
                 channel.busy.store(true, Ordering::SeqCst);
                 chat.flow(&args);
-                let mut said = channel.said.lock().unwrap_or_else(PoisonError::into_inner);
-                let unheard = std::mem::take(&mut *said);
-                if !unheard.is_empty() {
-                    next.push_back(unheard.join("\n\n"));
-                }
-                // (Nothing more to do: a stop that came as the turn ended is not the next message's.)
-                if next.is_empty() {
-                    chat.ready();
-                }
-                channel.busy.store(!next.is_empty(), Ordering::SeqCst);
+                channel.turn_over(&mut next, &chat);
             }
             Command::SetEffort { effort } => {
                 chat.set_effort(effort);
@@ -210,6 +198,7 @@ fn run(mut chat: Chat, channel: &Channel, queue: &Receiver<Command>) {
             | Command::Cancel
             | Command::Background { .. }
             | Command::Detach
+            | Command::TellAgent { .. }
             | Command::StopAgent { .. } => {}
         }
     }
@@ -255,6 +244,33 @@ impl Channel {
         }
     }
 
+    /// The messages typed while a turn worked and not read yet, read now.
+    fn unread(&self) -> Vec<String> {
+        let said = std::mem::take(&mut *self.said.lock().unwrap_or_else(PoisonError::into_inner));
+        for text in &said {
+            self.emit(Event::Heard { text: text.clone() });
+        }
+        said
+    }
+
+    /// The turn at work ended: what was typed meanwhile and no model read is a turn of its own, the next.
+    fn turn_over(&self, next: &mut VecDeque<String>, chat: &Chat) {
+        // (Under the lock `Say` takes: a message is read here, or starts a turn itself.)
+        let mut said = self.said.lock().unwrap_or_else(PoisonError::into_inner);
+        let unheard = std::mem::take(&mut *said);
+        if !unheard.is_empty() {
+            for text in &unheard {
+                self.emit(Event::Heard { text: text.clone() });
+            }
+            next.push_back(unheard.join("\n\n"));
+        }
+        // (Nothing more to do: a stop that came as the turn ended is not the next message's.)
+        if next.is_empty() {
+            chat.ready();
+        }
+        self.busy.store(!next.is_empty(), Ordering::SeqCst);
+    }
+
     fn note(&self, text: &str) {
         self.emit(Event::Note { tone: Tone::Info, text: text.into() });
     }
@@ -287,9 +303,13 @@ impl Frontend for Channel {
     }
 
     fn said(&self) -> Vec<String> {
-        let said = std::mem::take(&mut *self.said.lock().unwrap_or_else(PoisonError::into_inner));
+        let said = self.unread();
         // (Read by the turn at work: an agent of the person's it names is to be given the work.)
         said.iter().map(|text| crate::subagents::noted(&self.kinds, text)).collect()
+    }
+
+    fn withdraw(&self, agent: u32) {
+        self.answer_agent(agent, &Answer::No { say: None });
     }
 }
 
@@ -353,6 +373,16 @@ mod tests {
         let id = *channel.waiting.lock().unwrap().keys().next().unwrap();
         channel.answered(id, Answer::Yes);
         assert_eq!(main.join().unwrap(), Answer::Yes);
+    }
+
+    #[test]
+    fn a_message_typed_during_a_turn_is_heard_only_once_it_is_read() {
+        let (channel, events) = channel();
+        channel.said.lock().unwrap().push("and the tests".into());
+        assert!(events.try_recv().is_err(), "it waits, and the person sees that it does");
+        assert_eq!(channel.said(), ["and the tests"]);
+        assert_eq!(events.try_recv().unwrap(), Event::Heard { text: "and the tests".into() });
+        assert!(channel.said().is_empty() && events.try_recv().is_err());
     }
 
     /// Waits until the message is stopped: its turn cancelled, or, sent as the turn before was still ending, unsent.

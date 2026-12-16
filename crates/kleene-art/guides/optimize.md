@@ -10,15 +10,15 @@ The recipe, in this order:
 2. Remove what is never seen: inner walls and floors of a building seen from outside, faces buried in other parts, the undersides that rest on the ground.
 3. Flat surfaces first: `bpy.ops.mesh.dissolve_limited` (a small angle, with `delimit={'UV', 'MATERIAL', 'NORMAL'}`) costs no shape at all.
 4. Then a Decimate modifier in `COLLAPSE` mode with a ratio worked out from the budget, per object: more for parts with many small details far from the eye, less for the silhouette. Keep UVs: the modifier keeps them; check that the textures still fit.
-5. Shading: weighted normals (`bpy.ops.object.modifier_add(type='WEIGHTED_NORMAL')`, applied), sharp edges by angle (30 degrees), then triangulate for export so that the engine shades it as Blender does.
+5. Shading: sharp edges by angle (30 degrees, `bpy.ops.object.shade_smooth_by_angle`), then weighted normals (`bpy.ops.object.modifier_add(type='WEIGHTED_NORMAL')` with `keep_sharp = True`, applied), then triangulate for export so that the engine shades it as Blender does.
 6. Textures are the source's own, not baked again, unless the person asked for a bake. For one draw call, pack them into one picture by script and move the UVs to where each lies.
 
 Other shapes of the same work:
 - Levels of detail: one file a level (`name_LOD0`, `name_LOD1`, `name_LOD2`), each with its own budget (about a half, then a quarter of the one before), measured against the source; the outline a far level must keep can be lower (about 85%). For Unity the levels may also be objects of one file named `_LOD0`, `_LOD1`: it makes the LOD group itself on import.
 - A billboard for the farthest level of a plant or a tree: two crossed planes with a picture of the model rendered from the front and the right on a transparent ground (`model_render`, then cut to the alpha); 4 to 8 triangles, alpha-clipped.
-- A retopology into quads: a Remesh modifier in QUAD mode or QuadriFlow (`bpy.ops.object.quadriflow_remesh`), saved as a .blend, .fbx or .obj (a .glb keeps triangles only), mostly of four-sided faces. It loses the UVs: the unwrap and a bake follow.
+- A retopology into quads: a Remesh modifier (`VOXEL` or `SHARP` mode) or QuadriFlow (`bpy.ops.object.quadriflow_remesh`), saved as a .blend, .fbx or .obj (a .glb keeps triangles only), mostly of four-sided faces. It loses the UVs: the unwrap and a bake follow.
 - A model for 3D printing: one closed surface an object, joined with a boolean union and not just overlapping, saved as .stl. Supports are the slicer's work, not the model's.
-- A model for the web (glTF): `tangents: true` where it has a normal map, `second_uv: true` where occlusion is baked for a second channel, `draco: true` and `texture_format: "webp"` where the viewer asks, `max_file_mb` for its weight. Draco is `export_draco_mesh_compression_enable=True` in the exporter; tangents are `export_tangents=True`.
+- A model for the web (glTF): tangents where it has a normal map, a second UV layer where occlusion is baked for a second channel, Draco and WebP textures where the viewer asks, and the file no heavier than asked. In the exporter tangents are `export_tangents=True`, Draco is `export_draco_mesh_compression_enable=True`, WebP is `export_image_format='WEBP'`.
 
 Rules:
 - The budget is the person's. When it cannot be met without losing the silhouette, stop and say how far it goes, with the numbers; do not hide holes.

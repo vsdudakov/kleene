@@ -59,6 +59,8 @@ struct AgentUi {
     person: Option<(u64, String)>,
     /// Messages typed while it worked, sent when it is free.
     queued: Vec<Queued>,
+    /// Messages given to the run at work that its model has not read yet (see `Event::Heard`).
+    unread: Vec<Queued>,
     last_task: String,
     /// The model's latest task list in the current run.
     tasks: Vec<(String, bool)>,
@@ -480,7 +482,11 @@ impl App {
             // next step. The person speaks to that run now, so how it ends is said.
             self.voice_turn = true;
             self.voice_agent = Some(main);
-            self.print(&render::user(text))?;
+            self.ui.entry(main).or_default().unread.push(Queued {
+                text: task.clone(),
+                display: text.to_string(),
+                dictated: true,
+            });
             self.agents.send(Command::Add { text: task });
             return Ok(());
         }
@@ -793,6 +799,7 @@ impl App {
             agents: others,
             suggestions: self.suggestions(),
             tasks: here.filter(|u| u.busy.is_some()).map(|u| u.tasks.clone()).unwrap_or_default(),
+            unread: here.map(|u| u.unread.iter().map(|q| q.display.clone()).collect()).unwrap_or_default(),
             queued: here.map(|u| u.queued.iter().map(|q| q.display.clone()).collect()).unwrap_or_default(),
         }
     }
@@ -859,7 +866,20 @@ impl App {
             voice.progress((!mine.is_empty()).then(|| voice::talk::agents_progress(done, mine.len(), language)));
         }
         if let Event::Unsent { text } = e {
-            self.take_back(text);
+            let unread = std::mem::take(&mut self.ui.entry(id).or_default().unread);
+            // (As they were typed: what kleene adds to a dictated one is not the person's.)
+            let typed: Vec<String> = unread.into_iter().map(|q| if q.dictated { q.display } else { q.text }).collect();
+            self.take_back(&if typed.is_empty() { text.clone() } else { typed.join("\n\n") });
+        }
+        if let Event::Heard { text } = e {
+            return self.heard(id, text);
+        }
+        // (A background agent that was stopped reads nothing more.)
+        if let Event::TurnFinished { result } = e
+            && id != self.main
+            && result.stop == Some(kleene_core::events::Stop::Cancelled)
+        {
+            self.ui.entry(id).or_default().unread.clear();
         }
         if let Event::Settings { mode, effort, model } = e {
             if id == self.main {
@@ -893,6 +913,19 @@ impl App {
             self.start_queued(id, &next)?;
         }
         Ok(())
+    }
+
+    /// Agent `id`'s model reads `text` now: it is in the conversation from here.
+    fn heard(&mut self, id: AgentId, text: &str) -> Result<()> {
+        let unread = &mut self.ui.entry(id).or_default().unread;
+        let shown = match unread.iter().position(|q| q.text == text) {
+            Some(at) => unread.remove(at).display,
+            // (One that did not wait was printed as it was sent.)
+            None if id == self.main => return Ok(()),
+            // (The main agent told it.)
+            None => text.to_string(),
+        };
+        if self.view == id { self.print(&render::user(&shown)) } else { Ok(()) }
     }
 
     /// Starts for agent `id` what waited in its queue; a dictated request's run is the voice's from here.
@@ -1203,7 +1236,12 @@ impl App {
         self.view = id;
         let title = if id == self.main { MAIN.to_string() } else { format!("agent: {}", self.name(id)) };
         let mut lines = vec![rule(&title)];
+        let main = id == self.main;
         for e in self.agents.transcript(id).to_vec() {
+            // (The person's own messages are not in the main agent's transcript, but those that waited are.)
+            if main && matches!(e, Event::Heard { .. }) {
+                continue;
+            }
             lines.extend(render::event(&e, self.options()));
         }
         if id != self.main {
@@ -1448,9 +1486,12 @@ impl App {
         let plain = self.custom_command(&text).is_none() && slash::parse(&text).is_none();
         if self.here().busy.is_some() && plain {
             // As in Claude Code: a message typed while it works goes to the run in progress, which reads it
-            // at its next step (and asks it next if it ends first).
-            self.print(&render::user(&display))?;
-            self.agents.send(Command::Add { text: text.trim().to_string() });
+            // at its next step (and asks it next if it ends first). Until then it is shown as waiting: after a long
+            // command that is minutes, and in the transcript it would look read.
+            let text = text.trim().to_string();
+            self.here().unread.push(Queued { text: text.clone(), display, dictated: false });
+            let agent = self.view;
+            self.agents.send(if agent == self.main { Command::Add { text } } else { Command::Tell { agent, text } });
             return Ok(());
         }
         let starts_a_run = self.custom_command(&text).is_some()
@@ -1963,6 +2004,39 @@ mod tests {
         app.editor.insert("and post a comment");
         app.on_enter().unwrap();
         assert_eq!(app.here().queued.len(), 1);
+    }
+
+    #[test]
+    fn a_message_typed_while_it_works_waits_in_sight_until_the_model_reads_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = app(tmp.path());
+        app.here().busy = Some(Busy::new());
+        app.editor.insert("and the tests");
+        app.on_enter().unwrap();
+        assert_eq!(app.view().unread, ["and the tests"]);
+        app.on_core(app.main, &Event::Heard { text: "something else".into() }).unwrap();
+        assert_eq!(app.view().unread, ["and the tests"]);
+        app.on_core(app.main, &Event::Heard { text: "and the tests".into() }).unwrap();
+        assert!(app.view().unread.is_empty());
+        // (Stopped before it was read: it is the person's again, as they typed it.)
+        app.voice_prompt("", "and the docs").unwrap();
+        let sent = app.here().unread[0].text.clone();
+        assert_ne!(sent, "and the docs", "the voice's note goes with it");
+        app.on_core(app.main, &Event::Unsent { text: sent }).unwrap();
+        assert!(app.view().unread.is_empty());
+        assert_eq!(app.editor.text(), "and the docs");
+    }
+
+    #[test]
+    fn a_message_typed_at_a_background_agent_is_that_agents() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = app(tmp.path());
+        app.view = 3;
+        app.here().busy = Some(Busy::new());
+        app.editor.insert("look at the parser too");
+        app.on_enter().unwrap();
+        assert_eq!(app.ui[&3].unread.len(), 1);
+        assert!(app.ui.get(&app.main).is_none_or(|u| u.unread.is_empty()));
     }
 
     #[test]

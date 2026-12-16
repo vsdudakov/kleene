@@ -131,11 +131,13 @@ pub struct View<'a> {
     pub suggestions: Vec<(String, String)>,
     /// The running agent's task list, shown above the input.
     pub tasks: Vec<(String, bool)>,
+    /// Messages given to the run at work that its model has not read yet.
+    pub unread: Vec<String>,
     /// Messages typed while the agent in view works, in the order they go.
     pub queued: Vec<String>,
 }
 
-/// Queued messages listed above the input; the rest counted.
+/// Waiting messages listed above the input; the rest counted.
 const MOST_QUEUED: usize = 3;
 
 /// The rows of the live area and the cursor's place among them.
@@ -148,18 +150,21 @@ pub fn frame(v: &View<'_>) -> super::live::Frame {
     if let Some(b) = v.busy {
         rows.extend(busy_rows(b, &v.tasks, v.tick, width));
     }
-    for text in v.queued.iter().take(MOST_QUEUED) {
-        let first = text.lines().next().unwrap_or_default();
-        let mut row = Line::styled(format!("> {first}"), style::plain());
-        let room = width.saturating_sub(row.width() + 9);
-        if room == 0 {
-            row = row.truncated(width.saturating_sub(9));
+    for (waiting, how) in [(&v.unread, "not read yet"), (&v.queued, "queued")] {
+        for text in waiting.iter().take(MOST_QUEUED) {
+            let first = text.lines().next().unwrap_or_default();
+            let mark = format!("  · {how}");
+            let room = width.saturating_sub(mark.chars().count());
+            let mut row = Line::styled(format!("> {first}"), style::plain());
+            if row.width() > room {
+                row = row.truncated(room);
+            }
+            row.push(&mark, style::dim());
+            rows.push(row);
         }
-        row.push("  · queued", style::dim());
-        rows.push(row);
-    }
-    if v.queued.len() > MOST_QUEUED {
-        rows.push(Line::styled(format!("  +{} more queued", v.queued.len() - MOST_QUEUED), style::dim()));
+        if waiting.len() > MOST_QUEUED {
+            rows.push(Line::styled(format!("  +{} more {how}", waiting.len() - MOST_QUEUED), style::dim()));
+        }
     }
     let cursor;
     let mut input_rows = Vec::new();
@@ -452,6 +457,7 @@ mod tests {
             agents: 0,
             suggestions: Vec::new(),
             tasks: Vec::new(),
+            unread: Vec::new(),
             queued: Vec::new(),
         }
     }
@@ -626,11 +632,14 @@ mod tests {
     fn queued_messages_show_above_the_input_in_order() {
         let editor = Editor::default();
         let queued = vec!["first thing".to_string(), "second thing".to_string()];
-        let v = View { queued, ..view(&editor) };
+        let unread = vec!["a message longer than the forty columns there are".to_string()];
+        let v = View { unread, queued, ..view(&editor) };
         let texts: Vec<String> = frame(&v).rows.iter().map(Line::text).collect();
-        assert!(texts[0].starts_with("> first thing") && texts[0].ends_with("queued"), "{texts:?}");
-        assert!(texts[1].starts_with("> second thing"), "{texts:?}");
-        assert!(texts[2].starts_with("╭─"), "{texts:?}");
+        assert!(texts[0].starts_with("> a message") && texts[0].ends_with("…  · not read yet"), "{texts:?}");
+        assert!(frame(&v).rows[0].width() < 40, "{texts:?}");
+        assert!(texts[1].starts_with("> first thing") && texts[1].ends_with("queued"), "{texts:?}");
+        assert!(texts[2].starts_with("> second thing"), "{texts:?}");
+        assert!(texts[3].starts_with("╭─"), "{texts:?}");
     }
 
     #[test]

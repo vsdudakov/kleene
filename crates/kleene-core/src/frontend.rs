@@ -4,8 +4,8 @@
 
 use crate::events::{Answer, Event, Mode};
 use crate::tools::{Effect, View};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 /// A question for the person: whether a call may run.
 #[derive(Clone, Debug, PartialEq)]
@@ -35,19 +35,29 @@ pub trait Frontend: Send + Sync {
     fn mode(&self) -> Mode;
     /// What the person typed for the turn in progress since it was last asked.
     fn said(&self) -> Vec<String>;
+    /// Agent `agent` was stopped: a question of its that still waits for the person is answered no.
+    fn withdraw(&self, _agent: u32) {}
 }
 
 /// The frontend of one agent's turn: the main agent's (number 0) as the person's frontend is, a background agent's
 /// under its number (its events go out wrapped, its questions name it, and what the person types goes to the main
-/// agent, not to it). A main agent's turn sent to the background takes a number while it runs ([`Tagged::set`]).
+/// agent, not to it: it is told things with [`Tagged::tell`]). A main agent's turn sent to the background takes a
+/// number while it runs ([`Tagged::set`]).
 pub struct Tagged {
     agent: AtomicU32,
     inner: Arc<dyn Frontend>,
+    /// What a background agent was told and has not read yet.
+    told: Mutex<Vec<String>>,
 }
 
 impl Tagged {
     pub fn new(agent: u32, inner: Arc<dyn Frontend>) -> Tagged {
-        Tagged { agent: AtomicU32::new(agent), inner }
+        Tagged { agent: AtomicU32::new(agent), inner, told: Mutex::new(Vec::new()) }
+    }
+
+    /// Something more for a background agent: it reads it at its next step.
+    pub fn tell(&self, text: &str) {
+        self.told.lock().unwrap_or_else(PoisonError::into_inner).push(text.to_string());
     }
 
     /// From now on, the turn is agent `agent`'s.
@@ -79,7 +89,17 @@ impl Frontend for Tagged {
         self.inner.mode()
     }
     fn said(&self) -> Vec<String> {
-        if self.agent() == 0 { self.inner.said() } else { Vec::new() }
+        if self.agent() == 0 {
+            return self.inner.said();
+        }
+        let told = std::mem::take(&mut *self.told.lock().unwrap_or_else(PoisonError::into_inner));
+        for text in &told {
+            self.emit(Event::Heard { text: text.clone() });
+        }
+        told
+    }
+    fn withdraw(&self, agent: u32) {
+        self.inner.withdraw(agent);
     }
 }
 

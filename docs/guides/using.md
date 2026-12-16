@@ -80,13 +80,21 @@ change made through the shell has no history to go back to.
   back in the input, not sent. **Esc Esc** on an empty line lists the turns to go back to.
 - **Ctrl+B** sends the turn at work to the background: it goes on as an agent (↓ to see it), and the main agent
   is free for your next message.
-- A message typed while the agent works goes to it, and is answered at its next step.
+- A message typed while the agent works goes to it, and is answered at its next step. Until the model reads it, it
+  waits above the input, marked "not read yet". With a background agent in view, the message is that agent's.
 
 ## Agents in the background
 
 The agent can start agents of its own for parts of the work that do not depend on each other (four run at
 once), each on the model and effort you chose, each with its own connections to the MCP servers. A question one
 of them asks you is shown as that agent's.
+
+The agent manages those at work: it lists them, tells one more while it works, and stops one or all, so you can
+just ask ("stop all the agents"). Stopping its turn does not stop them.
+
+With `--sandbox` the commands the model runs write only in the project, temp and caches, and reach no network unless
+you allow it: on macOS, and on Linux with `bwrap` (the package bubblewrap). Elsewhere kleene says at the start that
+nothing is isolated.
 
 ## Worktrees
 

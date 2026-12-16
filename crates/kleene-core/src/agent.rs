@@ -34,6 +34,10 @@ use std::time::{Duration, Instant};
 pub const MOST_STEPS: u32 = 150;
 /// One call made this many times running is not run again.
 const SAME_CALL: usize = 3;
+/// What the model is told of a message that came while it worked. (It reads it after the call it was sent during,
+/// which may have taken minutes: the result above it is no reason to let the person wait on.)
+const MEANWHILE: &str = "(This came while you worked. Your next reply begins with your answer to it, in words; when work \
+                         is still to be done, the next call goes in that same reply.)";
 /// How long to wait before asking again after the connection to the model dropped.
 const RETRIES: [Duration; 3] = [Duration::from_secs(2), Duration::from_secs(10), Duration::from_secs(30)];
 /// A progress event every this many streamed tokens.
@@ -124,7 +128,7 @@ impl Agent {
             for said in frontend.said() {
                 // (What the person adds is their request too.)
                 self.place.request.push_str(&format!("\n\n{said}"));
-                conversation.push_user(&said);
+                conversation.push_user(&format!("{said}\n\n{MEANWHILE}"));
             }
             let last = turn.stats.model_calls + 1 >= MOST_STEPS;
             if last {

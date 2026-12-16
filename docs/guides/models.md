@@ -91,5 +91,5 @@ the last eight pictures of a conversation go with a request.
 ## Agents in parallel
 
 The agent may start agents in the background for parts of the work that do not depend on each other
-(`start_agent`, and `agent_result` for what one found); you can too, with `/bg <task>` or Ctrl+B on the turn at
+(`start_agent`, and `agent_result` for what one found; it lists, tells and stops them too); you can too, with `/bg <task>` or Ctrl+B on the turn at
 work. At most four work at once, each on the model and effort chosen for the main agent; `/agents` lists them.

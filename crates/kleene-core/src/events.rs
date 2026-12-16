@@ -130,6 +130,10 @@ pub enum Event {
         tone: Tone,
         text: String,
     },
+    /// A message sent while the agent worked goes to the model now: until this, it waited.
+    Heard {
+        text: String,
+    },
     /// What the person typed while a turn worked and no model read before they stopped it: theirs again, not sent.
     Unsent {
         text: String,
@@ -201,6 +205,11 @@ pub enum Command {
     Remember {
         text: String,
         everywhere: bool,
+    },
+    /// Something more for a background agent while it works: it reads it at its next step.
+    TellAgent {
+        agent: u32,
+        text: String,
     },
     /// Stops a background agent.
     StopAgent {
@@ -309,6 +318,26 @@ pub struct TurnResult {
 }
 
 impl TurnResult {
+    /// This turn and the one that went on from it, as one: both answers, all the files, the whole cost.
+    pub fn followed_by(self, next: TurnResult) -> TurnResult {
+        let answers = [self.answer.trim_end(), next.answer.trim_end()];
+        let answer = answers.into_iter().filter(|a| !a.is_empty()).collect::<Vec<_>>().join("\n\n");
+        let mut files_changed = self.files_changed;
+        for file in next.files_changed {
+            if !files_changed.contains(&file) {
+                files_changed.push(file);
+            }
+        }
+        let stats = Stats {
+            elapsed_ms: self.stats.elapsed_ms + next.stats.elapsed_ms,
+            model_calls: self.stats.model_calls + next.stats.model_calls,
+            tool_calls: self.stats.tool_calls + next.stats.tool_calls,
+            tokens_sent: self.stats.tokens_sent + next.stats.tokens_sent,
+            tokens_received: self.stats.tokens_received + next.stats.tokens_received,
+        };
+        TurnResult { answer, files_changed, stats, ..next }
+    }
+
     /// The final report, ending with the `Outcome: <word>` line.
     pub fn report(&self) -> String {
         let mut out = String::new();

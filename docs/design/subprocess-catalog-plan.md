@@ -1,4 +1,4 @@
-> Historical design, superseded by [ADR 0007](../adr/0007-development-workflows-and-mcp-operations.md). The current catalog is documented in [architecture](../architecture.md).
+> Historical design: [ADR 0007](../adr/0007-development-workflows-and-mcp-operations.md) replaced this catalog, and [ADR 0014](../adr/0014-no-workflows-the-agent-alone.md) then removed all built-in workflows, so this plan does not describe kleene as it is now ([architecture](../architecture.md)). The flows in `.kleene/flows/` today are the person's own files ([ADR 0016](../adr/0016-skills-agents-and-flows-of-ones-own.md)), not the templates of this plan.
 
 # Kleene: каталог подпроцессов и конвейеры — план реализации (версия 4)
 

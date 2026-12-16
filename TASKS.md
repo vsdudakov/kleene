@@ -26,20 +26,19 @@ Checked against the code on 2026-12-15.
 
 ### Agent
 
-- [ ] `--sandbox` on Linux and Windows says that it isolates nothing: today the commands run as they are, without a word.
-- [ ] Commands isolated by the system on Linux and Windows: the sandbox is macOS's only.
+- [ ] Commands isolated by the system on Windows: the sandbox is macOS's and Linux's (`bwrap`); on Windows kleene says
+  that it isolates nothing. The Linux test runs only where `bwrap` works (`KLEENE_TEST_SANDBOX=1` demands it): CI
+  does not yet.
 - [ ] `/rewind` puts back what a shell command changed: today only what kleene's own tools changed.
 - [ ] Web search for models with none of their own: kleene's web tool only fetches a page.
 - [ ] A stronger model after repeated failure: `auto` passes over a model that refuses, not one that fails at the work.
 - [ ] Underdy over MCP, tried for real.
-- [ ] The agent manages the background agents it started: it lists them, stops one or all, and tells one more while
-  it works. Today it has only `start_agent` and `agent_result`, so asked to stop everything it cannot: stopping its
-  turn leaves them working, and the person can only stop each by hand (`x` in the list of agents).
-- [ ] A message typed while the agent works is shown in the transcript at once, as if read: it waits until the model
-  gets it (after a long command, minutes). Show it above the input as waiting until it is read (`ui/app.rs`, the
-  `add` path near line 1449).
-- [ ] A message that reaches the model in a command's result is read after the command: tell the model to answer the
-  person first, and check on the bench with a long command (a `sleep` of minutes) and a message sent during it.
+- [ ] The model is told to answer a message that came while it worked before it goes on (`agent.rs`): checked once
+  by hand with a `sleep`, not on the bench, which sends no message during a turn.
+- [ ] A reply cut off at the token limit ends the turn as done: `finish_reason` is kept (`model/stream.rs`) and read
+  only when it is missing. Found by reading, not reproduced.
+- [ ] `unity_check` calls every missing GUID a pink material, a texture's too; the type of a model reference is not
+  checked (`kleene-art/src/unity.rs`). The guide asks for an outline kept, and no tool reports it (`gltf.rs` unused).
 
 ### More clients, beside Claude Code and Codex
 
@@ -72,14 +71,13 @@ stream its calls as JSON, and allow this use in its plan's terms. A client is ac
   an endpoint.
 - [ ] Looked at by name only: Kiro CLI, OpenCode, Amp, Auggie, Cline, Goose, Junie, Qoder. Which have a plan or models a
   person cannot reach through an endpoint?
-- [ ] The terms of Claude Code and Codex read for the same use, as Antigravity's were.
-
-### Extension and documentation
-
-- [ ] The extension's window (`extension/popup.html`) calls the **kleene** tab group green: it is cyan.
-- [ ] The Rust example of `docs/guides/embedding.md` compiled by a test: it had stopped compiling, and nothing said so.
-- [ ] The rest of the documentation checked against the code: `docs/design`, the research note and the guides of
-  `crates/kleene-art`. On 2026-12-16 only their links were.
+- [ ] Claude Code's terms for this use: a person signed in to the unchanged program is allowed on a platform that hosts
+  it, a third party sending requests through a plan "on behalf of their users" is not, and our own system prompt and
+  tools are not spoken of ([legal and compliance](https://code.claude.com/docs/en/legal-and-compliance)). Ask
+  Anthropic.
+- [ ] Read on 2026-12-16, to check before each client: Mistral Vibe's and Kiro's terms need a written permission or
+  forbid it; Factory Droid's forbid benchmarking; Qwen's and GLM's coding plans forbid it, their APIs do not; Copilot
+  has an SDK with our own system prompt, and no ban was found.
 
 ### Ideas, not begun
 

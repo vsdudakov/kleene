@@ -1,5 +1,6 @@
 //! Agents in parallel: the main agent starts one in the background with `start_agent`, goes on with its own work,
-//! and takes its report with `agent_result`.
+//! and takes its report with `agent_result`. It sees them with `list_agents`, tells one more while it works with
+//! `tell_agent`, and stops one or all with `stop_agent`.
 //!
 //! Each background agent is an [`Agent`] of its own, on a thread of its own, with its own conversation and its
 //! own connections to the MCP servers. It shares the session's permissions and the person's frontend: its events
@@ -47,7 +48,25 @@ struct Registry {
 struct Entry {
     task: String,
     result: Option<TurnResult>,
+    /// How its turns so far ended, when it was told more as one ended and went on.
+    earlier: Option<TurnResult>,
     interrupt: crate::Interrupt,
+    frontend: Arc<Tagged>,
+}
+
+impl Entry {
+    fn works(&self) -> bool {
+        self.result.is_none()
+    }
+
+    /// How it is doing, in words.
+    fn state(&self) -> &'static str {
+        match &self.result {
+            Some(result) => result.status.word(),
+            None if self.interrupt.is_raised() => "stopping",
+            None => "working",
+        }
+    }
 }
 
 impl Agents {
@@ -69,12 +88,12 @@ impl Agents {
     pub fn start(&self, task: &str, kind: Option<&Subagent>) -> u32 {
         let stop = crate::Interrupt::default();
         let listed = kind.map_or_else(|| task.to_string(), |kind| format!("({}) {task}", kind.name));
-        let id = self.adopt(&listed, stop.clone());
-        let (shared, task, make) = (Arc::clone(&self.shared), task.to_string(), Arc::clone(&self.make));
+        let frontend = Arc::new(Tagged::new(0, Arc::clone(&self.frontend)));
+        let id = self.adopt(&listed, stop.clone(), Arc::clone(&frontend));
+        let (agents, mut message) = (self.clone(), task.to_string());
         let kind = kind.cloned();
-        let frontend = Tagged::new(id, Arc::clone(&self.frontend));
         std::thread::spawn(move || {
-            let (lock, changed) = &*shared;
+            let (lock, changed) = &*agents.shared;
             // (Its turn to work: at most AT_ONCE at once.)
             {
                 let mut registry = lock.lock().unwrap_or_else(PoisonError::into_inner);
@@ -83,36 +102,68 @@ impl Agents {
                 }
                 registry.working += 1;
             }
-            let (mut agent, system) = make(&frontend, kind.as_ref());
+            let (mut agent, system) = (agents.make)(frontend.as_ref(), kind.as_ref());
             agent.place.interrupt = stop;
-            let result = agent.turn(&mut Conversation::new(&system), &task, &frontend);
-            let mut registry = lock.lock().unwrap_or_else(PoisonError::into_inner);
-            registry.working -= 1;
-            if let Some(entry) = registry.agents.get_mut(&id) {
-                entry.result = Some(result);
+            let mut conversation = Conversation::new(&system);
+            loop {
+                let result = agent.turn(&mut conversation, &message, frontend.as_ref());
+                let Some(more) = agents.finish(id, result) else { break };
+                message = more;
             }
+            agents.registry().working -= 1;
             changed.notify_all();
         });
         id
     }
 
-    /// Takes in as agent `task` work that runs on a thread of its own already (the main agent's turn sent to the
-    /// background), stopped by `stop`: its number. [`Agents::finish`] gives its result.
-    pub fn adopt(&self, task: &str, stop: crate::Interrupt) -> u32 {
+    /// Takes in as agent `task` work that runs on a thread of its own (the main agent's turn sent to the background
+    /// is at work already), stopped by `stop` and shown by `frontend`, which takes its number: that number.
+    /// [`Agents::finish`] gives its result.
+    pub fn adopt(&self, task: &str, stop: crate::Interrupt, frontend: Arc<Tagged>) -> u32 {
         let mut registry = self.registry();
         registry.next += 1;
         let id = registry.next;
-        registry.agents.insert(id, Entry { task: task.into(), result: None, interrupt: stop });
+        frontend.set(id);
+        registry.agents.insert(id, Entry { task: task.into(), result: None, earlier: None, interrupt: stop, frontend });
         id
     }
 
-    /// How agent `id`, taken in with [`Agents::adopt`], ended.
-    pub fn finish(&self, id: u32, result: TurnResult) {
-        let (lock, changed) = &*self.shared;
-        if let Some(entry) = lock.lock().unwrap_or_else(PoisonError::into_inner).agents.get_mut(&id) {
+    /// A turn of agent `id` ended. What it was told and had not read by then comes back: its next message, which it
+    /// goes on with. With nothing unread, or once it is stopped, this is how the agent ended.
+    pub fn finish(&self, id: u32, result: TurnResult) -> Option<String> {
+        let mut registry = self.registry();
+        // (Under the lock `tell` takes: what it is told is either read here, or refused as told too late.)
+        if let Some(entry) = registry.agents.get_mut(&id) {
+            let result = match entry.earlier.take() {
+                Some(earlier) => earlier.followed_by(result),
+                None => result,
+            };
+            let unread = if entry.interrupt.is_raised() { Vec::new() } else { entry.frontend.said() };
+            if !unread.is_empty() {
+                entry.earlier = Some(result);
+                return Some(unread.join("\n\n"));
+            }
             entry.result = Some(result);
         }
-        changed.notify_all();
+        drop(registry);
+        self.shared.1.notify_all();
+        None
+    }
+
+    /// Tells agent `id` something more while it works: it reads it at its next step.
+    pub fn tell(&self, id: u32, text: &str) -> Result<(), String> {
+        let registry = self.registry();
+        let entry = registry.agents.get(&id).ok_or_else(|| format!("There is no agent {id}."))?;
+        match entry.state() {
+            "working" => {
+                entry.frontend.tell(text);
+                Ok(())
+            }
+            "stopping" => Err(format!("Agent {id} was stopped: start another for more work.")),
+            _ => Err(format!(
+                "Agent {id} does not work any more: `agent_result` gives its report; start another for more work."
+            )),
+        }
     }
 
     /// How agent `id` ended; with `wait`, waits for it up to `longest`, or until `stop` is raised. `None` while it
@@ -145,31 +196,58 @@ impl Agents {
 
     /// Each agent: its number, its task, and whether it is done.
     pub fn list(&self) -> Vec<(u32, String, bool)> {
-        self.registry().agents.iter().map(|(id, e)| (*id, e.task.clone(), e.result.is_some())).collect()
+        self.registry().agents.iter().map(|(id, e)| (*id, e.task.clone(), !e.works())).collect()
     }
 
-    /// Stops agent `id`, if it still works.
-    pub fn stop(&self, id: u32) {
-        if let Some(entry) = self.registry().agents.get(&id).filter(|e| e.result.is_none()) {
-            entry.interrupt.raise();
+    /// Stops agent `id`, if it still works: whether it did.
+    pub fn stop(&self, id: u32) -> bool {
+        !self.stop_those(|agent| agent == id).is_empty()
+    }
+
+    /// Stops every agent that still works: their numbers.
+    pub fn stop_all(&self) -> Vec<u32> {
+        self.stop_those(|_| true)
+    }
+
+    fn stop_those(&self, which: impl Fn(u32) -> bool) -> Vec<u32> {
+        let registry = self.registry();
+        let stopped: Vec<u32> =
+            registry.agents.iter().filter(|(id, e)| which(**id) && e.works()).map(|(id, _)| *id).collect();
+        for id in &stopped {
+            registry.agents[id].interrupt.raise();
         }
-    }
-
-    /// Stops every agent that still works.
-    pub fn stop_all(&self) {
-        for entry in self.registry().agents.values().filter(|e| e.result.is_none()) {
-            entry.interrupt.raise();
+        drop(registry);
+        // (One that waits for the person's answer would wait on, stopped.)
+        for id in &stopped {
+            self.frontend.withdraw(*id);
         }
+        stopped
     }
 
-    /// The tools that start an agent and take its report.
+    /// The tools that start an agent, take its report, and manage those at work.
     pub fn tools(&self) -> Vec<Box<dyn Tool>> {
-        vec![Box::new(StartAgent(self.clone())), Box::new(AgentResult(self.clone()))]
+        vec![
+            Box::new(StartAgent(self.clone())),
+            Box::new(AgentResult(self.clone())),
+            Box::new(ListAgents(self.clone())),
+            Box::new(TellAgent(self.clone())),
+            Box::new(StopAgent(self.clone())),
+        ]
     }
 }
 
 pub struct StartAgent(Agents);
 pub struct AgentResult(Agents);
+pub struct ListAgents(Agents);
+pub struct TellAgent(Agents);
+pub struct StopAgent(Agents);
+
+/// The agent a call names. (A model may write the number as a string, `"1"`: read as 0, the report of agent 1 was
+/// never taken.)
+fn number(args: &Value) -> Option<u32> {
+    let agent = &args["agent"];
+    agent.as_u64().or_else(|| agent.as_str()?.trim().parse().ok())?.try_into().ok()
+}
 
 impl Tool for StartAgent {
     fn spec(&self) -> Spec {
@@ -233,9 +311,7 @@ impl Tool for AgentResult {
     }
 
     fn call(&mut self, args: &Value, place: &Place, _: &dyn Frontend) -> Outcome {
-        // (A model may write the number as a string, `"1"`: read as 0, the report of agent 1 was never taken.)
-        let id =
-            args["agent"].as_u64().or_else(|| args["agent"].as_str()?.trim().parse().ok()).unwrap_or_default() as u32;
+        let Some(id) = number(args) else { return Outcome::failed("Give `agent`, its number.") };
         let wait = args["wait"].as_bool().unwrap_or(false);
         // (Waiting stops when the main agent is stopped.)
         let longest = place.interrupt.remaining().unwrap_or(Duration::from_mins(30)).min(Duration::from_mins(30));
@@ -250,6 +326,113 @@ impl Tool for AgentResult {
                 )
             }
         }
+    }
+}
+
+/// The most characters of a task shown in the list.
+const LISTED_TASK: usize = 160;
+
+impl Tool for ListAgents {
+    fn spec(&self) -> Spec {
+        Spec {
+            name: "list_agents".into(),
+            label: "Agents".into(),
+            description: "The background agents of this conversation, those the person sent to the background too: \
+                each one's number, whether it works, and its task."
+                .into(),
+            parameters: object(json!({}), &[]),
+            effect: Effect::Observe,
+            subject: None,
+        }
+    }
+
+    fn call(&mut self, _: &Value, _: &Place, _: &dyn Frontend) -> Outcome {
+        let registry = self.0.registry();
+        let listed: Vec<String> = registry
+            .agents
+            .iter()
+            .map(|(id, entry)| {
+                let mut task = entry.task.split_whitespace().collect::<Vec<_>>().join(" ");
+                if task.chars().count() > LISTED_TASK {
+                    task = task.chars().take(LISTED_TASK).chain(['…']).collect();
+                }
+                format!("Agent {id}, {}: {task}", entry.state())
+            })
+            .collect();
+        if listed.is_empty() {
+            return Outcome::done("There are no background agents.", View::Summary("No agents".into()));
+        }
+        Outcome::done(listed.join("\n"), View::Lines(listed))
+    }
+}
+
+impl Tool for TellAgent {
+    fn spec(&self) -> Spec {
+        Spec {
+            name: "tell_agent".into(),
+            label: "Tell agent".into(),
+            description: "Tell a background agent something more while it works (a correction, a new fact, a further \
+                task): it reads it at its next step."
+                .into(),
+            parameters: object(
+                json!({"agent": {"type": "integer"}, "message": {"type": "string"}}),
+                &["agent", "message"],
+            ),
+            effect: Effect::Observe,
+            subject: Some("message".into()),
+        }
+    }
+
+    fn call(&mut self, args: &Value, _: &Place, _: &dyn Frontend) -> Outcome {
+        let message = text(args, "message").trim();
+        let (Some(id), false) = (number(args), message.is_empty()) else {
+            return Outcome::failed("Give `agent`, its number, and `message`.");
+        };
+        match self.0.tell(id, message) {
+            Ok(()) => Outcome::done(
+                format!("Agent {id} reads it at its next step."),
+                View::Summary(format!("Agent {id} was told")),
+            ),
+            Err(why) => Outcome::failed(why),
+        }
+    }
+}
+
+impl Tool for StopAgent {
+    fn spec(&self) -> Spec {
+        Spec {
+            name: "stop_agent".into(),
+            label: "Stop agent".into(),
+            description: "Stop a background agent: the one with the number `agent`, or with `all` true every one that \
+                still works. What it changed stays."
+                .into(),
+            parameters: object(json!({"agent": {"type": "integer"}, "all": {"type": "boolean"}}), &[]),
+            effect: Effect::Observe,
+            subject: None,
+        }
+    }
+
+    fn call(&mut self, args: &Value, _: &Place, _: &dyn Frontend) -> Outcome {
+        let stopped = match (number(args), args["all"].as_bool().unwrap_or(false)) {
+            (Some(id), false) if self.0.registry().agents.contains_key(&id) => {
+                if !self.0.stop(id) {
+                    return Outcome::done(
+                        format!("Agent {id} had ended already."),
+                        View::Summary(format!("Agent {id} had ended")),
+                    );
+                }
+                vec![id]
+            }
+            (Some(id), false) => return Outcome::failed(format!("There is no agent {id}.")),
+            (None, true) => self.0.stop_all(),
+            _ => return Outcome::failed("Give `agent`, its number, or `all` true: one of the two."),
+        };
+        if stopped.is_empty() {
+            return Outcome::done("No agent was working.", View::Summary("No agent was working".into()));
+        }
+        let names: Vec<String> = stopped.iter().map(ToString::to_string).collect();
+        let said = format!("Stopped: agent {}.", names.join(", "));
+        Outcome::done(said.clone(), View::Summary(said))
     }
 }
 
@@ -280,29 +463,122 @@ mod tests {
         }
     }
 
-    #[test]
-    fn agents_work_in_parallel_and_each_report_is_taken_once_done() {
-        let make: Arc<Maker> = Arc::new(|_: &dyn Frontend, _: Option<&Subagent>| {
+    /// Agents that answer with `model`, shown to `frontend`.
+    fn agents_with(model: Arc<dyn Model>, frontend: Arc<dyn Frontend>) -> Agents {
+        let make: Arc<Maker> = Arc::new(move |_: &dyn Frontend, _: Option<&Subagent>| {
             let agent = Agent {
-                model: Arc::new(Echo),
+                model: Arc::clone(&model),
                 effort: Effort::Medium,
                 max_tokens: 100,
                 replay_reasoning: false,
                 tools: Toolbox::new(Vec::new()),
-                place: Place {
-                    root: ".".into(),
-                    interrupt: crate::Interrupt::default(),
-                    budget: Budget::default(),
-                    model: String::new(),
-                    effort: crate::model::Effort::Medium,
-                    request: String::new(),
-                },
+                place: place(),
                 permissions: Arc::new(Mutex::new(Permissions::default())),
                 ends_turns: false,
             };
             (agent, "system".into())
         });
-        let agents = Agents::new(make, Arc::new(Nobody), Vec::new());
+        Agents::new(make, frontend, Vec::new())
+    }
+
+    fn place() -> Place {
+        Place {
+            root: ".".into(),
+            interrupt: crate::Interrupt::default(),
+            budget: Budget::default(),
+            model: String::new(),
+            effort: Effort::Medium,
+            request: String::new(),
+        }
+    }
+
+    /// A model that answers with the last message once the test lets it, or stops.
+    struct Held(Mutex<std::sync::mpsc::Receiver<()>>);
+    impl Model for Held {
+        fn name(&self) -> &'static str {
+            "held"
+        }
+        fn complete(
+            &self,
+            request: &Request<'_>,
+            stop: &crate::Interrupt,
+            _: &mut dyn FnMut(&Delta),
+        ) -> Result<Reply, ModelError> {
+            let task = request.messages.last().and_then(|m| m["content"].as_str()).unwrap_or_default().to_string();
+            while !stop.is_raised() {
+                if self.0.lock().unwrap().recv_timeout(Duration::from_millis(10)).is_ok() {
+                    return Ok(Reply { content: format!("did {task}"), ..Reply::default() });
+                }
+            }
+            Ok(Reply { interrupted: true, ..Reply::default() })
+        }
+    }
+
+    /// Keeps the numbers of the agents whose questions were withdrawn.
+    #[derive(Default)]
+    struct Withdrawn(Mutex<Vec<u32>>);
+    impl Frontend for Withdrawn {
+        fn emit(&self, _: crate::events::Event) {}
+        fn ask(&self, _: crate::frontend::Question) -> crate::events::Answer {
+            crate::events::Answer::Nobody
+        }
+        fn mode(&self) -> crate::events::Mode {
+            crate::events::Mode::Auto
+        }
+        fn said(&self) -> Vec<String> {
+            Vec::new()
+        }
+        fn withdraw(&self, agent: u32) {
+            self.0.lock().unwrap().push(agent);
+        }
+    }
+
+    #[test]
+    fn an_agent_told_more_as_its_turn_ends_goes_on_with_it_and_reports_both() {
+        let (go, held) = std::sync::mpsc::channel();
+        let agents = agents_with(Arc::new(Held(Mutex::new(held))), Arc::new(Nobody));
+        let id = agents.start("the first thing", None);
+        let told =
+            TellAgent(agents.clone()).call(&json!({"agent": id, "message": "and the second"}), &place(), &Nobody);
+        assert!(told.ok, "{}", told.for_model);
+        // (Whether it read it at its first step or after it, nothing of it is lost.)
+        go.send(()).unwrap();
+        go.send(()).unwrap();
+        let result = agents.result(id, true, Duration::from_secs(10), &crate::Interrupt::default()).unwrap().unwrap();
+        assert!(result.answer.contains("and the second"), "{}", result.answer);
+        let late = TellAgent(agents.clone()).call(&json!({"agent": id, "message": "a third"}), &place(), &Nobody);
+        assert!(!late.ok && late.for_model.contains("agent_result"), "{}", late.for_model);
+    }
+
+    #[test]
+    fn the_agents_are_listed_and_stopped_one_or_all_and_their_questions_withdrawn() {
+        let (_go, held) = std::sync::mpsc::channel();
+        let person = Arc::new(Withdrawn::default());
+        let agents = agents_with(Arc::new(Held(Mutex::new(held))), Arc::clone(&person) as Arc<dyn Frontend>);
+        let none = StopAgent(agents.clone()).call(&json!({"all": true}), &place(), &Nobody);
+        assert!(none.ok && none.for_model.contains("No agent"), "{}", none.for_model);
+        for i in 1..=3 {
+            agents.start(&format!("task {i}"), None);
+        }
+        let listed = ListAgents(agents.clone()).call(&json!({}), &place(), &Nobody).for_model;
+        assert!(listed.contains("Agent 2, working: task 2"), "{listed}");
+        let mut stop = StopAgent(agents.clone());
+        assert_eq!(stop.call(&json!({"agent": "2"}), &place(), &Nobody).for_model, "Stopped: agent 2.");
+        let ended = |id| {
+            let result = agents.result(id, true, Duration::from_secs(10), &crate::Interrupt::default());
+            result.unwrap().unwrap().stop
+        };
+        assert_eq!(ended(2), Some(crate::events::Stop::Cancelled));
+        assert_eq!(stop.call(&json!({"all": true}), &place(), &Nobody).for_model, "Stopped: agent 1, 3.");
+        assert_eq!((ended(1), ended(3)), (Some(crate::events::Stop::Cancelled), Some(crate::events::Stop::Cancelled)));
+        assert_eq!(*person.0.lock().unwrap(), [2, 1, 3]);
+        assert!(!stop.call(&json!({"agent": 9}), &place(), &Nobody).ok);
+        assert!(!stop.call(&json!({}), &place(), &Nobody).ok, "neither one nor all: nothing is stopped unasked");
+    }
+
+    #[test]
+    fn agents_work_in_parallel_and_each_report_is_taken_once_done() {
+        let agents = agents_with(Arc::new(Echo), Arc::new(Nobody));
         let ids: Vec<u32> = (0..6).map(|i| agents.start(&format!("task {i}"), None)).collect();
         for (i, id) in ids.iter().enumerate() {
             let result =
@@ -311,15 +587,7 @@ mod tests {
         }
         assert!(agents.list().iter().all(|(_, _, done)| *done));
         assert!(matches!(agents.result(99, false, Duration::ZERO, &crate::Interrupt::default()), Some(Err(_))));
-        let place = Place {
-            root: ".".into(),
-            interrupt: crate::Interrupt::default(),
-            budget: Budget::default(),
-            model: String::new(),
-            effort: Effort::Medium,
-            request: String::new(),
-        };
-        let taken = AgentResult(agents.clone()).call(&json!({"agent": "1", "wait": true}), &place, &Nobody);
+        let taken = AgentResult(agents.clone()).call(&json!({"agent": "1", "wait": true}), &place(), &Nobody);
         assert!(taken.ok && taken.for_model.contains("did task 0"), "{}", taken.for_model);
         // (A wait the turn's stop ends at once: the main agent is free again.)
         let slow = agents.start("a long task", None);

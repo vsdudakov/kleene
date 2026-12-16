@@ -96,6 +96,11 @@ pub enum Command {
     Add {
         text: String,
     },
+    /// The same, for a background agent.
+    Tell {
+        agent: AgentId,
+        text: String,
+    },
     Answer {
         id: u64,
         answer: Answer,
@@ -223,6 +228,7 @@ impl Agents {
         let core = match command {
             Command::Start { task } => return self.run(&task),
             Command::Add { text } => events::Command::Say { text },
+            Command::Tell { agent, text } => events::Command::TellAgent { agent, text },
             Command::Answer { id, answer } => events::Command::Answer { id, answer: answer.core() },
             Command::SetModel { model, endpoint } => events::Command::SetModel { model, endpoint },
             Command::SetEffort { effort } => events::Command::SetEffort { effort },

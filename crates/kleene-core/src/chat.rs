@@ -184,6 +184,9 @@ impl Chat {
             stop: Arc::new(Mutex::new(Interrupt::default())),
         };
         chat.agent = chat.main_agent();
+        if let Some(why) = chat.setup.sandbox.as_ref().and_then(|_| crate::sandbox::missing()) {
+            chat.frontend.emit(Event::Note { tone: Tone::Warning, text: why.into() });
+        }
         for wrong in crate::flows::load(&chat.setup.flow_dirs).1 {
             chat.frontend.emit(Event::Note { tone: Tone::Warning, text: format!("Not a flow: {wrong}") });
         }
@@ -243,15 +246,17 @@ impl Chat {
                 Some(result)
             }
             Ok(Ended::Detached) | Err(_) => {
-                let id = self.agents.adopt(&text, interrupt.clone());
-                frontend.set(id);
+                let id = self.agents.adopt(&text, interrupt, Arc::clone(&frontend));
                 // (Esc now stops the main agent's next turn, not this one: agent `id` is stopped as the others are.)
                 self.ready();
                 let agents = self.agents.clone();
                 std::thread::spawn(move || {
                     while let Ok(ended) = ended.recv() {
                         if let Ended::Done(done) = ended {
-                            agents.finish(id, done.2);
+                            let (mut agent, mut conversation, mut result) = *done;
+                            while let Some(more) = agents.finish(id, result) {
+                                result = agent.turn(&mut conversation, &more, frontend.as_ref());
+                            }
                             return;
                         }
                     }
