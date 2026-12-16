@@ -4,6 +4,8 @@ What changed for someone who uses kleene. Versions follow [semantic versioning](
 
 ## Unreleased
 
+## 1.0.12
+
 - **The voice waits for a word**: say "kleene", then what you want, with any pauses, then "over and out"
   («приём» in Russian) to send it. Before the first word nothing is listened to, and silence no longer sends a
   request. Commands go right after the first word ("kleene, cancel").
