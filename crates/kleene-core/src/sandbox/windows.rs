@@ -68,7 +68,9 @@ pub fn enter() {
 
 /// Whether commands are isolated here: one is run, and must not be able to make a file or delete one.
 pub fn works() -> bool {
-    let Ok(outside) = tempfile::tempdir() else { return false };
+    // (In the person's folder, as a project is: a temp folder may be open to every user, and writing there says
+    // nothing of the rest.)
+    let Some(Ok(outside)) = crate::home().map(tempfile::tempdir_in) else { return false };
     let (kept, made) = (outside.path().join("kept"), outside.path().join("made"));
     if !ENTERS.load(Ordering::Relaxed) || std::fs::write(&kept, "").is_err() {
         return false;
