@@ -29,6 +29,7 @@ use crate::hooks;
 use crate::interrupt::Interrupt;
 use crate::model::{Delta, Effort, Model, ModelError, Reply, Request};
 use crate::tools::{Place, Toolbox, View, plan};
+use crate::trouble::Trouble;
 use serde_json::Value;
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -92,6 +93,11 @@ impl Agent {
         if !turn.unfinished.is_empty() {
             turn.say("", frontend);
         }
+        match turn.trouble.why() {
+            Some(why) => turn.model.worked(Some(&why)),
+            None if status == Status::Done && turn.trouble.none() => turn.model.worked(None),
+            None => {}
+        }
         if stop == Some(Stop::Cancelled) {
             // (Else the model takes the work up again with the next message.)
             conversation.push_user("(The person stopped this request here.)");
@@ -116,6 +122,9 @@ impl Agent {
         let started = Instant::now();
         let Some(chosen) = self.model.for_turn(conversation.messages(), &self.place.interrupt) else { return };
         (turn.model, turn.chosen) = (chosen.model, true);
+        if let Some(text) = chosen.note {
+            frontend.emit(Event::Note { tone: Tone::Info, text });
+        }
         if let Some(usage) = chosen.usage {
             let ms = started.elapsed().as_millis() as u64;
             turn.stats.tokens_sent += usage.prompt;
@@ -308,6 +317,7 @@ impl Agent {
             turn.recent.remove(0);
         }
         if turn.recent.len() == SAME_CALL && turn.recent.iter().all(|k| *k == key) {
+            turn.trouble.refused_again(&title);
             return "Not run: you made this very call several times running, and its result is above. \
                     Do something else, or answer."
                 .into();
@@ -318,6 +328,10 @@ impl Agent {
         let outcome = self.tools.call(name, args, gate, &self.place, frontend);
         turn.stats.tool_calls += 1;
         turn.stumbled |= !outcome.ok;
+        // (A command the person stopped did not fail.)
+        if !self.place.interrupt.is_raised() {
+            turn.trouble.saw(name, args, &outcome);
+        }
         if let View::Diff(diff) = &outcome.view
             && outcome.ok
             && !turn.changed.contains(&diff.path)
@@ -371,6 +385,8 @@ struct Turn {
     recent: Vec<String>,
     /// A call of the last step failed: the next step is thought through (`auto`).
     stumbled: bool,
+    /// Whether the model fails at the work, for the choice of the next turn's.
+    trouble: Trouble,
     /// The words of the model's last reply.
     answer: String,
     /// The answer so far, where it was cut off at the token limit and its end is still to come.
@@ -393,6 +409,7 @@ impl Turn {
             changed: Vec::new(),
             recent: Vec::new(),
             stumbled: false,
+            trouble: Trouble::default(),
             answer: String::new(),
             unfinished: String::new(),
             cuts: 0,
@@ -802,6 +819,57 @@ mod tests {
         let result = agent(tmp.path(), replies).turn(&mut Conversation::new("s"), "log", &person);
         assert_eq!(result.status, Status::Done);
         assert_eq!(std::fs::read_to_string(tmp.path().join("log")).unwrap(), "x\nx\n");
+    }
+
+    /// A model chosen for each turn, which keeps what it is told of how the turn went.
+    struct Told(Arc<Script>, Arc<M<Vec<Option<String>>>>);
+
+    impl Model for Told {
+        fn name(&self) -> &'static str {
+            "told"
+        }
+        fn for_turn(&self, _: &[Value], _: &Interrupt) -> Option<crate::model::ForTurn> {
+            let model = Arc::new(Told(Arc::clone(&self.0), Arc::clone(&self.1)));
+            Some(crate::model::ForTurn { model, usage: None, note: Some("strong takes over".into()) })
+        }
+        fn worked(&self, failure: Option<&str>) {
+            self.1.lock().unwrap().push(failure.map(String::from));
+        }
+        fn complete(
+            &self,
+            request: &Request<'_>,
+            interrupt: &crate::Interrupt,
+            on: &mut dyn FnMut(&Delta),
+        ) -> Result<Reply, ModelError> {
+            self.0.complete(request, interrupt, on)
+        }
+    }
+
+    #[test]
+    fn the_turn_s_model_is_told_whether_it_failed_at_the_work_and_the_person_who_takes_over() {
+        let write = |path: &str| calls(&[("write", serde_json::json!({"path": path, "content": "x"}))]);
+        let check = |command: &str| calls(&[("shell", serde_json::json!({"command": command}))]);
+        let tries = || ["a", "b", "c"].map(|path| [write(path), check("sh -c 'exit 1'")]).into_iter().flatten();
+        let again = || (0..4).map(|_| calls(&[("read", serde_json::json!({"path": "a"}))]));
+        let done = || std::iter::once(words("That is all."));
+        let failed = "`sh -c 'exit 1'` failed 3 times, each after an edit";
+        for (replies, told) in [
+            (tries().chain(done()).collect::<Vec<_>>(), vec![Some(failed.to_string())]),
+            (again().chain(done()).collect(), vec![Some("it made the same call again and again, Read(a)".into())]),
+            (std::iter::once(write("a")).chain(done()).collect(), vec![None]),
+            (done().collect(), Vec::new()),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let person = Person { mode: Mode::Auto, answer: Answer::Yes, events: M::new(Vec::new()) };
+            let mut agent = agent(tmp.path(), Vec::new());
+            let heard = Arc::new(M::new(Vec::new()));
+            agent.model = Arc::new(Told(Arc::new(Script(M::new(replies))), Arc::clone(&heard)));
+            agent.turn(&mut Conversation::new("s"), "work", &person);
+            assert_eq!(*heard.lock().unwrap(), told);
+            let events = person.events.lock().unwrap();
+            let noted = |e: &&Event| matches!(e, Event::Note { tone: Tone::Info, text } if text == "strong takes over");
+            assert_eq!(events.iter().filter(noted).count(), 1);
+        }
     }
 
     /// A reply the server cut at the token limit.

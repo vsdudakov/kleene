@@ -52,6 +52,7 @@ pub mod sessions;
 pub mod skills;
 pub mod subagents;
 pub mod tools;
+pub mod trouble;
 
 pub use interrupt::Interrupt;
 

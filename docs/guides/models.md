@@ -58,7 +58,10 @@ model, at one effort unless you set yours:
 
 The footer shows the choice while the turn runs (`claude:auto → opus`). Each
 background agent's task is judged by itself. A model your plan has none of left
-is passed over for another, and not asked again for ten minutes. The question
+is passed over for another, and not asked again for ten minutes. A model that
+fails at the work (one check still failing after three edits, or the same call
+made on and on) gives way in your next message to the next stronger one, until
+the work is done; a line says which takes over and why. The question
 takes a call of its own before each turn: about two seconds with Claude, four
 with Codex. To do without it, name a model.
 
