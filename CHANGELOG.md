@@ -4,6 +4,9 @@ What changed for someone who uses kleene. Versions follow [semantic versioning](
 
 ## Unreleased
 
+- **A token or a sign-in that is missing is asked for**: kleene no longer looks for one in files nobody named (an old
+  `.env.local`), nor goes into the service through your signed-in Chrome instead.
+
 ## 1.0.13
 
 - **The mouse selects in the text you are typing**: drag, or double click a word; Ctrl+C or a right click copies it,
