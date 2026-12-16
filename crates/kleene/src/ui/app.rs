@@ -1278,7 +1278,7 @@ impl App {
             return Ok(());
         }
         self.view = id;
-        let title = if id == self.main { MAIN.to_string() } else { format!("agent: {}", self.name(id)) };
+        let title = if id == self.main { MAIN.to_string() } else { format!("{id} {}", self.name(id)) };
         let mut lines = vec![rule(&title)];
         let main = id == self.main;
         for e in self.agents.transcript(id).to_vec() {

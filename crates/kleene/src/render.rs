@@ -38,7 +38,7 @@ pub fn event(event: &Event, options: Options) -> Vec<Line> {
         Event::TurnFinished { result } => finished(result),
         // (A background agent's: its finished tools and its end, under its number.)
         Event::Agent { agent, event } => match event.as_ref() {
-            Event::ToolFinished { title, ok, view } => tool(&format!("agent {agent} · {title}"), *ok, view),
+            Event::ToolFinished { title, ok, view } => tool(&format!("{agent} · {title}"), *ok, view),
             Event::TurnFinished { result } => {
                 let word = if result.status == Status::Done { "finished" } else { "stopped" };
                 note(Tone::Info, &format!("Agent {agent} {word}."))

@@ -289,7 +289,7 @@ impl Agents {
 
     fn track(&mut self, id: AgentId, event: &Event) {
         if self.info(id).is_none() {
-            self.infos.push(AgentInfo::new(id, format!("agent {id}"), Some(MAIN_ID)));
+            self.infos.push(AgentInfo::new(id, id.to_string(), Some(MAIN_ID)));
         }
         // (The command runs on under the number `agent`: listed at once, by what it runs, to be seen and stopped.)
         if let Event::SentToBackground { agent, title } = event
