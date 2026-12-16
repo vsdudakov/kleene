@@ -21,10 +21,13 @@ use crate::conversation::Conversation;
 use crate::events::{Event, Mode, Phase, Stats, Status, Stop, Tone, TurnResult};
 use crate::frontend::Frontend;
 use crate::gate::{Permissions, TurnGate};
+use crate::hooks;
+use crate::interrupt::Interrupt;
 use crate::model::{Delta, Effort, Model, ModelError, Reply, Request};
 use crate::tools::{Place, Toolbox, View, plan};
 use serde_json::Value;
-use std::sync::{Arc, Mutex};
+use std::path::Path;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 /// The most model calls of one turn.
@@ -47,6 +50,8 @@ pub struct Agent {
     pub tools: Toolbox,
     pub place: Place,
     pub permissions: Arc<Mutex<Permissions>>,
+    /// Its turns are the person's (the main agent): the `turn_end` hooks follow each.
+    pub ends_turns: bool,
 }
 
 impl Agent {
@@ -67,6 +72,8 @@ impl Agent {
         if stop == Some(Stop::Cancelled) {
             // (Else the model takes the work up again with the next message.)
             conversation.push_user("(The person stopped this request here.)");
+        } else if self.ends_turns {
+            turn_ended(&self.permissions, &self.place.root, &self.place.interrupt, frontend);
         }
         let result = TurnResult {
             turn: turn.id,
@@ -277,9 +284,37 @@ impl Agent {
         {
             turn.changed.push(diff.path.clone());
         }
-        frontend.emit(Event::ToolFinished { title, ok: outcome.ok, view: outcome.view });
-        outcome.for_model
+        // (Only the file tools give a diff: the `after_edit` hooks follow each.)
+        let edited = match &outcome.view {
+            View::Diff(diff) if outcome.ok => Some(diff.path.clone()),
+            _ => None,
+        };
+        frontend.emit(Event::ToolFinished { title: title.clone(), ok: outcome.ok, view: outcome.view });
+        let mut for_model = outcome.for_model;
+        if let Some(said) = edited.and_then(|path| self.after_edit(name, &title, &path, frontend)) {
+            for_model.push_str(&format!("\n\n{}", self.place.budget.clip(&said, "a narrower command")));
+        }
+        for_model
     }
+
+    /// What the `after_edit` hooks said of the file `tool` changed.
+    fn after_edit(&self, tool: &str, title: &str, path: &str, frontend: &dyn Frontend) -> Option<String> {
+        let commands = self.permissions.lock().unwrap_or_else(PoisonError::into_inner).hooks.after_edit.clone();
+        let label = self.tools.specs().into_iter().find(|s| s.name == tool)?.label;
+        let env = [("KLEENE_TOOL", label.as_str()), ("KLEENE_TITLE", title), ("KLEENE_FILE", path)];
+        hooks::follow(&commands, &self.place.root, &env, &self.place.interrupt, frontend)
+    }
+}
+
+/// Runs the `turn_end` hooks: a turn of the person's ended.
+pub(crate) fn turn_ended(
+    permissions: &Mutex<Permissions>,
+    root: &Path,
+    interrupt: &Interrupt,
+    frontend: &dyn Frontend,
+) {
+    let commands = permissions.lock().unwrap_or_else(PoisonError::into_inner).hooks.turn_end.clone();
+    hooks::follow(&commands, root, &[("KLEENE_TOOL", "turn_end")], interrupt, frontend);
 }
 
 /// What one turn keeps while it works.
@@ -333,7 +368,6 @@ mod tests {
     use crate::budget::Budget;
     use crate::events::Answer;
     use crate::frontend::Question;
-    use crate::interrupt::Interrupt;
     use crate::model::ToolCall;
     use crate::tools::files::{Read, Write};
     use crate::tools::shell::Shell;
@@ -407,7 +441,51 @@ mod tests {
                 request: String::new(),
             },
             permissions: Arc::new(Mutex::new(Permissions::default())),
+            ends_turns: false,
         }
+    }
+
+    #[test]
+    fn the_hooks_after_an_edit_and_at_a_turns_end_run_and_say_what_came_of_them() {
+        let tmp = tempfile::tempdir().unwrap();
+        let replies = vec![
+            calls(&[("write", serde_json::json!({"path": "a.txt", "content": "hi"}))]),
+            calls(&[("read", serde_json::json!({"path": "a.txt"}))]),
+            words("Done."),
+        ];
+        let person = Person { mode: Mode::Auto, answer: Answer::Yes, events: M::new(Vec::new()) };
+        let mut agent = agent(tmp.path(), replies);
+        agent.permissions.lock().unwrap().hooks = crate::hooks::Hooks {
+            after_edit: vec!["echo \"$KLEENE_TOOL formatted $KLEENE_FILE\"".into()],
+            turn_end: vec!["echo $KLEENE_TOOL >> ends; echo broken; exit 1".into()],
+            ..Default::default()
+        };
+        let ends = || std::fs::read_to_string(tmp.path().join("ends")).unwrap_or_default();
+        let mut conversation = Conversation::new("s");
+        // (Not an agent in the background: its end is no turn of the person's.)
+        agent.turn(&mut conversation, "write a.txt", &person);
+        assert_eq!(ends(), "");
+        agent.ends_turns = true;
+        assert_eq!(agent.turn(&mut conversation, "thanks", &person).status, Status::Done);
+        assert_eq!(ends(), "turn_end\n");
+        let told: Vec<&str> = conversation
+            .messages()
+            .iter()
+            .filter(|m| m["role"] == "tool")
+            .filter_map(|m| m["content"].as_str())
+            .collect();
+        assert!(told[0].ends_with("\n\nWrite formatted a.txt"), "{told:?}");
+        assert!(!told[1].contains("formatted"), "a read is no edit: {told:?}");
+        let events = person.events.lock().unwrap();
+        let notes: Vec<(Tone, &str)> = events
+            .iter()
+            .filter_map(|e| match e {
+                Event::Note { tone, text } => Some((*tone, text.as_str())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(notes[0], (Tone::Info, "Write formatted a.txt"));
+        assert!(notes[1].0 == Tone::Warning && notes[1].1.ends_with("broken"), "{notes:?}");
     }
 
     #[test]

@@ -26,8 +26,6 @@ Checked against the code on 2026-12-15.
 
 ### Agent
 
-- [ ] The `after_edit` and `turn_end` hooks run again: since the new core (ADR 0013) they are read from the settings
-  and never run; only `before_tool` is.
 - [ ] Commands isolated by the system on Linux and Windows: the sandbox is macOS's only, and `--sandbox` elsewhere
   runs them as they are without saying so.
 - [ ] `/rewind` puts back what a shell command changed: today only what kleene's own tools changed.

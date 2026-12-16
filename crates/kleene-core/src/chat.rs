@@ -196,7 +196,9 @@ impl Chat {
         tools.extend(self.agents.tools());
         tools.extend(remember(self.memory.as_ref()));
         tools.push(Box::new(tools::plan::PresentPlan));
-        make_agent(&self.setup, &self.permissions, tools)
+        let mut agent = make_agent(&self.setup, &self.permissions, tools);
+        agent.ends_turns = true;
+        agent
     }
 
     /// One turn of the main agent on the person's message.
@@ -468,6 +470,9 @@ impl Chat {
             self.kept.title = sessions::title_of(said);
         }
         self.save();
+        if !interrupt.is_raised() {
+            crate::agent::turn_ended(&self.permissions, &self.setup.root, &interrupt, &frontend);
+        }
         Self::finish_alone(&frontend, turn, ok, report, started)
     }
 
@@ -573,6 +578,7 @@ fn make_agent(setup: &Setup, permissions: &Arc<Mutex<Permissions>>, more: Vec<Bo
             request: String::new(),
         },
         permissions: Arc::clone(permissions),
+        ends_turns: false,
     }
 }
 

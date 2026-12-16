@@ -4,6 +4,8 @@ What changed for someone who uses kleene. Versions follow [semantic versioning](
 
 ## Unreleased
 
+- **The `after_edit` and `turn_end` hooks run again**: they were read from the settings and never run. What they say is
+  shown to you, and `after_edit`'s to the model too.
 - **A missing token is asked for**: kleene no longer looks for one in files nobody named (an old `.env.local`). What it
   needs to read in the service it looks up in your Chrome, where you are signed in, and changes nothing there unasked.
 

@@ -298,6 +298,7 @@ mod tests {
                     request: String::new(),
                 },
                 permissions: Arc::new(Mutex::new(Permissions::default())),
+                ends_turns: false,
             };
             (agent, "system".into())
         });
