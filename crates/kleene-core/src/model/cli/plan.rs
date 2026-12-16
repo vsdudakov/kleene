@@ -34,6 +34,7 @@ pub fn limits(cli: Cli) -> Option<Vec<Limit>> {
 
 fn ask(cli: Cli, program: &Path) -> Option<Vec<Limit>> {
     let mut cmd = Command::new(program);
+    crate::process::without_keys(&mut cmd);
     let asked = match cli {
         Cli::Claude => {
             cmd.args(["-p", "--output-format", "stream-json", "--input-format", "stream-json", "--verbose"]);

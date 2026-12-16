@@ -395,17 +395,23 @@ pub fn check(project: &Path) -> Result<Report, String> {
         // (A binary scene is not text; it is skipped, not judged.)
         let Ok(text) = std::fs::read_to_string(path) else { continue };
         let references = references(&text);
-        let mut gone: BTreeSet<(&str, Purpose)> = BTreeSet::new();
-        for guid in named(&text).into_iter().filter(|guid| !built_in(guid) && !known.contains_key(*guid)) {
-            gone.extend(references.iter().filter(|r| r.guid == guid).map(|r| (guid, r.place.purpose())));
-            // (A GUID written some other way than as a reference.)
-            if !gone.iter().any(|(g, _)| *g == guid) {
-                gone.insert((guid, Purpose::Other("", "")));
+        let missing = named(&text).into_iter().filter(|guid| !built_in(guid) && !known.contains_key(*guid));
+        let mut gone: BTreeMap<&str, BTreeSet<Purpose>> = missing.map(|guid| (guid, BTreeSet::new())).collect();
+        for reference in &references {
+            if let Some(purposes) = gone.get_mut(reference.guid) {
+                purposes.insert(reference.place.purpose());
             }
         }
-        for (guid, purpose) in &gone {
+        for (guid, purposes) in &mut gone {
+            // (A GUID written some other way than as a reference.)
+            if purposes.is_empty() {
+                purposes.insert(Purpose::Other("", ""));
+            }
             // (What was changed on a prefab that is itself gone is the same loss.)
-            if *purpose != Purpose::InPrefab || !gone.contains(&(*guid, Purpose::Prefab)) {
+            if purposes.contains(&Purpose::Prefab) {
+                purposes.remove(&Purpose::InPrefab);
+            }
+            for purpose in purposes.iter() {
                 report.broken.push(format!("{}: {guid}, {}", relative(path), purpose.missing()));
             }
         }

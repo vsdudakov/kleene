@@ -107,11 +107,12 @@ With `--sandbox` the commands the model runs write only in the project, temp and
 you allow it: on macOS, and on Linux with `bwrap` (the package bubblewrap). Where it cannot work, kleene says at the
 start that nothing is isolated.
 
-On Windows it holds the writes alone, with [busybox](https://frippery.org/busybox/) on the path: commands run through
+On Windows it holds the making and changing of files alone, with [busybox](https://frippery.org/busybox/) on the path: commands run through
 its `sh`, as Git's does not start with the rights left to them. `scoop install busybox` installs it; its author's
 `busybox64u.exe`, taken first when it is there, also reads letters outside the system's own language.
 
-- **The network is not cut**: commands reach it without `--web` too. kleene says so at the start.
+- **Deleting is not held**: a command can delete and rename your files anywhere, and change their permissions.
+- **The network is not cut**: commands reach it without `--web` too. kleene says both at the start.
 - Of the temp folder, only kleene's own is written to. A folder open to every user stays open, and so does a disk that
   keeps no permissions (FAT, exFAT).
 - The project and the caches each keep one entry in their permissions, for an identity no account has
@@ -140,9 +141,9 @@ permissions. What to know of it:
   outside the project's folder. Outside a Git repository: hidden folders, `node_modules`, `target` and `__pycache__`
   (a `.gitignore` is not read there). Empty folders are not brought back.
 - **Not kept, and named when you rewind** ("Not put back: …"): a file larger than 10 MB that Git does not have as it
-  was; what is past 256 MB to copy before one command or 1 GB in a session; and every command's changes in a folder of
+  was, or whose filters (`.gitattributes`, line ends) the command changed; what is past 256 MB to copy before one command or 1 GB in a session; and every command's changes in a folder of
   more than 200,000 files (50,000 outside Git) or in your home folder. A file that a command moved into the project
-  is left where it is, as it may be the only copy.
+  is left where it is, as it may be the only copy; so is one it unpacked or copied with an older time.
 - **A file you changed after the turn is put back as well**, over your change, when the turn had changed it. So is one
   you, or an agent in the background, changed while a command of the turn was running: kleene cannot tell whose
   change it was.

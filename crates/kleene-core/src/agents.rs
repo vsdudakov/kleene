@@ -44,6 +44,8 @@ struct Registry {
     next: u32,
     working: usize,
     agents: BTreeMap<u32, Entry>,
+    /// The session ended: what is taken in from now on is stopped at once.
+    closed: bool,
 }
 
 struct Entry {
@@ -137,6 +139,10 @@ impl Agents {
     /// number: that number. [`Agents::finish`] gives its result.
     fn adopt(&self, task: &str, stop: crate::Interrupt, frontend: Arc<Tagged>, command: bool) -> u32 {
         let mut registry = self.registry();
+        // (A command may be on its way here as the session ends.)
+        if registry.closed {
+            stop.raise();
+        }
         registry.next += 1;
         let id = registry.next;
         frontend.set(id);
@@ -225,6 +231,12 @@ impl Agents {
     /// Stops every agent that still works: their numbers.
     pub fn stop_all(&self) -> Vec<u32> {
         self.stop_those(|_| true)
+    }
+
+    /// Stops every agent, and whatever is taken in later: the session ends.
+    pub fn close(&self) {
+        self.registry().closed = true;
+        self.stop_all();
     }
 
     fn stop_those(&self, which: impl Fn(u32) -> bool) -> Vec<u32> {
@@ -496,6 +508,15 @@ mod tests {
             let task = request.messages.last().and_then(|m| m["content"].as_str()).unwrap_or_default();
             Ok(Reply { content: format!("did {task}"), ..Reply::default() })
         }
+    }
+
+    #[test]
+    fn a_command_sent_to_the_background_as_the_session_ends_is_stopped() {
+        let agents = agents_with(Arc::new(Echo), Arc::new(Nobody));
+        agents.close();
+        let stop = crate::Interrupt::default();
+        agents.adopt_command("make", stop.clone(), Arc::new(Tagged::new(0, agents.frontend())));
+        assert!(stop.is_raised());
     }
 
     /// Agents that answer with `model`, shown to `frontend`.

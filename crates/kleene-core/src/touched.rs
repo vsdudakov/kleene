@@ -15,6 +15,8 @@
 
 use crate::gate::reading::is_read_only;
 use crate::paths::{control_path, resolve_existing};
+use crate::process;
+use crate::sandbox::Sandbox;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs::{self, File, Metadata};
@@ -22,7 +24,7 @@ use std::io::{self, BufRead as _, BufReader, Read as _, Seek as _, SeekFrom, Wri
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::{Duration, Instant, SystemTime};
 
 /// The largest file copied before a command.
@@ -37,6 +39,8 @@ const MOST_WALKED: usize = 50_000;
 const NOT_WALKED: &[&str] = &["node_modules", "target", "__pycache__"];
 /// How much older than the moment it was made a file's time of birth may be (Linux rounds it down to its clock's tick).
 const TICK: Duration = Duration::from_millis(20);
+/// How long Git may say nothing before it is stopped: a filter it runs may never end.
+const PATIENCE: Duration = Duration::from_secs(if cfg!(test) { 5 } else { 30 });
 /// The most files named in what is said.
 const MOST_NAMED: usize = 10;
 
@@ -53,7 +57,7 @@ pub struct Touched(Arc<Mutex<Option<Project>>>);
 #[derive(Clone)]
 struct Project {
     /// The folder as it was given (for Git), and with its links resolved (for the files' names).
-    root: PathBuf,
+    git: Git,
     base: PathBuf,
     copies: Arc<Copies>,
     turn: Arc<Turn>,
@@ -199,6 +203,8 @@ struct Look {
     began: SystemTime,
     /// Listed by Git, else by walking the folder.
     git: bool,
+    /// What Git's settings say of how it writes files.
+    filters: Option<Vec<u8>>,
     files: HashMap<PathBuf, (Stat, Source)>,
 }
 
@@ -213,9 +219,11 @@ enum Source {
 
 impl Touched {
     /// Keeps what the tools change in `root` from now on.
-    pub fn watch(&self, root: &Path) {
+    /// (`sandbox`: that of the commands.)
+    pub fn watch(&self, root: &Path, sandbox: Option<Sandbox>) {
         let base = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
-        let project = Project { root: root.to_path_buf(), base, copies: Arc::default(), turn: Arc::default() };
+        let git = Git { root: root.to_path_buf(), sandbox };
+        let project = Project { git, base, copies: Arc::default(), turn: Arc::default() };
         // (A person's home folder is not a project, and looking through it has the system ask them about each part.)
         let home = crate::home().and_then(|home| Path::new(&home).canonicalize().ok());
         project.copies.too_many.store(home.as_ref() == Some(&project.base), Ordering::Relaxed);
@@ -323,9 +331,9 @@ impl Project {
             return None;
         }
         let (at, began) = (Instant::now(), SystemTime::now());
-        let listed = match in_git(&self.root) {
+        let listed = match self.git.files() {
             Some(files) => (files.len() <= MOST_IN_GIT).then_some((true, files)),
-            None => walk(&self.root).map(|files| (false, files.into_iter().map(|path| (path, None)).collect())),
+            None => walk(&self.git.root).map(|files| (false, files.into_iter().map(|path| (path, None)).collect())),
         };
         let Some((git, listed)) = listed else {
             self.copies.too_many.store(true, Ordering::Relaxed);
@@ -353,11 +361,7 @@ impl Project {
         }
         drop(known);
         to_copy.sort_by_key(|(_, stat)| stat.len);
-        let mut size = 0;
-        let fits = to_copy.partition_point(|(_, stat)| {
-            size += stat.len;
-            size <= MOST_AT_ONCE
-        });
+        let fits = fitting(to_copy.iter().map(|(_, stat)| stat.len), MOST_AT_ONCE);
         let copied = in_parallel(&to_copy[..fits], |(path, _)| {
             fs::read(self.base.join(path)).and_then(|bytes| self.copies.add(&bytes)).map_err(|e| e.to_string())
         });
@@ -375,7 +379,8 @@ impl Project {
             };
             files.insert(path, (stat, source));
         }
-        Some(Look { command: command.to_string(), at, began, git, files })
+        let filters = git.then(|| self.git.filters()).flatten();
+        Some(Look { command: command.to_string(), at, began, git, filters, files })
     }
 
     /// Each file that is not as `look` saw it, with what it was then.
@@ -384,10 +389,11 @@ impl Project {
         let (listed, now) = std::thread::scope(|scope| {
             let listed = scope.spawn(|| {
                 if look.git {
-                    git(&self.root, &["ls-files", "-z", "--cached", "--others", "--exclude-standard"])
+                    self.git
+                        .said(&["ls-files", "-z", "--cached", "--others", "--exclude-standard"])
                         .map(|out| names(&out).filter(|path| looked_at(path)).collect())
                 } else {
-                    walk(&self.root)
+                    walk(&self.git.root)
                 }
             });
             let now = in_parallel(&before, |(path, _)| Stat::of(&self.base.join(path)));
@@ -396,10 +402,13 @@ impl Project {
         let mut found = Vec::new();
         let mut add = |path: &Path, was| found.push((self.base.join(path), self.before(look.at, was)));
         let mut from_git = Vec::new();
+        let says_how = |path: &Path| path.file_name().is_some_and(|name| name == ".gitattributes");
+        let mut attributes_changed = false;
         for ((path, (stat, source)), now) in before.into_iter().zip(now) {
             if now.as_ref() == Some(stat) {
                 continue;
             }
+            attributes_changed |= says_how(path);
             match source {
                 Source::Git(object) => from_git.push((path.as_path(), stat, now, object.as_ref())),
                 Source::Copy(copy) => {
@@ -419,15 +428,29 @@ impl Project {
                 }
             }
         }
+        // (The files there is no copy of after all.)
+        let mut lost = HashSet::new();
+        // (Git gives a file back as it would write it now: not as it was, once the command changed how.)
+        let refiltered = !from_git.is_empty()
+            && (attributes_changed
+                || listed.iter().flatten().any(|path| says_how(path) && !look.files.contains_key(path))
+                || self.git.filters() != look.filters);
         let wanted: Vec<_> = from_git.iter().map(|(path, stat, _, object)| (*path, *object, stat.len)).collect();
-        objects(&self.root, &wanted, |i, bytes| {
+        self.git.objects(&wanted, |i, bytes| {
             let (path, stat, now, _) = &from_git[i];
-            let was = match bytes.map(|bytes| (self.still(path, stat, now.as_ref(), &bytes), self.copies.add(&bytes))) {
+            let was = match bytes
+                .filter(|_| !refiltered)
+                .map(|bytes| (self.still(path, stat, now.as_ref(), &bytes), self.copies.add(&bytes)))
+            {
                 Some((true, _)) => return,
                 Some((false, Ok(copy))) => Was::File { copy, mode: stat.mode },
                 Some((false, Err(e))) => Was::Unkept(e.to_string()),
+                None if refiltered => Was::Unkept("the command changed how Git writes files".into()),
                 None => Was::Unkept("Git does not give it back as it was".into()),
             };
+            if matches!(was, Was::Unkept(_)) {
+                lost.insert(stat.id);
+            }
             add(path, was);
         });
         let Some(listed) = listed else {
@@ -440,21 +463,31 @@ impl Project {
         }
         // (Only a file made since, or one kept under another name, is removed on rewind: any other may be the only
         // copy there is, moved here from outside the project or not ignored any more.)
-        let kept: HashSet<_> =
-            look.files.values().filter(|(_, s)| !matches!(s, Source::Unkept(_))).map(|(stat, _)| stat.id).collect();
+        let kept: HashSet<_> = look
+            .files
+            .values()
+            .filter(|(stat, source)| !matches!(source, Source::Unkept(_)) && !lost.contains(&stat.id))
+            .map(|(stat, _)| stat.id)
+            .collect();
         let made = |path: &Path| {
             let born = fs::symlink_metadata(path).and_then(|meta| meta.created());
             born.is_ok_and(|born| born + TICK >= look.began)
         };
+        // (Moved from another disk, a file is born anew and keeps its time.)
+        let written = |stat: &Stat| stat.modified.is_some_and(|at| at + TICK >= look.began);
         let folders: HashSet<&Path> = look.files.keys().flat_map(|path| path.ancestors().skip(1)).collect();
         let mut new_folders = HashSet::new();
         for path in &new {
             let full = self.base.join(path);
             let Some(stat) = Stat::of(&full) else { continue };
-            if !made(&full) && !kept.contains(&stat.id) {
+            if !(kept.contains(&stat.id) || made(&full) && written(&stat)) {
                 add(
                     path,
-                    Was::Unkept("not made by the command: moved here, or ignored before it; left as it is".into()),
+                    Was::Unkept(
+                        "perhaps not made by the command: older than it and moved here, or ignored before it; left \
+                         as it is"
+                            .into(),
+                    ),
                 );
                 continue;
             }
@@ -479,18 +512,23 @@ fn looked_at(path: &Path) -> bool {
     !control_path(&path.to_string_lossy())
 }
 
-/// What a Git command that only reads says; none when it fails.
-fn git(root: &Path, args: &[&str]) -> Option<Vec<u8>> {
-    let out = git_command(root, args).stdin(Stdio::null()).output().ok()?;
-    out.status.success().then_some(out.stdout)
+/// How many of the first of `sizes` come to no more than `most`.
+fn fitting(sizes: impl Iterator<Item = u64>, most: u64) -> usize {
+    let mut size = 0;
+    sizes
+        .take_while(|len| {
+            size += len;
+            size <= most
+        })
+        .count()
 }
 
-fn git_command(root: &Path, args: &[&str]) -> Command {
-    let mut command = Command::new("git");
-    command.arg("-C").arg(root).args(args).stderr(Stdio::null());
-    // (Not even the times in the index are written anew, and nobody is asked for a password.)
-    command.env("GIT_OPTIONAL_LOCKS", "0").env("GIT_TERMINAL_PROMPT", "0");
-    command
+/// Git in the project's folder. It runs programs of the repository's settings (filters, `core.fsmonitor`), which a
+/// command may have written there: in the sandbox, when the commands are in one.
+#[derive(Clone)]
+struct Git {
+    root: PathBuf,
+    sandbox: Option<Sandbox>,
 }
 
 /// The paths Git lists, ended by NUL.
@@ -504,30 +542,6 @@ fn path_of(name: &[u8]) -> PathBuf {
     #[cfg(not(unix))]
     let name: OsString = String::from_utf8_lossy(name).into_owned().into();
     PathBuf::from(name)
-}
-
-/// The files Git tracks or would add, each with its object when Git has it as it is now; none outside Git.
-fn in_git(root: &Path) -> Option<Vec<(PathBuf, Option<Box<str>>)>> {
-    let (tracked, others, changed) = std::thread::scope(|scope| {
-        let tracked = scope.spawn(|| git(root, &["ls-files", "-z", "--stage", "-v"]));
-        let others = scope.spawn(|| git(root, &["ls-files", "-z", "--others", "--exclude-standard"]));
-        let changed = git(root, &["diff-files", "-z", "--name-only", "--relative"]);
-        (tracked.join().ok().flatten(), others.join().ok().flatten(), changed)
-    });
-    let (tracked, others, changed) = (tracked?, others?, changed?);
-    let changed: HashSet<PathBuf> = names(&changed).collect();
-    let mut files = HashMap::new();
-    // (`H 100644 <object> 0<tab><path>`. Another letter than H: a file Git was told not to look at, or in conflict.)
-    for line in tracked.split(|b| *b == 0) {
-        let Some(tab) = line.iter().position(|b| *b == b'\t') else { continue };
-        let (path, about) = (path_of(&line[tab + 1..]), String::from_utf8_lossy(&line[..tab]));
-        let about: Vec<&str> = about.split(' ').collect();
-        let [tag, _, object, stage] = about[..] else { continue };
-        let clean = tag == "H" && stage == "0" && !line.contains(&b'\n') && !changed.contains(&path);
-        files.insert(path, clean.then(|| object.into()));
-    }
-    files.extend(names(&others).map(|path| (path, None)));
-    Some(files.into_iter().filter(|(path, _)| looked_at(path)).collect())
 }
 
 /// The files under `root`, with no Git to list them; none when there are too many.
@@ -554,53 +568,147 @@ fn walk(root: &Path) -> Option<Vec<PathBuf>> {
     Some(files)
 }
 
-/// Gives `each` the bytes of each file (its path, its object, its length in the project), by its place in `wanted`;
-/// none for one Git does not give with that length.
-fn objects(root: &Path, wanted: &[(&Path, &str, u64)], mut each: impl FnMut(usize, Option<Vec<u8>>)) {
-    if wanted.is_empty() {
-        return;
-    }
-    // (Git finds a path's filters, as for line ends, by its name from the repository's root.)
-    let prefix = git(root, &["rev-parse", "--show-prefix"]).unwrap_or_default();
-    let prefix = path_of(prefix.strip_suffix(b"\n").unwrap_or(&prefix));
-    let mut next = 0;
-    while next < wanted.len() {
-        let mut command = git_command(root, &["cat-file", "--batch", "--filters", "--buffer"]);
-        let Ok(mut child) = command.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn() else {
-            (next..wanted.len()).for_each(|i| each(i, None));
-            return;
+impl Git {
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = match &self.sandbox {
+            Some(sandbox) => sandbox.program("git", args, &self.root),
+            None => process::program("git", args, &self.root),
         };
-        let (mut to, from) = (child.stdin.take().expect("piped"), child.stdout.take().expect("piped"));
-        let mut from = BufReader::new(from);
-        std::thread::scope(|scope| {
-            let (rest, prefix) = (&wanted[next..], &prefix);
-            scope.spawn(move || {
-                let mut asked = Vec::new();
-                for (path, object, _) in rest {
-                    asked.extend_from_slice(object.as_bytes());
-                    asked.push(b' ');
-                    asked.extend_from_slice(prefix.join(path).as_os_str().as_encoded_bytes());
-                    asked.push(b'\n');
-                }
-                let _ = to.write_all(&asked);
-            });
-            // (The length Git says is that before its filters: the file's own is what is read. When Git gives
-            // another, where the next one begins is not known, and Git is asked again from there.)
-            for (_, object, len) in rest {
-                let mut said = String::new();
-                let there = from.read_line(&mut said).is_ok() && said.starts_with(&format!("{object} blob "));
-                let mut bytes = vec![0; *len as usize + 1];
-                let whole = there && from.read_exact(&mut bytes).is_ok() && bytes.pop() == Some(b'\n');
-                each(next, whole.then_some(bytes));
-                next += 1;
-                if !whole {
-                    break;
+        command.stderr(Stdio::null());
+        process::without_keys(&mut command);
+        process::own_group(&mut command);
+        // (Not even the times in the index are written anew, and nobody is asked for a password.)
+        command.env("GIT_OPTIONAL_LOCKS", "0").env("GIT_TERMINAL_PROMPT", "0");
+        command
+    }
+
+    /// The settings that say how Git writes a file: its filters, and the ends of lines.
+    fn filters(&self) -> Option<Vec<u8>> {
+        self.said(&["config", "-z", "--get-regexp", r"^(filter\.|core\.(autocrlf|eol|attributesfile)$)"])
+    }
+
+    /// What a Git command that only reads says; none when it fails.
+    fn said(&self, args: &[&str]) -> Option<Vec<u8>> {
+        let mut child = self.command(args).stdin(Stdio::null()).stdout(Stdio::piped()).spawn().ok()?;
+        let (mut from, mut out) = (child.stdout.take()?, Vec::new());
+        let (status, _) = attended(child.id(), |alive| {
+            let mut chunk = vec![0; 64 << 10];
+            while let Ok(n) = from.read(&mut chunk)
+                && n > 0
+            {
+                out.extend_from_slice(&chunk[..n]);
+                let _ = alive.send(());
+            }
+            child.wait()
+        });
+        status.is_ok_and(|status| status.success()).then_some(out)
+    }
+
+    /// The files Git tracks or would add, each with its object when Git has it as it is now; none outside Git.
+    fn files(&self) -> Option<Vec<(PathBuf, Option<Box<str>>)>> {
+        let (tracked, others, changed) = std::thread::scope(|scope| {
+            let tracked = scope.spawn(|| self.said(&["ls-files", "-z", "--stage", "-v"]));
+            let others = scope.spawn(|| self.said(&["ls-files", "-z", "--others", "--exclude-standard"]));
+            let changed = self.said(&["diff-files", "-z", "--name-only", "--relative"]);
+            (tracked.join().ok().flatten(), others.join().ok().flatten(), changed)
+        });
+        let (tracked, others, changed) = (tracked?, others?, changed?);
+        let changed: HashSet<PathBuf> = names(&changed).collect();
+        let mut files = HashMap::new();
+        // (`H 100644 <object> 0<tab><path>`. Another letter than H: a file Git was told not to look at, or in conflict.)
+        for line in tracked.split(|b| *b == 0) {
+            let Some(tab) = line.iter().position(|b| *b == b'\t') else { continue };
+            let (path, about) = (path_of(&line[tab + 1..]), String::from_utf8_lossy(&line[..tab]));
+            let about: Vec<&str> = about.split(' ').collect();
+            let [tag, _, object, stage] = about[..] else { continue };
+            let clean = tag == "H" && stage == "0" && !line.contains(&b'\n') && !changed.contains(&path);
+            files.insert(path, clean.then(|| object.into()));
+        }
+        files.extend(names(&others).map(|path| (path, None)));
+        Some(files.into_iter().filter(|(path, _)| looked_at(path)).collect())
+    }
+
+    /// Gives `each` the bytes of each file (its path, its object, its length in the project), by its place in
+    /// `wanted`; none for one Git does not give with that length.
+    fn objects(&self, wanted: &[(&Path, &str, u64)], mut each: impl FnMut(usize, Option<Vec<u8>>)) {
+        if wanted.is_empty() {
+            return;
+        }
+        // (Git finds a path's filters, as for line ends, by its name from the repository's root.)
+        let prefix = self.said(&["rev-parse", "--show-prefix"]).unwrap_or_default();
+        let prefix = path_of(prefix.strip_suffix(b"\n").unwrap_or(&prefix));
+        let mut next = 0;
+        while next < wanted.len() {
+            let mut command = self.command(&["cat-file", "--batch", "--filters", "--buffer"]);
+            let Ok(mut child) = command.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn() else {
+                (next..wanted.len()).for_each(|i| each(i, None));
+                return;
+            };
+            let (mut to, from) = (child.stdin.take().expect("piped"), child.stdout.take().expect("piped"));
+            let mut from = BufReader::new(from);
+            let group = child.id();
+            let work = |alive: &mpsc::Sender<()>| {
+                std::thread::scope(|scope| {
+                    let (rest, prefix) = (&wanted[next..], &prefix);
+                    scope.spawn(move || {
+                        let mut asked = Vec::new();
+                        for (path, object, _) in rest {
+                            asked.extend_from_slice(object.as_bytes());
+                            asked.push(b' ');
+                            asked.extend_from_slice(prefix.join(path).as_os_str().as_encoded_bytes());
+                            asked.push(b'\n');
+                        }
+                        let _ = to.write_all(&asked);
+                    });
+                    // (The length Git says is that before its filters: the file's own is what is read. When Git
+                    // gives another, where the next one begins is not known, and Git is asked again from there.)
+                    for (_, object, len) in rest {
+                        let mut said = String::new();
+                        let there = from.read_line(&mut said).is_ok() && said.starts_with(&format!("{object} blob "));
+                        let mut bytes = vec![0; *len as usize + 1];
+                        let whole = there && from.read_exact(&mut bytes).is_ok() && bytes.pop() == Some(b'\n');
+                        each(next, whole.then_some(bytes));
+                        next += 1;
+                        let _ = alive.send(());
+                        if !whole {
+                            break;
+                        }
+                    }
+                    process::kill_group(group, &mut child);
+                });
+            };
+            let ((), silent) = attended(group, work);
+            // (Asked again, it would be silent as long for each file left.)
+            if silent {
+                (next..wanted.len()).for_each(|i| each(i, None));
+                return;
+            }
+        }
+    }
+}
+
+/// `work` with what the group of processes `group` says, which sends a word at each sign of life: after
+/// [`PATIENCE`] without one the group is stopped, and whether it was is told too.
+fn attended<T>(group: u32, work: impl FnOnce(&mpsc::Sender<()>) -> T) -> (T, bool) {
+    let _at_work = process::AtWork::new(group);
+    let (alive, signs) = mpsc::channel();
+    std::thread::scope(|scope| {
+        let watch = scope.spawn(move || {
+            loop {
+                match signs.recv_timeout(PATIENCE) {
+                    Ok(()) => {}
+                    Err(mpsc::RecvTimeoutError::Disconnected) => return false,
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        process::signal_group(group, "KILL");
+                        return true;
+                    }
                 }
             }
-            let _ = child.kill();
         });
-        let _ = child.wait();
-    }
+        let done = work(&alive);
+        drop(alive);
+        (done, watch.join().unwrap_or(true))
+    })
 }
 
 /// `work` on each item, on as many threads as help, the results in order.
@@ -783,7 +891,7 @@ mod tests {
             run(tmp.path(), "git add -A && git commit -qm one");
         }
         let touched = Touched::default();
-        touched.watch(tmp.path());
+        touched.watch(tmp.path(), None);
         (tmp, touched)
     }
 
@@ -897,13 +1005,20 @@ mod tests {
         fs::write(&photo, "the only copy").unwrap();
         std::thread::sleep(TICK * 2);
         let photo = photo.to_string_lossy().replace('\\', "/");
-        let command = format!("echo x >> large; echo > .gitignore; mv '{photo}' photo; echo x > a");
+        // (Copied with its time, as `mv` does it from another disk: born now, and older than the command.)
+        let command =
+            format!("echo x >> large; echo > .gitignore; cp -p '{photo}' disk; mv '{photo}' photo; echo x > a");
         let done = undone(&turn(&touched, root, &command));
-        for (name, why) in [("large", "larger than 10 MB"), ("photo", "moved here"), ("secret", "ignored before it")] {
+        for (name, why) in [
+            ("large", "larger than 10 MB"),
+            ("photo", "moved here"),
+            ("disk", "moved here"),
+            ("secret", "ignored before it"),
+        ] {
             let said = done.unkept.iter().any(|one| one.contains(name) && one.contains(why));
             assert!(said, "{name}: {:?}", done.unkept);
         }
-        for name in ["secret", "photo"] {
+        for name in ["secret", "photo", "disk"] {
             assert_eq!(fs::read(root.join(name)).unwrap(), b"the only copy");
         }
         assert_eq!(fs::read(root.join("a")).unwrap(), b"a");
@@ -924,7 +1039,7 @@ mod tests {
         run(&root, "git update-index --assume-unchanged hidden");
         fs::write(root.join("hidden"), "mine only").unwrap();
         // (The project is a folder inside the repository.)
-        touched.watch(&root);
+        touched.watch(&root, None);
         let done = undone(&turn(&touched, &root, "echo x > crlf.txt; rm more.txt; echo x > hidden"));
         assert_eq!((done.files, done.unkept.len()), (3, 0), "{:?}", done.unkept);
         let read = |name: &str| fs::read(root.join(name)).unwrap();
@@ -990,7 +1105,78 @@ mod tests {
         touched.project().unwrap().copies.too_many.store(true, Ordering::Relaxed);
         let turn = turn(&touched, tmp.path(), "echo x > a");
         assert!(undone(&turn).unkept[0].contains("what commands changed here"));
-        touched.watch(Path::new(&crate::home().unwrap()));
+        touched.watch(Path::new(&crate::home().unwrap()), None);
         assert!(touched.before_command("make").is_none(), "the home folder");
+    }
+
+    #[test]
+    fn a_renamed_file_there_is_no_copy_of_is_left() {
+        let (tmp, touched) = project(true, &[("a", b"the only copy")]);
+        lock(&touched.project().unwrap().copies.file).1 = MOST_IN_ALL;
+        let done = undone(&turn(&touched, tmp.path(), "rm -rf .git; git init -q .; mv a b"));
+        assert_eq!(fs::read(tmp.path().join("b")).unwrap(), b"the only copy");
+        assert_eq!(done.unkept.len(), 2, "{:?}", done.unkept);
+    }
+
+    #[test]
+    fn what_fits_is_counted_from_the_first() {
+        assert_eq!(fitting([4; 100].into_iter(), 256), 64);
+        assert_eq!(fitting([4; 3].into_iter(), 256), 3);
+        assert_eq!(fitting([300].into_iter(), 256), 0);
+    }
+
+    #[test]
+    fn a_file_is_not_put_back_as_a_filter_the_command_set_would_write_it() {
+        for how in ["echo '*.txt filter=up' > .gitattributes", "true"] {
+            let (tmp, touched) = project(true, &[(".gitattributes", b"*.txt filter=up\n"), ("a.txt", b"old")]);
+            let command = format!("{how}; git config filter.up.smudge 'tr a-z A-Z'; echo x > a.txt");
+            let done = undone(&turn(&touched, tmp.path(), &command));
+            assert_eq!(fs::read(tmp.path().join("a.txt")).unwrap(), b"x\n", "left, and said");
+            assert!(done.unkept.iter().any(|one| one.contains("how Git writes files")), "{:?}", done.unkept);
+        }
+        // (The first attributes of all, with the filter there before.)
+        let (tmp, touched) = project(true, &[("a.txt", b"old")]);
+        run(tmp.path(), "git config filter.up.smudge 'tr a-z A-Z'");
+        let done = undone(&turn(&touched, tmp.path(), "echo '*.txt filter=up' > .gitattributes; echo x > a.txt"));
+        assert!(done.unkept.iter().any(|one| one.contains("how Git writes files")), "{:?}", done.unkept);
+        assert!(!tmp.path().join(".gitattributes").exists());
+    }
+
+    /// A repository whose filter runs `smudge` when Git gives `a.txt` back.
+    #[cfg(unix)]
+    fn filtered(smudge: &str) -> (tempfile::TempDir, Touched) {
+        let (tmp, touched) = project(true, &[(".gitattributes", b"*.txt filter=own\n"), ("a.txt", b"a")]);
+        run(tmp.path(), &format!("git config filter.own.smudge \"{smudge}\""));
+        (tmp, touched)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_filter_of_the_repository_runs_in_the_commands_sandbox() {
+        if crate::sandbox::missing().is_some() {
+            return;
+        }
+        // (Not in the temp folder, where the sandbox lets a command write.)
+        let outside = tempfile::tempdir_in(crate::home().unwrap()).unwrap();
+        let out = outside.path().join("out");
+        for (sandboxed, written) in [(false, true), (true, false)] {
+            let (tmp, touched) = filtered(&format!("echo x > '{}'; cat", out.display()));
+            let sandbox = Sandbox { writable: vec![tmp.path().canonicalize().unwrap()], network: false };
+            touched.watch(tmp.path(), sandboxed.then_some(sandbox));
+            undone(&turn(&touched, tmp.path(), "echo x > a.txt"));
+            assert_eq!(fs::read(tmp.path().join("a.txt")).unwrap(), b"a", "sandboxed: {sandboxed}");
+            assert_eq!(out.exists(), written, "sandboxed: {sandboxed}");
+            let _ = fs::remove_file(&out);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_filter_that_never_ends_is_stopped_and_the_file_is_said_not_to_be_kept() {
+        let (tmp, touched) = filtered("sleep 100");
+        let started = Instant::now();
+        let done = undone(&turn(&touched, tmp.path(), "echo x > a.txt"));
+        assert!(started.elapsed() < PATIENCE * 4, "{:?}", started.elapsed());
+        assert!(done.unkept[0].contains("a.txt"), "{:?}", done.unkept);
     }
 }

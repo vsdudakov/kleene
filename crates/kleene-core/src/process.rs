@@ -188,14 +188,13 @@ pub struct Running {
     /// Each of its outputs tells here that it closed; and how many are open.
     finished: mpsc::Receiver<()>,
     open: usize,
+    _at_work: AtWork,
 }
 
 /// Starts `cmd`. The process gets a group of its own so everything it started is stopped with it.
 pub fn start(mut cmd: Command) -> std::io::Result<Running> {
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    for key in crate::tools::web::KEY_VARIABLES {
-        cmd.env_remove(key);
-    }
+    without_keys(&mut cmd);
     own_group(&mut cmd);
     let mut child = cmd.spawn()?;
     let group = child.id();
@@ -213,8 +212,14 @@ pub fn start(mut cmd: Command) -> std::io::Result<Running> {
         collect(stream, Arc::clone(&sink), Arc::clone(&newest), done.clone());
         open += 1;
     }
-    AT_WORK.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(group);
-    Ok(Running { child, group, sink, newest, finished, open })
+    Ok(Running { child, group, sink, newest, finished, open, _at_work: AtWork::new(group) })
+}
+
+/// Keeps the keys of the search services from the program `cmd` starts.
+pub(crate) fn without_keys(cmd: &mut Command) {
+    for key in crate::tools::web::KEY_VARIABLES {
+        cmd.env_remove(key);
+    }
 }
 
 /// The groups of the processes at work.
@@ -228,9 +233,19 @@ pub fn stop_all() {
     }
 }
 
-impl Drop for Running {
+/// A group among those [`stop_all`] stops, until it is dropped.
+pub(crate) struct AtWork(u32);
+
+impl AtWork {
+    pub(crate) fn new(group: u32) -> AtWork {
+        AT_WORK.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(group);
+        AtWork(group)
+    }
+}
+
+impl Drop for AtWork {
     fn drop(&mut self) {
-        AT_WORK.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&self.group);
+        AT_WORK.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&self.0);
     }
 }
 

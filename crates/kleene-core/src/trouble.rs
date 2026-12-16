@@ -67,8 +67,10 @@ impl Trouble {
             return;
         }
         if ok {
-            // (The narrow check it failed may never run again: the whole one that passes answers for it.)
-            self.failing.retain(|c| kind(&c.command) != words);
+            // (The narrow check it failed may never run again: a wider one that passes answers for it, and one of
+            // another part does not.)
+            let wider = |c: &Check| parts(command).iter().all(|part| parts(&c.command).contains(part));
+            self.failing.retain(|c| kind(&c.command) != words || !wider(c));
             self.passed = true;
             return;
         }
@@ -108,10 +110,21 @@ fn check(command: &str) -> &str {
 
 /// What a check runs, whatever part of the work it runs on: `cargo test` of `cd app && cargo test -p core parses`.
 fn kind(command: &str) -> Vec<&str> {
-    let last = command.rsplit("&&").next().unwrap_or_default();
-    let words = last.split_whitespace().skip_while(|w| w.contains('=') && !w.starts_with('-'));
     let plain = |w: &&str| !w.starts_with('-') && !w.contains(['/', '.', ':']);
-    words.enumerate().take_while(|(i, w)| *i == 0 || plain(w)).map(|(_, w)| w).take(2).collect()
+    words(command).enumerate().take_while(|(i, w)| *i == 0 || plain(w)).map(|(_, w)| w).take(2).collect()
+}
+
+/// The parts of the work a check names: `core` and `parses` of `cargo test -p core parses`.
+fn parts(command: &str) -> Vec<&str> {
+    // (A number is the value of an option, as in `--test-threads 1`.)
+    let names = |w: &&str| !w.starts_with('-') && w.contains(char::is_alphabetic);
+    words(command).skip(kind(command).len()).filter(names).collect()
+}
+
+/// The words of the last command of a line, without the variables set for it.
+fn words(command: &str) -> impl Iterator<Item = &str> {
+    let last = command.rsplit("&&").next().unwrap_or_default();
+    last.split_whitespace().skip_while(|w| w.contains('=') && !w.starts_with('-'))
 }
 
 #[cfg(test)]
@@ -193,6 +206,17 @@ mod tests {
             ),
         ] {
             assert_eq!(after(&calls).why(), None, "{what}");
+        }
+    }
+
+    #[test]
+    fn a_check_of_another_part_that_passes_does_not_answer_for_the_one_that_fails() {
+        let failed = || [Edit, Ran("cargo test -p core parses", false)];
+        let with =
+            |last| after(&failed().into_iter().chain(failed()).chain(failed()).chain([last]).collect::<Vec<_>>());
+        assert!(with(Ran("cargo test -p cli", true)).why().is_some());
+        for wider in ["cargo test -q -p core", "cargo test -- --test-threads 1"] {
+            assert_eq!(with(Ran(wider, true)).why(), None, "{wider}");
         }
     }
 

@@ -176,7 +176,7 @@ impl Chat {
         agent.place.background = Some(self.background.clone());
         // (Not for `kleene run`, which ends with its answer, nor for background agents: nobody rewinds their turns.)
         if !self.setup.alone {
-            agent.tools.touched.watch(&self.setup.root);
+            agent.tools.touched.watch(&self.setup.root, self.setup.sandbox.clone());
         }
         agent
     }

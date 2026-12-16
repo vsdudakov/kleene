@@ -104,6 +104,8 @@ pub fn project_files(root: &Path) -> Vec<String> {
     let git = std::process::Command::new("git")
         .arg("-C")
         .arg(root)
+        // (A program the repository's settings name, which a command in the sandbox may have written there.)
+        .args(["-c", "core.fsmonitor=false"])
         .args(["ls-files", "-z", "--cached", "--others", "--exclude-standard"])
         .stderr(std::process::Stdio::null())
         .output();

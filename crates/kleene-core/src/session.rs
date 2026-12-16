@@ -119,7 +119,7 @@ pub fn spawn(setup: Setup) -> Handle {
                 }
                 Command::Shutdown => {
                     interrupt.raise();
-                    agents.stop_all();
+                    agents.close();
                     channel.answer_all(&Answer::No { say: None });
                     let _ = work.send(Command::Shutdown);
                     break;

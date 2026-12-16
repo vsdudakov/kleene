@@ -393,12 +393,17 @@ fn resume_command(root: Option<&std::path::Path>, id: &str) -> String {
     let plain = |c: char| c.is_alphanumeric() || "/._-".contains(c) || (cfg!(windows) && r"\:".contains(c));
     let root = if !root.is_empty() && root.chars().all(plain) {
         root
+    } else if cfg!(windows) && root.contains(['$', '`']) {
+        // (PowerShell reads both inside the other quotes.)
+        format!("'{}'", root.replace('\'', "''"))
     } else if cfg!(windows) {
-        format!("\"{root}\"")
+        // (A backslash before the closing quote would be read as one of the quote.)
+        format!("\"{}\"", root.trim_end_matches('\\'))
     } else {
         format!("'{}'", root.replace('\'', r"'\''"))
     };
-    format!("kleene --root {root} --resume {id}")
+    // (Joined: a folder may be named as an option is.)
+    format!("kleene --root={root} --resume {id}")
 }
 
 /// `id`, when a conversation is kept under it.
@@ -450,11 +455,13 @@ mod tests {
     fn the_command_that_continues_a_chat_names_its_project() {
         let command = |root: &str| resume_command(Some(std::path::Path::new(root)), "17-4");
         assert_eq!(resume_command(None, "17-4"), "kleene --resume 17-4");
-        assert_eq!(command("../other"), "kleene --root ../other --resume 17-4");
+        assert_eq!(command("../other"), "kleene --root=../other --resume 17-4");
         #[cfg(unix)]
-        assert_eq!(command("/my it's"), r"kleene --root '/my it'\''s' --resume 17-4");
+        assert_eq!(command("/my it's"), r"kleene --root='/my it'\''s' --resume 17-4");
         #[cfg(windows)]
-        assert_eq!(command(r"C:\my it"), r#"kleene --root "C:\my it" --resume 17-4"#);
+        assert_eq!(command(r"C:\my it"), r#"kleene --root="C:\my it" --resume 17-4"#);
+        #[cfg(windows)]
+        assert_eq!(command(r"C:\my it\"), r#"kleene --root="C:\my it" --resume 17-4"#);
     }
 
     #[test]

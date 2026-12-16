@@ -1403,6 +1403,10 @@ impl App {
         let typed = !self.editor.is_empty();
         if typed {
             self.on_enter()?;
+            // (Enter only completed a word, or went to the next line: the message is still being written.)
+            if !self.editor.is_empty() {
+                return Ok(());
+            }
         }
         let main = self.view == self.main;
         let here = self.here();
@@ -2029,6 +2033,20 @@ mod tests {
         assert!(!app.popup_open());
         app.on_key(KeyEvent::new(KeyCode::Char('l'), KeyModifiers::NONE)).unwrap();
         assert!(app.popup_open());
+    }
+
+    #[test]
+    fn a_message_only_completed_does_not_send_the_one_that_waits() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = app(tmp.path());
+        let main = app.main;
+        app.here().queued.push(typed("first", "first"));
+        app.ui.entry(main).or_default().busy = Some(Busy::new());
+        app.editor.insert("/he");
+        assert!(app.popup_open());
+        app.send_now().unwrap();
+        assert!(app.editor.text().starts_with("/help"), "{}", app.editor.text());
+        assert_eq!(app.here().queued.len(), 1);
     }
 
     #[test]

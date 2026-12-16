@@ -160,6 +160,10 @@ impl Agent {
             }
             let mut unanswered = false;
             for said in frontend.said() {
+                // (An answer cut off before it is not the beginning of the answer to it.)
+                if !turn.unfinished.is_empty() {
+                    turn.say("", frontend);
+                }
                 // (What the person adds is their request too.)
                 self.place.request.push_str(&format!("\n\n{said}"));
                 conversation.push_user(&format!("{said}\n\n{MEANWHILE}"));
@@ -937,6 +941,35 @@ mod tests {
             "no empty reply: {messages:?}"
         );
         assert!(messages[4]["content"].as_str().unwrap().contains("cut off"), "{messages:?}");
+    }
+
+    #[test]
+    fn an_answer_cut_off_is_not_joined_to_the_answer_to_a_message_written_meanwhile() {
+        struct WritesLate(M<(u32, Vec<String>)>);
+        impl Frontend for WritesLate {
+            fn emit(&self, event: Event) {
+                if let Event::Answer { text } = event {
+                    self.0.lock().unwrap().1.push(text);
+                }
+            }
+            fn ask(&self, _: Question) -> Answer {
+                Answer::Yes
+            }
+            fn mode(&self) -> Mode {
+                Mode::Auto
+            }
+            fn said(&self) -> Vec<String> {
+                let mut asked = self.0.lock().unwrap();
+                asked.0 += 1;
+                if asked.0 == 2 { vec!["in French".into()] } else { Vec::new() }
+            }
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let person = WritesLate(M::new((0, Vec::new())));
+        let replies = vec![cut(words("One, tw")), words("Un, deux.")];
+        let result = agent(tmp.path(), replies).turn(&mut Conversation::new("s"), "count", &person);
+        assert_eq!(result.answer, "Un, deux.");
+        assert_eq!(person.0.lock().unwrap().1, ["One, tw", "Un, deux."]);
     }
 
     #[test]
