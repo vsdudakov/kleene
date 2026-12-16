@@ -181,11 +181,10 @@ mod tests {
         let agent = |line: &str| {
             let said = dir.path().join("said");
             std::fs::write(&said, format!("not json\n{{\"id\":1,\"result\":{{}}}}\n{line}\n")).unwrap();
-            let mut cmd = std::path::PathBuf::from(dir.path());
-            cmd.push("agent");
-            std::fs::write(&cmd, format!("#!/bin/sh\ncat '{}'\ncat > /dev/null\n", said.display())).unwrap();
-            std::fs::set_permissions(&cmd, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-            cmd
+            let program = dir.path().join("agent");
+            let script = format!("#!/bin/sh\ncat '{}'\ncat > /dev/null\n", said.display());
+            crate::process::write_script(&program, &script);
+            program
         };
         let claude = agent(
             r#"{"type":"control_response","response":{"subtype":"success","request_id":"2","response":{"rate_limits":{

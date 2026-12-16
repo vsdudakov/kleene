@@ -232,7 +232,6 @@ fn ends(text: &str, most: usize) -> String {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
 
     /// `claude:auto` with a program in Claude Code's place: the weakest model says `level`, those in `refusing`
     /// refuse, any other answers with its own name. Each call leaves a line in `calls`.
@@ -254,8 +253,7 @@ echo "{{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\
 "#,
             dir.display()
         );
-        std::fs::write(&program, script).unwrap();
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::process::write_script(&program, &script);
         let names = CLAUDE.into_iter().chain(["claude:default"]);
         Auto::of("claude", names.map(|n| CliModel::new(n).unwrap().with_program(&program)).collect())
     }

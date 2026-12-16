@@ -3,7 +3,6 @@
 //! themselves answer in `tests/agents_live.rs`.
 
 use super::*;
-use std::os::unix::fs::PermissionsExt;
 
 /// A program that prints `lines` (and keeps `args` and what it was given on
 /// its input beside itself), then waits as an agent does with more to say.
@@ -16,8 +15,7 @@ fn recorded(dir: &std::path::Path, lines: &[&str], then: &str) -> PathBuf {
         dir.display(),
         out.display()
     );
-    std::fs::write(&program, script).unwrap();
-    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::process::write_script(&program, &script);
     program
 }
 
@@ -276,8 +274,7 @@ echo '{{"type":"turn.completed","usage":{{"input_tokens":9000,"cached_input_toke
 "#,
         dir.display()
     );
-    std::fs::write(&program, script).unwrap();
-    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::process::write_script(&program, &script);
     program
 }
 
@@ -363,8 +360,7 @@ echo '{{"type":"result","subtype":"success","is_error":false,"result":"Read it."
 "#,
         dir.display()
     );
-    std::fs::write(&program, script).unwrap();
-    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::process::write_script(&program, &script);
     program
 }
 

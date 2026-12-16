@@ -292,6 +292,17 @@ pub fn set_mode(path: &Path, mode: u32) -> std::io::Result<()> {
     }
 }
 
+/// Writes a test's script and makes it runnable. Another process writes it: a file this one had open to write may be
+/// held by a process another test starts at that moment, and Linux refuses to run it ("Text file busy").
+#[cfg(all(test, unix))]
+pub(crate) fn write_script(path: &Path, script: &str) {
+    let mut cmd = Command::new("/bin/sh");
+    cmd.args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"]).arg(path).stdin(Stdio::piped());
+    let mut child = cmd.spawn().unwrap();
+    std::io::Write::write_all(&mut child.stdin.take().unwrap(), script.as_bytes()).unwrap();
+    assert!(child.wait().unwrap().success());
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
