@@ -19,7 +19,8 @@ a feature, a question, a Git operation or an artist's work are all requests to t
 | `/agents` | List the agents |
 | `/flow [name input]` | List your [flows](#flows-of-your-own), or run one |
 | `/clear` | Start a new conversation |
-| `/resume [id]` | List kept conversations, or continue one |
+| `/resume [id]` | List kept conversations, or continue one; from the shell, `kleene --resume [id]` |
+| `/exit`, `/quit` | Leave; kleene says the command that continues this conversation |
 | `/rewind [n] [code\|chat]` | Go back to before turn `n`: its files, its conversation, or both |
 | `/plan [task]` | Plan mode: look, change nothing, present a plan to approve |
 | `/effort <level>` | How hard the model thinks, for the agent and every agent it starts |

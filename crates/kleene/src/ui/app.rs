@@ -98,6 +98,8 @@ pub struct App {
     chord: bool,
     tick: usize,
     quit: bool,
+    /// The id the conversation is kept under, said on leaving.
+    pub kept: Option<String>,
     /// When Esc was last pressed on an empty input: twice lists the turns to rewind to.
     last_esc: Option<Instant>,
     /// Ctrl+R: the text searched for in the history and the entry found last, while searching.
@@ -203,6 +205,7 @@ impl App {
             chord: false,
             tick: 0,
             quit: false,
+            kept: None,
             last_esc: None,
             search: None,
             root,
@@ -895,6 +898,9 @@ impl App {
             let at_work = mine.iter().filter(|a| a.status.is_active()).count();
             let done = mine.len() - at_work;
             voice.progress((!mine.is_empty()).then(|| voice::talk::agents_progress(done, mine.len(), language)));
+        }
+        if let Event::Kept { id } = e {
+            self.kept.clone_from(id);
         }
         if let Event::Unsent { text } = e {
             let unread = std::mem::take(&mut self.ui.entry(id).or_default().unread);

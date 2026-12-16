@@ -141,9 +141,9 @@ struct Cli {
     /// Continue the last chat
     #[arg(short = 'c', long = "continue", help_heading = "Session")]
     continue_last: bool,
-    /// Pick a kept chat to continue
-    #[arg(short = 'r', long, help_heading = "Session")]
-    resume: bool,
+    /// Continue a kept chat: the one with this id, or one picked from a list
+    #[arg(short = 'r', long, value_name = "ID", num_args = 0..=1, default_missing_value = "", help_heading = "Session")]
+    resume: Option<String>,
     /// Start with the voice on (/voice chooses who speaks, or turns it off)
     #[arg(long, help_heading = "Display")]
     voice: bool,
@@ -285,12 +285,15 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 }
             }
             let setup = settings::setup(&choices);
-            let resume = if cli.resume {
-                pick_session(&setup)?.map(ui::Resume::Chosen)
-            } else {
-                cli.continue_last.then_some(ui::Resume::Latest)
+            let resume = match cli.resume {
+                Some(id) if id.is_empty() => pick_session(&setup)?.map(ui::Resume::Chosen),
+                Some(id) => Some(ui::Resume::Chosen(kept_session(&setup, id)?)),
+                None => cli.continue_last.then_some(ui::Resume::Latest),
             };
-            ui::run(setup, cli.inline, resume, &moved, (settings::voice(&settings::files(&root)), cli.voice))?;
+            let voice = (settings::voice(&settings::files(&root)), cli.voice);
+            if let Some(id) = ui::run(setup, cli.inline, resume, &moved, voice)? {
+                println!("Continue this chat: {}", resume_command(cli.root.as_deref(), &id));
+            }
             Ok(ExitCode::SUCCESS)
         }
         Some(Action::Run { json, then, message }) => {
@@ -383,6 +386,28 @@ fn voice_command(what: &str, text: Option<&str>, out: &std::path::Path) -> Resul
     Ok(ExitCode::SUCCESS)
 }
 
+/// The command that continues the conversation `id`, for the same project: `root`, as it was given.
+fn resume_command(root: Option<&std::path::Path>, id: &str) -> String {
+    let Some(root) = root else { return format!("kleene --resume {id}") };
+    let root = root.display().to_string();
+    let plain = |c: char| c.is_alphanumeric() || "/._-".contains(c) || (cfg!(windows) && r"\:".contains(c));
+    let root = if !root.is_empty() && root.chars().all(plain) {
+        root
+    } else if cfg!(windows) {
+        format!("\"{root}\"")
+    } else {
+        format!("'{}'", root.replace('\'', r"'\''"))
+    };
+    format!("kleene --root {root} --resume {id}")
+}
+
+/// `id`, when a conversation is kept under it.
+fn kept_session(setup: &kleene_core::chat::Setup, id: String) -> Result<String> {
+    let kept = setup.sessions_dir.as_deref().and_then(|dir| kleene_core::sessions::load(dir, &id));
+    anyhow::ensure!(kept.is_some(), "no chat is kept here under `{id}` (`kleene --resume` lists them)");
+    Ok(id)
+}
+
 /// Lists the kept conversations and reads the number of one to continue.
 fn pick_session(setup: &kleene_core::chat::Setup) -> Result<Option<String>> {
     let list = setup.sessions_dir.as_deref().map(kleene_core::sessions::list).unwrap_or_default();
@@ -411,6 +436,25 @@ mod tests {
         let Some(Action::Run { json, then, message }) = cli.command else { panic!("expected run") };
         assert!(json);
         assert_eq!((message.as_str(), then), ("fix it", vec!["and post it".to_string()]));
+    }
+
+    #[test]
+    fn a_chat_is_resumed_by_its_id_or_picked_from_the_list() {
+        let resume = |args: &[&str]| Cli::try_parse_from(args).unwrap().resume;
+        assert_eq!(resume(&["kleene"]), None);
+        assert_eq!(resume(&["kleene", "-r"]), Some(String::new()));
+        assert_eq!(resume(&["kleene", "--resume", "17-4"]), Some("17-4".into()));
+    }
+
+    #[test]
+    fn the_command_that_continues_a_chat_names_its_project() {
+        let command = |root: &str| resume_command(Some(std::path::Path::new(root)), "17-4");
+        assert_eq!(resume_command(None, "17-4"), "kleene --resume 17-4");
+        assert_eq!(command("../other"), "kleene --root ../other --resume 17-4");
+        #[cfg(unix)]
+        assert_eq!(command("/my it's"), r"kleene --root '/my it'\''s' --resume 17-4");
+        #[cfg(windows)]
+        assert_eq!(command(r"C:\my it"), r#"kleene --root "C:\my it" --resume 17-4"#);
     }
 
     #[test]

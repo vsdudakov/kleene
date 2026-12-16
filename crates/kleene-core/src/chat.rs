@@ -243,6 +243,7 @@ impl Chat {
         self.conversation = Conversation::new(&system_prompt(&self.setup, self.memory.as_ref()));
         self.kept = new_session();
         self.past.clear();
+        self.frontend.emit(Event::Kept { id: None });
     }
 
     /// The person's messages of this conversation's turns, the first first: what `/rewind` goes back to.
@@ -319,6 +320,7 @@ impl Chat {
         self.conversation = Conversation::resumed(&system_prompt(&self.setup, self.memory.as_ref()), messages);
         self.kept = info;
         self.past.clear();
+        self.frontend.emit(Event::Kept { id: Some(self.kept.id.clone()) });
         true
     }
 
@@ -439,10 +441,11 @@ impl Chat {
         let Some(dir) = &self.setup.sessions_dir else { return };
         self.kept.updated = now();
         self.kept.messages = self.conversation.messages().len();
-        if let Err(e) = sessions::save(dir, &self.kept, self.conversation.messages()) {
-            self.frontend
-                .emit(Event::Note { tone: Tone::Warning, text: format!("The conversation was not kept: {e}") });
-        }
+        let said = match sessions::save(dir, &self.kept, self.conversation.messages()) {
+            Ok(()) => Event::Kept { id: Some(self.kept.id.clone()) },
+            Err(e) => Event::Note { tone: Tone::Warning, text: format!("The conversation was not kept: {e}") },
+        };
+        self.frontend.emit(said);
     }
 }
 
@@ -650,6 +653,47 @@ mod tests {
         let mut chat = Chat::new(setup, Arc::new(Person));
         chat.agent.model = Arc::new(script);
         chat
+    }
+
+    #[derive(Default)]
+    struct Kept(Mutex<Vec<Option<String>>>);
+
+    impl Frontend for Kept {
+        fn emit(&self, event: Event) {
+            if let Event::Kept { id } = event {
+                self.0.lock().unwrap().push(id);
+            }
+        }
+        fn ask(&self, question: crate::frontend::Question) -> crate::events::Answer {
+            crate::frontend::Nobody.ask(question)
+        }
+        fn mode(&self) -> Mode {
+            Mode::Auto
+        }
+        fn said(&self) -> Vec<String> {
+            Vec::new()
+        }
+    }
+
+    #[test]
+    fn a_kept_conversation_tells_its_id_and_goes_on_under_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let chat = |told: &Arc<Kept>| {
+            let mut setup = setup_for_tests(tmp.path(), "http://127.0.0.1:9/v1");
+            setup.sessions_dir = Some(tmp.path().join("sessions"));
+            let mut chat = Chat::new(setup, Arc::clone(told) as Arc<dyn Frontend>);
+            chat.agent.model = Arc::new(Script { replies: Mutex::new(Vec::new()), gate: None });
+            chat
+        };
+        let told = Arc::new(Kept::default());
+        chat(&told).say("remember me");
+        let id = told.0.lock().unwrap().last().unwrap().clone().unwrap();
+
+        let told = Arc::new(Kept::default());
+        let mut chat = chat(&told);
+        assert!(chat.resume(Some(&id)));
+        chat.clear();
+        assert_eq!(*told.0.lock().unwrap(), [Some(id), None], "a new conversation is not the one before it");
     }
 
     fn write(path: &str, content: &str) -> Reply {

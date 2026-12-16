@@ -4,6 +4,8 @@ What changed for someone who uses kleene. Versions follow [semantic versioning](
 
 ## Unreleased
 
+- **`kleene --resume <id>` continues that conversation**, and leaving kleene says the command that comes back to the
+  one you were in.
 - **Ctrl+B sends the running command or agent to the background, and the turn goes on**, as in Claude Code; it no
   longer sends the whole turn there. A call that runs long says so.
 - **Ctrl+X Ctrl+S, or Ctrl+Enter, sends a waiting message now**, and a model that goes on without answering you is

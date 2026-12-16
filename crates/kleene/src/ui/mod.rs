@@ -35,13 +35,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 /// `resume`: continue a kept conversation at start.
 /// `moved`: what was moved from slm's old folders at this start, said once.
 /// `voice`: where the voice keeps what it needs, and whether it starts now.
+/// Returns the id of the conversation that was kept, if one was.
 pub fn run(
     setup: Setup,
     inline: bool,
     resume: Option<Resume>,
     moved: &[String],
     voice: (crate::voice::Setup, bool),
-) -> Result<()> {
+) -> Result<Option<String>> {
     let tip = tip_due(&setup.root);
     let mut header = header(&setup, inline, tip);
     let at = header.len() - 1;
@@ -76,7 +77,8 @@ pub fn run(
         };
         app.send_main(self::core::Command::Resume { id });
     }
-    app.main_loop()
+    app.main_loop()?;
+    Ok(app.kept.take())
 }
 
 pub use picker::Picked;

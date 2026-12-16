@@ -24,6 +24,8 @@ may start agents in the background for parts that do not depend on each other.
 kleene                                       # interactive, current project
 kleene --root /path/to/project               # another project
 kleene -c                                    # continue the most recent conversation
+kleene -r                                    # pick a kept conversation from a list
+kleene -r <id>                               # continue that one; leaving kleene says its id
 kleene run 'Explain how authentication works' # headless: one turn, then exit
 kleene run --json 'Review the uncommitted changes'  # every event as a JSON line
 kleene run 'Explain the pricing code' --then 'Now fix the rounding there'  # one session, two turns

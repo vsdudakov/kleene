@@ -124,6 +124,10 @@ pub enum Event {
         agent: u32,
         title: String,
     },
+    /// The conversation is kept, or goes on, under `id`: what continues it later. None: a new one, not kept yet.
+    Kept {
+        id: Option<String>,
+    },
     /// The plan of plan mode: whether to carry it out. A yes ([`Answer`]) comes after the mode to do it in
     /// ([`Command::SetMode`]).
     PlanAsked {
