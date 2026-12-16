@@ -86,13 +86,17 @@ jobs:
           key: windows
       # (Built, not tested: the tests are written for a Unix shell and file modes. The sandbox has tests of its own.)
       - run: cargo build --locked -p kleene
+      # (frippery.org, the author's site, answers GitHub's machines with 403. Chocolatey's package carries the same
+      # binary as Scoop installs: the checksum is the author's build's.)
       - name: Install busybox, whose sh the sandbox runs
         run: |
           mkdir "$RUNNER_TEMP/busybox"
           cd "$RUNNER_TEMP/busybox"
-          curl -fsSL --retry 8 --retry-delay 15 --retry-all-errors -o busybox64u.exe \
-            https://frippery.org/files/busybox/busybox-w64u-FRP-6354-g5f09fb446.exe
-          echo "36b266923fc5765b42f5f981319f39568498fba60b53ccf26e8fc1e575e2a9a9 *busybox64u.exe" | sha256sum --check
+          curl -fsSL --retry 5 --retry-all-errors -o busybox.nupkg \
+            https://community.chocolatey.org/api/v2/package/busybox/6354.0.0
+          unzip -j busybox.nupkg tools/busybox64.exe
+          echo "95343c871869cc0ab57ecec26b2f9af0370eb9c954f7e5ddd017163e4e0d09a0 *busybox64.exe" | sha256sum --check
+          mv busybox64.exe busybox.exe
           cygpath -w "$PWD" >> "$GITHUB_PATH"
       - name: Test the sandbox
         run: cargo test --locked -p kleene-core --test windows_sandbox
