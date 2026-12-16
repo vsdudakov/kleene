@@ -4,8 +4,7 @@ What changed for someone who uses kleene. Versions follow [semantic versioning](
 
 ## Unreleased
 
-- **"engage" sends a spoken request**, one English word in either of the voice's languages, as "kleene" begins it.
-  "over and out" and «приём» no longer do; `/voice-words kleene приём` brings back the second.
+- **"engage" or «приём» sends a spoken request**, as "kleene" or «клини» begins it. "over and out" no longer does.
 
 ## 1.0.14
 
