@@ -4,8 +4,8 @@ What changed for someone who uses kleene. Versions follow [semantic versioning](
 
 ## Unreleased
 
-- **A token or a sign-in that is missing is asked for**: kleene no longer looks for one in files nobody named (an old
-  `.env.local`), nor goes into the service through your signed-in Chrome instead.
+- **A missing token is asked for**: kleene no longer looks for one in files nobody named (an old `.env.local`). What it
+  needs to read in the service it looks up in your Chrome, where you are signed in, and changes nothing there unasked.
 
 ## 1.0.13
 
