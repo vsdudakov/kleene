@@ -7,6 +7,8 @@ What changed for someone who uses kleene. Versions follow [semantic versioning](
 - **"kleene send" sends a spoken request, "kleene don't send" drops it** («клини отправь», «клини не отправляй»).
   There is no last word any more: "over and out" and «приём» send nothing, «отмена» alone no longer drops a dictation,
   `voice_end` is not read, and `/voice-words` takes one word.
+- **Reading GitHub into a file no longer asks**: a command with `gh` or `curl` that only reads, and sends its output to
+  a file, was taken for a publication and asked in every mode, auto too.
 
 ## 1.0.14
 
