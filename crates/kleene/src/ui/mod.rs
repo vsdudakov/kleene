@@ -12,6 +12,7 @@ mod layout;
 mod live;
 mod mentions;
 mod picker;
+mod plan;
 mod slash;
 mod tray;
 

@@ -7,6 +7,7 @@ use super::input::Editor;
 use super::live::Live;
 use super::mentions;
 use super::picker::{self, Ask, ModelPicker, Outcome};
+use super::plan::Plan;
 use super::slash::{self, Parsed};
 use super::tray;
 use crate::render::{self, Options};
@@ -101,6 +102,8 @@ pub struct App {
     voice_agent: Option<AgentId>,
     /// The model in use, as the session last said.
     model: String,
+    /// What is left of the plan of Claude or Codex, while one of them is in use.
+    plan: Plan,
     /// The endpoint a model of an API is asked at, and its key: what the model card offers first.
     base_url: String,
     api_key: Option<kleene_core::model::Key>,
@@ -185,6 +188,7 @@ impl App {
             voice_running_language: "en",
             voice_agent: None,
             model: String::new(),
+            plan: Plan::default(),
             base_url: String::new(),
             api_key: None,
             picker: None,
@@ -466,6 +470,8 @@ impl App {
                 changed = true;
             }
             changed |= self.on_voice()?;
+            let at_work = self.ui.get(&self.view).and_then(|u| u.model.as_ref()).unwrap_or(&self.model);
+            changed |= self.plan.poll(at_work);
             changed |= self.picker.as_mut().is_some_and(Ask::poll);
             if event::poll(TICK)? {
                 changed = true;
@@ -562,6 +568,7 @@ impl App {
             effort: here.and_then(|u| u.effort).unwrap_or(self.effort),
             model: &self.model,
             chosen: here.and_then(|u| u.model.as_deref()),
+            plan: &self.plan.text,
             help: self.help,
             popup: self.popup.unwrap_or_default(),
             flash: self.flash.as_ref().map(|(f, _)| f.as_str()).or(self.voice_status.as_deref()),
@@ -608,6 +615,9 @@ impl App {
 
     fn on_core(&mut self, id: AgentId, e: &Event) -> Result<()> {
         track(self.ui.entry(id).or_default(), e);
+        if matches!(e, Event::TurnFinished { .. }) {
+            self.plan.spent();
+        }
         // (A dictated request sent to the background: how it ends is still said.)
         if let Event::TurnDetached { agent } = e
             && self.voice_turn

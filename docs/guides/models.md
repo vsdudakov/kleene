@@ -62,6 +62,12 @@ is passed over for another, and not asked again for ten minutes. The question
 takes a call of its own before each turn: about two seconds with Claude, four
 with Codex. To do without it, name a model.
 
+The footer also shows what is left of your plan and when each limit resets:
+`5h 60% left, resets in 2h 10m · week 19% left, resets in 2d 0h`. Claude Code
+and Codex tell a share, not a number of tokens, and telling it spends none. It
+is asked at the start, after a turn (at most once a minute) and every ten
+minutes; with an API key there is no plan, and nothing is shown.
+
 `/model claude:sonnet` switches in a running terminal. The agent is used as a
 model only: its own tools, settings, hooks and MCP servers are left out,
 kleene's tools are offered to it, and a call it makes is read from its output

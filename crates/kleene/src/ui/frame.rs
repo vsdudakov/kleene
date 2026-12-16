@@ -116,6 +116,8 @@ pub struct View<'a> {
     pub model: &'a str,
     /// The model the turn at work was given, when the one in use chooses by the request (`claude:auto`).
     pub chosen: Option<&'a str>,
+    /// What is left of the model's plan and when it begins again; empty when there is none, or it is not known.
+    pub plan: &'a str,
     pub help: bool,
     pub popup: usize,
     pub flash: Option<&'a str>,
@@ -160,7 +162,8 @@ pub fn frame(v: &View<'_>) -> super::live::Frame {
     let cursor;
     if let Some(card) = &v.card {
         // (The tray and the footer below it take a few rows.)
-        let room = usize::from(v.height).saturating_sub(rows.len() + v.tray.len() + 2);
+        let below = v.tray.len() + footer(v, width).len().max(2);
+        let room = usize::from(v.height).saturating_sub(rows.len() + below);
         let (card, (r, c)) = card.rows(width, room);
         cursor = (rows.len() + r, c);
         rows.extend(card);
@@ -322,6 +325,10 @@ fn footer(v: &View<'_>, width: usize) -> Vec<Line> {
         n => format!("{n} agents · ↓ to manage · "),
     };
     let effort = format!("effort {} ", v.effort);
+    let right_row = |text: &str| {
+        let pad = " ".repeat(width.saturating_sub(crate::text::width(text)));
+        Line::styled(format!("{pad}{text}"), style::dim()).truncated(width)
+    };
     // (`claude:auto → opus`: the agent's name is not said twice.)
     let name = match v.chosen {
         Some(chosen) => format!("{} → {}", v.model, chosen.split_once(':').map_or(chosen, |(_, m)| m)),
@@ -331,14 +338,21 @@ fn footer(v: &View<'_>, width: usize) -> Vec<Line> {
     // (One line when all of it fits: what the input is in on the left, the agents, the model and the effort on the
     // right. Else the left keeps the first line, beside the model, and the agents and the effort go under it.)
     let whole = format!("{agents}{model}{effort}");
+    // (What is left of the plan: on that line where there is room for it too, else on one of its own.)
+    if !v.plan.is_empty() {
+        let with_plan = format!("{agents}{model}{effort}· {} ", v.plan);
+        if left_of(v, true).width() + crate::text::width(&with_plan) < width {
+            return vec![beside(v, &with_plan, width)];
+        }
+    }
+    let plan = (!v.plan.is_empty()).then(|| right_row(&format!("{} ", v.plan)));
     // (The short left, `⏵⏵ auto mode on`, keeps it one line where the long one would not: `beside` takes it.)
     if left_of(v, true).width() + crate::text::width(&whole) < width || v.model.is_empty() {
-        return vec![beside(v, &whole, width)];
+        return std::iter::once(beside(v, &whole, width)).chain(plan).collect();
     }
     let model = format!("model {name} ");
     let under = format!("{agents}{effort}");
-    let pad = " ".repeat(width.saturating_sub(crate::text::width(&under)));
-    vec![beside(v, &model, width), Line::styled(format!("{pad}{under}"), style::dim()).truncated(width)]
+    [beside(v, &model, width), right_row(&under)].into_iter().chain(plan).collect()
 }
 
 /// The left of the footer with `right` at the line's end: the left shortened to leave `right` its room.
@@ -400,6 +414,7 @@ mod tests {
             effort: Effort::Medium,
             model: "",
             chosen: None,
+            plan: "",
             help: false,
             popup: 0,
             flash: None,
@@ -442,6 +457,22 @@ mod tests {
         assert!(texts[0].starts_with(&first), "the left on the first line: {texts:?}");
         assert!(texts[0].ends_with("model codex ") && texts[1].ends_with("effort medium "), "{texts:?}");
         assert_eq!((rows[0].width(), rows[1].width()), (40, 40), "both at the right edge");
+    }
+
+    #[test]
+    fn what_is_left_of_the_plan_is_on_the_footers_line_or_under_it() {
+        let editor = Editor::default();
+        let plan = "week 19% left, resets in 2d 0h";
+        let v = View { model: "claude:auto", plan, ..view(&editor) };
+        let texts = |width| footer(&v, width).iter().map(Line::text).collect::<Vec<_>>();
+        let wide = texts(140);
+        assert_eq!(wide.len(), 1);
+        assert!(wide[0].ends_with(&format!("effort medium · {plan} ")), "{wide:?}");
+        let usual = texts(80);
+        assert_eq!(usual.len(), 2, "{usual:?}");
+        assert!(usual[0].ends_with("effort medium ") && usual[1].ends_with(&format!("  {plan} ")), "{usual:?}");
+        assert_eq!(texts(40).len(), 3);
+        assert!(footer(&v, 20).iter().all(|l| l.width() <= 20));
     }
 
     #[test]

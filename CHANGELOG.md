@@ -4,6 +4,9 @@ What changed for someone who uses kleene. Versions follow [semantic versioning](
 
 ## Unreleased
 
+- **The footer shows what is left of your plan** with Claude and Codex, and when it resets: `week 19% left, resets in
+  2d 0h`, and the 5-hour limit where the plan has one. It is asked of the agent itself and spends no tokens.
+
 ## 1.0.10
 
 - **The voice no longer sounds of metal**, in English most of all: it is made of the recording as it is, only its pauses
