@@ -143,7 +143,8 @@ that is out of its limit is passed over for another.
 
 With a model of your own server, kleene makes up for what small models get wrong:
 
-- tool calls with broken JSON (a missing brace, a raw line break, a stray comma) are mended and run;
+- tool calls with broken JSON (a missing brace, a raw line break, a stray comma) or written as text are mended
+  and run;
 - an edit whose indentation is off still applies, and one that misses is answered with the nearest lines;
 - old tool results are shortened and the beginning of the prompt stays the same, so the server's prefix cache holds
   (`--context-tokens` sets the size);

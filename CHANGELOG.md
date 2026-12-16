@@ -4,6 +4,9 @@ What changed for someone who uses kleene. Versions follow [semantic versioning](
 
 ## Unreleased
 
+- **A local model that writes its tool call as text** (`<tool_call>…</tool_call>`, or a bare JSON object) now has it
+  run, under the same permissions, instead of ending its turn with nothing done. A call quoted in an answer is not run.
+
 - **A token or a sign-in that is missing is asked for**: kleene no longer looks for one in files nobody named (an old
   `.env.local`), nor goes into the service through your signed-in Chrome instead.
 
