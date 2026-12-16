@@ -26,7 +26,11 @@ Checked against the code on 2026-12-15.
 
 ### Agent
 
-- [ ] The Windows sandbox tried by a person on Windows (CI alone runs it), and the network cut there.
+- [ ] The Windows sandbox does not pass its own check on CI's Windows (2026-12-16: "isolates nothing here"), so
+  `--sandbox` must not be released as working there until it does; then tried by a person, and the network cut there.
+- [ ] A running command's log opened by a click, and an agent shown by a click on its row: tried in tmux only, not in
+  the person's terminals. While there is something to click, the first turn of the wheel or drag goes to kleene, not
+  the terminal: see whether that gets in the way.
 - [ ] `/rewind` overwrites without a word a file the person changed after the turn did.
 - [ ] `web_search` tried against the real services: only against stubs so far.
 - [ ] `KLEENE_API_KEY` and `OPENAI_API_KEY` reach the commands the agent runs; the keys of search services do not.
