@@ -4,6 +4,8 @@ What changed for someone who uses kleene. Versions follow [semantic versioning](
 
 ## Unreleased
 
+## 1.0.17
+
 - **A tool call a local model writes as broken text no longer ends the turn** as if it were the answer: the model is
   asked to make the call again.
 - **A picture made over one that was there can be put back** (`asset_restore`): the image generator and the cut-out now
