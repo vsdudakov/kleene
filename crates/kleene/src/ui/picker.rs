@@ -343,11 +343,13 @@ pub struct VoiceKeys {
     /// Whether the key that drops is being asked.
     dropping: bool,
     problem: Option<String>,
+    lang: &'static str,
 }
 
 impl VoiceKeys {
-    pub fn new(send: Option<&str>, drop: Option<&str>) -> VoiceKeys {
+    pub fn new(send: Option<&str>, drop: Option<&str>, lang: &'static str) -> VoiceKeys {
         VoiceKeys {
+            lang,
             send: send.unwrap_or_default().into(),
             drop: drop.unwrap_or_default().into(),
             dropping: false,
@@ -364,26 +366,38 @@ impl Ask for VoiceKeys {
     type Answer = (String, String);
 
     fn card(&self) -> Card {
+        let tr = |ru, en| crate::voice::talk::tr(self.lang, ru, en);
         let (own, label, text) = if self.dropping {
-            ("Ctrl+Alt+Esc", "Drops a request", &self.drop)
+            ("Ctrl+Alt+Esc", tr("Сбрасывает запрос", "Drops a request"), &self.drop)
         } else {
-            ("Ctrl+Alt+Space", "Begins and sends a request", &self.send)
+            ("Ctrl+Alt+Space", tr("Начинает и отправляет запрос", "Begins and sends a request"), &self.send)
         };
         Card {
-            title: "Keys of the voice".into(),
-            subtitle: if self.dropping { "2 of 2" } else { "1 of 2" }.into(),
+            title: tr("Клавиши голоса", "Keys of the voice").into(),
+            subtitle: if self.dropping { tr("2 из 2", "2 of 2") } else { tr("1 из 2", "1 of 2") }.into(),
             body: vec![Line::styled(
-                "Ctrl, Alt (Option), Shift, Cmd (Win, Super) and a key: a letter, a digit, space, esc, enter, tab, f1 to f12.",
+                tr(
+                    "Ctrl, Alt (Option), Shift, Cmd (Win, Super) и клавиша: буква, цифра, space, esc, enter, tab, f1–f12.",
+                    "Ctrl, Alt (Option), Shift, Cmd (Win, Super) and a key: a letter, a digit, space, esc, enter, tab, f1 to f12.",
+                ),
                 style::dim(),
             )],
             field: Some(Field {
                 label: label.into(),
                 text: text.clone(),
                 secret: false,
-                placeholder: format!("⏎ keeps {own}, or type as ctrl+alt+k"),
+                placeholder: match self.lang {
+                    "ru" => format!("⏎ оставляет {own}, или введите вроде ctrl+alt+k"),
+                    _ => format!("⏎ keeps {own}, or type as ctrl+alt+k"),
+                },
             }),
             problem: self.problem.clone(),
-            keys: if self.dropping { "⏎ save · esc back" } else { "⏎ next · esc cancel" }.into(),
+            keys: if self.dropping {
+                tr("⏎ сохранить · esc назад", "⏎ save · esc back")
+            } else {
+                tr("⏎ далее · esc отмена", "⏎ next · esc cancel")
+            }
+            .into(),
             ..Card::default()
         }
     }
@@ -401,7 +415,7 @@ impl Ask for VoiceKeys {
             KeyCode::Enter => {
                 let given = |text: &str| Some(text.trim()).filter(|t| !t.is_empty()).map(str::to_string);
                 let (send, drop) = (given(&self.send), given(&self.drop));
-                if let (_, Some(wrong)) = crate::voice::hotkey::combos(send.as_deref(), drop.as_deref()) {
+                if let (_, Some(wrong)) = crate::voice::hotkey::combos(send.as_deref(), drop.as_deref(), self.lang) {
                     self.problem = Some(wrong);
                 } else {
                     return Outcome::Done((send.unwrap_or_default(), drop.unwrap_or_default()));
@@ -888,7 +902,7 @@ mod tests {
 
     #[test]
     fn the_voice_keys_are_typed_one_then_the_other_and_a_wrong_one_is_said() {
-        let mut card = VoiceKeys::new(None, None);
+        let mut card = VoiceKeys::new(None, None, "en");
         for c in "ctrl+alt+k".chars() {
             card.key(press(KeyCode::Char(c)));
         }

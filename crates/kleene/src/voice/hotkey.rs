@@ -61,10 +61,17 @@ impl Drop for Door {
 }
 
 /// Presses the key in the newest kleene that listens; what is said of it, either way.
-pub fn press(dir: &Path, cancel: bool) -> Result<String, String> {
+pub fn press(dir: &Path, cancel: bool, lang: &str) -> Result<String, String> {
     let dir = dir.join("hotkey");
+    let none = || {
+        said(
+            lang,
+            "ни один kleene не слушает: сначала включите в нём голос (/voice)".into(),
+            "no kleene listens: turn the voice on in it first (/voice)".into(),
+        )
+    };
     let mut doors: Vec<_> = std::fs::read_dir(&dir)
-        .map_err(|_| "no kleene listens: turn the voice on in it first (/voice)".to_string())?
+        .map_err(|_| none())?
         .filter_map(Result::ok)
         .filter_map(|e| {
             let port: u16 = e.file_name().to_str()?.parse().ok()?;
@@ -74,11 +81,15 @@ pub fn press(dir: &Path, cancel: bool) -> Result<String, String> {
     doors.sort_by_key(|(at, ..)| std::cmp::Reverse(*at));
     for (_, port, file) in doors {
         if knock(port, if cancel { CANCEL } else { KEY }) {
-            return Ok(format!("pressed in the kleene on port {port}"));
+            return Ok(said(
+                lang,
+                format!("нажато в kleene на порту {port}"),
+                format!("pressed in the kleene on port {port}"),
+            ));
         }
         let _ = std::fs::remove_file(file);
     }
-    Err("no kleene listens: turn the voice on in it first (/voice)".into())
+    Err(none())
 }
 
 fn knock(port: u16, what: &[u8]) -> bool {
@@ -132,8 +143,9 @@ pub enum Key {
 impl Combo {
     /// From the settings: the names joined by `+`, in any case and order (`Ctrl+Alt+Space`). A key held alone would be
     /// taken from what the person types: a letter, a digit, Space, Enter or Tab needs Ctrl, Alt or Cmd with it.
-    pub fn parse(text: &str) -> Result<Combo, String> {
-        let wrong = |why: &str| format!("the key «{text}»: {why}");
+    pub fn parse(text: &str, lang: &str) -> Result<Combo, String> {
+        let wrong =
+            |ru: &str, en: &str| said(lang, format!("клавиша «{text}»: {ru}"), format!("the key «{text}»: {en}"));
         let mut combo = Combo { ctrl: false, alt: false, shift: false, meta: false, key: Key::Space };
         let mut key = None;
         for name in text.split('+').map(|n| n.trim().to_lowercase()) {
@@ -163,16 +175,23 @@ impl Combo {
                 }
                 n => match n.strip_prefix('f').and_then(|f| f.parse::<u8>().ok()) {
                     Some(f @ 1..=12) => Key::F(f),
-                    _ => return Err(wrong(&format!("no key is called «{name}»"))),
+                    _ => {
+                        return Err(wrong(&format!("нет клавиши «{name}»"), &format!("no key is called «{name}»")));
+                    }
                 },
             };
             if key.replace(named).is_some() {
-                return Err(wrong("one key, with Ctrl, Alt, Shift or Cmd"));
+                return Err(wrong("одна клавиша с Ctrl, Alt, Shift или Cmd", "one key, with Ctrl, Alt, Shift or Cmd"));
             }
         }
-        combo.key = key.ok_or_else(|| wrong("no key besides Ctrl, Alt, Shift or Cmd"))?;
+        combo.key = key.ok_or_else(|| {
+            wrong("кроме Ctrl, Alt, Shift или Cmd нужна клавиша", "no key besides Ctrl, Alt, Shift or Cmd")
+        })?;
         if !(matches!(combo.key, Key::F(_)) || combo.ctrl || combo.alt || combo.meta) {
-            return Err(wrong("it needs Ctrl, Alt or Cmd, else it is taken from what is typed"));
+            return Err(wrong(
+                "нужен Ctrl, Alt или Cmd, иначе она сработает при наборе текста",
+                "it needs Ctrl, Alt or Cmd, else it is taken from what is typed",
+            ));
         }
         Ok(combo)
     }
@@ -230,20 +249,40 @@ impl std::fmt::Display for Combo {
 /// The voice's two keys, the one that begins and sends and the one that drops, as the settings have them
 /// (`"voice_key_send"`, `"voice_key_drop"`), else Ctrl+Alt+Space and Ctrl+Alt+Esc (Control+Option on macOS); and what
 /// is wrong in the settings, said: kleene's own two are then taken.
-pub fn combos(send: Option<&str>, drop: Option<&str>) -> ([Combo; 2], Option<String>) {
+pub fn combos(send: Option<&str>, drop: Option<&str>, lang: &str) -> ([Combo; 2], Option<String>) {
     let own = || {
-        let own = |text| Combo::parse(text).unwrap_or_else(|_| unreachable!("kleene's own keys are keys"));
+        let own = |text| Combo::parse(text, "en").unwrap_or_else(|_| unreachable!("kleene's own keys are keys"));
         [own("ctrl+alt+space"), own("ctrl+alt+escape")]
     };
     let [own_send, own_drop] = own();
-    let given = |text: Option<&str>, own: Combo| text.map_or(Ok(own), Combo::parse);
+    let given = |text: Option<&str>, own: Combo| text.map_or(Ok(own), |text| Combo::parse(text, lang));
+    let told = |ru: String, en: String| {
+        Some(said(
+            lang,
+            format!("Клавиши голоса: {ru}; взяты клавиши kleene"),
+            format!("the voice's keys: {en}; kleene's own are taken"),
+        ))
+    };
     match (given(send, own_send), given(drop, own_drop)) {
-        (Ok(send), Ok(drop)) if send == drop => {
-            (own(), Some(format!("the voice's keys: both are {send}; kleene's own are taken")))
-        }
+        (Ok(send), Ok(drop)) if send == drop => (own(), told(format!("обе {send}"), format!("both are {send}"))),
         (Ok(send), Ok(drop)) => ([send, drop], None),
-        (Err(why), _) | (_, Err(why)) => (own(), Some(format!("the voice's keys: {why}; kleene's own are taken"))),
+        (Err(why), _) | (_, Err(why)) => (own(), told(why.clone(), why)),
     }
+}
+
+/// `ru` where the voice speaks Russian, else `en`.
+pub fn said(lang: &str, ru: String, en: String) -> String {
+    if lang == "ru" { ru } else { en }
+}
+
+/// The keys `names` are held by another program.
+#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
+pub fn taken(lang: &str, names: &str) -> String {
+    said(
+        lang,
+        format!("Клавиши голоса: {names} уже заняты другой программой"),
+        format!("the voice's keys: {names} held by another program"),
+    )
 }
 
 #[cfg(test)]
@@ -253,31 +292,40 @@ mod tests {
 
     #[test]
     fn a_key_is_read_in_any_case_and_order_and_a_wrong_one_says_why() {
-        let combo = Combo::parse(" Alt + CTRL + k ").unwrap();
+        let combo = Combo::parse(" Alt + CTRL + k ", "en").unwrap();
         assert_eq!(combo, Combo { ctrl: true, alt: true, shift: false, meta: false, key: Key::Char('k') });
         assert_eq!(combo.spec(), "ctrl+alt+k");
         let mac = cfg!(target_os = "macos");
         assert_eq!(combo.to_string(), if mac { "Control+Option+K" } else { "Ctrl+Alt+K" });
-        assert_eq!(Combo::parse("cmd+shift+f9").unwrap().spec(), "shift+meta+f9");
-        assert_eq!(Combo::parse("option+esc").unwrap().key, Key::Escape);
+        assert_eq!(Combo::parse("cmd+shift+f9", "en").unwrap().spec(), "shift+meta+f9");
+        assert_eq!(Combo::parse("option+esc", "en").unwrap().key, Key::Escape);
         // (An F key may be alone; a key that types may not, nor two keys, nor none, nor one unknown.)
-        assert!(Combo::parse("f5").is_ok());
-        assert!(Combo::parse("shift+k").unwrap_err().contains("needs Ctrl, Alt or Cmd"));
-        assert!(Combo::parse("space").is_err());
-        assert!(Combo::parse("ctrl+a+b").unwrap_err().contains("one key"));
-        assert!(Combo::parse("ctrl+alt").unwrap_err().contains("no key"));
-        assert!(Combo::parse("ctrl+f13").unwrap_err().contains("no key is called «f13»"));
+        assert!(Combo::parse("f5", "en").is_ok());
+        assert!(Combo::parse("shift+k", "en").unwrap_err().contains("needs Ctrl, Alt or Cmd"));
+        assert!(Combo::parse("space", "en").is_err());
+        assert!(Combo::parse("ctrl+a+b", "en").unwrap_err().contains("one key"));
+        assert!(Combo::parse("ctrl+alt", "en").unwrap_err().contains("no key"));
+        assert!(Combo::parse("ctrl+f13", "en").unwrap_err().contains("no key is called «f13»"));
+    }
+
+    #[test]
+    fn what_is_wrong_with_a_key_is_said_in_the_language_of_the_voice() {
+        assert!(Combo::parse("ctrl+f13", "ru").unwrap_err().contains("нет клавиши «f13»"));
+        assert!(Combo::parse("shift+k", "ru").unwrap_err().contains("нужен Ctrl, Alt или Cmd"));
+        assert!(combos(Some("ctrl+alt+k"), Some("alt+ctrl+K"), "ru").1.unwrap().contains("обе"));
+        assert!(taken("ru", "Ctrl+Alt+K").contains("заняты другой программой"));
+        assert!(press(std::path::Path::new("/nonexistent"), false, "ru").unwrap_err().contains("не слушает"));
     }
 
     #[test]
     fn the_settings_give_the_keys_else_kleene_s_own_are_taken_and_why_is_said() {
-        let own = |send: &str, drop: &str| [Combo::parse(send).unwrap(), Combo::parse(drop).unwrap()];
-        assert_eq!(combos(None, None), (own("ctrl+alt+space", "ctrl+alt+esc"), None));
-        assert_eq!(combos(Some("ctrl+alt+k"), None), (own("ctrl+alt+k", "ctrl+alt+esc"), None));
-        let (keys, wrong) = combos(Some("ctrl+alt+k"), Some("hyper+k"));
+        let own = |send: &str, drop: &str| [Combo::parse(send, "en").unwrap(), Combo::parse(drop, "en").unwrap()];
+        assert_eq!(combos(None, None, "en"), (own("ctrl+alt+space", "ctrl+alt+esc"), None));
+        assert_eq!(combos(Some("ctrl+alt+k"), None, "en"), (own("ctrl+alt+k", "ctrl+alt+esc"), None));
+        let (keys, wrong) = combos(Some("ctrl+alt+k"), Some("hyper+k"), "en");
         assert_eq!(keys, own("ctrl+alt+space", "ctrl+alt+esc"));
         assert!(wrong.unwrap().contains("no key is called «hyper»"));
-        let (keys, wrong) = combos(Some("ctrl+alt+k"), Some("alt+ctrl+K"));
+        let (keys, wrong) = combos(Some("ctrl+alt+k"), Some("alt+ctrl+K"), "en");
         assert_eq!(keys, own("ctrl+alt+space", "ctrl+alt+esc"));
         assert!(wrong.unwrap().contains("both are"));
     }
@@ -287,12 +335,12 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("kleene-hotkey-{}", std::process::id()));
         let (to, from) = mpsc::channel();
         let door = Door::open(&dir, to).unwrap();
-        assert!(press(&dir, false).is_ok());
+        assert!(press(&dir, false, "en").is_ok());
         assert!(matches!(from.recv_timeout(Duration::from_secs(1)), Ok(Msg::Key(false))));
-        assert!(press(&dir, true).is_ok());
+        assert!(press(&dir, true, "en").is_ok());
         assert!(matches!(from.recv_timeout(Duration::from_secs(1)), Ok(Msg::Key(true))));
         drop(door);
-        assert!(press(&dir, false).is_err());
+        assert!(press(&dir, false, "en").is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

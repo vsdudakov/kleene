@@ -4,6 +4,9 @@ What changed for someone who uses kleene. Versions follow [semantic versioning](
 
 ## Unreleased
 
+- **The voice's keys speak the voice's language**: the `/voice keys` card and the errors of the keys (a wrong key in
+  the settings, a key another program holds, no kleene to press `kleene voice key` in) are in Russian when the voice is.
+
 - **Ctrl+X Ctrl+S pressed again no longer stops the turn**: once what the turn waited on had gone to the background, a
   second press before the message was read found nothing waiting and stopped the whole turn; the model then took the
   work up again and started the same command or agent twice.

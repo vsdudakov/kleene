@@ -313,10 +313,23 @@ impl App {
         if self.voice.take().is_some() {
             self.start_voice();
         } else {
-            let (keys, _) = voice::hotkey::combos(given(send).as_deref(), given(drop).as_deref());
-            self.say(&format!("The keys are {} and {}, held while the voice is on.", keys[0], keys[1]))?;
+            let (keys, _) =
+                voice::hotkey::combos(given(send).as_deref(), given(drop).as_deref(), self.voice_language());
+            let said = voice::hotkey::said(
+                self.voice_language(),
+                format!("Клавиши {} и {} будут действовать, пока включён голос.", keys[0], keys[1]),
+                format!("The keys are {} and {}, held while the voice is on.", keys[0], keys[1]),
+            );
+            self.say(&said)?;
         }
-        kept.or_else(|why| self.say(&format!("(The keys are not kept for the next start: {why})")))
+        kept.or_else(|why| {
+            let said = voice::hotkey::said(
+                self.voice_language(),
+                format!("(Клавиши не сохранены для следующего запуска: {why})"),
+                format!("(The keys are not kept for the next start: {why})"),
+            );
+            self.say(&said)
+        })
     }
 
     /// Who speaks as the settings have it: the one `--voice` starts with.
@@ -350,7 +363,8 @@ impl App {
                 Heard::Ready => {
                     self.voice_status = None;
                     let given = self.voice_setup.as_ref().map(|setup| setup.keys.clone()).unwrap_or_default();
-                    let ([send, drop], _) = voice::hotkey::combos(given.0.as_deref(), given.1.as_deref());
+                    let ([send, drop], _) =
+                        voice::hotkey::combos(given.0.as_deref(), given.1.as_deref(), self.voice_language());
                     let send = send.to_string();
                     let on = if self.voice_language() == "ru" {
                         format!(
@@ -1613,7 +1627,8 @@ impl App {
             }
             Some(Parsed::VoiceKeys) => {
                 let given = self.voice_setup.as_ref().map(|setup| setup.keys.clone()).unwrap_or_default();
-                self.voice_keys = Some(picker::VoiceKeys::new(given.0.as_deref(), given.1.as_deref()));
+                self.voice_keys =
+                    Some(picker::VoiceKeys::new(given.0.as_deref(), given.1.as_deref(), self.voice_language()));
                 return Ok(());
             }
             Some(Parsed::Voice(who)) => return self.set_voice_on(who),

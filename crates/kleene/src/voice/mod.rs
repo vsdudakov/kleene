@@ -493,11 +493,11 @@ fn work(
             let _ = say.send(Heard::Log { kind: "error", text });
         })
         .ok();
-    let (keys, wrong) = hotkey::combos(setup.keys.0.as_deref(), setup.keys.1.as_deref());
+    let (keys, wrong) = hotkey::combos(setup.keys.0.as_deref(), setup.keys.1.as_deref(), setup.language);
     if let Some(text) = wrong {
         let _ = say.send(Heard::Log { kind: "error", text });
     }
-    let _keys = hotkey::Keys::start(&setup.dir, &keys, own.clone())
+    let _keys = hotkey::Keys::start(&setup.dir, &keys, own.clone(), setup.language)
         .map_err(|text| {
             let _ = say.send(Heard::Log { kind: "error", text });
         })

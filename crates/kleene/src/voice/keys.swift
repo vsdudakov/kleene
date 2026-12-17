@@ -50,14 +50,14 @@ InstallEventHandler(GetApplicationEventTarget(), { _, event, _ in
 var holding: [EventHotKeyRef?] = []
 for (i, given) in keys.enumerated() {
     guard let (code, modifiers) = key(given.given) else {
-        print("E no key \(given.given)")
+        print("E \(given.given)")
         continue
     }
     var ref: EventHotKeyRef?
     let id = EventHotKeyID(signature: OSType(0x6B6C6E65), id: UInt32(i))
     let status = RegisterEventHotKey(UInt32(code), modifiers, id, GetApplicationEventTarget(), 0, &ref)
     if status != noErr {
-        print("E \(given.given) is held by another program (\(status))")
+        print("E \(given.given)")
     }
     holding.append(ref)
 }

@@ -2,7 +2,7 @@
 //! in front. Under Wayland the X server is `XWayland`, whose grabs see only the keys of X programs: there the desktop's
 //! own shortcut runs `kleene voice key`.
 
-use super::{Combo, Key};
+use super::{Combo, Key, said, taken};
 use crate::voice::Msg;
 use std::path::Path;
 use std::sync::Arc;
@@ -46,15 +46,25 @@ pub struct Keys {
 }
 
 impl Keys {
-    pub(in crate::voice) fn start(_dir: &Path, keys: &[Combo; 2], to: Sender<Msg>) -> Result<Keys, String> {
-        Keys::on(None, keys, to)
+    pub(in crate::voice) fn start(_dir: &Path, keys: &[Combo; 2], to: Sender<Msg>, lang: &str) -> Result<Keys, String> {
+        Keys::on(None, keys, to, lang)
     }
 
     /// On the X server `display` (`:1`), or the one of `$DISPLAY`.
-    fn on(display: Option<&str>, keys: &[Combo; 2], to: Sender<Msg>) -> Result<Keys, String> {
-        let failed = |e: &dyn std::fmt::Display| format!("the voice's keys: {e}");
+    fn on(display: Option<&str>, keys: &[Combo; 2], to: Sender<Msg>, lang: &str) -> Result<Keys, String> {
+        let failed = |e: &dyn std::fmt::Display| {
+            format!("{}{e}", said(lang, "Клавиши голоса: ".into(), "the voice's keys: ".into()))
+        };
         let (x, screen) = x11rb::connect(display).map_err(|e| {
-            format!("the voice's keys need an X server ({e}): bind `kleene voice key` to a shortcut of the desktop's")
+            said(
+                lang,
+                format!(
+                    "Клавишам голоса нужен X-сервер ({e}): повесьте `kleene voice key` на сочетание рабочего стола"
+                ),
+                format!(
+                    "the voice's keys need an X server ({e}): bind `kleene voice key` to a shortcut of the desktop's"
+                ),
+            )
         })?;
         let root = x.setup().roots[screen].root;
         let [(send_held, send), (drop_held, drop)] = [grab(&keys[0]), grab(&keys[1])];
@@ -66,7 +76,7 @@ impl Keys {
                 x.grab_key(false, root, held | lock, code, GrabMode::ASYNC, GrabMode::ASYNC)
                     .map_err(|e| failed(&e))?
                     .check()
-                    .map_err(|_| format!("the voice's keys: {name} is held by another program"))?;
+                    .map_err(|_| taken(lang, &name.to_string()))?;
             }
         }
         let window = x.generate_id().map_err(|e| failed(&e))?;
@@ -171,7 +181,7 @@ mod tests {
     fn press(display: &str, combo: &str) {
         let (x, screen) = x11rb::connect(Some(display)).unwrap();
         let root = x.setup().roots[screen].root;
-        let combo = Combo::parse(combo).unwrap();
+        let combo = Combo::parse(combo, "en").unwrap();
         let (_, key) = grab(&combo);
         // (Control_L, Alt_L, Shift_L, Super_L, held as it says, and then its key.)
         let held = [(combo.ctrl, 0xffe3), (combo.alt, 0xffe9), (combo.shift, 0xffe1), (combo.meta, 0xffeb)];
@@ -198,15 +208,15 @@ mod tests {
     fn a_press_of_the_keys_reaches_the_voice_and_a_second_holder_is_told_they_are_taken() {
         let server = Server::start();
         let (to, from) = mpsc::channel();
-        let (own, _) = super::super::combos(None, None);
-        let keys = Keys::on(Some(&server.1), &own, to).unwrap();
+        let (own, _) = super::super::combos(None, None, "en");
+        let keys = Keys::on(Some(&server.1), &own, to, "en").unwrap();
         press(&server.1, "ctrl+alt+space");
         assert_eq!(pressed(&from), Some(false));
         press(&server.1, "ctrl+alt+escape");
         assert_eq!(pressed(&from), Some(true));
         // (Another kleene's voice, on at once: it is told, and the first keeps them.)
         let (other, _) = mpsc::channel();
-        let taken = Keys::on(Some(&server.1), &own, other).err().unwrap();
+        let taken = Keys::on(Some(&server.1), &own, other, "en").err().unwrap();
         assert!(taken.contains("held by another program"), "{taken}");
         press(&server.1, "ctrl+alt+space");
         assert_eq!(pressed(&from), Some(false));
@@ -214,7 +224,7 @@ mod tests {
         drop(keys);
         assert!(from.recv_timeout(Duration::from_secs(1)).is_err());
         let (again, _) = mpsc::channel();
-        let again = Keys::on(Some(&server.1), &own, again);
+        let again = Keys::on(Some(&server.1), &own, again, "en");
         assert!(again.is_ok(), "{:?}", again.err());
     }
 
@@ -223,9 +233,9 @@ mod tests {
         let server = Server::start();
         let (to, from) = mpsc::channel();
         // (One key with more held is another: Ctrl+Alt+K sends, Ctrl+Alt+Shift+K drops.)
-        let (keys, wrong) = super::super::combos(Some("ctrl+alt+k"), Some("ctrl+alt+shift+k"));
+        let (keys, wrong) = super::super::combos(Some("ctrl+alt+k"), Some("ctrl+alt+shift+k"), "en");
         assert_eq!(wrong, None);
-        let _keys = Keys::on(Some(&server.1), &keys, to).unwrap();
+        let _keys = Keys::on(Some(&server.1), &keys, to, "en").unwrap();
         press(&server.1, "ctrl+alt+shift+k");
         assert_eq!(pressed(&from), Some(true));
         press(&server.1, "ctrl+alt+k");

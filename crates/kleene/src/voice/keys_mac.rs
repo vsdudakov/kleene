@@ -1,7 +1,7 @@
 //! The voice's keys on macOS: a small program of kleene's own (`keys.swift`, built once into the voice's folder) holds
 //! them with Carbon's hot keys, which need no permission, and prints a line for each press.
 
-use super::Combo;
+use super::{Combo, said, taken};
 use crate::voice::Msg;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -15,27 +15,30 @@ pub struct Keys {
 }
 
 impl Keys {
-    pub(in crate::voice) fn start(dir: &Path, keys: &[Combo; 2], to: Sender<Msg>) -> Result<Keys, String> {
+    pub(in crate::voice) fn start(dir: &Path, keys: &[Combo; 2], to: Sender<Msg>, lang: &str) -> Result<Keys, String> {
         let mut child = Command::new(built(dir)?)
             .args(keys.iter().map(Combo::spec))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
-            .map_err(|e| format!("the voice's keys: {e}"))?;
-        let mut lines = BufReader::new(child.stdout.take().ok_or("the voice's keys gave no output")?).lines();
-        let keys = Keys { child };
-        // (The first line says the keys are held; a key another program holds is said before it.)
-        let mut taken = Vec::new();
+            .map_err(|e| format!("{}{e}", said(lang, "Клавиши голоса: ".into(), "the voice's keys: ".into())))?;
+        let stopped = || said(lang, "Клавиши голоса остановились".into(), "the voice's keys stopped".into());
+        let mut lines = BufReader::new(child.stdout.take().ok_or_else(stopped)?).lines();
+        let held = Keys { child };
+        // (The first line says the keys are held; a key another program holds is said before it, by its spec.)
+        let mut refused = Vec::new();
         loop {
             match lines.next() {
                 Some(Ok(line)) if line == "R" => break,
-                Some(Ok(line)) => taken.extend(line.strip_prefix("E ").map(str::to_string)),
-                _ => return Err("the voice's keys stopped".into()),
+                Some(Ok(line)) => refused.extend(line.strip_prefix("E ").map(str::to_string)),
+                _ => return Err(stopped()),
             }
         }
-        if !taken.is_empty() {
-            return Err(format!("the voice's keys: {}", taken.join(", ")));
+        if !refused.is_empty() {
+            let names: Vec<String> =
+                keys.iter().filter(|k| refused.contains(&k.spec())).map(ToString::to_string).collect();
+            return Err(taken(lang, &names.join(", ")));
         }
         std::thread::spawn(move || {
             for line in lines.map_while(Result::ok) {
@@ -49,7 +52,7 @@ impl Keys {
                 }
             }
         });
-        Ok(keys)
+        Ok(held)
     }
 }
 
@@ -96,8 +99,8 @@ mod tests {
     fn the_keys_are_held_while_the_voice_is_on_and_let_go_with_it() {
         let dir = tempfile::tempdir().unwrap();
         let (to, _from) = std::sync::mpsc::channel();
-        let (keys, _) = super::super::combos(None, None);
-        let keys = Keys::start(dir.path(), &keys, to).unwrap();
+        let (keys, _) = super::super::combos(None, None, "en");
+        let keys = Keys::start(dir.path(), &keys, to, "en").unwrap();
         let pid = keys.child.id();
         let alive = |pid: u32| {
             let check = Command::new("kill").args(["-0", &pid.to_string()]).stderr(Stdio::null()).status();
@@ -108,7 +111,7 @@ mod tests {
         assert!(!alive(pid));
         // (Built once: the second start takes the program there.)
         let (to, _from) = std::sync::mpsc::channel();
-        let (own, _) = super::super::combos(Some("cmd+shift+f9"), Some("ctrl+alt+k"));
-        assert!(Keys::start(dir.path(), &own, to).is_ok());
+        let (own, _) = super::super::combos(Some("cmd+shift+f9"), Some("ctrl+alt+k"), "en");
+        assert!(Keys::start(dir.path(), &own, to, "en").is_ok());
     }
 }

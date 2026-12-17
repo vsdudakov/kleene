@@ -383,7 +383,10 @@ fn voice_command(what: &str, text: Option<&str>, out: &std::path::Path) -> Resul
         }
         ("key", None | Some("cancel")) => {
             let setup = settings::voice(&settings::files(&std::env::current_dir()?));
-            println!("{}", voice::hotkey::press(&setup.dir, text.is_some()).map_err(anyhow::Error::msg)?);
+            println!(
+                "{}",
+                voice::hotkey::press(&setup.dir, text.is_some(), setup.language).map_err(anyhow::Error::msg)?
+            );
         }
         _ => anyhow::bail!(
             "it is `kleene voice reset`, `kleene voice key [cancel]` or `kleene voice say \"a text\" [--out file.wav]`"

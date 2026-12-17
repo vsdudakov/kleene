@@ -1,7 +1,7 @@
 //! The voice's keys on Windows: hot keys of the system (`RegisterHotKey`), held by a thread of their own whose message
 //! queue gets each press.
 
-use super::{Combo, Key};
+use super::{Combo, Key, said, taken};
 use crate::voice::Msg;
 use std::path::Path;
 use std::ptr::null_mut;
@@ -43,7 +43,7 @@ pub struct Keys {
 }
 
 impl Keys {
-    pub(in crate::voice) fn start(_dir: &Path, keys: &[Combo; 2], to: Sender<Msg>) -> Result<Keys, String> {
+    pub(in crate::voice) fn start(_dir: &Path, keys: &[Combo; 2], to: Sender<Msg>, lang: &str) -> Result<Keys, String> {
         let keys: Vec<_> = [SEND, DROP].into_iter().zip(keys.iter().map(|k| (hot(k), k.to_string()))).collect();
         let (ready, readied) = mpsc::channel();
         let holding = std::thread::spawn(move || {
@@ -73,13 +73,10 @@ impl Keys {
                 unsafe { UnregisterHotKey(null_mut(), id) };
             }
         });
-        let (thread, taken) = readied.recv().map_err(|_| "the voice's keys stopped".to_string())?;
+        let stopped = || said(lang, "Клавиши голоса остановились".into(), "the voice's keys stopped".into());
+        let (thread, names) = readied.recv().map_err(|_| stopped())?;
         let keys = Keys { thread, holding: Some(holding) };
-        if taken.is_empty() {
-            Ok(keys)
-        } else {
-            Err(format!("the voice's keys: {} held by another program", taken.join(", ")))
-        }
+        if names.is_empty() { Ok(keys) } else { Err(taken(lang, &names.join(", "))) }
     }
 }
 
@@ -108,15 +105,15 @@ mod tests {
     #[test]
     fn a_press_of_the_keys_reaches_the_voice_and_a_second_holder_is_told_they_are_taken() {
         let (to, from) = mpsc::channel();
-        let (own, _) = super::super::combos(None, None);
-        let keys = Keys::start(Path::new("."), &own, to).unwrap();
+        let (own, _) = super::super::combos(None, None, "en");
+        let keys = Keys::start(Path::new("."), &own, to, "en").unwrap();
         press(&keys, SEND);
         assert!(matches!(from.recv_timeout(Duration::from_secs(5)), Ok(Msg::Key(false))));
         press(&keys, DROP);
         assert!(matches!(from.recv_timeout(Duration::from_secs(5)), Ok(Msg::Key(true))));
         // (Another kleene's voice, on at once: it is told, and the first keeps them.)
         let (other, _) = mpsc::channel();
-        let taken = Keys::start(Path::new("."), &own, other).err().unwrap();
+        let taken = Keys::start(Path::new("."), &own, other, "en").err().unwrap();
         assert!(taken.contains("held by another program"), "{taken}");
         press(&keys, SEND);
         assert!(matches!(from.recv_timeout(Duration::from_secs(5)), Ok(Msg::Key(false))));
@@ -124,20 +121,20 @@ mod tests {
         drop(keys);
         assert!(from.recv_timeout(Duration::from_secs(1)).is_err());
         let (again, _) = mpsc::channel();
-        assert!(Keys::start(Path::new("."), &own, again).is_ok());
+        assert!(Keys::start(Path::new("."), &own, again, "en").is_ok());
     }
 
     #[test]
     fn the_keys_the_settings_give_are_the_ones_held() {
-        let (keys, wrong) = super::super::combos(Some("ctrl+alt+shift+k"), Some("win+shift+f9"));
+        let (keys, wrong) = super::super::combos(Some("ctrl+alt+shift+k"), Some("win+shift+f9"), "en");
         assert_eq!(wrong, None);
         assert_eq!(hot(&keys[0]), (MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_NOREPEAT, u32::from(b'K')));
         assert_eq!(hot(&keys[1]), (MOD_WIN | MOD_SHIFT | MOD_NOREPEAT, u32::from(VK_F9)));
         let (to, _) = mpsc::channel();
-        let held = Keys::start(Path::new("."), &keys, to).unwrap();
+        let held = Keys::start(Path::new("."), &keys, to, "en").unwrap();
         // (Windows holds those very keys: a second holder of them is refused.)
         let (other, _) = mpsc::channel();
-        let taken = Keys::start(Path::new("."), &keys, other).err().unwrap();
+        let taken = Keys::start(Path::new("."), &keys, other, "en").err().unwrap();
         assert!(taken.contains("Ctrl+Alt+Shift+K") && taken.contains("Shift+Win+F9"), "{taken}");
         drop(held);
     }
