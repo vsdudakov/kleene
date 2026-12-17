@@ -292,6 +292,11 @@ impl Agents {
             self.infos.push(AgentInfo::new(id, id.to_string(), Some(MAIN_ID)));
         }
         // (The command runs on under the number `agent`: listed at once, by what it runs, to be seen and stopped.)
+        if let Event::AgentStarted { agent, title } = event
+            && self.info(*agent).is_none()
+        {
+            self.infos.push(AgentInfo::new(*agent, title.clone(), Some(MAIN_ID)));
+        }
         if let Event::SentToBackground { agent, title } = event
             && self.info(*agent).is_none()
         {

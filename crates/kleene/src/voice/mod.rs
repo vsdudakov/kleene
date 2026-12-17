@@ -13,6 +13,7 @@ mod ear;
 #[path = "ear_cpal.rs"]
 mod ear;
 mod hear;
+pub mod hotkey;
 pub mod keywords;
 mod speak;
 mod speech;
@@ -129,6 +130,8 @@ enum Msg {
     Reply(String),
     Progress(Option<String>),
     Aside,
+    /// The hotkey was pressed; true for the one that drops the request.
+    Key(bool),
     Close,
 }
 
@@ -474,7 +477,7 @@ fn work(
     }
     let (word, wrong) = setup.word();
     if let Some(wrong) = wrong {
-        let text = format!("{wrong}: «{}» begins a request.", word.shown);
+        let text = format!("{wrong}.");
         let _ = say.send(Heard::Log { kind: "error", text });
     }
     let mut talk = Talk::new(setup.level, setup.language, word);
@@ -483,6 +486,11 @@ fn work(
     if closed.load(Ordering::SeqCst) {
         return Ok(());
     }
+    let _door = hotkey::Door::open(&setup.dir, own.clone())
+        .map_err(|text| {
+            let _ = say.send(Heard::Log { kind: "error", text });
+        })
+        .ok();
     sounding.given();
     ear.play(&speak::sound(Sound::Ready));
     let _ = say.send(Heard::Ready);
@@ -532,6 +540,7 @@ fn work(
             Ok(Msg::Reply(text)) => talk.reply(&mut out, &text),
             Ok(Msg::Progress(text)) => talk.progress(text),
             Ok(Msg::Aside) => talk.aside(&mut out),
+            Ok(Msg::Key(cancel)) => talk.key(&mut out, now, cancel),
             Ok(Msg::EarGone(why)) => {
                 speak::last_words(
                     talk::tr(

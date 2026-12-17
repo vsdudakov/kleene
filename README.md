@@ -224,7 +224,7 @@ and tells you what came of it.
 
 - **For busy hands**: draw or model, and keep the pen and the mouse.
 - **Without looking at the screen**: answers, questions and permissions are spoken, and you answer by voice.
-- **English and Russian** (`/voice-language ru`), with a developer's and an artist's terms understood in Russian speech.
+- **English and Russian**, with a developer's and an artist's terms understood in Russian speech.
 - **On your computer**: the recognition and the voice run locally; only the text goes to the model.
 - **A voice of your own**: kleene's voice is a file made from a ten-second recording; put another
   [BlueTTS](https://huggingface.co/notmax123/BlueV3-onnx) voice in `~/.config/kleene/voice.json` and it speaks with that.

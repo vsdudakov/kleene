@@ -27,6 +27,9 @@ use std::time::{Duration, Instant};
 
 /// The first word and nothing after it: how long a dictation waits for some (it may have been misheard).
 const WORD_ALONE: Duration = Duration::from_secs(30);
+/// How long a key that sends waits after it is pressed, and after the last speech: more than the pause that ends a
+/// piece of speech ([`super::vad`]).
+const KEY_TAIL: Duration = Duration::from_millis(700);
 /// A question with no answer is asked again after this, once, then it is a no.
 const ASK_WAITS: Duration = Duration::from_secs(60);
 /// How long after its own words they can still come back through the microphone.
@@ -144,6 +147,7 @@ enum Mode {
     Working,
 }
 
+#[allow(clippy::struct_excessive_bools)]
 struct Dictation {
     /// The sound of what was said, to be heard again as one; none once it is longer than the recognition takes.
     pieces: Option<Vec<Vec<f32>>>,
@@ -154,6 +158,8 @@ struct Dictation {
     end_in: bool,
     /// The last word was said.
     done: bool,
+    /// The hotkey began it: it waits for the key to send, however long nothing is said.
+    keyed: bool,
     at: Instant,
 }
 
@@ -755,6 +761,7 @@ impl Talk {
             start_in: false,
             end_in: false,
             done: false,
+            keyed: false,
             at: now,
         };
         let ending = dict.add(&text[at..], audio, &self.word);
@@ -765,11 +772,42 @@ impl Talk {
             out.play(Sound::Off);
             return self.drop_dictation(out, "the request was dropped", now);
         }
-        let send = tr(self.lang, "отправь", "send");
-        out.emit(Heard::Log {
-            kind: "recording",
-            text: format!("● Listening: say «{} {send}» to send it", self.word.shown),
+        out.emit(Heard::Log { kind: "recording", text: tr(self.lang, "● Слушаю", "● Listening").into() });
+    }
+
+    /// The hotkey: it begins a request as the first word does, or sends the one being said as the last does.
+    /// `cancel`: the request being said is dropped, nothing sent.
+    pub fn key(&mut self, out: &mut dyn Out, now: Instant, cancel: bool) {
+        if self.asking.is_some() {
+            return;
+        }
+        if cancel {
+            if self.dict.is_some() {
+                out.play(Sound::Off);
+                self.drop_dictation(out, "the request was dropped", now);
+            }
+            return;
+        }
+        if let (Mode::Dictating, Some(dict)) = (self.mode, &mut self.dict) {
+            dict.done = true;
+            dict.keyed = true;
+            dict.at = now;
+            return;
+        }
+        self.hush(out, now);
+        self.at_work = self.mode == Mode::Working;
+        self.mode = Mode::Dictating;
+        self.dict = Some(Dictation {
+            pieces: Some(Vec::new()),
+            text: String::new(),
+            start_in: false,
+            end_in: false,
+            done: false,
+            keyed: true,
+            at: now,
         });
+        out.play(Sound::Heard);
+        out.emit(Heard::Log { kind: "recording", text: tr(self.lang, "● Слушаю", "● Listening").into() });
     }
 
     /// Whether `p`, said right after the first word, is a short command, which needs no last word.
@@ -796,12 +834,7 @@ impl Talk {
         if self.mode != Mode::Working || !asks_of_work(p) {
             return false;
         }
-        let start = &self.word.shown;
-        let how = match self.lang {
-            "ru" => format!(" Для остановки скажи «{start}, отмена»."),
-            _ => format!(" Say \"{start}, cancel\" to stop."),
-        };
-        let still = self.status() + &how;
+        let still = self.status();
         self.say(out, &still);
         true
     }
@@ -856,9 +889,15 @@ impl Talk {
         hear: &mut dyn FnMut(&[f32]) -> Option<String>,
     ) {
         if let Some(dict) = &self.dict {
-            if dict.done {
+            // (A key pressed while the last words are said, or just after, waits for them: a piece of speech is given
+            // only once a pause has ended it.)
+            if dict.done && dict.keyed && (speaking_now || now.duration_since(dict.at) < KEY_TAIL) {
+                if speaking_now && let Some(dict) = &mut self.dict {
+                    dict.at = now;
+                }
+            } else if dict.done {
                 self.send(out, now, hear);
-            } else if !speaking_now && dict.text.is_empty() && now.duration_since(dict.at) > WORD_ALONE {
+            } else if !dict.keyed && !speaking_now && dict.text.is_empty() && now.duration_since(dict.at) > WORD_ALONE {
                 out.play(Sound::Off);
                 self.drop_dictation(out, "nothing was said", now);
             }
@@ -1327,7 +1366,7 @@ mod tests {
         assert_eq!(out.said.len(), 2, "a turn in the work is said");
         talk.spoken(&mut out, t);
         talk.piece(&mut out, "Клини, как успехи?", -20.0, vec![], t);
-        assert_eq!(out.said.last().unwrap(), "Ещё выполняю команды. Для остановки скажи «kleene, отмена».");
+        assert_eq!(out.said.last().unwrap(), "Ещё выполняю команды.");
         talk.spoken(&mut out, t);
         talk.progress(Some(agents_progress(5, 9, "ru")));
         talk.piece(&mut out, "Клини, что делаешь", -20.0, vec![], t + Duration::from_secs(9));

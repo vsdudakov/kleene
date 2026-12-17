@@ -335,6 +335,55 @@ impl Download {
     }
 }
 
+/// A key to talk by, in place of the voice's word: whether to set it up now (asked once, when the voice is on).
+pub struct VoiceKey {
+    lang: &'static str,
+    selected: usize,
+}
+
+impl VoiceKey {
+    pub fn new(lang: &'static str) -> VoiceKey {
+        VoiceKey { lang, selected: 0 }
+    }
+}
+
+impl Ask for VoiceKey {
+    type Answer = bool;
+
+    fn card(&self) -> Card {
+        let tr = |ru, en| crate::voice::talk::tr(self.lang, ru, en);
+        Card {
+            title: tr("Настроить клавишу для голоса?", "Set up a key for the voice?").into(),
+            subtitle: tr(
+                "Одно нажатие начинает запись, второе отправляет; работает в любом приложении",
+                "One press begins, the next sends; it works in any application",
+            )
+            .into(),
+            choices: vec![
+                Choice::new(tr("Да, показать как", "Yes, show me how"), ""),
+                Choice::new(tr("Нет", "No"), ""),
+            ],
+            selected: self.selected,
+            keys: tr("↑↓ выбор · ⏎ подтвердить · y да · n или esc нет", "↑↓ choose · ⏎ confirm · y yes · n or esc no")
+                .into(),
+            ..Card::default()
+        }
+    }
+
+    fn key(&mut self, key: KeyEvent) -> Outcome<bool> {
+        if arrows(&key, &mut self.selected, 2) {
+            return Outcome::Stay;
+        }
+        match (key.code, typed(&key)) {
+            (KeyCode::Enter, _) => Outcome::Done(self.selected == 0),
+            (_, Some('y' | 'Y' | 'д' | 'Д' | '1')) => Outcome::Done(true),
+            (KeyCode::Esc, _) | (_, Some('n' | 'N' | 'н' | 'Н' | '2')) => Outcome::Done(false),
+            _ if ctrl(&key, 'c') => Outcome::Done(false),
+            _ => Outcome::Stay,
+        }
+    }
+}
+
 /// A size as a person reads it: `1.6 GB`, `220 MB`.
 pub fn size(bytes: u64) -> String {
     #[allow(clippy::cast_precision_loss)]

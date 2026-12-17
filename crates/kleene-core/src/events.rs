@@ -124,6 +124,11 @@ pub enum Event {
         agent: u32,
         title: String,
     },
+    /// An agent was started in the background on a task: it runs under the number `agent`, and is listed as `title`.
+    AgentStarted {
+        agent: u32,
+        title: String,
+    },
     /// The conversation is kept, or goes on, under `id`: what continues it later. None: a new one, not kept yet.
     Kept {
         id: Option<String>,

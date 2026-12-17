@@ -339,8 +339,8 @@ fn rewrite(
 /// loudness (dB) below which speech is the room's. The person's own voice speaks if its file is there
 /// (`~/.config/kleene/voice.json`, or the one `KLEENE_VOICE` names), at `KLEENE_VOICE_SPEED` (0.5 to 2,
 /// 1.1 unless said) and as lively as `KLEENE_VOICE_LIVE` (0 to 1). The language spoken and said, `en` unless
-/// `"voice_language": "ru"` in the settings (or `KLEENE_VOICE_LANGUAGE=ru`): both the recognition and the speech
-/// are held to it, never guessed. `"voice_start"` (`KLEENE_VOICE_START`) is the word a request begins with.
+/// `"voice_language": "ru"` in the settings (or `KLEENE_VOICE_LANGUAGE=ru`), else Russian where the person's profile
+/// (`memory/human.md`) says it: both the recognition and the speech are held to it, never guessed. `"voice_start"` (`KLEENE_VOICE_START`) is the word a request begins with.
 pub fn voice(files: &[PathBuf]) -> crate::voice::Setup {
     let home = kleene_core::home().map_or_else(|| PathBuf::from("."), PathBuf::from);
     let dir = home.join(".cache/kleene/voice");
@@ -360,7 +360,7 @@ pub fn voice(files: &[PathBuf]) -> crate::voice::Setup {
         terms: std::fs::read_to_string(config_dir().join("terms.toml")).ok(),
         speed: variable("VOICE_SPEED").and_then(|s| s.trim().parse().ok()).unwrap_or(1.1),
         live: variable("VOICE_LIVE").and_then(|s| s.trim().parse().ok()).unwrap_or(0.0),
-        language: language(word("VOICE_LANGUAGE", "voice_language").as_deref()),
+        language: language(word("VOICE_LANGUAGE", "voice_language").or_else(profile_language).as_deref()),
         start: word("VOICE_START", "voice_start"),
         dir,
     }
@@ -374,20 +374,22 @@ pub fn language(given: Option<&str>) -> &'static str {
     }
 }
 
-/// Keeps the voice's language (`en`, `ru`) in the person's settings, for the next start.
-pub fn keep_voice_language(language: &str) -> Result<(), String> {
-    rewrite(&config_dir().join("settings.json"), false, |all| {
-        all.insert("voice_language".into(), language.into());
-    })
+/// The language the person's profile (what kleene keeps of who they are) says they speak, where it names Russian.
+fn profile_language() -> Option<String> {
+    let profile = std::fs::read_to_string(config_dir().join("memory/human.md")).ok()?.to_lowercase();
+    (profile.contains("russian") || profile.contains("русск")).then(|| "ru".to_string())
 }
 
-/// Keeps the word a request begins with in the person's settings, for the next start; none, kleene's own again.
-pub fn keep_voice_word(word: Option<&str>) -> Result<(), String> {
+/// Whether the person was asked about a key for the voice already.
+pub fn voice_key_asked() -> bool {
+    let root = std::env::current_dir().unwrap_or_default();
+    setting(&files(&root), "voice_key").is_some()
+}
+
+/// Keeps that the person was asked about a key for the voice, and what they said, in their settings.
+pub fn keep_voice_key(wanted: bool) -> Result<(), String> {
     rewrite(&config_dir().join("settings.json"), false, |all| {
-        all.remove("voice_start");
-        if let Some(word) = word {
-            all.insert("voice_start".into(), word.into());
-        }
+        all.insert("voice_key".into(), wanted.into());
     })
 }
 

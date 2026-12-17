@@ -42,9 +42,7 @@ command, with no first word; the keyboard answers it as well. The commands are u
 
 ## Your own word
 
-`/voice-words jarvis` sets the word in place of "kleene" (then "jarvis send" sends), `/voice-words` tells how to talk
-and `/voice-words default` brings kleene's own back. It is kept in `~/.config/kleene/settings.json`, where the word
-may also be a few words, and may have several spellings, parted by commas, for what the recognition makes of it:
+The word is set in `~/.config/kleene/settings.json`, where it may be a few words, and may have several spellings, parted by commas, for what the recognition makes of it:
 
 ```json
 { "voice_start": "джарвис, jarvis" }
@@ -56,10 +54,9 @@ dictate, so you can see how your word is written down. Say a word of several wor
 
 ## Its language
 
-The voice hears and speaks one language, English unless you choose Russian: `/voice-language ru` (and
-`/voice-language en` back) sets it at once, a voice that is on starts again in it, and the choice is kept in
-`~/.config/kleene/settings.json` as `"voice_language"` for the next start (`KLEENE_VOICE_LANGUAGE` sets it for
-one). The language is never guessed: the recognition is told it, so your speech is written down in it, the
+The voice hears and speaks one language, English unless the settings say Russian: `"voice_language": "ru"` in
+`~/.config/kleene/settings.json` (`KLEENE_VOICE_LANGUAGE` sets it for one start), or your profile
+(`~/.config/kleene/memory/human.md`) names Russian. The language is never guessed: the recognition is told it, so your speech is written down in it, the
 agent is asked to answer aloud in it, and the voice reads its own words (“Done.”, “Allow it?”) and the answer
 in it. English terms in Russian speech are written as the project has them: «обнови ридми и запушь в мейн» reaches
 the agent as «обнови README и запушь в main» ([your own terms](#your-own-terms)).

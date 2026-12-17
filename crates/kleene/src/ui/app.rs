@@ -9,7 +9,7 @@ use super::live::{Live, Target};
 use super::mentions;
 use super::picker::{self, Ask, ModelPicker, Outcome};
 use super::plan::Plan;
-use super::slash::{self, Parsed, VoiceWords};
+use super::slash::{self, Parsed};
 use super::tray;
 use crate::render::{self, Options};
 use crate::text::{Line, style};
@@ -129,6 +129,8 @@ pub struct App {
     voice_pick: Option<picker::Speaker>,
     /// The card that asks to fetch the voice's models, while it is open.
     voice_ask: Option<picker::Download>,
+    /// The card that offers a key for the voice, asked once.
+    voice_key: Option<picker::VoiceKey>,
     /// Whether a word typed in the wrong keyboard layout is turned as it is finished (`"layout_switch": true`).
     pub layout_switch: bool,
     /// How many characters were typed one after another just now (any other key or a paste starts it again).
@@ -222,6 +224,7 @@ impl App {
             picker: None,
             voice_pick: None,
             voice_ask: None,
+            voice_key: None,
             layout_switch: false,
             typed: 0,
             voice_status: None,
@@ -301,78 +304,6 @@ impl App {
         self.voice_setup.as_ref().map_or(Who::Human, |setup| setup.who)
     }
 
-    /// `/voice-language`: tells the voice's language, or sets it and keeps it for the next start; a voice that is
-    /// on starts again in it.
-    fn set_voice_language(&mut self, chosen: Option<&'static str>) -> Result<()> {
-        let name = |l: &str| if l == "ru" { "Russian" } else { "English" };
-        let Some(language) = chosen else {
-            let now = self.voice_setup.as_ref().map_or("en", |setup| setup.language);
-            return self
-                .say(&format!("The voice hears and speaks {} ({now}). /voice-language en|ru sets it.", name(now)));
-        };
-        if let Some(setup) = &mut self.voice_setup {
-            setup.language = language;
-        }
-        let kept = crate::settings::keep_voice_language(language)
-            .err()
-            .map(|e| format!(" (not kept for the next start: {e})"))
-            .unwrap_or_default();
-        // (A dictated request at work keeps the voice it was asked in: its answer and its questions are still said.
-        // The voice starts again in the new language when it is next turned on.)
-        if self.voice.is_some() && self.voice_turn {
-            return self.say(&format!(
-                "The voice speaks {} from its next start: /voice off and on once this request is done{kept}.",
-                name(language)
-            ));
-        }
-        self.say(&format!("The voice hears and speaks {} now{kept}.", name(language)))?;
-        if self.voice.take().is_some() {
-            self.start_voice();
-        }
-        Ok(())
-    }
-
-    /// How to talk to the voice: its word.
-    fn voice_words_said(&self) -> String {
-        let word = self.voice_setup.as_ref().map(|setup| setup.word().0);
-        let word = word.unwrap_or_else(|| voice::keywords::Keyword::new(None).0).shown;
-        format!("Say «{word}», then what to do, then «{word} send» to send it or «{word} don't send» to drop it.")
-    }
-
-    /// `/voice-words`: tells how to talk to the voice, or sets its word and keeps it for the next start; a voice that
-    /// is on starts again with it.
-    fn set_voice_words(&mut self, chosen: VoiceWords) -> Result<()> {
-        let word = match chosen {
-            VoiceWords::Tell => {
-                let how = self.voice_words_said();
-                return self.say(&format!("{how} /voice-words <word> sets it, /voice-words default resets it."));
-            }
-            VoiceWords::Own => None,
-            VoiceWords::Set(word) => Some(word),
-        };
-        let Some(setup) = &mut self.voice_setup else { return Ok(()) };
-        let new = voice::Setup { start: word.clone(), ..setup.clone() };
-        if let Some(wrong) = new.word().1 {
-            return self.say(&format!("Not changed: {wrong}."));
-        }
-        *setup = new;
-        let kept = crate::settings::keep_voice_word(word.as_deref())
-            .err()
-            .map(|e| format!(" (Not kept for the next start: {e}.)"))
-            .unwrap_or_default();
-        // (As with the language: a dictated request at work keeps the voice it was asked in.)
-        if self.voice.is_some() && self.voice_turn {
-            return self
-                .say(&format!("From the voice's next start, /voice off and on once this request is done.{kept}"));
-        }
-        let how = self.voice_words_said();
-        self.say(&format!("{how}{kept}"))?;
-        if self.voice.take().is_some() {
-            self.start_voice();
-        }
-        Ok(())
-    }
-
     /// The voice's language (`en`, `ru`): what it hears and says. The one it was started in while it is on (a new
     /// choice waits for its next start), else the one chosen.
     fn voice_language(&self) -> &'static str {
@@ -398,8 +329,15 @@ impl App {
             match message {
                 Heard::Ready => {
                     self.voice_status = None;
-                    let how = self.voice_words_said();
-                    self.say(&format!("Voice on. {how} /voice off turns it off."))?;
+                    let on = voice::talk::tr(
+                        self.voice_language(),
+                        "Голос включён. /voice off выключает его.",
+                        "Voice on. /voice off turns it off.",
+                    );
+                    self.say(on)?;
+                    if self.voice_key.is_none() && !crate::settings::voice_key_asked() {
+                        self.voice_key = Some(picker::VoiceKey::new(self.voice_language()));
+                    }
                 }
                 Heard::Log { kind, text } => match kind {
                     "heard" => self.print(&[Line::styled(format!("  🎙 {text}"), style::dim())])?,
@@ -823,7 +761,8 @@ impl App {
                 .as_ref()
                 .map(Ask::card)
                 .or_else(|| self.voice_pick.as_ref().map(Ask::card))
-                .or_else(|| self.voice_ask.as_ref().map(Ask::card)),
+                .or_else(|| self.voice_ask.as_ref().map(Ask::card))
+                .or_else(|| self.voice_key.as_ref().map(Ask::card)),
             person: here.and_then(|u| u.person.as_ref()).map(|(_, q)| q.as_str()),
             mode: self.mode,
             effort: here.and_then(|u| u.effort).unwrap_or(self.effort),
@@ -863,7 +802,13 @@ impl App {
     }
 
     fn say(&mut self, text: &str) -> Result<()> {
-        self.print(&[Line::styled(format!("  ⎿  {text}"), style::dim()), Line::default()])
+        let mut lines: Vec<Line> = text
+            .lines()
+            .enumerate()
+            .map(|(i, line)| Line::styled(format!("{}{line}", if i == 0 { "  ⎿  " } else { "     " }), style::dim()))
+            .collect();
+        lines.push(Line::default());
+        self.print(&lines)
     }
 
     fn flash(&mut self, text: &str) {
@@ -1045,6 +990,21 @@ impl App {
                     self.voice_ask = None;
                     return self.say("Nothing is downloaded, and the voice stays as it was: /voice asks again.");
                 }
+            }
+            return Ok(());
+        }
+        if let Some(card) = &mut self.voice_key {
+            match card.key(key) {
+                Outcome::Stay => {}
+                Outcome::Done(wanted) => {
+                    self.voice_key = None;
+                    let kept = crate::settings::keep_voice_key(wanted);
+                    if wanted {
+                        self.say(&voice::hotkey::setup(self.voice_language()))?;
+                    }
+                    return kept.or_else(|why| self.say(&format!("(Not kept for the next start: {why})")));
+                }
+                Outcome::Cancel => self.voice_key = None,
             }
             return Ok(());
         }
@@ -1613,8 +1573,6 @@ impl App {
                 };
                 return self.say(&format!("{text}{kept}"));
             }
-            Some(Parsed::VoiceLanguage(chosen)) => return self.set_voice_language(chosen),
-            Some(Parsed::VoiceWords(chosen)) => return self.set_voice_words(chosen),
             Some(Parsed::PickModel) => {
                 self.open_picker();
                 return Ok(());

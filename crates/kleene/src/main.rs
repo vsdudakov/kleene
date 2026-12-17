@@ -193,15 +193,15 @@ enum Action {
         )]
         what: String,
     },
-    /// The voice: put its template back, or say a text into a sound file
+    /// The voice: put its template back, say a text into a sound file, or press its key
     #[command(
         help_template = SUB_TEMPLATE,
-        override_usage = "kleene voice reset\n       kleene voice say <TEXT> [--out <FILE>]",
+        override_usage = "kleene voice reset\n       kleene voice key [cancel]\n       kleene voice say <TEXT> [--out <FILE>]",
         after_help = "  --out <FILE>  The sound file say writes [default: voice.wav]"
     )]
     Voice {
-        /// reset: put the voice's template back · say: speak TEXT into --out
-        #[arg(value_parser = ["reset", "say"], value_name = "reset|say", hide_possible_values = true)]
+        /// reset: put the voice's template back · say: speak TEXT into --out · key: begin a request or send it (key cancel: drop it)
+        #[arg(value_parser = ["reset", "say", "key"], value_name = "reset|say|key", hide_possible_values = true)]
         what: String,
         /// What to say
         text: Option<String>,
@@ -381,7 +381,13 @@ fn voice_command(what: &str, text: Option<&str>, out: &std::path::Path) -> Resul
             voice::say_to(&setup, text, out, &mut |said| println!("{said}")).map_err(anyhow::Error::msg)?;
             println!("{}", out.display());
         }
-        _ => anyhow::bail!("it is `kleene voice reset` or `kleene voice say \"a text\" [--out file.wav]`"),
+        ("key", None | Some("cancel")) => {
+            let setup = settings::voice(&settings::files(&std::env::current_dir()?));
+            println!("{}", voice::hotkey::press(&setup.dir, text.is_some()).map_err(anyhow::Error::msg)?);
+        }
+        _ => anyhow::bail!(
+            "it is `kleene voice reset`, `kleene voice key [cancel]` or `kleene voice say \"a text\" [--out file.wav]`"
+        ),
     }
     Ok(ExitCode::SUCCESS)
 }

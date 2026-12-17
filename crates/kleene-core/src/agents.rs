@@ -104,6 +104,7 @@ impl Agents {
         let listed = kind.map_or_else(|| task.to_string(), |kind| format!("({}) {task}", kind.name));
         let frontend = Arc::new(Tagged::new(0, Arc::clone(&self.frontend)));
         let id = self.adopt(&listed, stop.clone(), Arc::clone(&frontend), false);
+        self.frontend.emit(crate::events::Event::AgentStarted { agent: id, title: listed.clone() });
         let (agents, mut message) = (self.clone(), task.to_string());
         let kind = kind.cloned();
         std::thread::spawn(move || {

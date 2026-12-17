@@ -37,10 +37,10 @@ variable, a variable over the files.
 | `models` | A model's profile, by its name (below) | |
 | `layout_switch` | `true`: a word typed in the wrong keyboard layout (`ghbdtn`) is turned into the right one («привет») as you finish it, as Punto Switcher does; Ctrl+_ takes it back. Off unless set; Ctrl+T turns a word by hand either way | `/layout-switch [on\|off]`, `KLEENE_LAYOUT_SWITCH=1` |
 | `voice` | `"human"` or `"system"`: who speaks and hears when the [voice](voice.md) is on. Human unless chosen | `/voice human\|system` |
-| `voice_language` | `"ru"`: the [voice](voice.md) hears and speaks Russian. English unless set; never guessed from the speech | `/voice-language [en\|ru]`, `KLEENE_VOICE_LANGUAGE=ru` |
+| `voice_language` | `"ru"`: the [voice](voice.md) hears and speaks Russian. English unless set; never guessed from the speech | `KLEENE_VOICE_LANGUAGE=ru` |
 | `search` | Where the agent searches the web: `chrome` ([your own](browser.md#searching-the-web)), `brave`, `tavily`, the address of a SearXNG instance (its JSON format on), or `off`. Keys: `KLEENE_BRAVE_KEY`, `KLEENE_TAVILY_KEY`, or `"brave"`, `"tavily"` in `~/.config/kleene/keys.json`. Without it: `chrome` once `kleene browser install` was run, else there is no `web_search`. Read from your settings only, never a project's | `KLEENE_SEARCH` |
 | `browser_profile` | The Chrome profile kleene works in when several are connected and none is named, by its name in kleene's extension. Read from your settings only, never a project's | `KLEENE_BROWSER_PROFILE` |
-| `voice_start` | The word that begins a spoken request; said again with "send", it is sent ([voice](voice.md#your-own-word)). `kleene` («клини») unless set | `/voice-words <word>`, `KLEENE_VOICE_START` |
+| `voice_start` | The word that begins a spoken request; said again with "send", it is sent ([voice](voice.md#your-own-word)). `kleene` («клини») unless set | `KLEENE_VOICE_START` |
 | `update_check` | `false`: kleene does not ask, once a day, whether a newer version is out | `KLEENE_NO_UPDATE_CHECK=1` |
 
 A profile is for what a model's endpoint wants; an agent needs none.

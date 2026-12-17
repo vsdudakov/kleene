@@ -4,6 +4,13 @@ What changed for someone who uses kleene. Versions follow [semantic versioning](
 
 ## Unreleased
 
+- **A key in place of the voice's words**: `kleene voice key` begins a request in the kleene that listens and sends it
+  on the next press; `kleene voice key cancel` drops it. Bound to a system-wide shortcut it works whichever program is
+  in front; turning the voice on offers to set it up (on macOS the command is copied and Shortcuts opens).
+- **The voice has one command, `/voice`**: `/voice-language` and `/voice-words` are gone, the language comes from the
+  settings or your profile (English by default), and its texts no longer tell the words to say.
+- **A background agent is listed by its task**, not by its number.
+
 ## 1.0.17
 
 - **A tool call a local model writes as broken text no longer ends the turn** as if it were the answer: the model is
