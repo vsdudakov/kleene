@@ -23,6 +23,9 @@ Checked against the code on 2026-12-15.
   help (17 of 48 on a first try, 18 with the usual one); next, the pitch of the last stressed syllable raised in the
   sound itself.
 - [ ] Windows's own recognition for `/voice system`: Parakeet hears there now.
+- [ ] 1.0.18's macOS build is made on a Mac (`packaging/macos/release.sh`): GitHub's Apple-silicon runner never took
+  the release's own job (queued, then "not acquired" twice); the job was cancelled. The shortcuts panel's "? or esc
+  to close" is in main, not in 1.0.18.
 - [ ] The voice's keys (`/voice keys`, `voice_key_send`, `voice_key_drop`) tried by a person: macOS's press was never
   made in a test (no Accessibility), Windows's is tested in CI only by a posted message, Linux's presses are real
   (XTEST in Xvfb). Two kleene with the voice on at once: on macOS both hold the keys, which gets the press is unknown.
