@@ -21,19 +21,7 @@ each turn's files to go back to, and the tools of other programs over MCP. What 
 agents and flows, as files
 ([ADR 0016](https://github.com/vsdudakov/kleene/blob/main/docs/adr/0016-skills-agents-and-flows-of-ones-own.md)).
 
-<div class="kleene-term"><span class="k-accent">⎛ █ ▄▀ ⎞✱</span>  <span class="k-soft">kleene</span> <span class="k-dim">· claude:sonnet · auto</span>
-<span class="k-accent">⎜ █▀▄  ⎟</span>   <span class="k-dim">~/projects/shop</span>
-<span class="k-accent">⎝ ▀  ▀ ⎠</span>
-
-<span class="k-user">› the total is wrong when a quantity is more than one</span>
-
-<span class="k-accent">●</span> Shell  <span class="k-dim">cargo test -q pricing</span>   <span class="k-warn">fails, as reported</span>
-<span class="k-accent">●</span> Read   <span class="k-dim">crates/domain/src/pricing.rs</span>
-<span class="k-accent">●</span> Edit   <span class="k-dim">crates/domain/src/pricing.rs</span>
-<span class="k-accent">●</span> Shell  <span class="k-dim">cargo test --workspace</span>   <span class="k-ok">passes</span>
-
-  The total summed prices without multiplying by quantity. Fixed in
-  <span class="k-soft">pricing.rs</span>; the failing test passes, and so does the rest.</div>
+![kleene: Claude Code fixes a bug and runs the tests, then /model codex, and Codex commits the fix in the same conversation](assets/demo.gif)
 
 ## What it is
 

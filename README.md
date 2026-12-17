@@ -9,20 +9,7 @@
 It picks the model and effort each request needs, works in **your own Chrome**, runs **skills, agents and
 state-machine flows of your own**, listens and speaks, and has tools for **3D artists**.
 
-```text
-⎛ █ ▄▀ ⎞✱  kleene · claude:opus · ~/projects/shop
-⎜ █▀▄  ⎟
-⎝ ▀  ▀ ⎠
-
-› the checkout total is wrong when a quantity is more than one; check it in the app
-
-● Shell       npm test -- pricing                       fails, as reported
-● Edit        src/domain/pricing.ts
-● Shell       npm test                                  passes
-● browser     open localhost:3000/cart · click "Checkout" · screenshot
-  Fixed: the total summed prices without the quantity. Tests pass, and the cart in your Chrome
-  shows 3 × $12.00 = $36.00.
-```
+![kleene: Claude Code fixes a bug and runs the tests, then /model codex, and Codex commits the fix in the same conversation](docs/assets/demo.gif)
 
 📖 **[Documentation](https://vsdudakov.github.io/kleene/)** ·
 ⬇️ **[Download](https://github.com/vsdudakov/kleene/releases/latest)** ·
