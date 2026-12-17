@@ -335,52 +335,89 @@ impl Download {
     }
 }
 
-/// A key to talk by, in place of the voice's word: whether to set it up now (asked once, when the voice is on).
-pub struct VoiceKey {
-    lang: &'static str,
-    selected: usize,
+/// The voice's two keys, typed one after the other (`ctrl+alt+k`); an empty one is kleene's own. The answer is the
+/// two as typed.
+pub struct VoiceKeys {
+    send: String,
+    drop: String,
+    /// Whether the key that drops is being asked.
+    dropping: bool,
+    problem: Option<String>,
 }
 
-impl VoiceKey {
-    pub fn new(lang: &'static str) -> VoiceKey {
-        VoiceKey { lang, selected: 0 }
+impl VoiceKeys {
+    pub fn new(send: Option<&str>, drop: Option<&str>) -> VoiceKeys {
+        VoiceKeys {
+            send: send.unwrap_or_default().into(),
+            drop: drop.unwrap_or_default().into(),
+            dropping: false,
+            problem: None,
+        }
+    }
+
+    fn text(&mut self) -> &mut String {
+        if self.dropping { &mut self.drop } else { &mut self.send }
     }
 }
 
-impl Ask for VoiceKey {
-    type Answer = bool;
+impl Ask for VoiceKeys {
+    type Answer = (String, String);
 
     fn card(&self) -> Card {
-        let tr = |ru, en| crate::voice::talk::tr(self.lang, ru, en);
+        let (own, label, text) = if self.dropping {
+            ("Ctrl+Alt+Esc", "Drops a request", &self.drop)
+        } else {
+            ("Ctrl+Alt+Space", "Begins and sends a request", &self.send)
+        };
         Card {
-            title: tr("Настроить клавишу для голоса?", "Set up a key for the voice?").into(),
-            subtitle: tr(
-                "Одно нажатие начинает запись, второе отправляет; работает в любом приложении",
-                "One press begins, the next sends; it works in any application",
-            )
-            .into(),
-            choices: vec![
-                Choice::new(tr("Да, показать как", "Yes, show me how"), ""),
-                Choice::new(tr("Нет", "No"), ""),
-            ],
-            selected: self.selected,
-            keys: tr("↑↓ выбор · ⏎ подтвердить · y да · n или esc нет", "↑↓ choose · ⏎ confirm · y yes · n or esc no")
-                .into(),
+            title: "Keys of the voice".into(),
+            subtitle: if self.dropping { "2 of 2" } else { "1 of 2" }.into(),
+            body: vec![Line::styled(
+                "Ctrl, Alt (Option), Shift, Cmd (Win, Super) and a key: a letter, a digit, space, esc, enter, tab, f1 to f12.",
+                style::dim(),
+            )],
+            field: Some(Field {
+                label: label.into(),
+                text: text.clone(),
+                secret: false,
+                placeholder: format!("⏎ keeps {own}, or type as ctrl+alt+k"),
+            }),
+            problem: self.problem.clone(),
+            keys: if self.dropping { "⏎ save · esc back" } else { "⏎ next · esc cancel" }.into(),
             ..Card::default()
         }
     }
 
-    fn key(&mut self, key: KeyEvent) -> Outcome<bool> {
-        if arrows(&key, &mut self.selected, 2) {
-            return Outcome::Stay;
+    fn key(&mut self, key: KeyEvent) -> Outcome<(String, String)> {
+        match key.code {
+            KeyCode::Esc if self.dropping => self.dropping = false,
+            KeyCode::Esc => return Outcome::Cancel,
+            _ if ctrl(&key, 'c') => return Outcome::Cancel,
+            KeyCode::Backspace => {
+                self.text().pop();
+            }
+            _ if ctrl(&key, 'u') => self.text().clear(),
+            KeyCode::Enter if !self.dropping => self.dropping = true,
+            KeyCode::Enter => {
+                let given = |text: &str| Some(text.trim()).filter(|t| !t.is_empty()).map(str::to_string);
+                let (send, drop) = (given(&self.send), given(&self.drop));
+                if let (_, Some(wrong)) = crate::voice::hotkey::combos(send.as_deref(), drop.as_deref()) {
+                    self.problem = Some(wrong);
+                } else {
+                    return Outcome::Done((send.unwrap_or_default(), drop.unwrap_or_default()));
+                }
+            }
+            _ => {
+                if let Some(c) = typed(&key) {
+                    self.text().push(c);
+                }
+            }
         }
-        match (key.code, typed(&key)) {
-            (KeyCode::Enter, _) => Outcome::Done(self.selected == 0),
-            (_, Some('y' | 'Y' | 'д' | 'Д' | '1')) => Outcome::Done(true),
-            (KeyCode::Esc, _) | (_, Some('n' | 'N' | 'н' | 'Н' | '2')) => Outcome::Done(false),
-            _ if ctrl(&key, 'c') => Outcome::Done(false),
-            _ => Outcome::Stay,
-        }
+        Outcome::Stay
+    }
+
+    fn paste(&mut self, text: &str) {
+        self.text().push_str(text.trim());
     }
 }
 
@@ -847,6 +884,24 @@ mod tests {
 
     fn press(code: KeyCode) -> KeyEvent {
         KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    #[test]
+    fn the_voice_keys_are_typed_one_then_the_other_and_a_wrong_one_is_said() {
+        let mut card = VoiceKeys::new(None, None);
+        for c in "ctrl+alt+k".chars() {
+            card.key(press(KeyCode::Char(c)));
+        }
+        assert_eq!(card.key(press(KeyCode::Enter)), Outcome::Stay);
+        assert_eq!(card.card().subtitle, "2 of 2");
+        for c in "hyper+x".chars() {
+            card.key(press(KeyCode::Char(c)));
+        }
+        assert_eq!(card.key(press(KeyCode::Enter)), Outcome::Stay);
+        assert!(card.card().problem.unwrap().contains("hyper"));
+        card.key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
+        // (Empty: kleene's own.)
+        assert_eq!(card.key(press(KeyCode::Enter)), Outcome::Done(("ctrl+alt+k".into(), String::new())));
     }
 
     fn type_in<A: Ask>(card: &mut A, text: &str)

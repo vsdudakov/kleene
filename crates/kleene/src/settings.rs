@@ -340,7 +340,9 @@ fn rewrite(
 /// (`~/.config/kleene/voice.json`, or the one `KLEENE_VOICE` names), at `KLEENE_VOICE_SPEED` (0.5 to 2,
 /// 1.1 unless said) and as lively as `KLEENE_VOICE_LIVE` (0 to 1). The language spoken and said, `en` unless
 /// `"voice_language": "ru"` in the settings (or `KLEENE_VOICE_LANGUAGE=ru`), else Russian where the person's profile
-/// (`memory/human.md`) says it: both the recognition and the speech are held to it, never guessed. `"voice_start"` (`KLEENE_VOICE_START`) is the word a request begins with.
+/// (`memory/human.md`) says it: both the recognition and the speech are held to it, never guessed. `"voice_start"` (`KLEENE_VOICE_START`) is the word a request begins with;
+/// `"voice_key_send"` and `"voice_key_drop"` (`KLEENE_VOICE_KEY_SEND`, `KLEENE_VOICE_KEY_DROP`) the keys that begin and
+/// send a request and drop it (`"ctrl+alt+k"`).
 pub fn voice(files: &[PathBuf]) -> crate::voice::Setup {
     let home = kleene_core::home().map_or_else(|| PathBuf::from("."), PathBuf::from);
     let dir = home.join(".cache/kleene/voice");
@@ -362,6 +364,7 @@ pub fn voice(files: &[PathBuf]) -> crate::voice::Setup {
         live: variable("VOICE_LIVE").and_then(|s| s.trim().parse().ok()).unwrap_or(0.0),
         language: language(word("VOICE_LANGUAGE", "voice_language").or_else(profile_language).as_deref()),
         start: word("VOICE_START", "voice_start"),
+        keys: (word("VOICE_KEY_SEND", "voice_key_send"), word("VOICE_KEY_DROP", "voice_key_drop")),
         dir,
     }
 }
@@ -380,23 +383,22 @@ fn profile_language() -> Option<String> {
     (profile.contains("russian") || profile.contains("русск")).then(|| "ru".to_string())
 }
 
-/// Whether the person was asked about a key for the voice already.
-pub fn voice_key_asked() -> bool {
-    let root = std::env::current_dir().unwrap_or_default();
-    setting(&files(&root), "voice_key").is_some()
-}
-
-/// Keeps that the person was asked about a key for the voice, and what they said, in their settings.
-pub fn keep_voice_key(wanted: bool) -> Result<(), String> {
-    rewrite(&config_dir().join("settings.json"), false, |all| {
-        all.insert("voice_key".into(), wanted.into());
-    })
-}
-
 /// Keeps who speaks in the person's settings, for the next start.
 pub fn keep_voice(who: crate::voice::Who) -> Result<(), String> {
     rewrite(&config_dir().join("settings.json"), false, |all| {
         all.insert("voice".into(), who.name().into());
+    })
+}
+
+/// Keeps the voice's two keys in the person's settings, for the next start; one that is empty is kleene's own again.
+pub fn keep_voice_keys(send: &str, drop: &str) -> Result<(), String> {
+    rewrite(&config_dir().join("settings.json"), false, |all| {
+        for (name, key) in [("voice_key_send", send), ("voice_key_drop", drop)] {
+            all.remove(name);
+            if !key.is_empty() {
+                all.insert(name.into(), key.into());
+            }
+        }
     })
 }
 

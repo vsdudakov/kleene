@@ -270,6 +270,8 @@ impl Mouth {
 
 /// Said when the microphone's app is gone (it is the speakers too): by the system itself.
 pub fn last_words(text: &str, lang: &str) {
+    #[cfg(windows)]
+    let _ = lang;
     #[cfg(target_os = "macos")]
     let mut cmd = {
         let mut cmd = Command::new("say");

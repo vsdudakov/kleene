@@ -4,9 +4,10 @@ What changed for someone who uses kleene. Versions follow [semantic versioning](
 
 ## Unreleased
 
-- **A key in place of the voice's words**: `kleene voice key` begins a request in the kleene that listens and sends it
-  on the next press; `kleene voice key cancel` drops it. Bound to a system-wide shortcut it works whichever program is
-  in front; turning the voice on offers to set it up (on macOS the command is copied and Shortcuts opens).
+- **A key in place of the voice's words**: while the voice is on, Ctrl+Alt+Space (Control+Option+Space on macOS)
+  begins a request and sends it, and Ctrl+Alt+Esc drops it, whichever program is in front, with nothing to set up, on
+  macOS, Windows and Linux under X11. `/voice keys` (or `"voice_key_send"` and `"voice_key_drop"` in the settings) chooses other keys.
+  Under Wayland `kleene voice key` (and `kleene voice key cancel`) does the same from a shortcut of the desktop's.
 - **The voice has one command, `/voice`**: `/voice-language` and `/voice-words` are gone, the language comes from the
   settings or your profile (English by default), and its texts no longer tell the words to say.
 - **A background agent is listed by its task**, not by its number.

@@ -89,59 +89,160 @@ fn knock(port: u16, what: &[u8]) -> bool {
         && socket.recv_from(&mut buf).is_ok_and(|(n, _)| &buf[..n] == ANSWER)
 }
 
-/// How to bind the key to a shortcut of the system, which works whichever program is in front.
-pub fn setup(lang: &str) -> String {
-    let tr = |ru, en| super::talk::tr(lang, ru, en);
-    let command = std::env::current_exe().map_or_else(|_| "kleene".into(), |p| p.display().to_string());
-    let steps = if cfg!(target_os = "macos") {
-        tr(
-            "Приложение «Команды»: новая команда, действие «Выполнить shell-скрипт» с этой командой; в её свойствах \
-             (кнопка i) «Добавить сочетание клавиш» и нажмите клавиши (не Cmd+F5: она занята VoiceOver).",
-            "Shortcuts app: New Shortcut, add \"Run Shell Script\" with this command; in its Details (the i button) \
-             choose \"Add Keyboard Shortcut\" and press the keys (not Cmd+F5: macOS has it for VoiceOver).",
-        )
-    } else if cfg!(windows) {
-        tr(
-            "Сделайте ярлык (.lnk) на эту команду в папке меню «Пуск», откройте его свойства и впишите клавиши в поле \
-             «Быстрый вызов».",
-            "Make a shortcut (.lnk) to this command in the Start menu folder, open its Properties and put the keys in \
-             \"Shortcut key\".",
-        )
-    } else {
-        tr(
-            "Настройки, Клавиатура, Свои сочетания (GNOME или KDE): добавьте эту команду и нажмите клавиши. В Wayland \
-             глобальны только сочетания самого рабочего стола.",
-            "Settings, Keyboard, Custom Shortcuts (GNOME or KDE): add this command and press the keys. Under Wayland \
-             only the desktop's own shortcuts are global.",
-        )
-    };
-    let opened = open_shortcuts(&format!("{command} voice key"));
-    let cancel = tr(
-        "Вторая клавиша (по желанию) сбрасывает запись, ничего не отправляя:",
-        "A second key (optional) drops the recording and sends nothing:",
-    );
-    format!(
-        "{}\n  {command} voice key\n\n{steps}{opened}\n\n{cancel}\n  {command} voice key cancel",
-        tr("Повесьте на клавишу команду:", "Bind this command to a key:")
-    )
+/// The keys themselves, global, while the voice is on, whichever program is in front, with nothing to set up: the first
+/// ([`NAMES`]) begins a request or sends it, the second drops it. Each system's own, which needs no permission:
+/// Carbon's hot keys on macOS, the X server's grabs on Linux, `RegisterHotKey` on Windows. `Keys::start(dir, to)`
+/// sends each press to `to` as a [`Msg::Key`] until the `Keys` is dropped.
+#[cfg(target_os = "macos")]
+#[path = "keys_mac.rs"]
+mod keys;
+#[cfg(target_os = "linux")]
+#[path = "keys_x11.rs"]
+mod keys;
+#[cfg(windows)]
+#[path = "keys_windows.rs"]
+mod keys;
+pub use keys::Keys;
+
+/// A key with what is held with it: `ctrl+alt+space`, `cmd+shift+k`, `f9`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools)]
+pub struct Combo {
+    pub ctrl: bool,
+    /// Alt, Option on macOS.
+    pub alt: bool,
+    pub shift: bool,
+    /// Cmd on macOS, the Windows key, Super on Linux.
+    pub meta: bool,
+    pub key: Key,
 }
 
-/// On macOS: puts the command on the clipboard and opens the Shortcuts app, so that it is only pasted; says so.
-fn open_shortcuts(command: &str) -> String {
-    use std::io::Write;
-    use std::process::{Command, Stdio};
-    if !cfg!(target_os = "macos") {
-        return String::new();
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Key {
+    /// A letter (`a` to `z`) or a digit.
+    Char(char),
+    Space,
+    Escape,
+    Enter,
+    Tab,
+    /// F1 to F12.
+    F(u8),
+}
+
+impl Combo {
+    /// From the settings: the names joined by `+`, in any case and order (`Ctrl+Alt+Space`). A key held alone would be
+    /// taken from what the person types: a letter, a digit, Space, Enter or Tab needs Ctrl, Alt or Cmd with it.
+    pub fn parse(text: &str) -> Result<Combo, String> {
+        let wrong = |why: &str| format!("the key «{text}»: {why}");
+        let mut combo = Combo { ctrl: false, alt: false, shift: false, meta: false, key: Key::Space };
+        let mut key = None;
+        for name in text.split('+').map(|n| n.trim().to_lowercase()) {
+            let named = match name.as_str() {
+                "ctrl" | "control" => {
+                    combo.ctrl = true;
+                    continue;
+                }
+                "alt" | "option" | "opt" => {
+                    combo.alt = true;
+                    continue;
+                }
+                "shift" => {
+                    combo.shift = true;
+                    continue;
+                }
+                "cmd" | "command" | "meta" | "super" | "win" => {
+                    combo.meta = true;
+                    continue;
+                }
+                "space" => Key::Space,
+                "esc" | "escape" => Key::Escape,
+                "enter" | "return" => Key::Enter,
+                "tab" => Key::Tab,
+                n if n.len() == 1 && n.chars().all(|c| c.is_ascii_alphanumeric()) => {
+                    Key::Char(n.chars().next().unwrap_or_default())
+                }
+                n => match n.strip_prefix('f').and_then(|f| f.parse::<u8>().ok()) {
+                    Some(f @ 1..=12) => Key::F(f),
+                    _ => return Err(wrong(&format!("no key is called «{name}»"))),
+                },
+            };
+            if key.replace(named).is_some() {
+                return Err(wrong("one key, with Ctrl, Alt, Shift or Cmd"));
+            }
+        }
+        combo.key = key.ok_or_else(|| wrong("no key besides Ctrl, Alt, Shift or Cmd"))?;
+        if !(matches!(combo.key, Key::F(_)) || combo.ctrl || combo.alt || combo.meta) {
+            return Err(wrong("it needs Ctrl, Alt or Cmd, else it is taken from what is typed"));
+        }
+        Ok(combo)
     }
-    let copied = Command::new("pbcopy").stdin(Stdio::piped()).spawn().is_ok_and(|mut child| {
-        let wrote = child.stdin.take().is_some_and(|mut stdin| stdin.write_all(command.as_bytes()).is_ok());
-        wrote && child.wait().is_ok_and(|s| s.success())
-    });
-    let opened = Command::new("open").args(["-a", "Shortcuts"]).status().is_ok_and(|s| s.success());
-    match (copied, opened) {
-        (true, true) => "\n\nThe command is on the clipboard and the Shortcuts app is open: paste it (Cmd+V).".into(),
-        (true, false) => "\n\nThe command is on the clipboard: paste it (Cmd+V).".into(),
-        _ => String::new(),
+
+    /// As kleene's program of keys on macOS takes it: `ctrl+alt+space`.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub fn spec(&self) -> String {
+        let held = [(self.ctrl, "ctrl+"), (self.alt, "alt+"), (self.shift, "shift+"), (self.meta, "meta+")];
+        let held: String = held.iter().filter(|(on, _)| *on).map(|(_, name)| *name).collect();
+        let key = match self.key {
+            Key::Char(c) => c.to_string(),
+            Key::Space => "space".into(),
+            Key::Escape => "escape".into(),
+            Key::Enter => "enter".into(),
+            Key::Tab => "tab".into(),
+            Key::F(n) => format!("f{n}"),
+        };
+        held + &key
+    }
+}
+
+/// As this system names it: `Control+Option+Space` on macOS, `Ctrl+Alt+Space` elsewhere.
+impl std::fmt::Display for Combo {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        let mac = cfg!(target_os = "macos");
+        let held = [
+            (self.ctrl, if mac { "Control" } else { "Ctrl" }),
+            (self.alt, if mac { "Option" } else { "Alt" }),
+            (self.shift, "Shift"),
+            (
+                self.meta,
+                if mac {
+                    "Cmd"
+                } else if cfg!(windows) {
+                    "Win"
+                } else {
+                    "Super"
+                },
+            ),
+        ];
+        for (_, name) in held.iter().filter(|(on, _)| *on) {
+            write!(f, "{name}+")?;
+        }
+        match self.key {
+            Key::Char(c) => write!(f, "{}", c.to_ascii_uppercase()),
+            Key::Space => write!(f, "Space"),
+            Key::Escape => write!(f, "Esc"),
+            Key::Enter => write!(f, "Enter"),
+            Key::Tab => write!(f, "Tab"),
+            Key::F(n) => write!(f, "F{n}"),
+        }
+    }
+}
+
+/// The voice's two keys, the one that begins and sends and the one that drops, as the settings have them
+/// (`"voice_key_send"`, `"voice_key_drop"`), else Ctrl+Alt+Space and Ctrl+Alt+Esc (Control+Option on macOS); and what
+/// is wrong in the settings, said: kleene's own two are then taken.
+pub fn combos(send: Option<&str>, drop: Option<&str>) -> ([Combo; 2], Option<String>) {
+    let own = || {
+        let own = |text| Combo::parse(text).unwrap_or_else(|_| unreachable!("kleene's own keys are keys"));
+        [own("ctrl+alt+space"), own("ctrl+alt+escape")]
+    };
+    let [own_send, own_drop] = own();
+    let given = |text: Option<&str>, own: Combo| text.map_or(Ok(own), Combo::parse);
+    match (given(send, own_send), given(drop, own_drop)) {
+        (Ok(send), Ok(drop)) if send == drop => {
+            (own(), Some(format!("the voice's keys: both are {send}; kleene's own are taken")))
+        }
+        (Ok(send), Ok(drop)) => ([send, drop], None),
+        (Err(why), _) | (_, Err(why)) => (own(), Some(format!("the voice's keys: {why}; kleene's own are taken"))),
     }
 }
 
@@ -149,6 +250,37 @@ fn open_shortcuts(command: &str) -> String {
 mod tests {
     use super::*;
     use std::sync::mpsc;
+
+    #[test]
+    fn a_key_is_read_in_any_case_and_order_and_a_wrong_one_says_why() {
+        let combo = Combo::parse(" Alt + CTRL + k ").unwrap();
+        assert_eq!(combo, Combo { ctrl: true, alt: true, shift: false, meta: false, key: Key::Char('k') });
+        assert_eq!(combo.spec(), "ctrl+alt+k");
+        let mac = cfg!(target_os = "macos");
+        assert_eq!(combo.to_string(), if mac { "Control+Option+K" } else { "Ctrl+Alt+K" });
+        assert_eq!(Combo::parse("cmd+shift+f9").unwrap().spec(), "shift+meta+f9");
+        assert_eq!(Combo::parse("option+esc").unwrap().key, Key::Escape);
+        // (An F key may be alone; a key that types may not, nor two keys, nor none, nor one unknown.)
+        assert!(Combo::parse("f5").is_ok());
+        assert!(Combo::parse("shift+k").unwrap_err().contains("needs Ctrl, Alt or Cmd"));
+        assert!(Combo::parse("space").is_err());
+        assert!(Combo::parse("ctrl+a+b").unwrap_err().contains("one key"));
+        assert!(Combo::parse("ctrl+alt").unwrap_err().contains("no key"));
+        assert!(Combo::parse("ctrl+f13").unwrap_err().contains("no key is called «f13»"));
+    }
+
+    #[test]
+    fn the_settings_give_the_keys_else_kleene_s_own_are_taken_and_why_is_said() {
+        let own = |send: &str, drop: &str| [Combo::parse(send).unwrap(), Combo::parse(drop).unwrap()];
+        assert_eq!(combos(None, None), (own("ctrl+alt+space", "ctrl+alt+esc"), None));
+        assert_eq!(combos(Some("ctrl+alt+k"), None), (own("ctrl+alt+k", "ctrl+alt+esc"), None));
+        let (keys, wrong) = combos(Some("ctrl+alt+k"), Some("hyper+k"));
+        assert_eq!(keys, own("ctrl+alt+space", "ctrl+alt+esc"));
+        assert!(wrong.unwrap().contains("no key is called «hyper»"));
+        let (keys, wrong) = combos(Some("ctrl+alt+k"), Some("alt+ctrl+K"));
+        assert_eq!(keys, own("ctrl+alt+space", "ctrl+alt+esc"));
+        assert!(wrong.unwrap().contains("both are"));
+    }
 
     #[test]
     fn the_key_reaches_the_voice_that_listens_and_a_closed_one_is_cleaned_up() {

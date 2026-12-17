@@ -3,20 +3,50 @@
 <head>
 <meta charset="utf-8">
 <style>
-  body { font: 13px system-ui, sans-serif; margin: 12px; width: 260px; color: #1d2b24; }
-  h1 { font-size: 14px; margin: 0 0 8px; }
-  .on { color: #2f6f4e; } .off { color: #8a5a00; }
-  code { background: #f1f3f2; padding: 1px 4px; border-radius: 3px; }
-  p { margin: 6px 0; line-height: 1.4; }
-  input { font: inherit; width: 100%; box-sizing: border-box; margin-top: 4px; padding: 4px 6px; }
+  :root {
+    --bg: #ffffff; --panel: #f5f7f6; --line: #e2e7e4; --text: #17211c; --muted: #66736c;
+    --accent: #1f9e8f; --accent-soft: #e3f4f1; --warn: #a76a00; --warn-soft: #fbf1df;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #1b1f1d; --panel: #242a27; --line: #333b37; --text: #e8eeeb; --muted: #97a39d;
+      --accent: #4fd1c0; --accent-soft: #1d3a36; --warn: #f0b24a; --warn-soft: #3a2f1c;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { font: 13px/1.45 system-ui, -apple-system, sans-serif; margin: 0; width: 300px; background: var(--bg); color: var(--text); }
+  header { display: flex; align-items: center; gap: 10px; padding: 14px 16px; border-bottom: 1px solid var(--line); }
+  header img { width: 28px; height: 28px; border-radius: 7px; }
+  header h1 { font-size: 15px; font-weight: 650; margin: 0; flex: 1; letter-spacing: .2px; }
+  .pill { display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px; border-radius: 999px; font-size: 12px; font-weight: 550; }
+  .pill::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+  .pill.on { color: var(--accent); background: var(--accent-soft); }
+  .pill.off { color: var(--warn); background: var(--warn-soft); }
+  main { padding: 14px 16px 16px; display: grid; gap: 14px; }
+  #state { margin: 0; color: var(--muted); }
+  label { display: block; font-weight: 600; margin-bottom: 6px; }
+  input { font: inherit; width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--text); outline: none; transition: border-color .15s, box-shadow .15s; }
+  input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+  .hint { margin: 6px 0 0; font-size: 12px; color: var(--muted); }
+  .note { margin: 0; padding: 10px 12px; border-radius: 8px; background: var(--panel); color: var(--muted); font-size: 12px; }
+  .tag { display: inline-block; padding: 0 7px; border-radius: 5px; background: #0fb5c9; color: #fff; font-weight: 600; }
 </style>
 </head>
 <body>
-<h1>kleene</h1>
-<p id="state">…</p>
-<p><label>This profile's name, for kleene
-<input id="profile" maxlength="40" placeholder="work, personal…" autocomplete="off" spellcheck="false"></label></p>
-<p>kleene works only in its own cyan <b>kleene</b> tab group; your other tabs are never read.</p>
+<header>
+  <img src="icon-48.png" alt="">
+  <h1>kleene</h1>
+  <span id="pill" class="pill off">…</span>
+</header>
+<main>
+  <p id="state">…</p>
+  <div>
+    <label for="profile">Profile name</label>
+    <input id="profile" maxlength="40" placeholder="work, personal…" autocomplete="off" spellcheck="false">
+    <p class="hint">How kleene tells this Chrome profile from your others.</p>
+  </div>
+  <p class="note">kleene works only in its own <span class="tag">kleene</span> tab group; your other tabs are never read.</p>
+</main>
 <script src="popup.js"></script>
 </body>
 </html>

@@ -100,6 +100,8 @@ pub struct Setup {
     pub language: &'static str,
     /// The word that begins a request, as the person has it in the settings.
     pub start: Option<String>,
+    /// The keys that begin and send a request, and drop it, as the person has them in the settings: [`hotkey::combos`].
+    pub keys: (Option<String>, Option<String>),
 }
 
 impl Setup {
@@ -487,6 +489,15 @@ fn work(
         return Ok(());
     }
     let _door = hotkey::Door::open(&setup.dir, own.clone())
+        .map_err(|text| {
+            let _ = say.send(Heard::Log { kind: "error", text });
+        })
+        .ok();
+    let (keys, wrong) = hotkey::combos(setup.keys.0.as_deref(), setup.keys.1.as_deref());
+    if let Some(text) = wrong {
+        let _ = say.send(Heard::Log { kind: "error", text });
+    }
+    let _keys = hotkey::Keys::start(&setup.dir, &keys, own.clone())
         .map_err(|text| {
             let _ = say.send(Heard::Log { kind: "error", text });
         })
