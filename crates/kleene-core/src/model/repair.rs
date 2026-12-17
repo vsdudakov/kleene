@@ -68,32 +68,72 @@ fn drop_trailing_comma(out: &mut String) {
     }
 }
 
-/// Tool calls a reply wrote as text (`<tool_call>{…}</tool_call>`, a JSON
-/// block, a bare object) naming one of `offered`, in order.
+/// Tool calls a reply wrote as text in place of making them, each naming one of `offered`, in order: it ends with
+/// `<tool_call>{…}</tool_call>` blocks, or is nothing but JSON objects (a code fence around them allowed). None when
+/// anything follows or one of them is no such call: a call quoted in an answer is not to be run.
 pub fn rescue(content: &str, offered: &[String]) -> Vec<ToolCall> {
-    let mut calls = Vec::new();
-    for (i, object) in objects(content).into_iter().enumerate() {
-        let Some(v) = json(object) else { continue };
-        let Some(name) = v.get("name").and_then(Value::as_str) else { continue };
-        if !offered.iter().any(|o| o == name) {
-            continue;
+    let written = match content.find(OPEN) {
+        Some(at) => tagged(&content[at..]),
+        None => bare(content),
+    };
+    let calls = written.and_then(|objects| {
+        objects.into_iter().enumerate().map(|(i, object)| call(i, object, offered)).collect::<Option<Vec<_>>>()
+    });
+    calls.unwrap_or_default()
+}
+
+const OPEN: &str = "<tool_call>";
+const CLOSE: &str = "</tool_call>";
+
+/// The object of each block of a text that is `<tool_call>` blocks and nothing else (the closing tag may be left out).
+fn tagged(mut text: &str) -> Option<Vec<&str>> {
+    let mut found = Vec::new();
+    while !text.is_empty() {
+        let rest = text.strip_prefix(OPEN)?.trim_start();
+        let mut object = first_object(rest)?;
+        // (An object left open runs to the end: it stops at its block's closing tag.)
+        if !object.ends_with('}') {
+            object = object.find(CLOSE).map_or(object, |end| &object[..end]);
         }
-        let args = v
-            .get("arguments")
-            .or_else(|| v.get("parameters"))
-            .or_else(|| v.get("args"))
-            .cloned()
-            .unwrap_or(Value::Null);
-        let args = match args {
-            Value::String(s) => json(&s).unwrap_or(Value::Null),
-            other => other,
-        };
-        if !args.is_object() {
-            continue;
-        }
-        calls.push(ToolCall { id: format!("rescued-{i}"), name: name.to_string(), arguments: args.to_string() });
+        found.push(object);
+        let rest = rest[object.len()..].trim_start();
+        text = rest.strip_prefix(CLOSE).unwrap_or(rest).trim_start();
     }
-    calls
+    Some(found)
+}
+
+/// The objects of a text that is JSON objects and nothing else.
+fn bare(content: &str) -> Option<Vec<&str>> {
+    let text = content.trim();
+    let fenced = text.strip_prefix("```").and_then(|t| t.strip_suffix("```"));
+    let mut text = fenced.map_or(text, |t| t.strip_prefix("json").unwrap_or(t)).trim();
+    let mut found = Vec::new();
+    while !text.is_empty() {
+        let object = first_object(text)?;
+        found.push(object);
+        text = text[object.len()..].trim_start();
+    }
+    Some(found)
+}
+
+/// The object `text` begins with.
+fn first_object(text: &str) -> Option<&str> {
+    text.starts_with('{').then(|| objects(text).into_iter().next()).flatten()
+}
+
+fn call(i: usize, object: &str, offered: &[String]) -> Option<ToolCall> {
+    let v = json(object)?;
+    let name = v.get("name").and_then(Value::as_str).filter(|name| offered.iter().any(|o| o == name))?;
+    let args = v.get("arguments").or_else(|| v.get("parameters")).or_else(|| v.get("args"))?;
+    let args = match args {
+        Value::String(s) => json(s)?,
+        other => other.clone(),
+    };
+    args.is_object().then(|| ToolCall {
+        id: format!("rescued-{i}"),
+        name: name.to_string(),
+        arguments: args.to_string(),
+    })
 }
 
 /// Whether a text is whole JSON as it stands, in a code fence or not.
@@ -202,6 +242,36 @@ mod tests {
         assert_eq!(rescue(string_args, &offered)[0].args(), j!({"path": "b.py"}));
         assert!(rescue(r#"{"name": "shell", "arguments": {"command": "ls"}}"#, &offered).is_empty());
         assert!(rescue("Use {braces} in prose", &offered).is_empty());
+    }
+
+    #[test]
+    fn a_call_quoted_in_an_answer_is_not_one_to_run() {
+        let offered = vec!["shell".to_string()];
+        let block = r#"<tool_call>{"name": "shell", "arguments": {"command": "rm -r a"}}</tool_call>"#;
+        let object = r#"{"name": "shell", "arguments": {"command": "rm -r a"}}"#;
+        for quoted in [
+            format!("Never write {block} by hand."),
+            format!("Such as:\n```\n{block}\n```"),
+            format!("Such as:\n```json\n{object}\n```"),
+            format!("{object}\nThat would delete the folder."),
+            format!("{block}\n<tool_call>{{\"name\": \"other\", \"arguments\": {{}}}}</tool_call>"),
+        ] {
+            assert!(rescue(&quoted, &offered).is_empty(), "{quoted}");
+        }
+    }
+
+    #[test]
+    fn several_calls_and_a_block_left_open_are_rescued() {
+        let offered = vec!["read".to_string()];
+        let two = "<tool_call>{\"name\": \"read\", \"arguments\": {\"path\": \"a\"}}</tool_call>\n\
+                   <tool_call>{\"name\": \"read\", \"arguments\": {\"path\": \"</tool_call>\"}}";
+        let calls = rescue(two, &offered);
+        assert_eq!(
+            calls.iter().map(ToolCall::args).collect::<Vec<_>>(),
+            [j!({"path": "a"}), j!({"path": "</tool_call>"})]
+        );
+        let open = "<tool_call>\n{\"name\": \"read\", \"arguments\": {\"path\": \"a\"}\n</tool_call>";
+        assert_eq!(rescue(open, &offered)[0].args(), j!({"path": "a"}));
     }
 
     #[test]

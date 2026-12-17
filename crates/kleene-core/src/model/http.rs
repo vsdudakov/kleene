@@ -1,7 +1,7 @@
 //! The OpenAI-compatible endpoint: `POST /chat/completions` streamed, `GET /models`.
 
 use super::stream::{Accumulator, Sse, SseItem};
-use super::{Delta, Model, ModelError, Reply, Request};
+use super::{Delta, Model, ModelError, Reply, Request, repair};
 use crate::interrupt::{Interrupt, POLL};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader};
@@ -173,8 +173,29 @@ impl Model for HttpModel {
                 }
             }
         });
-        read_stream(&lines, interrupt, on)
+        read_stream(&lines, interrupt, on).map(|reply| with_written_calls(reply, request.tools))
     }
+}
+
+/// A small model's reply that wrote its calls as text, with them made calls ([`repair::rescue`]) and their text taken
+/// out of its words. Not one cut off at its limit: a call mended of half its arguments would write half a file.
+fn with_written_calls(mut reply: Reply, tools: &Value) -> Reply {
+    if !reply.tool_calls.is_empty() || reply.interrupted || reply.finish.as_deref() == Some("length") {
+        return reply;
+    }
+    let offered: Vec<String> = tools
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|t| t["function"]["name"].as_str().map(String::from))
+        .collect();
+    let calls = repair::rescue(&reply.content, &offered);
+    if !calls.is_empty() {
+        reply.content.truncate(reply.content.find("<tool_call>").unwrap_or(0));
+        reply.content.truncate(reply.content.trim_end().len());
+        reply.tool_calls = calls;
+    }
+    reply
 }
 
 /// Whether a model of `OpenAI`'s API reasons (takes an effort, and no sampling of its own): the o-series and
@@ -248,6 +269,17 @@ fn refusal(error: ureq::Error) -> ModelError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn calls_written_as_text_become_calls_but_not_in_a_cut_reply() {
+        let tools = json!([{"type": "function", "function": {"name": "read"}}]);
+        let said = "I will look.\n<tool_call>{\"name\": \"read\", \"arguments\": {\"path\": \"a\"}}</tool_call>";
+        let reply = |finish: &str| Reply { content: said.into(), finish: Some(finish.into()), ..Reply::default() };
+        let made = with_written_calls(reply("stop"), &tools);
+        assert_eq!((made.content.as_str(), made.tool_calls[0].name.as_str()), ("I will look.", "read"));
+        assert_eq!(with_written_calls(reply("length"), &tools).content, said);
+        assert!(with_written_calls(reply("stop"), &json!([])).tool_calls.is_empty());
+    }
 
     /// An answer's lines, as the thread that reads them gives them.
     fn lines(text: &str) -> mpsc::Receiver<Result<String, ModelError>> {
