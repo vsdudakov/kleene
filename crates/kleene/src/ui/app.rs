@@ -138,6 +138,8 @@ pub struct App {
     /// What the voice is doing while it starts (fetching its models, loading them): shown until it is ready or
     /// fails, not for `FLASH_FOR` only, since a model's next percent can be longer in coming than that.
     voice_status: Option<String>,
+    /// The microphone is on for a request: the input shows a red circle, and what is heard goes into it.
+    listening: bool,
     /// The terminal tells of clicks now.
     clicks: bool,
     /// When the mouse was last used for something that is the terminal's own.
@@ -230,6 +232,7 @@ impl App {
             layout_switch: false,
             typed: 0,
             voice_status: None,
+            listening: false,
             clicks: false,
             mouse_left: None,
             pasting: None,
@@ -264,6 +267,8 @@ impl App {
             let was_on = self.voice.take().is_some();
             self.voice_turn = false;
             self.voice_status = None;
+            self.listening = false;
+            self.editor.forget_heard();
             return self.say(if was_on { "Voice off." } else { "The voice is off." });
         };
         let Some(setup) = &self.voice_setup else { return Ok(()) };
@@ -394,16 +399,33 @@ impl App {
                     // (Shown for as long as it listens.)
                     "recording" => {
                         self.flash = None;
+                        self.listening = true;
                         self.voice_status = Some(text);
                     }
+                    "typing" if self.listening => self.editor.hear(&text),
                     "rest" => {
                         self.voice_status = None;
+                        // (A request dropped takes its words from the input; one sent keeps them for `Prompt`.)
+                        if std::mem::take(&mut self.listening)
+                            && text != "sent"
+                            && (!self.editor.forget_heard().is_empty() || text == "the request was dropped")
+                        {
+                            self.editor.take();
+                        }
                         self.flash(&format!("voice: {text}"));
                     }
                     "start" | "state" => self.flash(&format!("voice: {text}")),
                     _ => {}
                 },
-                Heard::Prompt { agent, text } => self.voice_prompt(agent, &text)?,
+                Heard::Prompt { agent, text } => match self.words_in_input(agent, text) {
+                    Some(text) => self.voice_prompt(agent, &text)?,
+                    // (The person erased it by hand: nothing is sent, and the voice is told it was no request.)
+                    None => {
+                        if let Some(voice) = &self.voice {
+                            voice.aside();
+                        }
+                    }
+                },
                 Heard::Stop => self.agents.cancel(MAIN_ID),
                 Heard::Fresh => self.agents.send(Command::Clear),
                 Heard::Answer { id, allow } => {
@@ -430,6 +452,27 @@ impl App {
             }
         }
         Ok(any)
+    }
+
+    /// What a request sent by voice says, as the input has it now: the person may have edited or added to the words
+    /// heard. `said` is what the voice itself made of them, kept where the input is just those words; none when the
+    /// input was emptied.
+    fn words_in_input(&mut self, agent: &str, said: String) -> Option<String> {
+        let heard = self.editor.forget_heard();
+        if heard.is_empty() {
+            return Some(said);
+        }
+        let typed = self.editor.take();
+        let typed = typed.trim();
+        if typed.is_empty() {
+            return None;
+        }
+        if typed == heard.trim() {
+            return Some(said);
+        }
+        // (The model's name that began the request is the voice's to take off, not the model's to read.)
+        let from = if agent.is_empty() { 0 } else { voice::talk::name(typed).map_or(0, |(_, rest)| rest) };
+        Some(typed[from..].to_string())
     }
 
     /// A dictated prompt: an answer to what the model asked, else a message
@@ -573,7 +616,7 @@ impl App {
                 changed = true;
             }
             let moving = self.agents.list().iter().any(|a| a.status == AgentStatus::Running);
-            if changed || moving {
+            if changed || moving || self.listening {
                 self.draw()?;
             }
         }
@@ -815,6 +858,7 @@ impl App {
             height,
             tick: self.tick,
             editor: &self.editor,
+            listening: self.listening,
             busy: here.and_then(|u| u.busy.as_ref()),
             permission: here.and_then(|u| u.permission.as_ref()),
             card: self
@@ -1603,6 +1647,13 @@ impl App {
         let text = self.editor.take();
         if text.trim().is_empty() {
             return Ok(());
+        }
+        // (Sent by hand while the microphone is on: the request being said is over.)
+        self.editor.forget_heard();
+        if std::mem::take(&mut self.listening)
+            && let Some(voice) = &self.voice
+        {
+            voice.drop_request();
         }
         if let Some((id, _)) = self.here().person.take() {
             self.print(&render::user(&display))?;

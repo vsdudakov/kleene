@@ -21,6 +21,8 @@ pub struct Editor {
     undo: Vec<(String, usize, Vec<std::ops::Range<usize>>)>,
     /// A prompt put aside with Ctrl+S, brought back by Ctrl+S on an empty one.
     stash: Option<(String, usize, Vec<std::ops::Range<usize>>)>,
+    /// The words the voice has put into the text so far.
+    heard: String,
 }
 
 /// The most edits Ctrl+_ goes back through.
@@ -38,6 +40,39 @@ impl Editor {
     pub fn insert(&mut self, s: &str) {
         let s = s.replace("\r\n", "\n").replace('\r', "\n");
         self.replace(self.selection().unwrap_or(self.cursor..self.cursor), &s);
+    }
+
+    /// The voice has heard `words` of its request so far: they take the place of the words it put in before,
+    /// where those are still at the end. Where the text was edited since, only what is new is added after it.
+    pub fn hear(&mut self, words: &str) {
+        let before = std::mem::replace(&mut self.heard, words.to_string());
+        let end = self.text.len();
+        let cursor = self.cursor;
+        let (start, mut added) = if !before.is_empty() && self.text.ends_with(&before) {
+            (end - before.len(), words)
+        } else if !before.is_empty() && words.starts_with(&before) {
+            (end, &words[before.len()..])
+        } else {
+            (end, words)
+        };
+        if start == end && !self.text.is_empty() {
+            let (spaced, spacious) = (self.text.ends_with(char::is_whitespace), added.starts_with(char::is_whitespace));
+            if spaced {
+                added = added.trim_start();
+            } else if !added.is_empty() && !spacious {
+                self.replace(end..end, " ");
+            }
+        }
+        let start = if start == end { self.text.len() } else { start };
+        self.replace(start..self.text.len(), added);
+        if cursor < start && cursor != end {
+            self.cursor = cursor;
+        }
+    }
+
+    /// The words the voice has put in the text, which it no longer changes.
+    pub fn forget_heard(&mut self) -> String {
+        std::mem::take(&mut self.heard)
     }
 
     pub fn paste(&mut self, text: &str) {
@@ -594,6 +629,22 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn heard_words_grow_in_the_input_beside_what_is_typed() {
+        let mut e = Editor::default();
+        e.insert("fix");
+        e.hear("the");
+        assert_eq!(e.text(), "fix the");
+        e.hear("the bug");
+        assert_eq!(e.text(), "fix the bug");
+        // (Edited by hand meanwhile: the new words come after, the edit stays.)
+        e.insert("!");
+        e.hear("the bug in main");
+        assert_eq!(e.text(), "fix the bug! in main");
+        assert_eq!(e.forget_heard(), "the bug in main");
+        assert_eq!(e.forget_heard(), "");
+    }
 
     #[test]
     fn a_click_puts_the_cursor_where_the_text_is() {

@@ -208,6 +208,12 @@ impl Voice {
         let _ = self.to.send(Msg::Aside);
     }
 
+    /// The request being said is dropped, as the key that drops it does (the person sent what is in the input
+    /// by hand).
+    pub fn drop_request(&self) {
+        let _ = self.to.send(Msg::Key(true));
+    }
+
     /// How the work as a whole stands (agents done of those at work), for the one who asks aloud.
     pub fn progress(&self, text: Option<String>) {
         let _ = self.to.send(Msg::Progress(text));
@@ -346,6 +352,7 @@ impl Out for Mouth<'_> {
         // (Here, once the voice's own words and the names of the models were looked for in what was heard.)
         let heard = match heard {
             Heard::Prompt { agent, text } => Heard::Prompt { agent, text: self.terms.put_right(&text) },
+            Heard::Log { kind: "typing", text } => Heard::Log { kind: "typing", text: self.terms.put_right(&text) },
             other => other,
         };
         let _ = self.say.send(heard);

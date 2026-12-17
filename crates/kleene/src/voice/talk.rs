@@ -422,12 +422,13 @@ fn say_blocks(answer: &str) -> (Vec<String>, String) {
     (blocks, rest)
 }
 
-/// What of an answer is said: its `<say>` blocks; without one, its first paragraph that is not code.
+/// What of an answer is said: its last `<say>` block (a reply that is all of the work has the one that begins it and
+/// the one that ends it, and the second says what the first did); without one, its first paragraph that is not code.
 pub fn said(answer: &str, lang: &str) -> String {
     let answer = &without_aside(answer);
     let (blocks, _) = say_blocks(answer);
-    if !blocks.is_empty() {
-        return blocks.join(" ");
+    if let Some(last) = blocks.last() {
+        return last.clone();
     }
     if let Some(report) = findings(answer, lang) {
         return report;
@@ -718,6 +719,9 @@ impl Talk {
             } else {
                 dict.add(text, audio, &self.word)
             };
+            if ending != Some(Ending::Drop) {
+                out.emit(Heard::Log { kind: "typing", text: dict.text.clone() });
+            }
             if ending == Some(Ending::Drop) {
                 out.play(Sound::Off);
                 self.drop_dictation(out, "the request was dropped", now);
@@ -766,6 +770,7 @@ impl Talk {
         };
         let ending = dict.add(&text[at..], audio, &self.word);
         dict.start_in = !dict.text.is_empty();
+        let typed = dict.text.clone();
         self.dict = Some(dict);
         out.play(Sound::Heard);
         if ending == Some(Ending::Drop) {
@@ -773,6 +778,7 @@ impl Talk {
             return self.drop_dictation(out, "the request was dropped", now);
         }
         out.emit(Heard::Log { kind: "recording", text: tr(self.lang, "● Слушаю", "● Listening").into() });
+        out.emit(Heard::Log { kind: "typing", text: typed });
     }
 
     /// The hotkey: it begins a request as the first word does, or sends the one being said as the last does.
@@ -938,12 +944,13 @@ impl Talk {
             out.play(Sound::Off);
             return self.drop_dictation(out, "nothing was said", now);
         }
-        out.emit(Heard::Log { kind: "rest", text: "sent".into() });
         let at_work = std::mem::take(&mut self.at_work);
         self.mode = if at_work { Mode::Working } else { Mode::Idle };
         if self.command(out, &p) {
+            out.emit(Heard::Log { kind: "rest", text: "a command".into() });
             return self.next_question(out, now);
         }
+        out.emit(Heard::Log { kind: "rest", text: "sent".into() });
         // (A message to the run at work goes on with it: its first words were said already.)
         if !at_work {
             self.tool.clear();
@@ -1145,6 +1152,7 @@ mod tests {
         said: Vec<String>,
         heard: Vec<Heard>,
         hushed: usize,
+        typed: Vec<String>,
     }
 
     impl Out for Seen {
@@ -1158,6 +1166,9 @@ mod tests {
             self.hushed += 1;
         }
         fn emit(&mut self, heard: Heard) {
+            if let Heard::Log { kind: "typing", text } = &heard {
+                self.typed.push(text.clone());
+            }
             if !matches!(heard, Heard::Log { .. }) {
                 self.heard.push(heard);
             }
@@ -1287,6 +1298,22 @@ mod tests {
         talk.piece(&mut out, "и ещё кое-что", -20.0, vec![], t);
         talk.tick(&mut out, t + Duration::from_secs(60), false, &mut none);
         assert_eq!(out.heard.len(), 1, "sent: nothing is listened to again");
+    }
+
+    #[test]
+    fn a_reply_with_two_say_blocks_is_said_once_by_its_last() {
+        let answer = "<say>Привет! Всё хорошо, спасибо.</say>\nПривет!\n<say>Всё хорошо. Что будем делать?</say>";
+        assert_eq!(said(answer, "ru"), "Всё хорошо. Что будем делать?");
+    }
+
+    #[test]
+    fn the_words_of_a_request_are_told_as_they_come() {
+        let (mut talk, mut out, t) = (talk("en"), Seen::default(), Instant::now());
+        talk.piece(&mut out, "Kleene, run the tests", -20.0, vec![0.0; 8], t);
+        talk.piece(&mut out, "and the linter", -20.0, vec![0.0; 8], t);
+        assert_eq!(out.typed, ["run the tests", "run the tests and the linter"]);
+        talk.key(&mut out, t, true);
+        assert!(!talk.dictating() && out.heard.is_empty());
     }
 
     #[test]

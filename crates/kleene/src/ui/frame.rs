@@ -118,11 +118,14 @@ impl Permission {
     }
 }
 
+#[allow(clippy::struct_excessive_bools)]
 pub struct View<'a> {
     pub width: u16,
     pub height: u16,
     pub tick: usize,
     pub editor: &'a Editor,
+    /// The microphone is on for a request: a red circle blinks at the input's bottom right.
+    pub listening: bool,
     pub busy: Option<&'a Busy>,
     pub permission: Option<&'a Permission>,
     /// A card that asks something (the model to work with), in place of the input.
@@ -387,7 +390,21 @@ fn input_box(v: &View<'_>, width: usize) -> (Vec<Line>, (usize, usize), Vec<Inpu
         }
     }
     let border = if shell { style::warning() } else { style::accent() };
-    (boxes::boxed(content, Some(width), style::fg(border)), cursor, shown)
+    let mut rows = boxes::boxed(content, Some(width), style::fg(border));
+    if v.listening
+        && let Some(last) = rows.last_mut()
+    {
+        // (The circle sits in the bottom border, at the right; it blinks.)
+        let dash = last.width().saturating_sub(6);
+        let circle = if v.tick % 10 < 5 { style::fg(style::error()) } else { style::dim() };
+        *last = Line::new(vec![
+            span(format!("╰{}", "─".repeat(dash)), style::fg(border)),
+            span(" ", style::fg(border)),
+            span("●", circle),
+            span(" ─╯", style::fg(border)),
+        ]);
+    }
+    (rows, cursor, shown)
 }
 
 fn permission_box(p: &Permission, width: usize) -> Vec<Line> {
@@ -533,6 +550,7 @@ mod tests {
             height: 24,
             tick: 0,
             editor,
+            listening: false,
             busy: None,
             permission: None,
             person: None,
@@ -555,6 +573,23 @@ mod tests {
             sends_now: true,
             update: None,
         }
+    }
+
+    #[test]
+    fn a_red_circle_blinks_at_the_inputs_bottom_right_while_it_listens() {
+        let editor = Editor::default();
+        let mut v = view(&editor);
+        let plain = input_box(&v, 40).0;
+        assert!(!plain.last().unwrap().text().contains('●'));
+        v.listening = true;
+        let (on, off) = (input_box(&v, 40).0, {
+            v.tick = 5;
+            input_box(&v, 40).0
+        });
+        let bottom = on.last().unwrap();
+        assert!(bottom.text().ends_with("● ─╯") && bottom.text().starts_with('╰'));
+        assert_eq!(bottom.width(), plain.last().unwrap().width());
+        assert_ne!(bottom.spans[2].style, off.last().unwrap().spans[2].style, "it blinks");
     }
 
     #[test]
