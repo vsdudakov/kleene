@@ -157,6 +157,8 @@ pub struct View<'a> {
     pub queued: Vec<String>,
     /// What waits can be sent at once: the main agent is in view.
     pub sends_now: bool,
+    /// The version of a newer kleene that is out: a row says so, and a click on it updates.
+    pub update: Option<&'a str>,
 }
 
 /// Waiting messages listed above the input; the rest counted.
@@ -221,6 +223,11 @@ pub fn frame(v: &View<'_>) -> super::live::Frame {
     // (The line that says how many more there are is none of theirs.)
     let agents = 0..v.tray.len().min(super::tray::MOST_ROWS);
     targets.extend(agents.map(|i| (rows.len() + i, Target::Agent(v.tray_first + i))));
+    if let Some(version) = v.update {
+        let how = if v.clickable { "click here or /update" } else { "/update" };
+        targets.push((rows.len(), Target::Update));
+        rows.push(Line::styled(format!("  ⬆ kleene {version} is out · {how}"), style::fg(style::success())));
+    }
     rows.extend(v.tray.iter().cloned());
     rows.extend(footer(v, width));
     let height = usize::from(v.height.max(1));
@@ -330,6 +337,8 @@ fn input_box(v: &View<'_>, width: usize) -> (Vec<Line>, (usize, usize), Vec<Inpu
     let mut content = Vec::new();
     let mut cursor = (1, 4);
     let mut shown = Vec::new();
+    // (A line that begins with `!` is a shell command: the box says so.)
+    let shell = v.editor.text().trim_start().starts_with('!');
     if v.editor.is_empty() {
         let hint = v.person.map_or("", |_| "type your answer").to_string();
         content.push(Line::new(vec![span("> ", style::plain()), span(hint, style::dim())]));
@@ -372,12 +381,13 @@ fn input_box(v: &View<'_>, width: usize) -> (Vec<Line>, (usize, usize), Vec<Inpu
             shown.push(InputRow { row: 1 + content.len(), line: i, from, width: cells, goes_on: j < last });
             from += cells;
             let prompt = if i == 0 && j == 0 { "> " } else { "  " };
-            let mut line = Line::plain(prompt);
+            let mut line = Line::styled(prompt, if shell { style::fg(style::warning()) } else { style::plain() });
             line.spans.extend(row.spans);
             content.push(line);
         }
     }
-    (boxes::boxed(content, Some(width), style::fg(style::accent())), cursor, shown)
+    let border = if shell { style::warning() } else { style::accent() };
+    (boxes::boxed(content, Some(width), style::fg(border)), cursor, shown)
 }
 
 fn permission_box(p: &Permission, width: usize) -> Vec<Line> {
@@ -543,6 +553,7 @@ mod tests {
             unread: Vec::new(),
             queued: Vec::new(),
             sends_now: true,
+            update: None,
         }
     }
 

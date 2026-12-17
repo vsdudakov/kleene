@@ -148,6 +148,8 @@ pub struct App {
     dragging: bool,
     /// When and where it was last pressed there, for a double click.
     pressed: Option<(Instant, u16, u16)>,
+    /// The header printed at the start: an agent's screen begins with it too.
+    pub header: Vec<Line>,
     /// The person's own commands: markdown in `.kleene/commands` and their kleene folder's `commands`.
     custom: Vec<crate::commands::CustomCommand>,
     /// The person's flows, each with what it is for: `/<name>` runs one as `/flow <name>` does.
@@ -236,6 +238,7 @@ impl App {
             custom,
             flows,
             named_agents,
+            header: Vec::new(),
         }
     }
 
@@ -558,7 +561,7 @@ impl App {
                         self.typed = 0;
                         self.on_paste(&text);
                     }
-                    TermEvent::Resize(..) => self.live.resized(&mut self.out)?,
+                    TermEvent::Resize(..) => self.live.resized(),
                     TermEvent::Mouse(mouse) => self.on_mouse(mouse)?,
                     _ => {}
                 }
@@ -600,6 +603,7 @@ impl App {
     fn click_target(&mut self, target: Target) -> Result<()> {
         match target {
             Target::Log => self.toggle_log(),
+            Target::Update => self.update()?,
             Target::Agent(index) => {
                 if let Some(id) = self.tray_id(index) {
                     self.switch(id)?;
@@ -613,8 +617,10 @@ impl App {
     /// something else: the wheel and a selection are the terminal's own.
     fn ask_for_clicks(&mut self) -> Result<()> {
         let resting = self.mouse_left.is_some_and(|at| at.elapsed() < MOUSE_LEFT_FOR);
-        let wanted =
-            !resting && self.live.top().is_some() && (!self.editor.is_empty() || self.has_log() || self.tray_len() > 0);
+        let wanted = self.live.is_screen()
+            || !resting
+                && self.live.top().is_some()
+                && (!self.editor.is_empty() || self.has_log() || self.tray_len() > 0);
         if wanted != self.clicks {
             self.clicks = wanted;
             super::clicks(&mut self.out, wanted)?;
@@ -627,6 +633,18 @@ impl App {
     /// turn of the wheel scrolls, the next drag selects.
     fn on_mouse(&mut self, mouse: MouseEvent) -> Result<()> {
         match mouse.kind {
+            MouseEventKind::Down(MouseButton::Left) if self.live.select_start(mouse.row, mouse.column) => {}
+            MouseEventKind::Drag(MouseButton::Left) if self.live.is_screen() && !self.dragging => {
+                self.live.select_drag(mouse.row, mouse.column);
+            }
+            MouseEventKind::Up(MouseButton::Left) if self.live.is_screen() && !self.dragging => {
+                if let Some(text) = self.live.select_end() {
+                    match clipboard::copy(&text, &mut self.out) {
+                        Ok(()) => self.flash("Copied"),
+                        Err(e) => self.flash(&format!("Not copied: {e}")),
+                    }
+                }
+            }
             MouseEventKind::Down(MouseButton::Left) => {
                 if let Some(target) = self.target_under(mouse) {
                     return self.click_target(target);
@@ -665,6 +683,8 @@ impl App {
                     self.paste_clipboard();
                 }
             }
+            MouseEventKind::ScrollUp if self.live.is_screen() => self.live.scroll_by(3),
+            MouseEventKind::ScrollDown if self.live.is_screen() => self.live.scroll_by(-3),
             MouseEventKind::Down(_)
             | MouseEventKind::ScrollUp
             | MouseEventKind::ScrollDown
@@ -822,6 +842,7 @@ impl App {
             unread: here.map(|u| u.unread.iter().map(|q| q.display.clone()).collect()).unwrap_or_default(),
             queued: here.map(|u| u.queued.iter().map(|q| q.display.clone()).collect()).unwrap_or_default(),
             sends_now: self.view == self.main,
+            update: self.newer.as_deref(),
         }
     }
 
@@ -836,7 +857,13 @@ impl App {
             return Ok(());
         }
         let columns = terminal::size().map_or(80, |(w, _)| usize::from(w));
-        let lines = &render::wrap(lines, columns);
+        let wrapped;
+        let lines = if self.live.is_screen() {
+            lines
+        } else {
+            wrapped = render::wrap(lines, columns);
+            &wrapped
+        };
         let f = frame::frame(&self.view());
         self.live.print_above(&mut self.out, lines, &f)?;
         Ok(())
@@ -919,6 +946,8 @@ impl App {
             let lines = render::event(e, self.options());
             self.print(&lines)?;
         } else {
+            let lines = render::event(e, self.options());
+            self.live.keep(id, &lines);
             self.notify(id, e)?;
         }
         // (No server to work with, and an agent on this computer that can: said where the failure is.
@@ -971,11 +1000,9 @@ impl App {
                 // (One that is done leaves the tray: there is nothing below to open.)
                 let hint = if result.status == kleene_core::events::Status::Done { "" } else { " — ↓ to inspect" };
                 let what = if self.agents.info(id).is_some_and(|a| a.command) { "Command" } else { "Agent" };
-                let text = format!(
-                    "{what} \"{name}\" {} · {:.1}s{hint}",
-                    status_word(result),
-                    result.stats.elapsed_ms as f64 / 1000.0
-                );
+                let who = if id == self.main { "Main conversation".to_string() } else { format!("{what} \"{name}\"") };
+                let text =
+                    format!("{who} {} · {:.1}s{hint}", status_word(result), result.stats.elapsed_ms as f64 / 1000.0);
                 self.print(&render::event(
                     &Event::Note { tone: kleene_core::events::Tone::Info, text },
                     self.options(),
@@ -990,6 +1017,20 @@ impl App {
     fn on_key(&mut self, key: KeyEvent) -> Result<()> {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let chord = std::mem::take(&mut self.chord);
+        match key.code {
+            KeyCode::PageUp if self.live.is_screen() => {
+                self.live.scroll_by(isize::try_from(self.live.page().saturating_sub(1).max(1)).unwrap_or(1));
+                return Ok(());
+            }
+            KeyCode::PageDown if self.live.is_screen() => {
+                self.live.scroll_by(-isize::try_from(self.live.page().saturating_sub(1).max(1)).unwrap_or(1));
+                return Ok(());
+            }
+            _ => {
+                self.live.follow();
+                self.live.deselect();
+            }
+        }
         // (Typing one character after another goes on only with a plain character: any other key ends it.)
         let plain = matches!(key.code, KeyCode::Char(_))
             && !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER);
@@ -1280,9 +1321,26 @@ impl App {
         if id == self.view {
             return Ok(());
         }
-        self.view = id;
-        let title = if id == self.main { MAIN.to_string() } else { format!("{id} {}", self.name(id)) };
-        let mut lines = vec![rule(&title)];
+        let from = std::mem::replace(&mut self.view, id);
+        // (On the screen each agent has a history of its own: the one shown is swapped, not added to.)
+        if self.live.is_screen() && self.live.show(from, id) {
+            return self.draw();
+        }
+        let title = if id == self.main {
+            MAIN.to_string()
+        } else {
+            let parent = self.agents.info(id).and_then(|a| a.parent).map_or_else(|| MAIN.to_string(), |p| self.name(p));
+            format!("agent {id} · started by {parent}")
+        };
+        let mut lines = if self.live.is_screen() { self.header.clone() } else { Vec::new() };
+        lines.push(rule(&title));
+        if id != self.main {
+            let columns = terminal::size().map_or(80, |(w, _)| usize::from(w));
+            let task = self.name(id);
+            let task = task.lines().next().unwrap_or_default();
+            lines.push(Line::styled(format!("  {task}"), style::dim()).truncated(columns.saturating_sub(2)));
+            lines.push(Line::default());
+        }
         let main = id == self.main;
         for e in self.agents.transcript(id).to_vec() {
             // (The person's own messages are not in the main agent's transcript, but those that waited are.)
@@ -1499,7 +1557,7 @@ impl App {
         self.live.clear(&mut self.out)?;
         self.out.flush()?;
         self.clicks = false;
-        let ran = super::outside(|| {
+        let ran = super::outside(self.live.is_screen(), || {
             let mut words = editor.split_whitespace();
             let program = words.next().unwrap_or("vi");
             std::process::Command::new(program).args(words).arg(&file).status()
@@ -1525,7 +1583,7 @@ impl App {
         self.live.clear(&mut self.out)?;
         self.out.flush()?;
         self.clicks = false;
-        super::outside(|| {
+        super::outside(self.live.is_screen(), || {
             let _ = std::process::Command::new("kill").arg("-TSTP").arg(std::process::id().to_string()).status();
         });
         self.redraw()
@@ -1715,7 +1773,8 @@ impl App {
         self.live.clear(&mut self.out)?;
         self.out.flush()?;
         self.clicks = false;
-        let ran = super::outside(|| std::process::Command::new("sh").arg("-c").arg(command).status());
+        let ran =
+            super::outside(self.live.is_screen(), || std::process::Command::new("sh").arg("-c").arg(command).status());
         // (A package manager may end well and change nothing, its repository not having the version yet: what is
         // installed now is asked of the program itself.)
         let installed_now = std::process::Command::new("sh")

@@ -1,32 +1,51 @@
-//! The live area: redrawn in place, while finished output is printed above
-//! it into the normal scrollback.
+//! The live area: redrawn in place, while finished output is kept above it.
 //!
-//! Anchored (the default), the live area sits on the terminal's bottom rows
-//! from the start, and output fills the screen from the top, scrolling up
-//! into the scrollback once it reaches the live area. Inline, the live area
-//! follows right after the output.
+//! On the screen (the default), the terminal's alternate screen is drawn with ratatui: the output is a history
+//! kept here and scrolled here, and the live area sits on the bottom rows. Inline, the live area follows right
+//! after the output, and finished output goes into the normal scrollback.
 
+use crate::render;
 use crate::term;
-use crate::text::Line;
+use crate::text::{Line, style};
 use crossterm::QueueableCommand;
-use crossterm::cursor::{MoveTo, MoveToColumn, MoveUp};
-use crossterm::style::Print;
+use crossterm::cursor::{MoveToColumn, MoveUp};
+use crossterm::style::{Attribute, Print};
 use crossterm::terminal::{self, BeginSynchronizedUpdate, Clear, ClearType, EndSynchronizedUpdate};
+use ratatui::Terminal;
+use ratatui::backend::CrosstermBackend;
+use ratatui::layout::{Alignment, Constraint, Layout, Rect};
+use ratatui::style::Style;
+use ratatui::widgets::Paragraph;
+use std::collections::HashMap;
 use std::io::{self, Write};
+use unicode_width::UnicodeWidthChar;
 
 pub struct Live {
-    /// The row of the live area the cursor is on, counted from its top.
+    /// The row of the live area the cursor is on, counted from its top (inline).
     cursor_row: u16,
-    anchor: Option<Anchor>,
+    screen: Option<Screen>,
 }
 
-/// Where things are on screen when the live area is anchored to the bottom.
-#[derive(Clone, Copy)]
-struct Anchor {
-    /// The row the next output line goes on.
-    content_row: u16,
-    /// The live area's first row.
-    live_top: u16,
+/// The alternate screen, drawn by ratatui.
+struct Screen {
+    terminal: Terminal<CrosstermBackend<io::Stdout>>,
+    /// The output so far, as it was printed.
+    history: Vec<Line>,
+    /// `history` broken into rows of `wrapped_at` columns.
+    rows: Vec<Line>,
+    wrapped_at: u16,
+    /// How many rows up from the end the history is scrolled.
+    scroll: usize,
+    /// The histories of the agents that are not shown, by their id.
+    others: HashMap<u32, Vec<Line>>,
+    /// The screen's row the live area begins at, as last drawn.
+    top: u16,
+    /// The next draw paints every cell again.
+    repaint: bool,
+    /// What the mouse selected in the history: where it began and where it is now, each a row of `rows` and a column.
+    selection: Option<((usize, usize), (usize, usize))>,
+    /// The left button is down on the history.
+    selecting: bool,
 }
 
 /// What the live area shows: rows no wider than the terminal, and where the cursor goes.
@@ -45,6 +64,8 @@ pub enum Target {
     Log,
     /// An agent of the tray, by its place in the tray's list: it is shown.
     Agent(usize),
+    /// The notice of a newer kleene: it is installed.
+    Update,
 }
 
 /// A row of the frame that shows a part of the input's text.
@@ -63,70 +84,177 @@ pub struct InputRow {
 impl Live {
     /// Right after the output, as a plain inline prompt.
     pub fn inline() -> Live {
-        Live { cursor_row: 0, anchor: None }
+        Live { cursor_row: 0, screen: None }
     }
 
-    /// On the bottom rows. Clears the visible screen (not the scrollback) and
-    /// starts the output at the top.
-    pub fn anchored(out: &mut impl Write) -> io::Result<Live> {
-        out.queue(Clear(ClearType::All))?.queue(MoveTo(0, 0))?;
-        let (_, height) = size();
-        Ok(Live { cursor_row: 0, anchor: Some(Anchor { content_row: 0, live_top: height }) })
+    /// On the alternate screen, which must be entered already.
+    pub fn screen() -> io::Result<Live> {
+        let terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
+        let screen = Screen {
+            terminal,
+            history: Vec::new(),
+            rows: Vec::new(),
+            wrapped_at: 0,
+            scroll: 0,
+            others: HashMap::new(),
+            top: 0,
+            repaint: false,
+            selection: None,
+            selecting: false,
+        };
+        Ok(Live { cursor_row: 0, screen: Some(screen) })
+    }
+
+    pub fn is_screen(&self) -> bool {
+        self.screen.is_some()
     }
 
     /// The terminal's row the live area begins at, where it is known.
     pub fn top(&self) -> Option<u16> {
-        self.anchor.map(|a| a.live_top)
+        self.screen.as_ref().map(|s| s.top)
     }
 
-    /// Clears the live area, leaving the cursor at its first row.
+    /// Scrolls the history by `rows` (up when positive); the next draw keeps it inside the history.
+    pub fn scroll_by(&mut self, rows: isize) {
+        if let Some(s) = &mut self.screen {
+            s.scroll = s.scroll.saturating_add_signed(rows);
+        }
+    }
+
+    /// Keeps `lines` in the history of agent `id`, which is not the one shown. One never shown has none: its first
+    /// view is built from its transcript.
+    pub fn keep(&mut self, id: u32, lines: &[Line]) {
+        if let Some(history) = self.screen.as_mut().and_then(|s| s.others.get_mut(&id)) {
+            history.extend_from_slice(lines);
+        }
+    }
+
+    /// Shows the history of agent `to` instead of that of agent `from`; false when there was none yet (it is empty).
+    pub fn show(&mut self, from: u32, to: u32) -> bool {
+        let Some(s) = &mut self.screen else { return false };
+        let shown = std::mem::take(&mut s.history);
+        s.others.insert(from, shown);
+        let had = s.others.contains_key(&to);
+        s.history = s.others.remove(&to).unwrap_or_default();
+        s.rows.clear();
+        s.wrapped_at = 0;
+        s.scroll = 0;
+        s.selection = None;
+        s.selecting = false;
+        s.repaint = true;
+        had
+    }
+
+    /// The left button went down at this cell: a selection of the history begins when it is on the history.
+    pub fn select_start(&mut self, row: u16, column: u16) -> bool {
+        let Some(s) = &mut self.screen else { return false };
+        s.selection = None;
+        if row >= s.top || s.rows.is_empty() {
+            return false;
+        }
+        let at = s.at(row, column);
+        s.selection = Some((at, at));
+        s.selecting = true;
+        true
+    }
+
+    /// The mouse moved with the button down: the selection grows to this cell, and the history scrolls at its edges.
+    pub fn select_drag(&mut self, row: u16, column: u16) {
+        let Some(s) = &mut self.screen else { return };
+        if !s.selecting || s.top == 0 || s.rows.is_empty() {
+            return;
+        }
+        if row == 0 {
+            s.scroll += 1;
+            s.scroll = s.scroll.min(s.rows.len().saturating_sub(usize::from(s.top)));
+        } else if row + 1 >= s.top {
+            s.scroll = s.scroll.saturating_sub(1);
+        }
+        let head = s.at(row.min(s.top - 1), column);
+        if let Some((_, to)) = &mut s.selection {
+            *to = head;
+        }
+    }
+
+    /// The button went up: the text that was selected, if any is (it stays marked until the next key or click).
+    pub fn select_end(&mut self) -> Option<String> {
+        let s = self.screen.as_mut()?;
+        if !std::mem::take(&mut s.selecting) {
+            return None;
+        }
+        s.selected_text()
+    }
+
+    pub fn deselect(&mut self) {
+        if let Some(s) = &mut self.screen {
+            s.selection = None;
+            s.selecting = false;
+        }
+    }
+
+    /// Shows the end of the history again.
+    pub fn follow(&mut self) {
+        if let Some(s) = &mut self.screen {
+            s.scroll = 0;
+        }
+    }
+
+    /// How many rows the history shows at once.
+    pub fn page(&self) -> usize {
+        self.screen.as_ref().map_or(0, |s| usize::from(s.top))
+    }
+
+    /// Clears the live area, leaving the cursor at its first row; on the screen, the next draw paints it all again.
     pub fn clear(&mut self, out: &mut impl Write) -> io::Result<()> {
-        if let Some(a) = self.anchor {
-            out.queue(MoveTo(0, a.live_top.min(size().1.saturating_sub(1))))?;
-        } else {
-            out.queue(MoveToColumn(0))?;
-            if self.cursor_row > 0 {
-                out.queue(MoveUp(self.cursor_row))?;
-            }
+        if let Some(s) = &mut self.screen {
+            s.repaint = true;
+            return Ok(());
+        }
+        out.queue(MoveToColumn(0))?;
+        if self.cursor_row > 0 {
+            out.queue(MoveUp(self.cursor_row))?;
         }
         out.queue(Clear(ClearType::FromCursorDown))?;
         self.cursor_row = 0;
         Ok(())
     }
 
-    /// The terminal changed size: the live area goes to the new bottom.
-    pub fn resized(&mut self, out: &mut impl Write) -> io::Result<()> {
-        if let Some(a) = &mut self.anchor {
-            let (_, height) = size();
-            a.content_row = a.content_row.min(height.saturating_sub(1));
-            a.live_top = a.content_row;
-            out.queue(MoveTo(0, a.content_row))?.queue(Clear(ClearType::FromCursorDown))?;
+    /// The terminal changed size.
+    pub fn resized(&mut self) {
+        if let Some(s) = &mut self.screen {
+            s.repaint = true;
         }
-        Ok(())
     }
 
-    /// Prints `lines` into the scrollback above the live area, then the frame.
+    /// Keeps `lines` above the live area (inline: prints them into the scrollback), then draws the frame.
     pub fn print_above(&mut self, out: &mut impl Write, lines: &[Line], frame: &Frame) -> io::Result<()> {
+        if let Some(s) = &mut self.screen {
+            s.history.extend_from_slice(lines);
+            if s.wrapped_at == size().0 {
+                let rows = render::wrap(lines, usize::from(s.wrapped_at));
+                if s.scroll > 0 {
+                    s.scroll += rows.len();
+                }
+                s.rows.extend(rows);
+            }
+            return s.draw(frame);
+        }
         out.queue(BeginSynchronizedUpdate)?;
         self.clear(out)?;
-        if let Some(a) = &mut self.anchor {
-            let (width, height) = size();
-            out.queue(MoveTo(0, a.content_row))?;
-            let rows: usize = lines.iter().map(|l| rows_of(l, width)).sum();
-            a.content_row = (usize::from(a.content_row) + rows).min(usize::from(height.saturating_sub(1))) as u16;
-        }
         term::write_lines(out, lines, true)?;
         self.draw_rows(out, frame)
     }
 
     pub fn draw(&mut self, out: &mut impl Write, frame: &Frame) -> io::Result<()> {
+        if let Some(s) = &mut self.screen {
+            return s.draw(frame);
+        }
         out.queue(BeginSynchronizedUpdate)?;
         self.clear(out)?;
         self.draw_rows(out, frame)
     }
 
     fn draw_rows(&mut self, out: &mut impl Write, frame: &Frame) -> io::Result<()> {
-        let top = self.place(out, frame.rows.len())?;
         for (i, row) in frame.rows.iter().enumerate() {
             if i > 0 {
                 out.queue(Print("\r\n"))?;
@@ -136,57 +264,145 @@ impl Live {
         let last = frame.rows.len().saturating_sub(1) as u16;
         let (row, col) = frame.cursor;
         let row = row.min(last);
-        if let Some(top) = top {
-            out.queue(MoveTo(col, top + row))?;
-        } else {
-            if last > row {
-                out.queue(MoveUp(last - row))?;
-            }
-            out.queue(MoveToColumn(col))?;
+        if last > row {
+            out.queue(MoveUp(last - row))?;
         }
+        out.queue(MoveToColumn(col))?;
         self.cursor_row = row;
         out.queue(EndSynchronizedUpdate)?;
         out.flush()
     }
+}
 
-    /// Anchored: makes room on the bottom rows for `rows` rows, scrolling the
-    /// output up when it would reach them, and moves to their first row.
-    fn place(&mut self, out: &mut impl Write, rows: usize) -> io::Result<Option<u16>> {
-        let Some(a) = &mut self.anchor else { return Ok(None) };
-        let (_, height) = size();
-        let rows = u16::try_from(rows).unwrap_or(u16::MAX).min(height);
-        let top = height - rows;
-        if a.content_row > top {
-            out.queue(MoveTo(0, height.saturating_sub(1)))?;
-            for _ in 0..a.content_row - top {
-                out.queue(Print("\n"))?;
-            }
-            a.content_row = top;
-        }
-        a.live_top = top;
-        out.queue(MoveTo(0, top))?.queue(Clear(ClearType::FromCursorDown))?;
-        Ok(Some(top))
+impl Screen {
+    /// The row of `rows` shown on the history's first row.
+    fn first_row(&self) -> usize {
+        let shown = usize::from(self.top);
+        let scroll = self.scroll.min(self.rows.len().saturating_sub(shown));
+        (self.rows.len() - scroll).saturating_sub(shown)
     }
+
+    /// The row of `rows` and the column under this cell of the screen.
+    fn at(&self, row: u16, column: u16) -> (usize, usize) {
+        let last = self.rows.len().saturating_sub(1);
+        ((self.first_row() + usize::from(row)).min(last), usize::from(column))
+    }
+
+    /// The selection with its start before its end, when it holds more than the cell it began on.
+    fn range(&self) -> Option<((usize, usize), (usize, usize))> {
+        let (a, b) = self.selection?;
+        (a != b).then_some(if a <= b { (a, b) } else { (b, a) })
+    }
+
+    fn selected_text(&self) -> Option<String> {
+        let (start, end) = self.range()?;
+        let text: Vec<String> = (start.0..=end.0)
+            .filter_map(|i| {
+                let (from, to) = columns_of(i, start, end);
+                self.rows.get(i).map(|line| text_in(line, from, to))
+            })
+            .collect();
+        Some(text.join("\n"))
+    }
+
+    fn draw(&mut self, frame: &Frame) -> io::Result<()> {
+        if self.repaint {
+            self.terminal.clear()?;
+            self.repaint = false;
+        }
+        let area = self.terminal.size()?;
+        if self.wrapped_at != area.width {
+            self.rows = render::wrap(&self.history, usize::from(area.width));
+            self.wrapped_at = area.width;
+            self.selection = None;
+            self.selecting = false;
+        }
+        let live = u16::try_from(frame.rows.len()).unwrap_or(u16::MAX).min(area.height);
+        self.top = area.height - live;
+        let shown = usize::from(self.top);
+        self.scroll = self.scroll.min(self.rows.len().saturating_sub(shown));
+        let end = self.rows.len() - self.scroll;
+        let start = self.first_row();
+        let mut visible = self.rows[start..end].to_vec();
+        if let Some(((r0, c0), (r1, c1))) = self.range() {
+            for (k, line) in visible.iter_mut().enumerate() {
+                let i = start + k;
+                if (r0..=r1).contains(&i) {
+                    let (from, to) = columns_of(i, (r0, c0), (r1, c1));
+                    *line = marked(line, from, to);
+                }
+            }
+        }
+        let (rows, scroll, top) = (&visible, self.scroll, self.top);
+        self.terminal.draw(|f| {
+            let [history, bottom] =
+                Layout::vertical([Constraint::Length(top), Constraint::Length(live)]).areas(f.area());
+            f.render_widget(Paragraph::new(rows.iter().map(row).collect::<Vec<_>>()), history);
+            if scroll > 0 && history.height > 0 {
+                let note = format!(" ↓ {scroll} below · pgdn ");
+                let at = Rect { y: history.bottom() - 1, height: 1, ..history };
+                let style = Style::from(crate::text::style::dim());
+                f.render_widget(Paragraph::new(note).style(style).alignment(Alignment::Right), at);
+            }
+            f.render_widget(Paragraph::new(frame.rows.iter().map(row).collect::<Vec<_>>()), bottom);
+            let (cursor_row, column) = frame.cursor;
+            f.set_cursor_position((column, bottom.y + cursor_row.min(live.saturating_sub(1))));
+        })?;
+        Ok(())
+    }
+}
+
+/// The columns of row `i` that a selection from `start` to `end` covers: from the first to past the last.
+fn columns_of(i: usize, start: (usize, usize), end: (usize, usize)) -> (usize, usize) {
+    (if i == start.0 { start.1 } else { 0 }, if i == end.0 { end.1 + 1 } else { usize::MAX })
+}
+
+/// Whether the character that begins at column `at` takes any of the columns `from..to`.
+fn covered(at: usize, c: char, from: usize, to: usize) -> bool {
+    at < to && at + c.width().unwrap_or(0) > from
+}
+
+/// The line with the columns `from..to` reversed.
+fn marked(line: &Line, from: usize, to: usize) -> Line {
+    let mut out = Line::default();
+    let mut column = 0;
+    for s in &line.spans {
+        let mut run = String::new();
+        let mut on = false;
+        for c in s.text.chars() {
+            let now = covered(column, c, from, to);
+            if now != on && !run.is_empty() {
+                out.push(std::mem::take(&mut run), if on { style::with(s.style, Attribute::Reverse) } else { s.style });
+            }
+            on = now;
+            run.push(c);
+            column += c.width().unwrap_or(0);
+        }
+        if !run.is_empty() {
+            out.push(run, if on { style::with(s.style, Attribute::Reverse) } else { s.style });
+        }
+    }
+    out
+}
+
+/// The text of the columns `from..to` of the line, without the spaces that end it.
+fn text_in(line: &Line, from: usize, to: usize) -> String {
+    let mut column = 0;
+    let mut text = String::new();
+    for c in line.text().chars() {
+        if covered(column, c, from, to) {
+            text.push(c);
+        }
+        column += c.width().unwrap_or(0);
+    }
+    text.trim_end().to_string()
+}
+
+/// A line of text for ratatui.
+fn row(line: &Line) -> ratatui::text::Line<'_> {
+    line.spans.iter().map(|s| ratatui::text::Span::styled(s.text.as_str(), Style::from(s.style))).collect()
 }
 
 fn size() -> (u16, u16) {
     terminal::size().unwrap_or((80, 24))
-}
-
-/// How many screen rows a printed line takes at `width` columns.
-fn rows_of(line: &Line, width: u16) -> usize {
-    line.width().div_ceil(usize::from(width.max(1))).max(1)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_line_takes_the_rows_it_wraps_to() {
-        assert_eq!(rows_of(&Line::default(), 80), 1);
-        assert_eq!(rows_of(&Line::plain("x".repeat(80)), 80), 1);
-        assert_eq!(rows_of(&Line::plain("x".repeat(81)), 80), 2);
-        assert_eq!(rows_of(&Line::plain("Привет".repeat(20)), 40), 3);
-    }
 }

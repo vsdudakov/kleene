@@ -4,6 +4,13 @@ What changed for someone who uses kleene. Versions follow [semantic versioning](
 
 ## Unreleased
 
+- **kleene draws a screen of its own** (ratatui, the terminal's alternate screen): the conversation is kept and
+  scrolled by kleene (wheel, PgUp/PgDn), a text of it is selected by dragging the mouse and copied when the button is
+  released. Each agent shown has a history of its own, under the header, a line saying who started it and its task.
+  `--inline` keeps the old way, in the terminal's scrollback.
+- **A line that begins with `!` is marked**: the input's box and prompt turn yellow, it is a shell command.
+- **A newer kleene is shown above the agents' list**, and a click on it updates.
+
 - **The voice's keys speak the voice's language**: the `/voice keys` card and the errors of the keys (a wrong key in
   the settings, a key another program holds, no kleene to press `kleene voice key` in) are in Russian when the voice is.
 

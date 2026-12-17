@@ -20,6 +20,7 @@ anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive"] }
 crossterm = "0.28"
 pulldown-cmark = { version = "0.13", default-features = false }
+ratatui = { version = "0.29", default-features = false, features = ["crossterm", "underline-color"] }
 serde_json = "1.0.154"
 unicode-width = "0.2"
 # A person's own voice (voice/blue): the model's runtime, the reader of words (WebAssembly), its text's rules.

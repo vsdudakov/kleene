@@ -1,5 +1,5 @@
-//! The interactive terminal UI, inline in the scrollback: finished output is
-//! printed above, the live area at the bottom is redrawn. It drives the
+//! The interactive terminal UI, on the alternate screen (or inline in the scrollback): finished output is
+//! kept above, the live area at the bottom is redrawn. It drives the
 //! core's agents — the main conversation and any started in the background —
 //! and draws the events that come back.
 
@@ -30,8 +30,8 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-/// `inline` keeps the live area right after the output instead of on the
-/// terminal's bottom rows.
+/// `inline` keeps the live area right after the output, in the terminal's scrollback, instead of drawing a
+/// screen of its own.
 /// `resume`: continue a kept conversation at start.
 /// `moved`: what was moved from slm's old folders at this start, said once.
 /// `voice`: where the voice keeps what it needs, and whether it starts now.
@@ -53,10 +53,11 @@ pub fn run(
     let (model, base_url, key) = (setup.model.clone(), setup.base_url.clone(), setup.api_key.clone());
     let settings_files = setup.settings_files.clone();
     let agents = Agents::new(setup);
-    let _terminal = Terminal::enter()?;
-    let live = if inline { Live::inline() } else { Live::anchored(&mut io::stdout())? };
+    let _terminal = Terminal::enter(!inline)?;
+    let live = if inline { Live::inline() } else { Live::screen()? };
     let mut app = App::new(agents, live, mode, effort, root.clone());
     app.print(&header)?;
+    app.header = header;
     if tip {
         // (Only now: a start that failed before the tip was on the screen shows it again.)
         remember_tip(&root);
@@ -164,11 +165,14 @@ pub(crate) fn clicks(out: &mut impl Write, on: bool) -> io::Result<()> {
     }
 }
 
-/// Runs `f` with the terminal as a program outside the UI expects it (no raw mode, no bracketed paste):
-/// an editor for Ctrl+G, the shell for Ctrl+Z. The UI's terminal is put back after.
-pub(crate) fn outside<T>(f: impl FnOnce() -> T) -> T {
+/// Runs `f` with the terminal as a program outside the UI expects it (no raw mode, no bracketed paste, not on the
+/// alternate screen when `screen`): an editor for Ctrl+G, the shell for Ctrl+Z. The UI's terminal is put back after.
+pub(crate) fn outside<T>(screen: bool, f: impl FnOnce() -> T) -> T {
     let enhanced = terminal::supports_keyboard_enhancement().unwrap_or(false);
     let mut out = io::stdout();
+    if screen {
+        let _ = execute!(out, terminal::LeaveAlternateScreen);
+    }
     if enhanced {
         let _ = execute!(out, PopKeyboardEnhancementFlags);
     }
@@ -177,6 +181,9 @@ pub(crate) fn outside<T>(f: impl FnOnce() -> T) -> T {
     let _ = terminal::disable_raw_mode();
     let result = f();
     let _ = terminal::enable_raw_mode();
+    if screen {
+        let _ = execute!(out, terminal::EnterAlternateScreen);
+    }
     let _ = execute!(out, event::EnableBracketedPaste);
     if enhanced {
         let _ = execute!(out, PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES));
@@ -187,12 +194,14 @@ pub(crate) fn outside<T>(f: impl FnOnce() -> T) -> T {
 /// Raw mode and the terminal's extras for as long as the UI runs.
 struct Terminal {
     enhanced: bool,
+    /// The UI is on the alternate screen.
+    screen: bool,
     /// Set by whichever gives the terminal back first, a panic or the end: it is done once.
     restored: Arc<AtomicBool>,
 }
 
 /// The terminal as it was before the UI, unless that was done already.
-fn restore(enhanced: bool, restored: &AtomicBool) -> bool {
+fn restore(enhanced: bool, screen: bool, restored: &AtomicBool) -> bool {
     if restored.swap(true, Ordering::SeqCst) {
         return false;
     }
@@ -202,17 +211,23 @@ fn restore(enhanced: bool, restored: &AtomicBool) -> bool {
     }
     let _ = clicks(&mut out, false);
     let _ = execute!(out, event::DisableBracketedPaste);
+    if screen {
+        let _ = execute!(out, terminal::LeaveAlternateScreen);
+    }
     let _ = terminal::disable_raw_mode();
     true
 }
 
 impl Terminal {
-    fn enter() -> Result<Terminal> {
+    fn enter(screen: bool) -> Result<Terminal> {
         terminal::enable_raw_mode()?;
         let enhanced = terminal::supports_keyboard_enhancement().unwrap_or(false);
         let restored = Arc::new(AtomicBool::new(false));
-        let guard = Terminal { enhanced, restored: Arc::clone(&restored) };
+        let guard = Terminal { enhanced, screen, restored: Arc::clone(&restored) };
         let mut out = io::stdout();
+        if screen {
+            execute!(out, terminal::EnterAlternateScreen)?;
+        }
         execute!(out, event::EnableBracketedPaste)?;
         if enhanced {
             execute!(out, PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES))?;
@@ -223,7 +238,7 @@ impl Terminal {
         let own = std::thread::current().id();
         std::panic::set_hook(Box::new(move |info| {
             if std::thread::current().id() == own {
-                restore(enhanced, &restored);
+                restore(enhanced, screen, &restored);
             }
             previous(info);
         }));
@@ -233,8 +248,10 @@ impl Terminal {
 
 impl Drop for Terminal {
     fn drop(&mut self) {
-        restore(self.enhanced, &self.restored);
-        let _ = writeln!(io::stdout());
+        restore(self.enhanced, self.screen, &self.restored);
+        if !self.screen {
+            let _ = writeln!(io::stdout());
+        }
     }
 }
 
@@ -396,8 +413,8 @@ mod tests {
     fn the_terminal_is_given_back_once_whether_a_panic_or_the_end_comes_first() {
         // (Marked as given back already: nothing is written to the test's terminal.)
         let restored = AtomicBool::new(true);
-        assert!(!restore(true, &restored));
-        assert!(!restore(true, &restored));
+        assert!(!restore(true, false, &restored));
+        assert!(!restore(true, false, &restored));
     }
 
     #[cfg(unix)]
