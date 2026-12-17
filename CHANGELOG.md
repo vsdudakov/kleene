@@ -4,6 +4,8 @@ What changed for someone who uses kleene. Versions follow [semantic versioning](
 
 ## Unreleased
 
+## 1.0.18
+
 - **A key in place of the voice's words**: while the voice is on, Ctrl+Alt+Space (Control+Option+Space on macOS)
   begins a request and sends it, and Ctrl+Alt+Esc drops it, whichever program is in front, with nothing to set up, on
   macOS, Windows and Linux under X11. `/voice keys` (or `"voice_key_send"` and `"voice_key_drop"` in the settings) chooses other keys.
