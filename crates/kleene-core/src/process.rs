@@ -194,7 +194,6 @@ pub struct Running {
 /// Starts `cmd`. The process gets a group of its own so everything it started is stopped with it.
 pub fn start(mut cmd: Command) -> std::io::Result<Running> {
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    without_keys(&mut cmd);
     own_group(&mut cmd);
     let mut child = cmd.spawn()?;
     let group = child.id();
@@ -213,13 +212,6 @@ pub fn start(mut cmd: Command) -> std::io::Result<Running> {
         open += 1;
     }
     Ok(Running { child, group, sink, newest, finished, open, _at_work: AtWork::new(group) })
-}
-
-/// Keeps the keys of the search services from the program `cmd` starts.
-pub(crate) fn without_keys(cmd: &mut Command) {
-    for key in crate::tools::web::KEY_VARIABLES {
-        cmd.env_remove(key);
-    }
 }
 
 /// The groups of the processes at work.
@@ -449,15 +441,6 @@ pub(crate) fn write_script(path: &Path, script: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_command_is_not_given_the_keys_of_search_services() {
-        let root = tempfile::tempdir().unwrap();
-        let mut cmd = shell("echo \"[$KLEENE_BRAVE_KEY$KLEENE_TAVILY_KEY]\"", root.path());
-        cmd.env("KLEENE_BRAVE_KEY", "secret").env("KLEENE_TAVILY_KEY", "secret");
-        let out = run(cmd, Duration::from_secs(5), &Interrupt::default()).unwrap();
-        assert_eq!(out.text.trim(), "[]");
-    }
 
     #[test]
     fn commands_keep_scratch_files_in_a_folder_of_this_program_s_own() {

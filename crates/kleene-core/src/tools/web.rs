@@ -1,9 +1,8 @@
-//! `fetch`: a web page, as text; `web_search`: what a search service finds. They reach outside the machine, so the
-//! gate treats them as a command.
+//! `fetch`: a web page, as text; `web_search`: what a search in the person's Chrome finds. They reach outside the
+//! machine, so the gate treats them as a command.
 
 use super::{Effect, Outcome, Place, Spec, Tool, View, object, text};
 use crate::frontend::Frontend;
-use crate::model::Key;
 use regex::Regex;
 use serde_json::{Value, json};
 use std::sync::LazyLock;
@@ -57,97 +56,17 @@ impl Tool for Fetch {
 const MOST_RESULTS: usize = 10;
 const MOST_SNIPPET: usize = 500;
 
-/// Where the keys of the search services are given: theirs are no command's and no server's to read.
-pub const KEY_VARIABLES: [&str; 2] = ["KLEENE_BRAVE_KEY", "KLEENE_TAVILY_KEY"];
-
 /// The tool of kleene's browser server a search in the person's Chrome is made with.
 pub const CHROME_SEARCH: &str = "browser__search";
 
 /// Where the agents search the web.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Search {
-    Service(SearchService),
     /// In the person's Chrome, through kleene's extension ([`CHROME_SEARCH`]).
     Chrome,
 }
 
-/// Who answers a search: a service the person has a key of, or a `SearXNG` instance at its address.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum SearchService {
-    Brave(Key),
-    Tavily(Key),
-    Searxng(String),
-}
-
-/// `web_search` of a service the person named.
-pub struct WebSearch {
-    service: SearchService,
-    /// Where the service is asked.
-    address: String,
-    agent: ureq::Agent,
-}
-
-impl WebSearch {
-    pub fn new(service: SearchService) -> WebSearch {
-        let address = match &service {
-            SearchService::Brave(_) => "https://api.search.brave.com/res/v1/web/search".into(),
-            SearchService::Tavily(_) => "https://api.tavily.com/search".into(),
-            SearchService::Searxng(url) => format!("{}/search", url.trim_end_matches('/')),
-        };
-        // (A key goes to its service alone, never on to where an answer points.)
-        let redirects = if matches!(service, SearchService::Searxng(_)) { 5 } else { 0 };
-        let agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(30)).redirects(redirects).build();
-        WebSearch { service, address, agent }
-    }
-
-    /// The request to the service, to be sent on a thread of its own. (Its fields, and those of the answer, are the
-    /// ones each service documents: Brave's "Web Search", Tavily's "Tavily Search", `SearXNG`'s "Search API".)
-    fn request(&self, query: &str) -> impl FnOnce() -> Result<Value, String> + Send + 'static {
-        let (request, body) = match &self.service {
-            SearchService::Brave(key) => {
-                let request = self.agent.get(&self.address).set("X-Subscription-Token", &key.0);
-                let request = request.query("q", query).query("count", &MOST_RESULTS.to_string());
-                // (Else the words searched for come marked with tags.)
-                (request.query("text_decorations", "false"), None)
-            }
-            SearchService::Tavily(key) => {
-                let request = self.agent.post(&self.address).set("Authorization", &format!("Bearer {}", key.0));
-                (request, Some(json!({"query": query, "max_results": MOST_RESULTS})))
-            }
-            SearchService::Searxng(_) => {
-                (self.agent.get(&self.address).query("q", query).query("format", "json"), None)
-            }
-        };
-        move || {
-            let sent = match body {
-                Some(body) => request.send_json(body),
-                None => request.call(),
-            };
-            match sent {
-                Ok(response) => response.into_json::<Value>().map_err(|e| format!("the answer is not JSON ({e})")),
-                Err(ureq::Error::Status(status, response)) => {
-                    Err(format!("{status} {}", response.into_string().unwrap_or_default().trim()))
-                }
-                Err(e) => Err(e.to_string()),
-            }
-        }
-    }
-
-    /// What went wrong, for the model and the person. The key is never in it, though a service may say it back.
-    fn failure(&self, why: &str) -> Outcome {
-        let why = match &self.service {
-            SearchService::Brave(key) | SearchService::Tavily(key) => why.replace(&key.0, "…"),
-            SearchService::Searxng(_) if why.starts_with("403") => {
-                "403: the instance does not give its results as JSON (`json` in `search.formats` of its settings.yml)"
-                    .to_string()
-            }
-            SearchService::Searxng(_) => why.to_string(),
-        };
-        Outcome::failed(format!("The search failed: {why}"))
-    }
-}
-
-/// `web_search`, whoever answers it.
+/// `web_search`.
 fn spec() -> Spec {
     Spec {
         name: "web_search".into(),
@@ -159,19 +78,79 @@ fn spec() -> Spec {
     }
 }
 
-/// The results as the model reads them, numbered; `snippet` names the words of each.
-fn listed(results: &Value, snippet: &str) -> Outcome {
-    let found: Vec<String> = results
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|r| !text(r, "url").is_empty())
+/// The parameters of an address that tell a site only where the visit came from: without them it is the same page.
+const TRACKING: [&str; 9] = ["gclid", "dclid", "fbclid", "msclkid", "yclid", "mc_cid", "mc_eid", "_hsenc", "_hsmi"];
+
+/// `url` without the parameters that only track ([`TRACKING`], and `utm_…`).
+fn untracked(url: &str) -> String {
+    let (rest, fragment) = url.split_once('#').map_or((url, None), |(rest, f)| (rest, Some(f)));
+    let Some((page, query)) = rest.split_once('?') else { return url.to_string() };
+    let kept: Vec<&str> = query
+        .split('&')
+        .filter(|pair| {
+            let name = pair.split('=').next().unwrap_or_default().to_ascii_lowercase();
+            !pair.is_empty() && !name.starts_with("utm_") && !TRACKING.contains(&name.as_str())
+        })
+        .collect();
+    let mut url = page.to_string();
+    if !kept.is_empty() {
+        url = format!("{url}?{}", kept.join("&"));
+    }
+    fragment.map_or(url.clone(), |f| format!("{url}#{f}"))
+}
+
+/// What makes two addresses one page: not their scheme, the case of the host, nor a `/` at the end.
+fn same_page(url: &str) -> String {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let at = rest.find(['?', '#']).unwrap_or(rest.len());
+    let (place, after) = rest.split_at(at);
+    let (host, path) = place.split_once('/').unwrap_or((place, ""));
+    format!("{}/{}{after}", host.to_lowercase(), path.trim_end_matches('/'))
+}
+
+/// `text` cut at a word to at most [`MOST_SNIPPET`] characters, `…` where it was cut.
+fn snippet(text: &str) -> String {
+    if text.chars().count() <= MOST_SNIPPET {
+        return text.to_string();
+    }
+    let cut: String = text.chars().take(MOST_SNIPPET).collect();
+    let words = cut.rsplit_once(' ').map_or(cut.as_str(), |(words, _)| words);
+    format!("{}…", words.trim_end_matches([',', ';', ':', '.', ' ']))
+}
+
+/// The results as the model reads them, numbered: one page found twice is listed once, with the longer of its titles
+/// and its snippets, at `https` when it was found there.
+fn listed(results: &Value) -> Outcome {
+    let mut pages: Vec<(String, String, String)> = Vec::new();
+    let mut seen = std::collections::HashMap::new();
+    for result in results.as_array().into_iter().flatten() {
+        let line = |key: &str| text(result, key).split_whitespace().collect::<Vec<_>>().join(" ");
+        let (title, url, content) = (line("title"), untracked(&line("url")), line("content"));
+        if url.is_empty() {
+            continue;
+        }
+        if let Some(&at) = seen.get(&same_page(&url)) {
+            let (old_title, old_url, old_content): &mut (String, String, String) = &mut pages[at];
+            if title.len() > old_title.len() {
+                *old_title = title;
+            }
+            if content.len() > old_content.len() {
+                *old_content = content;
+            }
+            if url.starts_with("https://") && !old_url.starts_with("https://") {
+                *old_url = url;
+            }
+        } else {
+            seen.insert(same_page(&url), pages.len());
+            pages.push((title, url, content));
+        }
+    }
+    let found: Vec<String> = pages
+        .iter()
         .take(MOST_RESULTS)
         .enumerate()
-        .map(|(i, r)| {
-            let line = |key: &str| text(r, key).split_whitespace().collect::<Vec<_>>().join(" ");
-            let snippet: String = line(snippet).chars().take(MOST_SNIPPET).collect();
-            format!("{}. {}\n   {}\n   {snippet}", i + 1, line("title"), line("url")).trim_end().to_string()
+        .map(|(i, (title, url, content))| {
+            format!("{}. {title}\n   {url}\n   {}", i + 1, snippet(content)).trim_end().to_string()
         })
         .collect();
     let view = match found.len() {
@@ -200,32 +179,9 @@ impl Tool for ChromeSearch {
             return Outcome::failed(format!("The search failed: {}", said.for_model));
         }
         match serde_json::from_str::<Value>(&said.for_model) {
-            Ok(answer) => listed(&answer["results"], "content"),
+            Ok(answer) => listed(&answer["results"]),
             Err(e) => Outcome::failed(format!("The search failed: the answer is not JSON ({e})")),
         }
-    }
-}
-
-impl Tool for WebSearch {
-    fn spec(&self) -> Spec {
-        spec()
-    }
-
-    fn call(&mut self, args: &Value, place: &Place, _: &dyn Frontend) -> Outcome {
-        let query = text(args, "query").trim();
-        if query.is_empty() {
-            return Outcome::failed("Give `query`.");
-        }
-        let answer = place.interrupt.or_stopped(self.request(query));
-        let answer = match answer.unwrap_or_else(|| Err("stopped".into())) {
-            Ok(answer) => answer,
-            Err(why) => return self.failure(&why),
-        };
-        let (results, snippet) = match self.service {
-            SearchService::Brave(_) => (&answer["web"]["results"], "description"),
-            SearchService::Tavily(_) | SearchService::Searxng(_) => (&answer["results"], "content"),
-        };
-        listed(results, snippet)
     }
 }
 
@@ -258,43 +214,6 @@ mod tests {
         assert_eq!(text_of(html), "Title One & two\n\nThree");
     }
 
-    /// Asks `service`, answered once by a server of this computer with `status` and `body`: what came of it, and the
-    /// request as it was sent.
-    fn searched(service: SearchService, status: &str, body: &str) -> (Outcome, String) {
-        use std::io::{BufRead, BufReader, Read, Write};
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let base = format!("http://{}", listener.local_addr().unwrap());
-        let answer = format!(
-            "HTTP/1.1 {status}\r\nLocation: {base}/elsewhere\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-            body.len()
-        );
-        let server = std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-            let mut reader = BufReader::new(stream.try_clone().unwrap());
-            let (mut asked, mut length) = (String::new(), 0);
-            while !asked.ends_with("\r\n\r\n") {
-                let mut line = String::new();
-                reader.read_line(&mut line).unwrap();
-                if let Some(n) = line.to_lowercase().strip_prefix("content-length:") {
-                    length = n.trim().parse().unwrap();
-                }
-                asked.push_str(&line);
-            }
-            let mut sent = vec![0; length];
-            reader.read_exact(&mut sent).unwrap();
-            asked.push_str(&String::from_utf8(sent).unwrap());
-            stream.write_all(answer.as_bytes()).unwrap();
-            asked
-        });
-        let mut tool = match service {
-            SearchService::Searxng(_) => WebSearch::new(SearchService::Searxng(format!("{base}/"))),
-            keyed => WebSearch { address: format!("{base}/search"), ..WebSearch::new(keyed) },
-        };
-        let outcome = tool.call(&json!({"query": "rust vec & co"}), &place(), &crate::frontend::Nobody);
-        (outcome, server.join().unwrap())
-    }
-
     fn place() -> Place {
         Place {
             root: ".".into(),
@@ -307,84 +226,53 @@ mod tests {
         }
     }
 
-    fn key() -> Key {
-        Key("secret-key-0123456789".into())
-    }
-
-    fn searxng() -> SearchService {
-        SearchService::Searxng(String::new())
+    #[test]
+    fn a_page_found_twice_is_listed_once_without_what_tracks_and_a_long_snippet_is_cut_at_a_word() {
+        let long = "word ".repeat(150);
+        let results = json!([
+            {"title": "Vec", "url": "http://A.example/vec/?utm_source=x&page=2&fbclid=y#top", "content": "short"},
+            {"title": "Vec in std", "url": "https://a.example/vec?page=2#top", "content": "longer words"},
+            {"title": "Other", "url": "https://b.example/?UTM_medium=z", "content": long},
+        ]);
+        let listed = listed(&results);
+        let lines: Vec<&str> = listed.for_model.lines().collect();
+        assert_eq!(lines[..4], ["1. Vec in std", "   https://a.example/vec?page=2#top", "   longer words", "2. Other"]);
+        assert_eq!(lines[4], "   https://b.example/");
+        assert!(lines[5].ends_with("word…") && lines[5].chars().count() <= MOST_SNIPPET + 4, "{}", lines[5]);
+        assert_eq!(listed.view, View::Summary("2 results".into()));
+        assert_eq!(untracked("https://c.example/p?q=1"), "https://c.example/p?q=1");
     }
 
     #[test]
-    fn each_service_is_asked_in_its_own_way_and_what_it_finds_is_a_numbered_list() {
-        let found = r#"[{"title": "Vec", "url": "https://a.example/vec", "WORDS": "A growable\n array, Vec<T>"},
-            {"title": "No address"}, {"title": "B", "url": "https://b.example"}]"#;
-        let listed = "1. Vec\n   https://a.example/vec\n   A growable array, Vec<T>\n2. B\n   https://b.example";
-        let brave = format!(r#"{{"web": {{"results": {}}}}}"#, found.replace("WORDS", "description"));
-        let others = format!(r#"{{"results": {}}}"#, found.replace("WORDS", "content"));
-        for (service, body, line, header, end) in [
-            (
-                SearchService::Brave(key()),
-                &brave,
-                "GET /search?q=rust+vec+%26+co&count=10&text_decorations=false ",
-                "X-Subscription-Token: secret-key-0123456789\r\n",
-                "\r\n\r\n",
-            ),
-            (
-                SearchService::Tavily(key()),
-                &others,
-                "POST /search ",
-                "Authorization: Bearer secret-key-0123456789\r\n",
-                r#"{"max_results":10,"query":"rust vec & co"}"#,
-            ),
-            (searxng(), &others, "GET /search?q=rust+vec+%26+co&format=json ", "Host: ", "\r\n\r\n"),
-        ] {
-            let (outcome, asked) = searched(service, "200 OK", body);
-            assert_eq!((outcome.for_model.as_str(), outcome.ok), (listed, true));
-            assert_eq!(outcome.view, View::Summary("2 results".into()));
-            assert!(asked.starts_with(line) && asked.contains(header) && asked.ends_with(end), "{asked}");
-        }
-    }
-
-    #[test]
-    fn a_search_in_chrome_is_the_same_tool_and_says_what_the_browser_said_when_it_fails() {
+    fn a_search_in_chrome_is_a_numbered_list_and_says_what_the_browser_said_when_it_fails() {
         struct Browser;
         impl Tool for Browser {
             fn spec(&self) -> Spec {
                 Spec { name: CHROME_SEARCH.into(), ..super::spec() }
             }
             fn call(&mut self, args: &Value, _: &Place, _: &dyn Frontend) -> Outcome {
-                match text(args, "query") {
-                    "rust" => {
-                        let found =
-                            r#"{"results": [{"title": "Rust", "url": "https://r.example", "content": "fast"}]}"#;
-                        Outcome::done(found, View::Lines(Vec::new()))
+                let found = match text(args, "query") {
+                    "rust vec" => {
+                        r#"{"results": [{"title": "Vec", "url": "https://a.example/vec", "content": "A growable\n array"},
+                            {"title": "No address"}, {"title": "B", "url": "https://b.example"}]}"#
                     }
-                    _ => Outcome::failed("Chrome is not connected"),
-                }
+                    "nothing" => r#"{"results": []}"#,
+                    _ => return Outcome::failed("Chrome is not connected"),
+                };
+                Outcome::done(found, View::Lines(Vec::new()))
             }
         }
         let mut tool = ChromeSearch(Box::new(Browser));
         assert_eq!(tool.spec().name, "web_search");
-        let found = tool.call(&json!({"query": " rust "}), &place(), &crate::frontend::Nobody);
-        assert_eq!(found.for_model, "1. Rust\n   https://r.example\n   fast");
-        assert_eq!(found.view, View::Summary("1 result".into()));
+        let found = tool.call(&json!({"query": " rust vec "}), &place(), &crate::frontend::Nobody);
+        assert_eq!(
+            found.for_model,
+            "1. Vec\n   https://a.example/vec\n   A growable array\n2. B\n   https://b.example"
+        );
+        assert_eq!(found.view, View::Summary("2 results".into()));
+        let none = tool.call(&json!({"query": "nothing"}), &place(), &crate::frontend::Nobody);
+        assert_eq!((none.ok, none.for_model.as_str()), (true, "Nothing found."));
         let failed = tool.call(&json!({"query": "else"}), &place(), &crate::frontend::Nobody);
         assert!(!failed.ok && failed.for_model.contains("Chrome is not connected"), "{failed:?}");
-    }
-
-    #[test]
-    fn a_search_that_fails_says_why_and_never_the_key() {
-        let said = r#"{"detail": {"error": "no such key: secret-key-0123456789"}}"#;
-        let (outcome, _) = searched(SearchService::Tavily(key()), "401 Unauthorized", said);
-        assert!(!outcome.ok && outcome.for_model.contains("401") && outcome.for_model.contains("no such key"));
-        assert!(!format!("{outcome:?}{:?}", SearchService::Brave(key())).contains("secret-key"), "{outcome:?}");
-        // (Followed, the key would go where the answer points; there it would find nobody here.)
-        let (outcome, _) = searched(SearchService::Brave(key()), "302 Found", "");
-        assert!(!outcome.ok && outcome.for_model.contains("not JSON"), "{outcome:?}");
-        let (outcome, _) = searched(searxng(), "403 Forbidden", "<html>");
-        assert!(!outcome.ok && outcome.for_model.contains("search.formats"), "{outcome:?}");
-        let (outcome, _) = searched(searxng(), "200 OK", r#"{"results": []}"#);
-        assert_eq!((outcome.ok, outcome.for_model.as_str()), (true, "Nothing found."));
     }
 }

@@ -2,7 +2,7 @@
 // 127.0.0.1; this service worker keeps a connection to each and does what they ask, in kleene's own
 // tab group only: the person's other tabs are never read or touched.
 import { page } from "./page.js";
-import { ENGINES, found } from "./search.js";
+import { ENGINES, asked, found } from "./search.js";
 
 const PORTS = Array.from({ length: 10 }, (_, i) => 18760 + i);
 const GROUP = "kleene";
@@ -183,21 +183,40 @@ async function newTab(url, active) {
 
 // ---- searching ----
 
-// What the first engine that answers finds. Its tab stays behind the person's own, and is closed after it.
+// How long an engine that asked whether a person is searching is let be, and how long one is waited for.
+const PAUSE = 5 * 60 * 1000;
+const WAIT = 15000;
+
+// What the first engine that answers finds. Its tab stays behind the person's own, and is closed after it. An engine
+// that asked whether a person is searching is skipped for a while: asked again at once, it asks again.
 async function search(query) {
   const failed = [];
+  const { paused = {} } = await chrome.storage.session.get("paused");
   for (const engine of ENGINES) {
+    const left = (paused[engine.name] || 0) - Date.now();
+    if (left > 0) {
+      failed.push(`${engine.name} asked whether a person is searching: skipped for ${Math.ceil(left / 60000)} min`);
+      continue;
+    }
+    const url = asked(engine, query);
+    if (!url) {
+      failed.push(`${engine.name}: the query is longer than its ${engine.most} characters`);
+      continue;
+    }
     let tab;
     try {
-      tab = await newTab(engine.url + encodeURIComponent(query), false);
-      await loaded(tab.id, 15000);
-      const [frame] = await chrome.scripting.executeScript({
-        target: { tabId: tab.id },
-        func: found,
-        args: [engine],
-      });
-      if (frame?.result?.answered) return { results: frame.result.results };
-      failed.push(`${engine.name} gave no page of results (it may ask whether a person is searching)`);
+      tab = await newTab(url, false);
+      const page = await answer(tab.id, engine);
+      if (page.page === "results") return { results: page.results };
+      if (page.page === "asks") {
+        paused[engine.name] = Date.now() + PAUSE;
+        await chrome.storage.session.set({ paused });
+        failed.push(`${engine.name} asks whether a person is searching (answer it in Chrome; skipped for 5 min)`);
+      } else if (page.page === "consent") {
+        failed.push(`${engine.name} asks to accept its cookies: accept them once in Chrome`);
+      } else {
+        failed.push(`${engine.name} gave no page of results in ${WAIT / 1000} s`);
+      }
     } catch (error) {
       failed.push(`${engine.name}: ${error?.message ?? error}`);
     } finally {
@@ -205,6 +224,32 @@ async function search(query) {
     }
   }
   throw new Error(failed.join("; "));
+}
+
+// What the engine's page in the tab is, looked at as it loads: the results are read once they stop growing or the
+// page is loaded, not after all its pictures; a question is told at once.
+async function answer(tabId, engine) {
+  const until = Date.now() + WAIT;
+  let last = { page: "loading", results: [] };
+  let error;
+  while (Date.now() < until) {
+    await new Promise((r) => setTimeout(r, 250));
+    try {
+      const [frame] = await chrome.scripting.executeScript({ target: { tabId }, func: found, args: [engine] });
+      const page = frame?.result;
+      // (The page before the engine's is the new tab's: it may not be reached; the engine's comes after it.)
+      if (!page) continue;
+      error = undefined;
+      const done = (await chrome.tabs.get(tabId)).status === "complete";
+      if (page.page === "asks" || page.page === "consent") return page;
+      if (page.page === "results" && (done || page.results.length === last.results.length)) return page;
+      last = page;
+    } catch (e) {
+      error = e;
+    }
+  }
+  if (error) throw error;
+  return last;
 }
 
 // ---- tools ----

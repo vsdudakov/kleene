@@ -644,7 +644,6 @@ impl Git {
             None => process::program("git", args, &self.root),
         };
         command.stderr(Stdio::null());
-        process::without_keys(&mut command);
         process::own_group(&mut command);
         // (Not even the times in the index are written anew, and nobody is asked for a password.)
         command.env("GIT_OPTIONAL_LOCKS", "0").env("GIT_TERMINAL_PROMPT", "0");

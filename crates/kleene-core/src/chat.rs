@@ -516,12 +516,8 @@ fn make_agent(setup: &Setup, permissions: &Arc<Mutex<Permissions>>, mut more: Ve
         .position(|tool| tool.spec().name == tools::web::CHROME_SEARCH)
         .filter(|_| !named.iter().any(|server| server.name == "browser"));
     let in_chrome = in_chrome.map(|at| more.remove(at));
-    match (&setup.search, in_chrome) {
-        (Some(tools::web::Search::Service(service)), _) => {
-            all.push(Box::new(tools::web::WebSearch::new(service.clone())));
-        }
-        (Some(tools::web::Search::Chrome), Some(tool)) => all.push(Box::new(tools::web::ChromeSearch(tool))),
-        (Some(tools::web::Search::Chrome) | None, _) => {}
+    if let (Some(tools::web::Search::Chrome), Some(tool)) = (&setup.search, in_chrome) {
+        all.push(Box::new(tools::web::ChromeSearch(tool)));
     }
     let skills = crate::skills::load(&setup.skill_dirs);
     if skills.iter().any(|s| s.by_model) {
@@ -780,20 +776,6 @@ mod tests {
     fn edit(path: &str, old: &str, new: &str) -> Reply {
         let arguments = json!({"path": path, "old": old, "new": new}).to_string();
         Reply { tool_calls: vec![ToolCall { id: "1".into(), name: "edit".into(), arguments }], ..Reply::default() }
-    }
-
-    #[test]
-    fn a_web_search_is_offered_only_where_a_service_is_named() {
-        let tmp = tempfile::tempdir().unwrap();
-        let mut setup = setup_for_tests(tmp.path(), "http://127.0.0.1:9/v1");
-        let offered = |setup: &Setup| {
-            let agent = make_agent(setup, &Arc::new(Mutex::new(Permissions::default())), Vec::new());
-            agent.tools.schemas().to_string().contains("web_search")
-        };
-        assert!(!offered(&setup));
-        setup.search =
-            Some(tools::web::Search::Service(tools::web::SearchService::Searxng("http://127.0.0.1:9".into())));
-        assert!(offered(&setup));
     }
 
     #[test]

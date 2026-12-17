@@ -41,11 +41,11 @@ Checked against the code on 2026-12-15.
 - [ ] A running command's log opened by a click, and an agent shown by a click on its row: tried in tmux only, not in
   the person's terminals. While there is something to click, the first turn of the wheel or drag goes to kleene, not
   the terminal: see whether that gets in the way.
-- [ ] `web_search` tried against the real services: only against stubs so far.
-- [ ] `web_search` through Chrome, and several Chrome profiles: tried from kleene to the end in the person's Chrome,
-  once the new extension is loaded there. Until 2026-12-16 the engines' pages were read there by hand, and kleene
-  reached the old extension. Nor measured on the bench.
-- [ ] `KLEENE_API_KEY` and `OPENAI_API_KEY` reach the commands the agent runs; the keys of search services do not.
+- [ ] `web_search` through Chrome: tried to the end in the person's Chrome (2026-12-17), one profile. Not tried: several
+  Chrome profiles; extension 0.1.3 (results read as they come, an engine that asks paused 5 min, a consent page told
+  apart) against a real question whether a person is searching. Nor measured on the bench. The other ways of
+  SearXNG's not taken yet: more engines (Startpage, Mojeek) asked in parallel and their results merged by score.
+- [ ] `KLEENE_API_KEY` and `OPENAI_API_KEY` reach the commands the agent runs.
 - [ ] The model is told to answer a message that came while it worked before it goes on, and reminded once when it
   does not (`agent.rs`): covered by tests, not by the bench, which sends no message during a turn.
 - [ ] `unity_check`'s new findings tried on a real Unity project: they rest on Unity's documented format.

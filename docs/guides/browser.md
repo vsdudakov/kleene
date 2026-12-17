@@ -72,12 +72,15 @@ the profile a name: `work`, `personal`. kleene is connected to all of them at on
 
 ## Searching the web
 
-Once you ran `kleene browser install`, and named no [search service](configuration.md), the agent's `web_search` goes
-through your Chrome: it opens DuckDuckGo (Google, when that gives no results) in a tab behind yours, reads the results
-and closes it. No key is needed. What to know of it:
+Once you ran `kleene browser install`, the agent's `web_search` goes through your Chrome: it opens DuckDuckGo (Google,
+when that gives no results) in a tab behind yours, reads the results as soon as they are on the page and closes it. No
+key is needed. A page found twice is listed once, and the parameters that only track a visit (`utm_…`, `gclid`,
+`fbclid`…) are taken out of the addresses. What to know of it:
 
 - The search is made as you: it is in the browser's history, and an engine may ask whether a person is searching. Then
-  the search fails, and says so.
+  that engine is skipped for 5 minutes (answer its question in Chrome meanwhile), and the search says so. A page that
+  asks you to accept the engine's cookies is said too: accept them once in Chrome.
+- A word that begins with `!` is searched for as it is, not taken by DuckDuckGo for a jump to another site.
 - With several profiles it is made in `browser_profile`, else in the first by name.
 - `"search": "off"` in your settings turns it off; `"search": "chrome"` turns it on where the extension was loaded from
   a release's zip.

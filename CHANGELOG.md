@@ -4,6 +4,14 @@ What changed for someone who uses kleene. Versions follow [semantic versioning](
 
 ## Unreleased
 
+- **The web is searched in your Chrome only**: Brave Search, Tavily and SearXNG are gone (`search` is `chrome` or
+  `off`; one of them named says so, and the search is off).
+- **The search in Chrome reads better** (ways taken from SearXNG): the results are read as soon as they are on the
+  page, a page found twice is listed once, addresses lose the parameters that only track (`utm_…`, `gclid`, `fbclid`…),
+  Google's `/url?q=` links are followed to the result, a snippet is cut at a word, a word beginning with `!` no longer
+  sends DuckDuckGo to another site, and an engine that asks whether a person is searching is skipped for 5 minutes, a
+  page of cookie consent said apart. Reload the extension (`kleene browser install`, then ↻) to have it.
+
 ## 1.0.18
 
 - **A key in place of the voice's words**: while the voice is on, Ctrl+Alt+Space (Control+Option+Space on macOS)

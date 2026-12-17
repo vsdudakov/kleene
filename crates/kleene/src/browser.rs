@@ -638,6 +638,68 @@ pub fn install(settings: &std::path::Path, dir: &std::path::Path) -> Result<Vec<
 mod tests {
     use super::*;
 
+    /// The extension's search, run in Node over pages made of stubs: what it asks, and how it reads what it gets.
+    #[test]
+    fn the_extension_quotes_what_would_leave_the_engine_and_tells_a_question_from_results() {
+        let search = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extension/search.js");
+        let script = r##"
+globalThis.location = new URL("https://consent.google.com/m");
+const { ENGINES, asked, found } = await import(process.argv[1]);
+const [ddg, google] = ENGINES;
+const at = (url, found = {}) => {
+  globalThis.location = new URL(url);
+  globalThis.document = {
+    querySelector: (s) => found[s] ?? null,
+    querySelectorAll: (s) => found[s] ?? [],
+  };
+};
+const result = (href, title, words) => ({
+  querySelector: (s) => ({ "a:has(h3)": { href }, h3: { textContent: title }, ".VwiC3b": { textContent: words } })[s],
+});
+const said = {
+  bang: asked(ddg, "  !important   css "),
+  inGoogle: asked(google, "!important css"),
+  long: asked(ddg, "x".repeat(500)),
+  consent: found(google).page,
+  sorry: (at("https://www.google.com/sorry/index?continue=x"), found(google).page),
+  challenge: (at("https://html.duckduckgo.com/html/", { "#challenge-form": {} }), found(ddg).page),
+  loading: (at("https://www.google.com/search?q=x"), found(google).page),
+  results: (at("https://www.google.com/search?q=x", { "#rso .MjjYud": [
+    result("https://www.google.com/url?q=https://a.example/&sa=U", "A", "  one\n two "),
+    result("https://www.google.com/goto?x=1", "B", ""),
+  ] }), found(google)),
+};
+console.log(JSON.stringify(said));
+"##;
+        let out = std::process::Command::new("node")
+            .args(["--input-type=module", "-e", script])
+            .arg(url_of(&search))
+            .output()
+            .expect("the test needs Node (node on PATH)");
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let said: Value = serde_json::from_slice(&out.stdout).unwrap();
+        let q = "https://html.duckduckgo.com/html/?q=";
+        assert_eq!(said["bang"], format!("{q}'!important'%20css"));
+        assert_eq!(said["inGoogle"], "https://www.google.com/search?q=!important%20css");
+        assert_eq!(said["long"], Value::Null);
+        assert_eq!(
+            [&said["consent"], &said["sorry"], &said["challenge"], &said["loading"]],
+            ["consent", "asks", "asks", "loading"]
+        );
+        assert_eq!(
+            said["results"],
+            json!({"page": "results", "results": [
+                {"title": "A", "url": "https://a.example/", "content": "one two"}
+            ]})
+        );
+    }
+
+    /// A file's address, as `import` takes it on every system.
+    fn url_of(path: &std::path::Path) -> String {
+        let path = path.canonicalize().unwrap().to_string_lossy().replace('\\', "/");
+        format!("file://{}{path}", if path.starts_with('/') { "" } else { "/" })
+    }
+
     #[test]
     fn only_kleenes_extension_may_connect() {
         assert!(trusted(Some("chrome-extension://abc"), "abc"));

@@ -29,9 +29,10 @@ asked about as kleene's mode says (auto runs them, manual asks).
 Clicks and typing are DOM events from a content script, not the debugger: a page that only trusts real input may
 ignore them. `javascript` runs in the page's own world and a strict content security policy may forbid it.
 
-`web_search` goes through it too, when you named no search service: `search` opens DuckDuckGo (Google, when that
-gives no results) in a tab of the group, behind yours, reads the results and closes it. The search is made as you, and
-is in the browser's history.
+`web_search` goes through it too: `search` opens DuckDuckGo (Google, when that gives no results) in a tab of the group,
+behind yours, reads the results as soon as they are on the page and closes it. An engine that asks whether a person is
+searching is skipped for 5 minutes; a page of cookie consent is told apart. The search is made as you, and is in the
+browser's history.
 
 ## Several Chrome profiles
 
