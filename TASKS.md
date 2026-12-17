@@ -1,6 +1,6 @@
 # Tasks
 
-Updated 2026-12-16. What is open comes first; what is done is kept only for the core in use.
+Updated 2026-12-17. What is open comes first; what is done is kept only for the core in use.
 The lists of the old core (ADR 0012's stages, the workflows, the review harness) went with it and are in Git history.
 
 ## Open
@@ -23,6 +23,12 @@ Checked against the code on 2026-12-15.
   help (17 of 48 on a first try, 18 with the usual one); next, the pitch of the last stressed syllable raised in the
   sound itself.
 - [ ] Windows's own recognition for `/voice system`: Parakeet hears there now.
+- [ ] The voice's keys (`/voice keys`, `voice_key_send`, `voice_key_drop`) tried by a person: macOS's press was never
+  made in a test (no Accessibility), Windows's is tested in CI only by a posted message, Linux's presses are real
+  (XTEST in Xvfb). Two kleene with the voice on at once: on macOS both hold the keys, which gets the press is unknown.
+- [ ] A Russian Parakeet (`Maximilian228/Geode-STT-parakeet-uk-ru-en`, 5.84 against 7.79 on FLEURS ru by its author's
+  30 phrases) and Vosk 0.54 (6.1 on Common Voice 12) against the current Parakeet on living Russian speech; the loader
+  in `hear.rs` would need other files and a decoding loop. Not begun.
 
 ### Agent
 

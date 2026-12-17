@@ -427,7 +427,9 @@ fn footer(v: &View<'_>, width: usize) -> Vec<Line> {
             .collect();
     }
     if v.help {
-        return SHORTCUTS.iter().map(|s| Line::styled(format!("  {s}"), style::dim())).collect();
+        let mut lines: Vec<Line> = SHORTCUTS.iter().map(|s| Line::styled(format!("  {s}"), style::dim())).collect();
+        lines.push(Line::styled("  ? or esc to close", style::dim()));
+        return lines;
     }
     let agents = match v.agents {
         0 => String::new(),
