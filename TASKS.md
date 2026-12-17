@@ -35,6 +35,9 @@ Checked against the code on 2026-12-15.
 
 ### Voice mode in the input
 
+Made (c51ecb8), checked by tests only: not yet tried with a living microphone and the keys, so the boxes stay open.
+The layout switcher on the voice's text is not made.
+
 - [ ] While the voice listens (the listen key held or toggled), a red circle blinks at the bottom right of the
   input, so it is plain that the microphone is on.
 - [ ] The words heard while listening appear in the bottom input as they come, as if typed (the same may be fixed
@@ -69,13 +72,15 @@ Checked against the code on 2026-12-15.
 
 ### Cursor as a model, beside Claude Code and Codex
 
-- [ ] `cursor`, `cursor:auto` (2026-12-17, cursor-agent 2026.12.15-99da7c2): a session a turn that holds its calls
+- [x] `cursor`, `cursor:auto` (2026-12-17, cursor-agent 2026.12.15-99da7c2): a session a turn that holds its calls
   (`--force`; a call past 50 s ends the session, Cursor's limit is 60 s), its tools left out by
   `--allowed-tools mcp_tool_call` (marked internal by Cursor), kleene's server in its folder's `.cursor/mcp.json`.
-  `smoke`, 1 run (20261217-131620): `cursor:default` 13/13, p50 28 s, 114K tokens a pass; `cursor:auto` 13/13,
-  p50 24 s, 82K. Still to do: `dev --runs 2` against `cursor:default`. Pictures go by `--image` (hidden by Cursor) as
-  it starts, and in a tool's result as MCP image blocks (tried live: `read` of a 64 px PNG and of a 447 KB one, one
-  process, colors right).
+  Pictures go by `--image` (hidden by Cursor) as it starts, and in a tool's result as MCP image blocks (tried live:
+  `read` of a 64 px PNG and of a 447 KB one, one process, colors right). Accepted on `dev --runs 2`
+  (20261217-194825, 07bf32b): `cursor:auto` 190/194, p50 40 s, p95 119 s, 127K tokens a pass; `cursor:default`
+  189/194, p50 34 s, p95 92 s, 171K; +0.5 pp, 95% interval -2.1 to +3.1. A quarter fewer tokens, slower.
+- [ ] `cursor:auto` slower than `cursor:default` on `dev` (p50 40 s against 34 s), though faster on `smoke`: find
+  where the time goes (the judge's call, a model that refused).
 - [ ] Image blocks in a tool's result for Claude Code too (`live.rs`, `serve_held`): tried live on `claude:haiku`, a
   magenta 64 px PNG named right in one process (before, text only: "I can't tell the color"). Still to do: accepted
   on the bench against the build without it; Codex not tried.

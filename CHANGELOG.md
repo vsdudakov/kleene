@@ -2,7 +2,21 @@
 
 What changed for someone who uses kleene. Versions follow [semantic versioning](https://semver.org/).
 
-## Unreleased
+## 1.0.20
+
+- **Cursor's agent is a model**, beside Claude Code and Codex: `--model cursor` (or `cursor:<model>`, one of
+  `cursor-agent --list-models`), and **Cursor** in `/model`. It works with kleene's tools alone, under your Cursor
+  sign-in, and sees pictures.
+- **`claude`, `codex` and `cursor` choose among pools of models**, light, medium and heavy: a model your plan has not
+  gives way to the next of its pool. `cursor:auto` takes a quarter fewer tokens than Cursor's own Auto.
+- **The keys of kleene's model (`KLEENE_API_KEY`, `OPENAI_API_KEY`) no longer reach the commands it runs.**
+- **A message typed while a turn worked is answered with a word first**, that it is taken, before the work.
+- **Claude Code sees a picture a tool returns** (`read` of a PNG): before, it was told only the file's size.
+- **The voice's words show in the input as they are heard**: while the microphone is on for a request, a red circle
+  blinks at the bottom right of the input and the words come into it as if typed; the keyboard works on them at the
+  same time. The key pressed again sends the input as it stands (what you edited is sent, an emptied input sends
+  nothing); Ctrl+Alt+Esc erases it and sends nothing; Enter sends what is typed and drops the voice's request.
+- **A reply with two `<say>` blocks is said once**, by the last: "Привет! Всё хорошо… Всё хорошо…" was said twice.
 
 ## 1.0.19
 
