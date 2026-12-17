@@ -5,12 +5,13 @@
 //! [`Gate`] whether it may run, runs it, and cuts its output to the budget.
 //!
 //! The tools of the core: `read`, `edit`, `write` ([`files`]), `glob`, `grep` ([`search`]), `shell` ([`shell`]),
-//! `fetch` ([`web`]) and `todo` ([`todo`]). The tools of MCP servers and of the agents come from their own modules,
+//! `fetch` and `web_search` ([`web`]) and `todo` ([`todo`]). The tools of MCP servers and of the agents come from their own modules,
 //! through the same interface.
 //!
 //! A server's tools (`<server>__<tool>`) are offered to the model only once it loads them with [`LOAD`], naming the
 //! server: until then a request carries one line for each server, not every schema of every server.
 
+pub mod conflict;
 pub mod edit;
 pub mod files;
 pub mod memory;
@@ -20,10 +21,12 @@ pub mod shell;
 pub mod todo;
 pub mod web;
 
+use crate::background::Background;
 use crate::budget::Budget;
 use crate::frontend::Frontend;
 use crate::interrupt::Interrupt;
 use crate::model::Effort;
+use crate::touched::Touched;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -140,12 +143,18 @@ pub struct Place {
     /// The person's own words this turn answers (a background agent's: its task): what a server's tool is also given,
     /// for what the caller's summary of it may leave out (a pull request's link).
     pub request: String,
+    /// Where what a call waits on goes when the person sends it to the background; none but for the main agent's.
+    pub background: Option<Background>,
 }
 
 /// A tool. Each one is an object of its own; it may keep state between calls (`&mut self`).
 pub trait Tool: Send {
     fn spec(&self) -> Spec;
     fn call(&mut self, args: &Value, place: &Place, _: &dyn Frontend) -> Outcome;
+    /// Whether what the call waits on can go on in the background.
+    fn waits(&self, _args: &Value) -> bool {
+        false
+    }
 }
 
 /// Whether a call may run.
@@ -173,16 +182,15 @@ pub struct Toolbox {
     tools: Vec<Box<dyn Tool>>,
     /// The servers whose tools the model is offered: those it loaded, or called a tool of.
     loaded: BTreeSet<String>,
-    /// Each file a tool changed since this was last taken, as it was before (`None`: it was not there): what
-    /// `/rewind` puts back.
-    pub touched: BTreeMap<String, Option<String>>,
+    /// The files the tools change, as they were before: what `/rewind` puts back.
+    pub touched: Touched,
     /// The turn began in plan mode: [`plan::PresentPlan`] is offered.
     pub planning: bool,
 }
 
 impl Toolbox {
     pub fn new(tools: Vec<Box<dyn Tool>>) -> Toolbox {
-        Toolbox { tools, loaded: BTreeSet::new(), touched: BTreeMap::new(), planning: false }
+        Toolbox { tools, loaded: BTreeSet::new(), touched: Touched::default(), planning: false }
     }
 
     /// The servers the conversation already worked with (a conversation taken up again): loaded.
@@ -314,21 +322,23 @@ impl Toolbox {
         // (The file as it was, when it can be read whole or is not there; kept only when the change was made.)
         // (The path as the file tools take it: relative to the project, or a full path inside it.)
         let before = match spec.subject.as_deref().map(|key| files::writable(&place.root, text(args, key))) {
-            Some(Ok((_, full))) if spec.effect == Effect::Change => match std::fs::read_to_string(&full) {
-                Ok(text) => Some((full.to_string_lossy().into_owned(), Some(text))),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some((full.to_string_lossy().into_owned(), None)),
-                Err(_) => None,
-            },
+            Some(Ok((_, full))) if spec.effect == Effect::Change => self.touched.before_change(&full),
             _ => None,
         };
         let mut outcome = self.tools[i].call(args, place, frontend);
-        if outcome.ok
-            && let Some((path, text)) = before
-        {
-            self.touched.entry(path).or_insert(text);
+        if outcome.ok {
+            self.touched.keep(before);
         }
         outcome.for_model = place.budget.clip(&outcome.for_model, "a narrower call");
+        if matches!(spec.effect, Effect::Change | Effect::Execute) {
+            outcome.for_model.extend(conflict::unstaged(&place.root));
+        }
         outcome
+    }
+
+    /// Whether what the call waits on can go on in the background.
+    pub fn waits(&self, name: &str, args: &Value) -> bool {
+        self.find(name).is_some_and(|i| self.tools[i].waits(args))
     }
 
     fn find(&self, name: &str) -> Option<usize> {
@@ -384,6 +394,7 @@ mod tests {
             model: String::new(),
             effort: crate::model::Effort::Medium,
             request: String::new(),
+            background: None,
         }
     }
 

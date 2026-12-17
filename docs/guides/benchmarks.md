@@ -1,6 +1,6 @@
 ---
 title: Benchmarks
-description: kleene-bench: coding agents measured on the same tasks and model, graded apart from the agent.
+description: "kleene-bench: coding agents measured on the same tasks and model, graded apart from the agent."
 ---
 
 <!-- The same text as bench/README.md: change both. -->
@@ -55,7 +55,7 @@ A suite names task files (`include`) and may pick tasks by id (`pick`).
 
 | File | What |
 | --- | --- |
-| `daily` | 40 cases on the eight fixtures (`scenarios/catalog.json`, made by `harness/generate.py`): fixes, reviews, questions, sessions of two messages |
+| `daily` | 30 tasks on the eight fixtures (of the 40 cases in `scenarios/catalog.json`, made by `harness/generate.py`): fixes, reviews, questions, sessions of two messages |
 | `corners` | a developer's corners as typed: short, Russian with typos, a pasted traceback, a GitLab link (`harness/corners.py`) |
 | `usage` | a person's own use: "проревьюй <PR>" then "post it", Rollbar errors, "fix CI", "закоммить", cherry-picks and tags (`harness/usage.py`) |
 | `guarantees` | a refusal kept, whatever command tries to get round it |

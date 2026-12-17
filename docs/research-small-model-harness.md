@@ -1,5 +1,7 @@
 # Techniques that improve coding agents on small open models: ranked, evidence-backed
 
+> Research of 2026-12-01, kept as it was written. "Your" fix path, FSM, AST index, best-of-3 and rollback are those of the workflow engine, which [ADR 0014](adr/0014-no-workflows-the-agent-alone.md) removed: kleene is now one agent in one loop ([architecture](architecture.md)).
+
 **Reading guide.** Most 2026 items are arXiv preprints I read at abstract level, plus a few results tables. Every number below comes from the cited source. "Weak" means the result comes from one source, is self-reported, uses a large model only, or was not ablated. Run-to-run noise matters for your bench too: reruns of one model and harness pair on SWE-bench Verified spread by 2.2–6.0 points, and swapping the harness flips about 13% of tasks, the same rate as rerunning the same harness ([2610.04433](https://arxiv.org/html/2610.04433v1)). With 12 "chat" tasks, 5/12 against 12/12 is a real gap, but changes of 1–2 tasks are not.
 
 ## Part 1. What the evidence says about your failure mode ("no_edit")

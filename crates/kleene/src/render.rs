@@ -31,15 +31,14 @@ pub fn event(event: &Event, options: Options) -> Vec<Line> {
         Event::Answer { text } => answer(&shown(&crate::voice::talk::without_aside(text))),
         Event::ToolFinished { title, ok, view } => tool(title, *ok, view),
         Event::Note { tone, text } => note(*tone, text),
+        // (What a background agent was told. The person's own messages the interface prints as they were typed.)
+        Event::Heard { text } => user(text),
         Event::QuestionAsked { question, .. } => answer(question),
         Event::PlanAsked { plan, .. } => answer(plan),
-        Event::TurnDetached { agent } => {
-            note(Tone::Info, &format!("Sent to the background: agent {agent} — ↓ to see it."))
-        }
         Event::TurnFinished { result } => finished(result),
         // (A background agent's: its finished tools and its end, under its number.)
         Event::Agent { agent, event } => match event.as_ref() {
-            Event::ToolFinished { title, ok, view } => tool(&format!("agent {agent} · {title}"), *ok, view),
+            Event::ToolFinished { title, ok, view } => tool(&format!("{agent} · {title}"), *ok, view),
             Event::TurnFinished { result } => {
                 let word = if result.status == Status::Done { "finished" } else { "stopped" };
                 note(Tone::Info, &format!("Agent {agent} {word}."))

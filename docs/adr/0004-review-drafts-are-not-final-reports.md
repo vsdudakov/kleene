@@ -32,9 +32,9 @@ invalid report ends incomplete, with a reason. An empty accepted report says
 "No confirmed findings". The separately typed `review-findings` pipeline retains
 its own artifact and verification contract.
 
-Implementation: [review flow](../../crates/kleene-core/flows/developer/review.toml),
-[report validation](../../crates/kleene-core/src/engine/harness/review_report.rs),
-[regression tests](../../crates/kleene-core/tests/flows.rs).
+Implementation: [review flow](https://github.com/vsdudakov/kleene/blob/04dec84eb6f36b26f607e835ff2a43b7bdb26e72/crates/kleene-core/flows/developer/review.toml),
+[report validation](https://github.com/vsdudakov/kleene/blob/04dec84eb6f36b26f607e835ff2a43b7bdb26e72/crates/kleene-core/src/engine/harness/review_report.rs),
+[regression tests](https://github.com/vsdudakov/kleene/blob/04dec84eb6f36b26f607e835ff2a43b7bdb26e72/crates/kleene-core/tests/flows.rs).
 
 ## Consequences
 

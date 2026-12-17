@@ -57,8 +57,9 @@ sequenceDiagram
 ```
 
 A message the person adds while the agent works is answered at its next step. Esc stops the turn at once, whatever it waits on,
-and gives back a message not yet read; Ctrl+B sends
-the turn at work to the background, where it goes on as an agent and the main agent is free.
+and gives back a message not yet read. Ctrl+B sends the command or the agent the turn waits on to the background, and
+the turn goes on. Ctrl+X Ctrl+S has the message read at once: what can move to the background moves, and what cannot
+is stopped.
 
 ## The gate
 
@@ -76,8 +77,10 @@ Every tool call is judged before it runs (`gate/`), in this order:
 7. The person.
 
 Only the person's bare "no" or Esc stops the turn. A rule, a hook or nobody to ask refuses the one step: the
-agent goes on and says what was not done. Rules are `Tool(pattern)`: `Shell(git push:*)`; a compound command
-is judged part by part, and git's own options (`-C`, `-c`, `--git-dir`) do not hide the subcommand.
+agent goes on and says what was not done. Rules are `Tool(pattern)`: `Shell(git push:*)` (a prefix),
+`Shell(git push *)` (that command with any arguments or none). An allow rule covers a compound command only part
+by part, what reads aside, and git's own options (`-C`, `-c`, `--git-dir`) do not hide the subcommand. A question
+offers this once, this very command, or, where it can be told, every command of its kind.
 
 ## Tools
 
@@ -87,23 +90,30 @@ is judged part by part, and git's own options (`-C`, `-c`, `--git-dir`) do not h
 | `edit` | Replaces text copied exactly from the file |
 | `write` | Creates a new file |
 | `glob`, `grep` | Files by name; lines by pattern |
-| `shell` | A command in the project, with a timeout; in a sandbox with `--sandbox` |
+| `shell` | A command in the project, with a timeout; in a sandbox with `--sandbox` (macOS; Linux with `bwrap`; Windows with `busybox`, the writes, but neither deleting and renaming nor the network; elsewhere it runs as it is, and kleene says so) |
 | `todo` | The task list of long work |
 | `remember` | Kept for the next conversations: a note of the project, or a line about the person |
 | `recall` | The project's notes that are about something, found by their words |
 | `fetch` | A web page |
+| `web_search` | What a search service finds, when `search` names one; else what a search in the person's Chrome does, when kleene's extension is installed |
 | `start_agent`, `agent_result` | An agent in the background (with `agent`, one of the person's own); its report |
+| `list_agents`, `tell_agent`, `stop_agent` | The background agents: listed, told more while they work, stopped one or all |
 | `skill` | A skill's instructions, when there are skills |
+| `load_tools` | Offers the model the tools of an MCP server, which it is not offered until then |
+| `present_plan` | In plan mode: the plan, for the person to approve |
 
 Skills, agents and flows of one's own are files the person or the project writes ([ADR 0016](https://github.com/vsdudakov/kleene/blob/main/docs/adr/0016-skills-agents-and-flows-of-ones-own.md)):
 `skills.rs`, `subagents.rs` and `flows.rs` read them. As in Claude Code, a skill (`skill`) and an agent of one's
 own (`start_agent`'s `agent`) are offered to the model, each with what it is for; a message that names an agent
-with `@` is read with a note that the work is to be given to it (`subagents::noted`). A flow is the person's only. A flow is run only by the person (`/flow <name> <input>`, `Command::Flow`, `Chat::flow`), as a turn of
+with `@` is read with a note that the work is to be given to it (`subagents::noted`). A flow is run only by the person (`/flow <name> <input>`, `Command::Flow`, `Chat::flow`), as a turn of
 the main agent's place: it is no engine of its own, it starts background agents one after another and reads each
 report's last `NEXT:` line to choose the next state; the conversation then keeps what it did.
 
 Before a change, the file is kept as it was: `/rewind` puts back the files and the conversation of the turns
-from the one named on.
+from the one named on. What a shell command will change is not known beforehand, so `touched.rs` looks at the
+project before it and after it: of a file Git has unchanged it notes the object, and reads it from Git if the command
+changed the file; any other file is copied before the command, once for as long as it stays the same. Git is only
+read. The copies are in one temporary file with no name, gone when the program ends.
 
 ## MCP
 
@@ -123,7 +133,7 @@ kleene's own servers are this same program:
 
 | | Where |
 | --- | --- |
-| Conversations | `<project>/.kleene/sessions/` (`/resume`, `--continue`) |
+| Conversations | `<project>/.kleene/sessions/` (`/resume`, `--continue`, `--resume <id>`) |
 | Memory | `~/.config/kleene/memory/` (the person's), `<project>/.kleene/memory/` (the project's) |
 | Commands of the person's | `<project>/.kleene/commands/`, `~/.config/kleene/commands/` |
 | Skills | `<project>/.kleene/skills/`, `<project>/.claude/skills/`, `~/.config/kleene/skills/`, `~/.claude/skills/` |

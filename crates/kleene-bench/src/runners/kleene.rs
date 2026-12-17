@@ -221,7 +221,7 @@ mod tests {
         assert_eq!(stop_reasons(&[&cut]).0, None);
         let failed = result("failed", "the model answered 400: context length exceeded");
         assert_eq!(stop_reasons(&[&failed]), (Some("the model answered 400: context length exceeded".into()), None));
-        assert_eq!(stop_reasons(&[&result("stopped", "150 model calls")]), (None, None));
+        assert_eq!(stop_reasons(&[&result("stopped", "the person said no")]), (None, None));
     }
 
     #[test]

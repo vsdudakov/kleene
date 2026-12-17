@@ -79,6 +79,18 @@ pub fn obstacle(command: &str) -> Option<String> {
 /// The command's parts as words, or `None` when it redirects, substitutes,
 /// or cannot be read (an unclosed quote).
 pub(crate) fn parts(command: &str) -> Option<Vec<Vec<String>>> {
+    split(command, false)
+}
+
+/// [`parts`], reading through output sent to a file too, which is no word of the command: for telling what a
+/// command runs, not whether it writes.
+pub(super) fn parts_past_redirects(command: &str) -> Option<Vec<Vec<String>>> {
+    split(command, true)
+}
+
+fn split(command: &str, files: bool) -> Option<Vec<Vec<String>>> {
+    // (The next word is where output goes.)
+    let mut target = false;
     let mut parts = vec![Vec::new()];
     let mut word = String::new();
     let mut quote: Option<char> = None;
@@ -122,6 +134,22 @@ pub(crate) fn parts(command: &str) -> Option<Vec<Vec<String>>> {
             }
             '\'' | '"' => quote = Some(c),
             '$' if matches!(chars.peek(), Some('(' | '{' | '\'')) => return None,
+            '>' if files => {
+                // (A number before `>` is the descriptor redirected, not a word.)
+                if word.chars().all(|c| c.is_ascii_digit()) {
+                    word.clear();
+                }
+                end_word(&mut word, &mut parts, &mut target);
+                while chars.next_if(|c| ">&|".contains(*c)).is_some() {}
+                while chars.next_if_eq(&' ').is_some() {}
+                // (`> >(…)` runs what is in it.)
+                if chars.peek().is_some_and(|c| "(>".contains(*c)) {
+                    return None;
+                }
+                target = true;
+            }
+            // (`&>` is one redirect, not the end of a command.)
+            '&' if files && chars.peek() == Some(&'>') => end_word(&mut word, &mut parts, &mut target),
             '>' => {
                 if !harmless_redirect(&word, &mut chars) {
                     return None;
@@ -137,30 +165,34 @@ pub(crate) fn parts(command: &str) -> Option<Vec<Vec<String>>> {
                 } else if c == '&' {
                     return None;
                 }
-                end_word(&mut word, &mut parts);
+                end_word(&mut word, &mut parts, &mut target);
                 parts.push(Vec::new());
             }
             // A line break outside quotes ends a command, like `;`.
             '\n' | '\r' => {
-                end_word(&mut word, &mut parts);
+                end_word(&mut word, &mut parts, &mut target);
                 parts.push(Vec::new());
             }
-            c if c.is_whitespace() => end_word(&mut word, &mut parts),
+            c if c.is_whitespace() => end_word(&mut word, &mut parts, &mut target),
             c => word.push(c),
         }
     }
     if quote.is_some() {
         return None;
     }
-    end_word(&mut word, &mut parts);
+    end_word(&mut word, &mut parts, &mut target);
     Some(parts.into_iter().filter(|p| !p.is_empty()).collect())
 }
 
-fn end_word(word: &mut String, parts: &mut [Vec<String>]) {
+/// Ends the word, if there is one; where output goes (`target`) is not kept.
+fn end_word(word: &mut String, parts: &mut [Vec<String>], target: &mut bool) {
     if !word.is_empty()
         && let Some(last) = parts.last_mut()
     {
-        last.push(std::mem::take(word));
+        let word = std::mem::take(word);
+        if !std::mem::take(target) {
+            last.push(word);
+        }
     }
 }
 

@@ -43,6 +43,8 @@ pub struct AgentInfo {
     pub status: AgentStatus,
     /// The agent that started it: the main agent, for every background agent.
     pub parent: Option<AgentId>,
+    /// A command sent to the background, not an agent.
+    pub command: bool,
     /// When its turn began, while it works; how long it took, once it is done.
     pub started: Option<std::time::Instant>,
     pub elapsed: Option<std::time::Duration>,
@@ -57,6 +59,7 @@ impl AgentInfo {
             name,
             status: AgentStatus::Idle,
             parent,
+            command: false,
             started: None,
             elapsed: None,
             model_calls: 0,
@@ -70,6 +73,7 @@ impl AgentInfo {
 pub enum Answer {
     Yes,
     Always,
+    AlwaysKind,
     No { say: Option<String> },
     Text { text: String },
 }
@@ -79,6 +83,7 @@ impl Answer {
         match self {
             Answer::Yes => events::Answer::Yes,
             Answer::Always => events::Answer::Always,
+            Answer::AlwaysKind => events::Answer::AlwaysKind,
             Answer::No { say } => events::Answer::No { say },
             Answer::Text { text } => events::Answer::No { say: Some(text) },
         }
@@ -94,6 +99,11 @@ pub enum Command {
     },
     /// A message typed while the agent works: it takes it at its next step.
     Add {
+        text: String,
+    },
+    /// The same, for a background agent.
+    Tell {
+        agent: AgentId,
         text: String,
     },
     Answer {
@@ -121,8 +131,12 @@ pub enum Command {
     Shell {
         command: String,
     },
-    /// Sends the main agent's turn at work to the background (Ctrl+B).
-    Detach,
+    /// Sends the command or the agent the main agent waits on to the background (Ctrl+B).
+    SendToBackground,
+    /// What was typed while the main agent works is read now (Ctrl+X Ctrl+S).
+    SendNow,
+    /// A message not yet read comes back to the input.
+    TakeBack,
     /// Back to before a turn (`None`: lists them).
     Rewind {
         turn: Option<usize>,
@@ -223,6 +237,7 @@ impl Agents {
         let core = match command {
             Command::Start { task } => return self.run(&task),
             Command::Add { text } => events::Command::Say { text },
+            Command::Tell { agent, text } => events::Command::TellAgent { agent, text },
             Command::Answer { id, answer } => events::Command::Answer { id, answer: answer.core() },
             Command::SetModel { model, endpoint } => events::Command::SetModel { model, endpoint },
             Command::SetEffort { effort } => events::Command::SetEffort { effort },
@@ -231,7 +246,9 @@ impl Agents {
             Command::Resume { id } => events::Command::Resume { id },
             Command::ListSessions => events::Command::ListSessions,
             Command::ShowPermissions => events::Command::ShowPermissions,
-            Command::Detach => events::Command::Detach,
+            Command::SendToBackground => events::Command::SendToBackground,
+            Command::SendNow => events::Command::SendNow,
+            Command::TakeBack => events::Command::TakeBack,
             // (The person counts turns from 1.)
             Command::Rewind { turn, code, chat } => {
                 events::Command::Rewind { turn: turn.map(|n| n.saturating_sub(1)), code, chat }
@@ -261,7 +278,10 @@ impl Agents {
                 event => (MAIN_ID, event),
             };
             self.track(id, &event);
-            self.transcripts.entry(id).or_default().push(event.clone());
+            // (The news of a running command is for now only: its whole output comes when it ends.)
+            if !matches!(event, Event::ToolProgress { .. }) {
+                self.transcripts.entry(id).or_default().push(event.clone());
+            }
             out.push((id, event));
         }
         out
@@ -269,13 +289,19 @@ impl Agents {
 
     fn track(&mut self, id: AgentId, event: &Event) {
         if self.info(id).is_none() {
-            self.infos.push(AgentInfo::new(id, format!("agent {id}"), Some(MAIN_ID)));
+            self.infos.push(AgentInfo::new(id, id.to_string(), Some(MAIN_ID)));
         }
-        // (The main agent's turn goes on as agent `agent`: listed at once, at work, to be seen and stopped.)
-        if let Event::TurnDetached { agent } = event
+        // (The command runs on under the number `agent`: listed at once, by what it runs, to be seen and stopped.)
+        if let Event::AgentStarted { agent, title } = event
             && self.info(*agent).is_none()
         {
-            let mut info = AgentInfo::new(*agent, format!("agent {agent}"), Some(MAIN_ID));
+            self.infos.push(AgentInfo::new(*agent, title.clone(), Some(MAIN_ID)));
+        }
+        if let Event::SentToBackground { agent, title } = event
+            && self.info(*agent).is_none()
+        {
+            let mut info = AgentInfo::new(*agent, title.clone(), Some(MAIN_ID));
+            info.command = true;
             (info.status, info.started) = (AgentStatus::Running, Some(std::time::Instant::now()));
             self.infos.push(info);
         }
@@ -302,7 +328,6 @@ impl Agents {
                 (Status::Stopped, _) => AgentStatus::Stuck,
                 (Status::Failed, _) => AgentStatus::Failed,
             },
-            Event::TurnDetached { .. } => AgentStatus::Idle,
             _ => return,
         };
         self.set(id, status);

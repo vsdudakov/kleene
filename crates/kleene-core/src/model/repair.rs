@@ -136,16 +136,26 @@ fn call(i: usize, object: &str, offered: &[String]) -> Option<ToolCall> {
     })
 }
 
+/// Whether a text is whole JSON as it stands, in a code fence or not.
+pub fn reads_as_json(content: &str) -> bool {
+    let text = content.trim().trim_start_matches("```json").trim_start_matches("```").trim_end_matches("```");
+    serde_json::from_str::<Value>(text.trim()).is_ok()
+}
+
 /// Whether a reply is a tool call written as text, even one too broken to
-/// rescue (`{"name"""search", …}`): it opens with the call and names one of
-/// `names`. Such text is never an answer to show.
+/// rescue (`{"name"""search", …}`): it opens with an object whose `name` is
+/// one of `names` and that has arguments. Such text is never an answer to show;
+/// JSON the person asked for (`{"name": "demo", "mode": "read"}`) is one.
 pub fn looks_like_call(content: &str, names: &[String]) -> bool {
     let text = content.trim().trim_start_matches("```json").trim_start_matches("```").trim_start();
     let text = text.strip_prefix("<tool_call>").map_or(text, str::trim_start);
     let Some(object) = text.starts_with('{').then(|| objects(text).into_iter().next()).flatten() else {
         return false;
     };
-    object.contains("\"name\"") && names.iter().any(|n| object.contains(&format!("\"{n}\"")))
+    let Some((_, after)) = object.split_once("\"name\"") else { return false };
+    let named = after.trim_start_matches(|c: char| c == ':' || c == '"' || c.is_whitespace());
+    names.iter().any(|n| named.strip_prefix(n.as_str()).is_some_and(|rest| rest.starts_with('"')))
+        && ["\"arguments\"", "\"parameters\"", "\"args\""].iter().any(|key| object.contains(key))
 }
 
 /// The outermost `{…}` spans of a text, strings respected; an object left

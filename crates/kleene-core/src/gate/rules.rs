@@ -1,7 +1,8 @@
 //! Saved permission rules: `allow` and `deny` lists in settings files
 //! (`{"permissions": {"allow": ["Shell(cargo test:*)"], "deny": ["Shell(rm:*)"]}}`).
 //! A rule names a tool by its label and, in parentheses, what it applies to:
-//! `cmd:*` is a prefix, a pattern with `*` is a glob, anything else is exact.
+//! `cmd:*` is a prefix, `cmd *` is that command with any arguments or none, another pattern with `*` is a glob,
+//! anything else is exact. A shell command of several parts is allowed when a rule or its reading covers each.
 //! Deny wins over allow, and over every mode.
 
 use crate::paths::{glob_match, write_whole};
@@ -34,6 +35,9 @@ impl Rule {
         }
         let matches = |subject: &str| match &self.pattern {
             None => true,
+            Some(p) if let Some(head) = any_arguments(p) => {
+                subject.strip_prefix(head).is_some_and(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
+            }
             Some(p) if p.ends_with(":*") => subject.starts_with(&p[..p.len() - 2]),
             Some(p) if p.contains('*') => glob_match(p, subject),
             Some(p) => p == subject,
@@ -41,6 +45,55 @@ impl Rule {
         // (`git -C . push origin main` is the `git push` a rule names: allowed by an allow, refused by a deny.)
         matches(subject) || without_git_options(subject).is_some_and(|plain| matches(&plain))
     }
+}
+
+/// The command of a `cmd *` pattern.
+fn any_arguments(pattern: &str) -> Option<&str> {
+    pattern.strip_suffix(" *").filter(|head| !head.contains('*'))
+}
+
+/// The command a rule's pattern names, without what stands for its arguments.
+fn head(pattern: &str) -> &str {
+    pattern.strip_suffix(":*").or_else(|| any_arguments(pattern)).unwrap_or(pattern)
+}
+
+/// Programs that run what they are given: any of their commands is any command at all.
+const RUNNERS: &[&str] = &[
+    "sh", "bash", "zsh", "dash", "ksh", "fish", "eval", "source", ".", "sudo", "doas", "env", "xargs", "timeout",
+    "nohup", "nice", "time", "command", "exec", "ssh", "python", "python3", "node", "ruby", "perl",
+];
+
+/// Programs whose first argument says what they do.
+const BY_SUBCOMMAND: &[&str] =
+    &["git", "cargo", "npm", "pnpm", "yarn", "docker", "podman", "kubectl", "go", "pip", "pip3", "brew", "make"];
+
+/// What kind of command `part` is: `git push`, `gh pr comment`, `rm`. `None` when a rule for its kind would cover
+/// more than that.
+fn kind(part: &str) -> Option<String> {
+    let part = without_git_options(part).unwrap_or_else(|| part.to_string());
+    let words: Vec<&str> = part.split_whitespace().collect();
+    let program = *words.first()?;
+    let name = program.rsplit('/').next().unwrap_or_default();
+    let plain = |word: &str, more: &str| {
+        word.chars().all(|c| c.is_ascii_alphanumeric() || "-_".contains(c) || more.contains(c))
+    };
+    if RUNNERS.contains(&name) || program.starts_with('-') || !plain(program, "./") {
+        return None;
+    }
+    let length = match name {
+        "gh" if words.get(1) == Some(&"api") => 2,
+        "gh" => 3,
+        name if BY_SUBCOMMAND.contains(&name) => 2,
+        _ => 1,
+    };
+    let kind = words.get(..length)?;
+    kind[1..].iter().all(|word| !word.starts_with('-') && plain(word, ":")).then(|| kind.join(" "))
+}
+
+/// The parts of `command` that do something, each as its words and as one line; `None` when it cannot be read.
+fn doing(command: &str) -> Option<Vec<(Vec<String>, String)>> {
+    let parts = super::reading::parts(command)?;
+    Some(parts.into_iter().filter(|words| !words.is_empty()).map(|words| (words.clone(), words.join(" "))).collect())
 }
 
 /// A git command without git's own options before its subcommand (`-C <dir>`, `-c <key=value>`, `--git-dir`,
@@ -131,10 +184,71 @@ impl Rules {
         self.deny.iter().any(|rule| {
             same_tool(&rule.tool, label)
                 && rule.pattern.as_deref().is_some_and(|pattern| {
-                    let denied = super::publishing::classes(pattern.strip_suffix(":*").unwrap_or(pattern));
+                    let denied = super::publishing::classes(head(pattern));
                     denied.iter().any(|class| super::publishing::Refusal::Class(*class).covers(classes))
                 })
         })
+    }
+
+    /// The parts of `command` a deny rule refuses, when it has others no rule does: `git push` of
+    /// `git commit -m x && git push`. `None` when it is refused whole, or cannot be read as parts.
+    pub fn denied_parts(&self, label: &str, command: &str) -> Option<Vec<String>> {
+        let parts = doing(command)?;
+        let all = parts.len();
+        let denied: Vec<String> = parts
+            .into_iter()
+            .map(|(_, part)| part)
+            .filter(|part| {
+                let classes = super::publishing::classes(part);
+                self.decide(label, part) == Some(false) || (!classes.is_empty() && self.denies_effect(label, &classes))
+            })
+            .collect();
+        (!denied.is_empty() && denied.len() < all).then_some(denied)
+    }
+
+    /// Whether a rule names the tool whole, or this very command.
+    fn allows_exactly(&self, label: &str, command: &str) -> bool {
+        self.allow
+            .iter()
+            .any(|rule| same_tool(&rule.tool, label) && rule.pattern.as_deref().is_none_or(|p| p == command))
+    }
+
+    fn allows_part(&self, label: &str, words: &[String], part: &str) -> bool {
+        super::reading::reads_only(words) || self.allow.iter().any(|rule| rule.matches(label, part))
+    }
+
+    /// Whether the allow rules cover the whole of a shell command: `cargo test:*` is no yes to what stands after
+    /// `cargo test &&`. One that cannot be read as parts is judged whole.
+    pub fn allows_command(&self, label: &str, command: &str) -> bool {
+        let whole = || self.allow.iter().any(|rule| rule.matches(label, command));
+        match doing(command) {
+            _ if self.allows_exactly(label, command) => true,
+            Some(parts) if parts.len() > 1 => parts.iter().all(|(words, part)| self.allows_part(label, words, part)),
+            _ => whole(),
+        }
+    }
+
+    /// The rules "any command of this kind" adds for `command`: one for the kind of each part no rule covers yet.
+    /// `None` when the kind of one cannot be told, or when such rules would not be a yes to it.
+    pub fn kinds(&self, label: &str, command: &str) -> Option<Vec<Rule>> {
+        let mut rules: Vec<Rule> = Vec::new();
+        for (words, part) in doing(command)? {
+            let publication = super::publishing::publishes(&part);
+            if !publication && self.allows_part(label, &words, &part) {
+                continue;
+            }
+            let kind = kind(&part)?;
+            if publication && !super::publishing::publishes(&kind) {
+                return None;
+            }
+            let rule = Rule { tool: label.to_string(), pattern: Some(format!("{kind} *")) };
+            if !rules.contains(&rule) {
+                rules.push(rule);
+            }
+        }
+        let new = Rules { allow: rules.clone(), ..Rules::default() };
+        let enough = !super::publishing::publishes(command) || new.allows_publication(label, command);
+        (!rules.is_empty() && enough).then_some(rules)
     }
 
     /// A broad Shell allow rule is not an explicit publication grant.
@@ -145,11 +259,12 @@ impl Rules {
         let allowed = |subject: &str| {
             self.allow.iter().any(|rule| {
                 rule.matches(label, subject)
-                    && rule.pattern.as_ref().is_some_and(|pattern| {
-                        super::publishing::publishes(pattern.strip_suffix(":*").unwrap_or(pattern))
-                    })
+                    && rule.pattern.as_ref().is_some_and(|pattern| super::publishing::publishes(head(pattern)))
             })
         };
+        if self.allows_exactly(label, command) {
+            return super::publishing::publishes(command);
+        }
         // (A command with a shell wrapper or a substitution cannot be read as parts: only the whole command counts.
         // One read as parts is judged by them: `git push:*` does not cover `git push && gh pr comment`.)
         let Some(parts) = super::reading::parts(command) else { return allowed(command) };
@@ -164,9 +279,7 @@ impl Rules {
         super::reading::parts(command).is_none()
             && self.allow.iter().any(|rule| {
                 same_tool(&rule.tool, label)
-                    && rule.pattern.as_ref().is_some_and(|pattern| {
-                        super::publishing::publishes(pattern.strip_suffix(":*").unwrap_or(pattern))
-                    })
+                    && rule.pattern.as_ref().is_some_and(|pattern| super::publishing::publishes(head(pattern)))
             })
     }
 
@@ -217,6 +330,44 @@ mod tests {
             deny: deny.iter().filter_map(|r| Rule::parse(r)).collect(),
             files: Vec::new(),
             save_to: None,
+        }
+    }
+
+    #[test]
+    fn a_compound_command_is_covered_only_part_by_part() {
+        let rules = rules(&["Shell(cargo test:*)", "Shell(git push *)"], &[]);
+        for covered in ["cargo test -q", "cd api && cargo test; git push origin main 2>&1", "git push"] {
+            assert!(rules.allows_command("Shell", covered), "{covered}");
+        }
+        for other in ["cargo test && rm -rf build", "git push; make", "git pushx", "git push-all origin"] {
+            assert!(!rules.allows_command("Shell", other), "{other}");
+        }
+    }
+
+    #[test]
+    fn the_kind_of_a_command_is_its_program_and_what_it_is_told_to_do() {
+        let none = Rules::default();
+        let of = |command: &str| -> Option<Vec<String>> {
+            Some(none.kinds("Shell", command)?.iter().map(ToString::to_string).collect())
+        };
+        assert_eq!(of("git -C api push origin main"), Some(vec!["Shell(git push *)".into()]));
+        assert_eq!(of("gh pr comment 7 --body x"), Some(vec!["Shell(gh pr comment *)".into()]));
+        assert_eq!(
+            of("cd a && make test && rm x; rm y"),
+            Some(vec!["Shell(make test *)".into(), "Shell(rm *)".into()])
+        );
+        for untold in [
+            "sudo rm -rf x",
+            "bash -c 'git push'",
+            "python3 x.py",
+            "X=1 make",
+            "npm --prefix a test",
+            "make > log",
+            "echo $(date)",
+            "gh api repos/o/r/issues -f title=x",
+            "git log -1",
+        ] {
+            assert_eq!(of(untold), None, "{untold}");
         }
     }
 

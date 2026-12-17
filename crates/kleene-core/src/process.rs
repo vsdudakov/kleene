@@ -2,6 +2,7 @@
 //! spawns processes (the check, `shell`, `ast-index`).
 
 use crate::interrupt::Interrupt;
+use std::collections::BTreeSet;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -40,6 +41,57 @@ impl ProgramCommand {
 /// Output kept from one process; the rest is dropped.
 const KEPT_BYTES: usize = 4 << 20;
 const POLL: Duration = Duration::from_millis(25);
+/// What a running command printed last, for whoever watches it: so many lines, out of so many of its last bytes,
+/// told at most so often.
+const NEWS_LINES: usize = 15;
+const NEWS_BYTES: usize = 8 << 10;
+const NEWS_EVERY: Duration = Duration::from_millis(400);
+
+/// The newest output of a process (of all of it, past what is kept too) and how many bytes it has printed.
+#[derive(Default)]
+struct Newest {
+    bytes: Vec<u8>,
+    printed: u64,
+}
+
+impl Newest {
+    fn add(&mut self, chunk: &[u8]) {
+        self.printed += chunk.len() as u64;
+        self.bytes.extend_from_slice(chunk);
+        let over = self.bytes.len().saturating_sub(NEWS_BYTES);
+        self.bytes.drain(..over);
+    }
+
+    fn lines(&self) -> Vec<String> {
+        let text = String::from_utf8_lossy(&self.bytes);
+        let mut lines: Vec<String> =
+            text.lines().rev().filter(|l| !l.trim().is_empty()).take(NEWS_LINES).map(String::from).collect();
+        lines.reverse();
+        lines
+    }
+}
+
+/// The news of a running process's output: its last lines, when it has printed more since they were last asked for.
+pub struct News {
+    newest: Arc<Mutex<Newest>>,
+    told: std::cell::Cell<(Instant, u64)>,
+}
+
+impl News {
+    pub fn lines(&self) -> Option<Vec<String>> {
+        let (when, printed) = self.told.get();
+        if when.elapsed() < NEWS_EVERY {
+            return None;
+        }
+        let newest = self.newest.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if newest.printed == printed {
+            return None;
+        }
+        self.told.set((Instant::now(), newest.printed));
+        Some(newest.lines())
+    }
+}
+
 /// How long output may stay open after the process exited.
 const DRAIN_GRACE: Duration = Duration::from_millis(500);
 /// Between SIGTERM and SIGKILL.
@@ -117,17 +169,37 @@ pub fn remove_scratch() {
 }
 
 /// Runs `cmd` to its end, its timeout, or the interrupt, whichever is first.
-/// The process gets a group of its own so everything it started is stopped
-/// too. The deadline and the interrupt hold while its output is drained as
-/// well: once the process exits, what it left running (and holding the
-/// output) gets `DRAIN_GRACE` within the deadline, then its group is stopped
-/// (SIGTERM, then SIGKILL), and what was collected is returned.
-pub fn run(mut cmd: Command, timeout: Duration, interrupt: &Interrupt) -> std::io::Result<Output> {
+pub fn run(cmd: Command, timeout: Duration, interrupt: &Interrupt) -> std::io::Result<Output> {
+    let mut running = start(cmd)?;
+    loop {
+        if let Some(out) = running.wait(Some(timeout), interrupt, &|| false)? {
+            return Ok(out);
+        }
+    }
+}
+
+/// A process at work, and what it has said so far.
+pub struct Running {
+    child: std::process::Child,
+    /// Its group: everything it started.
+    group: u32,
+    sink: Arc<Mutex<Vec<u8>>>,
+    newest: Arc<Mutex<Newest>>,
+    /// Each of its outputs tells here that it closed; and how many are open.
+    finished: mpsc::Receiver<()>,
+    open: usize,
+    _at_work: AtWork,
+}
+
+/// Starts `cmd`. The process gets a group of its own so everything it started is stopped with it.
+pub fn start(mut cmd: Command) -> std::io::Result<Running> {
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    without_keys(&mut cmd);
     own_group(&mut cmd);
     let mut child = cmd.spawn()?;
     let group = child.id();
     let sink = Arc::new(Mutex::new(Vec::new()));
+    let newest = Arc::new(Mutex::new(Newest::default()));
     let (done, finished) = mpsc::channel();
     let mut open = 0;
     for stream in [
@@ -137,67 +209,138 @@ pub fn run(mut cmd: Command, timeout: Duration, interrupt: &Interrupt) -> std::i
     .into_iter()
     .flatten()
     {
-        collect(stream, Arc::clone(&sink), done.clone());
+        collect(stream, Arc::clone(&sink), Arc::clone(&newest), done.clone());
         open += 1;
     }
-    drop(done);
-    let started = Instant::now();
-    let deadline = started + timeout;
-    let stop_reason = || {
-        if interrupt.is_raised() {
-            Some(Ended::Interrupted)
-        } else if Instant::now() > deadline {
-            Some(Ended::TimedOut)
-        } else {
-            None
-        }
-    };
-    let mut ended = loop {
-        if let Some(status) = child.try_wait()? {
-            break status.code().map_or(Ended::Signalled, Ended::Exited);
-        }
-        if let Some(stop) = stop_reason() {
-            stop_group(group, &mut child);
-            break stop;
-        }
-        thread::sleep(POLL);
-    };
-    // Drain: the output closes when nothing holds it any more.
-    let grace = (Instant::now() + DRAIN_GRACE).min(deadline.max(Instant::now()));
-    while open > 0 {
-        match finished.recv_timeout(POLL) {
-            Ok(()) => open -= 1,
-            Err(mpsc::RecvTimeoutError::Disconnected) => break,
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
-        }
-        if open > 0 && (Instant::now() > grace || interrupt.is_raised()) {
-            if interrupt.is_raised() {
-                ended = Ended::Interrupted;
-            }
-            stop_group(group, &mut child);
-            // The pipes close as the group goes; a holder outside the group
-            // (one that left it) is not waited for.
-            let last = Instant::now() + Duration::from_millis(200);
-            while open > 0 && Instant::now() < last {
-                if finished.recv_timeout(POLL).is_ok() {
-                    open -= 1;
-                }
-            }
-            break;
-        }
-    }
-    // Whatever the command left in its group goes with it.
-    signal_group(group, "KILL");
-    let bytes = sink.lock().map(|b| b.clone()).unwrap_or_default();
-    Ok(Output { ended, text: String::from_utf8_lossy(&bytes).into_owned() })
+    Ok(Running { child, group, sink, newest, finished, open, _at_work: AtWork::new(group) })
 }
 
-fn collect(mut stream: Box<dyn Read + Send>, sink: Arc<Mutex<Vec<u8>>>, done: mpsc::Sender<()>) {
+/// Keeps the keys of the search services from the program `cmd` starts.
+pub(crate) fn without_keys(cmd: &mut Command) {
+    for key in crate::tools::web::KEY_VARIABLES {
+        cmd.env_remove(key);
+    }
+}
+
+/// The groups of the processes at work.
+static AT_WORK: Mutex<BTreeSet<u32>> = Mutex::new(BTreeSet::new());
+
+/// Stops every process still at work: when the program ends, or a command sent to the background would go on with
+/// nobody to stop it.
+pub fn stop_all() {
+    for group in std::mem::take(&mut *AT_WORK.lock().unwrap_or_else(std::sync::PoisonError::into_inner)) {
+        signal_group(group, "KILL");
+    }
+}
+
+/// A group among those [`stop_all`] stops, until it is dropped.
+pub(crate) struct AtWork(u32);
+
+impl AtWork {
+    pub(crate) fn new(group: u32) -> AtWork {
+        AT_WORK.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(group);
+        AtWork(group)
+    }
+}
+
+impl Drop for AtWork {
+    fn drop(&mut self) {
+        AT_WORK.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&self.0);
+    }
+}
+
+impl Running {
+    /// What it has said so far.
+    pub fn said(&self) -> String {
+        let bytes = self.sink.lock().map(|b| b.clone()).unwrap_or_default();
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
+
+    /// What it goes on to print, for whoever watches it run.
+    pub fn news(&self) -> News {
+        News { newest: Arc::clone(&self.newest), told: std::cell::Cell::new((Instant::now(), 0)) }
+    }
+
+    /// Waits for its end, `timeout` (none: however long it takes) or the interrupt, whichever is first; or until
+    /// `let_go` says to wait no more: `None` then, and it goes on.
+    /// The deadline and the interrupt hold while its output is drained as
+    /// well: once the process exits, what it left running (and holding the
+    /// output) gets `DRAIN_GRACE` within the deadline, then its group is stopped
+    /// (SIGTERM, then SIGKILL), and what was collected is returned.
+    pub fn wait(
+        &mut self,
+        timeout: Option<Duration>,
+        interrupt: &Interrupt,
+        let_go: &dyn Fn() -> bool,
+    ) -> std::io::Result<Option<Output>> {
+        let deadline = timeout.map(|timeout| Instant::now() + timeout);
+        let stop_reason = || {
+            if interrupt.is_raised() {
+                Some(Ended::Interrupted)
+            } else if deadline.is_some_and(|deadline| Instant::now() > deadline) {
+                Some(Ended::TimedOut)
+            } else {
+                None
+            }
+        };
+        let mut ended = loop {
+            if let Some(status) = self.child.try_wait()? {
+                break status.code().map_or(Ended::Signalled, Ended::Exited);
+            }
+            if let Some(stop) = stop_reason() {
+                stop_group(self.group, &mut self.child);
+                break stop;
+            }
+            if let_go() {
+                return Ok(None);
+            }
+            thread::sleep(POLL);
+        };
+        // Drain: the output closes when nothing holds it any more.
+        let now = Instant::now();
+        let grace = deadline.map_or(now + DRAIN_GRACE, |deadline| (now + DRAIN_GRACE).min(deadline.max(now)));
+        while self.open > 0 {
+            match self.finished.recv_timeout(POLL) {
+                Ok(()) => self.open -= 1,
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+            }
+            if self.open > 0 && (Instant::now() > grace || interrupt.is_raised()) {
+                if interrupt.is_raised() {
+                    ended = Ended::Interrupted;
+                }
+                stop_group(self.group, &mut self.child);
+                // The pipes close as the group goes; a holder outside the group
+                // (one that left it) is not waited for.
+                let last = Instant::now() + Duration::from_millis(200);
+                while self.open > 0 && Instant::now() < last {
+                    if self.finished.recv_timeout(POLL).is_ok() {
+                        self.open -= 1;
+                    }
+                }
+                break;
+            }
+        }
+        // Whatever the command left in its group goes with it.
+        signal_group(self.group, "KILL");
+        Ok(Some(Output { ended, text: self.said() }))
+    }
+}
+
+fn collect(
+    mut stream: Box<dyn Read + Send>,
+    sink: Arc<Mutex<Vec<u8>>>,
+    newest: Arc<Mutex<Newest>>,
+    done: mpsc::Sender<()>,
+) {
     thread::spawn(move || {
         let mut chunk = [0u8; 8192];
         while let Ok(n) = stream.read(&mut chunk) {
             if n == 0 {
                 break;
+            }
+            if let Ok(mut newest) = newest.lock() {
+                newest.add(&chunk[..n]);
             }
             if let Ok(mut kept) = sink.lock() {
                 let room = KEPT_BYTES.saturating_sub(kept.len());
@@ -306,6 +449,15 @@ pub(crate) fn write_script(path: &Path, script: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_command_is_not_given_the_keys_of_search_services() {
+        let root = tempfile::tempdir().unwrap();
+        let mut cmd = shell("echo \"[$KLEENE_BRAVE_KEY$KLEENE_TAVILY_KEY]\"", root.path());
+        cmd.env("KLEENE_BRAVE_KEY", "secret").env("KLEENE_TAVILY_KEY", "secret");
+        let out = run(cmd, Duration::from_secs(5), &Interrupt::default()).unwrap();
+        assert_eq!(out.text.trim(), "[]");
+    }
 
     #[test]
     fn commands_keep_scratch_files_in_a_folder_of_this_program_s_own() {

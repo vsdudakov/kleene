@@ -24,6 +24,8 @@ may start agents in the background for parts that do not depend on each other.
 kleene                                       # interactive, current project
 kleene --root /path/to/project               # another project
 kleene -c                                    # continue the most recent conversation
+kleene -r                                    # pick a kept conversation from a list
+kleene -r <id>                               # continue that one; leaving kleene says its id
 kleene run 'Explain how authentication works' # headless: one turn, then exit
 kleene run --json 'Review the uncommitted changes'  # every event as a JSON line
 kleene run 'Explain the pricing code' --then 'Now fix the rounding there'  # one session, two turns
@@ -54,7 +56,9 @@ The keys are Claude Code's.
 | ↑ ↓, Ctrl+P Ctrl+N | History (Ctrl+P first opens a collapsed paste) |
 | Ctrl+R | Search the history for the text typed; again for older |
 | Ctrl+O | Show latest reasoning; toggle expanded reasoning |
-| Ctrl+B | Send the running turn to the background as an agent |
+| Ctrl+B | Send the running command, or the agent waited for, to the background (twice in tmux) |
+| Ctrl+X Ctrl+S, Ctrl+Enter | Send a waiting message now |
+| ↑ on an empty input | Take back a waiting message, to change it and send it again |
 | Ctrl+S | Stash the prompt; on an empty prompt, bring it back |
 | Ctrl+G | Edit the prompt in `$VISUAL` / `$EDITOR` |
 | Ctrl+K, Ctrl+U, Ctrl+W, Alt+D / Ctrl+Y | Cut to line end, line start, previous space, word end / paste back |
@@ -68,7 +72,7 @@ The keys are Claude Code's.
 | Ctrl+L | Redraw the screen |
 | Ctrl+Z | Suspend (Unix); `fg` resumes |
 | Alt+P | Choose the model |
-| Ctrl+C, Ctrl+D | Clear, interrupt or exit; Ctrl+D with text deletes forward |
+| Ctrl+C, Ctrl+D | Ctrl+C interrupts what runs; with nothing running it clears the text (↑ brings it back), then exits. Ctrl+D with text deletes forward |
 | `/resume`, `/rewind [n] [code\|chat]` | Resume a session, or go back to before a turn (its files, the conversation, or both) |
 | `/bg <task>`, `/agents` | Start an agent in the background; list the agents |
 | `@<agent> <task>` | Give the work to an agent of yours (`@` offers them, then files) |
@@ -80,4 +84,6 @@ The keys are Claude Code's.
 | `/effort max` | Set the effort, for the agent and every agent it starts |
 | `/model`, `/model <name>` | Choose the model on a card (Claude, Codex, OpenAI API), or switch by its name |
 | `/voice [human\|system\|off]` | Choose who speaks, or turn the voice off |
-| `/voice-language [en\|ru]` | The language the voice hears and speaks (English unless chosen), kept for the next start |
+| `/update` | Update kleene, the way it was installed |
+
+A large paste appears as `[Pasted text · N lines]`; the model receives the full text.

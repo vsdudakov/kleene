@@ -1,9 +1,12 @@
-//! Hooks: the person's commands around tool calls, from the `hooks` part of
+//! Hooks: the person's commands around tool calls and at the end of their turns, from the `hooks` part of
 //! the settings files:
 //! `{"hooks": {"before_tool": ["…"], "after_edit": ["cargo fmt"], "turn_end": ["…"]}}`.
-//! A hook sees `KLEENE_TOOL`, `KLEENE_TITLE` and, for an edit, `KLEENE_FILE`. A
-//! `before_tool` hook that fails blocks the call, and its output says why.
+//! A hook sees `KLEENE_TOOL` (`turn_end` at a turn's end); around a call, `KLEENE_TITLE`; after an edit,
+//! `KLEENE_FILE`. A `before_tool` hook that fails blocks the call, and its output says why. What the other two
+//! say is shown to the person (`after_edit`'s to the model too); their failure stops nothing.
 
+use crate::events::{Event, Tone};
+use crate::frontend::Frontend;
 use crate::interrupt::Interrupt;
 use crate::process::{self, Output};
 use serde_json::Value;
@@ -67,6 +70,26 @@ pub fn run(commands: &[String], root: &Path, env: &[(&str, &str)], interrupt: &I
         }
     }
     Ok(said.trim_end().to_string())
+}
+
+/// Runs hooks that follow what was done (`after_edit`, `turn_end`) and shows the person what they said, a failure
+/// as a warning. What they said, if anything.
+pub fn follow(
+    commands: &[String],
+    root: &Path,
+    env: &[(&str, &str)],
+    interrupt: &Interrupt,
+    frontend: &dyn Frontend,
+) -> Option<String> {
+    let (tone, text) = match run(commands, root, env, interrupt) {
+        Ok(text) => (Tone::Info, text),
+        Err(text) => (Tone::Warning, text),
+    };
+    if text.is_empty() {
+        return None;
+    }
+    frontend.emit(Event::Note { tone, text: text.clone() });
+    Some(text)
 }
 
 #[cfg(test)]

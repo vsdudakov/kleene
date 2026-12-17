@@ -20,6 +20,13 @@ change the effort within a turn, Claude Code says yes and goes on as before).
   models are a level each; with Codex, Sol is small and usual, Astra hard and hardest.
 - A model that refuses before its first word (a limit used up) is passed over for the next, and rested for ten
   minutes.
+- A model that fails at the work gives way to the next stronger one, in the next turn (a turn keeps its model). The
+  sign is read from the turn's calls, no model is asked ([`trouble.rs`](../../crates/kleene-core/src/trouble.rs)):
+  one check failed three times with an edit before each run and did not pass since, or the model made one call on and
+  on after it was told that it is not run. A test red before the fix, a search with no match and a comparison do not
+  count. Requests of that work's level or above in the same conversation then start above the model that failed last,
+  until a turn changes something or passes a check and leaves nothing failing; a smaller request keeps its own model.
+  The person is told which model takes over and why. Not measured on the bench yet.
 - Codex is given kleene's tools only: its own shell, web search and other tools, and what its prompt says of them,
   are off: that shell stands in an empty folder, and a model that used it said there was no project. Codex waits for
   kleene's tools to be listed before its first request.

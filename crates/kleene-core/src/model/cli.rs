@@ -136,12 +136,10 @@ impl CliModel {
 
     /// The agent's version, where it is installed and runs.
     pub fn version(&self) -> Result<String, ModelError> {
-        let out = Command::new(&self.program)
-            .arg("--version")
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .output()
-            .map_err(|e| self.missing(&e))?;
+        let mut cmd = Command::new(&self.program);
+        crate::process::without_keys(&mut cmd);
+        let out =
+            cmd.arg("--version").stdin(Stdio::null()).stderr(Stdio::null()).output().map_err(|e| self.missing(&e))?;
         if !out.status.success() {
             return Err(ModelError::Server(format!("`{} --version` failed", self.program.display())));
         }
@@ -165,6 +163,7 @@ impl CliModel {
         pictures: &[Vec<std::path::PathBuf>],
     ) -> Command {
         let mut cmd = Command::new(&self.program);
+        crate::process::without_keys(&mut cmd);
         match self.cli {
             Cli::Claude => {
                 cmd.args(["-p", "--output-format", "stream-json", "--input-format", "stream-json", "--verbose"]);

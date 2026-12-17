@@ -140,6 +140,10 @@ pub trait Model: Send + Sync {
         None
     }
 
+    /// How the turn this model worked through went, for the choice of the next one ([`auto::Auto`]): why it failed at
+    /// the work, or none when the work was done. Not said where neither is known.
+    fn worked(&self, _failure: Option<&str>) {}
+
     /// What `auto` is for the whole turn, where the model cannot change its effort between the turn's steps
     /// (Claude Code and Codex, one process a turn); none where each step has its own ([`Effort::at_step`]).
     fn turn_effort(&self) -> Option<Effort> {
@@ -158,6 +162,8 @@ pub trait Model: Send + Sync {
 pub struct ForTurn {
     pub model: std::sync::Arc<dyn Model>,
     pub usage: Option<Usage>,
+    /// What the person is told of the choice: that a stronger model takes over, and why.
+    pub note: Option<String>,
 }
 
 /// An endpoint's API key, sent as `Authorization: Bearer`. Never printed: its `Debug` shows only that there is one.
@@ -259,11 +265,35 @@ pub struct Reply {
     pub reasoning: String,
     pub tool_calls: Vec<ToolCall>,
     pub usage: Option<Usage>,
+    /// Why it ended, as chat completions name it: `stop`, `tool_calls`, `length` ([`Reply::cut_off`]).
     pub finish: Option<String>,
     pub interrupted: bool,
 }
 
 impl Reply {
+    /// It ended at the token limit, not where the model meant to. (`max_tokens`: an endpoint that passes on the
+    /// word of Anthropic's API.)
+    pub fn cut_off(&self) -> bool {
+        matches!(self.finish.as_deref(), Some("length" | "max_tokens"))
+    }
+
+    /// The calls (by their place) whose arguments a cut left unfinished; their arguments are emptied. They are
+    /// never mended and run ([`ToolCall::args`]): half a file would be written. Nor kept: an endpoint that reads
+    /// them back as JSON would refuse the conversation.
+    pub fn drop_cut_arguments(&mut self) -> Vec<usize> {
+        if !self.cut_off() {
+            return Vec::new();
+        }
+        let mut cut = Vec::new();
+        for (i, call) in self.tool_calls.iter_mut().enumerate() {
+            if serde_json::from_str::<Value>(&call.arguments).is_err() {
+                call.arguments = "{}".into();
+                cut.push(i);
+            }
+        }
+        cut
+    }
+
     /// The assistant message for the history. Reasoning is never replayed:
     /// it costs context and the next request's prefix stays what was cached.
     pub fn message(&self) -> Value {

@@ -1,9 +1,12 @@
 //! `shell`: one command in the project's folder, with a timeout and the interrupt.
 
 use super::{Effect, Outcome, Place, Spec, Tool, View, object, text};
+use crate::background::{Background, GO_ON, Waiting};
+use crate::events::Event;
 use crate::frontend::Frontend;
 use crate::process;
 use crate::sandbox::Sandbox;
+use crate::touched::Touched;
 use serde_json::{Value, json};
 use std::time::Duration;
 
@@ -13,8 +16,11 @@ const USUAL: Duration = Duration::from_secs(120);
 const LONGEST: Duration = Duration::from_secs(600);
 
 /// The shell, in the OS sandbox when the person asked for one.
+#[derive(Default)]
 pub struct Shell {
     pub sandbox: Option<Sandbox>,
+    /// The turn's files, as its agent's [`super::Toolbox`] keeps them.
+    pub touched: Touched,
 }
 
 impl Tool for Shell {
@@ -24,8 +30,7 @@ impl Tool for Shell {
             label: "Shell".into(),
             description:
                 "Run a shell command in the project's folder: git, a build, a test, a program. Not for files: \
-                          read one with `read`, change it with `edit`, create it with `write` (a file changed through \
-                          the shell is one the person cannot rewind). `timeout` is in seconds (at most 600)."
+                          read one with `read`, change it with `edit`, create it with `write`. `timeout` is in seconds (at most 600)."
                     .into(),
             parameters: object(json!({"command": {"type": "string"}, "timeout": {"type": "integer"}}), &["command"]),
             effect: Effect::Execute,
@@ -33,7 +38,7 @@ impl Tool for Shell {
         }
     }
 
-    fn call(&mut self, args: &Value, place: &Place, _: &dyn Frontend) -> Outcome {
+    fn call(&mut self, args: &Value, place: &Place, frontend: &dyn Frontend) -> Outcome {
         let command = text(args, "command").trim();
         if command.is_empty() {
             return Outcome::failed("Give `command`.");
@@ -51,10 +56,38 @@ impl Tool for Shell {
             Some(sandbox) => sandbox.shell(&piped, &place.root),
             None => process::shell(&piped, &place.root),
         };
-        let out = match process::run(cmd, timeout, &place.interrupt) {
-            Ok(out) => out,
-            Err(e) => return Outcome::failed(format!("Could not run it: {e}")),
+        // (For `/rewind`: what the command changed is looked for when this is dropped, once the command has ended.)
+        let watch = self.touched.before_command(command);
+        let waiting = place.background.as_ref().map(Background::wait);
+        let ran = process::start(cmd).and_then(|mut running| {
+            // (Asked at every look at the process: what it has printed since is told on the way.)
+            let news = running.news();
+            let sent = || {
+                if let Some(lines) = news.lines() {
+                    frontend.emit(Event::ToolProgress { lines });
+                }
+                waiting.as_ref().is_some_and(Waiting::sent)
+            };
+            Ok((running.wait(Some(timeout), &place.interrupt, &sent)?, running))
+        });
+        let out = match (ran, &place.background) {
+            (Ok((Some(out), _)), _) => out,
+            (Ok((None, running)), Some(background)) => {
+                let said = running.said();
+                let id = background.keep(&self.spec().title(args), running, watch);
+                let so_far = if said.trim().is_empty() { "nothing yet" } else { said.trim_end() };
+                return Outcome::done(
+                    format!(
+                        "The person sent this command to the background: it runs on, with no time limit, as number \
+                         {id} (`stop_agent` stops it). {GO_ON}\nIts output so far:\n{so_far}"
+                    ),
+                    View::Summary(format!("Runs on in the background as {id} — ↓ to see it")),
+                );
+            }
+            (Ok((None, _)), None) => unreachable!("only the person's key lets it go, and that needs a background"),
+            (Err(e), _) => return Outcome::failed(format!("Could not run it: {e}")),
         };
+        drop(watch);
         let body = out.text.trim_end();
         // (141: a command was stopped because the one reading from it had read what it needed, as `head` does.
         // Not a failure of the work, unless a command joined to it by `&&` was skipped for it.)
@@ -66,25 +99,81 @@ impl Tool for Shell {
         } else {
             out.status()
         };
-        let for_model = format!("{}\n({status})", if body.is_empty() { "(no output)" } else { body });
+        let unnumbered = if !body.is_empty() && shows_unnumbered(command) { UNNUMBERED } else { "" };
+        let for_model = format!("{}\n{unnumbered}({status})", if body.is_empty() { "(no output)" } else { body });
         let view = View::Lines(out.text.lines().map(String::from).collect());
         let piped = command.replace("||", "").contains('|');
         let ok = out.success() || (reader_stopped && piped && !command.contains("&&"));
         Outcome { ok, refused: false, for_model, view }
     }
+
+    fn waits(&self, _: &Value) -> bool {
+        true
+    }
+}
+
+/// Said after text of files that came with no line numbers.
+const UNNUMBERED: &str = "(Lines shown without their numbers: to cite `path:line`, take the number from `read` or `grep -n`, never \
+                          by counting here.)\n";
+
+/// Whether `command` prints a file's text or a diff, which carry no line numbers: `cd api && cat a.py`,
+/// `sed -n 1,40p a.py`, `git diff main...HEAD`. (A model cited line 19 for line 14 from such output.)
+fn shows_unnumbered(command: &str) -> bool {
+    let Some(parts) = crate::gate::reading::parts(command) else { return false };
+    parts.iter().any(|words| {
+        let words: Vec<&str> = words.iter().map(String::as_str).collect();
+        match words.as_slice() {
+            ["cat", rest @ ..] => !rest.contains(&"-n") && rest.iter().any(|word| !word.starts_with('-')),
+            ["head" | "tail" | "sed", rest @ ..] => rest.last().is_some_and(|word| {
+                !word.starts_with('-') && std::path::Path::new(word).extension().is_some_and(|e| !e.is_empty())
+            }),
+            ["git", "diff" | "show", rest @ ..] => {
+                !rest.iter().any(|word| word.ends_with("stat") || word.starts_with("--name-"))
+            }
+            _ => false,
+        }
+    })
 }
 
 /// The files of a command that is only `cat` of files in the project, with no option, pipe or redirection.
 fn plain_cat(command: &str, root: &std::path::Path) -> Option<Vec<String>> {
-    let mut words = command.split_whitespace();
+    let plain = |w: &str| !w.starts_with('-') && w.chars().all(|c| c.is_alphanumeric() || "._/-".contains(c));
+    // (`cd backend && cat a.py`, as a model reads a file of a folder: its paths are of that folder. Shown without
+    // numbers, a model counted the lines and cited 17 for 14.)
+    let (folder, cat) = match command.split_once("&&") {
+        Some((cd, cat)) => {
+            let mut words = cd.split_whitespace();
+            match (words.next(), words.next(), words.next()) {
+                // (A folder the shell could not go into fails there: the command runs as it is, to fail so.)
+                (Some("cd"), Some(folder), None)
+                    if plain(folder) && super::files::writable(root, folder).is_ok_and(|(_, full)| full.is_dir()) =>
+                {
+                    (Some(folder), cat)
+                }
+                _ => return None,
+            }
+        }
+        None => (None, command),
+    };
+    let mut words = cat.split_whitespace();
     if words.next() != Some("cat") {
         return None;
     }
-    let plain = |w: &str| !w.starts_with('-') && w.chars().all(|c| c.is_alphanumeric() || "._/-".contains(c));
-    let paths: Vec<String> = words.map(String::from).collect();
-    let files = !paths.is_empty()
-        && paths.iter().all(|p| plain(p) && super::files::writable(root, p).is_ok_and(|(_, full)| full.is_file()));
-    files.then_some(paths)
+    let mut paths = Vec::new();
+    for word in words {
+        // (A whole path is that path, wherever the command went.)
+        let path = match folder {
+            Some(folder) if !word.starts_with('/') => format!("{folder}/{word}"),
+            _ => word.to_string(),
+        };
+        // (The path as the project names it, which `read` takes and the header shows.)
+        let (path, full) = super::files::writable(root, &path).ok().filter(|_| plain(word))?;
+        if !full.is_file() {
+            return None;
+        }
+        paths.push(path);
+    }
+    (!paths.is_empty()).then_some(paths)
 }
 
 /// Each file as `read` gives it.
@@ -108,6 +197,48 @@ mod tests {
     use super::*;
     use crate::{budget::Budget, interrupt::Interrupt};
 
+    #[derive(Default)]
+    struct Told(std::sync::Mutex<Vec<Vec<String>>>);
+
+    impl Frontend for Told {
+        fn emit(&self, event: Event) {
+            if let Event::ToolProgress { lines } = event {
+                self.0.lock().unwrap().push(lines);
+            }
+        }
+        fn ask(&self, question: crate::frontend::Question) -> crate::events::Answer {
+            crate::frontend::Nobody.ask(question)
+        }
+        fn mode(&self) -> crate::events::Mode {
+            crate::frontend::Nobody.mode()
+        }
+        fn said(&self) -> Vec<String> {
+            Vec::new()
+        }
+    }
+
+    #[test]
+    fn what_a_command_prints_is_told_while_it_runs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let place = Place {
+            root: tmp.path().into(),
+            interrupt: Interrupt::default(),
+            budget: Budget::default(),
+            model: String::new(),
+            effort: crate::model::Effort::Medium,
+            request: String::new(),
+            background: None,
+        };
+        let told = Told::default();
+        // (More than one look apart, so that each is news of its own.)
+        let command = "seq 1 40; sleep 1; echo; echo after; sleep 1";
+        Shell::default().call(&json!({"command": command}), &place, &told);
+        let told = told.0.lock().unwrap();
+        let ends: Vec<&str> = told.iter().map(|lines| lines.last().unwrap().as_str()).collect();
+        assert_eq!(ends, ["40", "after"]);
+        assert_eq!(told[0].len(), 15, "{:?}", told[0]);
+    }
+
     #[test]
     fn a_command_runs_in_the_project_and_its_status_is_said() {
         let tmp = tempfile::tempdir().unwrap();
@@ -118,8 +249,9 @@ mod tests {
             model: String::new(),
             effort: crate::model::Effort::Medium,
             request: String::new(),
+            background: None,
         };
-        let mut shell = Shell { sandbox: None };
+        let mut shell = Shell::default();
         let ok = shell.call(&json!({"command": "echo hi > a.txt && cat a.txt"}), &place, &crate::frontend::Nobody);
         assert!(ok.ok && ok.for_model.starts_with("hi\n"), "{}", ok.for_model);
         assert!(!shell.call(&json!({"command": "exit 3"}), &place, &crate::frontend::Nobody).ok);
@@ -131,8 +263,37 @@ mod tests {
             "{}",
             cat.for_model
         );
+        // (So does one read from a folder, by its path in that folder or by its whole path.)
+        std::fs::create_dir(tmp.path().join("api")).unwrap();
+        std::fs::write(tmp.path().join("api/c.py"), "x = 1\ny = 2\n").unwrap();
+        let full = tmp.path().join("api").display().to_string();
+        for command in ["cd api && cat c.py", &format!("cd {full} && cat c.py ../b.txt")] {
+            let cat = shell.call(&json!({"command": command}), &place, &crate::frontend::Nobody);
+            assert!(cat.ok && cat.for_model.contains("2 | y = 2"), "{command}: {}", cat.for_model);
+        }
+        let b = tmp.path().join("b.txt").display().to_string();
+        let whole = shell.call(&json!({"command": format!("cd api && cat {b}")}), &place, &crate::frontend::Nobody);
+        assert!(whole.for_model.contains("2 | two"), "the file named, not api{b}: {}", whole.for_model);
+        let nowhere =
+            shell.call(&json!({"command": format!("cd nowhere && cat {b}")}), &place, &crate::frontend::Nobody);
+        assert!(!nowhere.ok && !nowhere.for_model.contains("2 | two"), "{}", nowhere.for_model);
+        let outside = shell.call(&json!({"command": "cd .. && cat a.txt"}), &place, &crate::frontend::Nobody);
+        assert!(!outside.for_model.contains("1 | "), "{}", outside.for_model);
         let piped = shell.call(&json!({"command": "cat b.txt | wc -l"}), &place, &crate::frontend::Nobody);
         assert!(piped.for_model.trim_start().starts_with('2'), "{}", piped.for_model);
+    }
+
+    #[test]
+    fn text_shown_without_line_numbers_says_so() {
+        for shown in ["cd api && cat a.py", "cat a.py; ls", "sed -n 1,40p a.py", "git diff main...HEAD", "head -5 a.py"]
+        {
+            assert!(shows_unnumbered(shown), "{shown}");
+        }
+        for other in
+            ["ls", "git diff --stat", "git diff --name-only", "make | tail -5", "cat -n a.py", "grep -n x a.py"]
+        {
+            assert!(!shows_unnumbered(other), "{other}");
+        }
     }
 
     #[test]
@@ -145,8 +306,9 @@ mod tests {
             model: String::new(),
             effort: crate::model::Effort::Medium,
             request: String::new(),
+            background: None,
         };
-        let mut shell = Shell { sandbox: None };
+        let mut shell = Shell::default();
         let mut run = |command: &str| shell.call(&json!({ "command": command }), &place, &crate::frontend::Nobody);
         assert!(run("printf 'a\\nb\\n' | grep a | wc -l").ok);
         // (A shell without `pipefail`, as dash, runs the command as it is: the status is the pipe's last.)

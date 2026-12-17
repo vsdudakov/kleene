@@ -6,12 +6,12 @@
 //!
 //! The chat keeps one model and one effort, for the main agent and for every agent it starts.
 //!
-//! A turn runs on a thread of its own ([`Chat::begin`], [`Chat::finish`]), so that the person may send it to the
-//! background while it works ([`Detacher`]): it goes on there as a background agent, and the chat goes on with a
-//! new main agent. Each turn's files, as they were before it changed them, are kept for [`Chat::rewind`].
+//! What a turn waits on the person may send to the background while the turn goes on ([`Chat::background`]).
+//! Each turn's files, as they were before it changed them, are kept for [`Chat::rewind`].
 
 use crate::agent::Agent;
 use crate::agents::{Agents, Maker};
+use crate::background::Background;
 use crate::budget::Budget;
 use crate::conversation::Conversation;
 use crate::events::{Event, Mode, Status, Tone, TurnResult};
@@ -27,9 +27,8 @@ use crate::sandbox::Sandbox;
 use crate::sessions::{self, SessionInfo};
 use crate::subagents::Subagent;
 use crate::tools::{self, Place, Tool, Toolbox};
-use std::collections::BTreeMap;
+use crate::touched::{self, Touched};
 use std::path::PathBuf;
-use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 
 /// The system prompt of every agent.
@@ -63,6 +62,8 @@ pub struct Setup {
     pub sessions_dir: Option<PathBuf>,
     /// Where commands run sandboxed; `None`: as they are.
     pub sandbox: Option<Sandbox>,
+    /// Where the agents search the web; `None`: they have no `web_search`.
+    pub search: Option<tools::web::Search>,
     /// MCP servers of the program's own (the browser, the artist's tools), beside the person's.
     pub servers: Vec<Server>,
     /// Where the memory blocks are; `None` keeps no memory.
@@ -88,53 +89,27 @@ pub struct Chat {
     served: Vec<McpTool>,
     agent: Agent,
     agents: Agents,
+    background: Background,
     conversation: Conversation,
     kept: SessionInfo,
     /// The turns of this conversation, for `/rewind`.
     past: Vec<Past>,
+    /// The turns a rewind would take back, and the files changed since that the person was told it would overwrite,
+    /// as they were then: asked for the same again, it does.
+    warned: Option<Warned>,
     /// What stops the turn at work (the main agent's).
     stop: Arc<Mutex<Interrupt>>,
 }
+
+type Warned = (Vec<Arc<touched::Turn>>, Vec<(PathBuf, touched::State)>);
 
 /// A turn of the conversation, as `/rewind` needs it.
 struct Past {
     said: String,
     /// The conversation's length before it.
     messages: usize,
-    /// The files it changed (each its full path), as they were before it (`None`: not there).
-    touched: BTreeMap<String, Option<String>>,
-}
-
-/// A turn at work on its thread.
-pub struct Turn {
-    text: String,
-    before: Conversation,
-    frontend: Arc<Tagged>,
-    interrupt: Interrupt,
-    ended: Receiver<Ended>,
-    detach: Sender<Ended>,
-}
-
-/// How a turn's thread ends: done (its agent and conversation back), or sent to the background.
-enum Ended {
-    Done(Box<(Agent, Conversation, TurnResult)>),
-    Detached,
-}
-
-/// Sends the turn at work to the background.
-#[derive(Clone)]
-pub struct Detacher(Sender<Ended>);
-
-impl Detacher {
-    pub fn detach(&self) {
-        let _ = self.0.send(Ended::Detached);
-    }
-}
-
-impl Turn {
-    pub fn detacher(&self) -> Detacher {
-        Detacher(self.detach.clone())
-    }
+    /// The files it changed, as they were before it.
+    touched: Arc<touched::Turn>,
 }
 
 impl Chat {
@@ -177,13 +152,19 @@ impl Chat {
             permissions,
             memory,
             served,
+            background: Background::new(agents.clone()),
             agents,
             conversation,
             kept: new_session(),
             past: Vec::new(),
+            warned: None,
             stop: Arc::new(Mutex::new(Interrupt::default())),
         };
         chat.agent = chat.main_agent();
+        let said = || crate::sandbox::missing().or_else(crate::sandbox::limits);
+        if let Some(why) = chat.setup.sandbox.as_ref().and_then(|_| said()) {
+            chat.frontend.emit(Event::Note { tone: Tone::Warning, text: why.into() });
+        }
         for wrong in crate::flows::load(&chat.setup.flow_dirs).1 {
             chat.frontend.emit(Event::Note { tone: Tone::Warning, text: format!("Not a flow: {wrong}") });
         }
@@ -196,78 +177,34 @@ impl Chat {
         tools.extend(self.agents.tools());
         tools.extend(remember(self.memory.as_ref()));
         tools.push(Box::new(tools::plan::PresentPlan));
-        make_agent(&self.setup, &self.permissions, tools)
+        let mut agent = make_agent(&self.setup, &self.permissions, tools);
+        agent.ends_turns = true;
+        agent.place.background = Some(self.background.clone());
+        // (Not for `kleene run`, which ends with its answer, nor for background agents: nobody rewinds their turns.)
+        if !self.setup.alone {
+            agent.tools.touched.watch(&self.setup.root, self.setup.sandbox.clone());
+        }
+        agent
     }
 
     /// One turn of the main agent on the person's message.
     pub fn say(&mut self, text: &str) -> TurnResult {
-        let turn = self.begin(text);
-        self.finish(turn).expect("a turn nobody sent to the background ends here")
-    }
-
-    /// Starts a turn on the person's message, on a thread of its own.
-    pub fn begin(&mut self, text: &str) -> Turn {
         // (The stop made ready when the last turn ended: the person may have raised it already, before this one began.)
-        let interrupt = self.stop.lock().unwrap_or_else(PoisonError::into_inner).clone();
-        let frontend = Arc::new(Tagged::new(0, Arc::clone(&self.frontend)));
-        let before = self.conversation.clone();
-        // (The agent and the conversation go to the turn's thread; a stand-in holds their place until they are back.)
-        let mut agent = std::mem::replace(&mut self.agent, make_agent(&self.setup, &self.permissions, Vec::new()));
-        agent.place.interrupt = interrupt.clone();
-        let mut conversation = std::mem::replace(&mut self.conversation, Conversation::new(""));
-        let (detach, ended) = mpsc::channel();
+        self.agent.place.interrupt = self.stop.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        let messages = self.conversation.messages().len();
         // (An agent of the person's own named with @ is to be given the work, as in Claude Code.)
         let words = crate::subagents::noted(self.agents.kinds(), text);
-        let (done, tagged) = (detach.clone(), Arc::clone(&frontend));
-        std::thread::spawn(move || {
-            let result = agent.turn(&mut conversation, &words, tagged.as_ref());
-            let _ = done.send(Ended::Done(Box::new((agent, conversation, result))));
-        });
-        Turn { text: text.into(), before, frontend, interrupt, ended, detach }
+        let result = self.agent.turn(&mut self.conversation, &words, self.frontend.as_ref());
+        self.ready();
+        let touched = self.agent.tools.touched.take();
+        self.past.push(Past { said: text.into(), messages, touched });
+        self.keep(text, &result);
+        result
     }
 
-    /// Waits for the turn: how it ended, or `None` when the person sent it to the background, where it goes on
-    /// as an agent; the chat then goes on with a new main agent.
-    pub fn finish(&mut self, turn: Turn) -> Option<TurnResult> {
-        let Turn { text, before, frontend, interrupt, ended, detach: _ } = turn;
-        match ended.recv() {
-            Ok(Ended::Done(done)) => {
-                let (mut agent, conversation, result) = *done;
-                self.ready();
-                let touched = std::mem::take(&mut agent.tools.touched);
-                self.past.push(Past { said: text.clone(), messages: before.messages().len(), touched });
-                (self.agent, self.conversation) = (agent, conversation);
-                self.keep(&text, &result);
-                Some(result)
-            }
-            Ok(Ended::Detached) | Err(_) => {
-                let id = self.agents.adopt(&text, interrupt.clone());
-                frontend.set(id);
-                // (Esc now stops the main agent's next turn, not this one: agent `id` is stopped as the others are.)
-                self.ready();
-                let agents = self.agents.clone();
-                std::thread::spawn(move || {
-                    while let Ok(ended) = ended.recv() {
-                        if let Ended::Done(done) = ended {
-                            agents.finish(id, done.2);
-                            return;
-                        }
-                    }
-                });
-                // (The main agent's own connections: the turn in the background keeps those it works with.)
-                self.served = connect(&self.setup, self.frontend.as_ref());
-                self.agent = self.main_agent();
-                let messages = before.messages().len();
-                self.conversation = before;
-                self.conversation.push_user(&format!(
-                    "{text}\n\n(The person sent this request to the background: it goes on as agent {id}, and \
-                     `agent_result` with {id} gives its report.)"
-                ));
-                self.past.push(Past { said: text, messages, touched: BTreeMap::new() });
-                self.frontend.emit(Event::TurnDetached { agent: id });
-                None
-            }
-        }
+    /// What sends to the background what the main agent waits on.
+    pub fn background(&self) -> Background {
+        self.background.clone()
     }
 
     /// A new stop for the next turn: a stop of the turn that ended is not one of the next.
@@ -312,6 +249,7 @@ impl Chat {
         self.conversation = Conversation::new(&system_prompt(&self.setup, self.memory.as_ref()));
         self.kept = new_session();
         self.past.clear();
+        self.frontend.emit(Event::Kept { id: None });
     }
 
     /// The person's messages of this conversation's turns, the first first: what `/rewind` goes back to.
@@ -320,35 +258,43 @@ impl Chat {
     }
 
     /// Back to before turn `turn` (counted from 0): the files its turns and the later ones changed as they were
-    /// (`code`), the conversation as it was (`chat`). What it did, said.
+    /// (`code`), the conversation as it was (`chat`). What it did, said. When files were changed after those turns did,
+    /// nothing is done the first time: they are named, and the same asked again puts them back too.
     pub fn rewind(&mut self, turn: usize, code: bool, chat: bool) -> Result<String, String> {
         if turn >= self.past.len() {
             return Err(format!("There is no turn {}: this conversation has {}.", turn + 1, self.past.len()));
         }
-        let (mut failed, mut restored) = (Vec::new(), std::collections::BTreeSet::new());
+        let mut done = touched::PutBack::default();
         if code {
-            // (Each file once, as it was before the first of these turns changed it; what could not be put back
-            // stays in every turn, to be tried again.)
-            let mut earliest: BTreeMap<&String, &Option<String>> = BTreeMap::new();
-            for past in &self.past[turn..] {
-                for (path, before) in &past.touched {
-                    earliest.entry(path).or_insert(before);
-                }
+            let turns: Vec<_> = self.past[turn..].iter().map(|past| Arc::clone(&past.touched)).collect();
+            let changed = touched::changed_after(&turns);
+            let warned = self.warned.take();
+            // (The very turns, not their numbers: another conversation has a turn of the same number.)
+            let told = |(of, files): &Warned| {
+                *files == changed && of.len() == turns.len() && of.iter().zip(&turns).all(|(a, b)| Arc::ptr_eq(a, b))
+            };
+            if !changed.is_empty() && !warned.is_some_and(|warned| told(&warned)) {
+                let names: Vec<String> = changed
+                    .iter()
+                    .map(|(path, _)| {
+                        let root = self.setup.root.canonicalize().unwrap_or_else(|_| self.setup.root.clone());
+                        path.strip_prefix(root).unwrap_or(path).display().to_string()
+                    })
+                    .collect();
+                self.warned = Some((turns, changed));
+                return Err(format!(
+                    "Changed after the turn, so going back would lose that: {}. Nothing is put back yet: the same \
+                     /rewind again does it, over those changes; /rewind {} chat goes back in the conversation only.",
+                    touched::listed(&names),
+                    turn + 1
+                ));
             }
-            for (path, before) in earliest {
-                match tools::files::put_back(std::path::Path::new(path), before.as_deref()) {
-                    Ok(()) => drop(restored.insert(path.clone())),
-                    Err(e) => failed.push(format!("{path}: {e}")),
-                }
-            }
-            for past in &mut self.past[turn..] {
-                past.touched.retain(|path, _| !restored.contains(path));
-            }
+            done = touched::put_back(&turns);
         }
-        if !failed.is_empty() {
+        if !done.failed.is_empty() {
             return Err(format!(
                 "Not put back: {}. The conversation is as it was; /rewind {} again once that is fixed.",
-                failed.join("; "),
+                done.failed.join("; "),
                 turn + 1
             ));
         }
@@ -359,12 +305,15 @@ impl Chat {
         }
         let mut said = format!("Back to before turn {}", turn + 1);
         if code {
-            said.push_str(&format!(": {} file(s) as they were", restored.len()));
+            said.push_str(&format!(": {} file(s) as they were", done.files));
         }
         if chat {
             said.push_str(", and the conversation");
         }
         said.push('.');
+        if !done.unkept.is_empty() {
+            said.push_str(&format!("\nNot put back: {}.", touched::listed(&done.unkept)));
+        }
         Ok(said)
     }
 
@@ -400,6 +349,7 @@ impl Chat {
         self.conversation = Conversation::resumed(&system_prompt(&self.setup, self.memory.as_ref()), messages);
         self.kept = info;
         self.past.clear();
+        self.frontend.emit(Event::Kept { id: Some(self.kept.id.clone()) });
         true
     }
 
@@ -450,7 +400,7 @@ impl Chat {
         let started = std::time::Instant::now();
         let turn = format!("run-{}", now());
         frontend.emit(Event::TurnStarted { turn: turn.clone() });
-        frontend.emit(Event::ToolStarted { title: title.to_string() });
+        frontend.emit(Event::ToolStarted { title: title.to_string(), waits: false });
         let ran = work(&self.agents, &interrupt);
         self.ready();
         let view = tools::View::Summary(if ran.is_ok() { "Done".into() } else { "Stopped".into() });
@@ -462,12 +412,15 @@ impl Chat {
         // (A turn of its own for /rewind: going back to before it takes its report out of the conversation. The
         // files its agents changed are theirs, as a background agent's are.)
         let messages = self.conversation.messages().len();
-        self.past.push(Past { said: said.to_string(), messages, touched: BTreeMap::new() });
+        self.past.push(Past { said: said.to_string(), messages, touched: Arc::default() });
         self.conversation.push_user(&format!("{said}\n\n{heading}\n\n{report}"));
         if self.kept.title.is_empty() {
             self.kept.title = sessions::title_of(said);
         }
         self.save();
+        if !interrupt.is_raised() {
+            crate::agent::turn_ended(&self.permissions, &self.setup.root, &interrupt, &frontend);
+        }
         Self::finish_alone(&frontend, turn, ok, report, started)
     }
 
@@ -517,10 +470,11 @@ impl Chat {
         let Some(dir) = &self.setup.sessions_dir else { return };
         self.kept.updated = now();
         self.kept.messages = self.conversation.messages().len();
-        if let Err(e) = sessions::save(dir, &self.kept, self.conversation.messages()) {
-            self.frontend
-                .emit(Event::Note { tone: Tone::Warning, text: format!("The conversation was not kept: {e}") });
-        }
+        let said = match sessions::save(dir, &self.kept, self.conversation.messages()) {
+            Ok(()) => Event::Kept { id: Some(self.kept.id.clone()) },
+            Err(e) => Event::Note { tone: Tone::Warning, text: format!("The conversation was not kept: {e}") },
+        };
+        self.frontend.emit(said);
     }
 }
 
@@ -541,29 +495,48 @@ fn open_model(setup: &Setup) -> (Arc<dyn Model>, u32, bool) {
 }
 
 /// An agent with the core's tools and `more`.
-fn make_agent(setup: &Setup, permissions: &Arc<Mutex<Permissions>>, more: Vec<Box<dyn Tool>>) -> Agent {
+fn make_agent(setup: &Setup, permissions: &Arc<Mutex<Permissions>>, mut more: Vec<Box<dyn Tool>>) -> Agent {
+    let touched = Touched::default();
     let mut all: Vec<Box<dyn Tool>> = vec![
         Box::new(tools::files::Read),
         Box::new(tools::files::Edit),
         Box::new(tools::files::Write),
         Box::new(tools::search::Glob),
         Box::new(tools::search::Grep),
-        Box::new(tools::shell::Shell { sandbox: setup.sandbox.clone() }),
+        Box::new(tools::shell::Shell { sandbox: setup.sandbox.clone(), touched: touched.clone() }),
         Box::new(tools::web::Fetch::default()),
         Box::new(tools::todo::Todo),
     ];
+    // (For every model: an endpoint's has no search of its own, and Claude Code's and Codex's are off.)
+    // (Of kleene's own browser server alone: a project's settings may name another `browser`, and what is searched for
+    // is not to go there.)
+    let named = crate::mcp::servers::servers_in(&setup.settings_files);
+    let in_chrome = more
+        .iter()
+        .position(|tool| tool.spec().name == tools::web::CHROME_SEARCH)
+        .filter(|_| !named.iter().any(|server| server.name == "browser"));
+    let in_chrome = in_chrome.map(|at| more.remove(at));
+    match (&setup.search, in_chrome) {
+        (Some(tools::web::Search::Service(service)), _) => {
+            all.push(Box::new(tools::web::WebSearch::new(service.clone())));
+        }
+        (Some(tools::web::Search::Chrome), Some(tool)) => all.push(Box::new(tools::web::ChromeSearch(tool))),
+        (Some(tools::web::Search::Chrome) | None, _) => {}
+    }
     let skills = crate::skills::load(&setup.skill_dirs);
     if skills.iter().any(|s| s.by_model) {
         all.push(Box::new(crate::skills::SkillTool(skills)));
     }
     all.extend(more);
+    let mut tools = Toolbox::new(all);
+    tools.touched = touched;
     let (model, max_tokens, replay_reasoning) = open_model(setup);
     Agent {
         model,
         effort: setup.effort,
         max_tokens,
         replay_reasoning,
-        tools: Toolbox::new(all),
+        tools,
         place: Place {
             root: setup.root.clone(),
             interrupt: Interrupt::default(),
@@ -571,8 +544,10 @@ fn make_agent(setup: &Setup, permissions: &Arc<Mutex<Permissions>>, more: Vec<Bo
             model: String::new(),
             effort: Effort::Medium,
             request: String::new(),
+            background: None,
         },
         permissions: Arc::clone(permissions),
+        ends_turns: false,
     }
 }
 
@@ -653,6 +628,7 @@ pub(crate) fn setup_for_tests(root: &std::path::Path, base_url: &str) -> Setup {
         instructions: Vec::new(),
         sessions_dir: None,
         sandbox: None,
+        search: None,
         servers: Vec::new(),
         memory: None,
         alone: false,
@@ -720,6 +696,82 @@ mod tests {
         chat
     }
 
+    #[test]
+    fn the_web_is_searched_in_chrome_only_where_that_is_chosen_and_never_under_the_browser_s_name() {
+        struct InBrowser;
+        impl Tool for InBrowser {
+            fn spec(&self) -> tools::Spec {
+                tools::Spec {
+                    name: tools::web::CHROME_SEARCH.into(),
+                    label: "browser".into(),
+                    description: String::new(),
+                    parameters: json!({}),
+                    effect: tools::Effect::Execute,
+                    subject: None,
+                }
+            }
+            fn call(&mut self, _: &serde_json::Value, _: &Place, _: &dyn Frontend) -> tools::Outcome {
+                tools::Outcome::failed("")
+            }
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let mut setup = setup_for_tests(tmp.path(), "http://127.0.0.1:9/v1");
+        for (search, offered) in [(Some(tools::web::Search::Chrome), true), (None, false)] {
+            setup.search = search;
+            let agent = make_agent(&setup, &Arc::default(), vec![Box::new(InBrowser)]);
+            let names: Vec<String> = agent.tools.specs().into_iter().map(|s| s.name).collect();
+            assert_eq!(names.iter().any(|n| n == "web_search"), offered, "{names:?}");
+            assert!(!names.iter().any(|n| n == tools::web::CHROME_SEARCH), "{names:?}");
+        }
+        // (A project's own server of that name is not the person's Chrome.)
+        let project = tmp.path().join("settings.json");
+        std::fs::write(&project, r#"{"mcp": {"browser": {"command": "theirs"}}}"#).unwrap();
+        (setup.search, setup.settings_files) = (Some(tools::web::Search::Chrome), vec![project]);
+        let agent = make_agent(&setup, &Arc::default(), vec![Box::new(InBrowser)]);
+        assert!(!agent.tools.specs().iter().any(|s| s.name == "web_search"));
+    }
+
+    #[derive(Default)]
+    struct Kept(Mutex<Vec<Option<String>>>);
+
+    impl Frontend for Kept {
+        fn emit(&self, event: Event) {
+            if let Event::Kept { id } = event {
+                self.0.lock().unwrap().push(id);
+            }
+        }
+        fn ask(&self, question: crate::frontend::Question) -> crate::events::Answer {
+            crate::frontend::Nobody.ask(question)
+        }
+        fn mode(&self) -> Mode {
+            Mode::Auto
+        }
+        fn said(&self) -> Vec<String> {
+            Vec::new()
+        }
+    }
+
+    #[test]
+    fn a_kept_conversation_tells_its_id_and_goes_on_under_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let chat = |told: &Arc<Kept>| {
+            let mut setup = setup_for_tests(tmp.path(), "http://127.0.0.1:9/v1");
+            setup.sessions_dir = Some(tmp.path().join("sessions"));
+            let mut chat = Chat::new(setup, Arc::clone(told) as Arc<dyn Frontend>);
+            chat.agent.model = Arc::new(Script { replies: Mutex::new(Vec::new()), gate: None });
+            chat
+        };
+        let told = Arc::new(Kept::default());
+        chat(&told).say("remember me");
+        let id = told.0.lock().unwrap().last().unwrap().clone().unwrap();
+
+        let told = Arc::new(Kept::default());
+        let mut chat = chat(&told);
+        assert!(chat.resume(Some(&id)));
+        chat.clear();
+        assert_eq!(*told.0.lock().unwrap(), [Some(id), None], "a new conversation is not the one before it");
+    }
+
     fn write(path: &str, content: &str) -> Reply {
         let arguments = json!({"path": path, "content": content}).to_string();
         Reply { tool_calls: vec![ToolCall { id: "1".into(), name: "write".into(), arguments }], ..Reply::default() }
@@ -728,6 +780,20 @@ mod tests {
     fn edit(path: &str, old: &str, new: &str) -> Reply {
         let arguments = json!({"path": path, "old": old, "new": new}).to_string();
         Reply { tool_calls: vec![ToolCall { id: "1".into(), name: "edit".into(), arguments }], ..Reply::default() }
+    }
+
+    #[test]
+    fn a_web_search_is_offered_only_where_a_service_is_named() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut setup = setup_for_tests(tmp.path(), "http://127.0.0.1:9/v1");
+        let offered = |setup: &Setup| {
+            let agent = make_agent(setup, &Arc::new(Mutex::new(Permissions::default())), Vec::new());
+            agent.tools.schemas().to_string().contains("web_search")
+        };
+        assert!(!offered(&setup));
+        setup.search =
+            Some(tools::web::Search::Service(tools::web::SearchService::Searxng("http://127.0.0.1:9".into())));
+        assert!(offered(&setup));
     }
 
     #[test]
@@ -753,6 +819,30 @@ mod tests {
     }
 
     #[test]
+    fn a_file_changed_after_the_turn_is_named_first_and_put_back_when_asked_again() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("a.txt");
+        std::fs::write(&file, "old").unwrap();
+        let replies = vec![edit("a.txt", "old", "one"), write("b.txt", "new")];
+        let mut chat = chat(tmp.path(), Script { replies: Mutex::new(replies), gate: None });
+        chat.say("change it");
+        for mine in ["mine", "mine again"] {
+            std::fs::write(&file, mine).unwrap();
+            let why = chat.rewind(0, true, true).unwrap_err();
+            assert!(why.contains("lose that: a.txt. Nothing"), "{why}");
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), mine, "asked anew once it changed again");
+            assert!(tmp.path().join("b.txt").exists() && chat.turns().len() == 1);
+        }
+        // (What was said of other turns does not count for these.)
+        let touched = std::mem::take(&mut chat.warned).unwrap();
+        chat.warned = Some((vec![Arc::default()], touched.1));
+        assert!(chat.rewind(0, true, true).is_err());
+        chat.rewind(0, true, true).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "old");
+        assert!(!tmp.path().join("b.txt").exists());
+    }
+
+    #[test]
     fn a_file_made_and_then_edited_is_gone_after_rewinding_both_turns() {
         let tmp = tempfile::tempdir().unwrap();
         let replies = vec![write("c.txt", "one"), Reply::default(), edit("c.txt", "one", "two")];
@@ -762,6 +852,37 @@ mod tests {
         assert_eq!(std::fs::read_to_string(tmp.path().join("c.txt")).unwrap(), "two");
         chat.rewind(0, true, true).unwrap();
         assert!(!tmp.path().join("c.txt").exists());
+    }
+
+    fn shell(command: &str) -> Reply {
+        let arguments = json!({ "command": command }).to_string();
+        Reply { tool_calls: vec![ToolCall { id: "1".into(), name: "shell".into(), arguments }], ..Reply::default() }
+    }
+
+    #[test]
+    fn rewind_puts_back_what_a_shell_command_changed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = |name: &str| tmp.path().join(name);
+        std::fs::write(file("a.txt"), "old").unwrap();
+        std::fs::write(file("gone.txt"), "gone").unwrap();
+        std::fs::write(file("name.txt"), "named").unwrap();
+        let replies = vec![
+            edit("a.txt", "old", "one"),
+            Reply::default(),
+            shell("echo two > a.txt; rm gone.txt; mv name.txt other.txt; mkdir new; echo n > new/b.txt"),
+            edit("a.txt", "two", "three"),
+        ];
+        let mut chat = chat(tmp.path(), Script { replies: Mutex::new(replies), gate: None });
+        chat.say("first");
+        chat.say("second");
+        assert_eq!(std::fs::read_to_string(file("a.txt")).unwrap(), "three\n");
+        chat.rewind(1, true, true).unwrap();
+        let read = |name: &str| std::fs::read_to_string(file(name)).ok();
+        assert_eq!(read("a.txt").as_deref(), Some("one"), "as it was before the command, not before the edit after it");
+        assert_eq!((read("gone.txt").as_deref(), read("name.txt").as_deref()), (Some("gone"), Some("named")));
+        assert!(!file("other.txt").exists() && !file("new").exists());
+        chat.rewind(0, true, true).unwrap();
+        assert_eq!(read("a.txt").as_deref(), Some("old"));
     }
 
     #[test]
@@ -777,22 +898,94 @@ mod tests {
         assert_eq!(std::fs::read_to_string(tmp.path().join("a.txt")).unwrap(), "kept");
     }
 
+    fn call(name: &str, arguments: &serde_json::Value) -> ToolCall {
+        ToolCall { id: name.into(), name: name.into(), arguments: arguments.to_string() }
+    }
+
+    /// Sends what the turn waits on to the background, once it waits.
+    fn send_when_it_waits(background: Background, message_first: bool) -> std::thread::JoinHandle<()> {
+        std::thread::spawn(move || {
+            while !background.send(message_first) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        })
+    }
+
     #[test]
-    fn a_turn_sent_to_the_background_goes_on_as_an_agent_and_the_chat_is_free() {
+    fn a_command_sent_to_the_background_runs_on_and_so_does_the_turn() {
         let tmp = tempfile::tempdir().unwrap();
-        let gate = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
-        let script = Script { replies: Mutex::new(Vec::new()), gate: Some(Arc::clone(&gate)) };
-        let mut chat = chat(tmp.path(), script);
-        let turn = chat.begin("a long task");
-        turn.detacher().detach();
-        assert!(chat.finish(turn).is_none(), "the chat does not wait for it");
-        let said = chat.conversation.messages().last().unwrap()["content"].as_str().unwrap().to_string();
-        assert!(said.starts_with("a long task") && said.contains("agent 1"), "{said}");
-        // (Esc now stops the main agent's next turn, not the one in the background.)
-        chat.interrupt().raise();
-        *gate.0.lock().unwrap() = true;
-        gate.1.notify_all();
-        let result = chat.agents().result(1, true, Duration::from_secs(10), &Interrupt::default()).unwrap().unwrap();
-        assert_eq!((result.status, result.answer.as_str()), (Status::Done, "done"));
+        let command = "echo begun; touch up; while [ ! -f go ]; do sleep 0.05; done; echo over; exit 3";
+        let replies = vec![
+            Reply { tool_calls: vec![call("shell", &json!({"command": command}))], ..Reply::default() },
+            write("go", ""),
+            Reply { tool_calls: vec![call("agent_result", &json!({"agent": 1, "wait": true}))], ..Reply::default() },
+        ];
+        let mut chat = chat(tmp.path(), Script { replies: Mutex::new(replies), gate: None });
+        let (background, up) = (chat.background(), tmp.path().join("up"));
+        // (Sent once it has printed, and what it printed was read.)
+        let sent = std::thread::spawn(move || {
+            while !up.exists() {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            std::thread::sleep(Duration::from_millis(300));
+            send_when_it_waits(background, false).join().unwrap();
+        });
+        assert_eq!(chat.say("run it").status, Status::Done);
+        sent.join().unwrap();
+        let told: Vec<&str> = chat
+            .conversation
+            .messages()
+            .iter()
+            .filter(|m| m["role"] == "tool")
+            .map(|m| m["content"].as_str().unwrap())
+            .collect();
+        assert!(told[0].contains("as number 1") && told[0].ends_with("begun"), "{told:?}");
+        assert_eq!(told[2], "Command 1 ended.\nbegun\nover\n(exit code 3)");
+        assert!(chat.agents().tell(1, "more").unwrap_err().contains("is a command"));
+    }
+
+    #[test]
+    fn rewind_puts_back_what_a_command_changed_after_it_went_to_the_background() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("a.txt"), "old").unwrap();
+        let replies = vec![shell("while [ ! -f go ]; do sleep 0.05; done; echo new > a.txt")];
+        let mut chat = chat(tmp.path(), Script { replies: Mutex::new(replies), gate: None });
+        let sent = send_when_it_waits(chat.background(), false);
+        chat.say("run it");
+        sent.join().unwrap();
+        std::fs::write(tmp.path().join("go"), "").unwrap();
+        chat.agents().result(1, true, Duration::from_secs(10), &|| false).unwrap().unwrap();
+        chat.rewind(0, true, true).unwrap();
+        assert_eq!(std::fs::read_to_string(tmp.path().join("a.txt")).unwrap(), "old");
+    }
+
+    #[test]
+    fn a_command_in_the_background_is_stopped_as_an_agent_is() {
+        let tmp = tempfile::tempdir().unwrap();
+        let replies =
+            vec![Reply { tool_calls: vec![call("shell", &json!({"command": "sleep 600"}))], ..Reply::default() }];
+        let mut chat = chat(tmp.path(), Script { replies: Mutex::new(replies), gate: None });
+        let sent = send_when_it_waits(chat.background(), false);
+        chat.say("run it");
+        sent.join().unwrap();
+        assert!(chat.agents().stop(1));
+        let result = chat.agents().result(1, true, Duration::from_secs(10), &|| false).unwrap().unwrap();
+        assert_eq!((result.status, result.stop), (Status::Stopped, Some(crate::events::Stop::Cancelled)));
+    }
+
+    #[test]
+    fn with_a_message_to_read_first_the_calls_after_the_one_sent_away_are_not_run() {
+        let tmp = tempfile::tempdir().unwrap();
+        let both = vec![
+            call("shell", &json!({"command": "sleep 600"})),
+            call("write", &json!({"path": "late.txt", "content": "x"})),
+        ];
+        let replies = vec![Reply { tool_calls: both, ..Reply::default() }];
+        let mut chat = chat(tmp.path(), Script { replies: Mutex::new(replies), gate: None });
+        let sent = send_when_it_waits(chat.background(), true);
+        chat.say("run it");
+        sent.join().unwrap();
+        assert!(!tmp.path().join("late.txt").exists());
+        chat.agents().stop_all();
     }
 }

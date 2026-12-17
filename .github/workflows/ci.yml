@@ -62,7 +62,19 @@ jobs:
         with:
           node-version: '24'
           package-manager-cache: false
+      # (Ubuntu 24.04 refuses user namespaces to a program it has no profile of, and has none of bwrap.)
+      - name: Install bubblewrap, for the sandbox
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      # (The voice's keys are pressed in an X server of their tests' own.)
+      - name: Install Xvfb, for the voice's keys
+        if: runner.os == 'Linux'
+        run: sudo apt-get install -y xvfb
       - run: cargo test --locked --workspace
+        env:
+          KLEENE_TEST_SANDBOX: '1'
   windows:
     name: Build (Windows)
     runs-on: windows-2025
@@ -76,8 +88,27 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: windows
-      # (Built, not tested: the tests are written for a Unix shell and file modes.)
+      # (Built, and only the voice's keys tested: the other tests are written for a Unix shell and file modes. The
+      # sandbox has tests of its own.)
       - run: cargo build --locked -p kleene
+      - name: Test the voice's keys
+        run: cargo test --locked -p kleene --bin kleene voice::hotkey
+      # (frippery.org, the author's site, answers GitHub's machines with 403. Chocolatey's package carries the same
+      # binary as Scoop installs: the checksum is the author's build's.)
+      - name: Install busybox, whose sh the sandbox runs
+        run: |
+          mkdir "$RUNNER_TEMP/busybox"
+          cd "$RUNNER_TEMP/busybox"
+          curl -fsSL --retry 5 --retry-all-errors -o busybox.nupkg \
+            https://community.chocolatey.org/api/v2/package/busybox/6354.0.0
+          7z e busybox.nupkg tools/busybox64.exe
+          echo "95343c871869cc0ab57ecec26b2f9af0370eb9c954f7e5ddd017163e4e0d09a0 *busybox64.exe" | sha256sum --check
+          mv busybox64.exe busybox.exe
+          cygpath -w "$PWD" >> "$GITHUB_PATH"
+      - name: Test the sandbox
+        run: cargo test --locked -p kleene-core --test windows_sandbox
+        env:
+          KLEENE_TEST_SANDBOX: '1'
   workflows:
     name: Workflow lint
     runs-on: ubuntu-24.04

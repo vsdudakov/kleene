@@ -10,6 +10,101 @@ What changed for someone who uses kleene. Versions follow [semantic versioning](
 - **A token or a sign-in that is missing is asked for**: kleene no longer looks for one in files nobody named (an old
   `.env.local`), nor goes into the service through your signed-in Chrome instead.
 
+## 1.0.18
+
+- **A key in place of the voice's words**: while the voice is on, Ctrl+Alt+Space (Control+Option+Space on macOS)
+  begins a request and sends it, and Ctrl+Alt+Esc drops it, whichever program is in front, with nothing to set up, on
+  macOS, Windows and Linux under X11. `/voice keys` (or `"voice_key_send"` and `"voice_key_drop"` in the settings) chooses other keys.
+  Under Wayland `kleene voice key` (and `kleene voice key cancel`) does the same from a shortcut of the desktop's.
+- **The voice has one command, `/voice`**: `/voice-language` and `/voice-words` are gone, the language comes from the
+  settings or your profile (English by default), and its texts no longer tell the words to say.
+- **A background agent is listed by its task**, not by its number.
+
+## 1.0.17
+
+- **A tool call a local model writes as broken text no longer ends the turn** as if it were the answer: the model is
+  asked to make the call again.
+- **A picture made over one that was there can be put back** (`asset_restore`): the image generator and the cut-out now
+  keep the file they write over, and the agent is told that it replaced one.
+- **A command refused for one part of it says which**, and the agent runs the rest.
+- **A merge conflict is resolved to the end**: a file put right and not staged is named to the agent until it runs
+  `git add`.
+- **A local model no longer goes over a cause it found until its time runs out**: two rules of the prompt that made it
+  reason more are gone.
+- **A review changes nothing and points at the right lines**: asked to check or review, the agent reports and does not
+  fix; output without line numbers says so to the model, and a file read with `cd <folder> && cat` comes numbered, as
+  `read` gives it.
+- **A GitLab merge request is reviewed with no `glab` and no token** when the project's `origin` has it.
+- **Lighter models and resized pictures**: the guides carry a tested script for a triangle budget, and a picture is never
+  enlarged to fit a limit.
+- **A 3D model's facts say whether it has a skeleton and which animations**, so that a walk asked of a model with no
+  skeleton is answered with what is missing. In a Unity project the agent is sent to the Unity guide.
+- **A 3D model's facts say where its origin is**, from the centre of its bottom: a model put on the floor is seen to
+  stand on its origin.
+- **A 3D model's facts say whether its UVs overlap**, and a good unwrap is no longer refused for a bake. A model is turned
+  into another format by Blender's own importers, its axes kept.
+
+## 1.0.16
+
+- **`kleene --resume <id>` continues that conversation**, and leaving kleene says the command that comes back to the
+  one you were in.
+- **Ctrl+B sends the running command or agent to the background, and the turn goes on**, as in Claude Code; it no
+  longer sends the whole turn there. A call that runs long says so.
+- **Ctrl+X Ctrl+S, or Ctrl+Enter, sends a waiting message now**, and a model that goes on without answering you is
+  reminded once.
+- **The task list is kept up**: a model that works on without marking what is done is reminded of its list.
+- **↑ takes back a message not yet read**, to change it and send it again.
+- **A running command shows its last line**, and a click on it, or Ctrl+O, opens its output. A click on an agent under
+  the input shows that agent.
+- **Ctrl+C interrupts first**: with nothing at work it clears the text, then exits.
+- **A turn has no limit of steps**: it no longer stops after 150 model calls.
+- **`/rewind` no longer overwrites your own changes without a word**: a file changed after the turn did is named, and
+  nothing is put back until you ask the same again.
+- **`/rewind` puts back what a shell command changed**, made, removed or renamed, with its permissions; until now only
+  what kleene's own tools changed. What it could not keep (a file over 10 MB that Git does not have, one moved in from
+  elsewhere) it names. Commits and branches stay as they are, and what Git ignores is not looked at.
+- **The agent searches the web** (`web_search`): through your Chrome, with no key, once `kleene browser install` was run;
+  or through Brave Search, Tavily or a SearXNG instance, when `search` in your settings or `KLEENE_SEARCH` names one.
+  `"search": "off"` turns it off.
+- **Several Chrome profiles at once**: give each a name in kleene's extension, and say which to work in. Until now the
+  one connected last was used. Run `kleene browser install` and press ↻ on the extension's card.
+- **A reply cut off at the token limit no longer ends the turn as done**: the model goes on from where it stopped, a
+  call cut inside its arguments is never run, and after four cuts running the turn says the answer is not whole.
+- **A model of `auto` that fails at the work gives way to the next stronger one** in the next turn, until the work is
+  done; a line says which takes over and why.
+- **`--sandbox` isolates commands on Windows too**: they write only in the project, kleene's temp folder and the
+  caches. It needs `busybox` (`scoop install busybox`), and kleene says so where it isolates nothing. It holds less
+  than elsewhere, and kleene says that at the start: a command can still delete and rename files anywhere, and reaches
+  the network with or without `--web`.
+- **`unity_check` says what is really missing**: every missing asset was called a pink material, a texture too. It now
+  says what each was for and what you will see, and reports a reference to an object its asset cannot have.
+- **`model_facts` says how much of the outline a lighter model keeps** (`source`: the model it was made from), and a
+  glTF file's tangents, second UVs, compression and picture formats.
+
+## 1.0.15
+
+- **A permission question offers what to allow**: this once, this very command, any command of its kind
+  (`git push *`), or no. "Don't ask again" to a push no longer allows every push unasked: that is the third answer.
+- **An allow rule covers only what it names**: `git push && rm -rf ~` ran unasked under a rule for `git push`, and
+  `cargo test:*` allowed whatever followed `cargo test;`. The parts of a command are now judged one by one.
+- **"kleene send" sends a spoken request, "kleene don't send" drops it** («клини отправь», «клини не отправляй»).
+  There is no last word any more: "over and out" and «приём» send nothing, «отмена» alone no longer drops a dictation,
+  `voice_end` is not read, and `/voice-words` takes one word.
+- **Reading GitHub into a file no longer asks**: a command with `gh` or `curl` that only reads, and sends its output to
+  a file, was taken for a publication and asked in every mode, auto too.
+
+## 1.0.14
+
+- **The agent manages its background agents**: it lists them, tells one more while it works, and stops one or all.
+- **A message typed while the agent works is shown as "not read yet"** until the model reads it, and the model is told
+  to answer you before it goes on. With a background agent in view, what you type goes to that agent.
+- **`--sandbox` isolates commands on Linux too** (with `bwrap`), and says so where it isolates nothing.
+- The artist's guides are corrected where they named arguments no tool has, or a wrong order of Blender steps.
+- **The `after_edit` and `turn_end` hooks run again**: they were read from the settings and never run. What they say is
+  shown to you, and `after_edit`'s to the model too.
+- **A missing token is asked for**: kleene no longer looks for one in files nobody named (an old `.env.local`). What it
+  needs to read in the service it looks up in your Chrome, where you are signed in, and changes nothing there unasked.
+
 ## 1.0.13
 
 - **The mouse selects in the text you are typing**: drag, or double click a word; Ctrl+C or a right click copies it,

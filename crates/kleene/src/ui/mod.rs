@@ -35,13 +35,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 /// `resume`: continue a kept conversation at start.
 /// `moved`: what was moved from slm's old folders at this start, said once.
 /// `voice`: where the voice keeps what it needs, and whether it starts now.
+/// Returns the id of the conversation that was kept, if one was.
 pub fn run(
     setup: Setup,
     inline: bool,
     resume: Option<Resume>,
     moved: &[String],
     voice: (crate::voice::Setup, bool),
-) -> Result<()> {
+) -> Result<Option<String>> {
     let tip = tip_due(&setup.root);
     let mut header = header(&setup, inline, tip);
     let at = header.len() - 1;
@@ -76,7 +77,8 @@ pub fn run(
         };
         app.send_main(self::core::Command::Resume { id });
     }
-    app.main_loop()
+    app.main_loop()?;
+    Ok(app.kept.take())
 }
 
 pub use picker::Picked;
@@ -116,7 +118,7 @@ fn ask_before<A: picker::Ask>(mut card: A) -> Result<Option<A::Answer>> {
                 let first = row.saturating_sub(height / 2).min(rows.len().saturating_sub(height));
                 let rows: Vec<Line> = rows.into_iter().skip(first).take(height).collect();
                 let cursor = (u16::try_from(row - first).unwrap_or(0), u16::try_from(column).unwrap_or(0));
-                live.draw(&mut out, &live::Frame { rows, cursor, input: Vec::new() })?;
+                live.draw(&mut out, &live::Frame { rows, cursor, input: Vec::new(), targets: Vec::new() })?;
             }
             changed = card.poll();
             if event::poll(std::time::Duration::from_millis(80))? {

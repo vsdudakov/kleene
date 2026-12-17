@@ -1,6 +1,6 @@
 ---
 title: Voice
-description: Talk to kleene instead of typing: recognition and a voice of your own, on your computer.
+description: "Talk to kleene instead of typing: recognition and a voice of your own, on your computer."
 ---
 
 # Voice
@@ -9,17 +9,34 @@ description: Talk to kleene instead of typing: recognition and a voice of your o
 runs on your computer. It is made for work where the hands are busy: an artist keeps the pen and the mouse
 in Blender, says what is needed, and hears the answer.
 
-**A request stands between two words.** Say “**kleene**” («клини») and kleene
+**A request begins and ends with one word.** Say “**kleene**” («клини») and kleene
 listens: a tone says so, and the status line shows it. Then say what you want, with any pauses: nothing is sent while
-you think. Say “**over and out**” («приём») and the request is sent, with two tones. Before the first word and
-after the last nothing is listened to.
+you think. Say “**kleene send**” («клини, отправь») and the request is sent, with two tones; “**kleene don't send**”
+(«клини, не отправляй») drops and forgets it. The two stand side by side, at the end of what you say. While you
+dictate, the word alone or with another command is passed over. Before the word and after the sending nothing is
+listened to.
 
-> Kleene, run the tests and fix what fails… and update the changelog. Over and out.
+> Kleene, run the tests and fix what fails… and update the changelog. Kleene, send.
 
 Then kleene says in a sentence or two what it is going to do, at the end what came of it, and in between only what you
 would want to know at once: the plan has changed, or something failed. It asks when it cannot decide without you.
 
-The short commands go right after the first word and need no last one:
+**Or a key, in place of the words.** While the voice is on, **Ctrl+Alt+Space** (Control+Option+Space on macOS) begins
+a request and, pressed again, sends it; **Ctrl+Alt+Esc** (Control+Option+Esc) drops it. They work whichever program is
+in front, on macOS, Windows and Linux under X11, and need no permission. `/voice keys` asks for other
+keys, one after the other, and holds them at once. They are kept in `~/.config/kleene/settings.json`, where they may
+also be written:
+
+```json
+{ "voice_key_send": "ctrl+alt+k", "voice_key_drop": "ctrl+alt+shift+k" }
+```
+
+A key is its name (a letter, a digit, `space`, `esc`, `enter`, `tab`, `f1` to `f12`) with what is held with it (`ctrl`,
+`alt` or `option`, `shift`, `cmd`, `win` or `super`); one that types needs Ctrl, Alt or Cmd. A key another program
+holds is said when the voice starts. Under Wayland only the desktop's own shortcuts are global: bind
+`kleene voice key` (and `kleene voice key cancel`) to one of them.
+
+The short commands go right after the word and need no "send":
 
 | Say | What happens |
 | --- | --- |
@@ -30,7 +47,6 @@ The short commands go right after the first word and need no last one:
 | "kleene, new session" | The conversation starts afresh |
 | "kleene, how is it going?" while it works | What it is doing now |
 | "stop", alone, while it speaks | It falls silent |
-| "cancel", alone, while you dictate | The request is dropped |
 
 A request dictated while kleene works goes to the run at work, as a typed one does. The first word with nothing after
 it is forgotten in half a minute. Where macOS does the hearing (`/voice system`), wait for the tone after the first word:
@@ -39,26 +55,23 @@ said in one breath with the rest, a Russian «клини» is often written as a
 A permission is asked aloud and answered aloud: "yes", "yes, always", "no", or "read it all" for the whole
 command, with no first word; the keyboard answers it as well. The commands are understood in English and in Russian.
 
-## Your own two words
+## Your own word
 
-`/voice-words jarvis finito` sets the word that begins a request and the one that sends it, `/voice-words` tells them
-and `/voice-words default` brings kleene's own back. They are kept in `~/.config/kleene/settings.json`, where a word
-may also be a few words, and may have several spellings, parted by commas, for what the recognition makes of it:
+The word is set in `~/.config/kleene/settings.json`, where it may be a few words, and may have several spellings, parted by commas, for what the recognition makes of it:
 
 ```json
-{ "voice_start": "джарвис, jarvis", "voice_end": "конец связи" }
+{ "voice_start": "джарвис, jarvis" }
 ```
 
-(`KLEENE_VOICE_START` and `KLEENE_VOICE_END` set them for one start.) Choose long words that you do not say at work: a
-longer one is known even with a sound heard wrong, a short one only as it is spelled. What was heard is shown on the
-screen while you dictate, so you can see how your word is written down. Say a first word of several words in one breath.
+(`KLEENE_VOICE_START` sets it for one start.) Choose a long word that you do not say at work: a longer one is known
+even with a sound heard wrong, a short one only as it is spelled. What was heard is shown on the screen while you
+dictate, so you can see how your word is written down. Say a word of several words in one breath.
 
 ## Its language
 
-The voice hears and speaks one language, English unless you choose Russian: `/voice-language ru` (and
-`/voice-language en` back) sets it at once, a voice that is on starts again in it, and the choice is kept in
-`~/.config/kleene/settings.json` as `"voice_language"` for the next start (`KLEENE_VOICE_LANGUAGE` sets it for
-one). The language is never guessed: the recognition is told it, so your speech is written down in it, the
+The voice hears and speaks one language, English unless the settings say Russian: `"voice_language": "ru"` in
+`~/.config/kleene/settings.json` (`KLEENE_VOICE_LANGUAGE` sets it for one start), or your profile
+(`~/.config/kleene/memory/human.md`) names Russian. The language is never guessed: the recognition is told it, so your speech is written down in it, the
 agent is asked to answer aloud in it, and the voice reads its own words (“Done.”, “Allow it?”) and the answer
 in it. English terms in Russian speech are written as the project has them: «обнови ридми и запушь в мейн» reaches
 the agent as «обнови README и запушь в main» ([your own terms](#your-own-terms)).
@@ -115,7 +128,7 @@ microphone; `kleene voice reset` writes both files out again as this kleene has 
 
 ### Your own terms
 
-kleene knows about 140 terms, of a developer and of a 3D artist, by how they are said in Russian. Names of your own
+kleene knows about 130 terms, of a developer and of a 3D artist, by how they are said in Russian. Names of your own
 (a project, a service) go to `~/.config/kleene/terms.toml`, read when the voice starts; they come before kleene's:
 
 ```toml
@@ -127,6 +140,8 @@ said = ["графана локи", "локи"]
 `said` is how it sounds, in Russian letters. Endings («в локи», «из Графаны») are allowed for, and in a longer word one
 sound heard wrong. A name of four letters or fewer takes only the endings you write, and `exact = true` allows no wrong sound: `said = ["локи", "локах"]`.
 
+## On each system
+
 | System | The microphone and the speakers | The system's voice |
 | --- | --- | --- |
 | macOS | A small app of kleene's own, built at the first start (Xcode's command line tools); macOS asks permission for it once. What it plays is taken out of what it hears, so you can speak over the voice | `say` |
@@ -136,7 +151,3 @@ sound heard wrong. A name of four letters or fewer takes only the endings you wr
 On Linux and Windows nothing takes the voice out of what the microphone hears,
 so the microphone is given silence while the voice speaks: wait for it to
 finish, or stop it from the keyboard.
-
-Large pastes appear as `[Pasted text · N lines]`; the model receives the full text.
-The footer shows the actual effort of the agent being viewed and returns to the
-configured default when its run ends.

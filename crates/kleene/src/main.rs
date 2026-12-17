@@ -129,7 +129,7 @@ struct Cli {
     permission_mode: Option<Mode>,
     /// Run commands in a sandbox: writes only in the project, temp and caches
     ///
-    /// No network unless --web.
+    /// No network unless --web (on Windows the network is not cut).
     #[arg(long, global = true, help_heading = "Permissions")]
     sandbox: bool,
     /// Let sandboxed commands reach the network
@@ -141,9 +141,9 @@ struct Cli {
     /// Continue the last chat
     #[arg(short = 'c', long = "continue", help_heading = "Session")]
     continue_last: bool,
-    /// Pick a kept chat to continue
-    #[arg(short = 'r', long, help_heading = "Session")]
-    resume: bool,
+    /// Continue a kept chat: the one with this id, or one picked from a list
+    #[arg(short = 'r', long, value_name = "ID", num_args = 0..=1, default_missing_value = "", help_heading = "Session")]
+    resume: Option<String>,
     /// Start with the voice on (/voice chooses who speaks, or turns it off)
     #[arg(long, help_heading = "Display")]
     voice: bool,
@@ -193,15 +193,15 @@ enum Action {
         )]
         what: String,
     },
-    /// The voice: put its template back, or say a text into a sound file
+    /// The voice: put its template back, say a text into a sound file, or press its key
     #[command(
         help_template = SUB_TEMPLATE,
-        override_usage = "kleene voice reset\n       kleene voice say <TEXT> [--out <FILE>]",
+        override_usage = "kleene voice reset\n       kleene voice key [cancel]\n       kleene voice say <TEXT> [--out <FILE>]",
         after_help = "  --out <FILE>  The sound file say writes [default: voice.wav]"
     )]
     Voice {
-        /// reset: put the voice's template back · say: speak TEXT into --out
-        #[arg(value_parser = ["reset", "say"], value_name = "reset|say", hide_possible_values = true)]
+        /// reset: put the voice's template back · say: speak TEXT into --out · key: begin a request or send it (key cancel: drop it)
+        #[arg(value_parser = ["reset", "say", "key"], value_name = "reset|say|key", hide_possible_values = true)]
         what: String,
         /// What to say
         text: Option<String>,
@@ -212,6 +212,7 @@ enum Action {
 }
 
 fn main() -> ExitCode {
+    kleene_core::sandbox::enter();
     theme::use_truecolor(settings::truecolor());
     let code = match run(Cli::parse()) {
         Ok(code) => code,
@@ -220,6 +221,7 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     };
+    kleene_core::process::stop_all();
     kleene_core::process::remove_scratch();
     code
 }
@@ -263,6 +265,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
         web: cli.web,
     };
     let mut moved = moved;
+    if let Err(why) = settings::search() {
+        moved.push(why);
+    }
     if !settings::in_git(&root) {
         moved.push(NOT_GIT.into());
     }
@@ -280,12 +285,15 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 }
             }
             let setup = settings::setup(&choices);
-            let resume = if cli.resume {
-                pick_session(&setup)?.map(ui::Resume::Chosen)
-            } else {
-                cli.continue_last.then_some(ui::Resume::Latest)
+            let resume = match cli.resume {
+                Some(id) if id.is_empty() => pick_session(&setup)?.map(ui::Resume::Chosen),
+                Some(id) => Some(ui::Resume::Chosen(kept_session(&setup, id)?)),
+                None => cli.continue_last.then_some(ui::Resume::Latest),
             };
-            ui::run(setup, cli.inline, resume, &moved, (settings::voice(&settings::files(&root)), cli.voice))?;
+            let voice = (settings::voice(&settings::files(&root)), cli.voice);
+            if let Some(id) = ui::run(setup, cli.inline, resume, &moved, voice)? {
+                println!("Continue this chat: {}", resume_command(cli.root.as_deref(), &id));
+            }
             Ok(ExitCode::SUCCESS)
         }
         Some(Action::Run { json, then, message }) => {
@@ -311,8 +319,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
 }
 
 /// Said at the start in a folder that is not in a Git repository.
-const NOT_GIT: &str = "Not a Git repository: kleene keeps the files it changes itself (/rewind), but a change made \
-                       through the shell has no history to go back to.";
+const NOT_GIT: &str = "Not a Git repository: /rewind puts back what a turn changed, for as long as this session \
+                       goes on; after it there is no history to go back to.";
 
 /// Asks the person, before anything of the folder is read, whether they trust it. Whether to go on.
 fn ask_trust(root: &std::path::Path) -> Result<bool> {
@@ -373,9 +381,42 @@ fn voice_command(what: &str, text: Option<&str>, out: &std::path::Path) -> Resul
             voice::say_to(&setup, text, out, &mut |said| println!("{said}")).map_err(anyhow::Error::msg)?;
             println!("{}", out.display());
         }
-        _ => anyhow::bail!("it is `kleene voice reset` or `kleene voice say \"a text\" [--out file.wav]`"),
+        ("key", None | Some("cancel")) => {
+            let setup = settings::voice(&settings::files(&std::env::current_dir()?));
+            println!("{}", voice::hotkey::press(&setup.dir, text.is_some()).map_err(anyhow::Error::msg)?);
+        }
+        _ => anyhow::bail!(
+            "it is `kleene voice reset`, `kleene voice key [cancel]` or `kleene voice say \"a text\" [--out file.wav]`"
+        ),
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// The command that continues the conversation `id`, for the same project: `root`, as it was given.
+fn resume_command(root: Option<&std::path::Path>, id: &str) -> String {
+    let Some(root) = root else { return format!("kleene --resume {id}") };
+    let root = root.display().to_string();
+    let plain = |c: char| c.is_alphanumeric() || "/._-".contains(c) || (cfg!(windows) && r"\:".contains(c));
+    let root = if !root.is_empty() && root.chars().all(plain) {
+        root
+    } else if cfg!(windows) && root.contains(['$', '`']) {
+        // (PowerShell reads both inside the other quotes.)
+        format!("'{}'", root.replace('\'', "''"))
+    } else if cfg!(windows) {
+        // (A backslash before the closing quote would be read as one of the quote.)
+        format!("\"{}\"", root.trim_end_matches('\\'))
+    } else {
+        format!("'{}'", root.replace('\'', r"'\''"))
+    };
+    // (Joined: a folder may be named as an option is.)
+    format!("kleene --root={root} --resume {id}")
+}
+
+/// `id`, when a conversation is kept under it.
+fn kept_session(setup: &kleene_core::chat::Setup, id: String) -> Result<String> {
+    let kept = setup.sessions_dir.as_deref().and_then(|dir| kleene_core::sessions::load(dir, &id));
+    anyhow::ensure!(kept.is_some(), "no chat is kept here under `{id}` (`kleene --resume` lists them)");
+    Ok(id)
 }
 
 /// Lists the kept conversations and reads the number of one to continue.
@@ -406,6 +447,27 @@ mod tests {
         let Some(Action::Run { json, then, message }) = cli.command else { panic!("expected run") };
         assert!(json);
         assert_eq!((message.as_str(), then), ("fix it", vec!["and post it".to_string()]));
+    }
+
+    #[test]
+    fn a_chat_is_resumed_by_its_id_or_picked_from_the_list() {
+        let resume = |args: &[&str]| Cli::try_parse_from(args).unwrap().resume;
+        assert_eq!(resume(&["kleene"]), None);
+        assert_eq!(resume(&["kleene", "-r"]), Some(String::new()));
+        assert_eq!(resume(&["kleene", "--resume", "17-4"]), Some("17-4".into()));
+    }
+
+    #[test]
+    fn the_command_that_continues_a_chat_names_its_project() {
+        let command = |root: &str| resume_command(Some(std::path::Path::new(root)), "17-4");
+        assert_eq!(resume_command(None, "17-4"), "kleene --resume 17-4");
+        assert_eq!(command("../other"), "kleene --root=../other --resume 17-4");
+        #[cfg(unix)]
+        assert_eq!(command("/my it's"), r"kleene --root='/my it'\''s' --resume 17-4");
+        #[cfg(windows)]
+        assert_eq!(command(r"C:\my it"), r#"kleene --root="C:\my it" --resume 17-4"#);
+        #[cfg(windows)]
+        assert_eq!(command(r"C:\my it\"), r#"kleene --root="C:\my it" --resume 17-4"#);
     }
 
     #[test]

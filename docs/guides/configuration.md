@@ -30,15 +30,18 @@ variable, a variable over the files.
 | --- | --- | --- |
 | `model` | Who works, the agent and every agent it starts: `claude` or `codex` (the one of its models each request needs, the same as `claude:auto`), `claude:opus`, `codex:<model>`, `claude:default`, or a model of the endpoint | `--model`, `KLEENE_MODEL`, `/model` |
 | `tools` | Where Blender and Unity are (`blender`, `unity`); a command of yours that generates pictures (`imagegen`): for the artist's tools | `KLEENE_BLENDER`, `KLEENE_UNITY`, `KLEENE_IMAGEGEN` |
-| `permissions` | Rules: `allow` and `deny`, such as `Shell(git push:*)` or `Edit(src/**)`. "Always" writes to the project's file | `/permissions` |
-| `hooks` | Your commands around tool calls: `before_tool` (a failure blocks the call), `after_edit`, `turn_end` | |
+| `permissions` | Rules: `allow` and `deny`, such as `Shell(git push:*)` or `Edit(src/**)`. "Don't ask again" writes to the project's file: the command as it is, or its kind (`Shell(git push *)`) | `/permissions` |
+| `hooks` | Your commands around the work. `before_tool` runs before a tool call: one that fails blocks the call, and its output says why. `after_edit` runs after kleene's file tools change a file: you and the model are shown what it says. `turn_end` runs after each of your turns that you did not stop. A hook sees `KLEENE_TOOL` (`Shell`, `Update`, …, or `turn_end`), around a call `KLEENE_TITLE` (the call as it is shown), after an edit `KLEENE_FILE` | |
 | `mcp` | Servers whose tools the model gets: a program to start, or an address | |
 | `mode` | The [permission mode](using.md#permission-modes) to start in: `"manual"`, `"acceptEdits"`, `"plan"` or `"auto"` (unset). `"ask"` is `"manual"` | `--permission-mode`, `--ask`, `--auto`, `KLEENE_MODE`, Shift+Tab |
 | `models` | A model's profile, by its name (below) | |
 | `layout_switch` | `true`: a word typed in the wrong keyboard layout (`ghbdtn`) is turned into the right one («привет») as you finish it, as Punto Switcher does; Ctrl+_ takes it back. Off unless set; Ctrl+T turns a word by hand either way | `/layout-switch [on\|off]`, `KLEENE_LAYOUT_SWITCH=1` |
 | `voice` | `"human"` or `"system"`: who speaks and hears when the [voice](voice.md) is on. Human unless chosen | `/voice human\|system` |
-| `voice_language` | `"ru"`: the [voice](voice.md) hears and speaks Russian. English unless set; never guessed from the speech | `/voice-language [en\|ru]`, `KLEENE_VOICE_LANGUAGE=ru` |
-| `voice_start`, `voice_end` | The word that begins a spoken request, and the word that sends it ([voice](voice.md#your-own-two-words)). `kleene` and `over and out` («приём» in Russian) unless set | `/voice-words <start> <send>`, `KLEENE_VOICE_START`, `KLEENE_VOICE_END` |
+| `voice_language` | `"ru"`: the [voice](voice.md) hears and speaks Russian. English unless set; never guessed from the speech | `KLEENE_VOICE_LANGUAGE=ru` |
+| `search` | Where the agent searches the web: `chrome` ([your own](browser.md#searching-the-web)), `brave`, `tavily`, the address of a SearXNG instance (its JSON format on), or `off`. Keys: `KLEENE_BRAVE_KEY`, `KLEENE_TAVILY_KEY`, or `"brave"`, `"tavily"` in `~/.config/kleene/keys.json`. Without it: `chrome` once `kleene browser install` was run, else there is no `web_search`. Read from your settings only, never a project's | `KLEENE_SEARCH` |
+| `browser_profile` | The Chrome profile kleene works in when several are connected and none is named, by its name in kleene's extension. Read from your settings only, never a project's | `KLEENE_BROWSER_PROFILE` |
+| `voice_start` | The word that begins a spoken request; said again with "send", it is sent ([voice](voice.md#your-own-word)). `kleene` («клини») unless set | `KLEENE_VOICE_START` |
+| `voice_key_send`, `voice_key_drop` | The keys that begin and send a spoken request, and drop it ([voice](voice.md)). `ctrl+alt+space` and `ctrl+alt+esc` unless set | `KLEENE_VOICE_KEY_SEND`, `KLEENE_VOICE_KEY_DROP` |
 | `update_check` | `false`: kleene does not ask, once a day, whether a newer version is out | `KLEENE_NO_UPDATE_CHECK=1` |
 
 A profile is for what a model's endpoint wants; an agent needs none.
@@ -103,7 +106,7 @@ varies; kleene does not silently replace a rejected level.
 
 ## Execution limits
 
-There is no token-spending ceiling and no wall-clock deadline for a turn.
-`--context-tokens` (120,000 by default) is the model's context per request. A
-turn stops after 150 model calls, and a shell command after its timeout (120
-seconds unless the agent asks for more, at most 600).
+A turn has no limit of steps, of tokens or of time: it goes on until the agent
+answers or you stop it. `--context-tokens` (120,000 by default) is the model's
+context per request. A shell command stops after its timeout (120 seconds unless
+the agent asks for more, at most 600); one sent to the background has none.

@@ -17,6 +17,10 @@ pub struct Gltf {
     pub meshopt: bool,
     /// The format of each of its pictures: `png`, `jpeg`, `webp`, `ktx2`.
     pub pictures: Vec<String>,
+    /// The joints of its skeletons: with none, nothing in it bends.
+    pub joints: usize,
+    /// The names of its animations.
+    pub animations: Vec<String>,
 }
 
 pub fn is_gltf(path: &Path) -> bool {
@@ -55,6 +59,10 @@ pub fn read(path: &Path) -> Result<Gltf, String> {
         let format = named.or_else(|| by_name.map(str::to_ascii_lowercase)).unwrap_or_else(|| "unknown".into());
         found.pictures.push(if format == "jpg" { "jpeg".into() } else { format });
     }
+    found.joints = list(&doc["skins"]).iter().map(|skin| list(&skin["joints"]).len()).sum();
+    for animation in list(&doc["animations"]) {
+        found.animations.push(animation["name"].as_str().unwrap_or("unnamed").to_string());
+    }
     Ok(found)
 }
 
@@ -64,7 +72,7 @@ impl Gltf {
         formats.sort();
         formats.dedup();
         format!(
-            "glTF: {} primitive(s), {} without tangents, {} without a second UV; geometry {}; {} picture(s){}",
+            "glTF: {} primitive(s), {} without tangents, {} without a second UV; geometry {}; {} picture(s){}; {}; {}",
             self.primitives,
             self.without_tangents,
             self.without_second_uv,
@@ -74,7 +82,13 @@ impl Gltf {
                 _ => "not compressed",
             },
             self.pictures.len(),
-            if formats.is_empty() { String::new() } else { format!(" ({})", formats.join(", ")) }
+            if formats.is_empty() { String::new() } else { format!(" ({})", formats.join(", ")) },
+            if self.joints == 0 { "no skeleton".into() } else { format!("a skeleton of {} joint(s)", self.joints) },
+            if self.animations.is_empty() {
+                "no animations".into()
+            } else {
+                format!("animations: {}", self.animations.join(", "))
+            }
         )
     }
 }
@@ -92,7 +106,9 @@ mod tests {
                 {"attributes": {"POSITION": 0, "TANGENT": 1, "TEXCOORD_0": 2, "TEXCOORD_1": 3}},
                 {"attributes": {"POSITION": 4}}
             ]}],
-            "images": [{"mimeType": "image/webp"}, {"uri": "wall.JPG"}, {"uri": "data:image/png;base64,AAAA"}]
+            "images": [{"mimeType": "image/webp"}, {"uri": "wall.JPG"}, {"uri": "data:image/png;base64,AAAA"}],
+            "skins": [{"joints": [1, 2, 3]}],
+            "animations": [{"name": "walk"}, {}]
         });
         let text = serde_json::to_vec(&doc).unwrap();
         let plain = tmp.path().join("a.gltf");
@@ -112,6 +128,8 @@ mod tests {
         std::fs::write(&binary, glb).unwrap();
         assert_eq!(read(&binary).unwrap(), found);
         assert!(found.told().contains("compressed with Draco"), "{}", found.told());
+        assert!(found.told().ends_with("; a skeleton of 3 joint(s); animations: walk, unnamed"), "{}", found.told());
+        assert!(Gltf::default().told().ends_with("; no skeleton; no animations"));
         std::fs::write(&binary, b"glTF nothing").unwrap();
         assert!(read(&binary).is_err());
     }

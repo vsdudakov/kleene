@@ -21,19 +21,7 @@ each turn's files to go back to, and the tools of other programs over MCP. What 
 agents and flows, as files
 ([ADR 0016](https://github.com/vsdudakov/kleene/blob/main/docs/adr/0016-skills-agents-and-flows-of-ones-own.md)).
 
-<div class="kleene-term"><span class="k-accent">⎛ █ ▄▀ ⎞✱</span>  <span class="k-soft">kleene</span> <span class="k-dim">· claude:sonnet · auto</span>
-<span class="k-accent">⎜ █▀▄  ⎟</span>   <span class="k-dim">~/projects/shop</span>
-<span class="k-accent">⎝ ▀  ▀ ⎠</span>
-
-<span class="k-user">› the total is wrong when a quantity is more than one</span>
-
-<span class="k-accent">●</span> Shell  <span class="k-dim">cargo test -q pricing</span>   <span class="k-warn">fails, as reported</span>
-<span class="k-accent">●</span> Read   <span class="k-dim">crates/domain/src/pricing.rs</span>
-<span class="k-accent">●</span> Edit   <span class="k-dim">crates/domain/src/pricing.rs</span>
-<span class="k-accent">●</span> Shell  <span class="k-dim">cargo test --workspace</span>   <span class="k-ok">passes</span>
-
-  The total summed prices without multiplying by quantity. Fixed in
-  <span class="k-soft">pricing.rs</span>; the failing test passes, and so does the rest.</div>
+![kleene: Claude Code fixes a bug and runs the tests, then /model codex, and Codex commits the fix in the same conversation](assets/demo.gif)
 
 ## What it is
 
@@ -61,8 +49,8 @@ agents and flows, as files
 
 ## Set it up
 
-1. **Install**: download for [macOS, Windows or Linux](https://github.com/vsdudakov/kleene/releases/latest), or
-   `cargo install --git https://github.com/vsdudakov/kleene --locked kleene`.
+1. **Install**: `brew install vsdudakov/tap/kleene` (macOS, Linux), [apt, dnf or Scoop](getting-started/installation.md),
+   or a download for [macOS, Windows or Linux](https://github.com/vsdudakov/kleene/releases/latest).
 2. **Start it in a project**: `cd your-project && kleene`. It asks whether you trust the folder, and which model
    to work with: Claude, Codex or OpenAI API.
 3. **Connect Chrome**: `kleene browser install`, then Load unpacked in `chrome://extensions`.
@@ -71,4 +59,7 @@ agents and flows, as files
 
 ## The name
 
-The Kleene star: small steps repeated until the work is done.
+After the **Kleene star**, the `*` of regular expressions, named for the mathematician Stephen Cole Kleene: `a*` is
+`a` repeated as many times as it takes. The agent works the same way: one small step (read, edit, run, check),
+repeated until the work is done. Kleene also proved that regular expressions and finite state machines describe the
+same things, and a [flow](guides/using.md#flows-of-your-own) here is a state machine of your own.

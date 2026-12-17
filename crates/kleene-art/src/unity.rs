@@ -56,10 +56,11 @@ pub struct Report {
     pub orphan_meta: Vec<String>,
     /// A GUID two assets have.
     pub duplicates: Vec<String>,
-    /// `<file>: <guid>`: a scene, prefab or material naming an asset nothing has.
+    /// `<file>: <guid>, <what it was for>: <what is seen>`: a scene, prefab or material naming an asset nothing has.
     pub broken: Vec<String>,
-    /// `<file>: <reference>, …`: a reference Unity reads as nothing, though its GUID names an asset: `fileID: 0`,
-    /// or an imported asset (a texture, a sound) named without `type: 3`.
+    /// `<file>: <reference>, <asset>: <why>`: a reference Unity reads as nothing, though its GUID names an asset:
+    /// `fileID: 0`, an imported asset (a texture, a model) named without `type: 3`, or an object of another kind than
+    /// the field asks for.
     pub unread: Vec<String>,
     /// Whether the packages' own assets could be read (`Library/PackageCache`).
     pub packages_known: bool,
@@ -116,31 +117,226 @@ fn named(text: &str) -> BTreeSet<&str> {
     found
 }
 
-/// The references `{fileID: N, guid: G, type: T}` in `text`: (the reference as written, N, G, T).
-fn references(text: &str) -> Vec<(&str, i64, &str, Option<u8>)> {
-    let mut found = Vec::new();
-    let mut rest = text;
-    while let Some(at) = rest.find("{fileID: ") {
-        let tail = &rest[at..];
-        let Some(end) = tail.find('}') else { break };
-        let reference = &tail[..=end];
-        let field =
-            |name: &str| reference.split(name).nth(1).map(|v| v.split([',', '}']).next().unwrap_or_default().trim());
-        if let (Some(id), Some(guid)) = (field("fileID: ").and_then(|v| v.parse::<i64>().ok()), field("guid: ")) {
-            found.push((reference, id, guid, field("type: ").and_then(|v| v.parse::<u8>().ok())));
+/// Where a reference stands.
+#[derive(Clone, Copy)]
+struct Place<'a> {
+    /// The kind of object that holds it (`MeshRenderer`); empty for what a scene changes on a prefab, which does not
+    /// say.
+    class: &'a str,
+    field: &'a str,
+    /// The line it is listed under: a material's texture slot (`_MainTex`).
+    under: &'a str,
+}
+
+/// What a reference is for.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Purpose<'a> {
+    Material,
+    Shader,
+    /// The slot, where it is known.
+    Texture(&'a str),
+    Mesh,
+    ColliderMesh,
+    Script,
+    Prefab,
+    /// An object inside a prefab or model, named by what a scene changes on it.
+    InPrefab,
+    /// The kind of object that holds it, and its field.
+    Other(&'a str, &'a str),
+}
+
+impl<'a> Place<'a> {
+    fn purpose(&self) -> Purpose<'a> {
+        // (A script's fields may have any name: only the fields of Unity's own objects are known by theirs.)
+        let of = |class: &str| self.class.is_empty() || self.class == class;
+        let of_renderer = self.class.is_empty() || self.class.ends_with("Renderer");
+        match self.field {
+            "m_Materials" if of_renderer => Purpose::Material,
+            "m_Shader" if of("Material") => Purpose::Shader,
+            "m_Texture" if of("Material") => {
+                Purpose::Texture(if self.under.starts_with('_') { self.under } else { "" })
+            }
+            "m_Mesh" if self.class == "MeshCollider" => Purpose::ColliderMesh,
+            "m_Mesh" if of_renderer || of("MeshFilter") => Purpose::Mesh,
+            "m_Script" => Purpose::Script,
+            "m_SourcePrefab" => Purpose::Prefab,
+            "target" | "m_CorrespondingSourceObject" if self.class != "MonoBehaviour" => Purpose::InPrefab,
+            field => Purpose::Other(self.class, field),
         }
-        rest = &tail[end..];
+    }
+}
+
+impl Purpose<'_> {
+    /// What is missing when nothing has the GUID, and what the person sees of it.
+    fn missing(&self) -> String {
+        match self {
+            Purpose::Material => "a renderer's material: it shows pink".into(),
+            Purpose::Shader => "a material's shader: what wears it shows pink".into(),
+            Purpose::Texture("") => "a material's texture: it shows untextured, not pink".into(),
+            Purpose::Texture(slot) => format!("a material's texture ({slot}): it shows untextured, not pink"),
+            Purpose::Mesh => "a mesh: nothing is drawn".into(),
+            Purpose::ColliderMesh => "a collider's mesh: nothing collides with it".into(),
+            Purpose::Script => "a script: it does not run".into(),
+            Purpose::Prefab => "a prefab or model placed here: none of it is there".into(),
+            Purpose::InPrefab => "an object of a prefab or model: what was changed on it is lost".into(),
+            Purpose::Other(_, "") => "an asset: Unity reads nothing there".into(),
+            Purpose::Other("", field) => format!("{field}: Unity reads nothing there"),
+            Purpose::Other(class, field) => format!("{field} of {class}: Unity reads nothing there"),
+        }
+    }
+
+    /// What the field asks for, and the kinds of object that are it (see [`KINDS`]), where that is known.
+    fn wants(&self) -> Option<(&'static str, &'static [i64])> {
+        match self {
+            Purpose::Material => Some(("material", &[21])),
+            Purpose::Shader => Some(("shader", &[48])),
+            Purpose::Texture(_) => Some(("texture", &[28, 89, 213])),
+            Purpose::Mesh | Purpose::ColliderMesh => Some(("mesh", &[43])),
+            Purpose::Script => Some(("script", &[115])),
+            Purpose::Prefab => Some(("prefab", &[1, 1001])),
+            Purpose::InPrefab | Purpose::Other(..) => None,
+        }
+    }
+}
+
+/// A reference `{fileID: N, guid: G, type: T}`.
+struct Reference<'a> {
+    written: &'a str,
+    id: i64,
+    guid: &'a str,
+    kind: Option<u8>,
+    place: Place<'a>,
+}
+
+/// The references in `text`, each with where it stands.
+fn references(text: &str) -> Vec<Reference<'_>> {
+    let mut found = Vec::new();
+    let (mut class, mut under, mut changed) = ("", "", "");
+    let mut start = 0;
+    for line in text.split_inclusive('\n') {
+        for (at, _) in line.match_indices("{fileID: ") {
+            // (Unity breaks a long line inside a reference: its end may be on the next one.)
+            let tail = &text[start + at..];
+            let Some(end) = tail.find('}') else { break };
+            let written = &tail[..=end];
+            let part =
+                |name: &str| written.split(name).nth(1).map(|v| v.split([',', '}']).next().unwrap_or_default().trim());
+            let (Some(id), Some(guid)) = (part("fileID: ").and_then(|v| v.parse().ok()), part("guid: ")) else {
+                continue;
+            };
+            let place = match line[..at].trim().trim_start_matches("- ").trim_end_matches([':', '-']) {
+                "objectReference" => Place { class: "", field: changed, under: "" },
+                // (An item of a list: its field is the line the list is under.)
+                "" => Place { class, field: under, under: "" },
+                field => Place { class, field, under },
+            };
+            found.push(Reference { written, id, guid, kind: part("type: ").and_then(|v| v.parse().ok()), place });
+        }
+        start += line.len();
+        let said = line.trim();
+        if line.starts_with("---") {
+            (class, under, changed) = ("", "", "");
+        } else if let Some(path) = said.strip_prefix("propertyPath: ") {
+            changed = path.trim_matches('\'').split('.').next().unwrap_or_default();
+        } else if let Some(key) = said.strip_suffix(':') {
+            if class.is_empty() && !line.starts_with(' ') {
+                class = key;
+            }
+            under = key.trim_start_matches("- ");
+        }
     }
     found
 }
 
-/// The reference an imported asset's own object is named by, from its `.meta`: a texture's, a model's, a sound's.
-fn imported_object(meta: &str) -> Option<i64> {
-    let importer = meta.lines().find(|l| l.ends_with("Importer:") && !l.starts_with(' '))?;
-    match importer.trim_end_matches(':') {
-        "TextureImporter" => Some(2_800_000),
-        "AudioImporter" => Some(8_300_000),
-        _ => None,
+/// The kinds of object, by Unity's number for each: an object's `fileID` in an imported asset is that number times
+/// 100000 and a little more. (Newer versions name many by a hash instead, which says nothing of the kind.)
+const KINDS: &[(i64, &str)] = &[
+    (1, "a GameObject"),
+    (4, "a Transform"),
+    (21, "a material"),
+    (23, "a MeshRenderer"),
+    (28, "a texture"),
+    (33, "a MeshFilter"),
+    (43, "a mesh"),
+    (48, "a shader"),
+    (74, "an animation clip"),
+    (83, "a sound"),
+    (89, "a cubemap"),
+    (90, "an avatar"),
+    (115, "a script"),
+    (137, "a SkinnedMeshRenderer"),
+    (213, "a sprite"),
+    (1001, "a prefab"),
+];
+
+/// What imports an asset, from its `.meta`: those whose objects are all named with `type: 3`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Importer {
+    Texture,
+    Audio,
+    Model {
+        materials: bool,
+    },
+    /// A package's or the project's own (a .glb's): what it makes of a file only it knows.
+    Scripted,
+}
+
+impl Importer {
+    fn of(meta: &str) -> Option<Importer> {
+        let importer = meta.lines().find(|l| l.ends_with("Importer:") && !l.starts_with(' '))?;
+        match importer.trim_end_matches(':') {
+            "TextureImporter" => Some(Importer::Texture),
+            "AudioImporter" => Some(Importer::Audio),
+            "ModelImporter" => {
+                let off = |l: &str| matches!(l.trim(), "materialImportMode: 0" | "importMaterials: 0");
+                Some(Importer::Model { materials: !meta.lines().any(off) })
+            }
+            "ScriptedImporter" => Some(Importer::Scripted),
+            _ => None,
+        }
+    }
+
+    /// The `fileID` of the asset's own object, where it is always the same.
+    fn object(self) -> Option<i64> {
+        match self {
+            Importer::Texture => Some(2_800_000),
+            Importer::Audio => Some(8_300_000),
+            Importer::Model { .. } | Importer::Scripted => None,
+        }
+    }
+
+    /// Whether it surely makes no object of this kind.
+    fn lacks(self, kind: i64) -> bool {
+        match self {
+            Importer::Texture => ![28, 89, 213].contains(&kind),
+            Importer::Audio => kind != 83,
+            Importer::Model { materials } => [48, 83, 115].contains(&kind) || (kind == 21 && !materials),
+            Importer::Scripted => false,
+        }
+    }
+}
+
+/// Why Unity reads `reference` as nothing, though its GUID names an asset: only what is certain.
+fn unread(reference: &Reference, importer: Option<Importer>) -> Option<String> {
+    if reference.id == 0 {
+        return Some("fileID: 0 is nothing".into());
+    }
+    let importer = importer?;
+    // (1 is what very old projects have for an imported asset.)
+    if !matches!(reference.kind, Some(1 | 3)) {
+        return Some("an imported asset is named with type: 3".into());
+    }
+    if importer == Importer::Scripted || reference.place.class.is_empty() {
+        return None;
+    }
+    let (wanted, kinds) = reference.place.purpose().wants()?;
+    let (kind, named) = KINDS.iter().find(|(kind, _)| *kind == reference.id / 100_000)?;
+    if !kinds.contains(kind) {
+        Some(format!("a {wanted} is asked for and this names {named}"))
+    } else if importer.lacks(*kind) {
+        Some(format!("the asset has no {wanted}"))
+    } else {
+        None
     }
 }
 
@@ -158,18 +354,17 @@ pub fn check(project: &Path) -> Result<Report, String> {
     let mut all = Vec::new();
     walk(&project.join("Assets"), &mut all);
     let mut known: BTreeMap<String, String> = BTreeMap::new();
-    // (The object an imported asset is named by, where its kind tells it.)
-    let mut objects: BTreeMap<String, i64> = BTreeMap::new();
+    let mut importers: BTreeMap<String, Importer> = BTreeMap::new();
     for path in &all {
         let is_meta = path.extension().is_some_and(|e| e == "meta");
         if is_meta {
             if !path.with_extension("").exists() {
                 report.orphan_meta.push(relative(path));
             }
-            if let (Some(guid), Some(object)) =
-                (guid_of(path), std::fs::read_to_string(path).ok().as_deref().and_then(imported_object))
+            if let (Some(guid), Some(importer)) =
+                (guid_of(path), std::fs::read_to_string(path).ok().as_deref().and_then(Importer::of))
             {
-                objects.insert(guid, object);
+                importers.insert(guid, importer);
             }
             let other = guid_of(path).and_then(|guid| Some((known.insert(guid.clone(), relative(path))?, guid)));
             if let Some((other, guid)) = other {
@@ -199,22 +394,37 @@ pub fn check(project: &Path) -> Result<Report, String> {
         }
         // (A binary scene is not text; it is skipped, not judged.)
         let Ok(text) = std::fs::read_to_string(path) else { continue };
-        for guid in named(&text) {
-            if !built_in(guid) && !known.contains_key(guid) {
-                report.broken.push(format!("{}: {guid}", relative(path)));
+        let references = references(&text);
+        let missing = named(&text).into_iter().filter(|guid| !built_in(guid) && !known.contains_key(*guid));
+        let mut gone: BTreeMap<&str, BTreeSet<Purpose>> = missing.map(|guid| (guid, BTreeSet::new())).collect();
+        for reference in &references {
+            if let Some(purposes) = gone.get_mut(reference.guid) {
+                purposes.insert(reference.place.purpose());
             }
         }
-        for (reference, id, guid, kind) in references(&text) {
-            if built_in(guid) || !known.contains_key(guid) || guid.trim_start_matches('0').is_empty() {
-                continue;
+        for (guid, purposes) in &mut gone {
+            // (A GUID written some other way than as a reference.)
+            if purposes.is_empty() {
+                purposes.insert(Purpose::Other("", ""));
             }
-            // (A texture's own object is 2800000, but a sprite of it is another: only what is surely wrong is said.)
-            let wrong = id == 0 || (objects.contains_key(guid) && kind != Some(3));
-            if wrong {
-                let should = objects.get(guid).map_or(String::new(), |object| {
+            // (What was changed on a prefab that is itself gone is the same loss.)
+            if purposes.contains(&Purpose::Prefab) {
+                purposes.remove(&Purpose::InPrefab);
+            }
+            for purpose in purposes.iter() {
+                report.broken.push(format!("{}: {guid}, {}", relative(path), purpose.missing()));
+            }
+        }
+        for reference in references.iter().filter(|r| !built_in(r.guid)) {
+            let (guid, importer) = (reference.guid, importers.get(reference.guid).copied());
+            let Some(asset) = known.get(guid) else { continue };
+            if let Some(why) = unread(reference, importer) {
+                let should = importer.and_then(Importer::object).map_or(String::new(), |object| {
                     format!(" (its own object is {{fileID: {object}, guid: {guid}, type: 3}})")
                 });
-                report.unread.push(format!("{}: {reference}, {}{should}", relative(path), known[guid]));
+                // (On one line, where Unity broke it.)
+                let written = reference.written.split_whitespace().collect::<Vec<_>>().join(" ");
+                report.unread.push(format!("{}: {written}, {asset}: {why}{should}", relative(path)));
             }
         }
     }
@@ -253,7 +463,7 @@ impl Report {
         list("No .meta (Unity will give a new GUID; what named the asset loses it)", &self.missing_meta);
         list("A .meta whose asset is gone", &self.orphan_meta);
         list("The same GUID twice", &self.duplicates);
-        list("Names an asset nothing has (a pink material, a missing prefab or script)", &self.broken);
+        list("Names an asset nothing has", &self.broken);
         list("Names an asset by an object Unity reads as nothing", &self.unread);
         if !self.broken.is_empty() && !self.packages_known {
             lines.push("The packages were never resolved here (no Library/PackageCache), so some of these names may be of a package's assets: open the project in Unity once to tell.".into());
@@ -362,7 +572,10 @@ mod tests {
         assert_eq!(found.missing_meta, ["Assets/new.png"]);
         assert_eq!(found.orphan_meta, ["Assets/old.png.meta"]);
         assert_eq!(found.duplicates.len(), 1, "{:?}", found.duplicates);
-        assert_eq!(found.broken, [format!("Assets/wood.mat: {GONE}")]);
+        assert_eq!(
+            found.broken,
+            [format!("Assets/wood.mat: {GONE}, a material's texture: it shows untextured, not pink")]
+        );
         assert!(!found.passes() && !found.packages_known);
         assert!(found.told().contains("never resolved"), "{}", found.told());
         // Put right, and with the packages known: a package's asset is not a broken name.
@@ -401,6 +614,149 @@ mod tests {
         assert_eq!(check(root).unwrap().unread.len(), 1, "an imported asset is named with type 3");
         put(root, "Assets/rock.mat", &material("{fileID: 0}"));
         assert!(check(root).unwrap().unread.is_empty(), "no texture named is no reference to judge");
+    }
+
+    #[test]
+    fn a_missing_asset_is_said_with_what_it_was_for_and_what_is_seen() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::create_dir_all(root.join("ProjectSettings")).unwrap();
+        put(root, "Assets/a.unity.meta", &format!("guid: {A}\n"));
+        let said = |text: &str| {
+            put(root, "Assets/a.unity", text);
+            let found = check(root).unwrap();
+            assert!(!found.told().contains("a pink material, "), "{}", found.told());
+            found.broken
+        };
+        let gone = format!("guid: {GONE}");
+        for (text, purpose) in [
+            (
+                format!(
+                    "--- !u!23 &1\nMeshRenderer:\n  m_Materials:\n  - {{fileID: 2100000, guid: {B}, type: 2}}\n  - {{fileID: 2100000, {gone},\n    type: 2}}\n"
+                ),
+                "a renderer's material: it shows pink",
+            ),
+            (
+                format!("--- !u!21 &1\nMaterial:\n  m_Shader: {{fileID: 4800000, {gone}, type: 3}}\n"),
+                "a material's shader: what wears it shows pink",
+            ),
+            (
+                format!(
+                    "--- !u!21 &1\nMaterial:\n  m_SavedProperties:\n    m_TexEnvs:\n    - _BumpMap:\n        m_Texture: {{fileID: 2800000, {gone}, type: 3}}\n"
+                ),
+                "a material's texture (_BumpMap): it shows untextured, not pink",
+            ),
+            (
+                format!("--- !u!33 &1\nMeshFilter:\n  m_Mesh: {{fileID: 4300000, {gone}, type: 3}}\n"),
+                "a mesh: nothing is drawn",
+            ),
+            (
+                format!("--- !u!64 &1\nMeshCollider:\n  m_Mesh: {{fileID: 4300000, {gone}, type: 3}}\n"),
+                "a collider's mesh: nothing collides with it",
+            ),
+            (
+                format!("--- !u!114 &1\nMonoBehaviour:\n  m_Script: {{fileID: 11500000, {gone}, type: 3}}\n"),
+                "a script: it does not run",
+            ),
+            // (A placed prefab names its GUID again for each thing changed on it: one loss, said once.)
+            (
+                format!(
+                    "--- !u!1001 &1\nPrefabInstance:\n  m_Modification:\n    m_Modifications:\n    - target: {{fileID: 4, {gone},\n        type: 3}}\n      propertyPath: m_Name\n      objectReference: {{fileID: 0}}\n  m_SourcePrefab: {{fileID: 100100000, {gone}, type: 3}}\n"
+                ),
+                "a prefab or model placed here: none of it is there",
+            ),
+            // What a scene changes on a prefab is named by its path.
+            (
+                format!(
+                    "--- !u!1001 &1\nPrefabInstance:\n  m_Modification:\n    m_Modifications:\n    - target: {{fileID: 4, guid: {A}, type: 3}}\n      propertyPath: 'm_Materials.Array.data[0]'\n      objectReference: {{fileID: 2100000, {gone}, type: 2}}\n"
+                ),
+                "a renderer's material: it shows pink",
+            ),
+            (
+                format!("--- !u!95 &1\nAnimator:\n  m_Controller: {{fileID: 9100000, {gone}, type: 2}}\n"),
+                "m_Controller of Animator: Unity reads nothing there",
+            ),
+            // (A script's own field may be called anything.)
+            (
+                format!("--- !u!114 &1\nMonoBehaviour:\n  m_Texture: {{fileID: 2800000, {gone}, type: 3}}\n"),
+                "m_Texture of MonoBehaviour: Unity reads nothing there",
+            ),
+        ] {
+            let found: Vec<String> = said(&text).into_iter().filter(|b| b.contains(GONE)).collect();
+            assert_eq!(found, [format!("Assets/a.unity: {GONE}, {purpose}")]);
+        }
+        // Unity's own assets are in no project, and never missing.
+        for own in ["0000000000000000e000000000000000", "0000000000000000f000000000000000"] {
+            let cube = format!("--- !u!33 &1\nMeshFilter:\n  m_Mesh: {{fileID: 10202, guid: {own}, type: 0}}\n");
+            assert!(said(&cube).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_reference_to_an_object_its_asset_cannot_have_is_said_and_one_it_may_have_is_not() {
+        const MATERIAL: (&str, &str) = ("MeshRenderer", "m_Materials:\n  -");
+        const MESH: (&str, &str) = ("MeshFilter", "m_Mesh:");
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::create_dir_all(root.join("ProjectSettings")).unwrap();
+        let imported = |importer: &str| {
+            put(root, "Assets/x.fbx", "");
+            put(root, "Assets/x.fbx.meta", &format!("fileFormatVersion: 2\nguid: {A}\n{importer}\n"));
+        };
+        put(root, "Assets/a.prefab.meta", &format!("guid: {B}\n"));
+        let unread = |class: &str, field: &str, id: i64, kind: u8| {
+            put(
+                root,
+                "Assets/a.prefab",
+                &format!("--- !u!1 &1\n{class}:\n  {field} {{fileID: {id}, guid: {A}, type: {kind}}}\n"),
+            );
+            check(root).unwrap().unread
+        };
+        let model = "ModelImporter:\n  materials:\n    materialImportMode: 2";
+        let model_without = "ModelImporter:\n  materials:\n    materialImportMode: 0";
+        for (importer, (class, field), id, kind, why) in [
+            (model, MESH, 4_300_000, 3, None),
+            // (Newer versions of Unity name a model's objects by a hash, which says nothing of what it is.)
+            (model, MESH, -5_495_902_117_074_765_545, 3, None),
+            (model, MATERIAL, -5_495_902_117_074_765_545, 3, None),
+            (model, MATERIAL, 2_100_000, 3, None),
+            // (The type very old files have for an imported asset: not judged.)
+            (model, MESH, 4_300_000, 1, None),
+            (model, MESH, 4_300_000, 2, Some("type: 3")),
+            (model, MESH, 100_100_000, 3, Some("a mesh is asked for and this names a prefab")),
+            (model, MATERIAL, 4_300_000, 3, Some("a material is asked for and this names a mesh")),
+            (model_without, MATERIAL, 2_100_002, 3, Some("the asset has no material")),
+            (model, ("PrefabInstance", "m_SourcePrefab:"), 100_100_000, 3, None),
+            (model, ("MonoBehaviour", "m_Mesh:"), 100_000, 3, None),
+            ("ScriptedImporter:", MESH, 4_300_000, 2, Some("type: 3")),
+            ("ScriptedImporter:", MATERIAL, 4_300_000, 3, None),
+            ("TextureImporter:", MATERIAL, 2_800_000, 3, Some("a material is asked for and this names a texture")),
+            ("TextureImporter:", MATERIAL, 2_100_000, 3, Some("the asset has no material")),
+            ("TextureImporter:", ("SpriteRenderer", "m_Sprite:"), 21_300_000, 3, None),
+            // (A file with no importer said, or one Unity writes itself, is not judged.)
+            ("", MATERIAL, 4_300_000, 2, None),
+            ("NativeFormatImporter:", MATERIAL, 2_100_000, 2, None),
+        ] {
+            imported(importer);
+            let found = unread(class, field, id, kind);
+            match why {
+                None => assert!(found.is_empty(), "{importer} {class} {id}: {found:?}"),
+                Some(why) => assert!(
+                    found.len() == 1 && found[0].contains("Assets/x.fbx") && found[0].contains(why),
+                    "{importer} {class} {id}: {found:?}"
+                ),
+            }
+        }
+        // What a scene changes on a prefab does not say whose field it is: it is not judged by its name.
+        imported(model);
+        put(
+            root,
+            "Assets/a.prefab",
+            &format!(
+                "--- !u!1001 &1\nPrefabInstance:\n    - target: {{fileID: 1, guid: {A}, type: 3}}\n      propertyPath: m_Mesh\n      objectReference: {{fileID: 100000, guid: {A}, type: 3}}\n"
+            ),
+        );
+        assert!(check(root).unwrap().passes(), "{}", check(root).unwrap().told());
     }
 
     #[test]

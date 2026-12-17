@@ -4,9 +4,10 @@
 //! denies `gh pr create`, the pull request is not opened by `gh api`, `curl` or a script either. Pushing is
 //! another effect: a pull request refused does not refuse a push allowed apart.
 //!
-//! Only recognized commands can be classified. A publisher that cannot be read (a substitution, a redirect, an
+//! Only recognized commands can be classified. A publisher that cannot be read (a substitution, a heredoc, an
 //! unclosed quote) or whose target is unknown is `Unknown`, which every refusal covers. An arbitrary program
-//! that publishes on its own is not seen here; the OS sandbox is the boundary for that (`authority.rs`).
+//! that publishes on its own is not seen here; the OS sandbox is the boundary for that (`authority.rs`), but on
+//! Windows, where it does not cut the network.
 
 use std::collections::BTreeSet;
 
@@ -99,7 +100,7 @@ static PUBLISHER: std::sync::LazyLock<regex::Regex> =
     std::sync::LazyLock::new(|| regex::Regex::new(r"\b(?:push|gh|curl|wget)\b").expect("valid publisher words"));
 
 fn classes_within(command: &str, depth: usize) -> BTreeSet<Class> {
-    let Some(parts) = super::reading::parts(command) else {
+    let Some(parts) = super::reading::parts_past_redirects(command) else {
         return if PUBLISHER.is_match(command) { BTreeSet::from([Class::Unknown]) } else { BTreeSet::new() };
     };
     let mut found = BTreeSet::new();
@@ -277,6 +278,22 @@ mod tests {
         for command in ["git status", "gh pr view 7", "gh api repos/acme/api/pulls/7/comments", "curl https://x"] {
             assert!(classes(command).is_empty(), "{command}");
         }
+    }
+
+    #[test]
+    fn output_sent_to_a_file_does_not_make_a_command_a_publication() {
+        for command in [
+            "git log -1; gh pr view 7 --json body --jq .body > \"$TMPDIR/b.md\"; grep -n x \"$TMPDIR/b.md\"",
+            "gh api repos/acme/api/issues/7/comments >> log 2>&1",
+            "curl https://x &> page",
+            "gh pr view 7 >comment",
+        ] {
+            assert!(classes(command).is_empty(), "{command}");
+        }
+        assert_eq!(of("git push origin main > push.log 2>&1"), [Class::Push]);
+        assert_eq!(of("gh pr comment 7 --body x >/tmp/out"), [Class::Comment]);
+        assert_eq!(of("gh pr view 7 > >(sh)"), [Class::Unknown]);
+        assert_eq!(of("gh pr view 7 >(sh)"), [Class::Unknown]);
     }
 
     #[test]

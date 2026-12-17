@@ -65,15 +65,15 @@ words that were not said, which the agent could no longer tell.
 ## Two words around a request (2026-12-16)
 
 Anything said was a request, and two seconds of quiet sent it: the room's talk came through, and a pause to think cut a
-request in two. A request now stands between two words, "kleene" and "over and out" («приём» in Russian), both of
-which the person can change.
+request in two. A request now begins with "kleene", which the person can change, and is sent by "kleene send" or
+dropped by "kleene don't send" («клини отправь», «клини не отправляй»).
 
-There is no separate detector of the first word: every piece of speech loud enough is recognised on this computer, as
-before, and dropped unless it begins with the word. The last word is what ends one's turn on a radio: it
-sounds natural and is seldom said at work. Both recognitions wrote «приём» and "over and out" right each time, alone
-and at a request's end, said by macOS's voice and kleene's. (Not taken: «абракадабра», long; «эврика», which came out
-as "Every"; «аминь», as "Amein".)
+There is no separate detector of the word: every piece of speech loud enough is recognised on this computer, as
+before, and dropped unless it begins with the word. There is no separate last word: one word ("engage", "over and
+out", «приём» were tried) was either written as other words or said in ordinary speech, while the word that begins a
+request is the one already known in many spellings, and two words side by side are seldom said by chance.
 
-"Kleene" comes out as "Clean", «Клини», «Клине» and the like: those spellings are all taken, so a sentence that begins with "Clean" or «Клин»
-begins a request too. macOS's recognition is told both words; in Russian it still wrote «Клини, запусти тесты», said by
-macOS's own voice in one breath, as «Линия запусти тесты», and the word alone right. Living speech is not measured.
+"Kleene" comes out as "Clean", «Клини», «Клине» and the like: those spellings are all taken, so a sentence that begins
+with "Clean" or «Клин» begins a request too, and nothing is sent without "send". Of 24 endings said by macOS's voices,
+22 were read right and none that drops as one that sends; the two missed, «клини отправь» and «клини не отправляй»
+alone, macOS's recognition wrote as «Алине». Living speech is not measured.

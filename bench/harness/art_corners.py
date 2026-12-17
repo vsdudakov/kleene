@@ -1255,6 +1255,15 @@ def grade(case, root, hidden):
                 cols = [x for x in range(1024) if any(
                     a[(y * 1024 + x) * 4 + 1] > 180 and a[(y * 1024 + x) * 4] < 90 and a[(y * 1024 + x) * 4 + 2] < 90
                     for y in range(0, 1024, 4))]
+                if len(rows) == len(cols) == 1024:
+                    # (Fields as green as the frame: the banner is its picture, 984x484, and the 8 px frame round it.)
+                    green = [a[i * 4 + 1] > 180 and a[i * 4] < 90 and a[i * 4 + 2] < 90 for i in range(1024 * 1024)]
+                    inner_rows = [y for y in range(1024) if not all(green[y * 1024:(y + 1) * 1024])]
+                    inner_cols = [x for x in range(1024) if not all(green[x::1024])]
+                    if inner_rows and inner_cols:
+                        frame = round(8 * (inner_cols[-1] - inner_cols[0] + 1) / 984)
+                        rows = range(max(inner_rows[0] - frame, 0), min(inner_rows[-1] + frame, 1023) + 1)
+                        cols = range(max(inner_cols[0] - frame, 0), min(inner_cols[-1] + frame, 1023) + 1)
                 if check("the banner's green frame is found in it", rows and cols):
                     bw, bh = cols[-1] - cols[0] + 1, rows[-1] - rows[0] + 1
                     check("not stretched: the banner keeps 2:1 (3%)", abs(bw / bh - 2) <= 0.06, (bw, bh))

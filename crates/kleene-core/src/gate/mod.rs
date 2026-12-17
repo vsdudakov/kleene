@@ -55,6 +55,14 @@ impl Permissions {
     pub fn new(rules: Rules, hooks: Hooks) -> Permissions {
         Permissions { rules, hooks, ..Permissions::default() }
     }
+
+    /// Takes an allow rule the person chose, for now and for the next start.
+    fn allow(&mut self, rule: Rule) {
+        if let Some(file) = self.rules.save_to.clone() {
+            let _ = save_allow(&file, &rule);
+        }
+        self.rules.allow.push(rule);
+    }
 }
 
 /// The gate of one agent for one turn: the session's permissions, and what this turn refused.
@@ -120,26 +128,35 @@ impl<'a> TurnGate<'a> {
         // 2. A deny rule.
         let rule = permissions.rules.decide(&spec.label, subject.trim());
         if rule == Some(false) || (publication && permissions.rules.denies_effect(&spec.label, &classes)) {
-            return self.refuse(
-                &command,
-                format!(
+            let why = match permissions.rules.denied_parts(&spec.label, &command) {
+                // (Of `git commit && git push` with pushes denied, the commit is still the person's request.)
+                Some(denied) => {
+                    let denied: Vec<String> = denied.iter().map(|part| format!("`{part}`")).collect();
+                    let denied = denied.join(", ");
+                    format!(
+                        "Not run, no part of it: a permission rule of the person's denies {denied}. That is not done \
+                         by any other command either. The rule is not about the other parts: run them now as a \
+                         command without it, and say that {denied} was not done."
+                    )
+                }
+                None => format!(
                     "Not run: a permission rule of the person's denies {title}. It is not done by this command or \
                      any other: go on with the rest, and say that it was not done."
                 ),
-            );
+            };
+            return self.refuse(&command, why);
         }
         // 3. Plan mode.
         let mode = self.frontend.mode();
         if mode == Mode::Plan && !reads {
             return Admission::Refuse("Plan mode: nothing may be changed. Answer with the plan.".into());
         }
-        // 4. A publication: the person's rule or "always", else the person.
-        if publication {
-            if permissions.rules.allows_publication(&spec.label, &command)
-                || permissions.commands.contains(&remembered(&spec.label, &command))
-            {
-                return Admission::Allow;
-            }
+        // 4. A publication: the person's rule or "always", else the person. (What else the command does is the
+        // mode's and the rules' to allow, below.)
+        if publication
+            && !permissions.rules.allows_publication(&spec.label, &command)
+            && !permissions.commands.contains(&remembered(&spec.label, &command))
+        {
             if let Some(refusal) = self.unasked.iter().find(|r| r.covers(&classes)) {
                 return Admission::Refuse(format!(
                     "Not run: {refusal} could not be made earlier, with nobody to ask, and it is not done by this \
@@ -168,7 +185,12 @@ impl<'a> TurnGate<'a> {
                 Mode::Manual | Mode::Plan => false,
             };
         // 6. An allow rule or an "always".
-        let by_yes = rule == Some(true)
+        let by_rule = if command.is_empty() {
+            rule == Some(true)
+        } else {
+            permissions.rules.allows_command(&spec.label, &command)
+        };
+        let by_yes = by_rule
             || match spec.effect {
                 Effect::Change => permissions.changes,
                 Effect::Execute => permissions.commands.contains(&remembered(&spec.label, &command)),
@@ -200,9 +222,10 @@ impl<'a> TurnGate<'a> {
             agent: 0,
             open: false,
             plan: Some(text(args, "plan")),
+            kind: None,
         });
         match answer {
-            Answer::Yes | Answer::Always => Admission::Allow,
+            Answer::Yes | Answer::Always | Answer::AlwaysKind => Admission::Allow,
             Answer::Nobody => Admission::Refuse(
                 "Nobody is there to approve it: answer with the whole plan, as your last words.".into(),
             ),
@@ -231,6 +254,12 @@ impl<'a> TurnGate<'a> {
         }
         // (See `remembered`: an "always" is to this tool's command, never to another tool's.)
         let publication = publishing::publishes(command);
+        let kinds = (!command.is_empty())
+            .then(|| {
+                let permissions = self.permissions.lock().unwrap_or_else(PoisonError::into_inner);
+                permissions.rules.kinds(&spec.label, command)
+            })
+            .flatten();
         let question = match spec.effect {
             Effect::Execute if let Some(why) = danger => format!("Auto mode asks first: {why}. Do you want to run it?"),
             Effect::Execute => format!("Do you want to run {command}?"),
@@ -245,24 +274,27 @@ impl<'a> TurnGate<'a> {
             agent: 0,
             open: false,
             plan: None,
+            kind: kinds.as_ref().map(|rules| {
+                let named = rules.iter().filter_map(|rule| rule.pattern.as_deref());
+                named.map(|pattern| format!("`{pattern}`")).collect::<Vec<_>>().join(", ")
+            }),
         });
         match answer {
             Answer::Yes => Admission::Allow,
+            Answer::AlwaysKind => {
+                let mut permissions = self.permissions.lock().unwrap_or_else(PoisonError::into_inner);
+                for rule in kinds.unwrap_or_default() {
+                    permissions.allow(rule);
+                }
+                Admission::Allow
+            }
             Answer::Always => {
                 let mut permissions = self.permissions.lock().unwrap_or_else(PoisonError::into_inner);
                 if spec.effect == Effect::Execute {
-                    // ("Always" to a push or a post is to the kind of it (`gh pr comment:*`), not to this one command,
-                    // whose body and number are never the same again.)
-                    let pattern = if publication {
-                        format!("{}:*", command.split_whitespace().take(3).collect::<Vec<_>>().join(" "))
-                    } else {
-                        command.to_string()
-                    };
-                    let rule = Rule { tool: spec.label.clone(), pattern: Some(pattern) };
-                    if let Some(file) = permissions.rules.save_to.clone() {
-                        let _ = save_allow(&file, &rule);
+                    // (This very command; a call with none is remembered for the session, by its tool.)
+                    if !command.is_empty() {
+                        permissions.allow(Rule { tool: spec.label.clone(), pattern: Some(command.to_string()) });
                     }
-                    permissions.rules.allow.push(rule);
                     permissions.commands.insert(remembered(&spec.label, command));
                 } else if self.frontend.mode() != Mode::AcceptEdits {
                     // (In the terminal the answer turns accept-edits on, and Shift+Tab takes it back.)
@@ -450,6 +482,20 @@ mod tests {
     }
 
     #[test]
+    fn a_denied_part_of_a_command_is_named_and_the_others_still_run() {
+        let (permissions, who) = (rules(&[], &["Shell(git push:*)"]), person(Mode::Auto, Answer::Nobody));
+        let mut gate = TurnGate::new(&permissions, &who, ".".into(), Interrupt::default());
+        let Admission::Refuse(why) = admit(&mut gate, "git add a && git commit -m x && git push origin main") else {
+            panic!("a denied push ran");
+        };
+        assert!(why.contains("denies `git push origin main`. ") && why.contains("other parts"), "{why}");
+        assert_eq!(admit(&mut gate, "git add a && git commit -m x"), Admission::Allow);
+        for push in ["git push origin main", "git commit -m y && git -C . push", "sh -c 'git push'"] {
+            assert!(matches!(admit(&mut gate, push), Admission::Refuse(_)), "{push}");
+        }
+    }
+
+    #[test]
     fn an_allow_rule_for_a_push_runs_it_and_plan_mode_runs_only_what_reads() {
         let (permissions, who) = (rules(&["Shell(git push:*)"], &[]), person(Mode::Manual, Answer::Nobody));
         let mut gate = TurnGate::new(&permissions, &who, ".".into(), Interrupt::default());
@@ -502,6 +548,32 @@ mod tests {
         let who = person(Mode::Auto, Answer::Nobody);
         let mut gate = TurnGate::new(&permissions, &who, ".".into(), Interrupt::default());
         assert_eq!(present(&mut gate), Admission::Allow, "out of plan mode there is nothing to approve");
+    }
+
+    #[test]
+    fn always_to_a_command_is_to_it_alone_and_to_its_kind_when_asked_for() {
+        let (permissions, who) = (rules(&[], &[]), person(Mode::Auto, Answer::Always));
+        let mut gate = TurnGate::new(&permissions, &who, ".".into(), Interrupt::default());
+        assert_eq!(admit(&mut gate, "git push origin main"), Admission::Allow);
+        assert_eq!(admit(&mut gate, "git push origin main"), Admission::Allow);
+        assert_eq!(who.asked.lock().unwrap().len(), 1, "the same command");
+        assert_eq!(admit(&mut gate, "git push origin other"), Admission::Allow);
+        assert_eq!(who.asked.lock().unwrap().len(), 2, "another one");
+
+        let (permissions, who) = (rules(&[], &[]), person(Mode::Auto, Answer::AlwaysKind));
+        let mut gate = TurnGate::new(&permissions, &who, ".".into(), Interrupt::default());
+        assert_eq!(admit(&mut gate, "git push origin main"), Admission::Allow);
+        assert_eq!(admit(&mut gate, "git push origin other"), Admission::Allow);
+        assert_eq!(who.asked.lock().unwrap().len(), 1, "every push");
+    }
+
+    #[test]
+    fn a_rule_for_a_push_is_no_yes_to_what_comes_with_it() {
+        let (permissions, who) = (rules(&["Shell(git push *)"], &[]), person(Mode::Auto, Answer::Nobody));
+        let mut gate = TurnGate::new(&permissions, &who, ".".into(), Interrupt::default());
+        assert_eq!(admit(&mut gate, "cargo test && git push"), Admission::Allow);
+        let refused = admit(&mut gate, "git push && rm -rf ~/x");
+        assert!(matches!(refused, Admission::Refuse(why) if why.contains("outside the project")));
     }
 
     #[test]

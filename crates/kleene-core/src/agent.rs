@@ -13,24 +13,58 @@
 //!   └──────┘ the results go back to the model
 //! ```
 //!
+//! A turn has no limit of steps: it goes on until the model answers or the person stops it.
+//! A reply cut off at the token limit ends nothing: the model is told so and goes on from where it stopped.
+//!
 //! Two safety limits only stop; they never send the work anywhere else:
 //! - the same call made again and again is not run again: the model is told so;
-//! - past [`MOST_STEPS`] model calls the model is asked, without tools, to say what it did and what remains.
+//! - after [`MOST_CUTS`] replies cut off one after another the turn says that the answer is not whole.
 
+use crate::background::Background;
 use crate::conversation::Conversation;
 use crate::events::{Event, Mode, Phase, Stats, Status, Stop, Tone, TurnResult};
 use crate::frontend::Frontend;
 use crate::gate::{Permissions, TurnGate};
-use crate::model::{Delta, Effort, Model, ModelError, Reply, Request};
+use crate::hooks;
+use crate::interrupt::Interrupt;
+use crate::model::{Delta, Effort, Model, ModelError, Reply, Request, repair};
 use crate::tools::{Place, Toolbox, View, plan};
+use crate::trouble::Trouble;
 use serde_json::Value;
-use std::sync::{Arc, Mutex};
+use std::path::Path;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-/// The most model calls of one turn.
-pub const MOST_STEPS: u32 = 150;
 /// One call made this many times running is not run again.
 const SAME_CALL: usize = 3;
+/// This many replies cut off at the token limit, one after another, and the model is not asked to go on again.
+const MOST_CUTS: u32 = 4;
+/// What the model is told of its reply that was cut off: in its words, before it said any, and inside a call.
+const CUT: &str = "(Your reply was cut off at the token limit. Go on from exactly where it stopped, in the middle of a \
+                   word too: what you wrote is kept and joined to what comes now. Do not repeat it.)";
+const CUT_UNSAID: &str = "(Your reply was cut off at the token limit while you were still thinking, and nothing of it is \
+                          kept. Think less this time: answer, or make the next call.)";
+const CUT_CALL: &str = "Not run: your reply was cut off at the token limit inside this call's arguments, and they are \
+                        not kept. Make the call again with shorter ones: a long file goes in parts, the first with \
+                        `write`, each next one with `edit`.";
+/// This many replies that are a call written as text, one after another, and the next one is taken for the answer.
+const MOST_WRITTEN: u32 = 2;
+/// What the model is told of a call it wrote as text. (A local model did, two calls run together in one broken
+/// object, and the turn ended with that for its answer. It is not guessed at: the model makes the call itself.)
+const WRITTEN_CALL: &str = "(Your reply was a tool call written as text: nothing was run, and the person did not see it. \
+                            Make the call through the tools, one call for each tool. If it was your answer, say it in words.)";
+/// What the model is told of a message that came while it worked. (It reads it after the call it was sent during,
+/// which may have taken minutes: the result above it is no reason to let the person wait on.)
+const MEANWHILE: &str = "(This came while you worked. Your next reply begins with your answer to it, in words; when work \
+                         is still to be done, the next call goes in that same reply.)";
+/// What it is told, once, when it went on without a word to the person.
+const UNANSWERED: &str = "(The person's message before these calls has no answer yet. Begin your next reply with it: say \
+                          in words what you will do about it, then go on.)";
+/// The calls made with items of the task list still open and the list not touched, after which the model is reminded.
+const LIST_STALE: u32 = 15;
+/// What it is told then: the person watches the list, and saw nothing marked done through a whole request.
+const STALE_LIST: &str = "(Your task list has not changed for a while, and the person reads your progress from it. Mark \
+                          what is done with `todo`, then go on.)";
 /// How long to wait before asking again after the connection to the model dropped.
 const RETRIES: [Duration; 3] = [Duration::from_secs(2), Duration::from_secs(10), Duration::from_secs(30)];
 /// A progress event every this many streamed tokens.
@@ -47,6 +81,8 @@ pub struct Agent {
     pub tools: Toolbox,
     pub place: Place,
     pub permissions: Arc<Mutex<Permissions>>,
+    /// Its turns are the person's (the main agent): the `turn_end` hooks follow each.
+    pub ends_turns: bool,
 }
 
 impl Agent {
@@ -61,20 +97,35 @@ impl Agent {
             conversation.push_user(message);
         }
         self.place.request = message.to_string();
+        self.tools.touched.look_ahead();
         let mut turn = turn;
         self.choose(conversation, frontend, &mut turn);
         let (status, stop, reason) = self.work(conversation, frontend, &mut turn);
+        // (Cut off, and its end never came: what there is of it is the person's all the same.)
+        if !turn.unfinished.is_empty() {
+            turn.say("", frontend);
+        }
+        match turn.trouble.why() {
+            Some(why) => turn.model.worked(Some(&why)),
+            None if status == Status::Done && turn.trouble.none() => turn.model.worked(None),
+            None => {}
+        }
         if stop == Some(Stop::Cancelled) {
             // (Else the model takes the work up again with the next message.)
             conversation.push_user("(The person stopped this request here.)");
+        } else if self.ends_turns {
+            let hooks = || turn_ended(&self.permissions, &self.place.root, &self.place.interrupt, frontend);
+            let any = !self.permissions.lock().unwrap_or_else(PoisonError::into_inner).hooks.turn_end.is_empty();
+            if any {
+                self.tools.touched.with_hooks(hooks);
+            }
         }
         let result = TurnResult {
             turn: turn.id,
             status,
             stop,
             reason,
-            // (One stopped before a word has none: the last answer is an earlier turn's.)
-            answer: if turn.spoke { conversation.last_answer().to_string() } else { String::new() },
+            answer: turn.answer,
             files_changed: turn.changed,
             stats: Stats { elapsed_ms: turn.started.elapsed().as_millis() as u64, ..turn.stats },
         };
@@ -87,6 +138,9 @@ impl Agent {
         let started = Instant::now();
         let Some(chosen) = self.model.for_turn(conversation.messages(), &self.place.interrupt) else { return };
         (turn.model, turn.chosen) = (chosen.model, true);
+        if let Some(text) = chosen.note {
+            frontend.emit(Event::Note { tone: Tone::Info, text });
+        }
         if let Some(usage) = chosen.usage {
             let ms = started.elapsed().as_millis() as u64;
             turn.stats.tokens_sent += usage.prompt;
@@ -114,18 +168,20 @@ impl Agent {
             if interrupt.is_raised() {
                 return (Status::Stopped, Some(Stop::Cancelled), Some("The person stopped it.".into()));
             }
+            let mut unanswered = false;
             for said in frontend.said() {
+                // (An answer cut off before it is not the beginning of the answer to it.)
+                if !turn.unfinished.is_empty() {
+                    turn.say("", frontend);
+                }
                 // (What the person adds is their request too.)
                 self.place.request.push_str(&format!("\n\n{said}"));
-                conversation.push_user(&said);
-            }
-            let last = turn.stats.model_calls + 1 >= MOST_STEPS;
-            if last {
-                conversation.push_user("Stop here: say what you did and what remains. No tool calls.");
+                conversation.push_user(&format!("{said}\n\n{MEANWHILE}"));
+                unanswered = true;
             }
             conversation.compact(&self.place.budget);
             self.tools.recall(conversation.messages());
-            let mut reply = match self.ask(conversation, !last, frontend, turn) {
+            let mut reply = match self.ask(conversation, frontend, turn) {
                 Ok(reply) => reply,
                 Err(e) if interrupt.is_raised() => {
                     return (Status::Stopped, Some(Stop::Cancelled), Some(format!("The person stopped it ({e}).")));
@@ -141,25 +197,63 @@ impl Agent {
                 }
                 return (Status::Stopped, Some(Stop::Cancelled), Some("The person stopped it.".into()));
             }
-            conversation.push_reply(&reply, self.replay_reasoning && !reply.tool_calls.is_empty());
-            if last {
-                return (Status::Stopped, Some(Stop::Limit), Some(format!("{MOST_STEPS} model calls")));
+            if turn.wrote_call {
+                conversation.push_user(WRITTEN_CALL);
+                continue;
             }
+            let cut_calls = reply.drop_cut_arguments();
+            let cut = !cut_calls.is_empty() || (reply.cut_off() && reply.tool_calls.is_empty());
+            // (A reply of nothing is no message: an endpoint may refuse the conversation for it.)
+            if !cut || !reply.tool_calls.is_empty() || !reply.content.trim().is_empty() {
+                conversation.push_reply(&reply, self.replay_reasoning && !reply.tool_calls.is_empty());
+            }
+            turn.cuts = if cut { turn.cuts + 1 } else { 0 };
             if reply.tool_calls.is_empty() {
-                return (Status::Done, None, None);
+                if !cut {
+                    return (Status::Done, None, None);
+                }
+                if turn.cuts >= MOST_CUTS {
+                    return cut_short();
+                }
+                conversation.push_user(if reply.content.trim().is_empty() { CUT_UNSAID } else { CUT });
+                continue;
             }
             turn.stumbled = false;
-            for call in &reply.tool_calls {
+            let mut message_first = false;
+            for (i, call) in reply.tool_calls.iter().enumerate() {
                 // (Stopped by the person or by the gate: the calls after it in the same reply are not run.)
                 let content = if gate.stop.is_some() || self.place.interrupt.is_raised() {
                     "Not run: the turn stopped before it.".to_string()
+                } else if cut_calls.contains(&i) {
+                    CUT_CALL.to_string()
+                } else if message_first {
+                    "Not run: the person wrote meanwhile, and their message comes first.".to_string()
                 } else {
                     self.call(&call.name, &call.args(), &mut gate, frontend, turn)
                 };
+                turn.listed = match call.name.as_str() {
+                    "todo" => call.args()["items"]
+                        .as_array()
+                        .is_some_and(|i| i.iter().any(|i| i["done"] != true))
+                        .then_some(0),
+                    _ => turn.listed.map(|calls| calls + 1),
+                };
+                message_first |= self.place.background.as_ref().is_some_and(Background::message_first);
                 conversation.push_tool(&call.id, &content);
+            }
+            if turn.listed.is_some_and(|calls| calls >= LIST_STALE) {
+                turn.listed = Some(0);
+                conversation.push_user(STALE_LIST);
+            }
+            // (A model went on with its calls and no word to the person, who saw their message read and no answer.)
+            if unanswered && reply.content.trim().is_empty() {
+                conversation.push_user(UNANSWERED);
             }
             if let Some(stop) = gate.stop {
                 return (Status::Stopped, Some(stop), Some(stop_reason(stop).into()));
+            }
+            if turn.cuts >= MOST_CUTS {
+                return cut_short();
             }
         }
     }
@@ -173,14 +267,8 @@ impl Agent {
     }
 
     /// One model call, streamed: its progress, its reasoning and its words go to the frontend.
-    fn ask(
-        &self,
-        conversation: &Conversation,
-        with_tools: bool,
-        frontend: &dyn Frontend,
-        turn: &mut Turn,
-    ) -> Result<Reply, ModelError> {
-        let tools = if with_tools { self.tools.schemas() } else { Value::Array(Vec::new()) };
+    fn ask(&self, conversation: &Conversation, frontend: &dyn Frontend, turn: &mut Turn) -> Result<Reply, ModelError> {
+        let tools = self.tools.schemas();
         // (`auto`: the turn's first step and the one after a failed call are thought through, the rest quickly.
         // A model that keeps one effort for a turn says which.)
         let effort = self.effort_at(turn, turn.stats.model_calls == 0 || turn.stumbled);
@@ -239,11 +327,29 @@ impl Agent {
         if !reply.reasoning.trim().is_empty() {
             frontend.emit(Event::Thought { text: reply.reasoning.clone(), seconds: ms as f64 / 1000.0 });
         }
-        if !reply.content.trim().is_empty() {
-            turn.spoke = true;
-            frontend.emit(Event::Answer { text: reply.content.clone() });
+        turn.wrote_call = turn.written < MOST_WRITTEN && turn.unfinished.is_empty() && self.wrote_call(&reply);
+        turn.written = if turn.wrote_call { turn.written + 1 } else { 0 };
+        if turn.wrote_call {
+            return Ok(reply);
+        }
+        // (An answer cut off waits for its end: the person reads it whole, its tables and code unbroken.)
+        if reply.cut_off() && reply.tool_calls.is_empty() {
+            turn.unfinished.push_str(&reply.content);
+        } else if !reply.interrupted || !reply.content.trim().is_empty() {
+            turn.say(&reply.content, frontend);
         }
         Ok(reply)
+    }
+
+    /// Whether a reply is a broken tool call written as text in place of one made. (One that reads as JSON may be
+    /// the example of a call the person asked for: it is shown.)
+    fn wrote_call(&self, reply: &Reply) -> bool {
+        let names: Vec<String> = self.tools.specs().into_iter().map(|spec| spec.name).collect();
+        reply.tool_calls.is_empty()
+            && !reply.interrupted
+            && !reply.cut_off()
+            && !repair::reads_as_json(&reply.content)
+            && repair::looks_like_call(&reply.content, &names)
     }
 
     /// One tool call: what the model is told of it.
@@ -262,24 +368,63 @@ impl Agent {
             turn.recent.remove(0);
         }
         if turn.recent.len() == SAME_CALL && turn.recent.iter().all(|k| *k == key) {
+            turn.trouble.refused_again(&title);
             return "Not run: you made this very call several times running, and its result is above. \
                     Do something else, or answer."
                 .into();
         }
-        frontend.emit(Event::ToolStarted { title: title.clone() });
+        let waits = self.place.background.is_some() && self.tools.waits(name, args);
+        frontend.emit(Event::ToolStarted { title: title.clone(), waits });
         (self.place.model, self.place.effort) = (self.model.name().to_string(), self.effort_at(turn, true));
         let outcome = self.tools.call(name, args, gate, &self.place, frontend);
         turn.stats.tool_calls += 1;
         turn.stumbled |= !outcome.ok;
+        // (A command the person stopped did not fail.)
+        if !self.place.interrupt.is_raised() {
+            turn.trouble.saw(name, args, &outcome);
+        }
         if let View::Diff(diff) = &outcome.view
             && outcome.ok
             && !turn.changed.contains(&diff.path)
         {
             turn.changed.push(diff.path.clone());
         }
-        frontend.emit(Event::ToolFinished { title, ok: outcome.ok, view: outcome.view });
-        outcome.for_model
+        // (Only the file tools give a diff: the `after_edit` hooks follow each.)
+        let edited = match &outcome.view {
+            View::Diff(diff) if outcome.ok => Some(diff.path.clone()),
+            _ => None,
+        };
+        frontend.emit(Event::ToolFinished { title: title.clone(), ok: outcome.ok, view: outcome.view });
+        let mut for_model = outcome.for_model;
+        if let Some(said) = edited.and_then(|path| self.after_edit(name, &title, &path, frontend)) {
+            for_model.push_str(&format!("\n\n{}", self.place.budget.clip(&said, "a narrower command")));
+        }
+        for_model
     }
+
+    /// What the `after_edit` hooks said of the file `tool` changed.
+    fn after_edit(&self, tool: &str, title: &str, path: &str, frontend: &dyn Frontend) -> Option<String> {
+        let commands = self.permissions.lock().unwrap_or_else(PoisonError::into_inner).hooks.after_edit.clone();
+        let label = self.tools.specs().into_iter().find(|s| s.name == tool)?.label;
+        let env = [("KLEENE_TOOL", label.as_str()), ("KLEENE_TITLE", title), ("KLEENE_FILE", path)];
+        if commands.is_empty() {
+            return None;
+        }
+        self.tools
+            .touched
+            .with_hooks(|| hooks::follow(&commands, &self.place.root, &env, &self.place.interrupt, frontend))
+    }
+}
+
+/// Runs the `turn_end` hooks: a turn of the person's ended.
+pub(crate) fn turn_ended(
+    permissions: &Mutex<Permissions>,
+    root: &Path,
+    interrupt: &Interrupt,
+    frontend: &dyn Frontend,
+) {
+    let commands = permissions.lock().unwrap_or_else(PoisonError::into_inner).hooks.turn_end.clone();
+    hooks::follow(&commands, root, &[("KLEENE_TOOL", "turn_end")], interrupt, frontend);
 }
 
 /// What one turn keeps while it works.
@@ -296,8 +441,19 @@ struct Turn {
     recent: Vec<String>,
     /// A call of the last step failed: the next step is thought through (`auto`).
     stumbled: bool,
-    /// The model said something in words.
-    spoke: bool,
+    /// Whether the model fails at the work, for the choice of the next turn's.
+    trouble: Trouble,
+    /// The words of the model's last reply.
+    answer: String,
+    /// The answer so far, where it was cut off at the token limit and its end is still to come.
+    unfinished: String,
+    /// Whether the last reply was a call written as text, and how many were, one after another.
+    wrote_call: bool,
+    written: u32,
+    /// Replies cut off one after another.
+    cuts: u32,
+    /// The calls made since the task list, with items still open, was last kept; none without such a list.
+    listed: Option<u32>,
 }
 
 impl Turn {
@@ -314,14 +470,34 @@ impl Turn {
             changed: Vec::new(),
             recent: Vec::new(),
             stumbled: false,
-            spoke: false,
+            wrote_call: false,
+            written: 0,
+            trouble: Trouble::default(),
+            listed: None,
+            answer: String::new(),
+            unfinished: String::new(),
+            cuts: 0,
+        }
+    }
+
+    /// The words of a reply, joined to what was cut off before them: the turn's answer so far, told to the person.
+    fn say(&mut self, words: &str, frontend: &dyn Frontend) {
+        self.answer = std::mem::take(&mut self.unfinished) + words;
+        if !self.answer.trim().is_empty() {
+            frontend.emit(Event::Answer { text: self.answer.clone() });
         }
     }
 }
 
+/// How a turn ends whose model was cut off again and again.
+fn cut_short() -> (Status, Option<Stop>, Option<String>) {
+    let why = format!("the answer is not whole: it was cut off at the token limit {MOST_CUTS} times running");
+    (Status::Stopped, Some(Stop::CutOff), Some(why))
+}
+
 fn stop_reason(stop: Stop) -> &'static str {
     match stop {
-        Stop::Limit => "the turn's limit of model calls",
+        Stop::CutOff => "the answer was cut off at the token limit",
         Stop::Refused => "the person said no",
         Stop::Cancelled => "the person stopped it",
     }
@@ -333,7 +509,6 @@ mod tests {
     use crate::budget::Budget;
     use crate::events::Answer;
     use crate::frontend::Question;
-    use crate::interrupt::Interrupt;
     use crate::model::ToolCall;
     use crate::tools::files::{Read, Write};
     use crate::tools::shell::Shell;
@@ -397,7 +572,7 @@ mod tests {
             effort: Effort::Medium,
             max_tokens: 1000,
             replay_reasoning: false,
-            tools: Toolbox::new(vec![Box::new(Read), Box::new(Write), Box::new(Shell { sandbox: None })]),
+            tools: Toolbox::new(vec![Box::new(Read), Box::new(Write), Box::new(Shell::default())]),
             place: Place {
                 root: root.into(),
                 interrupt: Interrupt::default(),
@@ -405,9 +580,54 @@ mod tests {
                 model: String::new(),
                 effort: crate::model::Effort::Medium,
                 request: String::new(),
+                background: None,
             },
             permissions: Arc::new(Mutex::new(Permissions::default())),
+            ends_turns: false,
         }
+    }
+
+    #[test]
+    fn the_hooks_after_an_edit_and_at_a_turns_end_run_and_say_what_came_of_them() {
+        let tmp = tempfile::tempdir().unwrap();
+        let replies = vec![
+            calls(&[("write", serde_json::json!({"path": "a.txt", "content": "hi"}))]),
+            calls(&[("read", serde_json::json!({"path": "a.txt"}))]),
+            words("Done."),
+        ];
+        let person = Person { mode: Mode::Auto, answer: Answer::Yes, events: M::new(Vec::new()) };
+        let mut agent = agent(tmp.path(), replies);
+        agent.permissions.lock().unwrap().hooks = crate::hooks::Hooks {
+            after_edit: vec!["echo \"$KLEENE_TOOL formatted $KLEENE_FILE\"".into()],
+            turn_end: vec!["echo $KLEENE_TOOL >> ends; echo broken; exit 1".into()],
+            ..Default::default()
+        };
+        let ends = || std::fs::read_to_string(tmp.path().join("ends")).unwrap_or_default();
+        let mut conversation = Conversation::new("s");
+        // (Not an agent in the background: its end is no turn of the person's.)
+        agent.turn(&mut conversation, "write a.txt", &person);
+        assert_eq!(ends(), "");
+        agent.ends_turns = true;
+        assert_eq!(agent.turn(&mut conversation, "thanks", &person).status, Status::Done);
+        assert_eq!(ends(), "turn_end\n");
+        let told: Vec<&str> = conversation
+            .messages()
+            .iter()
+            .filter(|m| m["role"] == "tool")
+            .filter_map(|m| m["content"].as_str())
+            .collect();
+        assert!(told[0].ends_with("\n\nWrite formatted a.txt"), "{told:?}");
+        assert!(!told[1].contains("formatted"), "a read is no edit: {told:?}");
+        let events = person.events.lock().unwrap();
+        let notes: Vec<(Tone, &str)> = events
+            .iter()
+            .filter_map(|e| match e {
+                Event::Note { tone, text } => Some((*tone, text.as_str())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(notes[0], (Tone::Info, "Write formatted a.txt"));
+        assert!(notes[1].0 == Tone::Warning && notes[1].1.ends_with("broken"), "{notes:?}");
     }
 
     #[test]
@@ -610,6 +830,66 @@ mod tests {
         assert!(last["content"].as_str().unwrap().contains("stopped this request"));
     }
 
+    /// A person who writes once, while the agent works.
+    struct Writes(M<Vec<String>>);
+
+    impl Frontend for Writes {
+        fn emit(&self, _: Event) {}
+        fn ask(&self, _: Question) -> Answer {
+            Answer::Yes
+        }
+        fn mode(&self) -> Mode {
+            Mode::Auto
+        }
+        fn said(&self) -> Vec<String> {
+            std::mem::take(&mut *self.0.lock().unwrap())
+        }
+    }
+
+    #[test]
+    fn a_model_that_goes_on_without_a_word_to_the_person_is_reminded_once() {
+        let read = |path: &str| calls(&[("read", serde_json::json!({"path": path}))]);
+        let spoken = |path: &str| Reply { content: "I will.".into(), ..read(path) };
+        for (first, reminders) in [(read("a"), 1), (spoken("a"), 0)] {
+            let tmp = tempfile::tempdir().unwrap();
+            let replies = vec![first, read("b"), words("Done.")];
+            let person = Writes(M::new(vec!["and the tests".into()]));
+            let mut conversation = Conversation::new("s");
+            let result = agent(tmp.path(), replies).turn(&mut conversation, "work", &person);
+            assert_eq!(result.status, Status::Done);
+            let said = |what: &str| conversation.messages().iter().filter(|m| m["content"] == what).count();
+            assert_eq!(said(UNANSWERED), reminders);
+        }
+    }
+
+    #[test]
+    fn a_model_that_leaves_its_task_list_behind_is_reminded_of_it() {
+        for (done, reminders) in [(false, 1), (true, 0)] {
+            let tmp = tempfile::tempdir().unwrap();
+            let list = serde_json::json!({"items": [{"text": "read", "done": done}]});
+            let mut replies = vec![calls(&[("todo", list)])];
+            replies.extend((0..LIST_STALE).map(|i| calls(&[("read", serde_json::json!({"path": format!("{i}")}))])));
+            replies.push(words("Done."));
+            let person = Person { mode: Mode::Auto, answer: Answer::Yes, events: M::new(Vec::new()) };
+            let mut conversation = Conversation::new("s");
+            agent(tmp.path(), replies).turn(&mut conversation, "work", &person);
+            let said = conversation.messages().iter().filter(|m| m["content"] == STALE_LIST).count();
+            assert_eq!(said, reminders);
+        }
+    }
+
+    #[test]
+    fn a_turn_takes_as_many_steps_as_its_work() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut replies: Vec<Reply> =
+            (0..300).map(|i| calls(&[("read", serde_json::json!({"path": format!("{i}.txt")}))])).collect();
+        replies.push(words("Read them all."));
+        let person = Person { mode: Mode::Auto, answer: Answer::Yes, events: M::new(Vec::new()) };
+        let result = agent(tmp.path(), replies).turn(&mut Conversation::new("s"), "read them", &person);
+        assert_eq!((result.status, result.answer.as_str()), (Status::Done, "Read them all."));
+        assert_eq!(result.stats.tool_calls, 300);
+    }
+
     #[test]
     fn the_same_call_made_again_and_again_is_not_run_again() {
         let tmp = tempfile::tempdir().unwrap();
@@ -619,5 +899,195 @@ mod tests {
         let result = agent(tmp.path(), replies).turn(&mut Conversation::new("s"), "log", &person);
         assert_eq!(result.status, Status::Done);
         assert_eq!(std::fs::read_to_string(tmp.path().join("log")).unwrap(), "x\nx\n");
+    }
+
+    /// A model chosen for each turn, which keeps what it is told of how the turn went.
+    struct Told(Arc<Script>, Arc<M<Vec<Option<String>>>>);
+
+    impl Model for Told {
+        fn name(&self) -> &'static str {
+            "told"
+        }
+        fn for_turn(&self, _: &[Value], _: &Interrupt) -> Option<crate::model::ForTurn> {
+            let model = Arc::new(Told(Arc::clone(&self.0), Arc::clone(&self.1)));
+            Some(crate::model::ForTurn { model, usage: None, note: Some("strong takes over".into()) })
+        }
+        fn worked(&self, failure: Option<&str>) {
+            self.1.lock().unwrap().push(failure.map(String::from));
+        }
+        fn complete(
+            &self,
+            request: &Request<'_>,
+            interrupt: &crate::Interrupt,
+            on: &mut dyn FnMut(&Delta),
+        ) -> Result<Reply, ModelError> {
+            self.0.complete(request, interrupt, on)
+        }
+    }
+
+    #[test]
+    fn the_turn_s_model_is_told_whether_it_failed_at_the_work_and_the_person_who_takes_over() {
+        let write = |path: &str| calls(&[("write", serde_json::json!({"path": path, "content": "x"}))]);
+        let check = |command: &str| calls(&[("shell", serde_json::json!({"command": command}))]);
+        let tries = || ["a", "b", "c"].map(|path| [write(path), check("sh -c 'exit 1'")]).into_iter().flatten();
+        let again = || (0..4).map(|_| calls(&[("read", serde_json::json!({"path": "a"}))]));
+        let done = || std::iter::once(words("That is all."));
+        let failed = "`sh -c 'exit 1'` failed 3 times, each after an edit";
+        for (replies, told) in [
+            (tries().chain(done()).collect::<Vec<_>>(), vec![Some(failed.to_string())]),
+            (again().chain(done()).collect(), vec![Some("it made the same call again and again, Read(a)".into())]),
+            (std::iter::once(write("a")).chain(done()).collect(), vec![None]),
+            (done().collect(), Vec::new()),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let person = Person { mode: Mode::Auto, answer: Answer::Yes, events: M::new(Vec::new()) };
+            let mut agent = agent(tmp.path(), Vec::new());
+            let heard = Arc::new(M::new(Vec::new()));
+            agent.model = Arc::new(Told(Arc::new(Script(M::new(replies))), Arc::clone(&heard)));
+            agent.turn(&mut Conversation::new("s"), "work", &person);
+            assert_eq!(*heard.lock().unwrap(), told);
+            let events = person.events.lock().unwrap();
+            let noted = |e: &&Event| matches!(e, Event::Note { tone: Tone::Info, text } if text == "strong takes over");
+            assert_eq!(events.iter().filter(noted).count(), 1);
+        }
+    }
+
+    /// A reply the server cut at the token limit.
+    fn cut(reply: Reply) -> Reply {
+        Reply { finish: Some("length".into()), ..reply }
+    }
+
+    #[test]
+    fn an_answer_cut_off_at_the_token_limit_goes_on_and_is_one_answer() {
+        let tmp = tempfile::tempdir().unwrap();
+        // (A cut while it still thought gives no words at all.)
+        let replies = vec![cut(words("")), cut(words("One, tw")), words("o, three.")];
+        let person = Person { mode: Mode::Auto, answer: Answer::Yes, events: M::new(Vec::new()) };
+        let mut conversation = Conversation::new("s");
+        let result = agent(tmp.path(), replies).turn(&mut conversation, "count", &person);
+        assert_eq!((result.status, result.answer.as_str()), (Status::Done, "One, two, three."));
+        let events = person.events.lock().unwrap();
+        let said: Vec<&str> = events
+            .iter()
+            .filter_map(|e| match e {
+                Event::Answer { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(said, ["One, two, three."]);
+        let messages = conversation.messages();
+        assert!(
+            messages.iter().all(|m| m["role"] != "assistant" || m["content"] != ""),
+            "no empty reply: {messages:?}"
+        );
+        assert!(messages[4]["content"].as_str().unwrap().contains("cut off"), "{messages:?}");
+    }
+
+    #[test]
+    fn an_answer_cut_off_is_not_joined_to_the_answer_to_a_message_written_meanwhile() {
+        struct WritesLate(M<(u32, Vec<String>)>);
+        impl Frontend for WritesLate {
+            fn emit(&self, event: Event) {
+                if let Event::Answer { text } = event {
+                    self.0.lock().unwrap().1.push(text);
+                }
+            }
+            fn ask(&self, _: Question) -> Answer {
+                Answer::Yes
+            }
+            fn mode(&self) -> Mode {
+                Mode::Auto
+            }
+            fn said(&self) -> Vec<String> {
+                let mut asked = self.0.lock().unwrap();
+                asked.0 += 1;
+                if asked.0 == 2 { vec!["in French".into()] } else { Vec::new() }
+            }
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let person = WritesLate(M::new((0, Vec::new())));
+        let replies = vec![cut(words("One, tw")), words("Un, deux.")];
+        let result = agent(tmp.path(), replies).turn(&mut Conversation::new("s"), "count", &person);
+        assert_eq!(result.answer, "Un, deux.");
+        assert_eq!(person.0.lock().unwrap().1, ["One, tw", "Un, deux."]);
+    }
+
+    #[test]
+    fn a_call_cut_off_inside_its_arguments_never_runs_and_the_whole_one_before_it_does() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut reply = calls(&[
+            ("write", serde_json::json!({"path": "whole.txt", "content": "hi"})),
+            ("write", serde_json::json!({"path": "cut.txt", "content": "half of it"})),
+        ]);
+        reply.tool_calls[1].arguments = r#"{"path": "cut.txt", "content": "half"#.into();
+        let person = Person { mode: Mode::Auto, answer: Answer::Yes, events: M::new(Vec::new()) };
+        let mut conversation = Conversation::new("s");
+        let result = agent(tmp.path(), vec![cut(reply), words("Done.")]).turn(&mut conversation, "write both", &person);
+        assert_eq!((result.status, result.files_changed), (Status::Done, vec!["whole.txt".to_string()]));
+        assert!(!tmp.path().join("cut.txt").exists(), "half a file was written");
+        let messages = conversation.messages();
+        assert!(messages[4]["content"].as_str().unwrap().contains("cut off"), "{messages:?}");
+        // (An endpoint that reads the arguments back as JSON refuses the whole conversation for a broken one.)
+        let kept = messages[2]["tool_calls"][1]["function"]["arguments"].as_str().unwrap();
+        assert!(serde_json::from_str::<Value>(kept).is_ok(), "{kept}");
+    }
+
+    #[test]
+    fn a_model_cut_off_again_and_again_is_not_asked_forever_and_the_turn_says_so() {
+        let half_a_call = || {
+            let mut reply = calls(&[("write", Value::Null)]);
+            reply.tool_calls[0].arguments = r#"{"path": "a.txt", "content": "half"#.into();
+            cut(reply)
+        };
+        for (replies, answer) in [
+            ((0..9).map(|_| cut(words("more "))).collect::<Vec<_>>(), "more more more more "),
+            ((0..9).map(|_| half_a_call()).collect(), ""),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let person = Person { mode: Mode::Auto, answer: Answer::Yes, events: M::new(Vec::new()) };
+            let result = agent(tmp.path(), replies).turn(&mut Conversation::new("s"), "go", &person);
+            assert_eq!((result.status, result.stop), (Status::Stopped, Some(Stop::CutOff)));
+            assert!(result.reason.as_deref().unwrap().contains("cut off"), "{:?}", result.reason);
+            assert_eq!((result.stats.model_calls, result.answer.as_str()), (MOST_CUTS, answer));
+            assert!(!tmp.path().join("a.txt").exists());
+            let events = person.events.lock().unwrap();
+            let said = events.iter().filter(|e| matches!(e, Event::Answer { text } if text == answer)).count();
+            assert_eq!(said, usize::from(!answer.is_empty()), "what there is of it is shown once");
+        }
+    }
+
+    #[test]
+    fn a_call_written_as_text_is_no_answer_and_the_model_makes_it_again() {
+        let broken = r#"{"name":"shell","args":{"command":"ls && read<|tool|>{"name":"read","args":{"path":"a.txt"}}"#;
+        let tmp = tempfile::tempdir().unwrap();
+        let person = Person { mode: Mode::Auto, answer: Answer::Yes, events: M::new(Vec::new()) };
+        let write = calls(&[("write", serde_json::json!({"path": "a.txt", "content": "hi"}))]);
+        let mut conversation = Conversation::new("s");
+        let result =
+            agent(tmp.path(), vec![words(broken), write, words("Done.")]).turn(&mut conversation, "go", &person);
+        assert_eq!((result.status, result.answer.as_str()), (Status::Done, "Done."));
+        assert!(tmp.path().join("a.txt").exists());
+        assert!(!conversation.messages().iter().any(|m| m["content"] == broken));
+        let shown = |text: &str| {
+            person.events.lock().unwrap().iter().filter(|e| matches!(e, Event::Answer { text: t } if t == text)).count()
+        };
+        assert_eq!((shown(broken), shown("Done.")), (0, 1));
+        // (Again and again: taken for the answer in the end, not asked forever.)
+        let result = agent(tmp.path(), (0..9).map(|_| words(broken)).collect::<Vec<_>>()).turn(
+            &mut Conversation::new("s"),
+            "go",
+            &person,
+        );
+        assert_eq!((result.status, result.stats.model_calls), (Status::Done, MOST_WRITTEN + 1));
+        assert_eq!(shown(broken), 1);
+        // (JSON the person asked for is an answer, a word in it that is a tool's name or not.)
+        for data in [
+            r#"{"name": "demo", "mode": "read"}"#,
+            r#"{"name": "shell", "version": "0.2"}"#,
+            "```json\n{\"name\": \"shell\", \"args\": {\"command\": \"ls\"}}\n```",
+        ] {
+            let result = agent(tmp.path(), vec![words(data)]).turn(&mut Conversation::new("s"), "go", &person);
+            assert_eq!((result.answer.as_str(), result.stats.model_calls), (data, 1));
+        }
     }
 }

@@ -27,7 +27,7 @@ pub struct AgentRun {
 }
 
 pub trait Runner: Send + Sync {
-    /// `kleene`, `kleene:samples=1`, `opencode:lean`.
+    /// `kleene`, `kleene:effort=low`, `opencode:lean`.
     fn name(&self) -> String;
     /// Whether it can run here; why not, otherwise.
     fn available(&self) -> Result<(), String>;

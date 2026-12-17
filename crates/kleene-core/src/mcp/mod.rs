@@ -144,10 +144,11 @@ impl Handler for Person<'_> {
             agent: 0,
             open: meta["kleene/kind"] == "question",
             plan: None,
+            kind: None,
         };
         Ok(match self.frontend.ask(question) {
             Answer::Yes => json!({"action": "accept", "content": {"answer": "yes"}}),
-            Answer::Always => json!({"action": "accept", "content": {"answer": "always"}}),
+            Answer::Always | Answer::AlwaysKind => json!({"action": "accept", "content": {"answer": "always"}}),
             Answer::No { say } => {
                 json!({"action": "accept", "content": {"answer": "no", "say": say.unwrap_or_default()}})
             }
@@ -232,6 +233,7 @@ for line in sys.stdin:
             model: String::new(),
             effort: crate::model::Effort::Medium,
             request: String::new(),
+            background: None,
         };
         let person = Yes(Mutex::new(Vec::new()));
         let outcome = tools[0].call(&json!({"key": "PROJ-1"}), &place, &person);

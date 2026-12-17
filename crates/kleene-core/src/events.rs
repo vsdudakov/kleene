@@ -93,6 +93,13 @@ pub enum Event {
     },
     ToolStarted {
         title: String,
+        /// What it waits on can go on in the background ([`Command::SendToBackground`]).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        waits: bool,
+    },
+    /// The last lines the running tool has printed, newest last: each replaces the one before.
+    ToolProgress {
+        lines: Vec<String>,
     },
     ToolFinished {
         title: String,
@@ -108,11 +115,23 @@ pub enum Event {
         preview: Option<View>,
         /// It would push or post outside this computer: no mode answers it, only the person or their rule.
         publication: bool,
+        /// The kind of command [`Answer::AlwaysKind`] would allow; none when there is none.
+        kind: Option<String>,
     },
-    /// The main agent's turn at work was sent to the background: it goes on as agent `agent`, and the main agent
-    /// waits for the next message.
-    TurnDetached {
+    /// The command the main agent waited on was sent to the background: it runs on under the number `agent`, and the
+    /// turn goes on.
+    SentToBackground {
         agent: u32,
+        title: String,
+    },
+    /// An agent was started in the background on a task: it runs under the number `agent`, and is listed as `title`.
+    AgentStarted {
+        agent: u32,
+        title: String,
+    },
+    /// The conversation is kept, or goes on, under `id`: what continues it later. None: a new one, not kept yet.
+    Kept {
+        id: Option<String>,
     },
     /// The plan of plan mode: whether to carry it out. A yes ([`Answer`]) comes after the mode to do it in
     /// ([`Command::SetMode`]).
@@ -128,6 +147,10 @@ pub enum Event {
     },
     Note {
         tone: Tone,
+        text: String,
+    },
+    /// A message sent while the agent worked goes to the model now: until this, it waited.
+    Heard {
         text: String,
     },
     /// What the person typed while a turn worked and no model read before they stopped it: theirs again, not sent.
@@ -186,8 +209,13 @@ pub enum Command {
     Background {
         task: String,
     },
-    /// Sends the main agent's turn at work to the background.
-    Detach,
+    /// Sends what the main agent waits on (a command, another agent) to the background: the turn goes on.
+    SendToBackground,
+    /// What the person wrote while the turn works is read now: what the turn waits on goes to the background, and what
+    /// cannot go there is stopped.
+    SendNow,
+    /// What the person wrote and the turn has not read yet is theirs again, to change it (`Event::Unsent`).
+    TakeBack,
     /// Back to before turn `turn` (from 0): the files (`code`), the conversation (`chat`). With no turn, the turns
     /// are listed.
     Rewind {
@@ -201,6 +229,11 @@ pub enum Command {
     Remember {
         text: String,
         everywhere: bool,
+    },
+    /// Something more for a background agent while it works: it reads it at its next step.
+    TellAgent {
+        agent: u32,
+        text: String,
     },
     /// Stops a background agent.
     StopAgent {
@@ -239,8 +272,10 @@ pub enum Command {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Answer {
     Yes,
-    /// Yes, and the same command (or any change) never asks again this session.
+    /// Yes, and the same command (or any change) never asks again.
     Always,
+    /// Yes, and no command of the same kind asks again (`git push *`).
+    AlwaysKind,
     /// No; `say` is what the person said with it, for the agent.
     No {
         say: Option<String>,
@@ -274,8 +309,8 @@ impl Status {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Stop {
-    /// The agent kept working past the turn's limit of steps.
-    Limit,
+    /// The model's replies were cut off at the token limit again and again: the answer is not whole.
+    CutOff,
     /// The person said no.
     Refused,
     /// The person stopped the turn.
@@ -309,6 +344,26 @@ pub struct TurnResult {
 }
 
 impl TurnResult {
+    /// This turn and the one that went on from it, as one: both answers, all the files, the whole cost.
+    pub fn followed_by(self, next: TurnResult) -> TurnResult {
+        let answers = [self.answer.trim_end(), next.answer.trim_end()];
+        let answer = answers.into_iter().filter(|a| !a.is_empty()).collect::<Vec<_>>().join("\n\n");
+        let mut files_changed = self.files_changed;
+        for file in next.files_changed {
+            if !files_changed.contains(&file) {
+                files_changed.push(file);
+            }
+        }
+        let stats = Stats {
+            elapsed_ms: self.stats.elapsed_ms + next.stats.elapsed_ms,
+            model_calls: self.stats.model_calls + next.stats.model_calls,
+            tool_calls: self.stats.tool_calls + next.stats.tool_calls,
+            tokens_sent: self.stats.tokens_sent + next.stats.tokens_sent,
+            tokens_received: self.stats.tokens_received + next.stats.tokens_received,
+        };
+        TurnResult { answer, files_changed, stats, ..next }
+    }
+
     /// The final report, ending with the `Outcome: <word>` line.
     pub fn report(&self) -> String {
         let mut out = String::new();

@@ -86,6 +86,10 @@ pub struct Object {
     pub size: [f64; 3],
     pub scale: [f64; 3],
     pub rotation: [f64; 3],
+    /// Metres from the centre of its bottom to its origin. (A model asked for its origin there moved the mesh, saw
+    /// the size and the floor right, and said done with the origin elsewhere.)
+    #[serde(default)]
+    pub origin: Option<[f64; 3]>,
     /// Edges with a face on one side only: holes in the surface.
     pub open_edges: u64,
     /// Edges more than two faces meet at.
@@ -104,6 +108,9 @@ pub struct Object {
     pub images: Vec<Texture>,
     /// Faces whose UVs leave the 0 to 1 square.
     pub uv_outside: u64,
+    /// How much of what its UVs cover two faces or more share (0 to 1); not measured when they leave the square.
+    #[serde(default)]
+    pub uv_overlap: Option<f64>,
     pub materials: Vec<String>,
 }
 
@@ -128,6 +135,9 @@ impl Object {
 pub struct Facts {
     pub blender: String,
     pub objects: Vec<Object>,
+    /// How much of what the UVs of several objects cover two of them or more share (0 to 1).
+    #[serde(default)]
+    pub uv_together: Option<f64>,
     /// Metres, of all of it.
     pub size: [f64; 3],
     /// Its lowest corner.
@@ -199,8 +209,23 @@ impl Facts {
             if o.transformed() {
                 faults.push("scale or rotation not applied".into());
             }
+            // (Said for a good unwrap too: a model that checked it itself with a Blender operator saw every face of a
+            // good one overlap, and refused the bake.)
+            let unwrap = match o.uv_overlap {
+                Some(shared) if o.uv && shared < 0.005 => "; UVs inside 0-1, not overlapping".into(),
+                Some(shared) if o.uv => format!("; UVs overlap on {:.0}% of what they cover", shared * 100.0),
+                None if o.uv && o.uv_outside == 0 => "; UV overlap not measured".into(),
+                _ => String::new(),
+            };
+            let origin = match o.origin {
+                Some(at) if at.iter().all(|d| d.abs() <= 0.001) => "; origin at the centre of its bottom".into(),
+                Some([x, y, z]) => {
+                    format!("; origin {} x {} x {} mm from the centre of its bottom (X, Y, Z)", mm(x), mm(y), mm(z))
+                }
+                None => String::new(),
+            };
             lines.push(format!(
-                "- {}: {} x {} x {} mm, {} triangles{}{}; {}",
+                "- {}: {} x {} x {} mm, {} triangles{}{}; {}{unwrap}{origin}",
                 o.name,
                 mm(o.size[0]),
                 mm(o.size[1]),
@@ -209,6 +234,13 @@ impl Facts {
                 if o.ngons > 0 { format!(", {} n-gons", o.ngons) } else { String::new() },
                 if o.materials.is_empty() { String::new() } else { format!(", materials {}", o.materials.join(", ")) },
                 if faults.is_empty() { "a clean closed surface".into() } else { faults.join("; ") }
+            ));
+        }
+        if let Some(shared) = self.uv_together.filter(|shared| *shared >= 0.005) {
+            lines.push(format!(
+                "The UVs of its objects lie over each other on {:.0}% of what they cover: maps baked into one picture \
+                 for all of them would be written over.",
+                shared * 100.0
             ));
         }
         lines.join("\n")
@@ -323,15 +355,37 @@ pub fn render(model: &Path, spec: &serde_json::Value, timeout: Duration, interru
     own(RENDER, model, &[given.as_os_str()], timeout, interrupt)
 }
 
-/// How alike two models' outlines are, seen from the front, the right, the
-/// top and a corner: the least, over the four, of the part of the two
-/// outlines they share (1 the same outline, 0 nothing in common). What a
-/// simplified model must keep of the one it was made from.
-pub fn outline_kept(a: &Path, b: &Path, timeout: Duration, interrupt: &Interrupt) -> Result<f32, String> {
+/// How much of the outline of the model at `source` the one at `model` keeps.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Outline {
+    /// Seen from each of [`Outline::SIDES`], the part of the two outlines they share (1 the same outline, 0 nothing
+    /// in common).
+    pub kept: [f32; 4],
+}
+
+impl Outline {
     const SIDES: [&str; 4] = ["front", "right", "top", "corner"];
-    let seen_a = seen(a, &SIDES, 384, true, timeout, interrupt)?;
-    let seen_b = seen(b, &SIDES, 384, true, timeout, interrupt)?;
-    Ok(seen_a.iter().zip(&seen_b).map(|(a, b)| shared(a, b)).fold(1.0, f32::min))
+
+    pub fn least(&self) -> f32 {
+        self.kept.into_iter().fold(1.0, f32::min)
+    }
+
+    pub fn told(&self, source: &str) -> String {
+        let sides: Vec<String> =
+            Self::SIDES.iter().zip(self.kept).map(|(side, kept)| format!("{side} {:.1}%", kept * 100.0)).collect();
+        format!(
+            "Keeps {:.1}% of the outline of {source} from its worst side ({}). Each model is framed by its own size: a difference in size or place is not in this number.",
+            self.least() * 100.0,
+            sides.join(", ")
+        )
+    }
+}
+
+/// What a simplified model at `model` keeps of the outline of the one it was made from.
+pub fn outline(model: &Path, source: &Path, timeout: Duration, interrupt: &Interrupt) -> Result<Outline, String> {
+    let model = seen(model, &Outline::SIDES, 384, true, timeout, interrupt)?;
+    let source = seen(source, &Outline::SIDES, 384, true, timeout, interrupt)?;
+    Ok(Outline { kept: std::array::from_fn(|side| shared(&model[side], &source[side])) })
 }
 
 /// The part of two outlines (white on black) they share.
@@ -387,6 +441,7 @@ mod tests {
             size: [1.2, 0.8, 0.6],
             scale: [1.0; 3],
             rotation: [0.0; 3],
+            origin: None,
             open_edges: 0,
             bad_edges: 0,
             loose_vertices: 0,
@@ -399,6 +454,7 @@ mod tests {
             faces: 6,
             quads: 6,
             uv_outside: 0,
+            uv_overlap: Some(0.0),
             materials: vec![],
         }
     }
@@ -432,6 +488,7 @@ mod tests {
         let facts = Facts {
             blender: "5.1".into(),
             objects: vec![clean, holed],
+            uv_together: None,
             size: [1.2, 0.8, 0.6],
             low: [-0.6, -0.4, 0.0],
             triangles: 24,
@@ -439,15 +496,41 @@ mod tests {
         };
         let told = facts.told();
         assert!(told.starts_with("Size 1200.0 x 800.0 x 600.0 mm"), "{told}");
+        assert_eq!(told.matches("a clean closed surface; UVs inside 0-1, not overlapping").count(), 1, "{told}");
+        let stacked = Facts { objects: vec![Object { uv_overlap: Some(0.4), ..object() }], ..facts };
+        assert!(stacked.told().ends_with("UVs overlap on 40% of what they cover"), "{}", stacked.told());
         assert!(
             told.contains("a clean closed surface")
                 && told.contains("4 open edges (holes); no UVs; scale or rotation not applied")
         );
+        let placed = Facts { objects: vec![Object { origin: Some([0.0, 0.0, 0.3]), ..object() }], ..stacked.clone() };
+        assert!(placed.told().ends_with("; origin 0.0 x 0.0 x 300.0 mm from the centre of its bottom (X, Y, Z)"));
+        let stood = Facts { objects: vec![Object { origin: Some([0.0005, 0.0, 0.0]), ..object() }], ..stacked.clone() };
+        assert!(stood.told().ends_with("; origin at the centre of its bottom"), "{}", stood.told());
+        let apart = Facts { uv_together: Some(0.9), ..stacked };
+        assert!(apart.told().contains("lie over each other on 90%"), "{}", apart.told());
         assert!(is_model("a/Crate.GLB") && is_model("x.blend") && !is_model("x.png"));
         assert_eq!(said("a\n\nBlender quit\n"), "a");
     }
 
-    /// With Blender itself: `cargo test -p kleene-core --lib art::blender -- --ignored`.
+    #[test]
+    fn an_outline_is_kept_as_much_as_the_two_share_and_its_worst_side_is_said() {
+        // (A square of half the picture's width, and the same moved by half of its own.)
+        let square = |left: u32| {
+            image::RgbaImage::from_fn(40, 40, |x, y| {
+                let inside = (left..left + 20).contains(&x) && (10..30).contains(&y);
+                image::Rgba(if inside { [255; 4] } else { [0, 0, 0, 255] })
+            })
+        };
+        assert!((shared(&square(10), &square(10)) - 1.0).abs() < 1e-6);
+        assert!((shared(&square(10), &square(0)) - 1.0 / 3.0).abs() < 1e-6);
+        let told = Outline { kept: [1.0, 0.875, 0.99, 0.95] }.told("tree.fbx");
+        assert!(
+            told.starts_with("Keeps 87.5% of the outline of tree.fbx from its worst side (front 100.0%, right 87.5%")
+        );
+    }
+
+    /// With Blender itself: `cargo test -p kleene-art --lib blender -- --ignored`.
     #[test]
     #[ignore = "runs Blender"]
     fn blender_measures_and_shows_a_model_it_made() {
@@ -463,6 +546,32 @@ mod tests {
         let found = facts(&tmp.path().join("crate.glb"), wait, &go).unwrap();
         assert!(found.size.iter().zip([1.2, 0.8, 0.6]).all(|(a, b)| (a - b).abs() < 1e-4), "{found:?}");
         assert!(found.low[2].abs() < 1e-4 && found.triangles == 12 && found.objects[0].closed(), "{found:?}");
+        assert!(found.objects[0].uv_overlap.unwrap() < 0.005, "{found:?}");
+        // (`transform_apply` took its place too: it stands on its origin.)
+        assert!(found.objects[0].origin.unwrap().iter().all(|d| d.abs() < 1e-4), "{found:?}");
+        let two = "import bpy\nbpy.ops.wm.read_factory_settings(use_empty=True)\nbpy.ops.mesh.primitive_cube_add(size=1)\nbpy.ops.mesh.primitive_cube_add(size=1, location=(3,0,0))\nbpy.ops.object.select_all(action='SELECT')\nbpy.ops.object.join()\nbpy.ops.export_scene.gltf(filepath='two.glb')\n";
+        std::fs::write(tmp.path().join("two.py"), two).unwrap();
+        script(tmp.path(), &tmp.path().join("two.py"), None, &[], wait, &go).unwrap();
+        let stacked = facts(&tmp.path().join("two.glb"), wait, &go).unwrap();
+        assert!(stacked.objects[0].uv_overlap.unwrap() > 0.99, "{stacked:?}");
+        // (Two cubes joined keep the origin of the one made last, at its middle: 1.5 m off the middle of both,
+        // half a metre up.)
+        let origin = stacked.objects[0].origin.unwrap();
+        assert!(
+            (origin[0] - 1.5).abs() < 1e-4 && origin[1].abs() < 1e-4 && (origin[2] - 0.5).abs() < 1e-4,
+            "{origin:?}"
+        );
+        // (The same cube twice in one place is one surface once its vertices are joined, and two unwraps.)
+        std::fs::write(tmp.path().join("two.py"), two.replace("location=(3,0,0)", "location=(0,0,0)")).unwrap();
+        script(tmp.path(), &tmp.path().join("two.py"), None, &[], wait, &go).unwrap();
+        let twice = facts(&tmp.path().join("two.glb"), wait, &go).unwrap();
+        assert!(twice.objects[0].uv_overlap.unwrap() > 0.99, "{twice:?}");
+        // (Two objects, each unwrapped well, in the same place of the square.)
+        std::fs::write(tmp.path().join("two.py"), two.replace("bpy.ops.object.join()\n", "")).unwrap();
+        script(tmp.path(), &tmp.path().join("two.py"), None, &[], wait, &go).unwrap();
+        let pair = facts(&tmp.path().join("two.glb"), wait, &go).unwrap();
+        assert!(pair.objects.iter().all(|o| o.uv_overlap.unwrap() < 0.005), "{pair:?}");
+        assert!(pair.uv_together.unwrap() > 0.99, "{pair:?}");
         let seen = views(&tmp.path().join("crate.glb"), &["front", "top"], 128, wait, &go).unwrap();
         assert_eq!(seen.len(), 2);
         // The crate is lighter than the ground it is shown on, in the middle of the picture.
@@ -471,8 +580,8 @@ mod tests {
         std::fs::write(tmp.path().join("ball.py"), "import bpy\nbpy.ops.wm.read_factory_settings(use_empty=True)\nbpy.ops.mesh.primitive_uv_sphere_add(radius=0.2, location=(0,0,0.2))\nbpy.ops.export_scene.gltf(filepath='ball.glb')\n").unwrap();
         script(tmp.path(), &tmp.path().join("ball.py"), None, &[], wait, &go).unwrap();
         let (crate_, ball) = (tmp.path().join("crate.glb"), tmp.path().join("ball.glb"));
-        assert!(outline_kept(&crate_, &crate_, wait, &go).unwrap() > 0.999);
-        assert!(outline_kept(&crate_, &ball, wait, &go).unwrap() < 0.9);
+        assert!(outline(&crate_, &crate_, wait, &go).unwrap().least() > 0.999);
+        assert!(outline(&crate_, &ball, wait, &go).unwrap().least() < 0.9);
         std::fs::write(&make, "raise RuntimeError('no such thing')\n").unwrap();
         let failed = script(tmp.path(), &make, None, &[], wait, &go).unwrap_err();
         assert!(failed.contains("no such thing"), "{failed}");

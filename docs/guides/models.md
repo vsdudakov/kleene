@@ -58,7 +58,10 @@ model, at one effort unless you set yours:
 
 The footer shows the choice while the turn runs (`claude:auto → opus`). Each
 background agent's task is judged by itself. A model your plan has none of left
-is passed over for another, and not asked again for ten minutes. The question
+is passed over for another, and not asked again for ten minutes. A model that
+fails at the work (one check still failing after three edits, or the same call
+made on and on) gives way in your next message to the next stronger one, until
+the work is done; a line says which takes over and why. The question
 takes a call of its own before each turn: about two seconds with Claude, four
 with Codex. To do without it, name a model.
 
@@ -77,6 +80,15 @@ Codex reports no token count for a reply that calls tools, and neither agent
 takes a reply limit: `max_tokens` is not applied. Scripted tests cover the
 agents' recorded output.
 
+## A reply cut off at the token limit
+
+A reply that reaches its token limit (16,384, or the `max_tokens` of the model's
+profile) does not end the turn: the model goes on from where it stopped, and you
+read one whole answer. A call cut off inside its arguments is never run; the
+model makes it again, shorter. After four cut replies running the turn stops and
+says that the answer is not whole. Claude Code goes on by itself first; Codex
+tells no such end, and its own error is shown.
+
 ## Pictures
 
 A model that sees is shown pictures: `read` of a picture file (PNG, JPEG, GIF,
@@ -91,5 +103,4 @@ the last eight pictures of a conversation go with a request.
 ## Agents in parallel
 
 The agent may start agents in the background for parts of the work that do not depend on each other
-(`start_agent`, and `agent_result` for what one found); you can too, with `/bg <task>` or Ctrl+B on the turn at
-work. At most four work at once, each on the model and effort chosen for the main agent; `/agents` lists them.
+(`start_agent`, and `agent_result` for what one found; it lists, tells and stops them too); you can too, with `/bg <task>`. At most four work at once, each on the model and effort chosen for the main agent; `/agents` lists them.

@@ -167,7 +167,9 @@ type Replies = mpsc::SyncSender<Result<Value, String>>;
 
 /// A server kleene starts: a message a line on its streams.
 fn over_streams(server: &Server, root: &Path, writes: Receiver<String>, replies: Replies) -> Result<Child, String> {
-    let mut child = Command::new(&server.command)
+    let mut command = Command::new(&server.command);
+    crate::process::without_keys(&mut command);
+    let mut child = command
         .args(&server.args)
         .envs(server.env.iter().map(|(name, value)| (name, value)))
         .current_dir(root)

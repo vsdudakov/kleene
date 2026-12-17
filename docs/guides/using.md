@@ -17,19 +17,20 @@ a feature, a question, a Git operation or an artist's work are all requests to t
 | `/review [description \| PR \| --base ref]` | Review the changes, a pull request or named code |
 | `/bg <task>` | Start an agent in the background (or just ask: "run an agent to …") |
 | `/agents` | List the agents |
+| `/flow [name input]` | List your [flows](#flows-of-your-own), or run one |
 | `/clear` | Start a new conversation |
-| `/resume [id]` | List kept conversations, or continue one |
+| `/resume [id]` | List kept conversations, or continue one; from the shell, `kleene --resume [id]` |
+| `/exit`, `/quit` | Leave; kleene says the command that continues this conversation |
 | `/rewind [n] [code\|chat]` | Go back to before turn `n`: its files, its conversation, or both |
 | `/plan [task]` | Plan mode: look, change nothing, present a plan to approve |
 | `/effort <level>` | How hard the model thinks, for the agent and every agent it starts |
 | `/model [name]` | Show the models, or switch |
 | `/voice [human\|system\|off]` | Talk instead of typing: choose who speaks, or turn it off |
-| `/voice-language [en\|ru]` | The language the voice hears and speaks: English, or Russian |
-| `/voice-words [<start> <send>\|default]` | The word that begins a spoken request, and the word that sends it |
 | `/layout-switch [on\|off]` | Fix words typed in the wrong keyboard layout as you type (Ctrl+T: the word before the cursor) |
 | `/memory`, `/remember [--me] <text>` | Show the memory; keep a line for this project (`--me`: for you, everywhere) |
 | `/permissions` | Show the saved allow and deny rules |
-| `/help`, `/exit` | |
+| `/update` | Update kleene, the way it was installed |
+| `/help`, `/exit` | Commands and shortcuts; leave |
 
 `/fix` and `/review` are requests in so many words; "review the changes" means what is not committed, else what
 the branch has over the branch it came from, and with none the answer is that there is nothing to review.
@@ -69,22 +70,53 @@ in `~/.config/kleene/trusted.json` for the Git repository's root (or the folder,
 folders inside it; in your home folder it holds for that run only. A no exits. `kleene run` does not ask: it says
 on stderr that the folder is not one you trusted, and goes on as it was told to.
 
-Outside a Git repository kleene says so at the start: it keeps the files it changes itself (`/rewind`), but a
-change made through the shell has no history to go back to.
+Outside a Git repository kleene says so at the start: `/rewind` puts back what a turn changed for as long as the
+session goes on, but after it there is no history to go back to.
 
 ## Keys
 
 - **Esc** stops the turn at work, or the `!` command. A message you typed meanwhile that the agent had not read is
   back in the input, not sent. **Esc Esc** on an empty line lists the turns to go back to.
-- **Ctrl+B** sends the turn at work to the background: it goes on as an agent (↓ to see it), and the main agent
-  is free for your next message.
-- A message typed while the agent works goes to it, and is answered at its next step.
+- **Ctrl+C** interrupts what works. With nothing at work it clears the text (↑ brings it back), then exits.
+- **Ctrl+B** sends the running command, or the agent waited for, to the background, and the turn goes on without it
+  (↓ to see it). A command there has no time limit and ends with kleene. A call that runs long says so on its line.
+  In tmux press it twice.
+- A message typed while the agent works goes to it, and is answered at its next step. Until the model reads it, it
+  waits above the input, marked "waiting". With a background agent in view, the message is that agent's.
+- **Ctrl+X Ctrl+S** or **Ctrl+Enter** sends a waiting message now: the command or the agent waited for moves to the
+  background; a reply being written, or other work, is stopped.
+- **↑** on an empty input takes a waiting message back, to change it and send it again. One the model has read stays.
+- **Ctrl+O** opens the output of the running command, and closes it: closed, its last line is shown under it. A click
+  on the command does the same, and a click on an agent's row under the input shows that agent.
+
+A click reaches kleene once the input is at the bottom of the screen. While there is something to click, a turn of the
+wheel or a drag beside it gives the mouse back to the terminal, to scroll and select.
 
 ## Agents in the background
 
 The agent can start agents of its own for parts of the work that do not depend on each other (four run at
 once), each on the model and effort you chose, each with its own connections to the MCP servers. A question one
 of them asks you is shown as that agent's.
+
+The agent manages those at work: it lists them, tells one more while it works, and stops one or all, so you can
+just ask ("stop all the agents"). Stopping its turn does not stop them.
+
+With `--sandbox` the commands the model runs write only in the project, temp and caches, and reach no network unless
+you allow it: on macOS, and on Linux with `bwrap` (the package bubblewrap). Where it cannot work, kleene says at the
+start that nothing is isolated.
+
+On Windows it holds the making and changing of files alone, with [busybox](https://frippery.org/busybox/) on the path: commands run through
+its `sh`, as Git's does not start with the rights left to them. `scoop install busybox` installs it; its author's
+`busybox64u.exe`, taken first when it is there, also reads letters outside the system's own language.
+
+- **Deleting is not held**: a command can delete and rename your files anywhere, and change their permissions.
+- **The network is not cut**: commands reach it without `--web` too. kleene says both at the start.
+- Of the temp folder, only kleene's own is written to. A folder open to every user stays open, and so does a disk that
+  keeps no permissions (FAT, exFAT).
+- The project and the caches each keep one entry in their permissions, for an identity no account has
+  (`S-1-5-21-…`): it lets nobody in. Setting it goes through every file there, so the first command in a large
+  project waits for it.
+- What Git itself runs through its own `sh` (hooks, some helpers) does not start there.
 
 ## Worktrees
 
@@ -96,8 +128,28 @@ agent's own tools, as the project's are.
 
 Before a turn changes a file, the file is kept as it was. `/rewind 3` puts back the files and the conversation
 of turns 3 on; `/rewind 3 code` only the files, `/rewind 3 chat` only the conversation. A change that failed is
-not undone, and a file changed through the shell is not one kleene kept: the agent changes files with its own
-tools for that reason.
+not undone.
+
+What the agent's shell commands changed, made, removed or renamed in the project is put back too, with its
+permissions. What to know of it:
+
+- **Only files are put back, not Git's history.** A commit, a branch or a checkout stays as the command left it, and
+  so does the index: after a rewind, `git status` shows the files as changed against it.
+- **Not looked at**: what Git ignores, submodules, other repositories and worktrees inside the project, and anything
+  outside the project's folder. Outside a Git repository: hidden folders, `node_modules`, `target` and `__pycache__`
+  (a `.gitignore` is not read there). Empty folders are not brought back.
+- **Not kept, and named when you rewind** ("Not put back: …"): a file larger than 10 MB that Git does not have as it
+  was, or whose filters (`.gitattributes`, line ends) the command changed; what is past 256 MB to copy before one command or 1 GB in a session; and every command's changes in a folder of
+  more than 200,000 files (50,000 outside Git) or in your home folder. A file that a command moved into the project
+  is left where it is, as it may be the only copy; so is one it unpacked or copied with an older time.
+- **A file changed after the turn did**, by you or by something else, is not lost without a word: kleene names it and
+  puts nothing back. The same `/rewind` again puts it back too, over that change.
+- A file you, or an agent in the background, changed while a command of the turn was running is put back with no
+  question: kleene cannot tell whose change it was.
+- A command still running is rewound as far as it got; what it changes later is not, and kleene says so.
+
+The files of a background agent's work are not rewound. The copies last as long as the session: a conversation taken
+up again with `/resume` has no turns to go back to.
 
 ## Memory
 

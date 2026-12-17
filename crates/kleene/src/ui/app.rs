@@ -5,11 +5,11 @@ use super::clipboard;
 use super::core::{AgentId, AgentStatus, Agents, Answer, Command, MAIN_ID};
 use super::frame::{self, Busy, Permission};
 use super::input::Editor;
-use super::live::Live;
+use super::live::{Live, Target};
 use super::mentions;
 use super::picker::{self, Ask, ModelPicker, Outcome};
 use super::plan::Plan;
-use super::slash::{self, Parsed, VoiceWords};
+use super::slash::{self, Parsed};
 use super::tray;
 use crate::render::{self, Options};
 use crate::text::{Line, style};
@@ -59,6 +59,8 @@ struct AgentUi {
     person: Option<(u64, String)>,
     /// Messages typed while it worked, sent when it is free.
     queued: Vec<Queued>,
+    /// Messages given to the run at work that its model has not read yet (see `Event::Heard`).
+    unread: Vec<Queued>,
     last_task: String,
     /// The model's latest task list in the current run.
     tasks: Vec<(String, bool)>,
@@ -92,8 +94,12 @@ pub struct App {
     newer: Option<String>,
     flash: Option<(String, Instant)>,
     exit_armed: Option<Instant>,
+    /// Ctrl+X was the last key: the next one may end the chord.
+    chord: bool,
     tick: usize,
     quit: bool,
+    /// The id the conversation is kept under, said on leaving.
+    pub kept: Option<String>,
     /// When Esc was last pressed on an empty input: twice lists the turns to rewind to.
     last_esc: Option<Instant>,
     /// Ctrl+R: the text searched for in the history and the entry found last, while searching.
@@ -121,6 +127,8 @@ pub struct App {
     picker: Option<ModelPicker>,
     /// The card that chooses who speaks, while it is open.
     voice_pick: Option<picker::Speaker>,
+    /// The card that sets the voice's keys.
+    voice_keys: Option<picker::VoiceKeys>,
     /// The card that asks to fetch the voice's models, while it is open.
     voice_ask: Option<picker::Download>,
     /// Whether a word typed in the wrong keyboard layout is turned as it is finished (`"layout_switch": true`).
@@ -196,8 +204,10 @@ impl App {
             newer: None,
             flash: None,
             exit_armed: None,
+            chord: false,
             tick: 0,
             quit: false,
+            kept: None,
             last_esc: None,
             search: None,
             root,
@@ -213,6 +223,7 @@ impl App {
             api_key: None,
             picker: None,
             voice_pick: None,
+            voice_keys: None,
             voice_ask: None,
             layout_switch: false,
             typed: 0,
@@ -288,83 +299,29 @@ impl App {
         kept.or_else(|why| self.say(&format!("(The voice chosen is not kept for the next start: {why})")))
     }
 
+    /// The voice's keys are these (an empty one is kleene's own): kept for the next start, and held at once when the
+    /// voice is on.
+    fn set_voice_keys(&mut self, send: &str, drop: &str) -> Result<()> {
+        if self.voice_at_work() {
+            return self.say(VOICE_AT_WORK);
+        }
+        let given = |key: &str| Some(key.to_string()).filter(|k| !k.is_empty());
+        if let Some(setup) = &mut self.voice_setup {
+            setup.keys = (given(send), given(drop));
+        }
+        let kept = crate::settings::keep_voice_keys(send, drop);
+        if self.voice.take().is_some() {
+            self.start_voice();
+        } else {
+            let (keys, _) = voice::hotkey::combos(given(send).as_deref(), given(drop).as_deref());
+            self.say(&format!("The keys are {} and {}, held while the voice is on.", keys[0], keys[1]))?;
+        }
+        kept.or_else(|why| self.say(&format!("(The keys are not kept for the next start: {why})")))
+    }
+
     /// Who speaks as the settings have it: the one `--voice` starts with.
     pub fn voice_kept(&self) -> Who {
         self.voice_setup.as_ref().map_or(Who::Human, |setup| setup.who)
-    }
-
-    /// `/voice-language`: tells the voice's language, or sets it and keeps it for the next start; a voice that is
-    /// on starts again in it.
-    fn set_voice_language(&mut self, chosen: Option<&'static str>) -> Result<()> {
-        let name = |l: &str| if l == "ru" { "Russian" } else { "English" };
-        let Some(language) = chosen else {
-            let now = self.voice_setup.as_ref().map_or("en", |setup| setup.language);
-            return self
-                .say(&format!("The voice hears and speaks {} ({now}). /voice-language en|ru sets it.", name(now)));
-        };
-        if let Some(setup) = &mut self.voice_setup {
-            setup.language = language;
-        }
-        let kept = crate::settings::keep_voice_language(language)
-            .err()
-            .map(|e| format!(" (not kept for the next start: {e})"))
-            .unwrap_or_default();
-        // (A dictated request at work keeps the voice it was asked in: its answer and its questions are still said.
-        // The voice starts again in the new language when it is next turned on.)
-        if self.voice.is_some() && self.voice_turn {
-            return self.say(&format!(
-                "The voice speaks {} from its next start: /voice off and on once this request is done{kept}.",
-                name(language)
-            ));
-        }
-        self.say(&format!("The voice hears and speaks {} now{kept}.", name(language)))?;
-        if self.voice.take().is_some() {
-            self.start_voice();
-        }
-        Ok(())
-    }
-
-    /// How to talk to the voice: its two words.
-    fn voice_words_said(&self) -> String {
-        let words = self.voice_setup.as_ref().map(|setup| setup.words().0);
-        let words = words.unwrap_or_else(|| voice::keywords::Keywords::new(None, None, "en").0);
-        format!("Say «{}», then what to do, then «{}» to send it.", words.start.shown, words.end.shown)
-    }
-
-    /// `/voice-words`: tells the two words, or sets them and keeps them for the next start; a voice that is on starts
-    /// again with them.
-    fn set_voice_words(&mut self, chosen: VoiceWords) -> Result<()> {
-        let words = match chosen {
-            VoiceWords::Tell => {
-                let how = self.voice_words_said();
-                return self
-                    .say(&format!("{how} /voice-words <start> <send> sets them, /voice-words default resets them."));
-            }
-            VoiceWords::Own => None,
-            VoiceWords::Set(start, end) => Some((start, end)),
-        };
-        let Some(setup) = &mut self.voice_setup else { return Ok(()) };
-        let (start, end) = words.clone().unzip();
-        let new = voice::Setup { start, end, ..setup.clone() };
-        if let Some(wrong) = new.words().1 {
-            return self.say(&format!("Not changed: {wrong}."));
-        }
-        *setup = new;
-        let kept = crate::settings::keep_voice_words(words.as_ref().map(|(s, e)| (s.as_str(), e.as_str())))
-            .err()
-            .map(|e| format!(" (Not kept for the next start: {e}.)"))
-            .unwrap_or_default();
-        // (As with the language: a dictated request at work keeps the voice it was asked in.)
-        if self.voice.is_some() && self.voice_turn {
-            return self
-                .say(&format!("From the voice's next start, /voice off and on once this request is done.{kept}"));
-        }
-        let how = self.voice_words_said();
-        self.say(&format!("{how}{kept}"))?;
-        if self.voice.take().is_some() {
-            self.start_voice();
-        }
-        Ok(())
     }
 
     /// The voice's language (`en`, `ru`): what it hears and says. The one it was started in while it is on (a new
@@ -392,8 +349,22 @@ impl App {
             match message {
                 Heard::Ready => {
                     self.voice_status = None;
-                    let how = self.voice_words_said();
-                    self.say(&format!("Voice on. {how} /voice off turns it off."))?;
+                    let given = self.voice_setup.as_ref().map(|setup| setup.keys.clone()).unwrap_or_default();
+                    let ([send, drop], _) = voice::hotkey::combos(given.0.as_deref(), given.1.as_deref());
+                    let send = send.to_string();
+                    let on = if self.voice_language() == "ru" {
+                        format!(
+                            "Голос включён. {} начинает запрос и отправляет его, {drop} сбрасывает, в любом \
+                             приложении. /voice off выключает голос.",
+                            send.replace("Space", "Пробел")
+                        )
+                    } else {
+                        format!(
+                            "Voice on. {send} begins a request and sends it, {drop} drops it, in any application. \
+                             /voice off turns it off."
+                        )
+                    };
+                    self.say(&on)?;
                 }
                 Heard::Log { kind, text } => match kind {
                     "heard" => self.print(&[Line::styled(format!("  🎙 {text}"), style::dim())])?,
@@ -429,7 +400,7 @@ impl App {
                         // (A plain yes to a plan approves the plan, not every change of it unseen.)
                         (Allow::Yes, true) | (Allow::Always, false) => 1,
                         (Allow::Yes, false) | (Allow::Always, true) => 0,
-                        (Allow::No, _) => 2,
+                        (Allow::No, _) => asked.choices().len() - 1,
                     };
                     self.answer(&asked, choice);
                 }
@@ -480,7 +451,11 @@ impl App {
             // next step. The person speaks to that run now, so how it ends is said.
             self.voice_turn = true;
             self.voice_agent = Some(main);
-            self.print(&render::user(text))?;
+            self.ui.entry(main).or_default().unread.push(Queued {
+                text: task.clone(),
+                display: text.to_string(),
+                dictated: true,
+            });
             self.agents.send(Command::Add { text: task });
             return Ok(());
         }
@@ -501,7 +476,7 @@ impl App {
     fn tell_voice(&mut self, e: &Event) {
         let Some(voice) = &self.voice else { return };
         match e {
-            Event::ToolStarted { title } => voice.tool(title),
+            Event::ToolStarted { title, .. } => voice.tool(title),
             Event::Answer { text } if self.voice_turn => voice.reply(text),
             Event::PermissionAsked { id, title, effect, .. } => {
                 let effect = serde_json::to_value(effect).ok().and_then(|v| v.as_str().map(String::from));
@@ -570,7 +545,7 @@ impl App {
                         self.on_paste(&text);
                     }
                     TermEvent::Resize(..) => self.live.resized(&mut self.out)?,
-                    TermEvent::Mouse(mouse) => self.on_mouse(mouse),
+                    TermEvent::Mouse(mouse) => self.on_mouse(mouse)?,
                     _ => {}
                 }
             }
@@ -591,11 +566,41 @@ impl App {
         Ok(())
     }
 
-    /// Clicks are asked for only while there is a text to click on, and not for a while after the mouse was used for
+    /// Whether the command running in the view has printed anything to open.
+    fn has_log(&self) -> bool {
+        self.ui.get(&self.view).and_then(|u| u.busy.as_ref()).is_some_and(|b| !b.log.is_empty())
+    }
+
+    fn toggle_log(&mut self) {
+        if let Some(b) = &mut self.here().busy {
+            b.log_open = !b.log_open;
+        }
+    }
+
+    /// What a click on this row of the screen does, if anything.
+    fn target_under(&self, mouse: MouseEvent) -> Option<Target> {
+        let row = usize::from(mouse.row).checked_sub(usize::from(self.live.top()?))?;
+        frame::frame(&self.view()).targets.iter().find(|(r, _)| *r == row).map(|(_, target)| *target)
+    }
+
+    fn click_target(&mut self, target: Target) -> Result<()> {
+        match target {
+            Target::Log => self.toggle_log(),
+            Target::Agent(index) => {
+                if let Some(id) = self.tray_id(index) {
+                    self.switch(id)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Clicks are asked for only while there is something to click on, and not for a while after the mouse was used for
     /// something else: the wheel and a selection are the terminal's own.
     fn ask_for_clicks(&mut self) -> Result<()> {
         let resting = self.mouse_left.is_some_and(|at| at.elapsed() < MOUSE_LEFT_FOR);
-        let wanted = !self.editor.is_empty() && !resting && self.live.top().is_some();
+        let wanted =
+            !resting && self.live.top().is_some() && (!self.editor.is_empty() || self.has_log() || self.tray_len() > 0);
         if wanted != self.clicks {
             self.clicks = wanted;
             super::clicks(&mut self.out, wanted)?;
@@ -606,12 +611,15 @@ impl App {
     /// The mouse on the input's text: a click puts the cursor there, a drag or a double click selects, the right
     /// button copies what is selected, else pastes. Beside it the mouse is left to the terminal from here on: the next
     /// turn of the wheel scrolls, the next drag selects.
-    fn on_mouse(&mut self, mouse: MouseEvent) {
+    fn on_mouse(&mut self, mouse: MouseEvent) -> Result<()> {
         match mouse.kind {
             MouseEventKind::Down(MouseButton::Left) => {
+                if let Some(target) = self.target_under(mouse) {
+                    return self.click_target(target);
+                }
                 let Some((line, col)) = self.under_mouse(mouse, false) else {
                     self.mouse_left = Some(Instant::now());
-                    return;
+                    return Ok(());
                 };
                 let again = self.pressed.take().is_some_and(|(at, column, row)| {
                     at.elapsed() < DOUBLE_CLICK && (column, row) == (mouse.column, mouse.row)
@@ -650,6 +658,7 @@ impl App {
             | MouseEventKind::ScrollRight => self.mouse_left = Some(Instant::now()),
             _ => {}
         }
+        Ok(())
     }
 
     /// The line of what is shown and the column of it under the mouse, when it is on the input's text; `near`: else
@@ -779,6 +788,7 @@ impl App {
                 .as_ref()
                 .map(Ask::card)
                 .or_else(|| self.voice_pick.as_ref().map(Ask::card))
+                .or_else(|| self.voice_keys.as_ref().map(Ask::card))
                 .or_else(|| self.voice_ask.as_ref().map(Ask::card)),
             person: here.and_then(|u| u.person.as_ref()).map(|(_, q)| q.as_str()),
             mode: self.mode,
@@ -790,10 +800,14 @@ impl App {
             popup: self.popup.unwrap_or_default(),
             flash: self.flash.as_ref().map(|(f, _)| f.as_str()).or(self.voice_status.as_deref()),
             tray,
+            tray_first: tray::first(self.tray_focus),
+            clickable: self.live.top().is_some(),
             agents: others,
             suggestions: self.suggestions(),
             tasks: here.filter(|u| u.busy.is_some()).map(|u| u.tasks.clone()).unwrap_or_default(),
+            unread: here.map(|u| u.unread.iter().map(|q| q.display.clone()).collect()).unwrap_or_default(),
             queued: here.map(|u| u.queued.iter().map(|q| q.display.clone()).collect()).unwrap_or_default(),
+            sends_now: self.view == self.main,
         }
     }
 
@@ -815,7 +829,13 @@ impl App {
     }
 
     fn say(&mut self, text: &str) -> Result<()> {
-        self.print(&[Line::styled(format!("  ⎿  {text}"), style::dim()), Line::default()])
+        let mut lines: Vec<Line> = text
+            .lines()
+            .enumerate()
+            .map(|(i, line)| Line::styled(format!("{}{line}", if i == 0 { "  ⎿  " } else { "     " }), style::dim()))
+            .collect();
+        lines.push(Line::default());
+        self.print(&lines)
     }
 
     fn flash(&mut self, text: &str) {
@@ -835,13 +855,6 @@ impl App {
         if matches!(e, Event::TurnFinished { .. }) {
             self.plan.spent();
         }
-        // (A dictated request sent to the background: how it ends is still said.)
-        if let Event::TurnDetached { agent } = e
-            && self.voice_turn
-            && self.voice_agent == Some(id)
-        {
-            self.voice_agent = Some(*agent);
-        }
         // (A dictated run that hands out agents goes on in the background: how it ends is still said.)
         if id == self.main || (self.voice_turn && self.voice_agent == Some(id)) {
             self.tell_voice(e);
@@ -858,8 +871,24 @@ impl App {
             let done = mine.len() - at_work;
             voice.progress((!mine.is_empty()).then(|| voice::talk::agents_progress(done, mine.len(), language)));
         }
+        if let Event::Kept { id } = e {
+            self.kept.clone_from(id);
+        }
         if let Event::Unsent { text } = e {
-            self.take_back(text);
+            let unread = std::mem::take(&mut self.ui.entry(id).or_default().unread);
+            // (As they were typed: what kleene adds to a dictated one is not the person's.)
+            let typed: Vec<String> = unread.into_iter().map(|q| if q.dictated { q.display } else { q.text }).collect();
+            self.take_back(&if typed.is_empty() { text.clone() } else { typed.join("\n\n") });
+        }
+        if let Event::Heard { text } = e {
+            return self.heard(id, text);
+        }
+        // (A background agent that was stopped reads nothing more.)
+        if let Event::TurnFinished { result } = e
+            && id != self.main
+            && result.stop == Some(kleene_core::events::Stop::Cancelled)
+        {
+            self.ui.entry(id).or_default().unread.clear();
         }
         if let Event::Settings { mode, effort, model } = e {
             if id == self.main {
@@ -895,6 +924,19 @@ impl App {
         Ok(())
     }
 
+    /// Agent `id`'s model reads `text` now: it is in the conversation from here.
+    fn heard(&mut self, id: AgentId, text: &str) -> Result<()> {
+        let unread = &mut self.ui.entry(id).or_default().unread;
+        let shown = match unread.iter().position(|q| q.text == text) {
+            Some(at) => unread.remove(at).display,
+            // (One that did not wait was printed as it was sent.)
+            None if id == self.main => return Ok(()),
+            // (The main agent told it.)
+            None => text.to_string(),
+        };
+        if self.view == id { self.print(&render::user(&shown)) } else { Ok(()) }
+    }
+
     /// Starts for agent `id` what waited in its queue; a dictated request's run is the voice's from here.
     fn start_queued(&mut self, id: AgentId, next: &Queued) -> Result<()> {
         if next.dictated {
@@ -914,8 +956,9 @@ impl App {
             Event::TurnFinished { result } => {
                 // (One that is done leaves the tray: there is nothing below to open.)
                 let hint = if result.status == kleene_core::events::Status::Done { "" } else { " — ↓ to inspect" };
+                let what = if self.agents.info(id).is_some_and(|a| a.command) { "Command" } else { "Agent" };
                 let text = format!(
-                    "Agent \"{name}\" {} · {:.1}s{hint}",
+                    "{what} \"{name}\" {} · {:.1}s{hint}",
                     status_word(result),
                     result.stats.elapsed_ms as f64 / 1000.0
                 );
@@ -923,7 +966,7 @@ impl App {
                     &Event::Note { tone: kleene_core::events::Tone::Info, text },
                     self.options(),
                 ))?;
-                self.flash(&format!("agent {name}: {} — ↓ to see it", status_word(result)));
+                self.flash(&format!("{} {name}: {} — ↓ to see it", what.to_lowercase(), status_word(result)));
             }
             _ => {}
         }
@@ -932,6 +975,7 @@ impl App {
 
     fn on_key(&mut self, key: KeyEvent) -> Result<()> {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let chord = std::mem::take(&mut self.chord);
         // (Typing one character after another goes on only with a plain character: any other key ends it.)
         let plain = matches!(key.code, KeyCode::Char(_))
             && !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER);
@@ -958,6 +1002,17 @@ impl App {
                     return self.set_voice_on(who);
                 }
                 Outcome::Cancel => self.voice_pick = None,
+            }
+            return Ok(());
+        }
+        if let Some(card) = &mut self.voice_keys {
+            match card.key(key) {
+                Outcome::Stay => {}
+                Outcome::Done((send, drop)) => {
+                    self.voice_keys = None;
+                    return self.set_voice_keys(&send, &drop);
+                }
+                Outcome::Cancel => self.voice_keys = None,
             }
             return Ok(());
         }
@@ -1032,6 +1087,11 @@ impl App {
             KeyCode::Char('d') if ctrl && self.editor.is_empty() => self.quit = true,
             KeyCode::Char('d') if ctrl => self.editor.delete(),
             KeyCode::Char('b') if ctrl => self.send_to_background(),
+            KeyCode::Char('x') if ctrl => {
+                self.chord = true;
+                self.flash("ctrl+x · ctrl+s sends the waiting message now");
+            }
+            KeyCode::Char('s') if ctrl && chord => self.send_now()?,
             KeyCode::Char('r') if ctrl => self.search_history(),
             KeyCode::Char('s') if ctrl => match self.editor.stash() {
                 Some(true) => self.flash("Prompt stashed: ctrl+s on an empty prompt brings it back"),
@@ -1055,6 +1115,7 @@ impl App {
             KeyCode::Char('f') if alt => self.editor.word_right(),
             KeyCode::Char('d') if alt => self.editor.delete_word_forward(),
             KeyCode::Char('p') if alt => self.open_picker(),
+            KeyCode::Char('o') if ctrl && self.has_log() => self.toggle_log(),
             KeyCode::Char('o') if ctrl => {
                 self.reasoning = !self.reasoning;
                 if self.reasoning {
@@ -1103,6 +1164,7 @@ impl App {
             KeyCode::Enter if key.modifiers.intersects(KeyModifiers::SHIFT | KeyModifiers::ALT) => {
                 self.editor.insert("\n");
             }
+            KeyCode::Enter if ctrl => self.send_now()?,
             KeyCode::Enter => self.on_enter()?,
             KeyCode::Tab => self.complete(),
             KeyCode::BackTab => self.cycle_mode(),
@@ -1131,6 +1193,10 @@ impl App {
                 if let Some(last) = self.here().queued.pop() {
                     self.editor.set(&last.text);
                 }
+            }
+            // (One the model has not read yet is taken back too: it comes as `Event::Unsent`.)
+            KeyCode::Up if self.editor.is_empty() && self.view == self.main && !self.here().unread.is_empty() => {
+                self.agents.send(Command::TakeBack);
             }
             KeyCode::Up => self.editor.up(),
             KeyCode::Down => self.editor.down(),
@@ -1201,9 +1267,14 @@ impl App {
             return Ok(());
         }
         self.view = id;
-        let title = if id == self.main { MAIN.to_string() } else { format!("agent: {}", self.name(id)) };
+        let title = if id == self.main { MAIN.to_string() } else { format!("{id} {}", self.name(id)) };
         let mut lines = vec![rule(&title)];
+        let main = id == self.main;
         for e in self.agents.transcript(id).to_vec() {
+            // (The person's own messages are not in the main agent's transcript, but those that waited are.)
+            if main && matches!(e, Event::Heard { .. }) {
+                continue;
+            }
             lines.extend(render::event(&e, self.options()));
         }
         if id != self.main {
@@ -1268,11 +1339,13 @@ impl App {
         self.popup = Some(0);
     }
 
+    /// Ctrl+C: what works is interrupted; with nothing at work the text is cleared, then kleene is left.
     fn on_ctrl_c(&mut self) {
-        if !self.editor.is_empty() {
-            self.editor.clear();
-        } else if self.at_work() {
-            self.agents.cancel(self.view);
+        if self.at_work() {
+            self.interrupt();
+        } else if !self.editor.is_empty() {
+            self.editor.discard_to_history();
+            self.flash("Cleared: ↑ brings it back");
         } else if self.exit_armed.is_some_and(|at| at.elapsed() < FLASH_FOR) {
             self.quit = true;
         } else {
@@ -1297,17 +1370,46 @@ impl App {
             || (self.view == self.main && self.agents.runs_shell())
     }
 
+    /// Stops what works in the view: nothing goes on after it. What waited is back in the input (see
+    /// `Event::Unsent` too).
+    fn interrupt(&mut self) {
+        self.agents.cancel(self.view);
+        let waited: Vec<String> = self.here().queued.drain(..).map(|q| q.text).collect();
+        if !waited.is_empty() {
+            self.take_back(&waited.join("\n\n"));
+        }
+    }
+
+    /// Ctrl+X Ctrl+S, Ctrl+Enter: what waits, and what is typed, goes to the main agent now. The command or the agent
+    /// it waits on runs on in the background; a reply being written, or what cannot go there, is stopped.
+    fn send_now(&mut self) -> Result<()> {
+        let typed = !self.editor.is_empty();
+        if typed {
+            self.on_enter()?;
+            // (Enter only completed a word, or went to the next line: the message is still being written.)
+            if !self.editor.is_empty() {
+                return Ok(());
+            }
+        }
+        let main = self.view == self.main;
+        let here = self.here();
+        if main && !here.unread.is_empty() {
+            self.agents.send(Command::SendNow);
+        } else if main && !here.queued.is_empty() {
+            // (The first of the queue starts as soon as the turn has ended.)
+            self.agents.cancel(self.main);
+        } else if !typed {
+            self.flash("No message waits to be sent");
+        }
+        Ok(())
+    }
+
     fn on_esc(&mut self) -> Result<()> {
         if self.view != self.main {
             return self.switch(self.main);
         }
         if self.at_work() {
-            // Interrupted: nothing goes on after it. What waited is back in the input (see `Event::Unsent` too).
-            self.agents.cancel(self.view);
-            let waited: Vec<String> = self.here().queued.drain(..).map(|q| q.text).collect();
-            if !waited.is_empty() {
-                self.take_back(&waited.join("\n\n"));
-            }
+            self.interrupt();
         } else if self.help {
             self.help = false;
         } else if self.popup_open() {
@@ -1338,16 +1440,14 @@ impl App {
         Some(Command::Start { task })
     }
 
-    /// Ctrl+B: the main agent's turn at work goes on as a background agent, and the main agent is free for the
-    /// next message.
+    /// Ctrl+B: the command or the agent the main agent waits on goes on in the background, and so does the turn
+    /// without it.
     fn send_to_background(&mut self) {
-        let main = self.ui.get(&self.main);
-        if self.view != self.main || main.is_none_or(|u| u.busy.is_none()) {
-            self.flash("nothing running to send to the background");
-        } else if main.is_some_and(|u| u.permission.is_some() || u.person.is_some()) {
-            self.flash("answer its question first");
+        let busy = self.ui.get(&self.main).and_then(|u| u.busy.as_ref());
+        if self.view == self.main && busy.is_some_and(|b| b.waits_from.is_some()) {
+            self.agents.send(Command::SendToBackground);
         } else {
-            self.agents.send(Command::Detach);
+            self.flash("No command running to send to the background");
         }
     }
 
@@ -1448,9 +1548,12 @@ impl App {
         let plain = self.custom_command(&text).is_none() && slash::parse(&text).is_none();
         if self.here().busy.is_some() && plain {
             // As in Claude Code: a message typed while it works goes to the run in progress, which reads it
-            // at its next step (and asks it next if it ends first).
-            self.print(&render::user(&display))?;
-            self.agents.send(Command::Add { text: text.trim().to_string() });
+            // at its next step (and asks it next if it ends first). Until then it is shown as waiting: after a long
+            // command that is minutes, and in the transcript it would look read.
+            let text = text.trim().to_string();
+            self.here().unread.push(Queued { text: text.clone(), display, dictated: false });
+            let agent = self.view;
+            self.agents.send(if agent == self.main { Command::Add { text } } else { Command::Tell { agent, text } });
             return Ok(());
         }
         let starts_a_run = self.custom_command(&text).is_some()
@@ -1493,8 +1596,6 @@ impl App {
                 };
                 return self.say(&format!("{text}{kept}"));
             }
-            Some(Parsed::VoiceLanguage(chosen)) => return self.set_voice_language(chosen),
-            Some(Parsed::VoiceWords(chosen)) => return self.set_voice_words(chosen),
             Some(Parsed::PickModel) => {
                 self.open_picker();
                 return Ok(());
@@ -1508,6 +1609,11 @@ impl App {
             }
             Some(Parsed::PickVoice) => {
                 self.pick_voice();
+                return Ok(());
+            }
+            Some(Parsed::VoiceKeys) => {
+                let given = self.voice_setup.as_ref().map(|setup| setup.keys.clone()).unwrap_or_default();
+                self.voice_keys = Some(picker::VoiceKeys::new(given.0.as_deref(), given.1.as_deref()));
                 return Ok(());
             }
             Some(Parsed::Voice(who)) => return self.set_voice_on(who),
@@ -1675,21 +1781,22 @@ impl App {
     fn on_permission_key(&mut self, key: KeyEvent) {
         let view = self.view;
         let Some(p) = self.ui.get_mut(&view).and_then(|u| u.permission.as_mut()) else { return };
+        let last = p.choices().len() - 1;
         let choice = match key.code {
             KeyCode::Up => {
                 p.selected = p.selected.saturating_sub(1);
                 None
             }
             KeyCode::Down => {
-                p.selected = (p.selected + 1).min(2);
+                p.selected = (p.selected + 1).min(last);
                 None
             }
-            KeyCode::Char(c @ '1'..='3') => Some(c as usize - '1' as usize),
+            KeyCode::Char(c @ '1'..='4') if c as usize - '1' as usize <= last => Some(c as usize - '1' as usize),
             KeyCode::Enter => Some(p.selected),
-            KeyCode::Esc => Some(2),
+            KeyCode::Esc => Some(last),
             KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                 self.agents.cancel(view);
-                Some(2)
+                Some(last)
             }
             _ => None,
         };
@@ -1748,20 +1855,28 @@ fn track(ui: &mut AgentUi, e: &Event) {
                 b.tokens = *tokens;
             }
         }
-        Event::ToolStarted { title } => {
+        Event::ToolStarted { title, waits } => {
             if let Some(b) = &mut ui.busy {
                 b.tool = Some(title.clone());
+                b.waits_from = waits.then(|| b.working());
+                (b.log, b.log_open) = (Vec::new(), false);
+            }
+        }
+        Event::ToolProgress { lines } => {
+            if let Some(b) = &mut ui.busy {
+                b.log.clone_from(lines);
             }
         }
         Event::ToolFinished { view, .. } => {
             if let Some(b) = &mut ui.busy {
-                b.tool = None;
+                (b.tool, b.waits_from) = (None, None);
+                (b.log, b.log_open) = (Vec::new(), false);
             }
             if let kleene_core::tools::View::Checklist(items) = view {
                 ui.tasks.clone_from(items);
             }
         }
-        Event::PermissionAsked { id, title, question, effect, preview, .. } => {
+        Event::PermissionAsked { id, title, question, effect, preview, kind, .. } => {
             if let Some(b) = &mut ui.busy {
                 b.wait();
             }
@@ -1773,6 +1888,7 @@ fn track(ui: &mut AgentUi, e: &Event) {
                 preview: preview.clone(),
                 selected: 0,
                 plan: false,
+                kind: kind.clone(),
             });
         }
         Event::PlanAsked { id, .. } => {
@@ -1786,6 +1902,7 @@ fn track(ui: &mut AgentUi, e: &Event) {
                 effect: kleene_core::tools::Effect::Observe,
                 preview: None,
                 selected: 0,
+                kind: None,
                 plan: true,
             });
         }
@@ -1795,7 +1912,7 @@ fn track(ui: &mut AgentUi, e: &Event) {
             }
             ui.person = Some((*id, question.clone()));
         }
-        Event::TurnFinished { .. } | Event::TurnDetached { .. } => {
+        Event::TurnFinished { .. } => {
             ui.effort = None;
             ui.model = None;
             ui.busy = None;
@@ -1864,6 +1981,7 @@ mod tests {
             instructions: Vec::new(),
             sessions_dir: None,
             sandbox: None,
+            search: None,
             servers: Vec::new(),
             memory: None,
             alone: false,
@@ -1904,6 +2022,20 @@ mod tests {
     }
 
     #[test]
+    fn a_message_only_completed_does_not_send_the_one_that_waits() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = app(tmp.path());
+        let main = app.main;
+        app.here().queued.push(typed("first", "first"));
+        app.ui.entry(main).or_default().busy = Some(Busy::new());
+        app.editor.insert("/he");
+        assert!(app.popup_open());
+        app.send_now().unwrap();
+        assert!(app.editor.text().starts_with("/help"), "{}", app.editor.text());
+        assert_eq!(app.here().queued.len(), 1);
+    }
+
+    #[test]
     fn footer_follows_the_visible_agents_actual_effort_and_restores_the_default() {
         let tmp = tempfile::tempdir().unwrap();
         let mut app = app(tmp.path());
@@ -1939,6 +2071,25 @@ mod tests {
     }
 
     #[test]
+    fn ctrl_o_opens_the_log_of_a_running_command_and_the_next_command_starts_closed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = app(tmp.path());
+        app.here().busy = Some(Busy::new());
+        track(app.here(), &Event::ToolStarted { title: "Shell(make)".into(), waits: false });
+        track(app.here(), &Event::ToolProgress { lines: vec!["step 1".into()] });
+        let ctrl_o = KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL);
+        app.on_key(ctrl_o).unwrap();
+        assert!(app.here().busy.as_ref().unwrap().log_open);
+        app.on_key(ctrl_o).unwrap();
+        assert!(!app.here().busy.as_ref().unwrap().log_open);
+        assert!(!app.reasoning, "the log took the key");
+        app.click_target(Target::Log).unwrap();
+        track(app.here(), &Event::ToolStarted { title: "Shell(make test)".into(), waits: false });
+        let busy = app.here().busy.as_ref().unwrap();
+        assert!(busy.log.is_empty() && !busy.log_open);
+    }
+
+    #[test]
     fn a_command_waits_for_the_current_turn() {
         let tmp = tempfile::tempdir().unwrap();
         let mut app = app(tmp.path());
@@ -1963,6 +2114,39 @@ mod tests {
         app.editor.insert("and post a comment");
         app.on_enter().unwrap();
         assert_eq!(app.here().queued.len(), 1);
+    }
+
+    #[test]
+    fn a_message_typed_while_it_works_waits_in_sight_until_the_model_reads_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = app(tmp.path());
+        app.here().busy = Some(Busy::new());
+        app.editor.insert("and the tests");
+        app.on_enter().unwrap();
+        assert_eq!(app.view().unread, ["and the tests"]);
+        app.on_core(app.main, &Event::Heard { text: "something else".into() }).unwrap();
+        assert_eq!(app.view().unread, ["and the tests"]);
+        app.on_core(app.main, &Event::Heard { text: "and the tests".into() }).unwrap();
+        assert!(app.view().unread.is_empty());
+        // (Stopped before it was read: it is the person's again, as they typed it.)
+        app.voice_prompt("", "and the docs").unwrap();
+        let sent = app.here().unread[0].text.clone();
+        assert_ne!(sent, "and the docs", "the voice's note goes with it");
+        app.on_core(app.main, &Event::Unsent { text: sent }).unwrap();
+        assert!(app.view().unread.is_empty());
+        assert_eq!(app.editor.text(), "and the docs");
+    }
+
+    #[test]
+    fn a_message_typed_at_a_background_agent_is_that_agents() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = app(tmp.path());
+        app.view = 3;
+        app.here().busy = Some(Busy::new());
+        app.editor.insert("look at the parser too");
+        app.on_enter().unwrap();
+        assert_eq!(app.ui[&3].unread.len(), 1);
+        assert!(app.ui.get(&app.main).is_none_or(|u| u.unread.is_empty()));
     }
 
     #[test]

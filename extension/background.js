@@ -2,6 +2,7 @@
 // 127.0.0.1; this service worker keeps a connection to each and does what they ask, in kleene's own
 // tab group only: the person's other tabs are never read or touched.
 import { page } from "./page.js";
+import { ENGINES, found } from "./search.js";
 
 const PORTS = Array.from({ length: 10 }, (_, i) => 18760 + i);
 const GROUP = "kleene";
@@ -48,12 +49,38 @@ async function connect(port) {
     status();
   };
   socket.onerror = () => {};
-  socket.onopen = () => status();
+  socket.onopen = async () => {
+    status();
+    await introduce(socket);
+  };
 }
 
 function connectAll() {
   for (const port of PORTS) connect(port);
 }
+
+// Which Chrome profile this is, by the name given in the popup: kleene may be connected to several. The id stays
+// when the name changes, and tells a profile that connects again from another one.
+async function introduce(socket) {
+  const kept = await chrome.storage.local.get(["id", "profile"]);
+  if (socket.readyState !== WebSocket.OPEN) return;
+  socket.send(JSON.stringify({ type: "hello", id: await ownId(kept.id), profile: kept.profile || "" }));
+}
+
+let made; // (Several connections open at once: one id for all.)
+async function ownId(kept) {
+  if (kept) return kept;
+  if (!made) {
+    made = crypto.randomUUID();
+    await chrome.storage.local.set({ id: made });
+  }
+  return made;
+}
+
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== "local" || !changes.profile) return;
+  for (const socket of sockets.values()) if (socket) introduce(socket);
+});
 
 function status() {
   const open = [...sockets.values()].filter((s) => s && s.readyState === WebSocket.OPEN).length;
@@ -137,6 +164,49 @@ function describe(tab) {
   return `[${tab.id}] ${tab.title || "(no title)"} — ${tab.url || tab.pendingUrl || ""}${tab.active ? " (active)" : ""}`;
 }
 
+async function newTab(url, active) {
+  const tab = await chrome.tabs.create({ url, active });
+  try {
+    const existing = await groupId();
+    const id = await chrome.tabs.group({
+      tabIds: [tab.id],
+      ...(existing === null ? {} : { groupId: existing }),
+    });
+    await chrome.tabGroups.update(id, { title: GROUP, color: "cyan" });
+  } catch (error) {
+    // (The group may go as the tab is added to it. A tab outside the group would be nobody's to close.)
+    await chrome.tabs.remove(tab.id).catch(() => {});
+    throw error;
+  }
+  return tab;
+}
+
+// ---- searching ----
+
+// What the first engine that answers finds. Its tab stays behind the person's own, and is closed after it.
+async function search(query) {
+  const failed = [];
+  for (const engine of ENGINES) {
+    let tab;
+    try {
+      tab = await newTab(engine.url + encodeURIComponent(query), false);
+      await loaded(tab.id, 15000);
+      const [frame] = await chrome.scripting.executeScript({
+        target: { tabId: tab.id },
+        func: found,
+        args: [engine],
+      });
+      if (frame?.result?.answered) return { results: frame.result.results };
+      failed.push(`${engine.name} gave no page of results (it may ask whether a person is searching)`);
+    } catch (error) {
+      failed.push(`${engine.name}: ${error?.message ?? error}`);
+    } finally {
+      if (tab) await chrome.tabs.remove(tab.id).catch(() => {});
+    }
+  }
+  throw new Error(failed.join("; "));
+}
+
 // ---- tools ----
 
 async function run(tool, args) {
@@ -146,13 +216,7 @@ async function run(tool, args) {
       return tabs.length ? tabs.map(describe).join("\n") : "kleene has no tabs: open one with open.";
     }
     case "open": {
-      const tab = await chrome.tabs.create({ url: args.url || "about:blank", active: true });
-      const existing = await groupId();
-      const id = await chrome.tabs.group({
-        tabIds: [tab.id],
-        ...(existing === null ? {} : { groupId: existing }),
-      });
-      await chrome.tabGroups.update(id, { title: GROUP, color: "cyan" });
+      const tab = await newTab(args.url || "about:blank", true);
       if (args.url) await loaded(tab.id);
       return describe(await chrome.tabs.get(tab.id));
     }
@@ -167,6 +231,8 @@ async function run(tool, args) {
       await loaded(tab.id);
       return describe(await chrome.tabs.get(tab.id));
     }
+    case "search":
+      return search(String(args.query || ""));
     case "read":
       return inPage((await ownTab(args.tab)).id, "read", { interactive: !!args.interactive });
     case "find":

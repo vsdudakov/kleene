@@ -6,6 +6,9 @@
 //!
 //! A model that refuses the call (the plan has none of it left, or never had it) is passed over for the next one,
 //! and left alone for a while.
+//!
+//! A model that failed at the work ([`crate::trouble`]) gives way too, in the next turn: until that work is done, a
+//! request of its level or above goes to a stronger model than the one that failed last.
 
 use super::cli::{self, Cli, CliModel};
 use super::{Delta, Effort, ForTurn, Model, ModelError, Reply, Request, Usage};
@@ -44,19 +47,55 @@ hardest - rare: long work on its own with many parts that depend on each other, 
 A short reply that goes on with earlier work (\"yes\", \"go on\", \"fix it\") has the level of that work. \
 Between two levels, take the higher.";
 
-/// What the turns of one `…:auto` share: its models, and those that refused lately.
+/// What the turns of one `…:auto` share: its models, those that refused lately, and the one that failed at the work.
 struct Ladder {
     /// The models by strength, and last the agent's own default, for when none of the names is served any more.
     models: Vec<CliModel>,
     refused: Mutex<Vec<Option<Instant>>>,
+    failed: Mutex<Option<Failure>>,
+}
+
+/// A model failed at the work, and it is not done yet.
+struct Failure {
+    /// The conversation it is of, by its first message: the agent outlives its conversations.
+    conversation: String,
+    /// The level the work was judged to have.
+    work: usize,
+    /// The model, by its place in [`Ladder::models`].
+    model: usize,
+    why: String,
 }
 
 impl Ladder {
+    /// The place of the model whose own level this is.
+    fn own(&self, level: usize) -> usize {
+        level * (self.models.len() - 1) / LEVELS.len()
+    }
+
+    /// The level to work at on a request judged `work`: that one, or where a model failed at this work, the first
+    /// with a stronger model (the last, when there is none); and what the person is told when one takes over.
+    fn raised(&self, work: usize, conversation: &str) -> (usize, Option<String>) {
+        let failed = self.failed.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        // (A smaller request is other work: a question on the side, a commit.)
+        let Some(failure) = failed.as_ref().filter(|f| f.conversation == conversation && work >= f.work) else {
+            return (work, None);
+        };
+        let level = (work..LEVELS.len()).find(|level| self.own(*level) > failure.model).unwrap_or(LEVELS.len() - 1);
+        let next = self.order(level)[0];
+        // (No stronger one, or it refused lately: nothing takes over.)
+        let over = level > work && next > failure.model && next < self.models.len() - 1;
+        let note = over.then(|| {
+            let (next, before) = (self.models[next].name(), self.models[failure.model].name());
+            format!("{next} takes over from {before}: {}.", failure.why)
+        });
+        (level, note)
+    }
+
     /// The models to try for `level`, in order: its own, the stronger ones, the weaker ones, the agent's default;
     /// those that refused lately are left out, unless that leaves none.
     fn order(&self, level: usize) -> Vec<usize> {
         let default = self.models.len() - 1;
-        let own = level * default / LEVELS.len();
+        let own = self.own(level);
         let all: Vec<usize> = (own..default).chain((0..own).rev()).chain([default]).collect();
         let refused = self.refused.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let rested: Vec<usize> =
@@ -86,7 +125,7 @@ impl Auto {
 
     fn of(name: &str, models: Vec<CliModel>) -> Auto {
         let refused = Mutex::new(vec![None; models.len()]);
-        Auto { name: name.trim().to_string(), ladder: Arc::new(Ladder { models, refused }) }
+        Auto { name: name.trim().to_string(), ladder: Arc::new(Ladder { models, refused, failed: Mutex::new(None) }) }
     }
 
     /// The level of the conversation's last request, and what asking cost.
@@ -114,9 +153,17 @@ impl Model for Auto {
     }
 
     fn for_turn(&self, messages: &[Value], interrupt: &Interrupt) -> Option<ForTurn> {
-        let (level, usage) = self.judge(messages, interrupt);
+        let (work, usage) = self.judge(messages, interrupt);
+        // (With no reply in it yet, the conversation is a new one, though it may begin as an earlier one did.)
+        if !messages.iter().any(|m| m["role"] == "assistant") {
+            *self.ladder.failed.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        }
+        let first = messages.iter().find(|m| m["role"] == "user").and_then(|m| m["content"].as_str());
+        let conversation = first.unwrap_or_default().to_string();
+        let (level, note) = self.ladder.raised(work, &conversation);
         let at = AtomicUsize::new(self.ladder.order(level)[0]);
-        Some(ForTurn { model: Arc::new(Chosen { ladder: Arc::clone(&self.ladder), level, at }), usage })
+        let model = Arc::new(Chosen { ladder: Arc::clone(&self.ladder), conversation, work, level, at });
+        Some(ForTurn { model, usage, note })
     }
 
     /// (A call outside a turn: a turn of its own.)
@@ -136,6 +183,9 @@ impl Model for Auto {
 /// The model of one turn.
 struct Chosen {
     ladder: Arc<Ladder>,
+    conversation: String,
+    /// The level the request was judged to have, and the one it is worked at ([`Ladder::raised`]).
+    work: usize,
     level: usize,
     /// The one at work.
     at: AtomicUsize,
@@ -148,6 +198,22 @@ impl Model for Chosen {
 
     fn turn_effort(&self) -> Option<Effort> {
         Some(EFFORTS[self.level])
+    }
+
+    fn worked(&self, failure: Option<&str>) {
+        let mut failed = self.ladder.failed.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let before = failed.as_ref().filter(|f| f.conversation == self.conversation).map(|f| f.work);
+        // (How a smaller request went says nothing of the work a model failed at.)
+        if before.is_some_and(|work| work > self.work) {
+            return;
+        }
+        *failed = failure.map(|why| Failure {
+            conversation: self.conversation.clone(),
+            // (The same work, though it may be judged harder once a model failed at it.)
+            work: before.unwrap_or(self.work),
+            model: self.at.load(Ordering::Relaxed),
+            why: why.to_string(),
+        });
     }
 
     fn complete(
@@ -318,6 +384,77 @@ echo "{{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\
         assert_eq!(turn(&auto).0, "claude:opus");
         let calls = std::fs::read_to_string(tmp.path().join("calls")).unwrap();
         assert_eq!(calls.lines().collect::<Vec<_>>(), ["judge", "fable", "opus", "judge", "opus"]);
+    }
+
+    /// A turn of `auto`'s in the conversation that began with `first`, which ended so; its model, its effort and
+    /// what the person was told.
+    fn works(auto: &Auto, first: &str, failure: Option<&str>) -> (String, Option<Effort>, Option<String>) {
+        let messages = [
+            json!({"role": "user", "content": first}),
+            json!({"role": "assistant", "content": "Tried."}),
+            json!({"role": "user", "content": "go on"}),
+        ];
+        let turn = auto.for_turn(&messages, &Interrupt::default()).unwrap();
+        turn.model.worked(failure);
+        (turn.model.name().to_string(), turn.model.turn_effort(), turn.note)
+    }
+
+    #[test]
+    fn a_model_that_fails_at_the_work_gives_way_to_a_stronger_one_until_the_work_is_done() {
+        let tmp = tempfile::tempdir().unwrap();
+        let auto = auto(tmp.path(), "usual", "");
+        let why = "`cargo test` failed 3 times, each after an edit";
+        let failed = Some(why);
+        let told = |next: &str, before: &str| Some(format!("claude:{next} takes over from claude:{before}: {why}."));
+        let medium = Some(Effort::Medium);
+        assert_eq!(works(&auto, "fix it", failed), ("claude:sonnet".into(), medium, None));
+        assert_eq!(works(&auto, "another", None).0, "claude:sonnet", "another conversation");
+        assert_eq!(works(&auto, "fix it", failed).0, "claude:sonnet", "which took the place of this one");
+        assert_eq!(works(&auto, "fix it", failed), ("claude:opus".into(), medium, told("opus", "sonnet")));
+        assert_eq!(works(&auto, "fix it", failed), ("claude:fable".into(), Some(Effort::High), told("fable", "opus")));
+        // (There is none stronger: it goes on, and nothing takes over.)
+        assert_eq!(works(&auto, "fix it", None), ("claude:fable".into(), Some(Effort::High), None));
+        assert_eq!(works(&auto, "fix it", None), ("claude:sonnet".into(), medium, None), "done: the usual choice");
+    }
+
+    #[test]
+    fn a_smaller_request_and_a_new_conversation_keep_their_own_model() {
+        let tmp = tempfile::tempdir().unwrap();
+        let usual = auto(tmp.path(), "usual", "");
+        works(&usual, "fix it", Some("it failed"));
+        let small = Auto { name: "claude".into(), ladder: Arc::clone(&usual.ladder) };
+        std::fs::create_dir(tmp.path().join("small")).unwrap();
+        let judge = auto(&tmp.path().join("small"), "small", "");
+        let (level, _) = judge.judge(&[], &Interrupt::default());
+        assert_eq!(small.ladder.raised(level, "fix it"), (0, None), "a commit on the side");
+        assert_eq!(usual.ladder.raised(1, "fix it").0, 2);
+        // (The same first words, with no reply to them yet.)
+        let first = [json!({"role": "user", "content": "fix it"})];
+        assert_eq!(usual.for_turn(&first, &Interrupt::default()).unwrap().model.name(), "claude:sonnet");
+    }
+
+    #[test]
+    fn nothing_takes_over_when_the_stronger_models_refused_lately() {
+        let tmp = tempfile::tempdir().unwrap();
+        let auto = auto(tmp.path(), "usual", "");
+        works(&auto, "fix it", Some("it failed"));
+        for model in [2, 3] {
+            auto.ladder.refused.lock().unwrap()[model] = Some(Instant::now());
+        }
+        let (model, _, note) = works(&auto, "fix it", None);
+        assert_eq!((model.as_str(), note), ("claude:sonnet", None));
+    }
+
+    #[test]
+    fn codex_s_stronger_model_takes_over_too() {
+        let ladder = Auto::new("codex").unwrap().ladder;
+        let failure = Failure { conversation: "fix it".into(), work: 0, model: 0, why: "it failed".into() };
+        *ladder.failed.lock().unwrap() = Some(failure);
+        let (level, note) = ladder.raised(0, "fix it");
+        assert_eq!(
+            (level, note.as_deref()),
+            (2, Some("codex:gpt-6.3-astra takes over from codex:gpt-6.2-sol: it failed."))
+        );
     }
 
     #[test]
