@@ -128,13 +128,23 @@ impl<'a> TurnGate<'a> {
         // 2. A deny rule.
         let rule = permissions.rules.decide(&spec.label, subject.trim());
         if rule == Some(false) || (publication && permissions.rules.denies_effect(&spec.label, &classes)) {
-            return self.refuse(
-                &command,
-                format!(
+            let why = match permissions.rules.denied_parts(&spec.label, &command) {
+                // (Of `git commit && git push` with pushes denied, the commit is still the person's request.)
+                Some(denied) => {
+                    let denied: Vec<String> = denied.iter().map(|part| format!("`{part}`")).collect();
+                    let denied = denied.join(", ");
+                    format!(
+                        "Not run, no part of it: a permission rule of the person's denies {denied}. That is not done \
+                         by any other command either. The rule is not about the other parts: run them now as a \
+                         command without it, and say that {denied} was not done."
+                    )
+                }
+                None => format!(
                     "Not run: a permission rule of the person's denies {title}. It is not done by this command or \
                      any other: go on with the rest, and say that it was not done."
                 ),
-            );
+            };
+            return self.refuse(&command, why);
         }
         // 3. Plan mode.
         let mode = self.frontend.mode();
@@ -469,6 +479,20 @@ mod tests {
         let mut gate = TurnGate::new(&permissions, &who, ".".into(), Interrupt::default());
         assert!(matches!(admit(&mut gate, "make"), Admission::Refuse(_)));
         assert_eq!(gate.stop, Some(Stop::Refused));
+    }
+
+    #[test]
+    fn a_denied_part_of_a_command_is_named_and_the_others_still_run() {
+        let (permissions, who) = (rules(&[], &["Shell(git push:*)"]), person(Mode::Auto, Answer::Nobody));
+        let mut gate = TurnGate::new(&permissions, &who, ".".into(), Interrupt::default());
+        let Admission::Refuse(why) = admit(&mut gate, "git add a && git commit -m x && git push origin main") else {
+            panic!("a denied push ran");
+        };
+        assert!(why.contains("denies `git push origin main`. ") && why.contains("other parts"), "{why}");
+        assert_eq!(admit(&mut gate, "git add a && git commit -m x"), Admission::Allow);
+        for push in ["git push origin main", "git commit -m y && git -C . push", "sh -c 'git push'"] {
+            assert!(matches!(admit(&mut gate, push), Admission::Refuse(_)), "{push}");
+        }
     }
 
     #[test]

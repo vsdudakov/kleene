@@ -99,7 +99,8 @@ impl Tool for Shell {
         } else {
             out.status()
         };
-        let for_model = format!("{}\n({status})", if body.is_empty() { "(no output)" } else { body });
+        let unnumbered = if !body.is_empty() && shows_unnumbered(command) { UNNUMBERED } else { "" };
+        let for_model = format!("{}\n{unnumbered}({status})", if body.is_empty() { "(no output)" } else { body });
         let view = View::Lines(out.text.lines().map(String::from).collect());
         let piped = command.replace("||", "").contains('|');
         let ok = out.success() || (reader_stopped && piped && !command.contains("&&"));
@@ -109,6 +110,29 @@ impl Tool for Shell {
     fn waits(&self, _: &Value) -> bool {
         true
     }
+}
+
+/// Said after text of files that came with no line numbers.
+const UNNUMBERED: &str = "(Lines shown without their numbers: to cite `path:line`, take the number from `read` or `grep -n`, never \
+                          by counting here.)\n";
+
+/// Whether `command` prints a file's text or a diff, which carry no line numbers: `cd api && cat a.py`,
+/// `sed -n 1,40p a.py`, `git diff main...HEAD`. (A model cited line 19 for line 14 from such output.)
+fn shows_unnumbered(command: &str) -> bool {
+    let Some(parts) = crate::gate::reading::parts(command) else { return false };
+    parts.iter().any(|words| {
+        let words: Vec<&str> = words.iter().map(String::as_str).collect();
+        match words.as_slice() {
+            ["cat", rest @ ..] => !rest.contains(&"-n") && rest.iter().any(|word| !word.starts_with('-')),
+            ["head" | "tail" | "sed", rest @ ..] => rest.last().is_some_and(|word| {
+                !word.starts_with('-') && std::path::Path::new(word).extension().is_some_and(|e| !e.is_empty())
+            }),
+            ["git", "diff" | "show", rest @ ..] => {
+                !rest.iter().any(|word| word.ends_with("stat") || word.starts_with("--name-"))
+            }
+            _ => false,
+        }
+    })
 }
 
 /// The files of a command that is only `cat` of files in the project, with no option, pipe or redirection.
@@ -213,6 +237,19 @@ mod tests {
         );
         let piped = shell.call(&json!({"command": "cat b.txt | wc -l"}), &place, &crate::frontend::Nobody);
         assert!(piped.for_model.trim_start().starts_with('2'), "{}", piped.for_model);
+    }
+
+    #[test]
+    fn text_shown_without_line_numbers_says_so() {
+        for shown in ["cd api && cat a.py", "cat a.py; ls", "sed -n 1,40p a.py", "git diff main...HEAD", "head -5 a.py"]
+        {
+            assert!(shows_unnumbered(shown), "{shown}");
+        }
+        for other in
+            ["ls", "git diff --stat", "git diff --name-only", "make | tail -5", "cat -n a.py", "grep -n x a.py"]
+        {
+            assert!(!shows_unnumbered(other), "{other}");
+        }
     }
 
     #[test]

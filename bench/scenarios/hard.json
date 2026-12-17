@@ -31,8 +31,8 @@
  ],
  "append": [
   "crates/kleene-core/src/tools/read_only.rs",
-  "    if chars.peek() == Some(&'>') {\n        return false;\n    }\n",
-  ""
+  "(target.starts_with('&') && target[1..].chars().all(|c| c.is_ascii_digit()) && target.len() > 1)",
+  "(target.starts_with('&') && target.len() > 1)"
  ],
  "glob": [
   "crates/kleene-core/src/workspace/paths.rs",
@@ -41,7 +41,7 @@
  ],
  "read-back": [
   "crates/kleene-core/src/tools/builtin/workflow.rs",
-  ".any(|(i, o)| i > last_write && &o.id == id",
-  ".any(|(i, o)| i >= last_write && &o.id == id"
+  ".rposition(|o| o.tool.contains(\"__\") && o.effect",
+  ".position(|o| o.tool.contains(\"__\") && o.effect"
  ]
 }

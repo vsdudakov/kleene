@@ -4,6 +4,21 @@ What changed for someone who uses kleene. Versions follow [semantic versioning](
 
 ## Unreleased
 
+- **A tool call a local model writes as broken text no longer ends the turn** as if it were the answer: the model is
+  asked to make the call again.
+- **A picture made over one that was there can be put back** (`asset_restore`): the image generator and the cut-out now
+  keep the file they write over, and the agent is told that it replaced one.
+- **A command refused for one part of it says which**, and the agent runs the rest.
+- **A review changes nothing and points at the right lines**: asked to check or review, the agent reports and does not
+  fix; output without line numbers says so to the model.
+- **A GitLab merge request is reviewed with no `glab` and no token** when the project's `origin` has it.
+- **Lighter models and resized pictures**: the guides carry a tested script for a triangle budget, and a picture is never
+  enlarged to fit a limit.
+- **A 3D model's facts say whether it has a skeleton and which animations**, so that a walk asked of a model with no
+  skeleton is answered with what is missing. In a Unity project the agent is sent to the Unity guide.
+- **A 3D model's facts say whether its UVs overlap**, and a good unwrap is no longer refused for a bake. A model is turned
+  into another format by Blender's own importers, its axes kept.
+
 ## 1.0.16
 
 - **`kleene --resume <id>` continues that conversation**, and leaving kleene says the command that comes back to the

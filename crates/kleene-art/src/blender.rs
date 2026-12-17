@@ -104,6 +104,9 @@ pub struct Object {
     pub images: Vec<Texture>,
     /// Faces whose UVs leave the 0 to 1 square.
     pub uv_outside: u64,
+    /// How much of what its UVs cover two faces or more share (0 to 1); not measured when they leave the square.
+    #[serde(default)]
+    pub uv_overlap: Option<f64>,
     pub materials: Vec<String>,
 }
 
@@ -128,6 +131,9 @@ impl Object {
 pub struct Facts {
     pub blender: String,
     pub objects: Vec<Object>,
+    /// How much of what the UVs of several objects cover two of them or more share (0 to 1).
+    #[serde(default)]
+    pub uv_together: Option<f64>,
     /// Metres, of all of it.
     pub size: [f64; 3],
     /// Its lowest corner.
@@ -199,8 +205,16 @@ impl Facts {
             if o.transformed() {
                 faults.push("scale or rotation not applied".into());
             }
+            // (Said for a good unwrap too: a model that checked it itself with a Blender operator saw every face of a
+            // good one overlap, and refused the bake.)
+            let unwrap = match o.uv_overlap {
+                Some(shared) if o.uv && shared < 0.005 => "; UVs inside 0-1, not overlapping".into(),
+                Some(shared) if o.uv => format!("; UVs overlap on {:.0}% of what they cover", shared * 100.0),
+                None if o.uv && o.uv_outside == 0 => "; UV overlap not measured".into(),
+                _ => String::new(),
+            };
             lines.push(format!(
-                "- {}: {} x {} x {} mm, {} triangles{}{}; {}",
+                "- {}: {} x {} x {} mm, {} triangles{}{}; {}{unwrap}",
                 o.name,
                 mm(o.size[0]),
                 mm(o.size[1]),
@@ -209,6 +223,13 @@ impl Facts {
                 if o.ngons > 0 { format!(", {} n-gons", o.ngons) } else { String::new() },
                 if o.materials.is_empty() { String::new() } else { format!(", materials {}", o.materials.join(", ")) },
                 if faults.is_empty() { "a clean closed surface".into() } else { faults.join("; ") }
+            ));
+        }
+        if let Some(shared) = self.uv_together.filter(|shared| *shared >= 0.005) {
+            lines.push(format!(
+                "The UVs of its objects lie over each other on {:.0}% of what they cover: maps baked into one picture \
+                 for all of them would be written over.",
+                shared * 100.0
             ));
         }
         lines.join("\n")
@@ -421,6 +442,7 @@ mod tests {
             faces: 6,
             quads: 6,
             uv_outside: 0,
+            uv_overlap: Some(0.0),
             materials: vec![],
         }
     }
@@ -454,6 +476,7 @@ mod tests {
         let facts = Facts {
             blender: "5.1".into(),
             objects: vec![clean, holed],
+            uv_together: None,
             size: [1.2, 0.8, 0.6],
             low: [-0.6, -0.4, 0.0],
             triangles: 24,
@@ -461,10 +484,15 @@ mod tests {
         };
         let told = facts.told();
         assert!(told.starts_with("Size 1200.0 x 800.0 x 600.0 mm"), "{told}");
+        assert_eq!(told.matches("a clean closed surface; UVs inside 0-1, not overlapping").count(), 1, "{told}");
+        let stacked = Facts { objects: vec![Object { uv_overlap: Some(0.4), ..object() }], ..facts };
+        assert!(stacked.told().ends_with("UVs overlap on 40% of what they cover"), "{}", stacked.told());
         assert!(
             told.contains("a clean closed surface")
                 && told.contains("4 open edges (holes); no UVs; scale or rotation not applied")
         );
+        let apart = Facts { uv_together: Some(0.9), ..stacked };
+        assert!(apart.told().contains("lie over each other on 90%"), "{}", apart.told());
         assert!(is_model("a/Crate.GLB") && is_model("x.blend") && !is_model("x.png"));
         assert_eq!(said("a\n\nBlender quit\n"), "a");
     }
@@ -502,6 +530,23 @@ mod tests {
         let found = facts(&tmp.path().join("crate.glb"), wait, &go).unwrap();
         assert!(found.size.iter().zip([1.2, 0.8, 0.6]).all(|(a, b)| (a - b).abs() < 1e-4), "{found:?}");
         assert!(found.low[2].abs() < 1e-4 && found.triangles == 12 && found.objects[0].closed(), "{found:?}");
+        assert!(found.objects[0].uv_overlap.unwrap() < 0.005, "{found:?}");
+        let two = "import bpy\nbpy.ops.wm.read_factory_settings(use_empty=True)\nbpy.ops.mesh.primitive_cube_add(size=1)\nbpy.ops.mesh.primitive_cube_add(size=1, location=(3,0,0))\nbpy.ops.object.select_all(action='SELECT')\nbpy.ops.object.join()\nbpy.ops.export_scene.gltf(filepath='two.glb')\n";
+        std::fs::write(tmp.path().join("two.py"), two).unwrap();
+        script(tmp.path(), &tmp.path().join("two.py"), None, &[], wait, &go).unwrap();
+        let stacked = facts(&tmp.path().join("two.glb"), wait, &go).unwrap();
+        assert!(stacked.objects[0].uv_overlap.unwrap() > 0.99, "{stacked:?}");
+        // (The same cube twice in one place is one surface once its vertices are joined, and two unwraps.)
+        std::fs::write(tmp.path().join("two.py"), two.replace("location=(3,0,0)", "location=(0,0,0)")).unwrap();
+        script(tmp.path(), &tmp.path().join("two.py"), None, &[], wait, &go).unwrap();
+        let twice = facts(&tmp.path().join("two.glb"), wait, &go).unwrap();
+        assert!(twice.objects[0].uv_overlap.unwrap() > 0.99, "{twice:?}");
+        // (Two objects, each unwrapped well, in the same place of the square.)
+        std::fs::write(tmp.path().join("two.py"), two.replace("bpy.ops.object.join()\n", "")).unwrap();
+        script(tmp.path(), &tmp.path().join("two.py"), None, &[], wait, &go).unwrap();
+        let pair = facts(&tmp.path().join("two.glb"), wait, &go).unwrap();
+        assert!(pair.objects.iter().all(|o| o.uv_overlap.unwrap() < 0.005), "{pair:?}");
+        assert!(pair.uv_together.unwrap() > 0.99, "{pair:?}");
         let seen = views(&tmp.path().join("crate.glb"), &["front", "top"], 128, wait, &go).unwrap();
         assert_eq!(seen.len(), 2);
         // The crate is lighter than the ground it is shown on, in the middle of the picture.

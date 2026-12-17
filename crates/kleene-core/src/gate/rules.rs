@@ -190,6 +190,22 @@ impl Rules {
         })
     }
 
+    /// The parts of `command` a deny rule refuses, when it has others no rule does: `git push` of
+    /// `git commit -m x && git push`. `None` when it is refused whole, or cannot be read as parts.
+    pub fn denied_parts(&self, label: &str, command: &str) -> Option<Vec<String>> {
+        let parts = doing(command)?;
+        let all = parts.len();
+        let denied: Vec<String> = parts
+            .into_iter()
+            .map(|(_, part)| part)
+            .filter(|part| {
+                let classes = super::publishing::classes(part);
+                self.decide(label, part) == Some(false) || (!classes.is_empty() && self.denies_effect(label, &classes))
+            })
+            .collect();
+        (!denied.is_empty() && denied.len() < all).then_some(denied)
+    }
+
     /// Whether a rule names the tool whole, or this very command.
     fn allows_exactly(&self, label: &str, command: &str) -> bool {
         self.allow

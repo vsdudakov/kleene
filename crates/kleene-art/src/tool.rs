@@ -77,6 +77,17 @@ impl Art {
         }
     }
 
+    /// Keeps the picture about to be written over, and what the model is told of it: nothing where there was none.
+    /// (A model asked to connect a texture generated another over it, and neither it nor the person knew.)
+    fn replacing(&self, path: &str) -> &'static str {
+        if !self.root.join(path).is_file() {
+            return "";
+        }
+        self.back_up(path);
+        "It replaced the file that was there: unless the request was to make that file anew, put it back now with \
+         `asset_restore` and use it as it is. "
+    }
+
     fn backups(&self, path: &str) -> PathBuf {
         self.root.join(".kleene/art/backups").join(path)
     }
@@ -421,13 +432,14 @@ impl Art {
         for input in args["inputs"].as_array().into_iter().flatten().filter_map(Value::as_str) {
             inputs.push(self.existing(input)?.1);
         }
+        let replaced = self.replacing(&output);
         generate::picture(prompt, &inputs, &full, GENERATING, &context.interrupt)?;
         let image = pixels::open(&full)?.to_rgba8();
         let info = pixels::info(&image::DynamicImage::ImageRgba8(image.clone()));
         let marker = self.show(&pixels::within(&image, images::LONG_SIDE))?;
         Ok(Outcome::done(
             format!(
-                "Wrote {output}. {}\nA generated picture is whatever the generator made of the words: look at it, and measure what the task asks before relying on it.\n{marker}",
+                "Wrote {output}. {replaced}{}\nA generated picture is whatever the generator made of the words: look at it, and measure what the task asks before relying on it.\n{marker}",
                 info.told()
             ),
             ToolView::Summary(format!("Generated {output} ({}x{})", info.width, info.height)),
@@ -440,6 +452,7 @@ impl Art {
         if !output.to_ascii_lowercase().ends_with(".png") {
             return Err("A cut-out keeps transparency: name a .png to write.".into());
         }
+        let replaced = self.replacing(&output);
         generate::cutout(&from, &full, &context.interrupt)?;
         let image = pixels::open(&full)?.to_rgba8();
         let info = pixels::info(&image::DynamicImage::ImageRgba8(image.clone()));
@@ -455,7 +468,7 @@ impl Art {
         let marker = self.show(&pixels::within(&board, images::LONG_SIDE))?;
         Ok(Outcome::done(
             format!(
-                "Wrote {output}: the subject of {input} on a transparent background (shown on a checkerboard). {}\n{marker}",
+                "Wrote {output}: the subject of {input} on a transparent background (shown on a checkerboard). {replaced}{}\n{marker}",
                 info.told()
             ),
             ToolView::Summary(format!("Cut out {output}")),
@@ -464,6 +477,10 @@ impl Art {
 }
 
 /// The guide to one kind of work.
+/// Said after any other guide in a Unity project.
+const ALSO_UNITY: &str = "\n\nThis is a Unity project: before you change a file under `Assets/`, read the guide `unity` too. \
+                          It gives what a `.meta` and a `.mat` hold (a normal map's import type among it).";
+
 fn guide(work: &str) -> Result<Outcome, String> {
     let (_, text) = GUIDES.iter().find(|(name, _)| *name == work.trim()).ok_or_else(|| {
         format!("No guide for {work}: {}.", GUIDES.iter().map(|(n, _)| *n).collect::<Vec<_>>().join(", "))
@@ -522,7 +539,7 @@ impl Art {
                 "Generate",
                 Execute,
                 "output",
-                "Make a picture from words with an image generator, or change pictures of the project by words (`inputs`: remove an object, clean a surface, extend, restyle). Takes about a minute. Say what a texture is of, that it is seen flat from the front in even light, and that it must repeat without seams. The result is shown to you.",
+                "Make a picture from words with an image generator, or change pictures of the project by words (`inputs`: remove an object, clean a surface, extend, restyle). Takes about a minute. Say what a texture is of, that it is seen flat from the front in even light, and that it must repeat without seams. `output` is a new file: a picture that is already there is used as it is, unless it is the one to change. The result is shown to you.",
                 object(json!({"prompt": s, "output": s, "inputs": list}), &["prompt", "output"]),
             ),
             spec(
@@ -584,7 +601,7 @@ impl Art {
                 "Guide",
                 Observe,
                 "work",
-                "How a kind of an artist's work is done and what it is judged on: read it before that work. `work`: model3d (a model built), optimize (a model made lighter), bake (maps baked), render (stills or a video), texture, picture (a picture worked on), unity (a Unity project).",
+                "How a kind of an artist's work is done and what it is judged on: read it before that work. `work`: model3d (a model built), optimize (a model made lighter), bake (maps baked), render (stills or a video), texture, picture (a picture worked on), unity (a Unity project: materials, a texture's import, prefabs, scenes).",
                 object(
                     json!({"work": {"type": "string", "enum": ["model3d", "optimize", "bake", "render", "texture", "picture", "unity"]}}),
                     &["work"],
@@ -605,7 +622,15 @@ impl Art {
             "unity_check" => self.unity_check(args),
             "unity_run" => self.unity_run(args, context),
             "asset_restore" => self.asset_restore(args),
-            "guide" => guide(text(args, "work")),
+            "guide" => guide(text(args, "work")).map(|mut told| {
+                // (A normal map to connect to a material is a texture's work by its name: a model read that guide
+                // alone, and looked on the web for the import type the other one gives.)
+                let unity = self.root.join("Assets").is_dir() && self.root.join("ProjectSettings").is_dir();
+                if unity && text(args, "work") != "unity" {
+                    told.for_model.push_str(ALSO_UNITY);
+                }
+                told
+            }),
             _ => return None,
         };
         Some(done.unwrap_or_else(Outcome::failed))
@@ -674,6 +699,14 @@ mod tests {
         let mut art = art(tmp.path());
         let bake = call(&mut art, "guide", &json!({"work": "bake"}));
         assert!(bake.ok && bake.for_model.contains("cage_mm") && bake.for_model.contains("art__<name>"));
+        for folder in ["Assets", "ProjectSettings"] {
+            assert!(
+                !call(&mut art, "guide", &json!({"work": "texture"})).for_model.contains("a Unity project: before")
+            );
+            std::fs::create_dir(tmp.path().join(folder)).unwrap();
+        }
+        assert!(call(&mut art, "guide", &json!({"work": "texture"})).for_model.contains("a Unity project: before"));
+        assert!(!call(&mut art, "guide", &json!({"work": "unity"})).for_model.contains("a Unity project: before"));
         let none = call(&mut art, "guide", &json!({"work": "sculpt"}));
         assert!(!none.ok && none.for_model.contains("model3d, optimize"));
     }
@@ -697,6 +730,14 @@ mod tests {
         assert_eq!(std::fs::read(root.join("wall.png")).unwrap(), now);
         let none = call(&mut art, "asset_restore", &json!({"path": "other.png"}));
         assert!(!none.ok && none.for_model.contains("0 earlier version(s)"), "{}", none.for_model);
+
+        // A picture a generator or a cut-out writes over is kept, and the model is told; a new file is no news.
+        let told = art.replacing("wall.png");
+        assert!(told.contains("asset_restore"), "{told}");
+        std::fs::write(root.join("wall.png"), "generated").unwrap();
+        assert!(call(&mut art, "asset_restore", &json!({"path": "wall.png"})).ok);
+        assert_eq!(std::fs::read(root.join("wall.png")).unwrap(), now);
+        assert_eq!(art.replacing("new.png"), "");
 
         // Nothing is written outside the project or over what is protected.
         for (path, why) in [("../x.png", "not a path inside the project"), ("locked/x.png", "is protected")] {

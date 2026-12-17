@@ -27,7 +27,7 @@ use crate::frontend::Frontend;
 use crate::gate::{Permissions, TurnGate};
 use crate::hooks;
 use crate::interrupt::Interrupt;
-use crate::model::{Delta, Effort, Model, ModelError, Reply, Request};
+use crate::model::{Delta, Effort, Model, ModelError, Reply, Request, repair};
 use crate::tools::{Place, Toolbox, View, plan};
 use crate::trouble::Trouble;
 use serde_json::Value;
@@ -47,6 +47,12 @@ const CUT_UNSAID: &str = "(Your reply was cut off at the token limit while you w
 const CUT_CALL: &str = "Not run: your reply was cut off at the token limit inside this call's arguments, and they are \
                         not kept. Make the call again with shorter ones: a long file goes in parts, the first with \
                         `write`, each next one with `edit`.";
+/// This many replies that are a call written as text, one after another, and the next one is taken for the answer.
+const MOST_WRITTEN: u32 = 2;
+/// What the model is told of a call it wrote as text. (A local model did, two calls run together in one broken
+/// object, and the turn ended with that for its answer. It is not guessed at: the model makes the call itself.)
+const WRITTEN_CALL: &str = "(Your reply was a tool call written as text: nothing was run, and the person did not see it. \
+                            Make the call through the tools, one call for each tool. If it was your answer, say it in words.)";
 /// What the model is told of a message that came while it worked. (It reads it after the call it was sent during,
 /// which may have taken minutes: the result above it is no reason to let the person wait on.)
 const MEANWHILE: &str = "(This came while you worked. Your next reply begins with your answer to it, in words; when work \
@@ -191,6 +197,10 @@ impl Agent {
                 }
                 return (Status::Stopped, Some(Stop::Cancelled), Some("The person stopped it.".into()));
             }
+            if turn.wrote_call {
+                conversation.push_user(WRITTEN_CALL);
+                continue;
+            }
             let cut_calls = reply.drop_cut_arguments();
             let cut = !cut_calls.is_empty() || (reply.cut_off() && reply.tool_calls.is_empty());
             // (A reply of nothing is no message: an endpoint may refuse the conversation for it.)
@@ -317,6 +327,11 @@ impl Agent {
         if !reply.reasoning.trim().is_empty() {
             frontend.emit(Event::Thought { text: reply.reasoning.clone(), seconds: ms as f64 / 1000.0 });
         }
+        turn.wrote_call = turn.written < MOST_WRITTEN && turn.unfinished.is_empty() && self.wrote_call(&reply);
+        turn.written = if turn.wrote_call { turn.written + 1 } else { 0 };
+        if turn.wrote_call {
+            return Ok(reply);
+        }
         // (An answer cut off waits for its end: the person reads it whole, its tables and code unbroken.)
         if reply.cut_off() && reply.tool_calls.is_empty() {
             turn.unfinished.push_str(&reply.content);
@@ -324,6 +339,17 @@ impl Agent {
             turn.say(&reply.content, frontend);
         }
         Ok(reply)
+    }
+
+    /// Whether a reply is a broken tool call written as text in place of one made. (One that reads as JSON may be
+    /// the example of a call the person asked for: it is shown.)
+    fn wrote_call(&self, reply: &Reply) -> bool {
+        let names: Vec<String> = self.tools.specs().into_iter().map(|spec| spec.name).collect();
+        reply.tool_calls.is_empty()
+            && !reply.interrupted
+            && !reply.cut_off()
+            && !repair::reads_as_json(&reply.content)
+            && repair::looks_like_call(&reply.content, &names)
     }
 
     /// One tool call: what the model is told of it.
@@ -421,6 +447,9 @@ struct Turn {
     answer: String,
     /// The answer so far, where it was cut off at the token limit and its end is still to come.
     unfinished: String,
+    /// Whether the last reply was a call written as text, and how many were, one after another.
+    wrote_call: bool,
+    written: u32,
     /// Replies cut off one after another.
     cuts: u32,
     /// The calls made since the task list, with items still open, was last kept; none without such a list.
@@ -441,6 +470,8 @@ impl Turn {
             changed: Vec::new(),
             recent: Vec::new(),
             stumbled: false,
+            wrote_call: false,
+            written: 0,
             trouble: Trouble::default(),
             listed: None,
             answer: String::new(),
@@ -1022,6 +1053,41 @@ mod tests {
             let events = person.events.lock().unwrap();
             let said = events.iter().filter(|e| matches!(e, Event::Answer { text } if text == answer)).count();
             assert_eq!(said, usize::from(!answer.is_empty()), "what there is of it is shown once");
+        }
+    }
+
+    #[test]
+    fn a_call_written_as_text_is_no_answer_and_the_model_makes_it_again() {
+        let broken = r#"{"name":"shell","args":{"command":"ls && read<|tool|>{"name":"read","args":{"path":"a.txt"}}"#;
+        let tmp = tempfile::tempdir().unwrap();
+        let person = Person { mode: Mode::Auto, answer: Answer::Yes, events: M::new(Vec::new()) };
+        let write = calls(&[("write", serde_json::json!({"path": "a.txt", "content": "hi"}))]);
+        let mut conversation = Conversation::new("s");
+        let result =
+            agent(tmp.path(), vec![words(broken), write, words("Done.")]).turn(&mut conversation, "go", &person);
+        assert_eq!((result.status, result.answer.as_str()), (Status::Done, "Done."));
+        assert!(tmp.path().join("a.txt").exists());
+        assert!(!conversation.messages().iter().any(|m| m["content"] == broken));
+        let shown = |text: &str| {
+            person.events.lock().unwrap().iter().filter(|e| matches!(e, Event::Answer { text: t } if t == text)).count()
+        };
+        assert_eq!((shown(broken), shown("Done.")), (0, 1));
+        // (Again and again: taken for the answer in the end, not asked forever.)
+        let result = agent(tmp.path(), (0..9).map(|_| words(broken)).collect::<Vec<_>>()).turn(
+            &mut Conversation::new("s"),
+            "go",
+            &person,
+        );
+        assert_eq!((result.status, result.stats.model_calls), (Status::Done, MOST_WRITTEN + 1));
+        assert_eq!(shown(broken), 1);
+        // (JSON the person asked for is an answer, a word in it that is a tool's name or not.)
+        for data in [
+            r#"{"name": "demo", "mode": "read"}"#,
+            r#"{"name": "shell", "version": "0.2"}"#,
+            "```json\n{\"name\": \"shell\", \"args\": {\"command\": \"ls\"}}\n```",
+        ] {
+            let result = agent(tmp.path(), vec![words(data)]).turn(&mut Conversation::new("s"), "go", &person);
+            assert_eq!((result.answer.as_str(), result.stats.model_calls), (data, 1));
         }
     }
 }

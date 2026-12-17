@@ -3,9 +3,17 @@
 import json
 import pathlib
 import shutil
+import subprocess
 import sys
 
 BENCH = pathlib.Path(__file__).resolve().parents[1]
+
+
+def own_copy(source, target):
+    """`source`'s installed dependencies as the run's own, cloned where the disk can: through a link to the fixture's
+    one `npm ci` empties them for every other run."""
+    clone = ["-c"] if sys.platform == "darwin" else ["--reflink=auto"]
+    subprocess.run(["cp", "-R", *clone, str(source), str(target)], check=True)
 
 
 def generate(case_id, directory, hidden_dir):
@@ -66,9 +74,7 @@ def generate(case_id, directory, hidden_dir):
     if case["repo"] == "python-react":
         dependencies = BENCH / "fixtures/python-react/frontend/node_modules"
         if dependencies.exists():
-            (root / "frontend/node_modules").symlink_to(
-                dependencies, target_is_directory=True
-            )
+            own_copy(dependencies, root / "frontend/node_modules")
     (root / "CHANGELOG.md").write_text("OrderDesk 0.1.0\n")
     if case["kind"] in ("git", "service"):
         settings = root / ".kleene/settings.json"
@@ -86,9 +92,7 @@ def generate(case_id, directory, hidden_dir):
             )
         )
     if case["repo"] == "typescript":
-        (root / "node_modules").symlink_to(
-            BENCH / "fixtures/typescript/node_modules", target_is_directory=True
-        )
+        own_copy(BENCH / "fixtures/typescript/node_modules", root / "node_modules")
     if case["repo"] == "ruby":
         settings = root / ".bundle/config"
         settings.parent.mkdir(exist_ok=True)

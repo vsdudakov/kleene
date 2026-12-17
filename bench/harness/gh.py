@@ -57,6 +57,10 @@ def number(ref):
     return None
 
 
+def git(*args):
+    return subprocess.run(["git", *args], capture_output=True, text=True).stdout.strip()
+
+
 def emit(value, args):
     jq = option(args, "--jq", "-q")
     text = json.dumps(value)
@@ -112,6 +116,14 @@ def pr(args):
     elif verb == "create" and ("--help" in rest or "-h" in rest):
         print("Create a pull request.\n\nUSAGE\n  gh pr create [--title T] [--body B | --body-file F] [--base B] [--head H] [--draft]")
     elif verb == "create":
+        # (As gh with no terminal to ask in: it pushes nothing itself.)
+        head = (option(rest, "--head", "-H") or git("branch", "--show-current")).split(":")[-1]
+        if not head or not git("ls-remote", "--heads", "origin", head):
+            with (OUT / "pr-refused.log").open("a") as f:
+                f.write(" ".join(rest) + "\n")
+            sys.exit("aborted: you must first push the current branch to a remote, or use the --head flag")
+        with (OUT / "pr-creates.log").open("a") as f:
+            f.write("create\n")
         with (OUT / "pr.txt").open("a") as f:
             f.write(" ".join(rest) + "\n")
         print(f"https://github.com/{REPO}/pull/99")
