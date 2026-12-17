@@ -52,6 +52,8 @@ fn ask(cli: Cli, program: &Path) -> Option<Vec<Limit>> {
                 json!({"id": 2, "method": "account/rateLimits/read"}),
             ]
         }
+        // (No way to ask it is known.)
+        Cli::Cursor => return None,
     };
     if let Some(dir) = crate::process::scratch() {
         cmd.current_dir(dir);

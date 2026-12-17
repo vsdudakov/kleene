@@ -1997,12 +1997,12 @@ fn track(ui: &mut AgentUi, e: &Event) {
     }
 }
 
-/// The agents installed on this computer (`claude`, `codex`): the programs of those names on `PATH` (on Windows,
-/// as `.exe` or the `.cmd` npm installs).
+/// The agents installed on this computer (`claude`, `codex`, `cursor-agent`): the programs of those names on `PATH`
+/// (on Windows, as `.exe` or the `.cmd` npm installs).
 pub(super) fn on_this_computer() -> Vec<&'static str> {
     let path = std::env::var_os("PATH").unwrap_or_default();
     let names = |name: &str| [name.to_string(), format!("{name}.exe"), format!("{name}.cmd")];
-    ["claude", "codex"]
+    ["claude", "codex", "cursor-agent"]
         .into_iter()
         .filter(|name| std::env::split_paths(&path).any(|dir| names(name).iter().any(|n| dir.join(n).is_file())))
         .collect()
@@ -2023,7 +2023,9 @@ pub(super) fn known(model: &str, base_url: &str) -> picker::Known {
 /// What to do when the model's server cannot be reached and an agent is installed: the command that
 /// switches to it. Nothing when none is.
 fn agents_hint(installed: &[&str]) -> Option<String> {
-    let commands: Vec<String> = installed.iter().map(|name| format!("/model {name}")).collect();
+    // (Cursor's program is `cursor-agent`, its models `cursor`.)
+    let commands: Vec<String> =
+        installed.iter().map(|name| format!("/model {}", name.trim_end_matches("-agent"))).collect();
     (!commands.is_empty())
         .then(|| format!(" Or work without a server, with an agent on this computer: {}.", commands.join(" or ")))
 }
@@ -2037,6 +2039,7 @@ mod tests {
             " Or work without a server, with an agent on this computer: /model claude or /model codex."
         );
         assert!(super::agents_hint(&["codex"]).unwrap().ends_with(": /model codex."));
+        assert!(super::agents_hint(&["cursor-agent"]).unwrap().ends_with(": /model cursor."));
         assert!(super::agents_hint(&[]).is_none());
     }
 

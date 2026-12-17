@@ -189,11 +189,28 @@ impl Chat {
 
     /// One turn of the main agent on the person's message.
     pub fn say(&mut self, text: &str) -> TurnResult {
+        self.turn_on(text, None)
+    }
+
+    /// One turn on a message typed while the turn before worked, which it ended without reading (or was stopped
+    /// for, by Ctrl+X Ctrl+S): the person sent it a while ago and saw nothing come of it, so a word to them comes
+    /// first.
+    pub fn say_meanwhile(&mut self, text: &str) -> TurnResult {
+        const MEANWHILE: &str = "(This came while you worked on the turn before, and waited for it to end. Begin \
+                                 your reply with a short word to the person on it: that you take it, and what you \
+                                 will do; then do it in that same reply.)";
+        self.turn_on(text, Some(MEANWHILE))
+    }
+
+    fn turn_on(&mut self, text: &str, note: Option<&str>) -> TurnResult {
         // (The stop made ready when the last turn ended: the person may have raised it already, before this one began.)
         self.agent.place.interrupt = self.stop.lock().unwrap_or_else(PoisonError::into_inner).clone();
         let messages = self.conversation.messages().len();
         // (An agent of the person's own named with @ is to be given the work, as in Claude Code.)
-        let words = crate::subagents::noted(self.agents.kinds(), text);
+        let mut words = crate::subagents::noted(self.agents.kinds(), text);
+        if let Some(note) = note {
+            words.push_str(&format!("\n\n{note}"));
+        }
         let result = self.agent.turn(&mut self.conversation, &words, self.frontend.as_ref());
         self.ready();
         let touched = self.agent.tools.touched.take();

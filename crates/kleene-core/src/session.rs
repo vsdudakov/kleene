@@ -130,13 +130,14 @@ fn run(mut chat: Chat, channel: &Channel, queue: &Receiver<Command>) {
     channel.emit(chat.settings());
     let mut next: VecDeque<String> = VecDeque::new();
     loop {
-        let command = match next.pop_front() {
-            Some(text) => Command::Say { text },
-            None => match queue.recv() {
-                Ok(command) => command,
-                Err(_) => return,
-            },
-        };
+        // (What was typed while the turn before worked, and not read by it: the next turn, answered first.)
+        if let Some(text) = next.pop_front() {
+            channel.busy.store(true, Ordering::SeqCst);
+            chat.say_meanwhile(&text);
+            channel.turn_over(&mut next, &chat);
+            continue;
+        }
+        let Ok(command) = queue.recv() else { return };
         match command {
             Command::Say { text } => {
                 channel.busy.store(true, Ordering::SeqCst);
@@ -486,6 +487,21 @@ mod tests {
         assert_eq!(stops.collect::<Vec<_>>(), [Some(crate::events::Stop::Cancelled)]);
         assert!(seen.contains(&Event::Heard { text: "and this".into() }), "{seen:?}");
         assert!(!seen.iter().any(|e| matches!(e, Event::Unsent { .. })), "{seen:?}");
+        // (The model is told it waited: its reply begins with a word to the person, not with the work alone. It is
+        // told as it is asked, just after it started.)
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        silent.set_nonblocking(true).unwrap();
+        let mut asked = String::new();
+        while let Ok((mut connection, _)) = silent.accept() {
+            connection.set_nonblocking(false).unwrap();
+            connection.set_read_timeout(Some(std::time::Duration::from_millis(500))).unwrap();
+            let mut buf = [0u8; 8192];
+            while let Ok(n @ 1..) = std::io::Read::read(&mut connection, &mut buf) {
+                asked.push_str(&String::from_utf8_lossy(&buf[..n]));
+            }
+        }
+        let meanwhile = asked.matches("came while you worked on the turn before").count();
+        assert_eq!(meanwhile, 1, "{asked}");
         send(Command::Shutdown);
     }
 

@@ -5,6 +5,7 @@
 //! the harness and held open until the harness gives its result, which goes
 //! back to the agent as the tool's own: the agent goes on in the same turn.
 
+use crate::model::images;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
@@ -44,6 +45,7 @@ pub struct Held {
     pub name: String,
     pub arguments: Value,
     answer: mpsc::Sender<String>,
+    expired: Arc<AtomicBool>,
 }
 
 impl Held {
@@ -51,20 +53,37 @@ impl Held {
     pub fn answer(self, result: String) {
         let _ = self.answer.send(result);
     }
+
+    /// The agent was told to end its turn without the result: it waits no more ([`serve_held`]'s `patience`).
+    pub fn expired(&self) -> bool {
+        self.expired.load(Ordering::Relaxed)
+    }
 }
+
+/// What the agent is told of a call that outlasted its patience.
+const LATER: &str = "This call goes on in the harness, and its result comes to you in your next input. End your turn \
+now: say nothing and call nothing more.";
 
 /// `tools` as MCP has them: `{name, description, inputSchema}`.
 pub fn serve(tools: Vec<Value>) -> std::io::Result<Stub> {
     start(tools, None)
 }
 
-/// The tools of a session: each call comes out of the receiver, held, for the harness to run and answer.
-pub fn serve_held(tools: Vec<Value>) -> std::io::Result<(Stub, mpsc::Receiver<Held>)> {
+/// The tools of a session: each call comes out of the receiver, held, for the harness to run and answer. An agent
+/// that gives up on a call after a while of its own is told before then (`patience`) to end its turn, and the call
+/// is [`Held::expired`]. With `pictures`, the pictures a result names go with its text, as MCP's image blocks.
+pub fn serve_held(
+    tools: Vec<Value>,
+    patience: Option<Duration>,
+    pictures: bool,
+) -> std::io::Result<(Stub, mpsc::Receiver<Held>)> {
     let (calls, held) = mpsc::channel();
-    Ok((start(tools, Some(calls))?, held))
+    Ok((start(tools, Some((calls, patience, pictures)))?, held))
 }
 
-fn start(tools: Vec<Value>, calls: Option<mpsc::Sender<Held>>) -> std::io::Result<Stub> {
+type Calls = (mpsc::Sender<Held>, Option<Duration>, bool);
+
+fn start(tools: Vec<Value>, calls: Option<Calls>) -> std::io::Result<Stub> {
     let listener = TcpListener::bind(("127.0.0.1", 0))?;
     let port = listener.local_addr()?.port();
     let closed = Arc::new(AtomicBool::new(false));
@@ -85,12 +104,7 @@ fn start(tools: Vec<Value>, calls: Option<mpsc::Sender<Held>>) -> std::io::Resul
 }
 
 /// One connection, a request after another for as long as the agent keeps it.
-fn connection(
-    stream: TcpStream,
-    tools: &[Value],
-    closed: &AtomicBool,
-    calls: Option<&mpsc::Sender<Held>>,
-) -> std::io::Result<()> {
+fn connection(stream: TcpStream, tools: &[Value], closed: &AtomicBool, calls: Option<&Calls>) -> std::io::Result<()> {
     // (A session's agent waits on the harness between its calls, as long as the harness works.)
     stream.set_read_timeout(if calls.is_some() { None } else { Some(Duration::from_secs(30)) })?;
     let mut reader = BufReader::new(stream.try_clone()?);
@@ -148,23 +162,44 @@ fn respond(out: &mut TcpStream, status: &str, body: Option<&str>) -> std::io::Re
 }
 
 /// The answer to one JSON-RPC message; none to a notification.
-fn answer(message: &Value, tools: &[Value], calls: Option<&mpsc::Sender<Held>>) -> Option<Value> {
+fn answer(message: &Value, tools: &[Value], calls: Option<&Calls>) -> Option<Value> {
     let id = message.get("id")?.clone();
     let result = match message["method"].as_str().unwrap_or_default() {
-        "tools/call" if calls.is_some() => {
+        "tools/call" if let Some((calls, patience, pictures)) = calls => {
             let (answer, result) = mpsc::channel();
             let params = &message["params"];
+            let expired = Arc::new(AtomicBool::new(false));
             let held = Held {
                 name: params["name"].as_str().unwrap_or_default().to_string(),
                 arguments: if params["arguments"].is_null() { json!({}) } else { params["arguments"].clone() },
                 answer,
+                expired: Arc::clone(&expired),
             };
-            let sent = calls.is_some_and(|calls| calls.send(held).is_ok());
             // (A session the harness let go of answers nothing more: the call was not run.)
-            let text = if sent { result.recv().ok() } else { None };
-            let failed = text.is_none();
-            let text = text.unwrap_or_else(|| "Not run: the harness ended the session.".into());
-            json!({"content": [{"type": "text", "text": text}], "isError": failed})
+            let text = match (calls.send(held).is_ok(), patience) {
+                (false, _) => Err("Not run: the harness ended the session."),
+                (true, None) => result.recv().map_err(|_| "Not run: the harness ended the session."),
+                (true, Some(patience)) => match result.recv_timeout(*patience) {
+                    Ok(text) => Ok(text),
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        expired.store(true, Ordering::Relaxed);
+                        Ok(LATER.into())
+                    }
+                    Err(mpsc::RecvTimeoutError::Disconnected) => Err("Not run: the harness ended the session."),
+                },
+            };
+            let failed = text.is_err();
+            let text = text.unwrap_or_else(String::from);
+            let mut content = vec![json!({"type": "text", "text": text})];
+            if *pictures {
+                for path in images::shown(&text) {
+                    if let Ok(bytes) = std::fs::read(&path) {
+                        let (data, kind) = (images::base64(&bytes), images::media_type(&path));
+                        content.push(json!({"type": "image", "data": data, "mimeType": kind}));
+                    }
+                }
+            }
+            json!({"content": content, "isError": failed})
         }
         "initialize" => json!({
             "protocolVersion": message["params"]["protocolVersion"].as_str().unwrap_or("2025-06-18"),
@@ -220,7 +255,8 @@ mod tests {
 
     #[test]
     fn a_session_s_call_is_held_until_the_harness_answers_it() {
-        let (stub, calls) = serve_held(vec![json!({"name": "read", "inputSchema": {"type": "object"}})]).unwrap();
+        let tools = vec![json!({"name": "read", "inputSchema": {"type": "object"}})];
+        let (stub, calls) = serve_held(tools, None, false).unwrap();
         let port = stub.port();
         let asked = std::thread::spawn(move || {
             post(
@@ -236,5 +272,41 @@ mod tests {
         drop(calls);
         let gone = post(port, r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"read"}}"#);
         assert!(gone.contains("Not run") && gone.contains(r#""isError":true"#), "{gone}");
+    }
+
+    #[test]
+    fn a_call_that_outlasts_the_agent_s_patience_tells_it_to_end_its_turn() {
+        let tools = vec![json!({"name": "shell", "inputSchema": {"type": "object"}})];
+        let (stub, calls) = serve_held(tools, Some(Duration::from_millis(200)), false).unwrap();
+        let said = post(stub.port(), r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"shell"}}"#);
+        assert!(said.contains("End your turn now") && said.contains(r#""isError":false"#), "{said}");
+        assert!(calls.recv_timeout(Duration::from_secs(5)).unwrap().expired());
+    }
+
+    #[test]
+    fn a_picture_a_result_names_goes_with_it_as_an_image_block_where_pictures_are_asked() {
+        let tmp = tempfile::tempdir().unwrap();
+        let kept = tmp.path().join(".kleene/images");
+        std::fs::create_dir_all(&kept).unwrap();
+        let picture = kept.join(format!("{}.png", "d".repeat(24)));
+        std::fs::write(&picture, "Man").unwrap();
+        let result = format!("Looked at pic.png [[image:{}]]", picture.display());
+        let call = r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"read"}}"#;
+        for pictures in [true, false] {
+            let tools = vec![json!({"name": "read", "inputSchema": {"type": "object"}})];
+            let (stub, calls) = serve_held(tools, None, pictures).unwrap();
+            let port = stub.port();
+            let asked = std::thread::spawn(move || post(port, call));
+            calls.recv_timeout(Duration::from_secs(5)).unwrap().answer(result.clone());
+            let said = asked.join().unwrap();
+            let body: Value = serde_json::from_str(&said[said.find("\r\n\r\n").unwrap() + 4..]).unwrap();
+            let content = &body["result"]["content"];
+            assert_eq!(content[0]["text"], result.as_str());
+            if pictures {
+                assert_eq!(content[1], json!({"type": "image", "data": "TWFu", "mimeType": "image/png"}));
+            } else {
+                assert_eq!(content.as_array().unwrap().len(), 1, "{content}");
+            }
+        }
     }
 }

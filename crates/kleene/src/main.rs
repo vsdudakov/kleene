@@ -84,18 +84,20 @@ const EFFORTS: [&str; 8] = ["auto", "none", "minimal", "low", "medium", "high", 
     disable_version_flag = true
 )]
 struct Cli {
-    /// claude, claude:opus, codex, codex:<model>, or a model your endpoint serves
+    /// claude, claude:opus, codex, codex:<model>, cursor, cursor:<model>, or a model your endpoint serves
     // (The long help is an attribute, not a doc paragraph: rustdoc's backticks would show in the terminal.)
     #[arg(
         long,
         global = true,
         value_name = "MODEL",
         help_heading = "Model",
-        long_help = "claude, claude:opus, codex, codex:<model>, or a model your endpoint serves\n\n\
-                     claude and codex alone (or :auto) choose one of their models for each request; \
-                     claude:default and codex:default are the model the agent itself picks. \
-                     Used by the agent and every agent it starts; claude and codex run under your own login. \
-                     Unset: $KLEENE_MODEL, else codex."
+        long_help = "claude, claude:opus, codex, codex:<model>, cursor, cursor:<model>, or a model your endpoint \
+                     serves\n\n\
+                     claude, codex and cursor alone (or :auto) choose one of their models for each request; \
+                     claude:default, codex:default and cursor:default are the model the agent itself picks; \
+                     cursor:<model> is one of cursor-agent --list-models. \
+                     Used by the agent and every agent it starts; claude, codex and cursor run under your own \
+                     login. Unset: $KLEENE_MODEL, else codex."
     )]
     model: Option<String>,
     /// How hard the model thinks: auto, or none … max

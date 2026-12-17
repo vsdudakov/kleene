@@ -7,10 +7,11 @@
 //! process is ended: the engine runs the tool, as with any model, and asks
 //! again with the result in the transcript.
 //!
-//! A model is named `claude` or `codex`, with the agent's own model after a
-//! colon where one is wanted: `claude:opus`, `codex:gpt-5.2`; `claude:default` is the one the agent picks
-//! itself. (`claude` and `claude:auto` choose by the request: [`super::auto`].)
-//! Checked with Claude Code 2.1.346 and codex-cli 0.176.0.
+//! A model is named `claude`, `codex` or `cursor`, with the agent's own model after a
+//! colon where one is wanted: `claude:opus`, `codex:gpt-5.2`, `cursor:claude-opus-5-5-high`; `claude:default` is
+//! the one the agent picks itself (for Cursor, its own Auto). (`claude` and `claude:auto` choose by the request:
+//! [`super::auto`].) Cursor's agent has its own tools left out by `--allowed-tools`.
+//! Checked with Claude Code 2.1.346, codex-cli 0.176.0 and cursor-agent 2026.12.15-99da7c2.
 
 mod live;
 pub mod plan;
@@ -68,6 +69,7 @@ You have no other tools: no shell, no files and no web of your own. Never write 
 pub enum Cli {
     Claude,
     Codex,
+    Cursor,
 }
 
 impl Cli {
@@ -75,11 +77,12 @@ impl Cli {
         match self {
             Cli::Claude => "claude",
             Cli::Codex => "codex",
+            Cli::Cursor => "cursor-agent",
         }
     }
 }
 
-/// `claude`, `claude:<model>`, `codex`, `codex:<model>`; any other name is
+/// `claude`, `claude:<model>`, `codex`, `codex:<model>`, `cursor`, `cursor:<model>`; any other name is
 /// not an agent's (the endpoint's own model).
 pub fn parse(name: &str) -> Option<(Cli, Option<&str>)> {
     let (agent, model) = match name.split_once(':') {
@@ -89,6 +92,7 @@ pub fn parse(name: &str) -> Option<(Cli, Option<&str>)> {
     match agent.trim() {
         "claude" => Some((Cli::Claude, model)),
         "codex" => Some((Cli::Codex, model)),
+        "cursor" => Some((Cli::Cursor, model)),
         _ => None,
     }
 }
@@ -207,6 +211,23 @@ impl CliModel {
                 }
                 cmd.arg("-");
             }
+            Cli::Cursor => {
+                // (`--image <path>`, once for each: a headless option Cursor hides from `--help`, as `--allowed-tools`.
+                // Its own tool that would read a file is off.)
+                for picture in pictures.iter().flatten() {
+                    cmd.arg("--image").arg(picture);
+                }
+                // (Its own tools are off: `--allowed-tools` leaves it those of MCP servers. Its calls are refused
+                // without `--force` (a session's are held by kleene's server instead), after kleene has read them.
+                // Its settings are the empty folder's, with kleene's server alone (`.cursor/mcp.json`): none of the
+                // person's hooks, plugins or MCP servers; the sign-in is kept apart from them.)
+                cmd.args(["-p", "--output-format", "stream-json", "--approve-mcps", "--trust"]);
+                cmd.args(["--allowed-tools", "mcp_tool_call"]);
+                cmd.env("CURSOR_CONFIG_DIR", dir);
+                if let Some(model) = &self.model {
+                    cmd.args(["--model", model]);
+                }
+            }
         }
         cmd.current_dir(dir).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         crate::process::own_group(&mut cmd);
@@ -320,6 +341,48 @@ fn claude_input(pieces: &[String], pictures: &[Vec<std::path::PathBuf>]) -> Stri
         + "\n"
 }
 
+/// The transcript as Cursor's agent is given it: text alone, the system prompt in it (`--system-prompt` is for
+/// Cursor's own people), the tools with their arguments, and the form an answer must have, where one must.
+fn cursor_input(system: &str, tools: &Value, pieces: &[String], schema: Option<(&str, &Value)>) -> String {
+    // (Cursor shows its model an MCP server's tools by name alone, their schemas kept on disk for a tool of its
+    // own to read: without them it guessed `{"names": ["art"]}` for `load_tools`.)
+    let listed: Vec<String> = mcp_tools(tools)
+        .iter()
+        .map(|t| {
+            format!(
+                "- {}: {}\n  arguments: {}",
+                t["name"].as_str().unwrap_or_default(),
+                t["description"].as_str().unwrap_or_default(),
+                t["inputSchema"]
+            )
+        })
+        .collect();
+    let tools = if listed.is_empty() {
+        String::new()
+    } else {
+        // (Its own tools are refused unseen, and a model that tried them took the server for gone.)
+        format!(
+            "<system>\nYour own tools (Shell, Read, Grep, Edit and the rest) are turned off here, and fail: reach \
+             every tool through MCP (CallDynamicTool), on the server `{SERVER}`. Its tools, and the JSON schema of \
+             each one's arguments:\n{}\n</system>\n\n",
+            listed.join("\n")
+        )
+    };
+    let mut input = format!("<system>\n{system}\n</system>\n\n{tools}{}", pieces.join("\n\n"));
+    if let Some((_, schema)) = schema {
+        input.push_str(&format!("\n\n<system>\nThe JSON schema of your answer: {schema}\n</system>"));
+    }
+    input
+}
+
+/// kleene's server for Cursor's agent working in `dir`: in the folder's own `.cursor/mcp.json`, the only place
+/// besides `~/.cursor` it reads one from (not `$CURSOR_CONFIG_DIR`, which keeps the person's away).
+fn cursor_servers(dir: &std::path::Path, port: u16) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir.join(".cursor"))?;
+    let servers = json!({"mcpServers": {SERVER: {"url": stub::url(port)}}});
+    std::fs::write(dir.join(".cursor").join("mcp.json"), servers.to_string())
+}
+
 /// The step's functions as MCP tools.
 fn mcp_tools(tools: &Value) -> Vec<Value> {
     tools
@@ -406,6 +469,9 @@ impl Model for CliModel {
         if let (Cli::Codex, Some((_, schema))) = (self.cli, request.schema) {
             std::fs::write(dir.path().join("schema.json"), codex_schema(schema).to_string()).map_err(local)?;
         }
+        if let (Cli::Cursor, Some(stub)) = (self.cli, &offered) {
+            cursor_servers(dir.path(), stub.port()).map_err(local)?;
+        }
         let mut child = self
             .command(request, &system, offered.as_ref().map(stub::Stub::port), dir.path(), &pictures)
             .spawn()
@@ -414,6 +480,7 @@ impl Model for CliModel {
         let input = match self.cli {
             Cli::Claude => claude_input(&pieces, &pictures),
             Cli::Codex => pieces.join("\n\n"),
+            Cli::Cursor => cursor_input(&system, request.tools, &pieces, request.schema),
         };
         // (Written beside the reading: a long transcript does not fit a pipe.)
         let mut stdin = child.stdin.take();
@@ -446,6 +513,7 @@ impl Model for CliModel {
         let mut reading = match self.cli {
             Cli::Claude => Reading::Claude(Claude::default()),
             Cli::Codex => Reading::Codex(Codex::default()),
+            Cli::Cursor => Reading::Cursor(Cursor::default()),
         };
         let outcome = loop {
             if interrupt.is_raised() {
@@ -482,6 +550,14 @@ impl Model for CliModel {
             (Cli::Codex, Some(_)) => reply.content = codex_answer(&reply.content),
             (Cli::Claude, Some((_, schema))) if schema["type"] != "object" => {
                 reply.content = unwrapped(&reply.content).to_string();
+            }
+            // (It has no way to be held to the form: an answer in a fence of Markdown is taken out of it.)
+            (Cli::Cursor, Some(_)) => {
+                let text = reply.content.trim();
+                let fenced = text.strip_prefix("```").and_then(|t| t.strip_suffix("```"));
+                if let Some(inner) = fenced {
+                    reply.content = inner.trim_start_matches("json").trim().to_string();
+                }
             }
             _ => {}
         }
@@ -611,6 +687,7 @@ fn codex_answer(text: &str) -> String {
 enum Reading {
     Claude(Claude),
     Codex(Codex),
+    Cursor(Cursor),
 }
 
 impl Reading {
@@ -619,12 +696,13 @@ impl Reading {
         match self {
             Reading::Claude(c) => c.event(event, on),
             Reading::Codex(c) => c.event(event, on),
+            Reading::Cursor(c) => c.event(event, on),
         }
     }
 
     fn batch_over(&self) -> bool {
         match self {
-            Reading::Claude(_) => false,
+            Reading::Claude(_) | Reading::Cursor(_) => false,
             Reading::Codex(c) => c.quiet_since.is_some_and(|at| at.elapsed() >= BATCH_QUIET),
         }
     }
@@ -637,15 +715,109 @@ impl Reading {
         let last: String =
             said.lines().rev().take(6).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n");
         let why = if last.is_empty() { "it ended without an answer".to_string() } else { last };
-        ModelError::Stream(why.chars().take(800).collect())
+        let why = why.chars().take(800).collect();
+        match self {
+            // (Cursor's agent refuses a model the plan has not, "Cannot use this model: …", in what it says on its
+            // way out, before any answer: a refusal another model may not meet.)
+            Reading::Cursor(Cursor { reply }) if reply.content.is_empty() && reply.tool_calls.is_empty() => {
+                ModelError::Server(why)
+            }
+            _ => ModelError::Stream(why),
+        }
     }
 
     fn reply(self) -> Reply {
         match self {
             Reading::Claude(c) => c.reply,
             Reading::Codex(c) => c.reply,
+            Reading::Cursor(c) => c.reply,
         }
     }
+}
+
+/// `cursor-agent -p --output-format stream-json`: whole messages, and each call as it starts.
+#[derive(Default)]
+struct Cursor {
+    reply: Reply,
+}
+
+impl Cursor {
+    fn event(&mut self, m: &Value, on: &mut dyn FnMut(&Delta)) -> Result<bool, ModelError> {
+        match m["type"].as_str().unwrap_or_default() {
+            // (Every call is kleene's to answer: one of another server's name (`art`, `guide` for `art__guide`) or
+            // of Cursor's own tools would be refused by Cursor unseen, and the model would go on without it.)
+            "tool_call" if m["subtype"] == "started" => {
+                let Some((kind, call)) = m["tool_call"].as_object().and_then(|c| c.iter().next()) else {
+                    return Ok(false);
+                };
+                let (name, args) = match kind.as_str() {
+                    "mcpToolCall" => {
+                        let (server, tool) = (&call["args"]["serverIdentifier"], &call["args"]["toolName"]);
+                        let tool = tool.as_str().unwrap_or_default();
+                        let name = match server.as_str() {
+                            Some(server) if server != SERVER => format!("{server}__{tool}"),
+                            _ => tool.to_string(),
+                        };
+                        (name, &call["args"]["args"])
+                    }
+                    own => (snake(own.trim_end_matches("ToolCall")), &call["args"]),
+                };
+                on(&Delta::Tool(name.clone()));
+                let arguments = if args.is_object() { args.to_string() } else { "{}".into() };
+                let id = m["call_id"].as_str().unwrap_or_default().into();
+                self.reply.tool_calls.push(ToolCall { id, name, arguments });
+            }
+            "tool_call" => {}
+            // Its next model call began (to say its calls were refused): the answer was the calls.
+            _ if !self.reply.tool_calls.is_empty() => return Ok(true),
+            "assistant" => {
+                let text = text_of(&m["message"]["content"]);
+                // (Which model its Auto chose is said as a line of the answer's own, alone or before its text.)
+                let text = match text.strip_prefix("> Auto routed to ") {
+                    Some(rest) => rest.split_once("\n\n").map_or("", |(_, said)| said),
+                    None => &text,
+                };
+                if !text.is_empty() {
+                    self.reply.content.push_str(text);
+                    on(&Delta::Text(text.into()));
+                }
+            }
+            "thinking" if m["subtype"] == "delta" => {
+                let text = m["text"].as_str().unwrap_or_default();
+                self.reply.reasoning.push_str(text);
+                on(&Delta::Reasoning(text.into()));
+            }
+            "result" => {
+                if m["is_error"] == true || m["subtype"].as_str().is_some_and(|s| s != "success") {
+                    let why = m["result"].as_str().map_or_else(|| m["subtype"].to_string(), String::from);
+                    return Err(ModelError::Server(why));
+                }
+                let n = |key: &str| m["usage"][key].as_u64().unwrap_or(0);
+                let cached = n("cacheReadTokens");
+                self.reply.usage = Some(Usage {
+                    estimated: false,
+                    prompt: n("inputTokens") + cached + n("cacheWriteTokens"),
+                    completion: n("outputTokens"),
+                    cached: Some(cached),
+                });
+                return Ok(true);
+            }
+            _ => {}
+        }
+        Ok(false)
+    }
+}
+
+/// `readFile` as `read_file`: a tool of Cursor's own, by the name of its event.
+fn snake(name: &str) -> String {
+    let mut out = String::new();
+    for c in name.chars() {
+        if c.is_uppercase() {
+            out.push('_');
+        }
+        out.extend(c.to_lowercase());
+    }
+    out
 }
 
 /// `claude -p --output-format stream-json --include-partial-messages`.

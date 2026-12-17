@@ -497,7 +497,7 @@ pub struct Known {
     pub base_url: String,
     /// The key kept for an endpoint, if any (kleene's own rules: never another endpoint's).
     pub key_of: KeyOf,
-    /// The agents installed here: `claude`, `codex`.
+    /// The agents installed here: `claude`, `codex`, `cursor-agent`.
     pub installed: Vec<&'static str>,
 }
 
@@ -527,7 +527,7 @@ pub struct ModelPicker {
     problem: Option<String>,
 }
 
-const PROVIDERS: [&str; 3] = ["claude", "codex", "api"];
+const PROVIDERS: [&str; 4] = ["claude", "codex", "api", "cursor"];
 /// The models of an agent: the name, its label, and what it is.
 type Models = &'static [(&'static str, &'static str, &'static str)];
 const CLAUDE_MODELS: Models = &[
@@ -542,12 +542,21 @@ const CODEX_MODELS: Models = &[
     ("codex:auto", "Auto", "the model each request needs: Sol or Astra"),
     ("codex:default", "Default", "the model Codex picks"),
 ];
+/// (Any other of `cursor-agent --list-models` is named with `/model cursor:<model>`.)
+const CURSOR_MODELS: Models = &[
+    ("cursor:auto", "Auto", "the model each request needs: Claude, GPT or Gemini, light, medium or heavy"),
+    ("cursor:default", "Default", "the model Cursor's own Auto picks"),
+    ("cursor:claude-opus-5-5-high", "Claude Opus 5.5", "Anthropic's, for hard work"),
+    ("cursor:gpt-6.3-astra-high", "GPT-6.3 Astra", "OpenAI's, for hard work"),
+    ("cursor:gemini-4-neon-high", "Gemini 4 Neon", "Google's, for hard work"),
+];
 
 impl ModelPicker {
     pub fn new(known: Known, first: bool) -> ModelPicker {
         let provider = match kleene_core::model::cli::parse(&known.model) {
             Some((kleene_core::model::cli::Cli::Claude, _)) => 0,
             Some((kleene_core::model::cli::Cli::Codex, _)) => 1,
+            Some((kleene_core::model::cli::Cli::Cursor, _)) => 3,
             // (Nothing chosen yet: the first agent installed here, else an API.)
             None if known.model.is_empty() => {
                 ["claude", "codex"].iter().position(|a| known.installed.contains(a)).unwrap_or(2)
@@ -640,11 +649,13 @@ impl Ask for ModelPicker {
                     Choice::new("Claude", missing("claude", "Claude Code, with your Claude plan")),
                     Choice::new("Codex", missing("codex", "Codex, with your ChatGPT plan")),
                     Choice::new("OpenAI API", "OpenAI, or any server with its API · an API key"),
+                    Choice::new("Cursor", missing("cursor-agent", "Cursor's agent, with your Cursor plan")),
                 ];
                 if !self.known.model.is_empty() {
                     let current = match kleene_core::model::cli::parse(&self.known.model) {
                         Some((kleene_core::model::cli::Cli::Claude, _)) => 0,
                         Some((kleene_core::model::cli::Cli::Codex, _)) => 1,
+                        Some((kleene_core::model::cli::Cli::Cursor, _)) => 3,
                         None => 2,
                     };
                     card.choices[current].about =
@@ -655,6 +666,7 @@ impl Ask for ModelPicker {
             Step::Agent(agent, models) => {
                 (card.title, card.subtitle) = match *agent {
                     "claude" => ("Claude".into(), "Claude Code runs it, with your Claude plan".into()),
+                    "cursor" => ("Cursor".into(), "Cursor's agent runs it, with your Cursor plan".into()),
                     _ => ("Codex".into(), "Codex runs it, with your ChatGPT plan".into()),
                 };
                 card.choices = models.iter().map(|(_, label, about)| Choice::new(*label, *about)).collect();
@@ -733,7 +745,7 @@ impl Ask for ModelPicker {
                 }
                 let chosen = match (key.code, typed(&key)) {
                     (KeyCode::Enter, _) => self.selected,
-                    (_, Some(c @ '1'..='3')) => c as usize - '1' as usize,
+                    (_, Some(c @ '1'..='4')) => c as usize - '1' as usize,
                     (KeyCode::Esc, _) => return Outcome::Cancel,
                     _ => return Outcome::Stay,
                 };
@@ -761,6 +773,17 @@ impl Ask for ModelPicker {
                         let at = CODEX_MODELS.iter().position(|(m, ..)| *m == self.known.model).unwrap_or(0);
                         self.go(Step::Agent("codex", CODEX_MODELS), at);
                     }
+                    "cursor" if !self.installed("cursor-agent") => {
+                        self.problem = Some(
+                            "Cursor's agent is not installed: `curl https://cursor.com/install -fsS | bash`, then \
+                             `cursor-agent login`."
+                                .into(),
+                        );
+                    }
+                    "cursor" => {
+                        let at = CURSOR_MODELS.iter().position(|(m, ..)| *m == self.known.model).unwrap_or(0);
+                        self.go(Step::Agent("cursor", CURSOR_MODELS), at);
+                    }
                     _ => self.go(Step::Endpoint, 0),
                 }
                 Outcome::Stay
@@ -774,7 +797,8 @@ impl Ask for ModelPicker {
                     (KeyCode::Enter, _) => self.selected,
                     (_, Some(c @ '1'..='9')) if (c as usize - '1' as usize) < models.len() => c as usize - '1' as usize,
                     (KeyCode::Esc, _) => {
-                        self.go(Step::Provider, usize::from(agent == "codex"));
+                        let back = PROVIDERS.iter().position(|p| *p == agent).unwrap_or(0);
+                        self.go(Step::Provider, back);
                         return Outcome::Stay;
                     }
                     _ => return Outcome::Stay,
@@ -1024,6 +1048,18 @@ mod tests {
         assert_eq!(picker.key(press(KeyCode::Char('2'))), Outcome::Stay);
         assert!(picker.card().problem.unwrap().contains("npm install -g @openai/codex"));
         assert_eq!(picker.key(press(KeyCode::Esc)), Outcome::Cancel);
+        let mut picker = ModelPicker::new(known(vec![]), false);
+        assert_eq!(picker.key(press(KeyCode::Char('4'))), Outcome::Stay);
+        assert!(picker.card().problem.unwrap().contains("cursor.com/install"));
+        let mut picker = ModelPicker::new(known(vec!["cursor-agent"]), false);
+        assert_eq!(picker.key(press(KeyCode::Char('4'))), Outcome::Stay, "Cursor asks which of its models");
+        assert_eq!(picker.key(press(KeyCode::Esc)), Outcome::Stay);
+        assert_eq!(picker.card().selected, 3, "back on Cursor");
+        picker.key(press(KeyCode::Enter));
+        assert_eq!(
+            picker.key(press(KeyCode::Enter)),
+            Outcome::Done(Picked { model: "cursor:auto".into(), endpoint: None })
+        );
     }
 
     #[test]

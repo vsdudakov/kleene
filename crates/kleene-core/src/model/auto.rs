@@ -1,11 +1,12 @@
-//! `claude:auto` and `codex:auto`: the agent's model chosen by the request, one for a whole turn.
+//! `claude:auto`, `codex:auto` and `cursor:auto`: the agent's model chosen by the request, one for a whole turn.
 //!
 //! A quick model is asked one short question before the turn: how hard is this request? The turn is then the
 //! work of the model for that level. One model a turn, never one a step: Claude Code and Codex work through a
 //! turn in one process ([`super::cli`]), and another model would have to read the conversation anew.
 //!
-//! A model that refuses the call (the plan has none of it left, or never had it) is passed over for the next one,
-//! and left alone for a while.
+//! The models are in pools of like strength ([`Pools`]): light, medium, heavy. A model that refuses the call (the
+//! plan has none of it left, or never had it) is passed over for the next of its pool, then of a stronger one, and
+//! left alone for a while.
 //!
 //! A model that failed at the work ([`crate::trouble`]) gives way too, in the next turn: until that work is done, a
 //! request of its level or above goes to a stronger model than the one that failed last.
@@ -18,11 +19,39 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// The models shared out among [`LEVELS`], the weakest first; the weakest also judges the requests.
-const CLAUDE: [&str; 4] = ["claude:haiku", "claude:sonnet", "claude:opus", "claude:fable"];
+/// An agent's models in pools of like strength, the weakest pool first; the pool each of [`LEVELS`] is worked by;
+/// and the agent's own default, for when none of the names is served any more. A model that refuses gives way to
+/// the next of its pool, then of the stronger pools, then of the weaker. The first of the weakest pool that has not
+/// refused lately judges the requests.
+struct Pools {
+    models: &'static [&'static [&'static str]],
+    levels: [usize; 4],
+    default: &'static str,
+}
+
+const CLAUDE: Pools = Pools {
+    models: &[&["claude:haiku"], &["claude:sonnet"], &["claude:opus"], &["claude:fable"]],
+    levels: [0, 1, 2, 3],
+    default: "claude:default",
+};
 /// (The names are of Codex's catalog, `codex debug models`. Luna, the cheapest, is left out: asked where something is
 /// in the project it says "I'll look" and ends its turn there, one time in four at `low`, and at `medium` too.)
-const CODEX: [&str; 2] = ["codex:gpt-6.2-sol", "codex:gpt-6.3-astra"];
+const CODEX: Pools = Pools {
+    models: &[&["codex:gpt-6.2-sol"], &["codex:gpt-6.3-astra"]],
+    levels: [0, 0, 1, 1],
+    default: "codex:default",
+};
+/// (Of `cursor-agent --list-models`: a model of each provider in each pool, the effort in its name. Composer is left
+/// out: it wrote its calls as text of its answer, not as calls.)
+const CURSOR: Pools = Pools {
+    models: &[
+        &["cursor:claude-haiku-5-5-low", "cursor:gpt-6.2-sol-low", "cursor:gemini-3.8-flash-low"],
+        &["cursor:claude-sonnet-5-5-medium", "cursor:gpt-6.2-sol-medium", "cursor:gemini-4-neon-medium"],
+        &["cursor:claude-opus-5-5-high", "cursor:gpt-6.3-astra-high", "cursor:gemini-4-neon-high"],
+    ],
+    levels: [0, 1, 2, 2],
+    default: "cursor:default",
+};
 
 const LEVELS: [&str; 4] = ["small", "usual", "hard", "hardest"];
 /// What the effort `auto` is at each of them.
@@ -49,8 +78,12 @@ Between two levels, take the higher.";
 
 /// What the turns of one `…:auto` share: its models, those that refused lately, and the one that failed at the work.
 struct Ladder {
-    /// The models by strength, and last the agent's own default, for when none of the names is served any more.
+    /// The models by strength, pool by pool, and last the agent's own default.
     models: Vec<CliModel>,
+    /// The pool of each of them (the default's is past the last).
+    pool: Vec<usize>,
+    /// The pool each of [`LEVELS`] is worked by.
+    levels: [usize; 4],
     refused: Mutex<Vec<Option<Instant>>>,
     failed: Mutex<Option<Failure>>,
 }
@@ -67,9 +100,9 @@ struct Failure {
 }
 
 impl Ladder {
-    /// The place of the model whose own level this is.
+    /// The place of the first model of the pool whose own level this is.
     fn own(&self, level: usize) -> usize {
-        level * (self.models.len() - 1) / LEVELS.len()
+        self.pool.iter().position(|pool| *pool == self.levels[level]).unwrap_or(0)
     }
 
     /// The level to work at on a request judged `work`: that one, or where a model failed at this work, the first
@@ -80,10 +113,11 @@ impl Ladder {
         let Some(failure) = failed.as_ref().filter(|f| f.conversation == conversation && work >= f.work) else {
             return (work, None);
         };
-        let level = (work..LEVELS.len()).find(|level| self.own(*level) > failure.model).unwrap_or(LEVELS.len() - 1);
+        let failed = self.pool[failure.model];
+        let level = (work..LEVELS.len()).find(|level| self.levels[*level] > failed).unwrap_or(LEVELS.len() - 1);
         let next = self.order(level)[0];
         // (No stronger one, or it refused lately: nothing takes over.)
-        let over = level > work && next > failure.model && next < self.models.len() - 1;
+        let over = level > work && self.pool[next] > failed && next < self.models.len() - 1;
         let note = over.then(|| {
             let (next, before) = (self.models[next].name(), self.models[failure.model].name());
             format!("{next} takes over from {before}: {}.", failure.why)
@@ -91,7 +125,7 @@ impl Ladder {
         (level, note)
     }
 
-    /// The models to try for `level`, in order: its own, the stronger ones, the weaker ones, the agent's default;
+    /// The models to try for `level`, in order: its pool's, the stronger ones, the weaker ones, the agent's default;
     /// those that refused lately are left out, unless that leaves none.
     fn order(&self, level: usize) -> Vec<usize> {
         let default = self.models.len() - 1;
@@ -110,22 +144,33 @@ pub struct Auto {
 }
 
 impl Auto {
-    /// The chooser `name` names: `claude` or `codex`, alone or with `:auto`; none for any other name.
+    /// The chooser `name` names: `claude`, `codex` or `cursor`, alone or with `:auto`; none for any other name.
     pub fn new(name: &str) -> Option<Auto> {
         let (cli, model) = cli::parse(name)?;
         if model.is_some_and(|m| m != "auto") {
             return None;
         }
-        let (names, default): (&[&str], _) = match cli {
-            Cli::Claude => (&CLAUDE, "claude:default"),
-            Cli::Codex => (&CODEX, "codex:default"),
+        let pools = match cli {
+            Cli::Claude => &CLAUDE,
+            Cli::Codex => &CODEX,
+            Cli::Cursor => &CURSOR,
         };
-        Some(Auto::of(name, names.iter().copied().chain([default]).filter_map(CliModel::new).collect()))
+        Some(Auto::of(name, pools, CliModel::new))
     }
 
-    fn of(name: &str, models: Vec<CliModel>) -> Auto {
+    /// The chooser of `pools`, each model opened by `open`.
+    fn of(name: &str, pools: &Pools, open: impl Fn(&str) -> Option<CliModel>) -> Auto {
+        let (mut models, mut pool) = (Vec::new(), Vec::new());
+        let named = pools.models.iter().enumerate().flat_map(|(at, names)| names.iter().map(move |name| (at, *name)));
+        for (at, name) in named.chain([(pools.models.len(), pools.default)]) {
+            if let Some(model) = open(name) {
+                models.push(model);
+                pool.push(at);
+            }
+        }
         let refused = Mutex::new(vec![None; models.len()]);
-        Auto { name: name.trim().to_string(), ladder: Arc::new(Ladder { models, refused, failed: Mutex::new(None) }) }
+        let ladder = Ladder { models, pool, levels: pools.levels, refused, failed: Mutex::new(None) };
+        Auto { name: name.trim().to_string(), ladder: Arc::new(ladder) }
     }
 
     /// The level of the conversation's last request, and what asking cost.
@@ -140,8 +185,16 @@ impl Auto {
             require_tool: false,
             schema: None,
         };
-        match self.ladder.models[0].complete(&request, interrupt, &mut |_| {}) {
+        // (The first of the weakest pool that has not refused lately; one that refuses now is left to rest, and
+        // the next request is judged by another.)
+        let judge = self.ladder.order(0)[0];
+        match self.ladder.models[judge].complete(&request, interrupt, &mut |_| {}) {
             Ok(reply) => (level_in(&reply.content).unwrap_or(USUAL), reply.usage),
+            Err(ModelError::Server(_)) if !interrupt.is_raised() => {
+                self.ladder.refused.lock().unwrap_or_else(std::sync::PoisonError::into_inner)[judge] =
+                    Some(Instant::now());
+                (USUAL, None)
+            }
             Err(_) => (USUAL, None),
         }
     }
@@ -320,8 +373,65 @@ echo "{{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\
             dir.display()
         );
         crate::process::write_script(&program, &script);
-        let names = CLAUDE.into_iter().chain(["claude:default"]);
-        Auto::of("claude", names.map(|n| CliModel::new(n).unwrap().with_program(&program)).collect())
+        Auto::of("claude", &CLAUDE, |name| CliModel::new(name).map(|m| m.with_program(&program)))
+    }
+
+    /// `cursor:auto` with a program in Cursor's agent's place, as [`auto`]: those in `refusing` are not in the plan.
+    fn cursor(dir: &std::path::Path, level: &str, refusing: &str) -> Auto {
+        let program = dir.join("cursor-agent");
+        let script = format!(
+            r#"#!/bin/sh
+model=auto
+while [ $# -gt 0 ]; do
+  case "$1" in --model) model=$2; shift;; esac
+  shift
+done
+case "$(cat)" in *"You sort"*) who=judge; say='{level}';; *) who=$model; say=$model;; esac
+echo "$who $model" >> '{0}/calls'
+case " {refusing} " in *" $model "*) echo "Cannot use this model: $model." >&2; exit 1;; esac
+echo "{{\"type\":\"assistant\",\"message\":{{\"content\":[{{\"type\":\"text\",\"text\":\"$say\"}}]}}}}"
+echo '{{"type":"result","subtype":"success","is_error":false,"result":""}}'
+"#,
+            dir.display()
+        );
+        crate::process::write_script(&program, &script);
+        Auto::of("cursor", &CURSOR, |name| CliModel::new(name).map(|m| m.with_program(&program)))
+    }
+
+    #[test]
+    fn cursor_s_pools_have_a_model_of_each_provider_and_one_not_in_the_plan_gives_way_to_the_next_of_its_pool() {
+        let tmp = tempfile::tempdir().unwrap();
+        let auto = cursor(tmp.path(), "usual", "claude-haiku-5-5-low claude-sonnet-5-5-medium");
+        let (name, reply) = turn(&auto);
+        let medium = "gpt-6.2-sol-medium";
+        assert_eq!((name, reply.unwrap().content), (format!("cursor:{medium}"), medium.to_string()));
+        // (The judge that refused rests too: the next request is judged by the next of the light pool.)
+        assert_eq!(turn(&auto).0, format!("cursor:{medium}"));
+        let calls = std::fs::read_to_string(tmp.path().join("calls")).unwrap();
+        assert_eq!(
+            calls.lines().collect::<Vec<_>>(),
+            [
+                "judge claude-haiku-5-5-low",
+                "claude-sonnet-5-5-medium claude-sonnet-5-5-medium",
+                "gpt-6.2-sol-medium gpt-6.2-sol-medium",
+                "judge gpt-6.2-sol-low",
+                "gpt-6.2-sol-medium gpt-6.2-sol-medium",
+            ]
+        );
+    }
+
+    #[test]
+    fn cursor_s_levels_go_to_its_light_medium_and_heavy_pools() {
+        let ladder = Auto::new("cursor").unwrap().ladder;
+        let at = |level| ladder.models[ladder.order(level)[0]].name().to_string();
+        assert_eq!(at(0), "cursor:claude-haiku-5-5-low");
+        assert_eq!(at(1), "cursor:claude-sonnet-5-5-medium");
+        assert_eq!([at(2), at(3)], ["cursor:claude-opus-5-5-high", "cursor:claude-opus-5-5-high"]);
+        assert_eq!(ladder.models.last().unwrap().name(), "cursor:default", "Cursor's own Auto, the last");
+        // (A model of the heavy pool that failed at the work: none stronger takes over.)
+        let failure = Failure { conversation: "fix it".into(), work: 2, model: 6, why: "it failed".into() };
+        *ladder.failed.lock().unwrap() = Some(failure);
+        assert_eq!(ladder.raised(2, "fix it"), (3, None));
     }
 
     fn turn(auto: &Auto) -> (String, Result<Reply, ModelError>) {
@@ -342,10 +452,10 @@ echo "{{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\
 
     #[test]
     fn the_agent_s_bare_name_and_auto_choose_and_any_other_name_is_that_model() {
-        for name in ["claude", "claude:auto", "codex", "codex:auto"] {
+        for name in ["claude", "claude:auto", "codex", "codex:auto", "cursor", "cursor:auto"] {
             assert_eq!(Auto::new(name).unwrap().name(), name);
         }
-        for name in ["claude:default", "claude:opus", "codex:gpt-6-luna", "inkling-2-mini"] {
+        for name in ["claude:default", "claude:opus", "codex:gpt-6-luna", "cursor:default", "inkling-2-mini"] {
             assert!(Auto::new(name).is_none(), "{name}");
         }
     }

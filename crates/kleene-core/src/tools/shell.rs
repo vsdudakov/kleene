@@ -23,6 +23,24 @@ pub struct Shell {
     pub touched: Touched,
 }
 
+impl Shell {
+    /// `command` as it is run, in the sandbox when there is one.
+    fn command(&self, command: &str, root: &std::path::Path) -> std::process::Command {
+        // (A pipe fails when a command in it fails, not only its last: `blender … | tail` that ended in a
+        // traceback said exit 0, and the model took the work for done. A shell without `pipefail` runs it as it is.)
+        let piped = format!("(set -o pipefail) 2>/dev/null && set -o pipefail\n{command}");
+        let mut cmd = match &self.sandbox {
+            Some(sandbox) => sandbox.shell(&piped, root),
+            None => process::shell(&piped, root),
+        };
+        // (The keys of kleene's model are not the project's: a command the model writes could print them to it.)
+        for key in ["KLEENE_API_KEY", "OPENAI_API_KEY"] {
+            cmd.env_remove(key);
+        }
+        cmd
+    }
+}
+
 impl Tool for Shell {
     fn spec(&self) -> Spec {
         Spec {
@@ -49,13 +67,7 @@ impl Tool for Shell {
             return read_all(&paths, place);
         }
         let timeout = args.get("timeout").and_then(Value::as_u64).map_or(USUAL, Duration::from_secs).min(LONGEST);
-        // (A pipe fails when a command in it fails, not only its last: `blender … | tail` that ended in a
-        // traceback said exit 0, and the model took the work for done. A shell without `pipefail` runs it as it is.)
-        let piped = format!("(set -o pipefail) 2>/dev/null && set -o pipefail\n{command}");
-        let cmd = match &self.sandbox {
-            Some(sandbox) => sandbox.shell(&piped, &place.root),
-            None => process::shell(&piped, &place.root),
-        };
+        let cmd = self.command(command, &place.root);
         // (For `/rewind`: what the command changed is looked for when this is dropped, once the command has ended.)
         let watch = self.touched.before_command(command);
         let waiting = place.background.as_ref().map(Background::wait);
@@ -281,6 +293,18 @@ mod tests {
         assert!(!outside.for_model.contains("1 | "), "{}", outside.for_model);
         let piped = shell.call(&json!({"command": "cat b.txt | wc -l"}), &place, &crate::frontend::Nobody);
         assert!(piped.for_model.trim_start().starts_with('2'), "{}", piped.for_model);
+    }
+
+    #[test]
+    fn the_keys_of_kleenes_model_do_not_reach_a_command() {
+        let tmp = tempfile::tempdir().unwrap();
+        for sandbox in [None, Some(Sandbox { writable: vec![tmp.path().into()], network: false })] {
+            let cmd = Shell { sandbox, ..Shell::default() }.command("env", tmp.path());
+            let removed: Vec<_> = cmd.get_envs().filter(|(_, value)| value.is_none()).map(|(name, _)| name).collect();
+            for key in ["KLEENE_API_KEY", "OPENAI_API_KEY"] {
+                assert!(removed.iter().any(|name| *name == key), "{key} is not removed");
+            }
+        }
     }
 
     #[test]

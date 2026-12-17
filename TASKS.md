@@ -33,6 +33,24 @@ Checked against the code on 2026-12-15.
   30 phrases) and Vosk 0.54 (6.1 on Common Voice 12) against the current Parakeet on living Russian speech; the loader
   in `hear.rs` would need other files and a decoding loop. Not begun.
 
+### Voice mode in the input
+
+- [ ] While the voice listens (the listen key held or toggled), a red circle blinks at the bottom right of the
+  input, so it is plain that the microphone is on.
+- [ ] The words heard while listening appear in the bottom input as they come, as if typed (the same may be fixed
+  or improved where it falls short).
+- [ ] When the key is pressed again (or Enter), the text is sent to the chat as if Enter was pressed, and the red
+  circle goes away.
+- [ ] Ctrl+Alt+Esc while listening: it erases the input (or the voice's text), nothing is sent, the circle goes away.
+  The person may also erase it by hand.
+- [ ] All as in ordinary typing: the text only comes from the microphone instead of the keyboard, and the keyboard
+  still works on it at the same time (the person can edit, delete, add).
+- [ ] To study: the input's general logic of a layout switcher (Punto Switcher: text typed in the wrong layout is
+  put right) works on the voice's text too, as on typed text. Later, grammar and spelling checks may be added to the
+  input, the same for typed and for heard text.
+- [ ] The voice's hotkeys (Ctrl+Alt+Space to listen, Ctrl+Alt+Esc to erase) work only while the voice mode is on;
+  with it off they are not taken from other programs.
+
 ### Agent
 
 - [ ] The Windows sandbox holds writes, and neither deleting, renaming and changes of permissions nor the network
@@ -45,17 +63,22 @@ Checked against the code on 2026-12-15.
   Chrome profiles; extension 0.1.3 (results read as they come, an engine that asks paused 5 min, a consent page told
   apart) against a real question whether a person is searching. Nor measured on the bench. The other ways of
   SearXNG's not taken yet: more engines (Startpage, Mojeek) asked in parallel and their results merged by score.
-- [ ] `KLEENE_API_KEY` and `OPENAI_API_KEY` reach the commands the agent runs.
 - [ ] The model is told to answer a message that came while it worked before it goes on, and reminded once when it
   does not (`agent.rs`): covered by tests, not by the bench, which sends no message during a turn.
 - [ ] `unity_check`'s new findings tried on a real Unity project: they rest on Unity's documented format.
 
 ### Cursor as a model, beside Claude Code and Codex
 
-- [ ] `cursor-agent`: kleene uses a client as a model only (`crates/kleene-core/src/model/cli.rs`), so it must turn its
-  own tools off, take kleene's MCP server for one run, stream its calls as JSON, and allow this use in its terms. On
-  2026-12-16 cursor.com/docs served Grok Build's pages and named `cursor-agent` for cloud workers only: first find out
-  whether it can still be installed and run. Accepted on `smoke` with no task lost.
+- [ ] `cursor`, `cursor:auto` (2026-12-17, cursor-agent 2026.12.15-99da7c2): a session a turn that holds its calls
+  (`--force`; a call past 50 s ends the session, Cursor's limit is 60 s), its tools left out by
+  `--allowed-tools mcp_tool_call` (marked internal by Cursor), kleene's server in its folder's `.cursor/mcp.json`.
+  `smoke`, 1 run (20261217-131620): `cursor:default` 13/13, p50 28 s, 114K tokens a pass; `cursor:auto` 13/13,
+  p50 24 s, 82K. Still to do: `dev --runs 2` against `cursor:default`. Pictures go by `--image` (hidden by Cursor) as
+  it starts, and in a tool's result as MCP image blocks (tried live: `read` of a 64 px PNG and of a 447 KB one, one
+  process, colors right).
+- [ ] Image blocks in a tool's result for Claude Code too (`live.rs`, `serve_held`): tried live on `claude:haiku`, a
+  magenta 64 px PNG named right in one process (before, text only: "I can't tell the color"). Still to do: accepted
+  on the bench against the build without it; Codex not tried.
 
 ### Ideas, not begun
 

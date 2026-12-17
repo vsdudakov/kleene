@@ -1,4 +1,4 @@
-//! Codex or Claude Code kept working in one turn across a step's tool calls, as it works on its own: the step's tools are
+//! Codex, Claude Code or Cursor's agent kept working in one turn across a step's tool calls, as it works on its own: the step's tools are
 //! offered by a server of this process that holds each call open ([`stub::serve_held`]); the call is given
 //! to the engine as the reply, the engine runs it through its gate as any tool, and its result goes back to
 //! Codex as the tool's own when the engine asks the model again. Codex's context and its provider's cache
@@ -8,7 +8,7 @@
 //! results of exactly the calls the session holds. Any other request — another conversation, a step with
 //! other tools, an answer in a schema — and the session is let go, and the call is made as one of its own.
 
-use super::{CLAUDE_PREFIX, Cli, CliModel, Codex, ModelError, Reply, Request, SERVER, ToolCall, Usage, stub};
+use super::{CLAUDE_PREFIX, Cli, CliModel, Codex, Cursor, ModelError, Reply, Request, SERVER, ToolCall, Usage, stub};
 use crate::interrupt::Interrupt;
 use crate::model::Delta;
 use serde_json::Value;
@@ -136,7 +136,9 @@ impl CliModel {
         let offered = Value::Array(tools.clone()).to_string();
         let kept = self.sessions.0.lock().ok().and_then(|mut s| s.remove(&key));
         let instruction = request.messages.last().filter(|m| m["role"] == "user").map(text_of).unwrap_or_default();
-        let mut session = match kept.filter(|s| s.tools == offered) {
+        // (A session told to end its turn before a call's result came has no turn left to give it to.)
+        let kept = kept.filter(|s| s.tools == offered && !s.pending.iter().any(|(_, held)| held.expired()));
+        let mut session = match kept {
             Some(mut session) => match session.results(request) {
                 Some((results, notes)) => {
                     let last = results.len().saturating_sub(1);
@@ -180,7 +182,11 @@ impl CliModel {
         let local = |e: std::io::Error| ModelError::Server(format!("cannot prepare the call: {e}"));
         let (system, pieces, pictures) = super::transcript(request);
         let system = system.replace(super::PROTOCOL, PROTOCOL);
-        let (stub, calls) = stub::serve_held(tools).map_err(local)?;
+        // (Cursor's agent gives up on an MCP call after 60 s, a limit `-p` has no setting for.)
+        let patience = (self.cli == Cli::Cursor).then_some(Duration::from_secs(50));
+        // (Cursor's agent and Claude Code pass a result's image blocks to their model; Codex's are not tried.)
+        let (stub, calls) =
+            stub::serve_held(tools, patience, matches!(self.cli, Cli::Cursor | Cli::Claude)).map_err(local)?;
         let dir = super::nowhere().map_err(local)?;
         let mut cmd = self.command(request, &system, Some(stub.port()), dir.path(), &pictures);
         // (Its calls wait on the engine, which may run a long check or ask the person: no limit of the agent's.
@@ -196,12 +202,17 @@ impl CliModel {
                 cmd.args(["--allowedTools", &format!("mcp__{SERVER}")]);
                 cmd.env("MCP_TOOL_TIMEOUT", "86400000");
             }
+            Cli::Cursor => {
+                cmd.arg("--force");
+                super::cursor_servers(dir.path(), stub.port()).map_err(local)?;
+            }
         }
         let mut child = cmd.spawn().map_err(|e| self.missing(&e))?;
         let group = child.id();
         let input = match self.cli {
             Cli::Codex => pieces.join("\n\n"),
             Cli::Claude => super::claude_input(&pieces, &pictures),
+            Cli::Cursor => super::cursor_input(&system, request.tools, &pieces, None),
         };
         let owed = crate::budget::estimate_tokens(&(system.clone() + &input)) as u64;
         if let Some(mut stdin) = child.stdin.take() {
@@ -253,6 +264,7 @@ impl CliModel {
     fn read(session: &mut Session, interrupt: &Interrupt, on: &mut dyn FnMut(&Delta)) -> Result<Reply, ModelError> {
         let mut reading = Codex::default();
         let mut claude = ClaudeTurn::default();
+        let mut cursor = Cursor::default();
         let mut calls: Vec<ToolCall> = Vec::new();
         let mut quiet: Option<Instant> = None;
         let ended = loop {
@@ -281,13 +293,18 @@ impl CliModel {
                             done.map(|_| event["type"] == "turn.completed")
                         }
                         Cli::Claude => claude.event(&event, on),
+                        Cli::Cursor => {
+                            let done = cursor.event(&event, on);
+                            cursor.reply.tool_calls.clear();
+                            done.map(|_| event["type"] == "result")
+                        }
                     };
                     match done {
                         Ok(true) => break true,
                         Ok(false) => {}
                         Err(e) => return Err(e),
                     }
-                    if event["item"]["type"] == "mcp_tool_call" {
+                    if event["item"]["type"] == "mcp_tool_call" || event["type"] == "tool_call" {
                         quiet = quiet.map(|_| Instant::now());
                     }
                 }
@@ -330,7 +347,7 @@ impl CliModel {
             reply.tool_calls = calls;
             return Ok(reply);
         }
-        let mut reply = reading.reply;
+        let mut reply = if session.cli == Cli::Cursor { cursor.reply } else { reading.reply };
         let said: String = reply.content.clone() + &calls.iter().map(|c| c.arguments.as_str()).collect::<String>();
         let completion = crate::budget::estimate_tokens(&said) as u64;
         // (Its own count at the end of its turn is of the whole turn: what was counted before is taken off.)

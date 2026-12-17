@@ -196,9 +196,9 @@ impl Key {
     }
 }
 
-/// The model `name` names: Claude Code or Codex for `claude:<model>` and
-/// `codex:<model>` (`default`: its own default), the one of their models each request needs for `claude` and
-/// `codex` alone or with `:auto`, else that model of the endpoint at `base_url`, asked with `key`.
+/// The model `name` names: Claude Code, Codex or Cursor's agent for `claude:<model>`, `codex:<model>` and
+/// `cursor:<model>` (`default`: its own default), the one of their models each request needs for `claude`,
+/// `codex` and `cursor` alone or with `:auto`, else that model of the endpoint at `base_url`, asked with `key`.
 pub fn open(base_url: &str, key: Option<&Key>, name: &str, profile: profile::Profile) -> std::sync::Arc<dyn Model> {
     if let Some(auto) = auto::Auto::new(name) {
         return std::sync::Arc::new(auto);
@@ -222,11 +222,13 @@ pub fn served(base_url: &str, key: Option<&Key>, name: &str) -> Result<(String, 
         Some((cli::Cli::Claude, _)) => {
             &["claude:auto", "claude:default", "claude:fable", "claude:opus", "claude:sonnet", "claude:haiku"]
         }
+        Some((cli::Cli::Cursor, _)) => &["cursor:auto", "cursor:default"],
         _ => &["codex:auto", "codex:default"],
     };
     models.extend(usual.iter().map(ToString::to_string).filter(|m| m != name.trim()));
     let place = match cli::parse(name) {
         Some((cli::Cli::Claude, _)) => format!("claude -p ({version})"),
+        Some((cli::Cli::Cursor, _)) => format!("cursor-agent -p ({version})"),
         _ => format!("codex exec ({version})"),
     };
     Ok((place, models))
