@@ -35,6 +35,7 @@ pub fn spawn(setup: Setup) -> Handle {
         next_id: AtomicU64::new(0),
         mode: Mutex::new(setup.mode),
         said: Mutex::new(Vec::new()),
+        sent_now: AtomicBool::new(false),
         kinds: crate::subagents::load(&setup.agent_dirs),
         busy: AtomicBool::new(false),
     });
@@ -57,7 +58,7 @@ pub fn spawn(setup: Setup) -> Handle {
                     }
                     // (Started as the next turn, what waited would look as if the stop stopped nothing.)
                     if !said.is_empty() {
-                        channel.emit(Event::Unsent { text: std::mem::take(&mut *said).join("\n\n") });
+                        channel.emit(Event::Unsent { text: channel.emptied(&mut said).join("\n\n") });
                     }
                     drop(said);
                     channel.answer_agent(0, &Answer::No { say: None });
@@ -78,19 +79,10 @@ pub fn spawn(setup: Setup) -> Handle {
                     // (Under the lock the turn reads it with: what it has read is not taken back.)
                     let mut said = channel.said.lock().unwrap_or_else(PoisonError::into_inner);
                     if !said.is_empty() {
-                        channel.emit(Event::Unsent { text: std::mem::take(&mut *said).join("\n\n") });
+                        channel.emit(Event::Unsent { text: channel.emptied(&mut said).join("\n\n") });
                     }
                 }
-                Command::SendNow => {
-                    // (Under the lock the turn reads it with: nothing waits once it was read.)
-                    let said = channel.said.lock().unwrap_or_else(PoisonError::into_inner);
-                    if !said.is_empty() && !background.send(true) {
-                        // (It stays in `said`: the next turn's, as soon as this one has stopped.)
-                        interrupt.raise();
-                        drop(said);
-                        channel.answer_agent(0, &Answer::No { say: None });
-                    }
-                }
+                Command::SendNow => channel.send_now(&background, &interrupt),
                 Command::TellAgent { agent, text } => {
                     if let Err(why) = agents.tell(agent, &text) {
                         channel.emit(Event::Agent { agent, event: Box::new(Event::Unsent { text }) });
@@ -225,6 +217,9 @@ struct Channel {
     next_id: AtomicU64,
     mode: Mutex<Mode>,
     said: Mutex<Vec<String>>,
+    /// What is in `said` was sent now (Ctrl+X Ctrl+S): it is on its way to be read. Changed under `said`'s lock, and
+    /// cleared whenever `said` is emptied.
+    sent_now: AtomicBool,
     /// The person's own agents, whom a message may name.
     kinds: Vec<crate::subagents::Subagent>,
     /// A turn works, or is about to.
@@ -255,9 +250,33 @@ impl Channel {
         }
     }
 
+    /// Ctrl+X Ctrl+S: what waits in `said` is read next. What the turn's call waits on goes to the background, else the
+    /// turn stops, and what waits is the next turn.
+    fn send_now(&self, background: &crate::background::Background, interrupt: &crate::chat::Stopper) {
+        // (Under the lock the turn reads it with: nothing waits once it was read.)
+        let said = self.said.lock().unwrap_or_else(PoisonError::into_inner);
+        // (Pressed again before what waits was read: the first press does it already. The call it sent to the
+        // background has returned, so a second would find none and stop the whole turn.)
+        if said.is_empty() || self.sent_now.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        if !background.send(true) {
+            // (It stays in `said`: the next turn's, as soon as this one has stopped.)
+            interrupt.raise();
+            drop(said);
+            self.answer_agent(0, &Answer::No { say: None });
+        }
+    }
+
+    /// What `said` (held under its lock) had: nothing is sent now any more.
+    fn emptied(&self, said: &mut Vec<String>) -> Vec<String> {
+        self.sent_now.store(false, Ordering::SeqCst);
+        std::mem::take(said)
+    }
+
     /// The messages typed while a turn worked and not read yet, read now.
     fn unread(&self) -> Vec<String> {
-        let said = std::mem::take(&mut *self.said.lock().unwrap_or_else(PoisonError::into_inner));
+        let said = self.emptied(&mut self.said.lock().unwrap_or_else(PoisonError::into_inner));
         for text in &said {
             self.emit(Event::Heard { text: text.clone() });
         }
@@ -268,7 +287,7 @@ impl Channel {
     fn turn_over(&self, next: &mut VecDeque<String>, chat: &Chat) {
         // (Under the lock `Say` takes: a message is read here, or starts a turn itself.)
         let mut said = self.said.lock().unwrap_or_else(PoisonError::into_inner);
-        let unheard = std::mem::take(&mut *said);
+        let unheard = self.emptied(&mut said);
         if !unheard.is_empty() {
             for text in &unheard {
                 self.emit(Event::Heard { text: text.clone() });
@@ -343,6 +362,7 @@ mod tests {
             next_id: AtomicU64::new(0),
             mode: Mutex::new(Mode::Manual),
             said: Mutex::new(Vec::new()),
+            sent_now: AtomicBool::new(false),
             kinds: Vec::new(),
             busy: AtomicBool::new(false),
         };
@@ -395,6 +415,28 @@ mod tests {
         assert_eq!(channel.said(), ["and the tests"]);
         assert_eq!(events.try_recv().unwrap(), Event::Heard { text: "and the tests".into() });
         assert!(channel.said().is_empty() && events.try_recv().is_err());
+    }
+
+    #[test]
+    fn sent_now_twice_while_a_call_waits_sends_it_to_the_background_and_stops_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (channel, _events) = channel();
+        let chat = Chat::new(crate::chat::setup_for_tests(tmp.path(), "http://127.0.0.1:9/v1"), channel.clone());
+        let (background, interrupt) = (chat.background(), chat.interrupt());
+        channel.said.lock().unwrap().push("and this".into());
+        let waiting = background.wait();
+        channel.send_now(&background, &interrupt);
+        assert!(waiting.sent() && !interrupt.is_raised());
+        // (The call returned, its message not read yet: pressed again, the turn goes on all the same.)
+        drop(waiting);
+        channel.send_now(&background, &interrupt);
+        assert!(!interrupt.is_raised(), "a second press stopped the turn");
+        assert!(background.message_first());
+        // (Read, and another message sent now with no call waiting: that one stops the turn.)
+        assert_eq!(channel.said(), ["and this"]);
+        channel.said.lock().unwrap().push("and that".into());
+        channel.send_now(&background, &interrupt);
+        assert!(interrupt.is_raised());
     }
 
     /// Waits until the message is stopped: its turn cancelled, or, sent as the turn before was still ending, unsent.

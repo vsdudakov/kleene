@@ -4,6 +4,11 @@ What changed for someone who uses kleene. Versions follow [semantic versioning](
 
 ## Unreleased
 
+- **Ctrl+X Ctrl+S pressed again no longer stops the turn**: once what the turn waited on had gone to the background, a
+  second press before the message was read found nothing waiting and stopped the whole turn; the model then took the
+  work up again and started the same command or agent twice.
+- **The agents' list shows each agent's own number**, the one the model and its notes name, not its row: with agents
+  done and gone from the list, "agent 4" was shown as 2.
 - **The web is searched in your Chrome only**: Brave Search, Tavily and SearXNG are gone (`search` is `chrome` or
   `off`; one of them named says so, and the search is off).
 - **The search in Chrome reads better** (ways taken from SearXNG): the results are read as soon as they are on the

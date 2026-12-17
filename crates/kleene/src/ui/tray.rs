@@ -56,7 +56,7 @@ pub fn rows(
         .enumerate()
         .skip(first)
         .take(MOST_ROWS)
-        .map(|(i, a)| row(a, i, focus == Some(i), a.id == view, a.id == main, tick, width))
+        .map(|(i, a)| row(a, focus == Some(i), a.id == view, a.id == main, tick, width))
         .collect();
     let more = listed.len().saturating_sub(first + MOST_ROWS);
     if more > 0 {
@@ -65,7 +65,7 @@ pub fn rows(
     lines
 }
 
-fn row(a: &AgentInfo, index: usize, selected: bool, viewed: bool, is_main: bool, tick: usize, width: usize) -> Line {
+fn row(a: &AgentInfo, selected: bool, viewed: bool, is_main: bool, tick: usize, width: usize) -> Line {
     let (glyph, color) = if is_main { main_glyph(a.status, tick) } else { glyph(a.status, tick) };
     // ❯ is the row ↓ moved to; ● the conversation on screen.
     let pointer = if selected {
@@ -85,7 +85,8 @@ fn row(a: &AgentInfo, index: usize, selected: bool, viewed: bool, is_main: bool,
     let mut line = Line::new(vec![
         span(pointer, style::fg(style::accent())),
         span(format!("{indent}{glyph} "), style::fg(color)),
-        span(format!("{index} "), style::dim()),
+        // (Its own number, as the agent's tools and its notes name it: not its place in the list.)
+        span(format!("{} ", a.id), style::dim()),
         span(name, name_tone),
     ]);
     let detail = if is_main { main_detail(a) } else { detail(a) };
@@ -174,12 +175,12 @@ mod tests {
     #[test]
     fn rows_fit_the_width_and_children_sit_under_their_parent() {
         let infos = vec![
-            agent(1, "main", AgentStatus::Idle, None),
-            agent(2, "review: Review the changes.", AgentStatus::Stuck, None),
-            agent(3, "fix: make the check pass", AgentStatus::WaitingForYou, None),
-            agent(4, "fix: unit 1", AgentStatus::Running, Some(3)),
+            agent(0, "main", AgentStatus::Idle, None),
+            agent(1, "review: Review the changes.", AgentStatus::Stuck, None),
+            agent(2, "fix: make the check pass", AgentStatus::WaitingForYou, None),
+            agent(3, "fix: unit 1", AgentStatus::Running, Some(2)),
         ];
-        let lines = rows(&infos, 1, 1, Some(2), 0, 60);
+        let lines = rows(&infos, 0, 0, Some(2), 0, 60);
         let texts: Vec<String> = lines.iter().map(Line::text).collect();
         assert_eq!(texts.len(), 4);
         assert!(texts[0].starts_with("● ◆ 0 main conversation"), "{}", texts[0]);
@@ -189,11 +190,11 @@ mod tests {
         assert!(texts[3].starts_with("    ⠋ 3 fix: unit 1"), "{}", texts[3]);
         assert!(texts[1].ends_with("1m 15s · 2 calls · ↓ 1.2k "), "{}", texts[1]);
         // Viewing an agent: main is how to get back, and the agent is the one shown.
-        let away: Vec<String> = rows(&infos, 1, 3, None, 0, 100).iter().map(Line::text).collect();
+        let away: Vec<String> = rows(&infos, 0, 2, None, 0, 100).iter().map(Line::text).collect();
         assert!(away[0].starts_with("  ◆") && away[2].starts_with("● ⏸ 2"), "{away:?}");
-        assert!(listed(&infos[..1], 1).is_empty(), "no agents: no tray, no main row");
+        assert!(listed(&infos[..1], 0).is_empty(), "no agents: no tray, no main row");
         assert!(lines.iter().all(|l| l.width() <= 60));
-        let narrow = rows(&infos, 1, 1, None, 0, 20);
+        let narrow = rows(&infos, 0, 0, None, 0, 20);
         assert!(narrow.iter().all(|l| l.width() <= 20));
     }
 
@@ -205,7 +206,20 @@ mod tests {
         assert_eq!(texts.len(), 5);
         assert_eq!(texts[4].trim(), "+3 more");
         let focused: Vec<String> = rows(&infos, 1, 1, Some(6), 0, 80).iter().map(Line::text).collect();
-        assert!(focused.iter().any(|t| t.starts_with("❯ ") && t.contains(" 6 chat: 7")), "{focused:?}");
+        assert!(focused.iter().any(|t| t.starts_with("❯ ") && t.contains(" 7 chat: 7")), "{focused:?}");
+    }
+
+    #[test]
+    fn an_agent_is_shown_by_its_own_number_after_those_before_it_are_done() {
+        // (The model and the notes say "agent 4": the row says 4, though 1 and 3 have left the tray.)
+        let infos = vec![
+            agent(0, "main", AgentStatus::Running, None),
+            agent(1, "Shell(sleep 280)", AgentStatus::Done, None),
+            agent(3, "Shell(sleep 290)", AgentStatus::Done, None),
+            agent(4, "Shell(sleep 300)", AgentStatus::Running, None),
+        ];
+        let texts: Vec<String> = rows(&infos, 0, 0, None, 0, 80).iter().map(Line::text).collect();
+        assert!(texts[1].contains(" 4 Shell(sleep 300)"), "{texts:?}");
     }
 
     #[test]

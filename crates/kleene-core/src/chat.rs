@@ -598,6 +598,11 @@ impl Stopper {
     pub fn raise(&self) {
         self.0.lock().unwrap_or_else(PoisonError::into_inner).raise();
     }
+
+    #[cfg(test)]
+    pub fn is_raised(&self) -> bool {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).is_raised()
+    }
 }
 
 fn now() -> u64 {
