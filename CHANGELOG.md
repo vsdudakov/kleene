@@ -4,6 +4,8 @@ What changed for someone who uses kleene. Versions follow [semantic versioning](
 
 ## Unreleased
 
+## 1.0.19
+
 - **kleene draws a screen of its own** (ratatui, the terminal's alternate screen): the conversation is kept and
   scrolled by kleene (wheel, PgUp/PgDn), a text of it is selected by dragging the mouse and copied when the button is
   released. Each agent shown has a history of its own, under the header, a line saying who started it and its task.
