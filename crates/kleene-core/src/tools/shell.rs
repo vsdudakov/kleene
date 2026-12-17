@@ -137,15 +137,43 @@ fn shows_unnumbered(command: &str) -> bool {
 
 /// The files of a command that is only `cat` of files in the project, with no option, pipe or redirection.
 fn plain_cat(command: &str, root: &std::path::Path) -> Option<Vec<String>> {
-    let mut words = command.split_whitespace();
+    let plain = |w: &str| !w.starts_with('-') && w.chars().all(|c| c.is_alphanumeric() || "._/-".contains(c));
+    // (`cd backend && cat a.py`, as a model reads a file of a folder: its paths are of that folder. Shown without
+    // numbers, a model counted the lines and cited 17 for 14.)
+    let (folder, cat) = match command.split_once("&&") {
+        Some((cd, cat)) => {
+            let mut words = cd.split_whitespace();
+            match (words.next(), words.next(), words.next()) {
+                // (A folder the shell could not go into fails there: the command runs as it is, to fail so.)
+                (Some("cd"), Some(folder), None)
+                    if plain(folder) && super::files::writable(root, folder).is_ok_and(|(_, full)| full.is_dir()) =>
+                {
+                    (Some(folder), cat)
+                }
+                _ => return None,
+            }
+        }
+        None => (None, command),
+    };
+    let mut words = cat.split_whitespace();
     if words.next() != Some("cat") {
         return None;
     }
-    let plain = |w: &str| !w.starts_with('-') && w.chars().all(|c| c.is_alphanumeric() || "._/-".contains(c));
-    let paths: Vec<String> = words.map(String::from).collect();
-    let files = !paths.is_empty()
-        && paths.iter().all(|p| plain(p) && super::files::writable(root, p).is_ok_and(|(_, full)| full.is_file()));
-    files.then_some(paths)
+    let mut paths = Vec::new();
+    for word in words {
+        // (A whole path is that path, wherever the command went.)
+        let path = match folder {
+            Some(folder) if !word.starts_with('/') => format!("{folder}/{word}"),
+            _ => word.to_string(),
+        };
+        // (The path as the project names it, which `read` takes and the header shows.)
+        let (path, full) = super::files::writable(root, &path).ok().filter(|_| plain(word))?;
+        if !full.is_file() {
+            return None;
+        }
+        paths.push(path);
+    }
+    (!paths.is_empty()).then_some(paths)
 }
 
 /// Each file as `read` gives it.
@@ -235,6 +263,22 @@ mod tests {
             "{}",
             cat.for_model
         );
+        // (So does one read from a folder, by its path in that folder or by its whole path.)
+        std::fs::create_dir(tmp.path().join("api")).unwrap();
+        std::fs::write(tmp.path().join("api/c.py"), "x = 1\ny = 2\n").unwrap();
+        let full = tmp.path().join("api").display().to_string();
+        for command in ["cd api && cat c.py", &format!("cd {full} && cat c.py ../b.txt")] {
+            let cat = shell.call(&json!({"command": command}), &place, &crate::frontend::Nobody);
+            assert!(cat.ok && cat.for_model.contains("2 | y = 2"), "{command}: {}", cat.for_model);
+        }
+        let b = tmp.path().join("b.txt").display().to_string();
+        let whole = shell.call(&json!({"command": format!("cd api && cat {b}")}), &place, &crate::frontend::Nobody);
+        assert!(whole.for_model.contains("2 | two"), "the file named, not api{b}: {}", whole.for_model);
+        let nowhere =
+            shell.call(&json!({"command": format!("cd nowhere && cat {b}")}), &place, &crate::frontend::Nobody);
+        assert!(!nowhere.ok && !nowhere.for_model.contains("2 | two"), "{}", nowhere.for_model);
+        let outside = shell.call(&json!({"command": "cd .. && cat a.txt"}), &place, &crate::frontend::Nobody);
+        assert!(!outside.for_model.contains("1 | "), "{}", outside.for_model);
         let piped = shell.call(&json!({"command": "cat b.txt | wc -l"}), &place, &crate::frontend::Nobody);
         assert!(piped.for_model.trim_start().starts_with('2'), "{}", piped.for_model);
     }

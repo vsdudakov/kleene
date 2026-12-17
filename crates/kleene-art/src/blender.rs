@@ -86,6 +86,10 @@ pub struct Object {
     pub size: [f64; 3],
     pub scale: [f64; 3],
     pub rotation: [f64; 3],
+    /// Metres from the centre of its bottom to its origin. (A model asked for its origin there moved the mesh, saw
+    /// the size and the floor right, and said done with the origin elsewhere.)
+    #[serde(default)]
+    pub origin: Option<[f64; 3]>,
     /// Edges with a face on one side only: holes in the surface.
     pub open_edges: u64,
     /// Edges more than two faces meet at.
@@ -213,8 +217,15 @@ impl Facts {
                 None if o.uv && o.uv_outside == 0 => "; UV overlap not measured".into(),
                 _ => String::new(),
             };
+            let origin = match o.origin {
+                Some(at) if at.iter().all(|d| d.abs() <= 0.001) => "; origin at the centre of its bottom".into(),
+                Some([x, y, z]) => {
+                    format!("; origin {} x {} x {} mm from the centre of its bottom (X, Y, Z)", mm(x), mm(y), mm(z))
+                }
+                None => String::new(),
+            };
             lines.push(format!(
-                "- {}: {} x {} x {} mm, {} triangles{}{}; {}{unwrap}",
+                "- {}: {} x {} x {} mm, {} triangles{}{}; {}{unwrap}{origin}",
                 o.name,
                 mm(o.size[0]),
                 mm(o.size[1]),
@@ -430,6 +441,7 @@ mod tests {
             size: [1.2, 0.8, 0.6],
             scale: [1.0; 3],
             rotation: [0.0; 3],
+            origin: None,
             open_edges: 0,
             bad_edges: 0,
             loose_vertices: 0,
@@ -491,6 +503,10 @@ mod tests {
             told.contains("a clean closed surface")
                 && told.contains("4 open edges (holes); no UVs; scale or rotation not applied")
         );
+        let placed = Facts { objects: vec![Object { origin: Some([0.0, 0.0, 0.3]), ..object() }], ..stacked.clone() };
+        assert!(placed.told().ends_with("; origin 0.0 x 0.0 x 300.0 mm from the centre of its bottom (X, Y, Z)"));
+        let stood = Facts { objects: vec![Object { origin: Some([0.0005, 0.0, 0.0]), ..object() }], ..stacked.clone() };
+        assert!(stood.told().ends_with("; origin at the centre of its bottom"), "{}", stood.told());
         let apart = Facts { uv_together: Some(0.9), ..stacked };
         assert!(apart.told().contains("lie over each other on 90%"), "{}", apart.told());
         assert!(is_model("a/Crate.GLB") && is_model("x.blend") && !is_model("x.png"));
@@ -531,11 +547,20 @@ mod tests {
         assert!(found.size.iter().zip([1.2, 0.8, 0.6]).all(|(a, b)| (a - b).abs() < 1e-4), "{found:?}");
         assert!(found.low[2].abs() < 1e-4 && found.triangles == 12 && found.objects[0].closed(), "{found:?}");
         assert!(found.objects[0].uv_overlap.unwrap() < 0.005, "{found:?}");
+        // (`transform_apply` took its place too: it stands on its origin.)
+        assert!(found.objects[0].origin.unwrap().iter().all(|d| d.abs() < 1e-4), "{found:?}");
         let two = "import bpy\nbpy.ops.wm.read_factory_settings(use_empty=True)\nbpy.ops.mesh.primitive_cube_add(size=1)\nbpy.ops.mesh.primitive_cube_add(size=1, location=(3,0,0))\nbpy.ops.object.select_all(action='SELECT')\nbpy.ops.object.join()\nbpy.ops.export_scene.gltf(filepath='two.glb')\n";
         std::fs::write(tmp.path().join("two.py"), two).unwrap();
         script(tmp.path(), &tmp.path().join("two.py"), None, &[], wait, &go).unwrap();
         let stacked = facts(&tmp.path().join("two.glb"), wait, &go).unwrap();
         assert!(stacked.objects[0].uv_overlap.unwrap() > 0.99, "{stacked:?}");
+        // (Two cubes joined keep the origin of the one made last, at its middle: 1.5 m off the middle of both,
+        // half a metre up.)
+        let origin = stacked.objects[0].origin.unwrap();
+        assert!(
+            (origin[0] - 1.5).abs() < 1e-4 && origin[1].abs() < 1e-4 && (origin[2] - 0.5).abs() < 1e-4,
+            "{origin:?}"
+        );
         // (The same cube twice in one place is one surface once its vertices are joined, and two unwraps.)
         std::fs::write(tmp.path().join("two.py"), two.replace("location=(3,0,0)", "location=(0,0,0)")).unwrap();
         script(tmp.path(), &tmp.path().join("two.py"), None, &[], wait, &go).unwrap();

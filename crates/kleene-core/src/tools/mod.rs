@@ -11,6 +11,7 @@
 //! A server's tools (`<server>__<tool>`) are offered to the model only once it loads them with [`LOAD`], naming the
 //! server: until then a request carries one line for each server, not every schema of every server.
 
+pub mod conflict;
 pub mod edit;
 pub mod files;
 pub mod memory;
@@ -329,6 +330,9 @@ impl Toolbox {
             self.touched.keep(before);
         }
         outcome.for_model = place.budget.clip(&outcome.for_model, "a narrower call");
+        if matches!(spec.effect, Effect::Change | Effect::Execute) {
+            outcome.for_model.extend(conflict::unstaged(&place.root));
+        }
         outcome
     }
 

@@ -111,6 +111,9 @@ for obj in common.meshes():
         "quads": quads,
         "size": [(o_high[i] - o_low[i]) * unit if bm.verts else 0.0 for i in range(3)],
         "scale": list(obj.scale),
+        # Where its origin is from the centre of its bottom: what it stands on and turns about in an engine.
+        "origin": [(obj.matrix_world.translation[i] - ((o_low[i] + o_high[i]) / 2 if i < 2 else o_low[i])) * unit
+                   if bm.verts else 0.0 for i in range(3)],
         "rotation": list(obj.rotation_euler),
         "open_edges": open_edges,
         "bad_edges": bad_edges,
