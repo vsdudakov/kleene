@@ -10,6 +10,8 @@ take screenshots. It works only in its own cyan **kleene** tab group; your other
 For full-stack work this closes the loop: change the code, run the tests, open the page, and check what you would
 check.
 
+![kleene opens the cart in Chrome, presses Checkout and sees a wrong total, fixes the code, reloads, and checks the total again](../assets/demo-browser.gif)
+
 ## Install the extension
 
 ```sh

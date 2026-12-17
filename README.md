@@ -29,6 +29,10 @@ state-machine flows of your own**, listens and speaks, and has tools for **3D ar
 | 🛠️ **Full-stack** | Code, tests, the shell, the dev server and the browser in one loop: it looks at the result before it says it is done. |
 | 🛡️ **Your rules** | Every change and command passes your `allow`/`deny` rules, your hooks and the mode (manual, accept edits, plan, auto). A push or a post is asked about unless a rule of yours allows it. `/rewind` takes back a turn. |
 
+In your browser: it opens the page, clicks, reads what it shows, fixes the code and checks again.
+
+![kleene opens the cart in Chrome, presses Checkout and sees a wrong total, fixes the code, reloads, and checks the total again](docs/assets/demo-browser.gif)
+
 ### Why "kleene"
 
 After the **Kleene star**, the `*` of regular expressions, named for the mathematician Stephen Cole Kleene: `a*` is

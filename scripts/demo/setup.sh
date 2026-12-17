@@ -1,9 +1,12 @@
 #!/bin/sh
 # The project the README's demo is recorded in (scripts/demo/demo.tape): a cart whose total
-# ignores the quantity, and tests that say so. Made fresh in ~/shop each time.
+# ignores the quantity, and tests that say so. Made in ~/shop, which must not exist yet.
 set -eu
 D="$HOME/shop"
-rm -rf "$D"
+if [ -e "$D" ]; then
+  echo "$D exists: remove it first" >&2
+  exit 1
+fi
 mkdir -p "$D/src" "$D/test"
 cd "$D"
 cat > package.json <<'J'
