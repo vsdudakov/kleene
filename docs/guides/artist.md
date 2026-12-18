@@ -13,7 +13,11 @@ and measures and looks at each before it says the work is done. Pictures it chan
 | Measured | By |
 | --- | --- |
 | A model's size in mm, triangles, closed surface, normals, UVs, applied scale (`model_facts`) | Blender, with kleene's own script |
+| Texels a metre of each object gets and how unlike the objects are in it, UV islands and how much of the square they use, mirrored faces (`model_facts`) | Blender, with kleene's own script |
+| A skeleton's bones, the vertices none moves or more than four move, animations and their lengths, shape keys (`model_facts`) | Blender |
+| Textures whose file is missing or is no power of two, their video memory, draws; a scene's cameras, lights, what is not a mesh, copies an instancer makes (`model_facts`) | Blender |
 | How much of its source's outline a lighter model keeps, from four sides (`model_facts` with `source`) | Blender, the two outlines laid over each other |
+| How far a lighter model's surface lies from its source's, in mm, each way (`model_facts` with `source`) | Blender, the nearest point of one surface from points of the other |
 | A glTF file's tangents, second UVs, compression and picture formats (`model_facts`) | the file itself |
 | A model seen from its sides (`model_views`) | Blender |
 | A baked normal map: its pixels being directions, rays that missed are not (`model_bake`) | its pixels |

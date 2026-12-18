@@ -1,6 +1,6 @@
 # What a model file is, measured: written as JSON for kleene.
 # blender -b --factory-startup --python-exit-code 1 --python facts.py -- <common dir> <model> <out.json>
-import bpy, bmesh, sys, json
+import bpy, bmesh, sys, json, os
 import numpy as np
 from mathutils import Vector
 
@@ -47,6 +47,65 @@ def shared(count):
     return float((count > 1).sum()) / covered if covered else None
 
 
+def unwrap(bm, uv, most=600_000):
+    """Of an unwrap: the part of the UV square its faces' own areas add up to, how many faces are mirrored (their
+    corners go round the other way: a normal map reads turned over there), and its islands (faces that share a
+    corner of the unwrap are of one). The islands are not counted on a model too heavy."""
+    area, mirrored, loops = 0.0, 0, 0
+    parent, at = {}, {}
+
+    def root(i):
+        while parent.setdefault(i, i) != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    for f in bm.faces:
+        corners = [l[uv].uv for l in f.loops]
+        n = len(corners)
+        signed = sum(corners[i].x * corners[(i + 1) % n].y - corners[(i + 1) % n].x * corners[i].y for i in range(n)) / 2
+        area += abs(signed)
+        mirrored += signed < -1e-12
+        loops += n
+        if loops > most:
+            continue
+        for l in f.loops:
+            # (By where the corner lies, not by its vertex: an exchange format gives each face corners of its own
+            # wherever the shading is flat, and every face was an island.)
+            co = l.vert.co
+            key = (round(co.x, 6), round(co.y, 6), round(co.z, 6), round(l[uv].uv.x, 5), round(l[uv].uv.y, 5))
+            other = at.setdefault(key, f.index)
+            parent[root(f.index)] = root(other)
+    islands = len({root(f.index) for f in bm.faces}) if loops <= most else None
+    return area, mirrored, islands
+
+
+def skinned(obj):
+    """Of an object a skeleton bends: the skeleton's bones, the vertices no bone moves (they stay behind when it
+    walks), and those more than four bones move (an engine for a phone or a headset takes four). None with no
+    skeleton."""
+    armature = next((m.object for m in obj.modifiers if m.type == "ARMATURE" and m.object), None)
+    if armature is None and obj.parent is not None and obj.parent.type == "ARMATURE":
+        armature = obj.parent
+    if armature is None:
+        return None
+    bones = {b.name for b in armature.data.bones}
+    moving = {g.index for g in obj.vertex_groups if g.name in bones}
+    unweighted = over = 0
+    for v in obj.data.vertices:
+        held = sum(1 for g in v.groups if g.group in moving and g.weight > 1e-4)
+        unweighted += held == 0
+        over += held > 4
+    return {"skeleton": armature.name, "bones": len(bones), "unweighted": unweighted, "over_four": over}
+
+
+def picture(image):
+    """A picture a material uses: its size, and whether its file is there."""
+    path = bpy.path.abspath(image.filepath) if image.filepath else ""
+    missing = image.source == "FILE" and not image.packed_file and bool(path) and not os.path.exists(path)
+    return {"name": image.name, "size": list(image.size), "missing": bool(missing or (image.size[0] == 0 and image.source == "FILE"))}
+
+
 objects = []
 # On each texel of the UV square, how many of the objects lie there: one picture baked for all needs them apart.
 together, unmeasured = np.zeros((1024, 1024), dtype=np.uint16), False
@@ -72,6 +131,9 @@ for obj in common.meshes():
     vertices = len(bm.verts)
     # (Before the vertices are joined: two faces in one place become one then, and their UVs with them.)
     uv = bm.loops.layers.uv.active
+    # (Before the vertices are joined too: the surface's area, and what the unwrap makes of it.)
+    area = sum(f.calc_area() for f in bm.faces) * unit * unit
+    uv_area, mirrored, islands = unwrap(bm, uv) if uv else (0.0, 0, None)
     outside = 0
     if uv:
         for f in bm.faces:
@@ -96,13 +158,15 @@ for obj in common.meshes():
     inward = sum(1 for f, n in zip(bm.faces, before) if f.normal.dot(n) < 0)
     # (All turned over is the same surface seen from inside; the fewer is the fault.)
     inward = min(inward, len(before) - inward) if open_edges == 0 and bad_edges == 0 else inward
+    # (What it holds, for a print: only a closed surface holds anything.)
+    volume = abs(bm.calc_volume()) * unit ** 3 if open_edges == 0 and bad_edges == 0 and bm.faces else None
     images = []
     for slot in obj.material_slots:
         material = slot.material
         if material and material.use_nodes:
             for node in material.node_tree.nodes:
                 if node.type == "TEX_IMAGE" and node.image:
-                    images.append({"name": node.image.name, "size": list(node.image.size)})
+                    images.append(picture(node.image))
     objects.append({
         "name": obj.name,
         "vertices": vertices,
@@ -126,13 +190,58 @@ for obj in common.meshes():
         "uv_outside": outside,
         "uv_overlap": shared(count),
         "materials": [s.material.name for s in obj.material_slots if s.material],
+        "empty_slots": sum(1 for s in obj.material_slots if not s.material),
         "images": images,
+        "area": area,
+        "uv_area": uv_area if uv else None,
+        "uv_mirrored": mirrored,
+        "uv_islands": islands,
+        "uv_used": float((count > 0).sum()) / count.size if count is not None else None,
+        "volume": volume,
+        "skin": skinned(obj),
+        "shape_keys": max(len(obj.data.shape_keys.key_blocks) - 1, 0) if obj.data.shape_keys else 0,
+        "modifiers": [m.type for m in obj.modifiers],
     })
     bm.free()
     shown.to_mesh_clear()
 
+# What else the file holds, which the meshes above do not say: what is not a mesh (a curve, a text), copies made
+# by an instancer (geometry nodes, a collection placed many times: each is drawn, none is in the counts above),
+# its cameras and lights, its skeletons and what moves them, and what it names that is not there.
+others, hidden = {}, 0
+for obj in scene.objects:
+    if obj.type == "MESH":
+        hidden += bool(obj.hide_render)
+    elif obj.type in ("CURVE", "FONT", "SURFACE", "META", "GREASEPENCIL", "GPENCIL", "VOLUME", "POINTCLOUD", "CURVES"):
+        others[obj.type.lower()] = others.get(obj.type.lower(), 0) + 1
+instanced, copies = 0, 0
+for instance in depsgraph.object_instances:
+    if copies > 200_000:
+        break
+    if instance.is_instance and instance.object.type == "MESH":
+        copies += 1
+        instanced += sum(len(p.vertices) - 2 for p in instance.object.data.polygons)
+lights = {}
+for obj in scene.objects:
+    if obj.type == "LIGHT":
+        lights[obj.data.type.lower()] = lights.get(obj.data.type.lower(), 0) + 1
+fps = scene.render.fps / (scene.render.fps_base or 1.0)
+holds = {
+    "cameras": [o.name for o in scene.objects if o.type == "CAMERA"],
+    "camera": scene.camera.name if scene.camera else None,
+    "lights": lights,
+    "skeletons": [{"name": o.name, "bones": len(o.data.bones)} for o in scene.objects if o.type == "ARMATURE"],
+    "animations": [{"name": a.name, "seconds": (a.frame_range[1] - a.frame_range[0]) / fps} for a in bpy.data.actions],
+    "others": others,
+    "hidden_meshes": hidden,
+    "instances": copies,
+    "instanced_triangles": instanced,
+    "missing_libraries": [l.filepath for l in bpy.data.libraries if not os.path.exists(bpy.path.abspath(l.filepath))],
+}
+
 found = bool(objects) and low[0] < 1e29
 json.dump({
+    "holds": holds,
     "blender": bpy.app.version_string,
     "unit_scale": unit,
     "objects": objects,

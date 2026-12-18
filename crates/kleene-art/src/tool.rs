@@ -352,6 +352,9 @@ impl Art {
         if let Some((source, source_full)) = source {
             let outline = blender::outline(&full, &source_full, self.timeout, &context.interrupt)?;
             told = format!("{told}\n{}", outline.told(&source));
+            // (The outline says nothing of what lies inside it: a face pushed in, a dent smoothed away.)
+            let apart = blender::apart(&full, &source_full, self.timeout, &context.interrupt)?;
+            told = format!("{told}\n{}", apart.told(&source));
             summary = format!("{summary}, {:.0}% of the outline of {source}", outline.least() * 100.0);
         }
         Ok(Outcome::done(told, ToolView::Summary(summary)))
@@ -516,7 +519,7 @@ impl Art {
                 "Measure",
                 Observe,
                 "path",
-                "Measure a 3D model file (.blend, .glb, .gltf, .fbx, .obj, .stl, .ply, .usd) with Blender: its size in millimetres along X, Y and Z, triangles, and each object's faults (holes, faces pointing inward, missing UVs, scale not applied); of a .glb or .gltf also its tangents, second UVs, compression and the format of its pictures. `source`: the model it was made from, to say also how much of that one's outline it keeps, from the front, the right, the top and a corner.",
+                "Measure a 3D model file (.blend, .glb, .gltf, .fbx, .obj, .stl, .ply, .usd) with Blender: its size in millimetres along X, Y and Z, triangles, and each object's faults (holes, faces pointing inward, missing UVs, scale not applied); of a .glb or .gltf also its tangents, second UVs, compression and the format of its pictures. `source`: the model it was made from, to say also how much of that one's outline it keeps, from the front, the right, the top and a corner, and how far its surface lies from that one's in millimetres. Also said: texels a metre of each object gets, its UV islands, a skeleton and the vertices it does not move, textures whose file is missing, draws, and what a scene holds beside meshes (cameras, lights, animations, instances).",
                 object(json!({"path": s, "source": s}), &["path"]),
             ),
             spec(

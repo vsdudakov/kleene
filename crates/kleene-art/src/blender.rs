@@ -14,6 +14,7 @@ const FACTS: &str = include_str!("blender/facts.py");
 const VIEWS: &str = include_str!("blender/views.py");
 const BAKE: &str = include_str!("blender/bake.py");
 const RENDER: &str = include_str!("blender/render.py");
+const APART: &str = include_str!("blender/apart.py");
 
 /// The files Blender opens or imports here.
 pub const MODELS: &[&str] = &["blend", "glb", "gltf", "fbx", "obj", "stl", "ply", "usd", "usda", "usdc", "usdz"];
@@ -112,12 +113,98 @@ pub struct Object {
     #[serde(default)]
     pub uv_overlap: Option<f64>,
     pub materials: Vec<String>,
+    /// Material slots with no material in them: each is still a draw.
+    #[serde(default)]
+    pub empty_slots: u64,
+    /// Its surface, in square metres.
+    #[serde(default)]
+    pub area: f64,
+    /// The part of the UV square its faces' own areas add up to; none with no UVs.
+    #[serde(default)]
+    pub uv_area: Option<f64>,
+    /// Faces whose unwrap is mirrored.
+    #[serde(default)]
+    pub uv_mirrored: u64,
+    #[serde(default)]
+    pub uv_islands: Option<u64>,
+    /// The part of the UV square that is covered at all (0 to 1); not measured where the overlap is not.
+    #[serde(default)]
+    pub uv_used: Option<f64>,
+    /// Cubic metres it holds; none where its surface is not closed.
+    #[serde(default)]
+    pub volume: Option<f64>,
+    /// The skeleton that bends it.
+    #[serde(default)]
+    pub skin: Option<Skin>,
+    #[serde(default)]
+    pub shape_keys: u64,
+    /// The modifiers left on it (a .blend's): what an export applies or loses.
+    #[serde(default)]
+    pub modifiers: Vec<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct Texture {
     pub name: String,
     pub size: [u32; 2],
+    /// Its file is not where the model says: the material shows pink.
+    #[serde(default)]
+    pub missing: bool,
+}
+
+/// An object as a skeleton bends it.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct Skin {
+    pub skeleton: String,
+    pub bones: u64,
+    /// Vertices no bone moves.
+    pub unweighted: u64,
+    /// Vertices more than four bones move.
+    pub over_four: u64,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct Named {
+    pub name: String,
+    #[serde(default)]
+    pub bones: u64,
+    #[serde(default)]
+    pub seconds: f64,
+}
+
+/// What a file holds beside its meshes.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct Holds {
+    pub cameras: Vec<String>,
+    /// The camera a render is taken from.
+    pub camera: Option<String>,
+    /// Its lights, by kind.
+    pub lights: std::collections::BTreeMap<String, u64>,
+    pub skeletons: Vec<Named>,
+    pub animations: Vec<Named>,
+    /// What is not a mesh (curves, texts), by kind: none of it is in the counts.
+    pub others: std::collections::BTreeMap<String, u64>,
+    /// Meshes left out of a render, and so of the counts.
+    pub hidden_meshes: u64,
+    /// Copies an instancer makes (geometry nodes, a collection placed many times), and their triangles.
+    pub instances: u64,
+    pub instanced_triangles: u64,
+    /// Files it takes parts from that are not there.
+    pub missing_libraries: Vec<String>,
+}
+
+impl Object {
+    /// Texels a metre of its surface gets from a texture `side` px wide: what makes two things side by side look
+    /// equally sharp. None with no UVs or no surface.
+    pub fn density(&self, side: u32) -> Option<f64> {
+        let share = self.uv_area.filter(|share| *share > 0.0 && self.area > 0.0)?;
+        Some((share / self.area).sqrt() * f64::from(side))
+    }
+
+    /// The widest of its textures; 2048 with none.
+    pub fn texture_side(&self) -> u32 {
+        self.images.iter().map(|t| t.size[0].max(t.size[1])).max().filter(|s| *s > 0).unwrap_or(2048)
+    }
 }
 
 impl Object {
@@ -144,6 +231,8 @@ pub struct Facts {
     pub low: [f64; 3],
     pub triangles: u64,
     pub vertices: u64,
+    #[serde(default)]
+    pub holds: Holds,
 }
 
 fn mm(metres: f64) -> String {
@@ -185,10 +274,34 @@ impl Facts {
         }
         let textures = self.textures();
         if !textures.is_empty() {
-            let listed: Vec<String> =
-                textures.iter().map(|t| format!("{} {}x{}", t.name, t.size[0], t.size[1])).collect();
-            lines.push(format!("{} texture(s): {}.", textures.len(), listed.join(", ")));
+            let listed: Vec<String> = textures
+                .iter()
+                .map(|t| {
+                    let fault = if t.missing {
+                        " (its file is missing: pink)"
+                    } else if !t.size.iter().all(|s| s.is_power_of_two()) {
+                        " (not a power of two)"
+                    } else {
+                        ""
+                    };
+                    format!("{} {}x{}{fault}", t.name, t.size[0], t.size[1])
+                })
+                .collect();
+            // (Uncompressed, with its smaller copies: a third more than its pixels.)
+            let bytes: u64 = textures.iter().map(|t| u64::from(t.size[0]) * u64::from(t.size[1]) * 4 * 4 / 3).sum();
+            lines.push(format!(
+                "{} texture(s), about {:.0} MB of video memory uncompressed: {}.",
+                textures.len(),
+                bytes as f64 / 1_048_576.0,
+                listed.join(", ")
+            ));
         }
+        let draws: usize = self.objects.iter().map(|o| o.materials.len().max(1) + o.empty_slots as usize).sum();
+        if self.objects.len() > 1 || draws > 1 {
+            lines.push(format!("{draws} draw(s): one for each material of each object."));
+        }
+        lines.extend(self.holds.told());
+        lines.extend(self.densities());
         for o in &self.objects {
             let mut faults = Vec::new();
             for (count, what) in [
@@ -209,6 +322,23 @@ impl Facts {
             if o.transformed() {
                 faults.push("scale or rotation not applied".into());
             }
+            if o.uv_mirrored > 0 {
+                faults.push(format!(
+                    "{} faces with a mirrored unwrap (a normal map reads turned over there)",
+                    o.uv_mirrored
+                ));
+            }
+            if o.empty_slots > 0 {
+                faults.push(format!("{} material slot(s) with no material", o.empty_slots));
+            }
+            if let Some(skin) = &o.skin {
+                if skin.unweighted > 0 {
+                    faults.push(format!("{} vertices no bone moves", skin.unweighted));
+                }
+                if skin.over_four > 0 {
+                    faults.push(format!("{} vertices more than four bones move", skin.over_four));
+                }
+            }
             // (Said for a good unwrap too: a model that checked it itself with a Blender operator saw every face of a
             // good one overlap, and refused the bake.)
             let unwrap = match o.uv_overlap {
@@ -224,6 +354,26 @@ impl Facts {
                 }
                 None => String::new(),
             };
+            let mut more = String::new();
+            if let (Some(islands), Some(used)) = (o.uv_islands, o.uv_used) {
+                more.push_str(&format!("; {islands} UV island(s) on {:.0}% of the square", used * 100.0));
+            }
+            if let Some(density) = o.density(o.texture_side()) {
+                more.push_str(&format!("; {density:.0} px/m at {} px", o.texture_side()));
+            }
+            if let Some(skin) = &o.skin {
+                more.push_str(&format!("; bent by {} ({} bones)", skin.skeleton, skin.bones));
+            }
+            if o.shape_keys > 0 {
+                more.push_str(&format!("; {} shape key(s)", o.shape_keys));
+            }
+            if !o.modifiers.is_empty() {
+                more.push_str(&format!("; modifiers not applied: {}", o.modifiers.join(", ").to_lowercase()));
+            }
+            if let Some(volume) = o.volume.filter(|v| *v > 0.0) {
+                more.push_str(&format!("; holds {:.1} cm3", volume * 1e6));
+            }
+            let origin = format!("{origin}{more}");
             lines.push(format!(
                 "- {}: {} x {} x {} mm, {} triangles{}{}; {}{unwrap}{origin}",
                 o.name,
@@ -244,6 +394,73 @@ impl Facts {
             ));
         }
         lines.join("\n")
+    }
+}
+
+impl Facts {
+    /// How unlike the objects are in texels a metre, when it is more than by half: side by side, one is sharp and
+    /// the other blurred. Each at the same texture size, so that it is the unwraps that are compared.
+    fn densities(&self) -> Option<String> {
+        let each: Vec<(&str, f64)> =
+            self.objects.iter().filter_map(|o| Some((o.name.as_str(), o.density(2048)?))).collect();
+        let least = each.iter().copied().min_by(|a, b| a.1.total_cmp(&b.1))?;
+        let most = each.iter().copied().max_by(|a, b| a.1.total_cmp(&b.1))?;
+        (most.1 > least.1 * 1.5).then(|| {
+            format!(
+                "Texel density differs {:.1} times between its objects at one texture size: {} {:.0} px/m, {} {:.0} px/m at 2048 px.",
+                most.1 / least.1,
+                least.0,
+                least.1,
+                most.0,
+                most.1
+            )
+        })
+    }
+}
+
+impl Holds {
+    /// What is worth a line: none for a file that is its meshes alone.
+    fn told(&self) -> Vec<String> {
+        let mut lines = Vec::new();
+        let kinds = |of: &std::collections::BTreeMap<String, u64>| {
+            of.iter().map(|(kind, n)| format!("{n} {kind}")).collect::<Vec<_>>().join(", ")
+        };
+        if !self.cameras.is_empty() || !self.lights.is_empty() {
+            let camera = match (&self.camera, self.cameras.len()) {
+                (_, 0) => "no camera".to_string(),
+                (Some(active), 1) => format!("camera {active}"),
+                (Some(active), n) => format!("{n} cameras, rendered from {active}"),
+                (None, n) => format!("{n} camera(s), none chosen to render from"),
+            };
+            let lights =
+                if self.lights.is_empty() { "no lights".into() } else { format!("lights: {}", kinds(&self.lights)) };
+            lines.push(format!("Scene: {camera}; {lights}."));
+        }
+        if !self.skeletons.is_empty() {
+            let each: Vec<String> = self.skeletons.iter().map(|s| format!("{} ({} bones)", s.name, s.bones)).collect();
+            lines.push(format!("Skeleton(s): {}.", each.join(", ")));
+        }
+        if !self.animations.is_empty() {
+            let each: Vec<String> =
+                self.animations.iter().take(20).map(|a| format!("{} {:.1} s", a.name, a.seconds)).collect();
+            lines.push(format!("{} animation(s): {}.", self.animations.len(), each.join(", ")));
+        }
+        if !self.others.is_empty() {
+            lines.push(format!("Not meshes, and in none of the counts: {}.", kinds(&self.others)));
+        }
+        if self.instances > 0 {
+            lines.push(format!(
+                "{} copies made by an instancer (geometry nodes, a collection placed again) draw {} triangles more: they are in none of the counts.",
+                self.instances, self.instanced_triangles
+            ));
+        }
+        if self.hidden_meshes > 0 {
+            lines.push(format!("{} mesh object(s) hidden from a render are not measured.", self.hidden_meshes));
+        }
+        if !self.missing_libraries.is_empty() {
+            lines.push(format!("Takes parts from files that are not there: {}.", self.missing_libraries.join(", ")));
+        }
+        lines
     }
 }
 
@@ -388,6 +605,49 @@ pub fn outline(model: &Path, source: &Path, timeout: Duration, interrupt: &Inter
     Ok(Outline { kept: std::array::from_fn(|side| shared(&model[side], &source[side])) })
 }
 
+/// How far two surfaces lie from each other, in metres.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+pub struct Gap {
+    pub mean: f64,
+    /// What 95 of 100 points are within.
+    pub most_of: f64,
+    pub most: f64,
+}
+
+/// How far the surface of a model lies from its source's, each way.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+pub struct Apart {
+    /// From the model's surface to the source's: where it stands off it.
+    pub from_model: Option<Gap>,
+    /// From the source's to the model's: what of the source is lost (a part taken away is far from all that is left).
+    pub from_source: Option<Gap>,
+}
+
+impl Apart {
+    pub fn told(&self, source: &str) -> String {
+        let gap = |gap: Option<Gap>| {
+            gap.map_or("not measured".to_string(), |g| {
+                format!("{} mm on average, 95% within {} mm, at most {} mm", mm(g.mean), mm(g.most_of), mm(g.most))
+            })
+        };
+        format!(
+            "Its surface lies off the surface of {source} by {}; the surface of {source} off its own by {} (a part \
+             that is gone, or a model moved or sized otherwise, is far here).",
+            gap(self.from_model),
+            gap(self.from_source)
+        )
+    }
+}
+
+/// How far the surface of the model at `model` lies from the one it was made from.
+pub fn apart(model: &Path, source: &Path, timeout: Duration, interrupt: &Interrupt) -> Result<Apart, String> {
+    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let out = dir.path().join("apart.json");
+    own(APART, model, &[source.as_os_str(), out.as_os_str()], timeout, interrupt)?;
+    let text = std::fs::read_to_string(&out).map_err(|_| "Blender measured nothing.".to_string())?;
+    serde_json::from_str(&text).map_err(|e| format!("Blender's measures could not be read: {e}"))
+}
+
 /// The part of two outlines (white on black) they share.
 fn shared(a: &image::RgbaImage, b: &image::RgbaImage) -> f32 {
     let subject = |image: &image::RgbaImage, x: u32, y: u32| image.get_pixel(x, y)[0] > 127;
@@ -456,6 +716,16 @@ mod tests {
             uv_outside: 0,
             uv_overlap: Some(0.0),
             materials: vec![],
+            empty_slots: 0,
+            area: 0.0,
+            uv_area: None,
+            uv_mirrored: 0,
+            uv_islands: None,
+            uv_used: None,
+            volume: None,
+            skin: None,
+            shape_keys: 0,
+            modifiers: vec![],
         }
     }
 
@@ -480,6 +750,76 @@ mod tests {
     }
 
     #[test]
+    fn what_an_artist_checks_of_an_unwrap_a_skin_and_a_scene_is_said() {
+        // (A wall of 4 m2 whose unwrap takes a quarter of the square: half its side, 1024 texels over 2 m.)
+        let wall = Object {
+            name: "wall".into(),
+            area: 4.0,
+            uv_area: Some(0.25),
+            uv_islands: Some(3),
+            uv_used: Some(0.24),
+            ..object()
+        };
+        assert_eq!(wall.density(2048).map(f64::round), Some(512.0));
+        let screw = Object {
+            name: "screw".into(),
+            area: 0.01,
+            uv_area: Some(0.25),
+            uv_mirrored: 2,
+            empty_slots: 1,
+            volume: Some(0.000_002),
+            images: vec![
+                Texture { name: "screw.png".into(), size: [1000, 1024], missing: false },
+                Texture { name: "gone.png".into(), size: [4096, 4096], missing: true },
+            ],
+            skin: Some(Skin { skeleton: "Rig".into(), bones: 20, unweighted: 5, over_four: 7 }),
+            shape_keys: 2,
+            modifiers: vec!["BEVEL".into()],
+            materials: vec!["steel".into(), "paint".into()],
+            ..object()
+        };
+        assert_eq!(screw.texture_side(), 4096);
+        let holds: Holds = serde_json::from_value(serde_json::json!({
+            "cameras": ["Camera", "Close"], "camera": "Close", "lights": {"sun": 1, "area": 2},
+            "skeletons": [{"name": "Rig", "bones": 20}], "animations": [{"name": "walk", "seconds": 1.25}],
+            "others": {"curve": 2}, "hidden_meshes": 1, "instances": 300, "instanced_triangles": 90000,
+            "missing_libraries": ["//props.blend"],
+        }))
+        .unwrap();
+        let facts = Facts {
+            blender: "5.1".into(),
+            objects: vec![wall, screw],
+            uv_together: None,
+            size: [2.0, 0.1, 2.0],
+            low: [0.0; 3],
+            triangles: 100,
+            vertices: 60,
+            holds,
+        };
+        let told = facts.told();
+        for said in [
+            "2 texture(s), about 91 MB of video memory uncompressed: gone.png 4096x4096 (its file is missing: pink), screw.png 1000x1024 (not a power of two).",
+            "4 draw(s): one for each material of each object.",
+            "Scene: 2 cameras, rendered from Close; lights: 2 area, 1 sun.",
+            "Skeleton(s): Rig (20 bones).",
+            "1 animation(s): walk 1.2 s.",
+            "Not meshes, and in none of the counts: 2 curve.",
+            "300 copies made by an instancer (geometry nodes, a collection placed again) draw 90000 triangles more",
+            "1 mesh object(s) hidden from a render are not measured.",
+            "Takes parts from files that are not there: //props.blend.",
+            "Texel density differs 20.0 times between its objects at one texture size: wall 512 px/m, screw 10240 px/m at 2048 px.",
+            "; 3 UV island(s) on 24% of the square; 512 px/m at 2048 px",
+            "2 faces with a mirrored unwrap (a normal map reads turned over there); 1 material slot(s) with no material; 5 vertices no bone moves; 7 vertices more than four bones move",
+            "; 20480 px/m at 4096 px; bent by Rig (20 bones); 2 shape key(s); modifiers not applied: bevel; holds 2.0 cm3",
+        ] {
+            assert!(told.contains(said), "{said}\n{told}");
+        }
+        // (A file that is its meshes alone gets no line of these.)
+        let plain = Facts { objects: vec![object()], holds: Holds::default(), ..facts };
+        assert_eq!(plain.told().lines().count(), 2, "{}", plain.told());
+    }
+
+    #[test]
     fn a_model_s_faults_are_named_and_a_clean_one_is_called_clean() {
         let clean = object();
         assert!(clean.closed() && !clean.transformed());
@@ -493,6 +833,7 @@ mod tests {
             low: [-0.6, -0.4, 0.0],
             triangles: 24,
             vertices: 16,
+            holds: Holds::default(),
         };
         let told = facts.told();
         assert!(told.starts_with("Size 1200.0 x 800.0 x 600.0 mm"), "{told}");
