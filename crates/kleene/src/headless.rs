@@ -82,6 +82,14 @@ pub fn run(mut setup: Setup, messages: &[String], json: bool) -> io::Result<Turn
             break;
         }
     }
+    // (As in the terminal, what a background agent made of its work is read by the main agent, a turn of its own,
+    // though it ended after the main agent's last answer.)
+    let mut done = last.as_ref().is_some_and(|r| r.status == Status::Failed || r.stop == Some(Stop::Cancelled));
+    while !done && let Some(report) = chat.agents().next_report(std::time::Duration::from_mins(30), &|| false) {
+        let result = chat.say_ended(&report);
+        done = result.status == Status::Failed || result.stop == Some(Stop::Cancelled);
+        last = Some(result);
+    }
     chat.agents().stop_all();
     if let Some(e) = printer.failed.lock().unwrap_or_else(PoisonError::into_inner).take() {
         return Err(e);

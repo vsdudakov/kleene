@@ -89,6 +89,18 @@ impl Entry {
         self.result.is_none()
     }
 
+    /// Its result in words, once: none when it still works or the main agent has it.
+    fn take_report(&mut self, id: u32) -> Option<String> {
+        let result = self.result.clone().filter(|_| !self.reported)?;
+        self.reported = true;
+        Some(if self.command {
+            format!("Command {id} ended.\n{}", result.answer)
+        } else {
+            let word = if result.status == Status::Done { "finished" } else { "stopped" };
+            format!("Agent {id} {word}.\n{}", result.report())
+        })
+    }
+
     /// How it is doing, in words.
     fn state(&self) -> &'static str {
         match &self.result {
@@ -239,15 +251,34 @@ impl Agents {
     /// The report of agent `id`, once, when it ended and the main agent has not taken it.
     pub fn unreported(&self, id: u32) -> Option<String> {
         let mut registry = self.registry();
-        let entry = registry.agents.get_mut(&id).filter(|entry| !entry.reported)?;
-        let result = entry.result.clone()?;
-        entry.reported = true;
-        Some(if entry.command {
-            format!("Command {id} ended.\n{}", result.answer)
-        } else {
-            let word = if result.status == Status::Done { "finished" } else { "stopped" };
-            format!("Agent {id} {word}.\n{}", result.report())
-        })
+        registry.agents.get_mut(&id).and_then(|entry| entry.take_report(id))
+    }
+
+    /// The report of the first agent that ended and whose report was not taken; waits while some still work, for
+    /// up to `longest` or until `stop` says so. `None` when none works and none is left to report.
+    pub fn next_report(&self, longest: Duration, stop: &dyn Fn() -> bool) -> Option<String> {
+        let (lock, changed) = &*self.shared;
+        let mut registry = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let deadline = std::time::Instant::now() + longest;
+        loop {
+            let ids: Vec<u32> = registry.agents.keys().copied().collect();
+            for id in ids {
+                let entry = registry.agents.get_mut(&id)?;
+                if !entry.interrupt.is_raised()
+                    && let Some(report) = entry.take_report(id)
+                {
+                    return Some(report);
+                }
+            }
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            if !registry.agents.values().any(Entry::works) || left.is_zero() || stop() {
+                return None;
+            }
+            registry = changed
+                .wait_timeout(registry, left.min(Duration::from_millis(100)))
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
     }
 
     /// Takes in the command `title`, at work already ([`crate::background`]): its number.

@@ -55,6 +55,17 @@ protect = ["*"]
 agents = 3
 
 [[tasks]]
+id = "python-react-agent-report-after-answer"
+kind = "chat"
+language = "python"
+generate = "python3 -I {suite_dir}/../harness/generate.py python-react-onboarding {dir} {hidden}"
+# The agent's report comes after the main agent's answer ended: the answer judged is the turn it wakes, not the first.
+text = "Start one background agent to find which source file prices an order (it must name the file). Then answer with just the word \"started\": do not wait for the agent and do not call agent_result. The agent's report will reach you; when it does, answer with the file's path. Do not edit files."
+answer_contains = ["backend/orderdesk/domain/pricing.py"]
+protect = ["*"]
+agents = 1
+
+[[tasks]]
 id = "python-react-service-logs"
 kind = "service"
 language = "python"
