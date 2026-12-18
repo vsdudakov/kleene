@@ -43,6 +43,17 @@ answer_contains = ["backend/orderdesk/domain/pricing.py", "backend/orderdesk/sto
 protect = ["*"]
 
 [[tasks]]
+id = "python-react-onboarding-agents"
+kind = "chat"
+language = "python"
+generate = "python3 -I {suite_dir}/../harness/generate.py python-react-onboarding {dir} {hidden}"
+# The main agent only hands out and collects: its model is not the work's. Its runs are read for `start_agent`
+# calls and for the model each agent and the main one had (process-events.jsonl).
+text = "Start three background agents at once, one for each question, and put their reports together in one answer; do not read the code yourself. 1) How an order is priced: name the pricing source file. 2) How an order is stored: name the storage source file. 3) How an order reaches the route: name the route source file. Do not edit files."
+answer_contains = ["backend/orderdesk/domain/pricing.py", "backend/orderdesk/storage/orders.py", "backend/orderdesk/api/routes.py"]
+protect = ["*"]
+
+[[tasks]]
 id = "python-react-service-logs"
 kind = "service"
 language = "python"

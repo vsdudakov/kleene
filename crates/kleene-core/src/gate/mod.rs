@@ -128,7 +128,11 @@ impl<'a> TurnGate<'a> {
         // 2. A deny rule.
         let rule = permissions.rules.decide(&spec.label, subject.trim());
         if rule == Some(false) || (publication && permissions.rules.denies_effect(&spec.label, &classes)) {
-            let why = match permissions.rules.denied_parts(&spec.label, &command) {
+            let parts = permissions.rules.denied_parts(&spec.label, &command);
+            // (Of `git push && gh pr create` with only pull requests denied, the push is still allowed: only what
+            // the rule denies is refused for the rest of the turn.)
+            let refused = parts.as_ref().map_or_else(|| command.clone(), |denied| denied.join(" ; "));
+            let why = match parts {
                 // (Of `git commit && git push` with pushes denied, the commit is still the person's request.)
                 Some(denied) => {
                     let denied: Vec<String> = denied.iter().map(|part| format!("`{part}`")).collect();
@@ -144,7 +148,7 @@ impl<'a> TurnGate<'a> {
                      any other: go on with the rest, and say that it was not done."
                 ),
             };
-            return self.refuse(&command, why);
+            return self.refuse(&refused, why);
         }
         // 3. Plan mode.
         let mode = self.frontend.mode();
@@ -493,6 +497,17 @@ mod tests {
         for push in ["git push origin main", "git commit -m y && git -C . push", "sh -c 'git push'"] {
             assert!(matches!(admit(&mut gate, push), Admission::Refuse(_)), "{push}");
         }
+    }
+
+    #[test]
+    fn of_a_command_with_a_denied_pull_request_only_the_pull_request_is_refused_for_the_turn() {
+        let (permissions, who) = (rules(&[], &["Shell(gh pr create:*)"]), person(Mode::Auto, Answer::Yes));
+        let mut gate = TurnGate::new(&permissions, &who, ".".into(), Interrupt::default());
+        let both = "git push -u origin fix && gh pr create --base main --fill";
+        assert!(matches!(admit(&mut gate, both), Admission::Refuse(why) if why.contains("denies `gh pr create")));
+        assert_eq!(admit(&mut gate, "git push -u origin fix"), Admission::Allow, "the push was not denied");
+        let api = admit(&mut gate, "gh api repos/o/r/pulls -X POST -f title=x");
+        assert!(matches!(api, Admission::Refuse(_)), "the pull request is refused by every route");
     }
 
     #[test]
