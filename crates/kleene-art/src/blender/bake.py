@@ -28,7 +28,7 @@ if spec.get("high"):
         raise SystemExit("kleene: the detailed model has no mesh")
 
 scene.render.engine = "CYCLES"
-scene.cycles.device = "CPU"
+device = common.fastest(scene)
 scene.cycles.samples = int(spec["samples"])
 size = int(spec["size"])
 cage = spec.get("cage")
@@ -175,6 +175,7 @@ if spec.get("apply"):
     applied = spec["apply"]
 
 json.dump({
+    "device": device,
     "maps": {name: path for name, (path, _) in baked.items()},
     "onto": onto,
     "from": taken_from,

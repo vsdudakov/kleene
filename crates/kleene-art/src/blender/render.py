@@ -24,7 +24,7 @@ scene.render.resolution_percentage = 100
 samples = int(spec["samples"])
 if spec["engine"] == "cycles":
     scene.render.engine = "CYCLES"
-    scene.cycles.device = "CPU"
+    common.fastest(scene)
     scene.cycles.samples = samples
     try:
         scene.cycles.use_denoising = True

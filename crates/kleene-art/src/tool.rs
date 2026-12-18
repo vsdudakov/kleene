@@ -183,10 +183,11 @@ impl Art {
             let _ = std::fs::write(&recipe, kept.to_string());
         }
         let mut lines = vec![format!(
-            "Baked onto {low}{} ({} object(s)), {size} px, rays from {:.1} mm outside the surface:",
+            "Baked onto {low}{} ({} object(s)), {size} px, rays from {:.1} mm outside the surface, on {}:",
             high.as_ref().map_or(" from its own materials".to_string(), |(path, _)| format!(" from {path}")),
             report["onto"].as_array().map_or(0, Vec::len),
-            report["cage"].as_f64().unwrap_or(0.0) * 1000.0
+            report["cage"].as_f64().unwrap_or(0.0) * 1000.0,
+            report["device"].as_str().unwrap_or("the processor")
         )];
         let mut shown = Vec::new();
         for (map, path, full) in &written {

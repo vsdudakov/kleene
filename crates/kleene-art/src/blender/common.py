@@ -82,5 +82,32 @@ def bounds(objects):
     return None if low[0] > 1e29 else (low, high)
 
 
+def fastest(scene):
+    """Cycles on the computer's graphics card where it has one Cycles can use (Metal, OptiX, CUDA, HIP, oneAPI),
+    else on its processor; which, as it is said to the person. (Started without the person's settings, Blender
+    knows of no card until it is asked: a bake and a render ran on the processor alone.)"""
+    scene.cycles.device = "CPU"
+    if os.environ.get("KLEENE_BLENDER_CPU") == "1":
+        return "CPU"
+    try:
+        cycles = bpy.context.preferences.addons["cycles"].preferences
+    except Exception:
+        return "CPU"
+    for kind in ("METAL", "OPTIX", "CUDA", "HIP", "ONEAPI"):
+        try:
+            cycles.compute_device_type = kind
+            cycles.get_devices()
+        except Exception:
+            continue
+        cards = [d for d in cycles.devices if d.type == kind]
+        if not cards:
+            continue
+        for device in cycles.devices:
+            device.use = device.type == kind
+        scene.cycles.device = "GPU"
+        return cards[0].name
+    return "CPU"
+
+
 def meshes():
     return [o for o in bpy.context.scene.objects if o.type == "MESH" and not o.hide_render]
