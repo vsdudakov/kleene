@@ -11,7 +11,10 @@ fn recorded(dir: &std::path::Path, lines: &[&str], then: &str) -> PathBuf {
     std::fs::write(&out, lines.join("\n") + "\n").unwrap();
     let program = dir.join("agent");
     let script = format!(
-        "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{0}/args'\ncat > '{0}/input'\ncat '{1}'\n{then}\n",
+        // (Claude Code's input is a stream of messages, a line each, left open for the next: read as such.)
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{0}/args'\n\
+         if printf '%s\\n' \"$@\" | grep -q -- --input-format; then IFS= read -r line; printf '%s\\n' \"$line\" > '{0}/input'; \
+         else cat > '{0}/input'; fi\ncat '{1}'\n{then}\n",
         dir.display(),
         out.display()
     );
@@ -573,7 +576,8 @@ fn claude_in_session(dir: &std::path::Path) -> PathBuf {
 echo started >> '{0}/starts'
 printf '%s\n' "$@" > '{0}/args'
 url=$(printf '%s\n' "$@" | grep -o 'http://127.0.0.1:[0-9]*/mcp' | head -1)
-cat > '{0}/input'
+IFS= read -r line
+printf '%s\n' "$line" > '{0}/input'
 echo '{{"type":"stream_event","event":{{"type":"message_start","message":{{"usage":{{"input_tokens":10,"cache_read_input_tokens":3000,"cache_creation_input_tokens":0,"output_tokens":1}}}}}}}}'
 echo '{{"type":"stream_event","event":{{"type":"content_block_start","content_block":{{"type":"tool_use","name":"mcp__kleene__read"}}}}}}'
 echo '{{"type":"stream_event","event":{{"type":"message_delta","usage":{{"output_tokens":20}}}}}}'
@@ -586,6 +590,14 @@ echo '{{"type":"stream_event","event":{{"type":"content_block_delta","delta":{{"
 echo '{{"type":"stream_event","event":{{"type":"message_delta","usage":{{"output_tokens":5}}}}}}'
 echo '{{"type":"stream_event","event":{{"type":"message_stop"}}}}'
 echo '{{"type":"result","subtype":"success","is_error":false,"result":"Read it."}}'
+while IFS= read -r line; do
+printf '%s\n' "$line" >> '{0}/further'
+echo '{{"type":"stream_event","event":{{"type":"message_start","message":{{"usage":{{"input_tokens":7,"cache_read_input_tokens":3070,"cache_creation_input_tokens":0,"output_tokens":1}}}}}}}}'
+echo '{{"type":"stream_event","event":{{"type":"content_block_delta","delta":{{"type":"text_delta","text":"And that."}}}}}}'
+echo '{{"type":"stream_event","event":{{"type":"message_delta","usage":{{"output_tokens":3}}}}}}'
+echo '{{"type":"stream_event","event":{{"type":"message_stop"}}}}'
+echo '{{"type":"result","subtype":"success","is_error":false,"result":"And that."}}'
+done
 "#,
         dir.display()
     );
@@ -614,6 +626,85 @@ fn claude_goes_on_in_one_turn_with_its_tokens_told_call_by_call() {
     let (one, two) = (first.usage.unwrap(), second.usage.unwrap());
     assert_eq!((one.prompt, one.cached, one.completion, one.estimated), (3010, Some(3000), 20, false));
     assert_eq!((two.prompt, two.cached, two.completion), (3060, Some(3010), 5));
+}
+
+/// A turn of Claude Code's in a session, to its answer "Read it.": the messages as the engine has them after it.
+fn turn_of_claude(model: &CliModel, tools: &Value) -> Vec<Value> {
+    let mut messages = vec![json!({"role": "system", "content": "S"}), json!({"role": "user", "content": "read a.rs"})];
+    let first = ask(model, &request(&messages, tools)).0.unwrap();
+    let id = first.tool_calls[0].id.clone();
+    messages.push(json!({"role": "assistant", "content": "", "tool_calls": [
+        {"id": id, "type": "function", "function": {"name": "read", "arguments": "{\"path\":\"a.rs\"}"}}]}));
+    messages.push(json!({"role": "tool", "tool_call_id": id, "content": "fn a() {}"}));
+    assert_eq!(ask(model, &request(&messages, tools)).0.unwrap().content, "Read it.");
+    messages.push(json!({"role": "assistant", "content": "Read it."}));
+    messages
+}
+
+#[test]
+fn what_is_said_after_claude_s_turn_goes_to_the_same_process_and_is_all_it_is_given() {
+    let tmp = tempfile::tempdir().unwrap();
+    let model = CliModel::new("claude:haiku").unwrap().with_program(claude_in_session(tmp.path()));
+    let tools = tools();
+    let mut messages = turn_of_claude(&model, &tools);
+    messages.push(json!({"role": "user", "content": "and b.rs?"}));
+    let next = ask(&model, &request(&messages, &tools)).0.unwrap();
+    assert_eq!((next.content.as_str(), next.finish.as_deref()), ("And that.", Some("stop")));
+    let usage = next.usage.unwrap();
+    assert_eq!((usage.prompt, usage.cached, usage.completion, usage.estimated), (3077, Some(3070), 3, false));
+    let starts = || std::fs::read_to_string(tmp.path().join("starts")).unwrap().lines().count();
+    assert_eq!(starts(), 1, "no new process for the turn after");
+    let further = std::fs::read_to_string(tmp.path().join("further")).unwrap();
+    assert!(further.contains("<user>\\nand b.rs?\\n</user>"), "{further}");
+    assert!(!further.contains("read a.rs") && !further.contains("Read it."), "only what is new: {further}");
+    // (And the turn after that one, the same way.)
+    messages.push(json!({"role": "assistant", "content": "And that."}));
+    messages.push(json!({"role": "user", "content": "thanks"}));
+    assert_eq!(ask(&model, &request(&messages, &tools)).0.unwrap().content, "And that.");
+    assert_eq!((starts(), std::fs::read_to_string(tmp.path().join("further")).unwrap().lines().count()), (1, 2));
+}
+
+#[test]
+fn a_conversation_that_is_not_the_one_claude_s_session_saw_is_given_whole_to_a_new_process() {
+    type Change = fn(&mut Vec<Value>);
+    let tools = tools();
+    let said = |content: &str| json!({"role": "user", "content": content});
+    let changes: [(&str, Change); 5] = [
+        ("an earlier message changed (rewound, shortened)", |m| m[3]["content"] = json!("fn other() {}")),
+        ("another answer than the one it gave", |m| m[4]["content"] = json!("Something else.")),
+        ("nothing new said", |m| {
+            m.pop();
+        }),
+        ("a result among what is new", |m| m.push(json!({"role": "tool", "tool_call_id": "x", "content": "r"}))),
+        ("the conversation cut before its answer", |m| m.truncate(3)),
+    ];
+    for (why, change) in changes {
+        let tmp = tempfile::tempdir().unwrap();
+        let model = CliModel::new("claude:haiku").unwrap().with_program(claude_in_session(tmp.path()));
+        let mut messages = turn_of_claude(&model, &tools);
+        messages.push(said("and b.rs?"));
+        change(&mut messages);
+        let _ = ask(&model, &request(&messages, &tools));
+        let starts = std::fs::read_to_string(tmp.path().join("starts")).unwrap().lines().count();
+        assert_eq!(starts, 2, "{why}");
+        assert!(!tmp.path().join("further").exists(), "{why}");
+    }
+    // (Another effort is another process too: it is an option of its start.)
+    let tmp = tempfile::tempdir().unwrap();
+    let model = CliModel::new("claude:haiku").unwrap().with_program(claude_in_session(tmp.path()));
+    let mut messages = turn_of_claude(&model, &tools);
+    messages.push(said("and b.rs?"));
+    let _ = ask(&model, &Request { effort: Effort::Max, ..request(&messages, &tools) });
+    assert_eq!(std::fs::read_to_string(tmp.path().join("starts")).unwrap().lines().count(), 2);
+}
+
+#[test]
+fn codex_and_cursor_s_agent_take_nothing_after_their_turn_and_claude_code_does() {
+    let none: [String; 0] = [];
+    assert!(Cli::Codex.live().further(&none, &[]).is_none());
+    assert!(Cli::Cursor.live().further(&none, &[]).is_none());
+    let said = Cli::Claude.live().further(&["<user>\nhi\n</user>".to_string()], &[Vec::new()]).unwrap();
+    assert!(said.ends_with('\n') && said.contains("\"type\":\"user\""), "{said}");
 }
 
 #[test]

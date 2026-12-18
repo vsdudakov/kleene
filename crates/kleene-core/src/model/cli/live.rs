@@ -7,6 +7,13 @@
 //! A request continues the session when it is the same conversation (the same first messages) with the
 //! results of exactly the calls the session holds. Any other request — another conversation, a step with
 //! other tools, an answer in a schema — and the session is let go, and the call is made as one of its own.
+//!
+//! What differs between the agents is in [`Live`], which each of them implements: how it is started for a
+//! session, how it is given the conversation, how its output is read, and whether its process takes what is said
+//! after its turn has ended ([`Live::further`]). One that does is kept from one turn of the person to the next,
+//! and is given only what was said since: no new process, and its provider's cache stays warm. That request must
+//! be the conversation the session has seen, to the letter, with its answer and then only what is new; a
+//! conversation rewound, shortened or begun again is given whole to a new process.
 
 use super::{CLAUDE_PREFIX, Cli, CliModel, Codex, Cursor, ModelError, Reply, Request, SERVER, ToolCall, Usage, stub};
 use crate::interrupt::Interrupt;
@@ -14,13 +21,196 @@ use crate::model::Delta;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::process::Child;
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 const POLL: Duration = Duration::from_millis(25);
 /// Sessions kept at once (a request's agents, a background agent's own): the oldest is let go.
 const MOST: usize = 4;
+/// How long a session whose turn has ended is kept for the turn after.
+const IDLE: Duration = Duration::from_mins(15);
+
+/// An agent in a session: what each of them does in its own way.
+pub(super) trait Live: Sync {
+    /// Its options for a session whose calls kleene's server at `port` holds, and that server made known to it. (Its
+    /// calls wait on the engine, which may run a long check or ask the person: no limit of the agent's. They are
+    /// kleene's to allow, by its own gate when it runs them: the agent is not to refuse or cancel them for want of
+    /// someone to approve them, as it does headless.)
+    fn prepare(&self, cmd: &mut Command, dir: &Path, port: u16) -> std::io::Result<()>;
+
+    /// The conversation as it is given at its start.
+    fn input(&self, system: &str, tools: &Value, pieces: &[String], pictures: &[Vec<PathBuf>]) -> String;
+
+    /// What was said after its turn ended, as its running process takes it; none when it takes nothing more, and
+    /// the turn after is a new process's.
+    fn further(&self, _pieces: &[String], _pictures: &[Vec<PathBuf>]) -> Option<String> {
+        None
+    }
+
+    /// How long it waits for a call's result, where it has a limit of its own.
+    fn patience(&self) -> Option<Duration> {
+        None
+    }
+
+    /// It passes the pictures of a call's result to its model.
+    fn sees_pictures(&self) -> bool;
+
+    /// It says the tokens of each of its model's calls; another says them once, at the end of its turn, and its
+    /// replies before that are counted here.
+    fn counts_each_call(&self) -> bool {
+        false
+    }
+
+    /// The reading of one of its replies.
+    fn turn(&self) -> Box<dyn Turn>;
+
+    /// Its process has ended, and `dir` was its folder.
+    fn left(&self, _dir: &Path) {}
+}
+
+/// An agent's output read to its next calls or the end of its turn.
+pub(super) trait Turn {
+    /// One line of its output; true at the end of its turn.
+    fn event(&mut self, event: &Value, on: &mut dyn FnMut(&Delta)) -> Result<bool, ModelError>;
+
+    /// The error it told of, the reason when it then ends with no answer.
+    fn error(&self) -> Option<String> {
+        None
+    }
+
+    /// What it said: its words, the tokens it told, and `length` as the finish of a reply cut at the limit.
+    fn reply(self: Box<Self>) -> Reply;
+}
+
+impl Cli {
+    pub(super) fn live(self) -> &'static dyn Live {
+        match self {
+            Cli::Claude => &ClaudeCode,
+            Cli::Codex => &CodexExec,
+            Cli::Cursor => &CursorAgent,
+        }
+    }
+}
+
+struct ClaudeCode;
+struct CodexExec;
+struct CursorAgent;
+
+impl Live for ClaudeCode {
+    fn prepare(&self, cmd: &mut Command, _: &Path, _: u16) -> std::io::Result<()> {
+        cmd.args(["--allowedTools", &format!("mcp__{SERVER}")]);
+        cmd.env("MCP_TOOL_TIMEOUT", "86400000");
+        Ok(())
+    }
+
+    fn input(&self, _: &str, _: &Value, pieces: &[String], pictures: &[Vec<PathBuf>]) -> String {
+        super::claude_input(pieces, pictures)
+    }
+
+    /// (Its input is a stream of messages: the next one begins its next turn, in the same context.)
+    fn further(&self, pieces: &[String], pictures: &[Vec<PathBuf>]) -> Option<String> {
+        Some(super::claude_input(pieces, pictures))
+    }
+
+    fn sees_pictures(&self) -> bool {
+        true
+    }
+
+    fn counts_each_call(&self) -> bool {
+        true
+    }
+
+    fn turn(&self) -> Box<dyn Turn> {
+        Box::new(ClaudeTurn::default())
+    }
+}
+
+impl Live for CodexExec {
+    fn prepare(&self, cmd: &mut Command, _: &Path, _: u16) -> std::io::Result<()> {
+        cmd.args(["-c", &format!("mcp_servers.{SERVER}.tool_timeout_sec=86400")]);
+        cmd.args(["-c", &format!("mcp_servers.{SERVER}.default_tools_approval_mode=\"approve\"")]);
+        cmd.args(["-c", "approval_policy=\"never\""]);
+        Ok(())
+    }
+
+    /// (`codex exec` reads its request to the end of its input, and ends with its turn: nothing further.)
+    fn input(&self, _: &str, _: &Value, pieces: &[String], _: &[Vec<PathBuf>]) -> String {
+        pieces.join("\n\n")
+    }
+
+    /// (Codex's pictures in a result are not tried.)
+    fn sees_pictures(&self) -> bool {
+        false
+    }
+
+    fn turn(&self) -> Box<dyn Turn> {
+        Box::new(CodexTurn(Codex::default()))
+    }
+}
+
+impl Live for CursorAgent {
+    fn prepare(&self, cmd: &mut Command, dir: &Path, port: u16) -> std::io::Result<()> {
+        cmd.arg("--force");
+        super::cursor_servers(dir, port)
+    }
+
+    /// (`cursor-agent -p` takes one request and ends with its turn: nothing further.)
+    fn input(&self, system: &str, tools: &Value, pieces: &[String], _: &[Vec<PathBuf>]) -> String {
+        super::cursor_input(system, tools, pieces, None)
+    }
+
+    /// (It gives up on an MCP call after 60 s, a limit `-p` has no setting for.)
+    fn patience(&self) -> Option<Duration> {
+        Some(Duration::from_secs(50))
+    }
+
+    fn sees_pictures(&self) -> bool {
+        true
+    }
+
+    fn turn(&self) -> Box<dyn Turn> {
+        Box::new(CursorTurn(Cursor::default()))
+    }
+
+    fn left(&self, dir: &Path) {
+        super::cursor_keep(dir);
+    }
+}
+
+/// (Its calls are the ones the server holds; its account of them is not read twice.)
+struct CodexTurn(Codex);
+
+impl Turn for CodexTurn {
+    fn event(&mut self, event: &Value, on: &mut dyn FnMut(&Delta)) -> Result<bool, ModelError> {
+        let done = self.0.event(event, on);
+        self.0.reply.tool_calls.clear();
+        done.map(|_| event["type"] == "turn.completed")
+    }
+
+    fn error(&self) -> Option<String> {
+        self.0.error.clone()
+    }
+
+    fn reply(self: Box<Self>) -> Reply {
+        self.0.reply
+    }
+}
+
+struct CursorTurn(Cursor);
+
+impl Turn for CursorTurn {
+    fn event(&mut self, event: &Value, on: &mut dyn FnMut(&Delta)) -> Result<bool, ModelError> {
+        let done = self.0.event(event, on);
+        self.0.reply.tool_calls.clear();
+        done.map(|_| event["type"] == "result")
+    }
+
+    fn reply(self: Box<Self>) -> Reply {
+        self.0.reply
+    }
+}
 
 /// How Codex is told it is called in a session.
 pub(super) const PROTOCOL: &str = "\n\n# How you are called\n\
@@ -33,10 +223,22 @@ Keep working with the tools until the task is done, then answer in words. A call
 run was decided by the harness: do not repeat it.\n\
 You have no other tools: no shell, no files and no web of your own. Never write the transcript's tags yourself.";
 
-/// One Codex turn, alive between calls.
+/// The conversation a session whose turn has ended has seen: how many messages, what they were, and its answer.
+struct Ended {
+    messages: usize,
+    seen: u64,
+    answer: String,
+}
+
+/// One agent's process, alive between the calls of its turn; and, where it takes more, between its turns.
 pub(super) struct Session {
-    cli: Cli,
+    agent: &'static dyn Live,
     child: Child,
+    /// Its input, kept open where it takes what is said after its turn.
+    stdin: Arc<Mutex<Option<ChildStdin>>>,
+    /// Its turn has ended, and it waits for what is said next.
+    ended: Option<Ended>,
+    effort: crate::model::Effort,
     group: u32,
     lines: mpsc::Receiver<String>,
     calls: mpsc::Receiver<stub::Held>,
@@ -63,9 +265,7 @@ pub(super) struct Session {
 impl Drop for Session {
     fn drop(&mut self) {
         crate::process::kill_group(self.group, &mut self.child);
-        if self.cli == Cli::Cursor {
-            super::cursor_keep(self.dir.path());
-        }
+        self.agent.left(self.dir.path());
     }
 }
 
@@ -76,6 +276,15 @@ pub(super) struct Sessions(Mutex<HashMap<u64, Session>>);
 fn key(messages: &[Value]) -> u64 {
     let mut hash = std::collections::hash_map::DefaultHasher::new();
     for message in messages.iter().take(2) {
+        std::hash::Hash::hash(&message.to_string(), &mut hash);
+    }
+    std::hash::Hasher::finish(&hash)
+}
+
+/// These messages, to the letter.
+fn seen(messages: &[Value]) -> u64 {
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    for message in messages {
         std::hash::Hash::hash(&message.to_string(), &mut hash);
     }
     std::hash::Hasher::finish(&hash)
@@ -125,6 +334,35 @@ impl Session {
         }
         Some((results, notes))
     }
+
+    /// What the request says after the turn this session ended, as its process takes it; none when the request is
+    /// not that conversation gone on: other messages before, another answer than the one it gave, nothing new,
+    /// something new that is not said to it (a call, a result), another effort, or an agent that takes no more.
+    fn next(&self, request: &Request<'_>) -> Option<String> {
+        let (ended, messages) = (self.ended.as_ref()?, request.messages);
+        let said = messages.get(ended.messages)?;
+        let new = messages.get(ended.messages + 1..).filter(|new| !new.is_empty())?;
+        let same = request.effort == self.effort
+            && seen(&messages[..ended.messages]) == ended.seen
+            && said["role"] == "assistant"
+            && said["tool_calls"].as_array().is_none_or(Vec::is_empty)
+            && text_of(said).trim() == ended.answer.trim()
+            && new.iter().all(|m| matches!(m["role"].as_str(), Some("user" | "system")));
+        if !same {
+            return None;
+        }
+        // (The pieces are the messages after the system prompt's, and then what the step asks of the reply.)
+        let (_, pieces, pictures) = super::transcript(request);
+        let before = messages.iter().take_while(|m| m["role"] == "system").count();
+        let from = (ended.messages + 1).checked_sub(before)?;
+        self.agent.further(pieces.get(from..)?, pictures.get(from..)?)
+    }
+
+    /// Writes to its input; false when it takes no more.
+    fn tell(&self, text: &str) -> bool {
+        let Ok(mut stdin) = self.stdin.lock() else { return false };
+        stdin.as_mut().is_some_and(|pipe| pipe.write_all(text.as_bytes()).and_then(|()| pipe.flush()).is_ok())
+    }
 }
 
 impl CliModel {
@@ -138,11 +376,24 @@ impl CliModel {
     ) -> Result<Reply, ModelError> {
         let key = key(request.messages);
         let offered = Value::Array(tools.clone()).to_string();
-        let kept = self.sessions.0.lock().ok().and_then(|mut s| s.remove(&key));
+        let kept = self.sessions.0.lock().ok().and_then(|mut sessions| {
+            // (One that waited too long for the turn after is let go: its process is not kept for nothing.)
+            sessions.retain(|_, s| s.ended.is_none() || s.used.elapsed() < IDLE);
+            sessions.remove(&key)
+        });
         let instruction = request.messages.last().filter(|m| m["role"] == "user").map(text_of).unwrap_or_default();
         // (A session told to end its turn before a call's result came has no turn left to give it to.)
         let kept = kept.filter(|s| s.tools == offered && !s.pending.iter().any(|(_, held)| held.expired()));
         let mut session = match kept {
+            // (Its turn ended, and this is what was said next: its process goes on with that alone.)
+            Some(mut session) if session.ended.is_some() => match session.next(request) {
+                Some(said) if session.tell(&said) => {
+                    session.owed += crate::budget::estimate_tokens(&said) as u64;
+                    (session.ended, session.counted, session.instruction) = (None, Usage::default(), instruction);
+                    session
+                }
+                _ => self.start(request, tools, offered, instruction)?,
+            },
             Some(mut session) => match session.results(request) {
                 Some((results, notes)) => {
                     let last = results.len().saturating_sub(1);
@@ -162,8 +413,20 @@ impl CliModel {
         };
         session.used = Instant::now();
         let reply = Self::read(&mut session, interrupt, on);
-        // (A session waiting on calls is kept for the next request; one whose turn ended, or failed, is let go.)
-        if matches!(&reply, Ok(r) if !r.tool_calls.is_empty() && !r.interrupted)
+        // (A session waiting on calls is kept for the next request; so is one whose turn ended with its answer,
+        // where the agent takes what is said next. One that failed, was stopped or was cut short is let go.)
+        let waits = matches!(&reply, Ok(r) if !r.tool_calls.is_empty() && !r.interrupted);
+        if let Ok(r) = &reply
+            && !waits
+            && !r.interrupted
+            && r.finish.as_deref() == Some("stop")
+            && session.agent.further(&[], &[]).is_some()
+        {
+            // (What the engine will say it answered: the request's messages, then this.)
+            let messages = request.messages.len();
+            session.ended = Some(Ended { messages, seen: seen(request.messages), answer: r.content.clone() });
+        }
+        if (waits || session.ended.is_some())
             && let Ok(mut sessions) = self.sessions.0.lock()
         {
             if sessions.len() >= MOST
@@ -186,44 +449,27 @@ impl CliModel {
         let local = |e: std::io::Error| ModelError::Server(format!("cannot prepare the call: {e}"));
         let (system, pieces, pictures) = super::transcript(request);
         let system = system.replace(super::PROTOCOL, PROTOCOL);
-        // (Cursor's agent gives up on an MCP call after 60 s, a limit `-p` has no setting for.)
-        let patience = (self.cli == Cli::Cursor).then_some(Duration::from_secs(50));
-        // (Cursor's agent and Claude Code pass a result's image blocks to their model; Codex's are not tried.)
-        let (stub, calls) =
-            stub::serve_held(tools, patience, matches!(self.cli, Cli::Cursor | Cli::Claude)).map_err(local)?;
+        let agent = self.cli.live();
+        let (stub, calls) = stub::serve_held(tools, agent.patience(), agent.sees_pictures()).map_err(local)?;
         let dir = super::nowhere().map_err(local)?;
         let mut cmd = self.command(request, &system, Some(stub.port()), dir.path(), &pictures);
-        // (Its calls wait on the engine, which may run a long check or ask the person: no limit of the agent's.
-        // They are kleene's to allow, by its own gate when it runs them: the agent is not to refuse or cancel
-        // them for want of someone to approve them, as it does headless.)
-        match self.cli {
-            Cli::Codex => {
-                cmd.args(["-c", &format!("mcp_servers.{SERVER}.tool_timeout_sec=86400")]);
-                cmd.args(["-c", &format!("mcp_servers.{SERVER}.default_tools_approval_mode=\"approve\"")]);
-                cmd.args(["-c", "approval_policy=\"never\""]);
-            }
-            Cli::Claude => {
-                cmd.args(["--allowedTools", &format!("mcp__{SERVER}")]);
-                cmd.env("MCP_TOOL_TIMEOUT", "86400000");
-            }
-            Cli::Cursor => {
-                cmd.arg("--force");
-                super::cursor_servers(dir.path(), stub.port()).map_err(local)?;
-            }
-        }
+        agent.prepare(&mut cmd, dir.path(), stub.port()).map_err(local)?;
         let mut child = cmd.spawn().map_err(|e| self.missing(&e))?;
         let group = child.id();
-        let input = match self.cli {
-            Cli::Codex => pieces.join("\n\n"),
-            Cli::Claude => super::claude_input(&pieces, &pictures),
-            Cli::Cursor => super::cursor_input(&system, request.tools, &pieces, None),
-        };
+        let input = agent.input(&system, request.tools, &pieces, &pictures);
         let owed = crate::budget::estimate_tokens(&(system.clone() + &input)) as u64;
-        if let Some(mut stdin) = child.stdin.take() {
-            std::thread::spawn(move || {
-                let _ = stdin.write_all(input.as_bytes());
-            });
-        }
+        // (Written beside the reading: a long transcript does not fit a pipe. Closed after it, which is the end of
+        // the request to an agent that takes no more; kept open for one that does.)
+        let stdin = Arc::new(Mutex::new(child.stdin.take()));
+        let (pipe, more) = (Arc::clone(&stdin), agent.further(&[], &[]).is_some());
+        std::thread::spawn(move || {
+            let Ok(mut pipe) = pipe.lock() else { return };
+            let written =
+                pipe.as_mut().is_some_and(|to| to.write_all(input.as_bytes()).and_then(|()| to.flush()).is_ok());
+            if !(written && more) {
+                *pipe = None;
+            }
+        });
         let said = Arc::new(Mutex::new(String::new()));
         if let Some(mut stderr) = child.stderr.take() {
             let said = Arc::clone(&said);
@@ -246,8 +492,11 @@ impl CliModel {
             });
         }
         Ok(Session {
-            cli: self.cli,
+            agent,
             child,
+            stdin,
+            ended: None,
+            effort: request.effort,
             group,
             lines,
             calls,
@@ -267,9 +516,7 @@ impl CliModel {
 
     /// Reads the session on to its next calls (held) or the end of its turn.
     fn read(session: &mut Session, interrupt: &Interrupt, on: &mut dyn FnMut(&Delta)) -> Result<Reply, ModelError> {
-        let mut reading = Codex::default();
-        let mut claude = ClaudeTurn::default();
-        let mut cursor = Cursor::default();
+        let mut turn = session.agent.turn();
         let mut calls: Vec<ToolCall> = Vec::new();
         let ended = loop {
             if interrupt.is_raised() {
@@ -290,21 +537,7 @@ impl CliModel {
             match session.lines.recv_timeout(if ready { Duration::ZERO } else { POLL }) {
                 Ok(line) => {
                     let Ok(event) = serde_json::from_str::<Value>(&line) else { continue };
-                    // (Its calls are the ones the server holds; its account of them is not read twice.)
-                    let done = match session.cli {
-                        Cli::Codex => {
-                            let done = reading.event(&event, on);
-                            reading.reply.tool_calls.clear();
-                            done.map(|_| event["type"] == "turn.completed")
-                        }
-                        Cli::Claude => claude.event(&event, on),
-                        Cli::Cursor => {
-                            let done = cursor.event(&event, on);
-                            cursor.reply.tool_calls.clear();
-                            done.map(|_| event["type"] == "result")
-                        }
-                    };
-                    match done {
+                    match turn.event(&event, on) {
                         Ok(true) => break true,
                         Ok(false) => {}
                         Err(e) => return Err(e),
@@ -326,7 +559,7 @@ impl CliModel {
                         .rev()
                         .collect::<Vec<_>>()
                         .join("\n");
-                    let why = reading.error.clone().unwrap_or(if last.is_empty() {
+                    let why = turn.error().unwrap_or(if last.is_empty() {
                         "it ended without an answer".into()
                     } else {
                         last
@@ -335,22 +568,18 @@ impl CliModel {
                 }
             }
         };
-        if session.cli == Cli::Claude {
-            // (Claude Code says the tokens of each of its model calls: the reply's are those, not counted.)
-            reading.reply.content = std::mem::take(&mut claude.content);
-            reading.reply.reasoning = std::mem::take(&mut claude.reasoning);
-            let mut reply = reading.reply;
-            reply.usage = Some(claude.usage());
-            let finish = match calls.is_empty() {
-                true if claude.cut => "length",
-                true => "stop",
-                false => "tool_calls",
+        let mut reply = turn.reply();
+        if session.agent.counts_each_call() {
+            // (The reply's tokens are those it said, not counted.)
+            let finish = match (calls.is_empty(), reply.finish.take()) {
+                (true, Some(cut)) => cut,
+                (true, None) => "stop".into(),
+                (false, _) => "tool_calls".into(),
             };
-            reply.finish = Some(finish.into());
+            reply.finish = Some(finish);
             reply.tool_calls = calls;
             return Ok(reply);
         }
-        let mut reply = if session.cli == Cli::Cursor { cursor.reply } else { reading.reply };
         let said: String = reply.content.clone() + &calls.iter().map(|c| c.arguments.as_str()).collect::<String>();
         let completion = crate::budget::estimate_tokens(&said) as u64;
         // (Its own count at the end of its turn is of the whole turn: what was counted before is taken off.)
@@ -388,7 +617,17 @@ struct ClaudeTurn {
     cut: bool,
 }
 
-impl ClaudeTurn {
+impl Turn for ClaudeTurn {
+    fn reply(mut self: Box<Self>) -> Reply {
+        Reply {
+            usage: Some(self.usage()),
+            finish: self.cut.then(|| "length".to_string()),
+            content: std::mem::take(&mut self.content),
+            reasoning: std::mem::take(&mut self.reasoning),
+            ..Reply::default()
+        }
+    }
+
     fn event(&mut self, m: &Value, on: &mut dyn FnMut(&Delta)) -> Result<bool, ModelError> {
         match m["type"].as_str().unwrap_or_default() {
             "stream_event" => {
@@ -461,7 +700,9 @@ impl ClaudeTurn {
             _ => Ok(false),
         }
     }
+}
 
+impl ClaudeTurn {
     /// The tokens of the calls since the last reply.
     fn usage(&mut self) -> Usage {
         let (ended, open) = (std::mem::take(&mut self.spent), std::mem::take(&mut self.current));
