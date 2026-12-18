@@ -2,7 +2,7 @@
 
 What changed for someone who uses kleene. Versions follow [semantic versioning](https://semver.org/).
 
-## Unreleased
+## 1.0.22
 
 - **kleene sees and works in the Blender and the Godot editor you have open.** `kleene art install` puts a bridge
   into your Blender, `kleene art install godot` into the Godot project you are in. Then "the selected one" and "what
