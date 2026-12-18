@@ -148,6 +148,9 @@ On Linux and Windows nothing takes the voice out of what the microphone hears,
 so the microphone is given silence while the voice speaks: wait for it to
 finish, or stop it from the keyboard.
 
+While the voice is on, a red circle sits at the input's bottom right with the word it waits for: still, with
+«kleene», while it waits; blinking, with «start» · «cancel», while a request is said.
+
 **Ctrl+F** (Alt+M too) turns the voice on and off, as `/voice human` and `/voice off` do.
 
 One kleene has the voice at a time: turned on in a second kleene, it goes off in the first (two would both take

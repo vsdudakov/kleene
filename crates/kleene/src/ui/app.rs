@@ -140,6 +140,8 @@ pub struct App {
     /// What the voice is doing while it starts (fetching its models, loading them): shown until it is ready or
     /// fails, not for `FLASH_FOR` only, since a model's next percent can be longer in coming than that.
     voice_status: Option<String>,
+    /// The words the voice waits for, once it listens: the one that begins a request, and those that end one.
+    voice_words: Option<(String, String)>,
     /// The microphone is on for a request: the input shows a red circle, and what is heard goes into it.
     listening: bool,
     /// The terminal tells of clicks now.
@@ -235,6 +237,7 @@ impl App {
             layout_switch: false,
             typed: 0,
             voice_status: None,
+            voice_words: None,
             listening: false,
             clicks: false,
             mouse_left: None,
@@ -268,6 +271,7 @@ impl App {
     pub fn set_voice_on(&mut self, who: Option<Who>) -> Result<()> {
         let Some(who) = who else {
             let was_on = self.voice.take().is_some();
+            self.voice_words = None;
             self.voice_turn = false;
             self.voice_status = None;
             self.listening = false;
@@ -382,6 +386,13 @@ impl App {
                 Heard::Ready => {
                     self.voice_status = None;
                     let lang = self.voice_language();
+                    self.voice_words = self.voice_setup.as_ref().map(|setup| {
+                        let word = setup.word().0;
+                        (
+                            format!("«{}»", word.written(lang)),
+                            format!("«{}» · «{}»", word.stop(lang), word.cancel(lang)),
+                        )
+                    });
                     let word = self.voice_setup.as_ref().map(|setup| setup.word().0);
                     let on = word.map_or_else(String::new, |word| {
                         let (start, stop, cancel) = (word.written(lang), word.stop(lang), word.cancel(lang));
@@ -456,6 +467,7 @@ impl App {
                 }
                 Heard::Gone(why) => {
                     self.voice = None;
+                    self.voice_words = None;
                     self.voice_status = None;
                     self.voice_turn = false;
                     self.say(&format!("The voice stopped: {why}"))?;
@@ -875,6 +887,10 @@ impl App {
             tick: self.tick,
             editor: &self.editor,
             listening: self.listening,
+            voice: match (&self.voice, &self.voice_words) {
+                (Some(_), Some((begins, ends))) => Some(if self.listening { ends } else { begins }),
+                _ => None,
+            },
             busy: here.and_then(|u| u.busy.as_ref()),
             permission: here.and_then(|u| u.permission.as_ref()),
             card: self

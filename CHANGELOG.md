@@ -2,13 +2,15 @@
 
 What changed for someone who uses kleene. Versions follow [semantic versioning](https://semver.org/).
 
-## Unreleased
+## 1.0.23
 
 - **A spoken request is sent by "start" and cleared by "cancel"** («старт», «отмена»), said as a sentence of their
   own: after a pause, or at the end of what you say. "Kleene" begins it as before, and is known in more of the ways
   the recognition writes it. Words of your own: `voice_send`, `voice_cancel`. The voice's keys are gone, with `/voice keys`,
   `kleene voice key` and the settings `voice_key_send` and `voice_key_drop`: the three words do it.
 - **"Cancel" cuts kleene's voice short**, without headphones too; nothing else is listened for while it speaks.
+- **A red circle at the input's bottom right shows the voice is on**, with the word it waits for: still with
+  «kleene» while it waits, blinking with «start» · «cancel» while a request is said.
 - **Ctrl+F (or Alt+M) turns the voice on and off** (`/voice human`, `/voice off`), in kleene's own window.
 - **The keys follow one rule**: each of kleene's own actions has a Ctrl key, which every terminal and keyboard
   layout sends. Ctrl+Q opens the task list (Alt+T as before), Ctrl+O opens a collapsed paste (it was Ctrl+P, which
@@ -21,7 +23,6 @@ What changed for someone who uses kleene. Versions follow [semantic versioning](
   recognition wrote wrong («стар» for «старт», "clean" for "kleene") is still the word, from the third time you
   have said it. Measured on twenty voices: the writing knew 23 of 60, the sound 50, and no other speech was taken
   for a word.
-
 - **kleene sees and works in the Unity editor you have open**, as it does in Blender and Godot: `kleene art install
   unity` puts a bridge into the project you are in; kleene then reads the scene, its objects and your selection,
   sees the scene from where your scene view looks, and runs C# in the editor, with your project's scripts to call.

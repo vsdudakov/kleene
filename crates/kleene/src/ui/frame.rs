@@ -124,8 +124,11 @@ pub struct View<'a> {
     pub height: u16,
     pub tick: usize,
     pub editor: &'a Editor,
-    /// The microphone is on for a request: a red circle blinks at the input's bottom right.
+    /// The microphone is on for a request: the voice's red circle blinks.
     pub listening: bool,
+    /// The voice is on: the words that are waited for now, shown by a red circle at the input's bottom right
+    /// (the word that begins a request; while one is said, those that send and clear it).
+    pub voice: Option<&'a str>,
     pub busy: Option<&'a Busy>,
     pub permission: Option<&'a Permission>,
     /// A card that asks something (the model to work with), in place of the input.
@@ -429,15 +432,19 @@ fn input_box(v: &View<'_>, width: usize) -> (Vec<Line>, (usize, usize), Vec<Inpu
     }
     let border = if shell { style::warning() } else { style::accent() };
     let mut rows = boxes::boxed(content, Some(width), style::fg(border));
-    if v.listening
+    if (v.listening || v.voice.is_some())
         && let Some(last) = rows.last_mut()
     {
-        // (The circle sits in the bottom border, at the right; it blinks.)
-        let dash = last.width().saturating_sub(6);
-        let circle = if v.tick % 10 < 5 { style::fg(style::error()) } else { style::dim() };
+        // (The circle sits in the bottom border, at the right: still while the voice waits for its word, blinking
+        // while a request is said. Before it, the words waited for, where there is room.)
+        let words = v.voice.map(|words| format!(" {words}")).unwrap_or_default();
+        let words = if crate::text::width(&words) + 12 <= last.width() { words } else { String::new() };
+        let dash = last.width().saturating_sub(6 + crate::text::width(&words));
+        let lit = !v.listening || v.tick % 10 < 5;
+        let circle = if lit { style::fg(style::error()) } else { style::dim() };
         *last = Line::new(vec![
             span(format!("╰{}", "─".repeat(dash)), style::fg(border)),
-            span(" ", style::fg(border)),
+            span(format!("{words} "), style::dim()),
             span("●", circle),
             span(" ─╯", style::fg(border)),
         ]);
@@ -626,6 +633,7 @@ mod tests {
             tick: 0,
             editor,
             listening: false,
+            voice: None,
             busy: None,
             permission: None,
             person: None,
@@ -666,6 +674,17 @@ mod tests {
         assert!(bottom.text().ends_with("● ─╯") && bottom.text().starts_with('╰'));
         assert_eq!(bottom.width(), plain.last().unwrap().width());
         assert_ne!(bottom.spans[2].style, off.last().unwrap().spans[2].style, "it blinks");
+        // (The voice on and waiting: the circle is still, with the word it waits for.)
+        v.listening = false;
+        v.voice = Some("«клини»");
+        let (on, later) = (input_box(&v, 40).0, {
+            v.tick = 0;
+            input_box(&v, 40).0
+        });
+        let bottom = on.last().unwrap();
+        assert!(bottom.text().ends_with("─ «клини» ● ─╯"), "{}", bottom.text());
+        assert_eq!(bottom.width(), plain.last().unwrap().width());
+        assert_eq!(bottom.spans[2].style, later.last().unwrap().spans[2].style, "it is still");
     }
 
     #[test]
