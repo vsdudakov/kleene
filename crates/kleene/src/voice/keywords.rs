@@ -210,6 +210,11 @@ impl Keyword {
         })
     }
 
+    /// Where what follows the word begins, wherever in `text` the word first is.
+    pub fn after(&self, text: &str) -> Option<usize> {
+        ranges(text).iter().find_map(|word| Some(word.start + self.begins(&text[word.start..])?))
+    }
+
     /// Whether the word is anywhere in `text`.
     pub fn within(&self, text: &str) -> bool {
         ranges(text).iter().any(|word| self.begins(&text[word.start..]).is_some())

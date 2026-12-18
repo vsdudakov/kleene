@@ -253,6 +253,8 @@ struct Shared {
     line: AtomicI32,
     /// Its user is speaking (a piece loud enough is being heard).
     speaking: AtomicBool,
+    /// Its own voice sounds now.
+    voicing: AtomicBool,
     /// The utterance being said; a later one makes an earlier one stale.
     /// Held while its sound is given to be played and while it is cut
     /// short, so that none of a cancelled utterance is given after the cut.
@@ -325,6 +327,8 @@ impl Sounding {
 }
 
 const NO_LINE: i32 = i32::MIN;
+/// By how much quieter than its user is a piece may be while kleene's own voice sounds (hundredths of a dB).
+const OVER_ITS_VOICE: i32 = 1400;
 
 /// The voice's effects: its sound through the ear, its words through the speaker's thread.
 struct Mouth<'a> {
@@ -418,8 +422,11 @@ fn work(
     let ear = Arc::new(ear::open(&app, move |said| match said {
         FromEar::Mic(samples) => {
             let Ok(mut seg) = segmenter.lock() else { return };
+            // (While its own voice sounds the system takes that voice out of the microphone, and much of the person's
+            // with it: who speaks over it is heard quieter than they are, and is its user all the same.)
+            let over = if heard_by.voicing.load(Ordering::Relaxed) { OVER_ITS_VOICE } else { 0 };
             let line = heard_by.line.load(Ordering::Relaxed);
-            let near = |db: f32| line == NO_LINE || db * 100.0 >= line as f32;
+            let near = |db: f32| line == NO_LINE || db * 100.0 >= (line - over) as f32;
             for (audio, db) in seg.feed(&samples) {
                 // (The room's speech is not its user's quiet either, nor made words of.)
                 if near(db) {
@@ -505,16 +512,18 @@ fn work(
     let ended = loop {
         let mut out = Mouth { ear: &ear, shared: &shared, speaker: &speaker, say, own, terms: &terms };
         let now = Instant::now();
+        shared.voicing.store(talk.speaking(), Ordering::Relaxed);
         match from.recv_timeout(Duration::from_millis(100)) {
             // (A knock, a cough, a keyboard: no words are made of it.)
             Ok(Msg::Piece(audio, _)) if detector.as_mut().is_some_and(|d| d.speaks(&audio) == Ok(false)) => {}
             Ok(Msg::Piece(audio, db)) => match hearing.words(&audio) {
                 Ok(text) => {
-                    // (One of the three words said alone is known by its sound too, in the person's own voice; not
-                    // while kleene speaks: its own voice is in the microphone then.)
+                    // (One of the three words said alone is known by its sound too, in the person's own voice; none
+                    // is learnt while kleene speaks: its own voice is in the microphone then.)
                     let text = match hearing.sound() {
-                        Some(sound) if shared.saying() == 0 => {
-                            let (settled, by_sound) = sounds.settle(&known, setup.language, &text, sound);
+                        Some(sound) => {
+                            let (settled, by_sound) =
+                                sounds.settle(&known, setup.language, &text, sound, !talk.speaking());
                             if by_sound.is_some() {
                                 let text = format!("«{text}» is «{settled}» by its sound");
                                 let _ = say.send(Heard::Log { kind: "state", text });

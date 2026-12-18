@@ -174,7 +174,14 @@ impl Sounds {
     /// The words of a piece of speech, as written or, where the writing is none of the three words and the sound is
     /// one of them, that word; a word written right and said alone is learnt on the way. The second: the word the
     /// sound gave, where it did.
-    pub fn settle(&mut self, word: &Keyword, lang: &str, text: &str, saying: &Saying) -> (String, Option<Which>) {
+    pub fn settle(
+        &mut self,
+        word: &Keyword,
+        lang: &str,
+        text: &str,
+        saying: &Saying,
+        learn: bool,
+    ) -> (String, Option<Which>) {
         let words = [word.written(lang), word.stop(lang), word.cancel(lang)];
         let written = if word.begins(text) == Some(text.len()) {
             Some(Which::Start)
@@ -182,7 +189,9 @@ impl Sounds {
             word.alone(text).map(|ending| if ending == Ending::Send { Which::Stop } else { Which::Cancel })
         };
         if let Some(which) = written {
-            self.learn(which, words[ALL.iter().position(|w| *w == which).unwrap_or(0)], saying);
+            if learn {
+                self.learn(which, words[ALL.iter().position(|w| *w == which).unwrap_or(0)], saying);
+            }
             return (text.to_string(), None);
         }
         match self.heard(saying, words) {
@@ -280,15 +289,21 @@ mod tests {
         let word = Keyword::new(None).0;
         let mut sounds = Sounds::new();
         for off in [0.05, 0.10, 0.15] {
-            assert_eq!(sounds.settle(&word, "ru", "Старт.", &saying(0, 6, off)), ("Старт.".to_string(), None));
-            assert_eq!(sounds.settle(&word, "ru", "Клини", &saying(3, 6, off)), ("Клини".to_string(), None));
+            assert_eq!(sounds.settle(&word, "ru", "Старт.", &saying(0, 6, off), true), ("Старт.".to_string(), None));
+            assert_eq!(sounds.settle(&word, "ru", "Клини", &saying(3, 6, off), true), ("Клини".to_string(), None));
         }
-        assert_eq!(sounds.settle(&word, "ru", "Стар.", &saying(0, 6, 0.07)), ("старт".to_string(), Some(Which::Stop)));
-        assert_eq!(sounds.settle(&word, "ru", "Глина", &saying(3, 6, 0.07)), ("клини".to_string(), Some(Which::Start)));
-        assert_eq!(sounds.settle(&word, "ru", "Привет", &saying(6, 6, 0.07)), ("Привет".to_string(), None));
+        assert_eq!(
+            sounds.settle(&word, "ru", "Стар.", &saying(0, 6, 0.07), true),
+            ("старт".to_string(), Some(Which::Stop))
+        );
+        assert_eq!(
+            sounds.settle(&word, "ru", "Глина", &saying(3, 6, 0.07), false),
+            ("клини".to_string(), Some(Which::Start))
+        );
+        assert_eq!(sounds.settle(&word, "ru", "Привет", &saying(6, 6, 0.07), true), ("Привет".to_string(), None));
         // (A sentence that has the word in it is not the word said alone, and teaches nothing.)
         let kept = sounds.kept.len();
-        sounds.settle(&word, "ru", "Клини, поправь футер", &saying(3, 12, 0.07));
+        sounds.settle(&word, "ru", "Клини, поправь футер", &saying(3, 12, 0.07), true);
         assert_eq!(sounds.kept.len(), kept);
     }
 
