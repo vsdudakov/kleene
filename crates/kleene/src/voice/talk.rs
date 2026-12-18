@@ -705,8 +705,13 @@ impl Talk {
             out.emit(Heard::Log { kind: "heard", text: format!("{text}  ({db:.0} dB)") });
         };
         // (Said over its own voice, the word comes in one piece with what is left of that voice in the microphone:
-        // while it speaks, the word is the word wherever in the piece it is.)
-        let over = self.speaking && self.mode != Mode::Dictating && self.asking.is_none();
+        // while it speaks, and just after it was cut short by who spoke over it, the word is the word wherever in
+        // the piece it is.)
+        let just_now =
+            |echo: &(String, Option<Instant>)| echo.1.is_none_or(|ended| now.saturating_duration_since(ended) < ECHO);
+        let over = (self.speaking || self.echo.as_ref().is_some_and(just_now))
+            && self.mode != Mode::Dictating
+            && self.asking.is_none();
         let begins = self.word.begins(text).or_else(|| self.word.after(text).filter(|_| over));
         let rest = begins.map_or("", |at| &text[at..]);
         let command = plain(rest);
@@ -1579,7 +1584,18 @@ mod tests {
         let hushed = out.hushed;
         talk.interrupted(&mut out, t);
         assert_eq!(out.hushed, hushed, "silent already");
+        // (Cut short by who spoke over it, it takes the word from the middle of their piece, as while it spoke.)
+        let (mut talk, mut out) = (self::talk("ru"), Seen::default());
+        dictate(&mut talk, &mut out, "расскажи", t);
+        talk.result(&mut out, "done", "<say>Исправлены три ошибки в расчёте скидки.</say>", t);
+        talk.interrupted(&mut out, t);
+        talk.piece(&mut out, "скидки клини, поправь футер", -30.0, vec![], t + Duration::from_secs(1));
+        assert!(talk.dictating());
+        assert_eq!(out.typed.last().map(String::as_str), Some("поправь футер"));
         // (When it is silent, the word inside the room's talk calls nobody.)
+        let (mut talk, mut out) = (self::talk("ru"), Seen::default());
+        dictate(&mut talk, &mut out, "расскажи", t);
+        talk.result(&mut out, "done", "<say>Исправлены три ошибки в расчёте скидки.</say>", t);
         talk.spoken(&mut out, t);
         talk.piece(&mut out, "скажи клини чтобы поправил", -20.0, vec![], t + Duration::from_secs(9));
         assert!(!talk.dictating());
