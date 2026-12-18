@@ -2,6 +2,18 @@
 
 What changed for someone who uses kleene. Versions follow [semantic versioning](https://semver.org/).
 
+## 1.0.24
+
+- **A background agent or command that ends while you are not waiting for it wakes kleene**: it reads the report
+  as a turn of its own and tells you what came of it, without your asking. Stopped agents do not wake it. In
+  `kleene run` the same: it waits for the agents it started and reads their reports instead of stopping them.
+- **The agents' rows under the input show what each does now**: its last tool, or the last line a command printed.
+- **With `claude:auto`, the main agent that hands work to background agents is chosen by what it does itself**
+  (splitting, reading reports, answering), not by the size of the work it hands over, so it no longer runs on the
+  strongest model for work its agents do.
+- **A command a deny rule refuses in part refuses only that part for the rest of the turn**: of
+  `git push && gh pr create` with pull requests denied, the push still goes when asked on its own.
+
 ## 1.0.23
 
 - **A spoken request is sent by "start" and cleared by "cancel"** («старт», «отмена»), said as a sentence of their
