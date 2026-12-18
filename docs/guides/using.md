@@ -307,3 +307,11 @@ holds yours for every project.
 a further message after the turn ends). With nobody to ask, the agent does not stop to ask: it takes the reading
 the words support and says it, and a step that needs your yes (a push your rules do not allow) is not done and
 is said as not done.
+
+`kleene run --commands '<request>'` has a program at its other end, one that keeps its own screens (a server of
+a team's work): each event is a JSON line out, and each line it writes in is a command, so it answers what you
+would. `{"type":"answer","id":3,"answer":{"type":"yes"}}` answers the question `permission_asked` with id 3
+(`no`, `always`, `nobody`); `{"type":"cancel"}` stops the turn; `{"type":"say","text":"…"}` sends a message;
+`{"type":"flow","args":"resume <run> approved"}` goes on with a flow; `{"type":"stop_agent","agent":2}`,
+`{"type":"shutdown"}`. Once its input is closed, what is asked is answered `nobody`, and the run ends when no turn
+and no agent works.

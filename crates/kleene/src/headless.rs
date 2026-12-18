@@ -5,7 +5,7 @@
 use crate::render::{self, Options};
 use crate::term;
 use kleene_core::chat::{Chat, Setup};
-use kleene_core::events::{Answer, Event, Mode, Status, Stop, TurnResult};
+use kleene_core::events::{Answer, Command, Event, Mode, Status, Stop, Tone, TurnResult};
 use kleene_core::frontend::{Frontend, Question};
 use std::io::{self, IsTerminal, Write};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -95,4 +95,112 @@ pub fn run(mut setup: Setup, messages: &[String], json: bool) -> io::Result<Turn
         return Err(e);
     }
     last.ok_or_else(|| io::Error::other("no message to run"))
+}
+
+/// `kleene run --commands`: the run with a program at its other end. Each event is a JSON line out; each line in is
+/// a [`Command`] (`{"type":"answer","id":3,"answer":{"type":"yes"}}`, `{"type":"cancel"}`, `{"type":"say",…}`,
+/// `{"type":"flow","args":"resume <run> approved"}`, `{"type":"shutdown"}`), so the questions are the program's to
+/// answer. Once its input is closed, what is asked is answered "nobody is here", and the run ends when no turn and
+/// no agent works.
+pub fn talk(mut setup: Setup, messages: &[String]) -> io::Result<TurnResult> {
+    setup.alone = false;
+    let handle = kleene_core::session::spawn(setup);
+    let (commands, (closed, input_closed)) = (handle.commands.clone(), std::sync::mpsc::channel::<()>());
+    let out = Arc::new(Mutex::new(()));
+    let print = {
+        let out = Arc::clone(&out);
+        move |event: &Event| -> io::Result<()> {
+            let _held = out.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut stdout = io::stdout().lock();
+            writeln!(stdout, "{}", serde_json::to_string(event).unwrap_or_default())?;
+            stdout.flush()
+        }
+    };
+    let told = print.clone();
+    std::thread::spawn(move || {
+        for line in io::stdin().lines() {
+            let Ok(line) = line else { break };
+            if line.trim().is_empty() {
+                continue;
+            }
+            let sent = match serde_json::from_str::<Command>(&line) {
+                Ok(command) => commands.send(command).is_ok(),
+                Err(e) => {
+                    told(&Event::Note { tone: Tone::Warning, text: format!("Not a command: {e}: {line}") }).is_ok()
+                }
+            };
+            if !sent {
+                break;
+            }
+        }
+        let _ = closed.send(());
+    });
+    let say = |message: &String| {
+        let command =
+            match message.trim().strip_prefix("/flow").filter(|r| r.is_empty() || r.starts_with(char::is_whitespace)) {
+                Some(args) => Command::Flow { args: args.trim().to_string() },
+                None => Command::Say { text: message.clone() },
+            };
+        let _ = handle.commands.send(command);
+    };
+    let mut queue = messages.iter();
+    if let Some(first) = queue.next() {
+        say(first);
+    }
+    let (mut turns, mut agents, mut asked, mut nobody, mut last) =
+        (0usize, std::collections::BTreeSet::new(), Vec::new(), false, None::<TurnResult>);
+    loop {
+        let mut quiet = false;
+        match handle.events.recv_timeout(std::time::Duration::from_secs(1)) {
+            Ok(event) => {
+                print(&event)?;
+                match &event {
+                    Event::TurnStarted { .. } => turns += 1,
+                    Event::TurnFinished { result } => {
+                        turns = turns.saturating_sub(1);
+                        // (As without --commands, a turn that failed or was stopped ends what was to follow it.)
+                        if result.status == Status::Failed || result.stop == Some(Stop::Cancelled) {
+                            queue.by_ref().for_each(drop);
+                        } else if let Some(next) = queue.next() {
+                            say(next);
+                        }
+                        last = Some(result.clone());
+                    }
+                    Event::AgentStarted { agent, .. } => {
+                        agents.insert(*agent);
+                    }
+                    Event::Agent { agent, event } if matches!(**event, Event::TurnFinished { .. }) => {
+                        agents.remove(agent);
+                    }
+                    _ => {}
+                }
+                if let Some(id) = asked_in(&event) {
+                    asked.push(id);
+                }
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => quiet = true,
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+        nobody |= input_closed.try_recv().is_ok();
+        if nobody {
+            for id in asked.drain(..) {
+                let _ = handle.commands.send(Command::Answer { id, answer: Answer::Nobody });
+            }
+            // (After a quiet second: a background agent that just ended would have started a turn by now.)
+            if quiet && turns == 0 && agents.is_empty() && queue.len() == 0 {
+                let _ = handle.commands.send(Command::Shutdown);
+                break;
+            }
+        }
+    }
+    last.ok_or_else(|| io::Error::other("no message to run"))
+}
+
+/// The id of the question `event` asks, the main agent's or a background agent's.
+fn asked_in(event: &Event) -> Option<u64> {
+    match event {
+        Event::PermissionAsked { id, .. } | Event::QuestionAsked { id, .. } | Event::PlanAsked { id, .. } => Some(*id),
+        Event::Agent { event, .. } => asked_in(event),
+        _ => None,
+    }
 }

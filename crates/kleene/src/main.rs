@@ -169,6 +169,10 @@ enum Action {
         /// Print every event as a JSON line
         #[arg(long)]
         json: bool,
+        /// Read commands as JSON lines on stdin (answers to questions, stop, messages, flows) and print every event
+        /// as a JSON line: a program answers what a person would
+        #[arg(long)]
+        commands: bool,
         /// A further message, sent when the turn before it ends (repeatable)
         #[arg(long = "then", value_name = "MESSAGE")]
         then: Vec<String>,
@@ -339,7 +343,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             }
             Ok(ExitCode::SUCCESS)
         }
-        Some(Action::Run { json, then, message }) => {
+        Some(Action::Run { json, commands, then, message }) => {
             if !settings::trusted(&root) {
                 moved.push(format!(
                     "kleene: {} is not a folder you trusted (kleene in it, once, asks); `kleene run` applies its \
@@ -352,8 +356,12 @@ fn run(cli: Cli) -> Result<ExitCode> {
             }
             let messages: Vec<String> = std::iter::once(message).chain(then).collect();
             // (What it did is printed as it goes, its end included.)
-            let result = headless::run(settings::setup(&choices), &messages, json)
-                .context("the run's output could not be written")?;
+            let result = if commands {
+                headless::talk(settings::setup(&choices), &messages)
+            } else {
+                headless::run(settings::setup(&choices), &messages, json)
+            }
+            .context("the run's output could not be written")?;
             Ok(if result.status == Status::Done { ExitCode::SUCCESS } else { ExitCode::FAILURE })
         }
         Some(Action::Art { what, program }) => art_command(&what, &program, &choices),
@@ -508,7 +516,7 @@ mod tests {
     #[test]
     fn a_run_takes_its_further_messages_in_order() {
         let cli = Cli::try_parse_from(["kleene", "run", "--json", "--then", "and post it", "fix it"]).unwrap();
-        let Some(Action::Run { json, then, message }) = cli.command else { panic!("expected run") };
+        let Some(Action::Run { json, then, message, .. }) = cli.command else { panic!("expected run") };
         assert!(json);
         assert_eq!((message.as_str(), then), ("fix it", vec!["and post it".to_string()]));
     }
