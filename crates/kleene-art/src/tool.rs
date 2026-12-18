@@ -3,7 +3,7 @@
 //! file put back as it was. The work itself is in this crate.
 
 use crate::tools::{CallContext, Effect, Outcome, ToolSpec, ToolView};
-use crate::{blender, generate, gltf, pixels, rules, texture, unity, video};
+use crate::{blender, generate, gltf, godot, pixels, rules, texture, unity, video};
 use image::RgbaImage;
 use kleene_core::model::images;
 use kleene_core::paths::{contained, glob_match};
@@ -27,6 +27,7 @@ const GUIDES: &[(&str, &str)] = &[
     ("texture", include_str!("../guides/texture.md")),
     ("picture", include_str!("../guides/picture.md")),
     ("unity", include_str!("../guides/unity.md")),
+    ("godot", include_str!("../guides/godot.md")),
 ];
 
 /// Earlier versions kept of each file an artist's tool changes.
@@ -329,6 +330,27 @@ impl Art {
             said,
             ToolView::Summary(format!("Unity ran on {path}{}", method.map_or(String::new(), |m| format!(" ({m})")))),
         ))
+    }
+
+    fn godot_check(&self, args: &Value) -> Result<Outcome, String> {
+        let (path, full) = self.unity_project(args)?;
+        let found = godot::check(&full)?;
+        let summary =
+            format!("Godot project {path}: {}", if found.passes() { "its files hold together" } else { "broken" });
+        Ok(Outcome::done(
+            format!("The Godot project at {path}, read as files (Godot was not run):\n{}", found.told()),
+            ToolView::Summary(summary),
+        ))
+    }
+
+    fn godot_run(&self, args: &Value, context: &CallContext) -> Result<Outcome, String> {
+        let (path, full) = self.unity_project(args)?;
+        let script = args["script"].as_str().filter(|s| !s.is_empty());
+        let more: Vec<String> =
+            args["args"].as_array().into_iter().flatten().filter_map(Value::as_str).map(String::from).collect();
+        let said = godot::run(&full, script, &more, self.timeout * 3, &context.interrupt)?;
+        let what = script.map_or_else(|| "imported its assets".to_string(), |s| format!("ran {s}"));
+        Ok(Outcome::done(said, ToolView::Summary(format!("Godot {what} on {path}"))))
     }
 
     /// Keeps `image` for the model to look at; its marker.
@@ -830,6 +852,10 @@ impl Art {
 const ALSO_UNITY: &str = "\n\nThis is a Unity project: before you change a file under `Assets/`, read the guide `unity` too. \
                           It gives what a `.meta` and a `.mat` hold (a normal map's import type among it).";
 
+/// Said after any other guide in a Godot project.
+const ALSO_GODOT: &str = "\n\nThis is a Godot project: before you change a scene, a resource or a script of it, read the \
+                          guide `godot` too. It gives how its files name each other and how an asset is imported.";
+
 fn guide(work: &str) -> Result<Outcome, String> {
     let (_, text) = GUIDES.iter().find(|(name, _)| *name == work.trim()).ok_or_else(|| {
         format!("No guide for {work}: {}.", GUIDES.iter().map(|(n, _)| *n).collect::<Vec<_>>().join(", "))
@@ -979,6 +1005,22 @@ impl Art {
                 object(json!({"project": s, "method": s, "args": list}), &[]),
             ),
             spec(
+                "godot_check",
+                "Godot check",
+                Observe,
+                "project",
+                "Read a Godot project as files, without running Godot: scenes, resources and scripts that name a path (res://…) nothing is at, with the file that names it; .import files of assets that are gone; assets not imported yet; and whether the scene the game starts in is there. `project`: its folder (with project.godot), the project's root when left out.",
+                object(json!({"project": s}), &[]),
+            ),
+            spec(
+                "godot_run",
+                "Godot",
+                Execute,
+                "project",
+                "Run Godot on the project without its window. With no `script` it imports every asset and quits; with one (a script of the project that extends SceneTree, does its work in _init() and calls quit()) it runs that. Its error lines are the failure. Godot must be installed (`tools.godot` names it).",
+                object(json!({"project": s, "script": s, "args": list}), &[]),
+            ),
+            spec(
                 "asset_restore",
                 "Restore",
                 Change,
@@ -991,9 +1033,9 @@ impl Art {
                 "Guide",
                 Observe,
                 "work",
-                "How a kind of an artist's work is done and what it is judged on: read it before that work. `work`: model3d (a model built), optimize (a model made lighter), bake (maps baked), render (stills or a video), texture, picture (a picture worked on), unity (a Unity project: materials, a texture's import, prefabs, scenes).",
+                "How a kind of an artist's work is done and what it is judged on: read it before that work. `work`: model3d (a model built), optimize (a model made lighter), bake (maps baked), render (stills or a video), texture, picture (a picture worked on), unity (a Unity project: materials, a texture's import, prefabs, scenes), godot (a Godot project: scenes, resources, imports).",
                 object(
-                    json!({"work": {"type": "string", "enum": ["model3d", "optimize", "bake", "render", "texture", "picture", "unity"]}}),
+                    json!({"work": {"type": "string", "enum": ["model3d", "optimize", "bake", "render", "texture", "picture", "unity", "godot"]}}),
                     &["work"],
                 ),
             ),
@@ -1015,6 +1057,8 @@ impl Art {
             "model_render" => self.model_render(args, context),
             "unity_check" => self.unity_check(args),
             "unity_run" => self.unity_run(args, context),
+            "godot_check" => self.godot_check(args),
+            "godot_run" => self.godot_run(args, context),
             "asset_restore" => self.asset_restore(args),
             "guide" => guide(text(args, "work")).map(|mut told| {
                 // (A normal map to connect to a material is a texture's work by its name: a model read that guide
@@ -1022,6 +1066,9 @@ impl Art {
                 let unity = self.root.join("Assets").is_dir() && self.root.join("ProjectSettings").is_dir();
                 if unity && text(args, "work") != "unity" {
                     told.for_model.push_str(ALSO_UNITY);
+                }
+                if godot::is_project(&self.root) && text(args, "work") != "godot" {
+                    told.for_model.push_str(ALSO_GODOT);
                 }
                 told
             }),

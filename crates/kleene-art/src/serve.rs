@@ -13,7 +13,7 @@ use std::time::Duration;
 /// Blender builds and renders in minutes where a command answers in seconds.
 const BLENDER: Duration = Duration::from_secs(600);
 
-/// Where the programs the tools run are, from the settings files' `tools` (`blender`, `imagegen`, `modelgen`, `unity`);
+/// Where the programs the tools run are, from the settings files' `tools` (`blender`, `imagegen`, `modelgen`, `unity`, `godot`);
 /// each is found on PATH when left out.
 pub fn configure(settings_files: &[PathBuf]) {
     let mut tools = Value::Null;
@@ -32,6 +32,7 @@ pub fn configure(settings_files: &[PathBuf]) {
     crate::generate::configure(tool("imagegen"));
     crate::generate::configure_models(tool("modelgen"));
     crate::unity::configure(tool("unity").map(PathBuf::from));
+    crate::godot::configure(tool("godot").map(PathBuf::from));
 }
 
 /// Answers MCP requests from `input` on `output` until `input` ends, for the project at `root`.

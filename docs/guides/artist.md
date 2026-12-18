@@ -33,10 +33,11 @@ and measures and looks at each before it says the work is done. Pictures it chan
 The tools: `model_facts`, `model_views`, `model_convert`, `image_edit`, `model_bake` (a detailed model onto
 a light one, or a model's own materials into pictures; named with the model
 alone it bakes again as the last time), `model_render` (a still or a turn
-around the model as a video; drafts by default), `unity_check`, `unity_run`
+around the model as a video; drafts by default), `asset_check`, `model_generate`, `godot_check`, `godot_run` (Godot without its
+window: `tools.godot`), `unity_check`, `unity_run`
 (Unity without its window, where it is installed: `tools.unity`), `blender` (a Python script of the
 project, run without a window), `image_cutout` (macOS's own subject detection) and
-`image_generate`; `guide` (how each kind of work is done: model3d, optimize, bake, render, texture, picture, unity). A file one of these tools writes over, and a .blend a script
+`image_generate`; `guide` (how each kind of work is done: model3d, optimize, bake, render, texture, picture, unity, godot). A file one of these tools writes over, and a .blend a script
 is run in, is kept as it was (the last twelve versions): `asset_restore` puts
 it back. Blender is found on the path, in `/Applications` (of several, the newest), or
 where `tools.blender` says; its version is said with every measure. A bake and a Cycles render run on the
@@ -78,3 +79,9 @@ The settings' `tools` name the programs: `{"tools": {"blender": "/path/to/blende
 A model for Unity is exported as glTF or FBX. Without Unity installed, a project is checked by its files alone
 (`unity_check`); `unity_run` needs the editor: the newest one Unity Hub installed on macOS, or the one
 `tools.unity` names.
+
+A Godot project is checked the same two ways: by its files (`godot_check`: a scene, resource or script naming a
+`res://` path nothing is at, an `.import` whose asset is gone, assets not imported yet, the first scene missing),
+and by Godot itself without its window (`godot_run`: it imports every asset, or runs a script of yours, and its
+error lines are the failure). Godot is free, so the second costs no licence: it is found on the path, in
+`/Applications`, or where `tools.godot` says.
