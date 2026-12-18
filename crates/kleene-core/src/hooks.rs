@@ -4,6 +4,13 @@
 //! A hook sees `KLEENE_TOOL` (`turn_end` at a turn's end); around a call, `KLEENE_TITLE`; after an edit,
 //! `KLEENE_FILE`. A `before_tool` hook that fails blocks the call, and its output says why. What the other two
 //! say is shown to the person (`after_edit`'s to the model too); their failure stops nothing.
+//!
+//! Around a flow ([`crate::flows`]): `flow_start` (a run started, or went on with a word), `step_start` (a state's
+//! agent is about to start: what it says is added to the agent's task, and its failure refuses the step),
+//! `step_end` (a state's agent reported), `flow_waits` (the run waits for a word, kept) and `flow_end`. They see
+//! `KLEENE_FLOW`, `KLEENE_RUN`, `KLEENE_STATE`, `KLEENE_INPUT`, and `KLEENE_WORD` (the word that leads on, or that
+//! went on with a waiting run; `done` at a flow that ended well) and `KLEENE_REPORT` (the step's report; at the
+//! end, the flow's) where there is one.
 
 use crate::events::{Event, Tone};
 use crate::frontend::Frontend;
@@ -21,6 +28,11 @@ pub struct Hooks {
     pub before_tool: Vec<String>,
     pub after_edit: Vec<String>,
     pub turn_end: Vec<String>,
+    pub flow_start: Vec<String>,
+    pub step_start: Vec<String>,
+    pub step_end: Vec<String>,
+    pub flow_waits: Vec<String>,
+    pub flow_end: Vec<String>,
 }
 
 impl Hooks {
@@ -42,12 +54,17 @@ impl Hooks {
             hooks.before_tool.extend(list("before_tool"));
             hooks.after_edit.extend(list("after_edit"));
             hooks.turn_end.extend(list("turn_end"));
+            hooks.flow_start.extend(list("flow_start"));
+            hooks.step_start.extend(list("step_start"));
+            hooks.step_end.extend(list("step_end"));
+            hooks.flow_waits.extend(list("flow_waits"));
+            hooks.flow_end.extend(list("flow_end"));
         }
         hooks
     }
 
     pub fn is_empty(&self) -> bool {
-        self.before_tool.is_empty() && self.after_edit.is_empty() && self.turn_end.is_empty()
+        *self == Hooks::default()
     }
 }
 

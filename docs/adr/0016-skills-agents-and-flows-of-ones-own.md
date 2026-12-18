@@ -43,3 +43,20 @@ it.
 - A flow's worth is that of the person's own design. kleene ships none, so none is measured on the bench.
 - First run: a finder's report put bare in the fixer's task ("I only report, I don't fix") kept the fixer from
   fixing for three rounds. Reports are now quoted as another agent's.
+
+## Addendum (2026-12-18): a flow waits for a word from outside
+
+A program that keeps a team's work (Underdy) is to keep only its screens and connections, with its process written
+as kleene's flows. Its work waits for days on things outside a run: a person's yes, a pull request merged, a ticket
+closed. A flow was one run to its end, held by nothing.
+
+- **A state with no task waits** for a word. The run is kept in `<sessions>/flows/<run>.json` and the flow returns;
+  `/flow resume <run> <word> [what to add]` goes on with it, in any kleene of the project, the person's or a
+  program's (`kleene run`). What is added is the waiting state's report. Going on takes the file by renaming it, so
+  of two at once one goes on.
+- `on` at a flow's top holds words every waiting state takes (`closed = "done"`); a waiting state's word may lead
+  `back`. The 20 steps count over all of a run's legs.
+- A flow tells its frontend each state (`flow_started`, `flow_step`, `flow_waits`, `flow_ended`), and runs the
+  person's hooks there: `step_start`'s output is added to the step's task (what the program knows now of the
+  ticket), and its failure refuses the step.
+- kleene stays a program that runs and ends: what wakes a waiting run (a timer, a webhook) is the caller's.

@@ -404,17 +404,31 @@ impl Chat {
     pub fn flow(&mut self, args: &str) -> TurnResult {
         let (name, input) = args.trim().split_once(char::is_whitespace).unwrap_or((args.trim(), ""));
         let (flows, wrong) = crate::flows::load(&self.setup.flow_dirs);
+        // (Runs that wait are kept beside the conversations, so that another kleene in the project goes on with them.)
+        let runs = self.setup.sessions_dir.as_ref().map(|dir| dir.join("flows"));
+        let waiting = runs.as_deref().map(crate::flows::waiting).unwrap_or_default();
         if name.is_empty() {
-            return self.answer_alone(&crate::flows::listing(&flows, &wrong), true);
+            return self.answer_alone(&crate::flows::listing(&flows, &wrong, &waiting), true);
         }
-        let Some(flow) = flows.into_iter().find(|f| f.name == name) else {
-            let listed = crate::flows::listing(&crate::flows::load(&self.setup.flow_dirs).0, &wrong);
+        let hooks = self.permissions.lock().unwrap_or_else(PoisonError::into_inner).hooks.clone();
+        let (root, frontend) = (self.setup.root.clone(), Tagged::new(0, Arc::clone(&self.frontend)));
+        let (frontend, hooks, root, runs) = (&frontend, &hooks, &root, runs.as_deref());
+        let said = format!("/flow {name} {}", input.trim());
+        if name == "resume" && !flows.iter().any(|f| f.name == name) {
+            let heading = "(I went on with a run of my flow that waited. What it did:)";
+            return self.run_for_person(&said, "Flow(resume)", heading, |agents, stop| {
+                let around = crate::flows::Around { agents, stop, frontend, hooks, root, runs };
+                crate::flows::resume(&flows, input, &around)
+            });
+        }
+        let Some(flow) = flows.iter().find(|f| f.name == name) else {
+            let listed = crate::flows::listing(&flows, &wrong, &waiting);
             return self.answer_alone(&format!("There is no flow `{name}`.\n\n{listed}"), false);
         };
-        let (said, input) = (format!("/flow {name} {}", input.trim()), input.trim().to_string());
+        let input = input.trim().to_string();
         let heading = format!("(I ran my flow `{name}`. What it did:)");
         self.run_for_person(&said, &format!("Flow({name})"), &heading, |agents, stop| {
-            crate::flows::run(&flow, &input, agents, stop)
+            crate::flows::run(flow, &input, &crate::flows::Around { agents, stop, frontend, hooks, root, runs })
         })
     }
 

@@ -682,7 +682,7 @@ impl Tool for StopAgent {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::budget::Budget;
     use crate::frontend::Nobody;
@@ -691,7 +691,7 @@ mod tests {
     use crate::tools::Toolbox;
 
     /// A model that answers each task with its own words after a moment.
-    struct Echo;
+    pub(crate) struct Echo;
     impl Model for Echo {
         fn name(&self) -> &'static str {
             "echo"
@@ -736,7 +736,7 @@ mod tests {
     }
 
     /// Agents that answer with `model`, shown to `frontend`.
-    fn agents_with(model: Arc<dyn Model>, frontend: Arc<dyn Frontend>) -> Agents {
+    pub(crate) fn agents_with(model: Arc<dyn Model>, frontend: Arc<dyn Frontend>) -> Agents {
         let make: Arc<Maker> = Arc::new(move |_: &dyn Frontend, _: Option<&Subagent>| {
             let agent = Agent {
                 model: Arc::clone(&model),

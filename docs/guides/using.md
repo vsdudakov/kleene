@@ -264,6 +264,33 @@ shown under its number; Esc stops the flow. Then the agent knows what the flow d
 last report of that state, `{last}` the last report of all. A step's agent starts with its own skills. `done` ends
 the flow, and so does a 20th step. A flow file that is not right is named when kleene starts.
 
+A state with no `task` waits for a word from outside: your answer, or something that happened elsewhere (a pull
+request merged, a ticket closed), told by you or by a program. The flow keeps its run in
+`.kleene/sessions/flows/<run>.json` and stops there; `/flow resume <run> <word> [what to add]` goes on with it, in
+this kleene or another one in the project (`kleene run "/flow resume <run> approved ship it"`). What you add after
+the word is that state's report, for the tasks after it. `on` at the top of the file holds words every waiting state
+takes, and a waiting state's word may lead `back`, to the state it came from. `/flow` lists the runs that wait.
+
+```toml
+start = "fix"
+on = { closed = "done" }        # any waiting state: the ticket was closed
+
+[states.fix]
+task = "Fix: {input}"
+next = "ask"
+
+[states.ask]                    # no task: it waits
+on = { approved = "ship", again = "back" }
+
+[states.ship]
+task = "Commit and push the fix. What was said: {ask}"
+next = "done"
+```
+
+A flow's [hooks](configuration.md) are `flow_start`, `step_start` (what it prints is added to the step's task; when
+it fails, the step does not run), `step_end`, `flow_waits` and `flow_end`. With `kleene run --json` the flow's
+events are `flow_started`, `flow_step` (a state and its agent), `flow_waits` (its words) and `flow_ended`.
+
 ## The project's instructions
 
 `AGENTS.md`, `CLAUDE.md` and the files other agents read for the same purpose are put in the agent's

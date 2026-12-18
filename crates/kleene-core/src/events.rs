@@ -175,6 +175,33 @@ pub enum Event {
         effort: Effort,
         model: String,
     },
+    /// A run of a flow started, or went on from where it waited with `word`.
+    FlowStarted {
+        run: String,
+        flow: String,
+        word: Option<String>,
+    },
+    /// A run of a flow entered `state`, where background agent `agent` works.
+    FlowStep {
+        run: String,
+        flow: String,
+        state: String,
+        agent: u32,
+    },
+    /// A run of a flow waits in `state` for one of `words` from outside, kept until then.
+    FlowWaits {
+        run: String,
+        flow: String,
+        state: String,
+        words: Vec<String>,
+    },
+    /// A run of a flow ended in `state`: done when `ok`, else stopped.
+    FlowEnded {
+        run: String,
+        flow: String,
+        state: String,
+        ok: bool,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
