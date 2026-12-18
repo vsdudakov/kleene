@@ -1,11 +1,11 @@
 ---
 title: Your browser
-description: "Let kleene use your own Chrome: install the extension, and what it can do there."
+description: "Let kleene use your own Chrome or Firefox: install the extension, and what it can do there."
 ---
 
 # Your browser
 
-kleene can use **your own Chrome**, with your sign-ins: open your app, click through it, type, read the page and
+kleene can use **your own Chrome** (or Firefox), with your sign-ins: open your app, click through it, type, read the page and
 take screenshots. It works only in its own cyan **kleene** tab group; your other tabs are never read or touched.
 For full-stack work this closes the loop: change the code, run the tests, open the page, and check what you would
 check.
@@ -29,10 +29,18 @@ Chrome does not let any program install an extension by itself, so this one clic
 updated, run `kleene browser install` again and press ↻ on the extension's card. Edge, Brave, Arc and other
 Chromium browsers load it the same way.
 
-Or take `kleene-extension-<version>.zip` from a [release](https://github.com/vsdudakov/kleene/releases/latest),
-unpack it, and load the folder inside it.
-
 The extension's id is `jabbdhnnjliklkdnbkiedhmdfpjhgpjd`.
+
+### Firefox
+
+```sh
+kleene browser install firefox
+```
+
+This writes the extension to `~/.config/kleene/extension-firefox`. In Firefox (139 or later) open
+`about:debugging#/runtime/this-firefox`, click **Load Temporary Add-on** and choose `manifest.json` in that folder.
+Firefox keeps an unsigned add-on only until it is closed: load it again after a restart. (Firefox Developer Edition
+and Nightly keep one with `xpinstall.signatures.required` off.)
 
 ## What it can do
 
@@ -52,8 +60,14 @@ Reading tools run without asking. The others follow your mode: auto runs them, m
 ## How it connects
 
 From the start of a conversation kleene listens on the first free port from 18760 to 18769 on 127.0.0.1, and the
-extension connects to each kleene there; the model is offered the browser's tools once a task needs them. A connection is taken only from this extension (its `Origin`), so no
-web page can drive your browser through kleene. Several kleene at once each get the browser.
+extension connects to each kleene there; the model is offered the browser's tools once a task needs them. Several kleene at once each get the browser, each in a tab group of its own: one never
+sees or closes another's tabs.
+
+Only your kleene may use your browser, and it listens only to its own extension. `kleene browser install` makes a
+secret (`~/.config/kleene/browser-token`, yours alone to read) and writes it beside the extension; each side proves
+to the other that it has it before anything is asked or done, and the secret itself is never sent. A program that
+only listens on one of those ports is not obeyed, and no web page can connect at all. An extension that was not
+written by `kleene browser install` has no secret and connects to nothing.
 
 Clicks and typing are DOM events from a content script, not the debugger: a page that trusts only real input may
 ignore them. `javascript` runs in the page's own world, and a strict content security policy may forbid it.
@@ -82,5 +96,4 @@ key is needed. A page found twice is listed once, and the parameters that only t
   asks you to accept the engine's cookies is said too: accept them once in Chrome.
 - A word that begins with `!` is searched for as it is, not taken by DuckDuckGo for a jump to another site.
 - With several profiles it is made in `browser_profile`, else in the first by name.
-- `"search": "off"` in your settings turns it off; `"search": "chrome"` turns it on where the extension was loaded from
-  a release's zip.
+- `"search": "off"` in your settings turns it off.

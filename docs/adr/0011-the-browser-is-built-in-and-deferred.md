@@ -18,6 +18,8 @@ The browser is one of kleene's own tools (`tools/browser.rs`), and deferred as C
   with `"defer": true`). A search starts what it reaches; the browser starts listening on the first free port of
   18760–18769 only then. The tools found are offered from the next call on, as `browser__<tool>`.
 - The extension, its protocol, the `Origin` check, the tab group and the read/act split are as they were under that record.
+  (Since [0020](0020-kleene-and-its-extension-prove-themselves.md): a shared secret beside the `Origin` check, a
+  tab group for each kleene, and Firefox.)
 - `kleene browser install` prints the extension's folder and takes an `mcp.browser` an older install wrote out
   of the settings; a session ignores such an entry meanwhile.
 

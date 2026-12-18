@@ -1,4 +1,4 @@
-# kleene for Chrome
+# kleene for Chrome and Firefox
 
 Lets kleene, in your terminal, use this browser: open tabs, read pages, click, type, take screenshots. It works
 only in its own cyan **kleene** tab group; your other tabs are never read or touched.
@@ -9,18 +9,25 @@ only in its own cyan **kleene** tab group; your other tabs are never read or tou
 kleene browser install   # writes the extension to ~/.config/kleene/extension and says how to load it
 ```
 
-Then in Chrome: `chrome://extensions` → Developer mode → **Load unpacked** → that folder. Or take
-`kleene-extension-<version>.zip` from a release, unpack it, and load the folder in it. After kleene is updated,
-`kleene browser install` again and ↻ on the extension's card. Chrome lets no program install an extension by
+Then in Chrome: `chrome://extensions` → Developer mode → **Load unpacked** → that folder. After kleene is updated,
+`kleene browser install` again and ↻ on the extension's card. For Firefox (139 or later):
+`kleene browser install firefox`, then `about:debugging` → This Firefox → **Load Temporary Add-on** →
+`manifest.json` in `~/.config/kleene/extension-firefox`.
+
+Load it from the folder kleene writes, not from this one: kleene puts the browser's manifest there
+(`manifest.chrome.json` or `manifest.firefox.json`, as `manifest.json`) and the secret the extension proves itself
+with (`token.json`). Without the secret it connects to nothing. Chrome lets no program install an extension by
 itself: this one click is yours. The extension's id is
-`jabbdhnnjliklkdnbkiedhmdfpjhgpjd` (fixed by the key in `manifest.json`).
+`jabbdhnnjliklkdnbkiedhmdfpjhgpjd` (fixed by the key in `manifest.chrome.json`).
 
 ## How it works
 
 The browser is built into kleene: from the start of a conversation kleene listens on the first free port of
 18760–18769 on 127.0.0.1. Its tools are deferred: the model is offered them once it loads them with `load_tools`. The extension's service worker connects to all
-of them, so every kleene that uses the browser has it. kleene takes a connection only from this extension (its
-`Origin`), so no web page can drive the browser through it.
+of them, so every kleene that uses the browser has it, each in a tab group of its own. Before anything is asked or
+done each side proves to the other that it has the secret `kleene browser install` made (an HMAC of the other's
+nonce; the secret is never sent): the extension obeys no other program that listens on a port, and kleene asks
+nothing of what merely connects. No web page can connect at all (the `Origin` is an extension's).
 
 Tools (kleene names them `browser__<tool>`): `tabs`, `open`, `navigate`, `read`, `find`, `click`, `type`,
 `press`, `scroll`, `screenshot`, `wait`, `javascript`, `close`. Reading tools run without asking; the others are

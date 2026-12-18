@@ -55,7 +55,7 @@ Examples:
   kleene -c                           Continue the last chat
   kleene --model claude:opus          Chat with Claude Opus, under your own login
   kleene run \"fix the failing test\"   One task, no one at the screen
-  kleene browser install              Load the Chrome extension";
+  kleene browser install [firefox]    Load the extension in Chrome, or in Firefox";
 
 /// A command that takes none of the chat's options: its own arguments, and nothing else (`{options}` would list
 /// every option of the chat, which it ignores).
@@ -182,8 +182,8 @@ enum Action {
         #[arg(default_value = "mcp", value_parser = ["mcp"], value_name = "mcp", hide_possible_values = true)]
         what: String,
     },
-    /// Your Chrome as kleene's tools: install the extension, or serve it over MCP
-    #[command(help_template = SUB_TEMPLATE, override_usage = "kleene browser [install|mcp]")]
+    /// Your browser as kleene's tools: install the extension, or serve it over MCP
+    #[command(help_template = SUB_TEMPLATE, override_usage = "kleene browser [install [chrome|firefox]|mcp]")]
     Browser {
         /// install: how to load the extension · mcp: serve it over MCP
         #[arg(
@@ -194,6 +194,15 @@ enum Action {
             hide_default_value = true
         )]
         what: String,
+        /// The browser the extension is for
+        #[arg(
+            default_value = "chrome",
+            value_parser = ["chrome", "firefox"],
+            value_name = "chrome|firefox",
+            hide_possible_values = true,
+            hide_default_value = true
+        )]
+        browser: String,
     },
     /// The voice: put its template back, say a text into a sound file, or press its key
     #[command(
@@ -251,7 +260,7 @@ fn main() -> ExitCode {
 
 fn run(cli: Cli) -> Result<ExitCode> {
     match &cli.command {
-        Some(Action::Browser { what }) => return browser_command(what),
+        Some(Action::Browser { what, browser }) => return browser_command(what, browser),
         Some(Action::Voice { what, text, out }) => return voice_command(what, text.as_deref(), out),
         _ => {}
     }
@@ -377,12 +386,16 @@ fn art_command(what: &str, choices: &settings::Choices) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn browser_command(what: &str) -> Result<ExitCode> {
+fn browser_command(what: &str, browser: &str) -> Result<ExitCode> {
+    let config = settings::config_dir();
     match what {
         "mcp" => browser::serve(std::io::stdin().lock(), std::io::stdout().lock())?,
         "install" => {
-            for said in browser::install(&settings::config_dir().join("settings.json"), &browser::extension_dir())
-                .map_err(anyhow::Error::msg)?
+            let kind = if browser == "firefox" { browser::Kind::Firefox } else { browser::Kind::Chrome };
+            let secret = browser::token(&config).map_err(anyhow::Error::msg)?;
+            let dir = browser::extension_dir(kind);
+            for said in
+                browser::install(&config.join("settings.json"), &dir, kind, &secret).map_err(anyhow::Error::msg)?
             {
                 println!("{said}");
             }

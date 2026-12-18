@@ -114,7 +114,13 @@ pub fn setup(choices: &Choices) -> kleene_core::chat::Setup {
         servers.push(own("art", &["art", "mcp"], 3600));
     }
     if browser_on() {
-        servers.push(own("browser", &["browser", "mcp"], 120));
+        // (This kleene and its agents work in one tab group of the browser: each starts a server of its own, and
+        // all name the same session.)
+        static SESSION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        let session = SESSION.get_or_init(|| crate::browser::session(None)).clone();
+        let mut browser = own("browser", &["browser", "mcp"], 120);
+        browser.env.push(("KLEENE_BROWSER_SESSION".into(), session));
+        servers.push(browser);
     }
     kleene_core::chat::Setup {
         model,
@@ -166,7 +172,12 @@ fn browser_on() -> bool {
     variable("NO_BROWSER").is_none_or(|v| v != "1")
 }
 
-/// The Chrome profile kleene works in when several are connected and none is named: `KLEENE_BROWSER_PROFILE`, else
+/// Whose tabs this browser server works in: named by the kleene that started it (`KLEENE_BROWSER_SESSION`).
+pub fn browser_session() -> Option<String> {
+    variable("BROWSER_SESSION")
+}
+
+/// The browser profile kleene works in when several are connected and none is named: `KLEENE_BROWSER_PROFILE`, else
 /// `"browser_profile"` of the person's settings. (Not a project's: each profile is signed in as someone.)
 pub fn browser_profile() -> Option<String> {
     let own = [config_dir().join("settings.json")];
@@ -180,7 +191,9 @@ pub fn browser_profile() -> Option<String> {
 pub fn search() -> Result<Option<Search>, String> {
     let own = [config_dir().join("settings.json")];
     let named = variable("SEARCH").filter(|s| !s.trim().is_empty()).or_else(|| named(&own, "search"));
-    let extension = browser_on().then(|| crate::browser::extension_dir().join("manifest.json").is_file());
+    let written = |kind| crate::browser::extension_dir(kind).join("manifest.json").is_file();
+    let extension =
+        browser_on().then(|| written(crate::browser::Kind::Chrome) || written(crate::browser::Kind::Firefox));
     search_by(named.as_deref(), extension)
 }
 

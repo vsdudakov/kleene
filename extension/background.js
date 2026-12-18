@@ -1,22 +1,43 @@
 // kleene's hands in this browser. Every kleene whose task uses the browser listens on one of PORTS on
-// 127.0.0.1; this service worker keeps a connection to each and does what they ask, in kleene's own
-// tab group only: the person's other tabs are never read or touched.
+// 127.0.0.1; this background script keeps a connection to each and does what they ask, each in its own
+// tab group only: the person's other tabs, and another kleene's, are never read or touched.
+import { address, mac, nonce } from "./link.js";
 import { page } from "./page.js";
 import { ENGINES, asked, found } from "./search.js";
 
+// (Firefox names the same interface `browser`.)
+const chrome = globalThis.browser ?? globalThis.chrome;
+const BROWSER = chrome.runtime.getURL("").startsWith("moz-extension:") ? "Firefox" : "Chrome";
 const PORTS = Array.from({ length: 10 }, (_, i) => 18760 + i);
 const GROUP = "kleene";
-const sockets = new Map(); // port -> WebSocket
+const sockets = new Map(); // port -> { socket, kleene } (null while the port is looked at)
 
 // ---- connections ----
 
+// What only this person's kleene and this extension know: `kleene browser install` makes it and writes it beside
+// the extension (token.json). An extension loaded from anywhere else has none, and connects to nothing.
+async function secret() {
+  try {
+    const kept = await fetch(chrome.runtime.getURL("token.json"), { cache: "no-store" });
+    if (kept.ok) return String((await kept.json()).token || "");
+  } catch {
+    // (Not written by kleene.)
+  }
+  return "";
+}
+
 async function connect(port) {
   if (sockets.has(port)) return;
-  // A quiet look first: a fetch that fails is caught, a WebSocket that fails is an error in the extension's
-  // list, for every port, every 30 s.
   sockets.set(port, null);
+  const key = await secret();
+  if (!key) {
+    sockets.delete(port);
+    return;
+  }
+  // A quiet look first: a fetch that fails is caught, a WebSocket that fails is an error in the extension's
+  // list, for every port, every time. (Its answer is not read: only whether there is one.)
   try {
-    await fetch(`http://127.0.0.1:${port}/kleene`, { cache: "no-store" });
+    await fetch(`http://127.0.0.1:${port}/kleene`, { cache: "no-store", mode: "no-cors" });
   } catch {
     sockets.delete(port);
     return;
@@ -28,7 +49,14 @@ async function connect(port) {
     sockets.delete(port);
     return;
   }
-  sockets.set(port, socket);
+  const link = { socket, kleene: null };
+  sockets.set(port, link);
+  const said = nonce();
+  const send = (message) => socket.readyState === WebSocket.OPEN && socket.send(JSON.stringify(message));
+  // Any program may listen on a port: nothing is done for one that has not proved it is this person's kleene, and
+  // one that does not in 5 s is left. Each proof is of the port too: a program on another port that passes on what
+  // a kleene and the extension say to each other has proofs made for that kleene's port, not its own.
+  const unproved = setTimeout(() => socket.close(), 5000);
   socket.onmessage = async (event) => {
     let call;
     try {
@@ -36,35 +64,53 @@ async function connect(port) {
     } catch {
       return;
     }
+    if (!link.kleene) {
+      const kleene = typeof call.kleene === "string" && call.kleene;
+      if (call.type !== "hello" || !kleene || call.proof !== (await mac(key, `kleene:${port}:${said}`))) {
+        socket.close();
+        return;
+      }
+      clearTimeout(unproved);
+      const kept = await chrome.storage.local.get(["id", "profile"]);
+      const proof = await mac(key, `extension:${port}:${call.nonce}`);
+      link.kleene = kleene;
+      send({ type: "proof", proof, id: await ownId(kept.id), profile: kept.profile || "", browser: BROWSER });
+      status();
+      return;
+    }
+    if (call.type || call.id === undefined) return;
     let reply;
     try {
-      reply = { id: call.id, result: await run(call.tool, call.args || {}) };
+      reply = { id: call.id, result: await run(call.tool, call.args || {}, link.kleene) };
     } catch (error) {
       reply = { id: call.id, error: String(error && error.message ? error.message : error) };
     }
-    if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(reply));
+    send(reply);
   };
   socket.onclose = () => {
-    sockets.delete(port);
+    clearTimeout(unproved);
+    if (sockets.get(port) === link) sockets.delete(port);
     status();
   };
   socket.onerror = () => {};
-  socket.onopen = async () => {
-    status();
-    await introduce(socket);
-  };
+  socket.onopen = () => send({ type: "hello", nonce: said });
 }
 
 function connectAll() {
   for (const port of PORTS) connect(port);
 }
 
-// Which Chrome profile this is, by the name given in the popup: kleene may be connected to several. The id stays
-// when the name changes, and tells a profile that connects again from another one.
-async function introduce(socket) {
+// The connections to a kleene that proved itself.
+function open() {
+  return [...sockets.values()].filter((l) => l && l.kleene && l.socket.readyState === WebSocket.OPEN);
+}
+
+// Which profile of the browser this is, by the name given in the popup: kleene may be connected to several. The id
+// stays when the name changes, and tells a profile that connects again from another one.
+async function introduce() {
   const kept = await chrome.storage.local.get(["id", "profile"]);
-  if (socket.readyState !== WebSocket.OPEN) return;
-  socket.send(JSON.stringify({ type: "hello", id: await ownId(kept.id), profile: kept.profile || "" }));
+  const said = JSON.stringify({ type: "profile", id: await ownId(kept.id), profile: kept.profile || "" });
+  for (const link of open()) link.socket.send(said);
 }
 
 let made; // (Several connections open at once: one id for all.)
@@ -78,54 +124,61 @@ async function ownId(kept) {
 }
 
 chrome.storage.onChanged.addListener((changes, area) => {
-  if (area !== "local" || !changes.profile) return;
-  for (const socket of sockets.values()) if (socket) introduce(socket);
+  if (area === "local" && changes.profile) introduce();
 });
 
 function status() {
-  const open = [...sockets.values()].filter((s) => s && s.readyState === WebSocket.OPEN).length;
-  chrome.action.setBadgeText({ text: open ? String(open) : "" });
+  const n = open().length;
+  chrome.action.setBadgeText({ text: n ? String(n) : "" });
   chrome.action.setBadgeBackgroundColor({ color: "#2f6f4e" });
-  chrome.storage.session?.set({ connected: open });
+  chrome.storage.session?.set({ connected: n });
 }
 
-// A connection that talks keeps the service worker awake (Chrome 116+); a ping every 20 s keeps it talking.
+// A connection that talks keeps the background script awake (Chrome 116+); a ping every 20 s keeps it talking, and
+// a call of the browser's own keeps Firefox's from being put to sleep with a call at work.
 setInterval(() => {
-  for (const socket of sockets.values()) {
-    if (socket && socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: "ping" }));
-  }
+  const all = open();
+  for (const link of all) link.socket.send(JSON.stringify({ type: "ping" }));
+  if (all.length) chrome.runtime.getPlatformInfo().catch(() => {});
 }, 20000);
-// Asleep with nobody connected, it is woken to look again.
+// While it is awake, a kleene that has just begun to listen (a background agent's first use of the browser, a
+// server started anew) is found in 3 s; asleep with nobody connected, it is woken every 30 s to look again.
+setInterval(connectAll, 3000);
 chrome.alarms.create("look", { periodInMinutes: 0.5 });
 chrome.alarms.onAlarm.addListener(connectAll);
 chrome.runtime.onStartup.addListener(connectAll);
 chrome.runtime.onInstalled.addListener(connectAll);
 chrome.runtime.onMessage.addListener((message, _sender, respond) => {
-  if (message === "status") {
-    connectAll();
-    respond({ connected: [...sockets.values()].filter((s) => s && s.readyState === WebSocket.OPEN).length });
-  }
+  if (message !== "status") return undefined;
+  connectAll();
+  secret().then((key) => respond({ connected: open().length, paired: !!key }));
+  return true;
 });
 connectAll();
 
 // ---- kleene's tabs ----
 
-async function groupId() {
-  const groups = await chrome.tabGroups.query({ title: GROUP });
-  return groups.length ? groups[0].id : null;
+// Each kleene has a tab group of its own, kept by the group's id: two kleenes at work never see, move or close
+// each other's tabs. (The groups have one title; which is whose is kept for the browser's session.)
+async function groupId(kleene) {
+  const { groups = {} } = await chrome.storage.session.get("groups");
+  const id = groups[kleene];
+  if (id === undefined) return null;
+  const group = await chrome.tabGroups.get(id).catch(() => null);
+  return group ? id : null;
 }
 
-async function ownTabs() {
-  const id = await groupId();
+async function ownTabs(kleene) {
+  const id = await groupId(kleene);
   if (id === null) return [];
   return chrome.tabs.query({ groupId: id });
 }
 
-async function ownTab(id) {
+async function ownTab(id, kleene) {
   const tabId = Number(id);
   if (!Number.isInteger(tabId)) throw new Error("`tab` is a tab's id, from tabs or open");
   const tab = await chrome.tabs.get(tabId).catch(() => null);
-  const group = await groupId();
+  const group = await groupId(kleene);
   if (!tab || group === null || tab.groupId !== group) {
     throw new Error(`Tab ${id} is not one of kleene's: open one with open, or list them with tabs`);
   }
@@ -164,21 +217,33 @@ function describe(tab) {
   return `[${tab.id}] ${tab.title || "(no title)"} — ${tab.url || tab.pendingUrl || ""}${tab.active ? " (active)" : ""}`;
 }
 
-async function newTab(url, active) {
-  const tab = await chrome.tabs.create({ url, active });
-  try {
-    const existing = await groupId();
-    const id = await chrome.tabs.group({
-      tabIds: [tab.id],
-      ...(existing === null ? {} : { groupId: existing }),
-    });
-    await chrome.tabGroups.update(id, { title: GROUP, color: "cyan" });
-  } catch (error) {
-    // (The group may go as the tab is added to it. A tab outside the group would be nobody's to close.)
-    await chrome.tabs.remove(tab.id).catch(() => {});
-    throw error;
-  }
-  return tab;
+// A new tab in the kleene's group. One at a time: two opened at once would each find no group and make one, and the
+// tab in the group not kept would be nobody's.
+let grouping = Promise.resolve();
+function newTab(url, active, kleene) {
+  const made = grouping.then(async () => {
+    const tab = await chrome.tabs.create({ url, active });
+    try {
+      const existing = await groupId(kleene);
+      const id = await chrome.tabs.group({
+        tabIds: [tab.id],
+        ...(existing === null ? {} : { groupId: existing }),
+      });
+      if (existing === null) {
+        await chrome.tabGroups.update(id, { title: GROUP, color: "cyan" });
+        const { groups = {} } = await chrome.storage.session.get("groups");
+        groups[kleene] = id;
+        await chrome.storage.session.set({ groups });
+      }
+    } catch (error) {
+      // (The group may go as the tab is added to it. A tab outside the group would be nobody's to close.)
+      await chrome.tabs.remove(tab.id).catch(() => {});
+      throw error;
+    }
+    return tab;
+  });
+  grouping = made.catch(() => {});
+  return made;
 }
 
 // ---- searching ----
@@ -189,7 +254,7 @@ const WAIT = 15000;
 
 // What the first engine that answers finds. Its tab stays behind the person's own, and is closed after it. An engine
 // that asked whether a person is searching is skipped for a while: asked again at once, it asks again.
-async function search(query) {
+async function search(query, kleene) {
   const failed = [];
   const { paused = {} } = await chrome.storage.session.get("paused");
   for (const engine of ENGINES) {
@@ -205,15 +270,15 @@ async function search(query) {
     }
     let tab;
     try {
-      tab = await newTab(url, false);
+      tab = await newTab(url, false, kleene);
       const page = await answer(tab.id, engine);
       if (page.page === "results") return { results: page.results };
       if (page.page === "asks") {
         paused[engine.name] = Date.now() + PAUSE;
         await chrome.storage.session.set({ paused });
-        failed.push(`${engine.name} asks whether a person is searching (answer it in Chrome; skipped for 5 min)`);
+        failed.push(`${engine.name} asks whether a person is searching (answer it in the browser; skipped for 5 min)`);
       } else if (page.page === "consent") {
-        failed.push(`${engine.name} asks to accept its cookies: accept them once in Chrome`);
+        failed.push(`${engine.name} asks to accept its cookies: accept them once in the browser`);
       } else {
         failed.push(`${engine.name} gave no page of results in ${WAIT / 1000} s`);
       }
@@ -254,40 +319,40 @@ async function answer(tabId, engine) {
 
 // ---- tools ----
 
-async function run(tool, args) {
+async function run(tool, args, kleene) {
   switch (tool) {
     case "tabs": {
-      const tabs = await ownTabs();
+      const tabs = await ownTabs(kleene);
       return tabs.length ? tabs.map(describe).join("\n") : "kleene has no tabs: open one with open.";
     }
     case "open": {
-      const tab = await newTab(args.url || "about:blank", true);
+      const tab = await newTab(address(args.url), true, kleene);
       if (args.url) await loaded(tab.id);
       return describe(await chrome.tabs.get(tab.id));
     }
     case "navigate": {
-      const tab = await ownTab(args.tab);
+      const tab = await ownTab(args.tab, kleene);
       const where = String(args.url || "");
       if (where === "back") await chrome.tabs.goBack(tab.id);
       else if (where === "forward") await chrome.tabs.goForward(tab.id);
       else if (where === "reload") await chrome.tabs.reload(tab.id);
-      else await chrome.tabs.update(tab.id, { url: /^[a-z]+:/i.test(where) ? where : `https://${where}` });
+      else await chrome.tabs.update(tab.id, { url: address(where) });
       await new Promise((r) => setTimeout(r, 300));
       await loaded(tab.id);
       return describe(await chrome.tabs.get(tab.id));
     }
     case "search":
-      return search(String(args.query || ""));
+      return search(String(args.query || ""), kleene);
     case "read":
-      return inPage((await ownTab(args.tab)).id, "read", { interactive: !!args.interactive });
+      return inPage((await ownTab(args.tab, kleene)).id, "read", { interactive: !!args.interactive });
     case "find":
-      return inPage((await ownTab(args.tab)).id, "find", { query: String(args.query || "") });
+      return inPage((await ownTab(args.tab, kleene)).id, "find", { query: String(args.query || "") });
     case "click":
     case "type":
     case "press":
     case "scroll":
     case "wait": {
-      const tab = await ownTab(args.tab);
+      const tab = await ownTab(args.tab, kleene);
       const said = await inPage(tab.id, tool, args);
       if (tool === "click" || (tool === "type" && args.submit) || (tool === "press" && args.key === "Enter")) {
         await new Promise((r) => setTimeout(r, 500));
@@ -296,7 +361,7 @@ async function run(tool, args) {
       return said;
     }
     case "javascript": {
-      const tab = await ownTab(args.tab);
+      const tab = await ownTab(args.tab, kleene);
       const [frame] = await chrome.scripting.executeScript({
         target: { tabId: tab.id },
         world: "MAIN",
@@ -315,14 +380,14 @@ async function run(tool, args) {
       return frame.result.value;
     }
     case "screenshot": {
-      const tab = await ownTab(args.tab);
+      const tab = await ownTab(args.tab, kleene);
       await chrome.tabs.update(tab.id, { active: true });
       await chrome.windows.update(tab.windowId, { focused: true });
       await new Promise((r) => setTimeout(r, 300));
       return { image: await chrome.tabs.captureVisibleTab(tab.windowId, { format: "png" }) };
     }
     case "close": {
-      const tab = await ownTab(args.tab);
+      const tab = await ownTab(args.tab, kleene);
       await chrome.tabs.remove(tab.id);
       return `Closed tab ${tab.id}.`;
     }

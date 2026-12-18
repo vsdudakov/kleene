@@ -121,21 +121,22 @@ impl Chat {
         let permissions = Arc::new(Mutex::new(Permissions::new(rules, hooks)));
         let memory = setup.memory.clone().map(Memory::new);
         let served = connect(&setup, frontend.as_ref());
-        // (The setup as it is now: a background agent works with the model and the effort chosen last. It opens
-        // its own connections to the servers, on its own thread: two agents never wait for one server.)
+        // (The setup as it is now: a background agent works with the model and the effort chosen last. It has
+        // its own connections to the servers, each opened when it first calls a tool of the server: two agents
+        // never wait for one server, and an agent that uses none starts none.)
         let current = Arc::new(Mutex::new(setup.clone()));
         let others = touched::Others::default();
         let make: Arc<Maker> = {
             let (current, permissions, memory) = (Arc::clone(&current), Arc::clone(&permissions), memory.clone());
-            let others = others.clone();
-            Arc::new(move |frontend: &dyn Frontend, kind: Option<&Subagent>| {
+            let (others, served) = (others.clone(), served.clone());
+            Arc::new(move |_: &dyn Frontend, kind: Option<&Subagent>| {
                 let mut setup = current.lock().unwrap_or_else(PoisonError::into_inner).clone();
                 // (An agent of one's own works with its model and effort, its tools and its instructions.)
                 if let Some(kind) = kind {
                     setup.model = kind.model.clone().unwrap_or(setup.model);
                     setup.effort = kind.effort.unwrap_or(setup.effort);
                 }
-                let mut tools = boxed(&connect(&setup, frontend));
+                let mut tools = boxed(&crate::mcp::afresh(&served));
                 tools.extend(remember(memory.as_ref()));
                 let mut agent = make_agent(&setup, &permissions, tools);
                 agent.tools.touched.note_in(&others);

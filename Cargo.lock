@@ -1312,6 +1312,7 @@ dependencies = [
  "clap",
  "cpal",
  "crossterm",
+ "getrandom 0.2.17",
  "kleene-art",
  "kleene-core",
  "ort",

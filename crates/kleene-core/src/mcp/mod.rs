@@ -1,8 +1,10 @@
 //! MCP: the tools of other programs, as the agent's own.
 //!
 //! Each server the person names in their settings ([`servers`]) is started once for a chat, and each of its tools
-//! becomes a [`Tool`] named `<server>__<tool>`. Every agent of the chat has the same tools: the calls of two agents
-//! to one server take their turns. A call passes the gate like any other. While it works, the server
+//! becomes a [`Tool`] named `<server>__<tool>`. A background agent has the same tools over connections of its own
+//! ([`afresh`]), each opened when a tool of the server is first called: an agent that never uses a server starts
+//! none. A connection that broke (a call stopped by the person, or out of time) is opened again at the next call.
+//! A call passes the gate like any other. While it works, the server
 //! may show its progress and ask the person ([`connection`]): kleene's own servers may.
 //!
 //! How a server asks the person: an `elicitation/create` request with a `message`. kleene asks the question and
@@ -19,7 +21,7 @@ use crate::tools::{Effect, Outcome, Place, Spec, Tool, View};
 use connection::{Connection, Handler};
 use serde_json::{Value, json};
 use servers::Server;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
 pub const PROTOCOL: &str = "2025-06-18";
@@ -49,7 +51,7 @@ fn tools_of(server: &Server, root: &Path) -> Result<Vec<McpTool>, String> {
             _ => break,
         }
     }
-    let shared = Arc::new(Mutex::new(connection));
+    let shared = Arc::new(Slot { server: server.clone(), root: root.into(), connection: Mutex::new(Some(connection)) });
     Ok(listed
         .iter()
         .filter(|t| t["name"].as_str().is_some_and(|n| !n.is_empty()))
@@ -75,10 +77,51 @@ fn spec_of(server: &str, tool: &Value) -> Spec {
     }
 }
 
+/// A server and the connection to it: none until a tool of it is called, and after one that broke.
+struct Slot {
+    server: Server,
+    root: PathBuf,
+    /// Held for the whole of a call: the calls of one agent to one server take their turns.
+    connection: Mutex<Option<Connection>>,
+}
+
+impl Slot {
+    /// The connection in `held`, opened where there is none to use.
+    fn connection<'a>(&self, held: &'a mut Option<Connection>) -> Result<&'a mut Connection, String> {
+        if held.as_ref().is_none_or(Connection::is_closed) {
+            // (The one before is dropped first: its server is stopped before another is started.)
+            *held = None;
+            let opened = Connection::open(&self.server, &self.root)
+                .map_err(|e| format!("The MCP server {} could not be started: {e}", self.server.name))?;
+            *held = Some(opened);
+        }
+        held.as_mut().ok_or_else(|| "no connection".into())
+    }
+}
+
+/// A server's connection, as its tools share it.
+type Shared = Arc<Slot>;
+
+/// `tools` for another agent: the same tools, over connections of its own, none opened yet. (Two agents never wait
+/// for one server; and each server is a process, a port: an agent that calls none of its tools starts none.)
+pub fn afresh(tools: &[McpTool]) -> Vec<McpTool> {
+    let mut made: Vec<(Shared, Shared)> = Vec::new();
+    let mut own = |of: &Shared| {
+        if let Some((_, new)) = made.iter().find(|(old, _)| Arc::ptr_eq(old, of)) {
+            return Arc::clone(new);
+        }
+        // (Nothing of the other agent's is waited for: it may be in a call of minutes.)
+        let new = Arc::new(Slot { server: of.server.clone(), root: of.root.clone(), connection: Mutex::new(None) });
+        made.push((Arc::clone(of), Arc::clone(&new)));
+        new
+    };
+    tools.iter().map(|tool| McpTool { connection: own(&tool.connection), ..tool.clone() }).collect()
+}
+
 /// One tool of a server. The tools of one server share its connection.
 #[derive(Clone)]
 pub struct McpTool {
-    connection: Arc<Mutex<Connection>>,
+    connection: Shared,
     spec: Spec,
     /// Its name on the server.
     tool: String,
@@ -94,7 +137,11 @@ impl Tool for McpTool {
         let meta = json!({"kleene/mode": mode, "kleene/model": place.model, "kleene/effort": place.effort,
                           "kleene/request": place.request});
         let params = json!({"name": self.tool, "arguments": args, "_meta": meta});
-        let mut connection = self.connection.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut held = self.connection.connection.lock().unwrap_or_else(PoisonError::into_inner);
+        let connection = match self.connection.connection(&mut held) {
+            Ok(connection) => connection,
+            Err(why) => return Outcome::failed(why),
+        };
         let mut person = Person { frontend, server: connection.name.clone() };
         match connection.request("tools/call", &params, &place.interrupt, &mut person) {
             Ok(result) => outcome_of(&result),
@@ -244,6 +291,61 @@ for line in sys.stdin:
         // (A question in words: the person's words go back.)
         let asked = tools[0].call(&json!({"key": "Q-3"}), &place, &person);
         assert_eq!(asked.for_model, "Ticket Q-3 (blue, auto)");
+    }
+
+    /// A server that writes a line to the file named for each start, and whose `nap` sleeps as long as asked.
+    const STARTS: &str = r#"
+import json, sys, time
+open(sys.argv[1], "a").write("start\n")
+for line in sys.stdin:
+    m = json.loads(line)
+    if "id" not in m: continue
+    if m["method"] == "tools/list": r = {"tools": [{"name": "nap", "inputSchema": {"type": "object"}}, {"name": "nod", "inputSchema": {"type": "object"}}]}
+    elif m["method"] == "tools/call":
+        time.sleep(m["params"]["arguments"].get("seconds", 0))
+        r = {"content": [{"type": "text", "text": "rested"}]}
+    else: r = {}
+    print(json.dumps({"jsonrpc": "2.0", "id": m["id"], "result": r}), flush=True)
+"#;
+
+    #[test]
+    fn a_call_after_one_that_was_stopped_is_to_the_server_started_anew_and_an_agent_starts_it_at_its_first_call() {
+        let tmp = tempfile::tempdir().unwrap();
+        let starts = tmp.path().join("starts");
+        let server = Server {
+            name: "bed".into(),
+            command: "python3".into(),
+            args: vec!["-c".into(), STARTS.into(), starts.to_string_lossy().into_owned()],
+            ..Server::default()
+        };
+        let started = || std::fs::read_to_string(&starts).unwrap_or_default().lines().count();
+        let (mut tools, errors) = connect(&[server], tmp.path());
+        assert!(errors.is_empty(), "{errors:?}");
+        let place = |interrupt: Interrupt| Place {
+            root: tmp.path().into(),
+            interrupt,
+            budget: Budget::default(),
+            model: String::new(),
+            effort: crate::model::Effort::Medium,
+            request: String::new(),
+            background: None,
+        };
+        let nobody = crate::frontend::Nobody;
+        let stopped = Interrupt::default().with_timeout(std::time::Duration::from_millis(300));
+        let outcome = tools[0].call(&json!({"seconds": 30}), &place(stopped), &nobody);
+        assert!(outcome.for_model.contains("stopped or timed out"), "{}", outcome.for_model);
+        assert_eq!(started(), 1);
+        // (Before, every call after it was told the server is disconnected, to the conversation's end.)
+        let again = tools[1].call(&json!({}), &place(Interrupt::default()), &nobody);
+        assert_eq!((again.for_model.as_str(), started()), ("rested", 2), "the other tool of the server shares it");
+        assert_eq!(tools[0].call(&json!({}), &place(Interrupt::default()), &nobody).for_model, "rested");
+        assert_eq!(started(), 2);
+        // (An agent's own: nothing is started until it calls, and then once for the server's tools.)
+        let mut own = afresh(&tools);
+        assert_eq!((own.len(), started()), (2, 2));
+        assert_eq!(own[1].call(&json!({}), &place(Interrupt::default()), &nobody).for_model, "rested");
+        assert_eq!(own[0].call(&json!({}), &place(Interrupt::default()), &nobody).for_model, "rested");
+        assert_eq!(started(), 3);
     }
 
     #[test]

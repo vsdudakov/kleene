@@ -43,7 +43,8 @@ pub struct Connection {
     child: Option<Child>,
     input: Sender<String>,
     output: Receiver<Result<Value, String>>,
-    /// Broken: a request timed out or the server went away. Its effect is unknown; it is not used again.
+    /// Broken: a request was stopped or timed out, or the server went away. Its effect is unknown; it is not used
+    /// again: the next call is to a server started anew ([`super::McpTool`]).
     closed: bool,
     timeout: Duration,
     next_id: u64,
@@ -76,6 +77,10 @@ impl Connection {
             .send(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}).to_string())
             .map_err(|e| e.to_string())?;
         Ok(connection)
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.closed
     }
 
     /// Sends a request and waits for its answer, handing what the server sends meanwhile to `handler`.

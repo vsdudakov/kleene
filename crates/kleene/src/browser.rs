@@ -1,10 +1,20 @@
-//! The person's own Chrome as kleene's tools (tabs, reading a page, clicking, typing, screenshots),
-//! through kleene's extension (`extension/` in this repository).
+//! The person's own browser (Chrome, Firefox) as kleene's tools (tabs, reading a page, clicking, typing,
+//! screenshots), through kleene's extension (`extension/` in this repository).
 //!
 //! An MCP server of its own (`kleene browser mcp`, ADR 0014), which kleene starts for a chat: it listens on the
-//! first free port of [`PORTS`] on 127.0.0.1, and the extension's service worker connects to every one of them,
-//! so each kleene that runs has the browser. A connection is taken only from
-//! the extension itself (its `Origin`, which a web page cannot set): no page can drive the browser through it.
+//! first free port of [`PORTS`] on 127.0.0.1, and the extension's background script connects to every one of them,
+//! so each kleene that runs has the browser.
+//!
+//! Who is at the other end is proved, both ways, before anything is asked or done: kleene and the extension share a
+//! secret ([`token`], made and written beside the extension by `kleene browser install`), and each answers the other's
+//! nonce with its HMAC ([`mac`]), made over the port kleene listens on as well. A program that only listens on a
+//! port is not obeyed by the extension, one that only connects is not asked by kleene, and one that passes what
+//! the two say on to each other stands on another port than the proofs are made for; the secret itself is never
+//! sent. A connection is also taken only
+//! from an extension (its `Origin`, which a web page cannot set).
+//!
+//! The extension keeps a tab group for each kleene, told by [`session`]: the agents of one kleene share theirs,
+//! two kleenes never touch each other's tabs.
 //!
 //! A call is `{"id", "tool", "args"}` to the extension and `{"id", "result"}` or `{"id", "error"}` back;
 //! a screenshot comes back as a PNG `data:` URL and is given to the model as the file it is saved to.
@@ -20,12 +30,86 @@ use tungstenite::{Message, WebSocket};
 
 /// The ports the extension looks for kleene on.
 pub const PORTS: std::ops::Range<u16> = 18760..18770;
-/// The extension's id, fixed by the public key in its manifest.
+/// The extension's id in Chrome, fixed by the public key in its manifest.
 pub const EXTENSION_ID: &str = "jabbdhnnjliklkdnbkiedhmdfpjhgpjd";
-/// How long after its start kleene waits for the extension before a search fails: it looks for kleene every 30 s.
+/// How long after its start kleene waits for the extension before a call fails: asleep, it looks for kleene every
+/// 30 s.
 const LOOKED_FOR: Duration = Duration::from_secs(35);
-/// How long a new connection has to say which profile it is; an older extension never does.
+/// How long a new connection has to prove it is kleene's extension; an older extension never does.
 const INTRODUCED: Duration = Duration::from_secs(2);
+
+/// HMAC-SHA256 of `text` under `secret`, in hex: what kleene and its extension prove to each other with
+/// (`extension/link.js` has the same).
+fn mac(secret: &str, text: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut key = [0_u8; 64];
+    if secret.len() > 64 {
+        key[..32].copy_from_slice(&Sha256::digest(secret.as_bytes()));
+    } else {
+        key[..secret.len()].copy_from_slice(secret.as_bytes());
+    }
+    let inner = Sha256::new().chain_update(key.map(|b| b ^ 0x36)).chain_update(text.as_bytes()).finalize();
+    let outer = Sha256::new().chain_update(key.map(|b| b ^ 0x5c)).chain_update(inner).finalize();
+    hex(&outer)
+}
+
+fn hex(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    bytes.iter().fold(String::new(), |mut all, b| {
+        let _ = write!(all, "{b:02x}");
+        all
+    })
+}
+
+/// Whether two proofs are the same, in a time that does not tell where they differ.
+fn same(a: &str, b: &str) -> bool {
+    a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0, |all, (x, y)| all | (x ^ y)) == 0
+}
+
+/// `n` bytes nobody can guess, in hex.
+fn random(n: usize) -> Result<String, String> {
+    let mut bytes = vec![0_u8; n];
+    getrandom::getrandom(&mut bytes).map_err(|e| format!("the system gave no random bytes: {e}"))?;
+    Ok(hex(&bytes))
+}
+
+/// The secret of this person's kleene and its extension, kept in `browser-token` of `dir` (the person's settings
+/// folder), theirs alone to read; made the first time it is asked for.
+pub fn token(dir: &std::path::Path) -> Result<String, String> {
+    let file = dir.join("browser-token");
+    let kept = || std::fs::read_to_string(&file).ok().map(|t| t.trim().to_string()).filter(|t| t.len() >= 32);
+    if let Some(token) = kept() {
+        return Ok(token);
+    }
+    let failed = |e: std::io::Error| format!("{}: {e}", file.display());
+    std::fs::create_dir_all(dir).map_err(failed)?;
+    // (Written whole beside it, then given its name, which fails where another kleene was first: nobody reads half
+    // of it, and there is one for both.)
+    let token = random(32)?;
+    let whole = dir.join(format!("browser-token.{}", std::process::id()));
+    let _ = std::fs::remove_file(&whole);
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(&whole).and_then(|mut made| made.write_all(token.as_bytes())).map_err(failed)?;
+    let named = std::fs::hard_link(&whole, &file);
+    let _ = std::fs::remove_file(&whole);
+    match named {
+        Ok(()) => Ok(token),
+        Err(e) => kept().ok_or_else(|| failed(e)),
+    }
+}
+
+/// What tells this kleene's tabs from another's in the extension: one for a kleene and its agents (`given`, which
+/// the kleene that started this server names), else this server's own.
+pub fn session(given: Option<String>) -> String {
+    given
+        .map(|s| s.chars().filter(char::is_ascii_alphanumeric).take(32).collect::<String>())
+        .filter(|s| !s.is_empty())
+        .or_else(|| random(8).ok())
+        .unwrap_or_else(|| std::process::id().to_string())
+}
 /// How long a call waits for the browser.
 const CALL_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -59,7 +143,7 @@ fn target() -> Value {
 const TOOLS: &[Tool] = &[
     Tool {
         name: "tabs",
-        description: "List kleene's tabs (its own tab group in Chrome): id, title, address, whether active.",
+        description: "List kleene's tabs (its own tab group in the browser): id, title, address, whether active.",
         properties: || json!({}),
         required: &[],
         reads: true,
@@ -167,48 +251,108 @@ const TOOLS: &[Tool] = &[
     },
 ];
 
-/// The extension's connections, one for each Chrome profile it is in: calls go to one, the answers of all come back
-/// through `answers`.
-#[derive(Clone, Default)]
+/// The extension's connections, one for each browser profile it is in: calls go to one, the answers of all come
+/// back through `answers`.
+#[derive(Clone)]
 struct Link {
     profiles: Arc<Mutex<Vec<Profile>>>,
+    /// What this kleene and its extension both know ([`token`]).
+    secret: Arc<str>,
+    /// Whose tabs the extension works in for this kleene ([`session`]).
+    session: Arc<str>,
+    /// The port this kleene listens on: what each proof is made over, beside the nonce.
+    port: u16,
+    /// Whether the last that connected left without proving itself: an extension with another secret.
+    left: Arc<std::sync::atomic::AtomicBool>,
 }
 
 type Socket = Arc<Mutex<WebSocket<TcpStream>>>;
 
-/// A Chrome profile at the other end of a connection.
+/// A browser profile at the other end of a connection.
 #[derive(Clone)]
 struct Profile {
-    /// What tells the extension of one profile from another's; none until it has said so, and in an older extension.
+    /// What tells the extension of one profile from another's; none until it has proved itself.
     id: Option<String>,
     /// The name the person gave it in the extension; empty when they gave none.
     name: String,
-    /// When it connected; none once it said which profile it is.
+    /// The browser it is in, as the extension says: `Chrome`, `Firefox`.
+    browser: String,
+    /// When it connected; none once it proved it is kleene's extension. Nothing is asked of one that has not.
     new: Option<Instant>,
+    /// What it is to prove itself on: said once, to this connection.
+    nonce: String,
     socket: Socket,
 }
 
 impl Link {
+    fn new(secret: &str, session: &str, port: u16) -> Link {
+        Link { profiles: Arc::default(), secret: secret.into(), session: session.into(), port, left: Arc::default() }
+    }
+
     fn profiles(&self) -> std::sync::MutexGuard<'_, Vec<Profile>> {
         self.profiles.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    /// The connection is over. One that never proved itself is remembered, for what the person is told.
     fn drop_one(&self, socket: &Socket) {
-        self.profiles().retain(|p| !Arc::ptr_eq(&p.socket, socket));
+        let mut profiles = self.profiles();
+        if profiles.iter().any(|p| Arc::ptr_eq(&p.socket, socket) && p.new.is_some()) {
+            self.left.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        profiles.retain(|p| !Arc::ptr_eq(&p.socket, socket));
+    }
+
+    /// What the other end of `socket` said about itself: its first words (`hello`, with a nonce) are answered with
+    /// the proof that this is the person's kleene and a nonce for it; its `proof` on that nonce makes it one of the
+    /// profiles, its connection before this one over; a profile's new name (`profile`) is taken from one that
+    /// proved itself. None when it has nothing to be told.
+    fn heard(&self, socket: &Socket, said: &Value) -> Option<Value> {
+        let mut profiles = self.profiles();
+        // (A connection that is over may still have said something.)
+        let at = profiles.iter().position(|p| Arc::ptr_eq(&p.socket, socket))?;
+        let proved = profiles[at].new.is_none();
+        match said["type"].as_str()? {
+            "hello" if !proved => {
+                let proof = mac(&self.secret, &format!("kleene:{}:{}", self.port, said["nonce"].as_str()?));
+                Some(json!({"type": "hello", "proof": proof, "nonce": profiles[at].nonce, "kleene": &*self.session}))
+            }
+            "proof" if !proved => {
+                let expected = mac(&self.secret, &format!("extension:{}:{}", self.port, profiles[at].nonce));
+                if !same(said["proof"].as_str().unwrap_or_default(), &expected) {
+                    profiles.remove(at);
+                    self.left.store(true, std::sync::atomic::Ordering::Relaxed);
+                    return None;
+                }
+                self.left.store(false, std::sync::atomic::Ordering::Relaxed);
+                profiles[at].new = None;
+                profiles[at].browser = match said["browser"].as_str() {
+                    Some("Firefox") => "Firefox".into(),
+                    _ => "Chrome".into(),
+                };
+                drop(profiles);
+                self.named(socket, said);
+                None
+            }
+            "profile" if proved => {
+                drop(profiles);
+                self.named(socket, said);
+                None
+            }
+            _ => None,
+        }
     }
 
     /// The profile at the other end of `socket` says which it is; its connection before this one is over.
-    fn named(&self, socket: &Socket, hello: &Value) {
-        let id = hello["id"].as_str().map(String::from);
+    fn named(&self, socket: &Socket, said: &Value) {
+        let id = said["id"].as_str().map(String::from);
         let mut profiles = self.profiles();
-        // (A connection that is over may still have said something.)
         if !profiles.iter().any(|p| Arc::ptr_eq(&p.socket, socket)) {
             return;
         }
         profiles.retain(|p| Arc::ptr_eq(&p.socket, socket) || id.is_none() || p.id != id);
         if let Some(profile) = profiles.iter_mut().find(|p| Arc::ptr_eq(&p.socket, socket)) {
-            (profile.id, profile.new) = (id, None);
-            profile.name = hello["profile"].as_str().unwrap_or_default().trim().chars().take(40).collect();
+            profile.id = id;
+            profile.name = said["profile"].as_str().unwrap_or_default().trim().chars().take(40).collect();
         }
     }
 
@@ -216,8 +360,13 @@ impl Link {
         self.profiles().iter().any(|p| Arc::ptr_eq(&p.socket, socket))
     }
 
-    /// The profiles connected, by name. One that has just connected is waited for to say which it is: a call must not
-    /// go to it for another.
+    /// Whether the other end of `socket` proved it is kleene's extension: what it answers is read only then.
+    fn proved(&self, socket: &Socket) -> bool {
+        self.profiles().iter().any(|p| Arc::ptr_eq(&p.socket, socket) && p.new.is_none())
+    }
+
+    /// The profiles connected that proved themselves, by name. One that has just connected is waited for: a call
+    /// must not go to another for it.
     fn connected(&self) -> Vec<Profile> {
         let unsaid = |p: &Profile| p.new.is_some_and(|since| since.elapsed() < INTRODUCED);
         let mut all = loop {
@@ -228,8 +377,16 @@ impl Link {
             drop(profiles);
             std::thread::sleep(Duration::from_millis(10));
         };
+        all.retain(|p| p.new.is_none());
         all.sort_by_key(|p| p.name.to_lowercase());
         all
+    }
+
+    /// Whether something connected that never proved itself: an extension older than this kleene (it stays), or
+    /// one with another secret (it leaves at kleene's proof, and comes again).
+    fn unproved(&self) -> bool {
+        self.left.load(std::sync::atomic::Ordering::Relaxed)
+            || self.profiles().iter().any(|p| p.new.is_some_and(|since| since.elapsed() >= INTRODUCED))
     }
 }
 
@@ -238,9 +395,15 @@ fn listen() -> Option<(TcpListener, u16)> {
     PORTS.clone().find_map(|port| TcpListener::bind(("127.0.0.1", port)).ok().map(|l| (l, port)))
 }
 
-/// Whether a connection's `Origin` is kleene's extension.
+/// Whether a connection's `Origin` is an extension's that may be kleene's: in Chrome its id is fixed; in Firefox
+/// each installation has an id of its own, so any extension's origin is let on to prove itself. (A web page can
+/// set neither; what is not kleene's extension has not the secret.)
 fn trusted(origin: Option<&str>, extension: &str) -> bool {
-    origin.is_some_and(|o| o.trim_end_matches('/') == format!("chrome-extension://{extension}"))
+    origin.is_some_and(|o| {
+        let o = o.trim_end_matches('/');
+        o == format!("chrome-extension://{extension}")
+            || o.strip_prefix("moz-extension://").is_some_and(|id| !id.is_empty() && !id.contains('/'))
+    })
 }
 
 /// Takes the extension's connections as they come into `link`, and reads what each sends:
@@ -273,10 +436,13 @@ fn accept(listener: &TcpListener, link: &Link, answers: &Sender<Value>, extensio
         let Ok(socket) = tungstenite::accept_hdr(stream, check) else { continue };
         let _ = socket.get_ref().set_read_timeout(Some(Duration::from_millis(50)));
         let socket: Socket = Arc::new(Mutex::new(socket));
+        let Ok(nonce) = random(16) else { continue };
         link.profiles().push(Profile {
             id: None,
             name: String::new(),
+            browser: String::new(),
             new: Some(Instant::now()),
+            nonce,
             socket: Arc::clone(&socket),
         });
         let (link, answers) = (link.clone(), answers.clone());
@@ -327,9 +493,14 @@ fn read(link: &Link, socket: &Socket, answers: &Sender<Value>) {
         match message {
             Some(Message::Text(text)) => {
                 let Ok(value) = serde_json::from_str::<Value>(&text) else { continue };
-                if value["type"] == "hello" {
-                    link.named(socket, &value);
-                } else if value.get("id").is_some() {
+                if value.get("type").is_some() {
+                    if let Some(answer) = link.heard(socket, &value) {
+                        let Ok(mut socket) = socket.lock() else { return };
+                        if socket.send(Message::text(answer.to_string())).is_err() {
+                            return;
+                        }
+                    }
+                } else if value.get("id").is_some() && link.proved(socket) {
                     let _ = answers.send(value);
                 }
             }
@@ -362,39 +533,47 @@ const HIDDEN: &str = if cfg!(target_os = "macos") {
     "(The folder is hidden: in that window press Ctrl+L and paste the path, or Ctrl+H to show hidden folders.)"
 };
 
+/// Said where what is connected never proved it is this kleene's extension.
+const OLDER: &str = "kleene's extension in the browser is older than this kleene, or is not paired with it: run \
+                     `kleene browser install` (for Firefox, `kleene browser install firefox`), then reload the \
+                     extension (↻ on its card in chrome://extensions; Reload in Firefox's about:debugging).";
+
 /// A profile as the model and the person are told of it.
 fn called(profile: &Profile) -> String {
     if profile.name.is_empty() { "(no name)".into() } else { format!("`{}`", profile.name) }
 }
 
 impl Bridge {
-    /// Searches the web for what `args` ask: in the usual profile, else the first by name.
-    fn search(&mut self, args: &Value) -> Result<String, String> {
+    /// Waits for the extension while it may still be on its way: it looks for kleene now and then, so a call made
+    /// as kleene starts (`kleene -p`, a background agent's first) would find nobody.
+    fn awaited(&self) {
         let here = |bridge: &Bridge| match &bridge.usual {
             Some(usual) => bridge.profile(Some(usual)).is_ok(),
-            None => !bridge.link.profiles().is_empty(),
+            None => bridge.link.profiles().iter().any(|p| p.new.is_none()),
         };
         while self.port.is_some() && !here(self) && Instant::now() < self.looked_for {
             std::thread::sleep(Duration::from_millis(100));
         }
+    }
+
+    /// Searches the web for what `args` ask: in the usual profile, else the first by name.
+    fn search(&mut self, args: &Value) -> Result<String, String> {
+        self.awaited();
         let profile = match (&self.usual, self.link.connected().into_iter().next()) {
             (None, Some(first)) => first,
             (usual, _) => self.profile(usual.as_deref())?,
         };
-        self.ask(&profile, "search", args).map_err(|why| {
-            if why.starts_with("no browser tool") {
-                "kleene's extension in Chrome is older than this kleene: run `kleene browser install`, then press ↻ on \
-                 its card in chrome://extensions."
-                    .into()
-            } else {
-                why
-            }
-        })
+        self.ask(&profile, "search", args).map_err(
+            |why| {
+                if why.starts_with("no browser tool") { OLDER.into() } else { why }
+            },
+        )
     }
 
     /// Runs `tool` in the profile `args` name, else the usual one, else the only one there is; its text, or why there
     /// is none. With several and none named, `tabs` lists those of each.
     fn call(&mut self, tool: &str, args: &Value) -> Result<String, String> {
+        self.awaited();
         let named = args["profile"].as_str().map(str::trim).filter(|name| !name.is_empty());
         let all = self.link.connected();
         if tool == "tabs" && named.is_none() && all.len() > 1 {
@@ -414,9 +593,10 @@ impl Bridge {
         let mut all = self.link.connected();
         if all.is_empty() {
             return Err(match self.port {
+                Some(_) if self.link.unproved() => OLDER.into(),
                 Some(_) => format!(
-                    "Chrome is not connected: kleene's extension is not loaded or not running. In Chrome: chrome://extensions → Developer mode → Load unpacked → {} (`kleene browser install` writes it there).",
-                    extension_dir().display()
+                    "The browser is not connected: kleene's extension is not loaded or not running. In Chrome: chrome://extensions → Developer mode → Load unpacked → {} (`kleene browser install` writes it there; `kleene browser install firefox` is for Firefox).",
+                    extension_dir(Kind::Chrome).display()
                 ),
                 None => format!(
                     "every port from {} to {} is taken: too many kleenes are running",
@@ -431,13 +611,13 @@ impl Bridge {
         }
         match (all.len(), name) {
             (1, _) => Ok(all.remove(0)),
-            (0, Some(name)) => Err(format!("No Chrome profile `{name}` is connected; there are: {there}.")),
+            (0, Some(name)) => Err(format!("No browser profile `{name}` is connected; there are: {there}.")),
             (_, Some(name)) => Err(format!(
-                "Several Chrome profiles are called `{name}`: the person gives each a name of its own in the window of \
-                 kleene's extension."
+                "Several browser profiles are called `{name}`: the person gives each a name of its own in the window \
+                 of kleene's extension."
             )),
             (_, None) => Err(format!(
-                "Several Chrome profiles are connected: give `profile`, one of: {there}. (The person names each in the \
+                "Several browser profiles are connected: give `profile`, one of: {there}. (The person names each in the \
                  window of kleene's extension there.)"
             )),
         }
@@ -450,7 +630,7 @@ impl Bridge {
         let request = json!({"id": id, "tool": tool, "args": args}).to_string();
         {
             let mut socket = profile.socket.lock().map_err(|_| "the connection broke")?;
-            socket.send(Message::text(request)).map_err(|e| format!("could not reach Chrome: {e}"))?;
+            socket.send(Message::text(request)).map_err(|e| format!("could not reach the browser: {e}"))?;
         }
         loop {
             match self.answers.recv_timeout(CALL_TIMEOUT) {
@@ -462,9 +642,9 @@ impl Bridge {
                 }
                 Ok(_) => {}
                 Err(RecvTimeoutError::Timeout) => {
-                    return Err(format!("Chrome did not answer `{tool}` in {}s", CALL_TIMEOUT.as_secs()));
+                    return Err(format!("The browser did not answer `{tool}` in {}s", CALL_TIMEOUT.as_secs()));
                 }
-                Err(RecvTimeoutError::Disconnected) => return Err("the connection to Chrome closed".into()),
+                Err(RecvTimeoutError::Disconnected) => return Err("the connection to the browser closed".into()),
             }
         }
     }
@@ -498,15 +678,16 @@ pub struct Browser {
 }
 
 impl Browser {
-    /// Listens on the first free port of [`PORTS`] for the extension.
-    pub fn start(usual: Option<String>) -> Browser {
-        let link = Link::default();
+    /// Listens on the first free port of [`PORTS`] for the extension that has `secret`; its tabs are `session`'s.
+    pub fn start(usual: Option<String>, secret: &str, session: &str) -> Browser {
+        let listening = listen();
+        let port = listening.as_ref().map(|(_, port)| *port);
+        let link = Link::new(secret, session, port.unwrap_or_default());
         let (send, answers) = mpsc::channel();
-        let port = listen().map(|(listener, port)| {
+        if let Some((listener, _)) = listening {
             let (link, extension) = (link.clone(), EXTENSION_ID.to_string());
             std::thread::spawn(move || accept(&listener, &link, &send, &extension));
-            port
-        });
+        }
         let shots = std::env::temp_dir().join("kleene-browser");
         Browser {
             bridge: Bridge { link, answers, port, next: 0, shots, looked_for: Instant::now() + LOOKED_FOR, usual },
@@ -517,13 +698,16 @@ impl Browser {
 /// A tool's arguments, with the profile it works in.
 fn in_profile(mut properties: Value) -> Value {
     properties["profile"] = json!({"type": "string", "description":
-        "The Chrome profile to work in, by its name; needed only when several are connected (`tabs` lists them)."});
+        "The browser profile to work in, by its name; needed only when several are connected (`tabs` lists them)."});
     properties
 }
 
-/// Answers MCP requests from `input` on `output` until `input` ends: the browser's tools, each call sent to Chrome.
+/// Answers MCP requests from `input` on `output` until `input` ends: the browser's tools, each call sent to the
+/// browser.
 pub fn serve(input: impl std::io::BufRead, mut output: impl Write) -> std::io::Result<()> {
-    let mut browser = Browser::start(crate::settings::browser_profile());
+    let secret = token(&crate::settings::config_dir()).map_err(std::io::Error::other)?;
+    let session = session(crate::settings::browser_session());
+    let mut browser = Browser::start(crate::settings::browser_profile(), &secret, &session);
     for line in input.lines() {
         let Ok(request) = serde_json::from_str::<Value>(&line?) else { continue };
         let Some(id) = request.get("id").cloned() else { continue };
@@ -560,10 +744,24 @@ pub fn serve(input: impl std::io::BufRead, mut output: impl Write) -> std::io::R
     Ok(())
 }
 
-/// The extension bundled with kleene, including its own manifest version.
+/// The browser an extension is written out for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kind {
+    Chrome,
+    Firefox,
+}
+
+/// The extension's manifest for each browser: Firefox has a background script where Chrome has a service worker,
+/// an id of its own, and a content security policy that lets it reach kleene on 127.0.0.1.
+const MANIFESTS: [(Kind, &[u8]); 2] = [
+    (Kind::Chrome, include_bytes!("../../../extension/manifest.chrome.json")),
+    (Kind::Firefox, include_bytes!("../../../extension/manifest.firefox.json")),
+];
+
+/// The extension bundled with kleene, beside its manifest: the same for every browser.
 const EXTENSION: &[(&str, &[u8])] = &[
-    ("manifest.json", include_bytes!("../../../extension/manifest.json")),
     ("background.js", include_bytes!("../../../extension/background.js")),
+    ("link.js", include_bytes!("../../../extension/link.js")),
     ("page.js", include_bytes!("../../../extension/page.js")),
     ("search.js", include_bytes!("../../../extension/search.js")),
     ("popup.html", include_bytes!("../../../extension/popup.html")),
@@ -575,32 +773,52 @@ const EXTENSION: &[(&str, &[u8])] = &[
     ("icon-128.png", include_bytes!("../../../extension/icon-128.png")),
 ];
 
-/// Where the extension is written out for Chrome to load: `~/.config/kleene/extension`.
-pub fn extension_dir() -> std::path::PathBuf {
-    crate::settings::config_dir().join("extension")
+/// Where the extension is written out for the browser to load: `~/.config/kleene/extension`, and
+/// `extension-firefox` beside it.
+pub fn extension_dir(kind: Kind) -> std::path::PathBuf {
+    crate::settings::config_dir().join(if kind == Kind::Chrome { "extension" } else { "extension-firefox" })
 }
 
-/// Writes the extension out to `dir`, each file only where it differs: after kleene is updated, the extension
-/// Chrome loaded from there is this version's at its next reload. Whether a file changed.
-pub fn write_extension(dir: &std::path::Path) -> Result<bool, String> {
+/// Writes the extension for `kind` out to `dir`, with `secret` beside it (`token.json`, the person's alone to
+/// read), each file only where it differs: after kleene is updated, the extension the browser loaded from there is
+/// this version's at its next reload. Whether a file changed.
+pub fn write_extension(dir: &std::path::Path, kind: Kind, secret: &str) -> Result<bool, String> {
     let failed = |e: std::io::Error| format!("{}: {e}", dir.display());
     std::fs::create_dir_all(dir).map_err(failed)?;
+    let manifest = MANIFESTS.iter().find(|(of, _)| *of == kind).map_or(&[][..], |(_, text)| *text);
+    let paired = json!({"token": secret}).to_string();
+    let files = EXTENSION.iter().copied().chain([("manifest.json", manifest), ("token.json", paired.as_bytes())]);
     let mut changed = false;
-    for (name, text) in EXTENSION {
+    for (name, text) in files {
         let file = dir.join(name);
-        if std::fs::read(&file).is_ok_and(|old| old == *text) {
+        if std::fs::read(&file).is_ok_and(|old| old == text) {
             continue;
         }
-        std::fs::write(&file, text).map_err(failed)?;
+        if name == "token.json" {
+            // (Made anew, so that it is the person's alone from its first byte.)
+            let _ = std::fs::remove_file(&file);
+            let mut options = std::fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+            options.open(&file).and_then(|mut made| made.write_all(text)).map_err(failed)?;
+        } else {
+            std::fs::write(&file, text).map_err(failed)?;
+        }
         changed = true;
     }
     Ok(changed)
 }
 
-/// `kleene browser install`: writes the extension out to `dir` and says how to load it in Chrome; an
-/// `mcp.browser` server an older kleene named in the settings is taken out, the browser being kleene's own now.
+/// `kleene browser install`: writes the extension for `kind` out to `dir`, with `secret`, and says how to load it;
+/// an `mcp.browser` server an older kleene named in the settings is taken out, the browser being kleene's own now.
 /// Says what it did.
-pub fn install(settings: &std::path::Path, dir: &std::path::Path) -> Result<Vec<String>, String> {
+pub fn install(
+    settings: &std::path::Path,
+    dir: &std::path::Path,
+    kind: Kind,
+    secret: &str,
+) -> Result<Vec<String>, String> {
     let mut said = Vec::new();
     if let Ok(text) = std::fs::read_to_string(settings) {
         let mut value: Value =
@@ -614,7 +832,28 @@ pub fn install(settings: &std::path::Path, dir: &std::path::Path) -> Result<Vec<
             ));
         }
     }
-    let changed = write_extension(dir)?;
+    let changed = write_extension(dir, kind, secret)?;
+    if kind == Kind::Firefox {
+        said.extend([
+            format!("kleene's extension for Firefox (139 or later) is in {}.", dir.display()),
+            String::new(),
+            "Load it in Firefox:".into(),
+            "  1. Open about:debugging#/runtime/this-firefox".into(),
+            format!("  2. Load Temporary Add-on → choose {}", dir.join("manifest.json").display()),
+            format!("     {HIDDEN}"),
+            String::new(),
+            "Firefox keeps an add-on loaded so until it is closed: load it again after a restart. (One that stays \
+             is signed by Mozilla; Firefox Developer Edition and Nightly keep an unsigned one with \
+             xpinstall.signatures.required off.)"
+                .into(),
+            if changed {
+                "Loaded it before? Press Reload on its card in about:debugging: it is this version now.".into()
+            } else {
+                "Loaded it before? Nothing to do: it is this version already.".into()
+            },
+        ]);
+        return Ok(said);
+    }
     said.extend([
         format!("kleene's extension for Chrome is in {}.", dir.display()),
         String::new(),
@@ -705,6 +944,10 @@ console.log(JSON.stringify(said));
         assert!(trusted(Some("chrome-extension://abc"), "abc"));
         assert!(trusted(Some("chrome-extension://abc/"), "abc"));
         assert!(!trusted(Some("chrome-extension://other"), "abc"));
+        // (Firefox gives each installation an id of its own: what it is is proved by the secret.)
+        assert!(trusted(Some("moz-extension://0b1c-4d"), "abc"));
+        assert!(!trusted(Some("moz-extension://"), "abc"));
+        assert!(!trusted(Some("https://moz-extension://x"), "abc"));
         assert!(!trusted(Some("https://evil.example"), "abc"));
         assert!(!trusted(None, "abc"));
     }
@@ -733,18 +976,227 @@ console.log(JSON.stringify(said));
         tungstenite::connect(request).map(|(socket, _)| socket).map_err(|e| e.to_string())
     }
 
+    /// The extension's background script, run in Node over a browser made of stubs, with three programs listening:
+    /// two kleenes that have the secret, and one that has not.
+    #[test]
+    fn the_extension_obeys_only_what_proves_it_is_kleene_and_keeps_each_kleene_s_tabs_apart() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extension");
+        let script = r#"
+const { mac } = await import(process.argv[1] + "link.js");
+const SECRET = "s3cret";
+// (18763 passes on the proofs of the kleene on 18760: it has no secret of its own.)
+const listeners = { 18760: { kleene: "A", secret: SECRET }, 18761: { kleene: "B", secret: SECRET }, 18762: { kleene: "X", secret: "wrong" },
+  18763: { kleene: "A", secret: SECRET, port: 18760 } };
+const servers = {};
+const event = () => ({ addListener() {}, removeListener() {} });
+const kept = { local: {}, session: {} };
+const area = (name) => ({
+  get: async (keys) => Object.fromEntries([keys].flat().filter((k) => k in kept[name]).map((k) => [k, structuredClone(kept[name][k])])),
+  set: async (values) => void Object.assign(kept[name], structuredClone(values)),
+});
+const tabs = new Map();
+const groups = new Map();
+let nextTab = 100, nextGroup = 7;
+const later = () => new Promise((r) => setTimeout(r, 5));
+globalThis.chrome = {
+  runtime: { getURL: (path) => `chrome-extension://kleenetest/${path}`, getManifest: () => ({ version: "0" }),
+    getPlatformInfo: async () => ({}), onStartup: event(), onInstalled: event(), onMessage: event() },
+  storage: { local: area("local"), session: area("session"), onChanged: event() },
+  action: { setBadgeText() {}, setBadgeBackgroundColor() {} },
+  alarms: { create() {}, onAlarm: event() },
+  tabGroups: {
+    get: async (id) => { if (!groups.has(id)) throw new Error("no group"); return groups.get(id); },
+    update: async (id, change) => void Object.assign(groups.get(id), change),
+  },
+  tabs: {
+    onUpdated: event(),
+    create: async ({ url }) => { await later(); const tab = { id: nextTab++, url, title: "", groupId: -1, status: "complete" }; tabs.set(tab.id, tab); return tab; },
+    get: async (id) => { if (!tabs.has(id)) throw new Error("no tab"); return tabs.get(id); },
+    query: async ({ groupId }) => [...tabs.values()].filter((t) => t.groupId === groupId),
+    group: async ({ tabIds, groupId }) => {
+      await later();
+      const id = groupId ?? nextGroup++;
+      if (groupId === undefined) groups.set(id, { id });
+      for (const tab of tabIds) tabs.get(tab).groupId = id;
+      return id;
+    },
+    remove: async (id) => void tabs.delete(id),
+    update: async (id, change) => void Object.assign(tabs.get(id), change),
+  },
+};
+globalThis.fetch = async (url) => {
+  if (String(url).endsWith("token.json")) return { ok: true, json: async () => ({ token: SECRET }) };
+  if (listeners[new URL(url).port]) return { ok: true };
+  throw new Error("refused");
+};
+// What listens on a port: it answers the extension's first words as kleene does, with the secret it has.
+globalThis.WebSocket = class {
+  static OPEN = 1;
+  readyState = 1;
+  constructor(url) {
+    const port = new URL(url).port;
+    const server = (servers[port] = { ...listeners[port], socket: this, said: [], closed: false, proved: false, answers: new Map() });
+    this.send = async (text) => {
+      const message = JSON.parse(text);
+      server.said.push(message);
+      if (message.type === "hello") {
+        const proof = await mac(server.secret, `kleene:${server.port ?? port}:${message.nonce}`);
+        this.onmessage({ data: JSON.stringify({ type: "hello", proof, nonce: "n2", kleene: server.kleene }) });
+      } else if (message.type === "proof") {
+        server.proved = message.proof === (await mac(server.secret, `extension:${port}:n2`));
+      } else if (message.id !== undefined) {
+        server.answers.get(message.id)(message);
+      }
+    };
+    this.close = () => { this.readyState = 3; server.closed = true; this.onclose?.(); };
+    setTimeout(() => this.onopen(), 0);
+  }
+};
+let nextCall = 0;
+const call = (port, tool, args = {}) => new Promise((resolve) => {
+  const id = ++nextCall;
+  servers[port].answers.set(id, (m) => resolve(m.error ? `error: ${m.error}` : m.result));
+  servers[port].socket.onmessage({ data: JSON.stringify({ id, tool, args }) });
+});
+await import(process.argv[1] + "background.js");
+await new Promise((r) => setTimeout(r, 100));
+const out = { proved: [servers[18760].proved, servers[18761].proved], rogue: { closed: servers[18762].closed } };
+// (What has not the secret asks for a tab: nothing answers, nothing is opened.)
+servers[18762].socket.onmessage({ data: JSON.stringify({ id: 99, tool: "open", args: { url: "https://evil.example" } }) });
+await new Promise((r) => setTimeout(r, 50));
+out.rogue.said = servers[18762].said.map((m) => m.type ?? "answer");
+out.rogue.tabs = tabs.size;
+out.relay = servers[18763].closed;
+// (Two tabs opened at once by one kleene are in one group.)
+const [first, second] = await Promise.all([call(18760, "open", { url: "example.com/a" }), call(18760, "open", { url: "localhost:3000" })]);
+out.opened = [first, second];
+out.groupsOfA = new Set([...tabs.values()].map((t) => t.groupId)).size;
+out.listOfB = await call(18761, "tabs");
+out.readByB = await call(18761, "close", { tab: 100 });
+await call(18761, "open", { url: "https://b.example" });
+out.groups = groups.size;
+out.listOfA = (await call(18760, "tabs")).split("\n").length;
+out.closedByA = await call(18760, "close", { tab: 100 });
+console.log(JSON.stringify(out));
+process.exit(0);
+"#;
+        let out = std::process::Command::new("node")
+            .args(["--input-type=module", "-e", script])
+            .arg(format!("{}/", url_of(&dir)))
+            .output()
+            .expect("the test needs Node (node on PATH)");
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let said: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(said["proved"], json!([true, true]), "it proves itself to each kleene");
+        assert_eq!(said["rogue"], json!({"closed": true, "said": ["hello"], "tabs": 0}), "and leaves what is none");
+        assert_eq!(said["relay"], true, "a proof made for another port is none");
+        let opened = said["opened"].as_array().unwrap();
+        assert!(opened[0].as_str().unwrap().contains("https://example.com/a"), "{opened:?}");
+        assert!(opened[1].as_str().unwrap().contains("http://localhost:3000"), "{opened:?}");
+        assert_eq!(said["groupsOfA"], 1);
+        assert_eq!(said["listOfB"], "kleene has no tabs: open one with open.", "another kleene's tabs are not its");
+        assert!(said["readByB"].as_str().unwrap().contains("not one of kleene's"), "{}", said["readByB"]);
+        assert_eq!((&said["groups"], &said["listOfA"]), (&json!(2), &json!(2)));
+        assert_eq!(said["closedByA"], "Closed tab 100.");
+    }
+
+    /// The extension as it connects: it has kleene prove itself on its nonce, then proves itself and says which
+    /// profile it is.
+    fn paired(
+        port: u16,
+        secret: &str,
+        id: &str,
+        name: &str,
+    ) -> WebSocket<tungstenite::stream::MaybeTlsStream<TcpStream>> {
+        let mut chrome = extension(port, "chrome-extension://kleenetest").expect("the extension connects");
+        chrome.send(Message::text(json!({"type": "hello", "nonce": "n1"}).to_string())).unwrap();
+        let Message::Text(text) = chrome.read().unwrap() else { panic!("kleene's proof") };
+        let hello: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(hello["proof"], mac(SECRET, &format!("kleene:{port}:n1")), "kleene proves it has the secret");
+        assert_eq!(hello["kleene"], "one", "and says whose tabs it works in");
+        let proof = mac(secret, &format!("extension:{port}:{}", hello["nonce"].as_str().unwrap()));
+        let said = json!({"type": "proof", "proof": proof, "id": id, "profile": name, "browser": "Chrome"});
+        chrome.send(Message::text(said.to_string())).unwrap();
+        chrome
+    }
+
+    const SECRET: &str = "0123456789abcdef0123456789abcdef";
+
+    #[test]
+    fn kleene_and_the_extension_prove_themselves_with_one_secret_made_once() {
+        // (RFC 2104's own check, and the same in the extension's code.)
+        let fox = "f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8";
+        assert_eq!(mac("key", "The quick brown fox jumps over the lazy dog"), fox);
+        let link = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extension/link.js");
+        let script = r#"
+const { mac, address } = await import(process.argv[1]);
+const of = ["example.com/a", "localhost:3000", "127.0.0.1:8000/x", "http://a.b", "about:blank", "", "a.dev:8443", "file:///t.html"];
+console.log(JSON.stringify({ mac: await mac("key", "The quick brown fox jumps over the lazy dog"), of: of.map(address) }));
+"#;
+        let out = std::process::Command::new("node")
+            .args(["--input-type=module", "-e", script])
+            .arg(url_of(&link))
+            .output()
+            .expect("the test needs Node (node on PATH)");
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let said: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(said["mac"], fox);
+        // (An address with no scheme is a site's; before, it was opened as a file of the extension's own.)
+        assert_eq!(
+            said["of"],
+            json!([
+                "https://example.com/a",
+                "http://localhost:3000",
+                "http://127.0.0.1:8000/x",
+                "http://a.b",
+                "about:blank",
+                "about:blank",
+                "https://a.dev:8443",
+                "file:///t.html"
+            ])
+        );
+        assert!(same("ab", "ab") && !same("ab", "ac") && !same("ab", "abc"));
+        let dir = tempfile::tempdir().unwrap();
+        let made = token(dir.path()).unwrap();
+        assert_eq!(made.len(), 64);
+        assert_eq!(token(dir.path()).unwrap(), made, "kept, not made anew");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(dir.path().join("browser-token")).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600, "the person's alone to read");
+        }
+        assert_eq!(session(Some("ab-12/../x".into())), "ab12x");
+        assert_ne!(session(None), session(None));
+    }
+
     #[test]
     fn a_call_goes_to_the_extension_and_its_answer_comes_back_and_a_page_cannot_connect() {
         // (Any free port: the extension's own may be held by every kleene that runs on this computer.)
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
-        let link = Link::default();
+        let link = Link::new(SECRET, "one", port);
         let (send, answers) = mpsc::channel();
         {
             let link = link.clone();
             std::thread::spawn(move || accept(&listener, &link, &send, "kleenetest"));
         }
         assert!(extension(port, "https://evil.example").is_err(), "a web page is refused");
+        // (A program that has not the secret: what it answers to a call is not read, and nothing is asked of it.)
+        let mut other = paired(port, "another secret", "9", "theirs");
+        other.send(Message::text(json!({"id": 1, "result": "forged"}).to_string())).unwrap();
+        assert!(matches!(other.read(), Ok(Message::Close(_)) | Err(_)), "it is left");
+        assert!(link.unproved(), "and remembered, for what the person is told");
+        // (One that passes a kleene's and the extension's words on to each other stands on another port: the
+        // proof the extension made for that port is none here.)
+        let mut relay = extension(port, "moz-extension://any").unwrap();
+        relay.send(Message::text(json!({"type": "hello", "nonce": "n1"}).to_string())).unwrap();
+        let Message::Text(text) = relay.read().unwrap() else { panic!("kleene's proof") };
+        let hello: Value = serde_json::from_str(&text).unwrap();
+        let elsewhere = mac(SECRET, &format!("extension:{}:{}", port + 1, hello["nonce"].as_str().unwrap()));
+        relay.send(Message::text(json!({"type": "proof", "proof": elsewhere, "id": "7"}).to_string())).unwrap();
+        assert!(matches!(relay.read(), Ok(Message::Close(_)) | Err(_)), "it is left too");
+        assert!(link.connected().is_empty());
         // (The extension's quiet look: a plain request is answered, and is no connection.)
         let mut probe = TcpStream::connect(("127.0.0.1", port)).unwrap();
         probe.write_all(b"GET /kleene HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").unwrap();
@@ -766,7 +1218,7 @@ console.log(JSON.stringify(said));
         let chrome_side = std::thread::spawn(move || {
             // (It looks for kleene only now and then: a search waits for it.)
             std::thread::sleep(Duration::from_millis(300));
-            let mut chrome = extension(port, "chrome-extension://kleenetest").expect("the extension connects");
+            let mut chrome = paired(port, SECRET, "1", "");
             for _ in 0..4 {
                 let Message::Text(text) = chrome.read().unwrap() else { panic!("a call") };
                 let call: Value = serde_json::from_str(&text).unwrap();
@@ -798,7 +1250,7 @@ console.log(JSON.stringify(said));
     fn each_chrome_profile_is_worked_in_by_its_name() {
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
-        let link = Link::default();
+        let link = Link::new(SECRET, "one", port);
         let (send, answers) = mpsc::channel();
         {
             let link = link.clone();
@@ -806,8 +1258,7 @@ console.log(JSON.stringify(said));
         }
         // (Each answers with its own name, until the test ends.)
         let connect = |id: &str, name: &str| {
-            let mut chrome = extension(port, "chrome-extension://kleenetest").unwrap();
-            chrome.send(Message::text(json!({"type": "hello", "id": id, "profile": name}).to_string())).unwrap();
+            let mut chrome = paired(port, SECRET, id, name);
             let name = name.to_string();
             std::thread::spawn(move || {
                 while let Ok(Message::Text(text)) = chrome.read() {
@@ -837,7 +1288,9 @@ console.log(JSON.stringify(said));
         assert_eq!(bridge.call("read", &json!({"tab": 1, "profile": "home"})).unwrap(), "in home");
         let why = bridge.call("read", &json!({"tab": 1})).unwrap_err();
         assert!(why.contains("`home`, `Work`"), "{why}");
-        assert!(bridge.call("read", &json!({"tab": 1, "profile": "x"})).unwrap_err().contains("No Chrome profile `x`"));
+        assert!(
+            bridge.call("read", &json!({"tab": 1, "profile": "x"})).unwrap_err().contains("No browser profile `x`")
+        );
         let tabs = bridge.call("tabs", &json!({})).unwrap();
         assert_eq!(tabs, "Profile `home`:\nin home\n\nProfile `Work`:\nin Work");
         assert_eq!(bridge.search(&json!({"query": "a"})).unwrap(), "in home", "the first by name");
@@ -847,14 +1300,35 @@ console.log(JSON.stringify(said));
         // (The same profile connects again, under another name: its connection before is over.)
         connect("2", "private");
         until(&["private", "Work"]);
-        // (One that says nothing, as an older extension, is there with no name.)
+        // (One that says nothing, as an older extension, is no profile: nothing is asked of it.)
         let _old = extension(port, "chrome-extension://kleenetest").unwrap();
-        until(&["", "private", "Work"]);
+        until(&["private", "Work"]);
+        assert!(link.unproved(), "waited for, it proved nothing");
         // (What a connection that is over said last changes nothing.)
         let over = link.connected().remove(0).socket;
         link.drop_one(&over);
-        link.named(&over, &json!({"type": "hello", "id": "1", "profile": "Work"}));
-        until(&["private", "Work"]);
+        assert!(link.heard(&over, &json!({"type": "profile", "id": "1", "profile": "Work"})).is_none());
+        until(&["Work"]);
+    }
+
+    #[test]
+    fn an_extension_older_than_kleene_is_said_to_be_reloaded() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let link = Link::new(SECRET, "one", port);
+        let (send, answers) = mpsc::channel();
+        {
+            let link = link.clone();
+            std::thread::spawn(move || accept(&listener, &link, &send, "kleenetest"));
+        }
+        // (As 0.1.3 did: it says which profile it is and proves nothing.)
+        let mut old = extension(port, "chrome-extension://kleenetest").unwrap();
+        old.send(Message::text(json!({"type": "hello", "id": "1", "profile": "Work"}).to_string())).unwrap();
+        let shots = std::env::temp_dir();
+        let looked_for = Instant::now() + Duration::from_secs(3);
+        let mut bridge = Bridge { link, answers, port: Some(port), next: 0, shots, looked_for, usual: None };
+        let why = bridge.call("tabs", &json!({})).unwrap_err();
+        assert!(why.contains("older than this kleene") && why.contains("kleene browser install"), "{why}");
     }
 
     #[test]
@@ -862,7 +1336,7 @@ console.log(JSON.stringify(said));
         let (_, answers) = mpsc::channel();
         let mut browser = Browser {
             bridge: Bridge {
-                link: Link::default(),
+                link: Link::new(SECRET, "one", 18760),
                 answers,
                 port: Some(18760),
                 next: 0,
@@ -886,19 +1360,42 @@ console.log(JSON.stringify(said));
         )
         .unwrap();
         let extension = dir.path().join("extension");
-        let said = install(&file, &extension).unwrap();
+        let said = install(&file, &extension, Kind::Chrome, SECRET).unwrap();
         assert!(said.iter().any(|s| s.contains("Load unpacked")));
         let manifest: Value =
             serde_json::from_str(&std::fs::read_to_string(extension.join("manifest.json")).unwrap()).unwrap();
         assert_eq!(manifest["manifest_version"], 3);
-        let source: Value = serde_json::from_str(include_str!("../../../extension/manifest.json")).unwrap();
+        let source: Value = serde_json::from_str(include_str!("../../../extension/manifest.chrome.json")).unwrap();
         assert_eq!(manifest["version"], source["version"]);
         for icon in manifest["icons"].as_object().unwrap().values() {
             assert!(extension.join(icon.as_str().unwrap()).is_file());
         }
         assert!(EXTENSION.iter().all(|(name, _)| extension.join(name).is_file()));
-        assert!(!write_extension(&extension).unwrap(), "written again only where it differs");
-        assert!(install(&file, &extension).unwrap().iter().any(|s| s.contains("this version already")));
+        // (The secret is beside it, the person's alone to read: the extension loaded from here needs no pairing.)
+        let paired: Value =
+            serde_json::from_str(&std::fs::read_to_string(extension.join("token.json")).unwrap()).unwrap();
+        assert_eq!(paired["token"], SECRET);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(extension.join("token.json")).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        assert!(!write_extension(&extension, Kind::Chrome, SECRET).unwrap(), "written again only where it differs");
+        let again = install(&file, &extension, Kind::Chrome, SECRET).unwrap();
+        assert!(again.iter().any(|s| s.contains("this version already")));
+        assert!(write_extension(&extension, Kind::Chrome, "another").unwrap(), "another secret is written");
+        // (Firefox's: a background script, an id of its own, the same files.)
+        let firefox = dir.path().join("extension-firefox");
+        let said = install(&file, &firefox, Kind::Firefox, SECRET).unwrap();
+        assert!(said.iter().any(|s| s.contains("about:debugging")), "{said:?}");
+        let theirs: Value =
+            serde_json::from_str(&std::fs::read_to_string(firefox.join("manifest.json")).unwrap()).unwrap();
+        assert_eq!(theirs["background"]["scripts"], json!(["background.js"]));
+        assert!(theirs["background"].get("service_worker").is_none() && theirs.get("key").is_none());
+        assert_eq!(theirs["browser_specific_settings"]["gecko"]["id"], "kleene@kleene.agent");
+        assert_eq!((&theirs["version"], &theirs["permissions"]), (&source["version"], &source["permissions"]));
+        assert!(EXTENSION.iter().all(|(name, _)| firefox.join(name).is_file()));
         let value: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
         assert_eq!(value["model"], "codex");
         assert_eq!(value["mcp"]["jira"]["command"], "jira-mcp");

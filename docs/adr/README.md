@@ -14,6 +14,7 @@ these records explain the choices behind them.
 | [0017](0017-the-model-is-chosen-by-the-request.md) | With `auto`, the model is chosen by the request, one for a turn | accepted |
 | [0018](0018-permission-modes-as-in-claude-code.md) | The permission modes are Claude Code's, and auto goes by rules | accepted |
 | [0019](0019-speech-is-recognized-in-kleene-itself.md) | Speech is recognized in kleene itself, or by macOS | accepted |
+| [0020](0020-kleene-and-its-extension-prove-themselves.md) | kleene and its extension prove themselves to each other with a secret | accepted |
 
 The records these replaced (0001–0005, 0007–0010, 0012, 0013: the workflow engine, and the browser as a server
 started with every session) are not kept here; Git history has them.

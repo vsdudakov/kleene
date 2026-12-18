@@ -6,7 +6,6 @@ name: Release
 #   Linux: a .deb (apt), an .rpm (dnf) and a .tar.gz, built on glibc 2.28 (AlmaLinux 8): RHEL 8, Ubuntu 20.04,
 #   Debian 12 and later. The apt and dnf repositories are vsdudakov/packages, served by GitHub Pages, signed.
 #   Windows: an .msi (Program Files, on the PATH) and a .zip, installed by Scoop (vsdudakov/scoop-bucket).
-#   Chrome: the extension as a .zip, to unpack and load.
 # Nothing waits on a system it does not need: each build adds its files to the release the moment it is done, and
 # each package manager is updated from the builds it installs (apt and dnf from Linux's, Scoop from Windows's,
 # Homebrew from macOS's and Linux's). A macOS runner long in GitHub's queue holds back Homebrew alone.
@@ -352,38 +351,6 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: deb-${{ matrix.arch }}
-          path: out/*
-          if-no-files-found: error
-          retention-days: 7
-
-  extension:
-    name: Pack the Chrome extension
-    needs: release
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: write
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ env.TAG }}
-          persist-credentials: false
-      - name: Pack
-        run: |
-          name="kleene-extension-$(echo "$TAG" | tr '/' '-')"
-          mkdir -p "work/$name" out
-          cp extension/* "work/$name/"
-          (cd work && zip -qr "../out/$name.zip" "$name")
-          (cd out && sha256sum "$name.zip" > "$name.zip.sha256")
-      - name: Add to the release
-        if: ${{ !inputs.dry_run }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: packaging/release-add.sh "$TAG" out/*
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: kleene-extension
           path: out/*
           if-no-files-found: error
           retention-days: 7

@@ -58,7 +58,6 @@ Each [release](https://github.com/vsdudakov/kleene/releases/latest) has, with it
 | macOS (Apple silicon) | `kleene-<version>-aarch64-apple-darwin.tar.gz` |
 | Linux (x86-64, arm64) | `.deb`, `.rpm` and `kleene-<version>-<target>.tar.gz` |
 | Windows (x86-64) | `.msi` and `.zip` |
-| Chrome | `kleene-extension-<version>.zip` |
 
 The Linux builds need glibc 2.28 or newer. There is no build for Intel Macs: the voice's runtime (ONNX Runtime)
 is not made for them any more.
@@ -149,7 +148,8 @@ Yours, in `~/.config/kleene/` (`KLEENE_CONFIG_DIR` names another folder):
 | `settings.json` | Your settings: the model, rules, hooks, MCP servers ([Configuration](../guides/configuration.md)) |
 | `keys.json` | API keys, each under its endpoint |
 | `trusted.json` | The folders you trust |
-| `extension/` | The Chrome extension, written by `kleene browser install` |
+| `extension/`, `extension-firefox/` | The extension for Chrome and for Firefox, written by `kleene browser install [firefox]` |
+| `browser-token` | The secret your kleene and its extension prove themselves with; yours alone to read |
 | `AGENTS.md`, `commands/`, `skills/`, `agents/`, `flows/`, `memory/` | Your instructions and your own commands, skills, agents, flows and memory, in every project |
 | `voice.json`, `speech.toml` | The [voice](../guides/voice.md) and how it says words (`kleene voice reset` writes them out) |
 
