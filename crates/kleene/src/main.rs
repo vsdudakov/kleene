@@ -213,8 +213,29 @@ enum Action {
     },
 }
 
+/// Ended by a signal (the terminal closed, `kill`, Ctrl+C with no one at the screen), kleene ends as it does itself:
+/// the commands it runs are stopped, and its scratch folder removed. Each command is in a process group of its own,
+/// which the signal does not reach: left alone, a server it started would run on, on a port the next kleene wants.
+#[cfg(unix)]
+fn end_on_signals() {
+    use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
+    let Ok(mut signals) = signal_hook::iterator::Signals::new([SIGHUP, SIGINT, SIGTERM]) else { return };
+    std::thread::spawn(move || {
+        if let Some(signal) = signals.forever().next() {
+            kleene_core::process::stop_all();
+            kleene_core::process::remove_scratch();
+            // (As the shell says of a program a signal ended.)
+            std::process::exit(128 + signal);
+        }
+    });
+}
+
+#[cfg(not(unix))]
+fn end_on_signals() {}
+
 fn main() -> ExitCode {
     kleene_core::sandbox::enter();
+    end_on_signals();
     theme::use_truecolor(settings::truecolor());
     let code = match run(Cli::parse()) {
         Ok(code) => code,

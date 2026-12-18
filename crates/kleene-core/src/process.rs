@@ -188,7 +188,19 @@ pub struct Running {
     /// Each of its outputs tells here that it closed; and how many are open.
     finished: mpsc::Receiver<()>,
     open: usize,
+    /// [`Running::wait`] saw its end, or stopped it.
+    ended: bool,
     _at_work: AtWork,
+}
+
+/// Dropped while it still runs (whoever waited for it failed, or panicked), it is stopped with all it started:
+/// nobody is left to stop it later.
+impl Drop for Running {
+    fn drop(&mut self) {
+        if !self.ended {
+            kill_group(self.group, &mut self.child);
+        }
+    }
 }
 
 /// Starts `cmd`. The process gets a group of its own so everything it started is stopped with it.
@@ -211,7 +223,7 @@ pub fn start(mut cmd: Command) -> std::io::Result<Running> {
         collect(stream, Arc::clone(&sink), Arc::clone(&newest), done.clone());
         open += 1;
     }
-    Ok(Running { child, group, sink, newest, finished, open, _at_work: AtWork::new(group) })
+    Ok(Running { child, group, sink, newest, finished, open, ended: false, _at_work: AtWork::new(group) })
 }
 
 /// The groups of the processes at work.
@@ -288,6 +300,7 @@ impl Running {
             }
             thread::sleep(POLL);
         };
+        self.ended = true;
         // Drain: the output closes when nothing holds it any more.
         let now = Instant::now();
         let grace = deadline.map_or(now + DRAIN_GRACE, |deadline| (now + DRAIN_GRACE).min(deadline.max(now)));
@@ -459,6 +472,14 @@ mod tests {
                 .unwrap();
         assert_eq!(out.ended, Ended::Exited(3));
         assert!(out.text.contains("out") && out.text.contains("err"));
+    }
+
+    #[test]
+    fn a_process_dropped_while_it_runs_is_stopped() {
+        let running = start(shell("sleep 7.33", Path::new("."))).unwrap();
+        assert!(alive("sleep 7.33"));
+        drop(running);
+        assert!(!alive("sleep 7.33"));
     }
 
     #[test]

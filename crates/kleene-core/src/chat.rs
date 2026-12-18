@@ -90,6 +90,8 @@ pub struct Chat {
     agent: Agent,
     agents: Agents,
     background: Background,
+    /// What the background agents' tools changed: no part of the main agent's turns, for `/rewind`.
+    others: touched::Others,
     conversation: Conversation,
     kept: SessionInfo,
     /// The turns of this conversation, for `/rewind`.
@@ -122,8 +124,10 @@ impl Chat {
         // (The setup as it is now: a background agent works with the model and the effort chosen last. It opens
         // its own connections to the servers, on its own thread: two agents never wait for one server.)
         let current = Arc::new(Mutex::new(setup.clone()));
+        let others = touched::Others::default();
         let make: Arc<Maker> = {
             let (current, permissions, memory) = (Arc::clone(&current), Arc::clone(&permissions), memory.clone());
+            let others = others.clone();
             Arc::new(move |frontend: &dyn Frontend, kind: Option<&Subagent>| {
                 let mut setup = current.lock().unwrap_or_else(PoisonError::into_inner).clone();
                 // (An agent of one's own works with its model and effort, its tools and its instructions.)
@@ -134,6 +138,7 @@ impl Chat {
                 let mut tools = boxed(&connect(&setup, frontend));
                 tools.extend(remember(memory.as_ref()));
                 let mut agent = make_agent(&setup, &permissions, tools);
+                agent.tools.touched.note_in(&others);
                 let mut prompt = system_prompt(&setup, memory.as_ref());
                 if let Some(kind) = kind {
                     agent.tools.retain(|name| kind.may_use(name));
@@ -154,6 +159,7 @@ impl Chat {
             served,
             background: Background::new(agents.clone()),
             agents,
+            others,
             conversation,
             kept: new_session(),
             past: Vec::new(),
@@ -183,6 +189,7 @@ impl Chat {
         // (Not for `kleene run`, which ends with its answer, nor for background agents: nobody rewinds their turns.)
         if !self.setup.alone {
             agent.tools.touched.watch(&self.setup.root, self.setup.sandbox.clone());
+            agent.tools.touched.beside(&self.others);
         }
         agent
     }

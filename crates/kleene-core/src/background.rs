@@ -104,23 +104,30 @@ impl Background {
         shown.emit(Event::ToolStarted { title: title.to_string(), waits: false });
         let (agents, title, started) = (self.agents.clone(), title.to_string(), Instant::now());
         std::thread::spawn(move || {
-            let news = running.news();
-            let told = || {
-                if let Some(lines) = news.lines() {
-                    shown.emit(Event::ToolProgress { lines });
-                }
-                false
+            let (seen, named) = (Arc::clone(&shown), turn.clone());
+            let wait = move || {
+                let news = running.news();
+                let told = || {
+                    if let Some(lines) = news.lines() {
+                        seen.emit(Event::ToolProgress { lines });
+                    }
+                    false
+                };
+                let out = match running.wait(None, &stop, &told) {
+                    Ok(Some(out)) => out,
+                    Ok(None) => unreachable!("nothing lets it go twice"),
+                    Err(e) => Output { ended: Ended::Signalled, text: format!("{}\n{e}", running.said()) },
+                };
+                drop(running);
+                drop(watch);
+                let view = View::Lines(out.text.lines().map(String::from).collect());
+                seen.emit(Event::ToolFinished { title, ok: out.success(), view });
+                ended(named, &out)
             };
-            let out = match running.wait(None, &stop, &told) {
-                Ok(Some(out)) => out,
-                Ok(None) => unreachable!("nothing lets it go twice"),
-                Err(e) => Output { ended: Ended::Signalled, text: format!("{}\n{e}", running.said()) },
-            };
-            drop(running);
-            drop(watch);
-            let view = View::Lines(out.text.lines().map(String::from).collect());
-            shown.emit(Event::ToolFinished { title, ok: out.success(), view });
-            let mut result = ended(turn, &out);
+            // (A panic here ends the command, dropped with what waits for it, and is said as its failure: left as it
+            // was, it would run for ever in the list.)
+            let mut result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(wait))
+                .unwrap_or_else(|panic| crate::agents::broke(turn, panic.as_ref()));
             result.stats.elapsed_ms = started.elapsed().as_millis() as u64;
             agents.finish(id, result.clone());
             shown.emit(Event::TurnFinished { result });

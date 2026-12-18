@@ -7,6 +7,11 @@
 //! the command, once for as long as it stays the same. Git is only read: not its index, its objects nor its refs are
 //! written.
 //!
+//! The look tells what changed while a command ran, not who changed it. An agent in the background, whose turns are
+//! not rewound, says what its tools left each file as ([`Others`]): a file that is so when the command ends is that
+//! agent's work and no part of the turn; one that both changed is left as it is, and said. What a command of such an
+//! agent changes while one of the turn's runs is not told apart from that one's.
+//!
 //! The copies are in one file with no name in the system's folder for temporary files: it is gone with the program,
 //! however that ends.
 //!
@@ -52,7 +57,39 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// The files the turn at work changes, for the tools of one agent. Keeps nothing until [`Touched::watch`]: an agent
 /// whose turns are not rewound pays nothing for it.
 #[derive(Clone, Default)]
-pub struct Touched(Arc<Mutex<Option<Project>>>);
+pub struct Touched(Arc<Mutex<Kept>>);
+
+/// What an agent's tools keep of the files they change.
+#[derive(Default)]
+enum Kept {
+    #[default]
+    Nothing,
+    /// As they were before each turn, to be put back.
+    Turns(Project),
+    /// What they were left as, for the turns of the agent it works beside.
+    Noted(Others),
+}
+
+/// What the agents whose turns are not rewound left files as, and when: the changes that are theirs, whatever
+/// command ran meanwhile.
+#[derive(Clone, Default)]
+pub struct Others(Arc<Mutex<HashMap<PathBuf, (Instant, State)>>>);
+
+impl Others {
+    fn left(&self, path: PathBuf) {
+        let state = State::of(&path);
+        lock(&self.0).insert(path, (Instant::now(), state));
+    }
+
+    /// The files they changed since `at`, as they left them.
+    fn since(&self, at: Instant) -> HashMap<PathBuf, State> {
+        let left = lock(&self.0);
+        left.iter()
+            .filter(|(_, (when, _))| *when >= at)
+            .map(|(path, (_, state))| (path.clone(), state.clone()))
+            .collect()
+    }
+}
 
 /// The project looked at, and the turn at work.
 #[derive(Clone)]
@@ -62,6 +99,8 @@ struct Project {
     base: PathBuf,
     copies: Arc<Copies>,
     turn: Arc<Turn>,
+    /// The agents at work beside this one.
+    others: Others,
 }
 
 /// The files one turn changed.
@@ -260,11 +299,24 @@ impl Touched {
     pub fn watch(&self, root: &Path, sandbox: Option<Sandbox>) {
         let base = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
         let git = Git { root: root.to_path_buf(), sandbox };
-        let project = Project { git, base, copies: Arc::default(), turn: Arc::default() };
+        let project = Project { git, base, copies: Arc::default(), turn: Arc::default(), others: Others::default() };
         // (A person's home folder is not a project, and looking through it has the system ask them about each part.)
         let home = crate::home().and_then(|home| Path::new(&home).canonicalize().ok());
         project.copies.too_many.store(home.as_ref() == Some(&project.base), Ordering::Relaxed);
-        *lock(&self.0) = Some(project);
+        *lock(&self.0) = Kept::Turns(project);
+    }
+
+    /// The agents at work beside this one, whose files are watched: what they say they changed is no part of its
+    /// turns.
+    pub fn beside(&self, others: &Others) {
+        if let Kept::Turns(project) = &mut *lock(&self.0) {
+            project.others = others.clone();
+        }
+    }
+
+    /// For an agent whose turns are not rewound: what its tools leave each file as is noted in `others`.
+    pub fn note_in(&self, others: &Others) {
+        *lock(&self.0) = Kept::Noted(others.clone());
     }
 
     /// Begins the first look at the project on a thread of its own, while the model thinks: outside Git it copies
@@ -278,17 +330,30 @@ impl Touched {
     }
 
     fn project(&self) -> Option<Project> {
-        lock(&self.0).clone()
+        match &*lock(&self.0) {
+            Kept::Turns(project) => Some(project.clone()),
+            _ => None,
+        }
     }
 
     /// The files of the turn that ended; what changes from now on is the next one's.
     pub fn take(&self) -> Arc<Turn> {
-        lock(&self.0).as_mut().map(|p| std::mem::take(&mut p.turn)).unwrap_or_default()
+        match &mut *lock(&self.0) {
+            Kept::Turns(project) => std::mem::take(&mut project.turn),
+            _ => Arc::default(),
+        }
     }
 
     /// The file at `full` before a tool changes it, for [`Touched::keep`] once it did; none when it cannot be read.
     pub fn before_change(&self, full: &Path) -> Option<Change> {
-        let project = self.project()?;
+        let project = match &*lock(&self.0) {
+            Kept::Nothing => return None,
+            Kept::Noted(others) => {
+                let others = others.clone();
+                return resolve_existing(full).map(|path| Change(Changes::Theirs { others, path }));
+            }
+            Kept::Turns(project) => project.clone(),
+        };
         // (A change through a link is one of the file it leads to.)
         let path = resolve_existing(full)?;
         let was = match fs::read(&path) {
@@ -300,14 +365,18 @@ impl Touched {
             Err(_) => return None,
         };
         let before = Before { at: Instant::now(), was, copies: project.copies, by_command: false };
-        Some(Change { turn: project.turn, path, before })
+        Some(Change(Changes::Turn { turn: project.turn, path, before }))
     }
 
     /// The change was made.
     pub fn keep(&self, change: Option<Change>) {
-        if let Some(Change { turn, path, before }) = change {
-            let left = (Instant::now(), State::of(&path));
-            lock(&turn.0).add(path, before, left);
+        match change {
+            Some(Change(Changes::Turn { turn, path, before })) => {
+                let left = (Instant::now(), State::of(&path));
+                lock(&turn.0).add(path, before, left);
+            }
+            Some(Change(Changes::Theirs { others, path })) => others.left(path),
+            None => {}
         }
     }
 
@@ -354,10 +423,13 @@ impl Touched {
 }
 
 /// A change about to be made to one file.
-pub struct Change {
-    turn: Arc<Turn>,
-    path: PathBuf,
-    before: Before,
+pub struct Change(Changes);
+
+enum Changes {
+    /// A turn that can be rewound: the file as it was.
+    Turn { turn: Arc<Turn>, path: PathBuf, before: Before },
+    /// An agent whose turns are not: only that it changes the file.
+    Theirs { others: Others, path: PathBuf },
 }
 
 /// A command at work. Dropped when it has ended, what it changed is added to the turn it was started in.
@@ -814,8 +886,19 @@ impl Turn {
         let at = Instant::now();
         // (Also of one this command's look has no copy of: an earlier change of the turn may have one.)
         let left = in_parallel(&changed, |(path, _)| State::of(path));
+        let theirs = project.others.since(look.at);
         let mut record = lock(&self.0);
-        for ((path, before), left) in changed.into_iter().zip(left) {
+        for ((path, mut before), left) in changed.into_iter().zip(left) {
+            match theirs.get(&path) {
+                // (As an agent in the background left it: that agent's change, and no part of this turn.)
+                Some(theirs) if *theirs == left => continue,
+                // (Put back as it was before the command, it would lose what the agent did to it.)
+                Some(_) => {
+                    let why = "an agent in the background changed it too while the command ran; left as it is";
+                    before.was = Was::Unkept(why.into());
+                }
+                None => {}
+            }
             record.add(path, before, (at, left));
         }
     }
@@ -1010,6 +1093,39 @@ mod tests {
         run(root, command);
         drop(watch);
         touched.take()
+    }
+
+    #[test]
+    fn what_an_agent_in_the_background_changed_while_a_command_ran_is_not_the_turns() {
+        for git in [true, false] {
+            let (tmp, touched) = project(git, &[("mine", b"old"), ("theirs", b"old"), ("both", b"old")]);
+            let root = tmp.path();
+            let (others, agent) = (Others::default(), Touched::default());
+            touched.beside(&others);
+            agent.note_in(&others);
+            let write = |name: &str, text: &str| {
+                let change = agent.before_change(&root.join(name));
+                fs::write(root.join(name), text).unwrap();
+                agent.keep(change);
+            };
+            // (Before the command: not looked at by it, and nothing of the turn's either way.)
+            write("earlier", "agent");
+            let watch = touched.before_command("make");
+            write("theirs", "agent");
+            write("made", "agent");
+            write("both", "agent");
+            run(root, "echo new > mine; echo more >> both");
+            drop(watch);
+            let done = undone(&touched.take());
+            let read = |name: &str| fs::read_to_string(root.join(name)).unwrap();
+            assert_eq!((read("mine"), read("theirs"), read("made")), ("old".into(), "agent".into(), "agent".into()));
+            assert_eq!((read("earlier"), read("both")), ("agent".into(), "agentmore\n".into()), "git: {git}");
+            assert!(
+                done.unkept.len() == 1 && done.unkept[0].contains("both (an agent"),
+                "git: {git}: {:?}",
+                done.unkept
+            );
+        }
     }
 
     fn undone(turn: &Arc<Turn>) -> PutBack {

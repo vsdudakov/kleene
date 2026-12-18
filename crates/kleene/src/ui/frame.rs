@@ -166,6 +166,8 @@ pub struct View<'a> {
 
 /// Waiting messages listed above the input; the rest counted.
 const MOST_QUEUED: usize = 3;
+/// The lines shown of one waiting message; the rest counted.
+const MOST_LINES: usize = 4;
 /// The columns from which a waiting message's row has room for the keys that send it.
 const WIDE: usize = 60;
 
@@ -183,21 +185,28 @@ pub fn frame(v: &View<'_>) -> super::live::Frame {
         rows.extend(busy);
         targets.extend(log.map(|row| (top + row, Target::Log)));
     }
-    for (waiting, how) in [(&v.unread, "waiting"), (&v.queued, "queued")] {
-        for (i, text) in waiting.iter().take(MOST_QUEUED).enumerate() {
-            let first = text.lines().next().unwrap_or_default();
-            let keys = if i == 0 && v.sends_now && width >= WIDE { " · ctrl+x ctrl+s to send now" } else { "" };
-            let mark = format!("  · {how}{keys}");
-            let room = width.saturating_sub(mark.chars().count());
-            let mut row = Line::styled(format!("> {first}"), style::plain());
-            if row.width() > room {
-                row = row.truncated(room);
+    // (Each as the conversation will show it once it is read, and under it that it waits: the keys that send it
+    // now, said once.)
+    let mut keys = v.sends_now && width >= WIDE;
+    for waiting in [&v.unread, &v.queued] {
+        for text in waiting.iter().take(MOST_QUEUED) {
+            let mut message = crate::render::user(text);
+            // (Without the empty row that ends it there.)
+            message.pop();
+            let more = message.len().saturating_sub(MOST_LINES);
+            rows.extend(message.into_iter().take(MOST_LINES).map(|row| row.truncated(width)));
+            let mut how = String::from("  └ Queued");
+            if more > 0 {
+                how.push_str(&format!(" · {more} more line{}", if more == 1 { "" } else { "s" }));
             }
-            row.push(&mark, style::dim());
-            rows.push(row);
+            if std::mem::take(&mut keys) {
+                how.push_str(" · ctrl+x ctrl+s to send now");
+            }
+            rows.push(Line::styled(how, style::dim()));
+            rows.push(Line::default());
         }
         if waiting.len() > MOST_QUEUED {
-            rows.push(Line::styled(format!("  +{} more {how}", waiting.len() - MOST_QUEUED), style::dim()));
+            rows.push(Line::styled(format!("  +{} more queued", waiting.len() - MOST_QUEUED), style::dim()));
         }
     }
     let cursor;
@@ -766,19 +775,22 @@ mod tests {
     fn queued_messages_show_above_the_input_in_order() {
         let editor = Editor::default();
         let queued = vec!["first thing".to_string(), "second thing".to_string()];
-        let unread = vec!["a message longer than the forty columns there are".to_string()];
+        let unread = vec!["a message longer than the forty columns there are\nwith\nfive\nlines\nin all".to_string()];
         let v = View { unread, queued, ..view(&editor) };
         let texts: Vec<String> = frame(&v).rows.iter().map(Line::text).collect();
-        assert!(texts[0].starts_with("> a message") && texts[0].ends_with("…  · waiting"), "{texts:?}");
+        // (As the conversation shows a message, as many lines as there is room for, and under it that it waits.)
+        assert!(texts[0].starts_with("> a message") && texts[0].ends_with('…'), "{texts:?}");
         assert!(frame(&v).rows[0].width() < 40, "{texts:?}");
-        assert!(texts[1].starts_with("> first thing") && texts[1].ends_with("queued"), "{texts:?}");
-        assert!(texts[2].starts_with("> second thing"), "{texts:?}");
-        assert!(texts[3].starts_with("╭─"), "{texts:?}");
+        assert_eq!(texts[1..6], ["  with ", "  five ", "  lines ", "  └ Queued · 1 more line", ""], "{texts:?}");
+        assert_eq!(texts[6..9], ["> first thing ", "  └ Queued", ""], "{texts:?}");
+        assert_eq!(texts[9..11], ["> second thing ", "  └ Queued"], "{texts:?}");
+        assert!(texts[12].starts_with("╭─"), "{texts:?}");
         let wide = View { width: 100, ..v };
         let texts: Vec<String> = frame(&wide).rows.iter().map(Line::text).collect();
-        assert!(texts[0].ends_with("  · waiting · ctrl+x ctrl+s to send now"), "{texts:?}");
+        assert_eq!(texts[4], "  └ Queued · 1 more line · ctrl+x ctrl+s to send now", "{texts:?}");
+        assert_eq!(texts[7], "  └ Queued", "the keys are said once: {texts:?}");
         let agents = View { sends_now: false, ..wide };
-        assert!(frame(&agents).rows[0].text().ends_with("  · waiting"));
+        assert_eq!(frame(&agents).rows[4].text(), "  └ Queued · 1 more line");
     }
 
     #[test]

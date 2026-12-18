@@ -36,6 +36,10 @@ ureq = "2"
 tungstenite = { version = "0.24", default-features = false, features = ["handshake"] }
 base64 = "0.22"
 
+# Ended by a signal, kleene stops the commands it runs: each is in a group of its own, which the signal does not reach.
+[target.'cfg(unix)'.dependencies]
+signal-hook = "0.3"
+
 # The microphone and the speakers where macOS's own app is not there.
 [target.'cfg(not(target_os = "macos"))'.dependencies]
 cpal = "0.15"

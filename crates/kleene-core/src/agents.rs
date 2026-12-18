@@ -5,14 +5,15 @@
 //! Each background agent is an [`Agent`] of its own, on a thread of its own, with its own conversation and its
 //! own connections to the MCP servers. It shares the session's permissions and the person's frontend: its events
 //! are shown under its number, and its questions are put to the person. At most [`AT_ONCE`] work at once; the
-//! others wait their turn. An agent of the person's or the project's own ([`crate::subagents`]) is started by its
+//! others wait their turn, and one stopped while it waits ends there. A panic on an agent's thread is that agent's
+//! failure: its place is free again, and nobody waits for it. An agent of the person's or the project's own ([`crate::subagents`]) is started by its
 //! name, as Claude Code's subagents are: when the work is one it is for, or the person names it (`@<name>`), and for
 //! a flow of theirs; it works with its instructions and tools.
 
 use crate::agent::Agent;
 use crate::background::{Background, GO_ON, Waiting};
 use crate::conversation::Conversation;
-use crate::events::{Status, TurnResult};
+use crate::events::{Event, Stats, Status, Stop, TurnResult};
 use crate::frontend::{Frontend, Tagged};
 use crate::subagents::Subagent;
 use crate::tools::{Effect, Outcome, Place, Spec, Tool, View, object, text};
@@ -57,6 +58,21 @@ struct Entry {
     frontend: Arc<Tagged>,
     /// A command the person sent to the background, not an agent: it is told nothing.
     command: bool,
+    /// It waits its turn to work: [`AT_ONCE`] others work.
+    queued: bool,
+}
+
+/// How an agent that waits its turn is doing, in words.
+const QUEUED: &str = "waiting its turn";
+
+impl Registry {
+    /// Agent `id` has a place among those at work: a [`Slot`] gives it back.
+    fn take(&mut self, id: u32) {
+        self.working += 1;
+        if let Some(entry) = self.agents.get_mut(&id) {
+            entry.queued = false;
+        }
+    }
 }
 
 impl Entry {
@@ -74,6 +90,7 @@ impl Entry {
         match &self.result {
             Some(result) => result.status.word(),
             None if self.interrupt.is_raised() => "stopping",
+            None if self.queued => QUEUED,
             None => "working",
         }
     }
@@ -105,30 +122,93 @@ impl Agents {
         let frontend = Arc::new(Tagged::new(0, Arc::clone(&self.frontend)));
         let id = self.adopt(&listed, stop.clone(), Arc::clone(&frontend), false);
         self.frontend.emit(crate::events::Event::AgentStarted { agent: id, title: listed.clone() });
-        let (agents, mut message) = (self.clone(), task.to_string());
-        let kind = kind.cloned();
+        // (A place there is, is its own from here on: it works, as the list says, before its thread has begun.)
+        let placed = self.place(id);
+        let (agents, task, kind) = (self.clone(), task.to_string(), kind.cloned());
         std::thread::spawn(move || {
-            let (lock, changed) = &*agents.shared;
-            // (Its turn to work: at most AT_ONCE at once.)
-            {
-                let mut registry = lock.lock().unwrap_or_else(PoisonError::into_inner);
-                while registry.working >= AT_ONCE {
-                    registry = changed.wait(registry).unwrap_or_else(PoisonError::into_inner);
-                }
-                registry.working += 1;
+            let slot = placed.then(|| Slot(&agents));
+            let work = || agents.work(id, &task, kind.as_ref(), slot, &stop, frontend.as_ref());
+            // (Left as it was, the agent would work for ever in the list, and whoever waits for it would wait on.)
+            if let Err(panic) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)) {
+                agents.end(id, broke(turn_of(id), panic.as_ref()), frontend.as_ref());
             }
-            let (mut agent, system) = (agents.make)(frontend.as_ref(), kind.as_ref());
-            agent.place.interrupt = stop;
-            let mut conversation = Conversation::new(&system);
-            loop {
-                let result = agent.turn(&mut conversation, &message, frontend.as_ref());
-                let Some(more) = agents.finish(id, result) else { break };
-                message = more;
-            }
-            agents.registry().working -= 1;
-            changed.notify_all();
         });
         id
+    }
+
+    /// The work of agent `id`, on its thread: its turn on `task`, and one more for what it was told as each ended.
+    fn work(
+        &self,
+        id: u32,
+        task: &str,
+        kind: Option<&Subagent>,
+        slot: Option<Slot<'_>>,
+        stop: &crate::Interrupt,
+        frontend: &Tagged,
+    ) {
+        let Some(_slot) = slot.or_else(|| self.slot(id, stop)) else {
+            let result = TurnResult {
+                turn: turn_of(id),
+                status: Status::Stopped,
+                stop: Some(Stop::Cancelled),
+                reason: Some("it was stopped before its turn to work came".into()),
+                answer: String::new(),
+                files_changed: Vec::new(),
+                stats: Stats::default(),
+            };
+            return self.end(id, result, frontend);
+        };
+        let (mut agent, system) = (self.make)(frontend, kind);
+        agent.place.interrupt = stop.clone();
+        let mut conversation = Conversation::new(&system);
+        let mut message = task.to_string();
+        loop {
+            let result = agent.turn(&mut conversation, &message, frontend);
+            let Some(more) = self.finish(id, result) else { break };
+            message = more;
+        }
+    }
+
+    /// The turn of agent `id` to work, once fewer than [`AT_ONCE`] do; none when it is stopped before that.
+    fn slot(&self, id: u32, stop: &crate::Interrupt) -> Option<Slot<'_>> {
+        let (lock, changed) = &*self.shared;
+        let mut registry = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        loop {
+            if stop.is_raised() {
+                return None;
+            }
+            if registry.working < AT_ONCE {
+                break;
+            }
+            registry = changed.wait_timeout(registry, crate::interrupt::POLL).unwrap_or_else(PoisonError::into_inner).0;
+        }
+        registry.take(id);
+        Some(Slot(self))
+    }
+
+    /// Takes a place for agent `id`, when fewer than [`AT_ONCE`] work: whether it did.
+    fn place(&self, id: u32) -> bool {
+        let mut registry = self.registry();
+        let free = registry.working < AT_ONCE;
+        if free {
+            registry.take(id);
+        }
+        free
+    }
+
+    /// Agent `id` ended with no turn to end it (stopped before its first, or its thread panicked): as `result`, shown
+    /// as a turn's end is. What it was told and had not read is not read.
+    fn end(&self, id: u32, result: TurnResult, frontend: &Tagged) {
+        frontend.emit(Event::TurnFinished { result: result.clone() });
+        let mut registry = self.registry();
+        if let Some(entry) = registry.agents.get_mut(&id) {
+            entry.result = Some(match entry.earlier.take() {
+                Some(earlier) => earlier.followed_by(result),
+                None => result,
+            });
+        }
+        drop(registry);
+        self.shared.1.notify_all();
     }
 
     /// Takes in the command `title`, at work already ([`crate::background`]): its number.
@@ -147,7 +227,8 @@ impl Agents {
         registry.next += 1;
         let id = registry.next;
         frontend.set(id);
-        let entry = Entry { task: task.into(), result: None, earlier: None, interrupt: stop, frontend, command };
+        let (task, queued) = (task.into(), !command);
+        let entry = Entry { task, result: None, earlier: None, interrupt: stop, frontend, command, queued };
         registry.agents.insert(id, entry);
         id
     }
@@ -180,7 +261,7 @@ impl Agents {
         let entry = registry.agents.get(&id).ok_or_else(|| format!("There is no agent {id}."))?;
         match entry.state() {
             _ if entry.command => Err(format!("{id} is a command, not an agent: it reads no messages.")),
-            "working" => {
+            "working" | QUEUED => {
                 entry.frontend.tell(text);
                 Ok(())
             }
@@ -248,6 +329,8 @@ impl Agents {
             registry.agents[id].interrupt.raise();
         }
         drop(registry);
+        // (One that waits its turn ends there.)
+        self.shared.1.notify_all();
         // (One that waits for the person's answer would wait on, stopped.)
         for id in &stopped {
             self.frontend.withdraw(*id);
@@ -264,6 +347,37 @@ impl Agents {
             Box::new(TellAgent(self.clone())),
             Box::new(StopAgent(self.clone())),
         ]
+    }
+}
+
+/// A place among the agents at work, until it is dropped: however the work ends.
+struct Slot<'a>(&'a Agents);
+
+impl Drop for Slot<'_> {
+    fn drop(&mut self) {
+        self.0.registry().working -= 1;
+        self.0.shared.1.notify_all();
+    }
+}
+
+/// The name of the turn of agent `id` that no turn of its own names.
+fn turn_of(id: u32) -> String {
+    format!("agent-{}-{id}", std::process::id())
+}
+
+/// How work ended whose thread panicked, with what the panic said.
+pub(crate) fn broke(turn: String, panic: &(dyn std::any::Any + Send)) -> TurnResult {
+    let said =
+        panic.downcast_ref::<&str>().map(ToString::to_string).or_else(|| panic.downcast_ref::<String>().cloned());
+    let why = format!("kleene broke while it worked ({})", said.as_deref().unwrap_or("it did not say why"));
+    TurnResult {
+        turn,
+        status: Status::Failed,
+        stop: None,
+        reason: Some(why),
+        answer: String::new(),
+        files_changed: Vec::new(),
+        stats: Stats::default(),
     }
 }
 
@@ -386,7 +500,8 @@ impl Tool for ListAgents {
             name: "list_agents".into(),
             label: "Agents".into(),
             description: "The background agents of this conversation, and the commands the person sent to the \
-                background: each one's number, whether it works, and its task."
+                background: each one's number, whether it works (or waits its turn: a few work at once), and its \
+                task."
                 .into(),
             parameters: object(json!({}), &[]),
             effect: Effect::Observe,
@@ -636,6 +751,67 @@ mod tests {
         assert_eq!(*person.0.lock().unwrap(), [2, 1, 3]);
         assert!(!stop.call(&json!({"agent": 9}), &place(), &Nobody).ok);
         assert!(!stop.call(&json!({}), &place(), &Nobody).ok, "neither one nor all: nothing is stopped unasked");
+    }
+
+    /// A model that panics.
+    struct Broken;
+    impl Model for Broken {
+        fn name(&self) -> &'static str {
+            "broken"
+        }
+        fn complete(
+            &self,
+            _: &Request<'_>,
+            _: &crate::Interrupt,
+            _: &mut dyn FnMut(&Delta),
+        ) -> Result<Reply, ModelError> {
+            panic!("the model fell over");
+        }
+    }
+
+    #[test]
+    fn an_agent_whose_thread_panics_has_failed_and_its_place_is_free_again() {
+        let agents = agents_with(Arc::new(Broken), Arc::new(Nobody));
+        // (More than work at once: the last ones work only in a place a panic gave back.)
+        let ids: Vec<u32> = (0..AT_ONCE + 2).map(|i| agents.start(&format!("task {i}"), None)).collect();
+        for id in ids {
+            let result = agents.result(id, true, Duration::from_secs(10), &|| false).unwrap().unwrap();
+            assert_eq!(result.status, Status::Failed);
+            assert!(result.reason.unwrap().contains("the model fell over"));
+        }
+        assert_eq!(agents.registry().working, 0);
+    }
+
+    #[test]
+    fn an_agent_stopped_while_it_waits_its_turn_ends_there() {
+        let (_go, held) = std::sync::mpsc::channel();
+        let agents = agents_with(Arc::new(Held(Mutex::new(held))), Arc::new(Nobody));
+        for i in 0..=AT_ONCE {
+            agents.start(&format!("task {i}"), None);
+        }
+        // (Whichever came last to the places there are.)
+        let waiting = || {
+            let registry = agents.registry();
+            let waiting: Vec<u32> = registry.agents.iter().filter(|(_, e)| e.queued).map(|(id, _)| *id).collect();
+            (registry.working == AT_ONCE && waiting.len() == 1).then(|| waiting[0])
+        };
+        let started = std::time::Instant::now();
+        let last = loop {
+            if let Some(id) = waiting() {
+                break id;
+            }
+            assert!(started.elapsed() < Duration::from_secs(10), "the agents did not take their places");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        let listed = ListAgents(agents.clone()).call(&json!({}), &place(), &Nobody).for_model;
+        assert!(listed.contains(&format!("Agent {last}, waiting its turn")), "{listed}");
+        assert!(agents.tell(last, "one thing more").is_ok());
+        assert!(agents.stop(last));
+        // (With every place still taken.)
+        let result = agents.result(last, true, Duration::from_secs(2), &|| false).unwrap().unwrap();
+        assert_eq!((result.status, result.stop), (Status::Stopped, Some(Stop::Cancelled)));
+        assert_eq!(agents.registry().working, AT_ONCE);
+        agents.stop_all();
     }
 
     #[test]
