@@ -8,9 +8,7 @@ What changed for someone who uses kleene. Versions follow [semantic versioning](
   own: after a pause, or at the end of what you say. "Kleene" begins it as before, and is known in more of the ways
   the recognition writes it. Words of your own: `voice_send`, `voice_cancel`. The voice's keys are gone, with `/voice keys`,
   `kleene voice key` and the settings `voice_key_send` and `voice_key_drop`: the three words do it.
-- **You can speak over kleene's voice, and go on without calling it again.** It falls silent when you begin to
-  speak over it, without headphones too, and what you say is a request; so is what you say within 20 seconds of its
-  voice. "Start" sends it as any other; never sent, it is dropped after 20 seconds of silence.
+- **"Cancel" cuts kleene's voice short**, without headphones too; nothing else is listened for while it speaks.
 - **Ctrl+F (or Alt+M) turns the voice on and off** (`/voice human`, `/voice off`), in kleene's own window.
 - **The keys follow one rule**: each of kleene's own actions has a Ctrl key, which every terminal and keyboard
   layout sends. Ctrl+Q opens the task list (Alt+T as before), Ctrl+O opens a collapsed paste (it was Ctrl+P, which

@@ -42,8 +42,7 @@ The short commands go right after the word and need no "send":
 | "kleene, more" | The whole answer, not its short form |
 | "kleene, new session" | The conversation starts afresh |
 | "kleene, how is it going?" while it works | What it is doing now |
-| "stop", alone, while it speaks | It falls silent |
-| Anything, over its voice or within 20 seconds of it | It falls silent, and what you say is a request, with no "kleene" before it: "start" sends it. Never sent, it is dropped after 20 seconds of silence |
+| "cancel", while it speaks | It falls silent. Nothing else is listened for while it speaks: say "cancel", then "kleene" |
 
 A request dictated while kleene works goes to the run at work, as a typed one does. The first word with nothing after
 it is forgotten in half a minute. Where macOS does the hearing (`/voice system`), wait for the tone after the first word:
