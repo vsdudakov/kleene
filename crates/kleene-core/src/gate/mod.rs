@@ -110,7 +110,8 @@ impl<'a> TurnGate<'a> {
             return self.approve(args);
         }
         let command = if spec.effect == Effect::Execute { text(args, "command") } else { String::new() };
-        let classes = publishing::classes(&command);
+        let sends = spec.effect == Effect::Publish;
+        let classes = if sends { BTreeSet::from([publishing::Class::Other]) } else { publishing::classes(&command) };
         let publication = !classes.is_empty();
         let subject = spec.subject.as_deref().map_or(String::new(), |key| text(args, key));
         let reads =
@@ -157,10 +158,10 @@ impl<'a> TurnGate<'a> {
         }
         // 4. A publication: the person's rule or "always", else the person. (What else the command does is the
         // mode's and the rules' to allow, below.)
-        if publication
-            && !permissions.rules.allows_publication(&spec.label, &command)
-            && !permissions.commands.contains(&remembered(&spec.label, &command))
-        {
+        // (A tool that sends is allowed by a rule that names it, `slack:send_message`.)
+        let allowed =
+            if sends { rule == Some(true) } else { permissions.rules.allows_publication(&spec.label, &command) };
+        if publication && !allowed && !permissions.commands.contains(&remembered(&spec.label, &command)) {
             if let Some(refusal) = self.unasked.iter().find(|r| r.covers(&classes)) {
                 return Admission::Refuse(format!(
                     "Not run: {refusal} could not be made earlier, with nobody to ask, and it is not done by this \
@@ -197,7 +198,7 @@ impl<'a> TurnGate<'a> {
         let by_yes = by_rule
             || match spec.effect {
                 Effect::Change => permissions.changes,
-                Effect::Execute => permissions.commands.contains(&remembered(&spec.label, &command)),
+                Effect::Execute | Effect::Publish => permissions.commands.contains(&remembered(&spec.label, &command)),
                 Effect::Observe => true,
             };
         if by_mode || by_yes {
@@ -257,7 +258,7 @@ impl<'a> TurnGate<'a> {
             return Admission::Refuse("Not run: the person stopped the turn.".into());
         }
         // (See `remembered`: an "always" is to this tool's command, never to another tool's.)
-        let publication = publishing::publishes(command);
+        let publication = spec.effect == Effect::Publish || publishing::publishes(command);
         let kinds = (!command.is_empty())
             .then(|| {
                 let permissions = self.permissions.lock().unwrap_or_else(PoisonError::into_inner);
@@ -267,6 +268,7 @@ impl<'a> TurnGate<'a> {
         let question = match spec.effect {
             Effect::Execute if let Some(why) = danger => format!("Auto mode asks first: {why}. Do you want to run it?"),
             Effect::Execute => format!("Do you want to run {command}?"),
+            Effect::Publish => format!("Do you want to send this: {title}?"),
             _ => format!("Do you want to make this change: {title}?"),
         };
         let answer = self.frontend.ask(Question {
@@ -294,7 +296,7 @@ impl<'a> TurnGate<'a> {
             }
             Answer::Always => {
                 let mut permissions = self.permissions.lock().unwrap_or_else(PoisonError::into_inner);
-                if spec.effect == Effect::Execute {
+                if matches!(spec.effect, Effect::Execute | Effect::Publish) {
                     // (This very command; a call with none is remembered for the session, by its tool.)
                     if !command.is_empty() {
                         permissions.allow(Rule { tool: spec.label.clone(), pattern: Some(command.to_string()) });
@@ -423,6 +425,35 @@ mod tests {
         assert_eq!(who.asked.lock().unwrap().len(), 1, "the same tool is not asked again");
         assert_eq!(gate.admit(&tool("bank:pay"), "bank:pay", &json!({})), Admission::Allow);
         assert_eq!(who.asked.lock().unwrap().len(), 2, "another tool is asked of its own");
+    }
+
+    #[test]
+    fn a_tool_that_sends_asks_in_auto_mode_unless_a_rule_names_it_and_nobody_cannot_allow_it() {
+        let send = Spec {
+            name: "slack__send".into(),
+            label: "slack:send".into(),
+            effect: Effect::Publish,
+            subject: None,
+            ..shell()
+        };
+        let (permissions, who) = (rules(&[], &[]), person(Mode::Auto, Answer::Yes));
+        let mut gate = TurnGate::new(&permissions, &who, ".".into(), Interrupt::default());
+        assert_eq!(gate.admit(&send, "slack:send", &json!({"text": "hi"})), Admission::Allow);
+        assert_eq!(who.asked.lock().unwrap().len(), 1, "auto mode asks before it sends");
+
+        let allowed = rules(&["slack:send"], &[]);
+        let mut gate = TurnGate::new(&allowed, &who, ".".into(), Interrupt::default());
+        assert_eq!(gate.admit(&send, "slack:send", &json!({})), Admission::Allow);
+        assert_eq!(who.asked.lock().unwrap().len(), 1, "a rule that names the tool sends it unasked");
+
+        let nobody = person(Mode::Auto, Answer::Nobody);
+        let mut gate = TurnGate::new(&permissions, &nobody, ".".into(), Interrupt::default());
+        assert!(
+            matches!(gate.admit(&send, "slack:send", &json!({})), Admission::Refuse(why) if why.contains("nobody"))
+        );
+        let denied = rules(&[], &["slack:send"]);
+        let mut gate = TurnGate::new(&denied, &who, ".".into(), Interrupt::default());
+        assert!(matches!(gate.admit(&send, "slack:send", &json!({})), Admission::Refuse(_)));
     }
 
     #[test]

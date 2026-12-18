@@ -93,6 +93,7 @@ impl Permission {
                 let command = self.title.split_once('(').map_or("", |(_, c)| c.trim_end_matches(')'));
                 format!("Yes, and don't ask again for exactly {command}")
             }
+            Effect::Publish => format!("Yes, and don't ask again for {} this session", self.title),
             _ => "Yes, allow all edits during this session".to_string(),
         };
         let mut choices = vec!["Yes, this time".to_string(), always];
@@ -456,6 +457,7 @@ fn permission_box(p: &Permission, width: usize) -> Vec<Line> {
     let kind = match p.effect {
         _ if p.plan => "Ready to start?",
         Effect::Execute => "Shell command",
+        Effect::Publish => "Send",
         _ => "Edit file",
     };
     let mut content = vec![Line::styled(kind, style::bold()), Line::default()];

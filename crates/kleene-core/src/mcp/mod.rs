@@ -57,22 +57,32 @@ fn tools_of(server: &Server, root: &Path) -> Result<Vec<McpTool>, String> {
         .filter(|t| t["name"].as_str().is_some_and(|n| !n.is_empty()))
         .map(|t| McpTool {
             connection: Arc::clone(&shared),
-            spec: spec_of(&server.name, t),
+            spec: spec_of(server, t),
             tool: t["name"].as_str().unwrap_or_default().into(),
         })
         .collect())
 }
 
-/// How a server's tool is shown to the model and to the gate: read-only when the server says so, else a command.
-fn spec_of(server: &str, tool: &Value) -> Spec {
+/// How a server's tool is shown to the model and to the gate: sending to people when the server marks it so
+/// (`_meta: {"kleene/publication": true}`) or the person's settings name it (`publishes`); read-only when the
+/// server says so; else a command. (Not by `openWorldHint`: a fetch or a click reaches the world too.)
+fn spec_of(server: &Server, tool: &Value) -> Spec {
     let name = tool["name"].as_str().unwrap_or_default();
     let read_only = tool["annotations"]["readOnlyHint"].as_bool().unwrap_or(false);
+    let sends = tool["_meta"]["kleene/publication"] == true || server.publishes.iter().any(|p| p == name);
+    let server = &server.name;
     Spec {
         name: format!("{server}__{name}"),
         label: format!("{server}:{name}"),
         description: tool["description"].as_str().unwrap_or_default().to_string(),
         parameters: tool.get("inputSchema").cloned().unwrap_or_else(|| json!({"type": "object"})),
-        effect: if read_only { Effect::Observe } else { Effect::Execute },
+        effect: if sends {
+            Effect::Publish
+        } else if read_only {
+            Effect::Observe
+        } else {
+            Effect::Execute
+        },
         subject: None,
     }
 }
@@ -346,6 +356,16 @@ for line in sys.stdin:
         assert_eq!(own[1].call(&json!({}), &place(Interrupt::default()), &nobody).for_model, "rested");
         assert_eq!(own[0].call(&json!({}), &place(Interrupt::default()), &nobody).for_model, "rested");
         assert_eq!(started(), 3);
+    }
+
+    #[test]
+    fn a_tool_sends_when_its_server_marks_it_or_the_settings_name_it() {
+        let server = Server { name: "slack".into(), publishes: vec!["post".into()], ..Server::default() };
+        let effect = |tool: Value| spec_of(&server, &tool).effect;
+        assert_eq!(effect(json!({"name": "post"})), Effect::Publish);
+        assert_eq!(effect(json!({"name": "dm", "_meta": {"kleene/publication": true}})), Effect::Publish);
+        assert_eq!(effect(json!({"name": "fetch", "annotations": {"openWorldHint": true}})), Effect::Execute);
+        assert_eq!(effect(json!({"name": "read", "annotations": {"readOnlyHint": true}})), Effect::Observe);
     }
 
     #[test]

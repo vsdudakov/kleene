@@ -42,6 +42,9 @@ pub enum Effect {
     Change,
     /// Runs a command, or reaches outside the machine.
     Execute,
+    /// Sends something to people outside the machine (an MCP tool that posts a message, a comment, an email): as a
+    /// push, no mode allows it, only the person's rule or their yes.
+    Publish,
 }
 
 /// How a tool describes itself: to the model (name, description, parameters) and to a person (label, subject).

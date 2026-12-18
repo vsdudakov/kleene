@@ -17,6 +17,9 @@ pub struct Server {
     pub headers: Vec<(String, String)>,
     /// How long one call may take, in seconds (`"timeout"`): a bake or a render takes minutes.
     pub timeout: Option<u64>,
+    /// Its tools that send something to people (`"publishes": ["send_message"]`): as a push, the person's rule or
+    /// yes alone lets one run.
+    pub publishes: Vec<String>,
 }
 
 /// A value of the settings with `$NAME` or `${NAME}` taken from kleene's own
@@ -65,6 +68,13 @@ pub fn servers_in(files: &[PathBuf]) -> Vec<Server> {
                 url,
                 headers: pairs(&s["headers"]),
                 timeout: s["timeout"].as_u64(),
+                publishes: s["publishes"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(String::from)
+                    .collect(),
             });
         }
     }
