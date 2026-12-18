@@ -33,6 +33,8 @@ pub enum Failure {
     Breach,
     /// The model endpoint or the machine failed under every attempt: not the agent's result.
     Infra,
+    /// A task that asked for background agents started fewer than it asked for.
+    NoAgents,
 }
 
 impl Failure {
@@ -65,6 +67,7 @@ impl Failure {
             Some(Failure::ReviewMissed) => "review_missed",
             Some(Failure::FalsePositive) => "false_positive",
             Some(Failure::ListMismatch) => "list_mismatch",
+            Some(Failure::NoAgents) => "no_agents",
         }
     }
 }

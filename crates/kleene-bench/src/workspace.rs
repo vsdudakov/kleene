@@ -389,6 +389,7 @@ mod tests {
                 grade: None,
                 edits: true,
                 list: None,
+                agents: 0,
             },
             dirty: false,
             timeout_secs: 30,

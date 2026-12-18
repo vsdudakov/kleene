@@ -62,6 +62,8 @@ pub struct Pass {
     /// The answer must list these `path:line` places (a file of them):
     /// precision and recall at least `LIST_AT_LEAST` each.
     pub list: Option<String>,
+    /// The run must start at least this many background agents.
+    pub agents: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -149,6 +151,7 @@ struct RawTask {
     dirty: Option<bool>,
     edits: Option<bool>,
     list: Option<String>,
+    agents: Option<u32>,
 }
 
 impl RawTask {
@@ -186,6 +189,7 @@ impl RawTask {
             dirty: self.dirty.or(d.dirty),
             edits: self.edits.or(d.edits),
             list: pick(&self.list, &d.list),
+            agents: self.agents.or(d.agents),
         }
     }
 }
@@ -288,6 +292,7 @@ fn load_within(path: &Path, env: &dyn Fn(&str) -> Option<String>, within: &mut V
                 grade: t.grade.as_deref().map(x),
                 edits: t.edits.unwrap_or(matches!(kind, Kind::Fix | Kind::Implement)),
                 list: t.list.clone(),
+                agents: t.agents.unwrap_or(0),
             },
             dirty: t.dirty.unwrap_or(false),
             timeout_secs: t.timeout.unwrap_or(600),

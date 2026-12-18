@@ -52,6 +52,7 @@ generate = "python3 -I {suite_dir}/../harness/generate.py python-react-onboardin
 text = "Start three background agents at once, one for each question, and put their reports together in one answer; do not read the code yourself. 1) How an order is priced: name the pricing source file. 2) How an order is stored: name the storage source file. 3) How an order reaches the route: name the route source file. Do not edit files."
 answer_contains = ["backend/orderdesk/domain/pricing.py", "backend/orderdesk/storage/orders.py", "backend/orderdesk/api/routes.py"]
 protect = ["*"]
+agents = 3
 
 [[tasks]]
 id = "python-react-service-logs"

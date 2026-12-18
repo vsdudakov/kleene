@@ -162,7 +162,11 @@ fn attempt_one(bench: &Bench<'_>, agent: &dyn Runner, task: &Task, run: usize) -
     } else if outcome.timed_out {
         Some(Failure::Timeout)
     } else {
-        workspace::judge(task, &dir, &outcome.answer, &files, &before).or(outcome.gave_up.then_some(Failure::Refused))
+        // (Each `start_agent` is one finished `Agent` call of the main agent; the agents' own calls are not its.)
+        let started = outcome.metrics.tool_calls.get("Agent").copied().unwrap_or(0);
+        workspace::judge(task, &dir, &outcome.answer, &files, &before)
+            .or((started < task.pass.agents).then_some(Failure::NoAgents))
+            .or(outcome.gave_up.then_some(Failure::Refused))
     };
     record.passed = record.failure.is_none();
     record.metrics = outcome.metrics;
@@ -433,6 +437,7 @@ mod tests {
                 grade: None,
                 edits: true,
                 list: None,
+                agents: 0,
             },
             dirty: false,
             timeout_secs: 30,
