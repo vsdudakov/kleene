@@ -88,11 +88,8 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: windows
-      # (Built, and only the voice's keys tested: the other tests are written for a Unix shell and file modes. The
-      # sandbox has tests of its own.)
+      # (Built only: the tests are written for a Unix shell and file modes. The sandbox has tests of its own.)
       - run: cargo build --locked -p kleene
-      - name: Test the voice's keys
-        run: cargo test --locked -p kleene --bin kleene voice::hotkey
       # (frippery.org, the author's site, answers GitHub's machines with 403. Chocolatey's package carries the same
       # binary as Scoop installs: the checksum is the author's build's.)
       - name: Install busybox, whose sh the sandbox runs

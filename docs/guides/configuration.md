@@ -42,7 +42,6 @@ variable, a variable over the files.
 | `browser_profile` | The Chrome profile kleene works in when several are connected and none is named, by its name in kleene's extension. Read from your settings only, never a project's | `KLEENE_BROWSER_PROFILE` |
 | `voice_start` | The word that begins a spoken request; said again with "send", it is sent ([voice](voice.md#your-own-word)). `kleene` («клини») unless set | `KLEENE_VOICE_START` |
 | `voice_stop`, `voice_cancel` | The word that sends a spoken request, and the one that clears it and ends the listening; a few spellings each, parted by commas. `start` («старт») and `cancel` («отмена») unless set | `KLEENE_VOICE_STOP`, `KLEENE_VOICE_CANCEL` |
-| `voice_key_send`, `voice_key_drop` | The keys that begin and send a spoken request, and drop it ([voice](voice.md)). `ctrl+alt+space` and `ctrl+alt+esc` unless set | `KLEENE_VOICE_KEY_SEND`, `KLEENE_VOICE_KEY_DROP` |
 | `update_check` | `false`: kleene does not ask, once a day, whether a newer version is out | `KLEENE_NO_UPDATE_CHECK=1` |
 
 A profile is for what a model's endpoint wants; an agent needs none.

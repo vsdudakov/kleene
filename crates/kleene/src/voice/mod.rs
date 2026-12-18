@@ -14,7 +14,6 @@ mod ear;
 #[path = "ear_cpal.rs"]
 mod ear;
 mod hear;
-pub mod hotkey;
 pub mod keywords;
 mod speak;
 mod speech;
@@ -104,8 +103,6 @@ pub struct Setup {
     /// The word that sends a request, and the one that drops it, as the person has them in the settings.
     pub stop: Option<String>,
     pub cancel: Option<String>,
-    /// The keys that begin and send a request, and drop it, as the person has them in the settings: [`hotkey::combos`].
-    pub keys: (Option<String>, Option<String>),
 }
 
 impl Setup {
@@ -138,8 +135,8 @@ enum Msg {
     Reply(String),
     Progress(Option<String>),
     Aside,
-    /// The hotkey was pressed; true for the one that drops the request.
-    Key(bool),
+    /// The request being said is dropped.
+    Drop,
     Close,
 }
 
@@ -214,10 +211,9 @@ impl Voice {
         let _ = self.to.send(Msg::Aside);
     }
 
-    /// The request being said is dropped, as the key that drops it does (the person sent what is in the input
-    /// by hand).
+    /// The request being said is dropped (the person sent what is in the input by hand).
     pub fn drop_request(&self) {
-        let _ = self.to.send(Msg::Key(true));
+        let _ = self.to.send(Msg::Drop);
     }
 
     /// How the work as a whole stands (agents done of those at work), for the one who asks aloud.
@@ -503,20 +499,6 @@ fn work(
     if closed.load(Ordering::SeqCst) {
         return Ok(());
     }
-    let _door = hotkey::Door::open(&setup.dir, own.clone())
-        .map_err(|text| {
-            let _ = say.send(Heard::Log { kind: "error", text });
-        })
-        .ok();
-    let (keys, wrong) = hotkey::combos(setup.keys.0.as_deref(), setup.keys.1.as_deref(), setup.language);
-    if let Some(text) = wrong {
-        let _ = say.send(Heard::Log { kind: "error", text });
-    }
-    let _keys = hotkey::Keys::start(&setup.dir, &keys, own.clone(), setup.language)
-        .map_err(|text| {
-            let _ = say.send(Heard::Log { kind: "error", text });
-        })
-        .ok();
     sounding.given();
     ear.play(&speak::sound(Sound::Ready));
     let _ = say.send(Heard::Ready);
@@ -579,7 +561,7 @@ fn work(
             Ok(Msg::Reply(text)) => talk.reply(&mut out, &text),
             Ok(Msg::Progress(text)) => talk.progress(text),
             Ok(Msg::Aside) => talk.aside(&mut out),
-            Ok(Msg::Key(cancel)) => talk.key(&mut out, now, cancel),
+            Ok(Msg::Drop) => talk.drop_request(&mut out, now),
             Ok(Msg::EarGone(why)) => {
                 speak::last_words(
                     talk::tr(

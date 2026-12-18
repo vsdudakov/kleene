@@ -26,9 +26,6 @@ Checked against the code on 2026-12-15.
 - [ ] 1.0.18's macOS build is made on a Mac (`packaging/macos/release.sh`): GitHub's Apple-silicon runner never took
   the release's own job (queued, then "not acquired" twice); the job was cancelled. The shortcuts panel's "? or esc
   to close" is in main, not in 1.0.18.
-- [ ] The voice's keys (`/voice keys`, `voice_key_send`, `voice_key_drop`) tried by a person: macOS's press was never
-  made in a test (no Accessibility), Windows's is tested in CI only by a posted message, Linux's presses are real
-  (XTEST in Xvfb). Two kleene with the voice on at once: on macOS both hold the keys, which gets the press is unknown.
 - [ ] A Russian Parakeet (`Maximilian228/Geode-STT-parakeet-uk-ru-en`, 5.84 against 7.79 on FLEURS ru by its author's
   30 phrases) and Vosk 0.54 (6.1 on Common Voice 12) against the current Parakeet on living Russian speech; the loader
   in `hear.rs` would need other files and a decoding loop. Not begun.

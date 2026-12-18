@@ -44,21 +44,6 @@ signal-hook = "0.3"
 [target.'cfg(not(target_os = "macos"))'.dependencies]
 cpal = "0.15"
 
-# The voice's keys, global: X11's grabs (a protocol of its own in Rust, no C library), and Windows' hot keys.
-[target.'cfg(target_os = "linux")'.dependencies]
-x11rb = "0.14"
-
-[target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = [
-    "Win32_Foundation",
-    "Win32_System_Threading",
-    "Win32_UI_Input_KeyboardAndMouse",
-    "Win32_UI_WindowsAndMessaging",
-] }
-
 [dev-dependencies]
 tempfile = "3.27.0"
 
-# (Its tests press the keys in an X server of their own, through XTEST.)
-[target.'cfg(target_os = "linux")'.dev-dependencies]
-x11rb = { version = "0.14", features = ["xtest"] }

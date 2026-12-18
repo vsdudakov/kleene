@@ -29,7 +29,6 @@ use std::time::{Duration, Instant};
 const WORD_ALONE: Duration = Duration::from_secs(30);
 /// How long a key that sends waits after it is pressed, and after the last speech: more than the pause that ends a
 /// piece of speech ([`super::vad`]).
-const KEY_TAIL: Duration = Duration::from_millis(700);
 /// A question with no answer is asked again after this, once, then it is a no.
 const ASK_WAITS: Duration = Duration::from_secs(60);
 /// How long after its own words they can still come back through the microphone.
@@ -158,8 +157,6 @@ struct Dictation {
     end_in: bool,
     /// The last word was said.
     done: bool,
-    /// The hotkey began it: it waits for the key to send, however long nothing is said.
-    keyed: bool,
     at: Instant,
 }
 
@@ -767,7 +764,6 @@ impl Talk {
             start_in: false,
             end_in: false,
             done: false,
-            keyed: false,
             at: now,
         };
         let ending = dict.add(&text[at..], audio, &self.word);
@@ -783,39 +779,12 @@ impl Talk {
         out.emit(Heard::Log { kind: "typing", text: typed });
     }
 
-    /// The hotkey: it begins a request as the first word does, or sends the one being said as the last does.
-    /// `cancel`: the request being said is dropped, nothing sent.
-    pub fn key(&mut self, out: &mut dyn Out, now: Instant, cancel: bool) {
-        if self.asking.is_some() {
-            return;
+    /// The request being said is dropped, nothing sent.
+    pub fn drop_request(&mut self, out: &mut dyn Out, now: Instant) {
+        if self.asking.is_none() && self.dict.is_some() {
+            out.play(Sound::Off);
+            self.drop_dictation(out, "the request was dropped", now);
         }
-        if cancel {
-            if self.dict.is_some() {
-                out.play(Sound::Off);
-                self.drop_dictation(out, "the request was dropped", now);
-            }
-            return;
-        }
-        if let (Mode::Dictating, Some(dict)) = (self.mode, &mut self.dict) {
-            dict.done = true;
-            dict.keyed = true;
-            dict.at = now;
-            return;
-        }
-        self.hush(out, now);
-        self.at_work = self.mode == Mode::Working;
-        self.mode = Mode::Dictating;
-        self.dict = Some(Dictation {
-            pieces: Some(Vec::new()),
-            text: String::new(),
-            start_in: false,
-            end_in: false,
-            done: false,
-            keyed: true,
-            at: now,
-        });
-        out.play(Sound::Heard);
-        out.emit(Heard::Log { kind: "recording", text: tr(self.lang, "● Слушаю", "● Listening").into() });
     }
 
     /// Whether `p`, said right after the first word, is a short command, which needs no last word.
@@ -897,15 +866,9 @@ impl Talk {
         hear: &mut dyn FnMut(&[f32]) -> Option<String>,
     ) {
         if let Some(dict) = &self.dict {
-            // (A key pressed while the last words are said, or just after, waits for them: a piece of speech is given
-            // only once a pause has ended it.)
-            if dict.done && dict.keyed && (speaking_now || now.duration_since(dict.at) < KEY_TAIL) {
-                if speaking_now && let Some(dict) = &mut self.dict {
-                    dict.at = now;
-                }
-            } else if dict.done {
+            if dict.done {
                 self.send(out, now, hear);
-            } else if !dict.keyed && !speaking_now && dict.text.is_empty() && now.duration_since(dict.at) > WORD_ALONE {
+            } else if !speaking_now && dict.text.is_empty() && now.duration_since(dict.at) > WORD_ALONE {
                 out.play(Sound::Off);
                 self.drop_dictation(out, "nothing was said", now);
             }
@@ -1314,7 +1277,7 @@ mod tests {
         talk.piece(&mut out, "Kleene, run the tests", -20.0, vec![0.0; 8], t);
         talk.piece(&mut out, "and the linter", -20.0, vec![0.0; 8], t);
         assert_eq!(out.typed, ["run the tests", "run the tests and the linter"]);
-        talk.key(&mut out, t, true);
+        talk.drop_request(&mut out, t);
         assert!(!talk.dictating() && out.heard.is_empty());
     }
 

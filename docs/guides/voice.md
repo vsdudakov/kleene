@@ -32,20 +32,6 @@ sound 50, and of 360 other pieces of speech none was taken for a word.
 Then kleene says in a sentence or two what it is going to do, at the end what came of it, and in between only what you
 would want to know at once: the plan has changed, or something failed. It asks when it cannot decide without you.
 
-**Or a key, in place of the words.** While the voice is on, **Ctrl+Alt+Space** (Control+Option+Space on macOS) begins
-a request and, pressed again, sends it; **Ctrl+Alt+Esc** (Control+Option+Esc) drops it. They work whichever program is
-in front, on macOS, Windows and Linux under X11, and need no permission. Other keys are written in
-`~/.config/kleene/settings.json`:
-
-```json
-{ "voice_key_send": "ctrl+alt+k", "voice_key_drop": "ctrl+alt+shift+k" }
-```
-
-A key is its name (a letter, a digit, `space`, `esc`, `enter`, `tab`, `f1` to `f12`) with what is held with it (`ctrl`,
-`alt` or `option`, `shift`, `cmd`, `win` or `super`); one that types needs Ctrl, Alt or Cmd. A key another program
-holds is said when the voice starts. Under Wayland only the desktop's own shortcuts are global: bind
-`kleene voice key` (and `kleene voice key cancel`) to one of them.
-
 The short commands go right after the word and need no "send":
 
 | Say | What happens |
