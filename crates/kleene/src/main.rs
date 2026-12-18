@@ -176,13 +176,22 @@ enum Action {
         message: String,
     },
     /// The artist's tools (Blender, pictures, Unity) served over MCP, or the project's assets checked for a build
-    #[command(help_template = SUB_TEMPLATE, override_usage = "kleene art [mcp|check|install]")]
+    #[command(help_template = SUB_TEMPLATE, override_usage = "kleene art [mcp|check|install [blender|godot]]")]
     Art {
         /// `mcp`: serve the tools over MCP. `check`: measure every asset the rules of .kleene/art.json name,
-        /// list those that break one, and fail when any does. `install`: put kleene's bridge into your Blender, so
-        /// that kleene sees and works in the Blender you have open
+        /// list those that break one, and fail when any does. `install`: put kleene's bridge into your Blender, or
+        /// into the Godot project here, so that kleene sees and works in the one you have open
         #[arg(default_value = "mcp", value_parser = ["mcp", "check", "install"], value_name = "mcp|check|install", hide_possible_values = true)]
         what: String,
+        /// For `install`: the program the bridge is for (godot: a plugin of the project at the root)
+        #[arg(
+            default_value = "blender",
+            value_parser = ["blender", "godot"],
+            value_name = "blender|godot",
+            hide_possible_values = true,
+            hide_default_value = true
+        )]
+        program: String,
     },
     /// Your browser as kleene's tools: install the extension, or serve it over MCP
     #[command(help_template = SUB_TEMPLATE, override_usage = "kleene browser [install [chrome|firefox]|mcp]")]
@@ -347,7 +356,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 .context("the run's output could not be written")?;
             Ok(if result.status == Status::Done { ExitCode::SUCCESS } else { ExitCode::FAILURE })
         }
-        Some(Action::Art { what }) => art_command(&what, &choices),
+        Some(Action::Art { what, program }) => art_command(&what, &program, &choices),
         Some(Action::Browser { .. } | Action::Voice { .. }) => Ok(ExitCode::SUCCESS),
     }
 }
@@ -377,7 +386,7 @@ fn ask_trust(root: &std::path::Path) -> Result<bool> {
 }
 
 /// `kleene art mcp`: the artist's tools, for the project at the root, served to the chat that started it.
-fn art_command(what: &str, choices: &settings::Choices) -> Result<ExitCode> {
+fn art_command(what: &str, program: &str, choices: &settings::Choices) -> Result<ExitCode> {
     match what {
         "mcp" => {
             kleene_art::serve::configure(&settings::files(&choices.root));
@@ -400,7 +409,7 @@ fn art_command(what: &str, choices: &settings::Choices) -> Result<ExitCode> {
         "install" => {
             kleene_art::serve::configure(&settings::files(&choices.root));
             let go = kleene_core::Interrupt::default();
-            let editor = kleene_art::product::editor("blender").map_err(anyhow::Error::msg)?;
+            let editor = kleene_art::product::editor(program).map_err(anyhow::Error::msg)?;
             let wait = std::time::Duration::from_secs(120);
             for said in editor.install(&choices.root, wait, &go).map_err(anyhow::Error::msg)? {
                 println!("{said}");

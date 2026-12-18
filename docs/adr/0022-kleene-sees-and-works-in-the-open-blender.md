@@ -31,6 +31,16 @@ never seen: only what a script rendered.
 - With several Blenders open the tool asks which, by the end of the file's path. With none it says how the
   bridge is installed, and that `blender` works on a file without a window.
 
+- **The Godot editor the same way** (`kleene art install godot`, `godot_look`, `godot_live`): the bridge is a
+  plugin of the project (`addons/kleene_bridge`, GDScript), on a port of 18780-18789, with a secret of its own
+  (`godot-token`) that lies in the person's settings folder alone, since a project is shared: a person without
+  the secret gets a plugin that listens to nobody. It gives the scene edited as its tree, the nodes selected and
+  the 3D or 2D view as it is on the screen; code is the body of a GDScript function given the plugin, and what
+  it returns, prints and fails with comes back (the engine's log is read while it runs, Godot 4.5 and later).
+  Godot keeps no undo step for such code unless the code makes one, and the tool says so.
+- The finding and the proof are one piece of code for every program (`crates/kleene-art/src/bridge.rs`); a
+  program is an `Editor` (`product.rs`) and the two tools are made from it.
+
 ## Consequences
 
 - The gate treats `blender_live` as it treats `blender`: code run on the person's computer, asked for outside
@@ -45,5 +55,8 @@ never seen: only what a script rendered.
 In Blender 5.1.2 on macOS, with its settings in a folder apart: the add-on installed into a Blender that never
 had one, and turned on at the next start; the scene, the selection and the viewport read; an object added and
 another moved by `blender_live`, then both taken back by undo; a failing script said with its traceback; with no
-Blender open, how to install said. By tests: the proof both ways, a program with another secret asked nothing,
+Blender open, how to install said. In Godot 4.8 on macOS, on a project in a folder apart: the plugin installed and
+turned on in `project.godot`; the scene's tree and the 3D view read; a node added, given a mesh and selected by
+`godot_live`; a value returned and a line printed brought back; a failing and an unparsable code said with the
+engine's own message. By tests: the proof both ways, a program with another secret asked nothing,
 the bridge's own failure said as it is (`crates/kleene-art/src/live.rs`).

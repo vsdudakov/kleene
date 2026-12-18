@@ -89,6 +89,8 @@ pub trait Editor: Sync {
     fn look(&self, which: Option<&str>, shot: &Path) -> Result<Seen, String>;
     /// Runs `code` in the open editor; its view after, at `shot`.
     fn run(&self, which: Option<&str>, code: &str, shot: &Path, wait: Duration) -> Result<Ran, String>;
+    /// What a person can take back of what a run did, said after each.
+    fn undo(&self) -> &'static str;
     fn about_look(&self) -> &'static str;
     fn about_live(&self) -> &'static str;
 }
@@ -100,7 +102,7 @@ pub fn engines() -> &'static [&'static dyn Engine] {
 
 /// Every editor kleene has a bridge for.
 pub fn editors() -> &'static [&'static dyn Editor] {
-    &[&crate::blender::live::Blender]
+    &[&crate::blender::live::Blender, &crate::godot::live::Godot]
 }
 
 /// The editor named so.

@@ -4,13 +4,12 @@
 //! each other before anything is asked (ADR 0022), as kleene and its browser extension do. [`Blender`] is this
 //! as the [`Editor`] the tools are made from.
 
+use crate::bridge::{Link, Refused};
 use crate::product::{Editor, Ran, Seen};
 use kleene_core::Interrupt;
-use kleene_core::proof::{mac, random, same, token};
 use serde_json::{Value, json};
-use std::io::{BufRead, BufReader, Write};
-use std::net::{SocketAddr, TcpStream};
-use std::path::{Path, PathBuf};
+use std::io::Write;
+use std::path::Path;
 use std::time::Duration;
 
 /// The add-on, as written among the person's Blender add-ons.
@@ -21,23 +20,22 @@ pub const PORTS: std::ops::Range<u16> = 18770..18780;
 /// The version of the bridge this kleene speaks with.
 const VERSION: u64 = 1;
 
-/// The person's own folder of kleene: `KLEENE_CONFIG_DIR`, else `~/.config/kleene`.
-fn config_dir() -> PathBuf {
-    match std::env::var("KLEENE_CONFIG_DIR") {
-        Ok(dir) if !dir.trim().is_empty() => PathBuf::from(dir),
-        _ => kleene_core::home().map_or_else(|| PathBuf::from("."), PathBuf::from).join(".config/kleene"),
-    }
-}
-
-/// The secret of this person's kleene and its bridge in Blender; made the first time it is asked for.
-pub fn secret() -> Result<String, String> {
-    token(&config_dir(), "blender-token")
-}
+/// How kleene and its bridge in Blender find and know each other.
+pub const LINK: Link = Link {
+    name: "blender",
+    title: "Blender",
+    ports: PORTS.start..PORTS.end,
+    token: "blender-token",
+    version: VERSION,
+    open: "file",
+    install: "kleene art install",
+    without: "Without it, work on the file with `blender`, which runs without a window.",
+};
 
 /// Puts the bridge among the add-ons of the person's Blender, with the secret beside it, and turns it on; where
 /// it was written.
 pub fn install(timeout: Duration, interrupt: &Interrupt) -> Result<String, String> {
-    let secret = secret()?;
+    let secret = LINK.secret()?;
     let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
     let (bridge, script) = (dir.path().join("bridge.py"), dir.path().join("install.py"));
     // (The secret goes to Blender in a file of the person's alone, not on its command line, which every program
@@ -64,107 +62,6 @@ pub fn install(timeout: Duration, interrupt: &Interrupt) -> Result<String, Strin
 fn tail(text: &str) -> String {
     let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
     lines[lines.len().saturating_sub(8)..].join("\n")
-}
-
-/// Why a port gave no answer of the bridge's.
-#[derive(Debug, PartialEq, Eq)]
-pub enum Refused {
-    /// Nothing listens there, or what does is not the bridge.
-    Nothing,
-    /// A bridge that holds another secret (an add-on installed by another person's kleene, or before the secret
-    /// was made anew), or a program posing as one.
-    Stranger,
-    /// The bridge answered with a failure of its own.
-    Failed(String),
-}
-
-/// One request of the bridge on `port`, each side proving the secret first.
-pub fn ask(port: u16, secret: &str, request: &Value, wait: Duration) -> Result<Value, Refused> {
-    let address = SocketAddr::from(([127, 0, 0, 1], port));
-    let stream = TcpStream::connect_timeout(&address, Duration::from_millis(400)).map_err(|_| Refused::Nothing)?;
-    // (Its first answer comes at Blender's next tick; a Blender busy with a render answers when it is done.)
-    stream.set_read_timeout(Some(Duration::from_secs(4))).map_err(|_| Refused::Nothing)?;
-    stream.set_write_timeout(Some(Duration::from_secs(4))).map_err(|_| Refused::Nothing)?;
-    let mut reader = BufReader::new(stream.try_clone().map_err(|_| Refused::Nothing)?);
-    let mut stream = stream;
-    let mine = random(16).map_err(Refused::Failed)?;
-    let mut heard = |stream: &mut TcpStream, said: Value| -> Result<Value, Refused> {
-        writeln!(stream, "{said}").map_err(|_| Refused::Nothing)?;
-        let mut line = String::new();
-        // (Never more than a state is long: a program that sends without end is not read without end.)
-        std::io::Read::take(&mut reader, 16 << 20).read_line(&mut line).map_err(|_| Refused::Nothing)?;
-        serde_json::from_str(&line).map_err(|_| Refused::Nothing)
-    };
-    let first = heard(&mut stream, json!({"hello": mine}))?;
-    let expected = mac(secret, &format!("blender:{port}:{mine}"));
-    let Some(theirs) = first["nonce"].as_str() else { return Err(Refused::Nothing) };
-    if !same(first["proof"].as_str().unwrap_or_default(), &expected) {
-        return Err(Refused::Stranger);
-    }
-    if first["version"].as_u64() != Some(VERSION) {
-        return Err(Refused::Failed(
-            "the bridge in Blender is of another version than this kleene: run `kleene art install` and restart Blender"
-                .into(),
-        ));
-    }
-    let mut request = request.clone();
-    request["proof"] = json!(mac(secret, &format!("kleene:{port}:{theirs}")));
-    stream.set_read_timeout(Some(wait)).map_err(|_| Refused::Nothing)?;
-    let answer = heard(&mut stream, request)?;
-    match answer.get("error").and_then(Value::as_str) {
-        Some(why) => Err(Refused::Failed(why.to_string())),
-        None => Ok(answer["ok"].clone()),
-    }
-}
-
-/// A Blender open with the bridge.
-#[derive(Clone, Debug)]
-pub struct Open {
-    pub port: u16,
-    pub state: Value,
-}
-
-/// Every Blender open with this person's bridge, and whether one was met that holds another secret.
-pub fn open(secret: &str) -> (Vec<Open>, bool) {
-    let (mut found, mut stranger) = (Vec::new(), false);
-    for port in PORTS {
-        match ask(port, secret, &json!({"op": "state"}), Duration::from_secs(20)) {
-            Ok(state) => found.push(Open { port, state }),
-            Err(Refused::Stranger) => stranger = true,
-            Err(_) => {}
-        }
-    }
-    (found, stranger)
-}
-
-/// The file a Blender has open, as a person names it.
-fn file_of(state: &Value) -> String {
-    match state["file"].as_str().filter(|f| !f.is_empty()) {
-        Some(file) => file.to_string(),
-        None => "a file not saved yet".to_string(),
-    }
-}
-
-/// The one Blender meant: the only one open, or the one whose file's path ends with `file`.
-pub fn chosen(file: Option<&str>) -> Result<(Open, String), String> {
-    let secret = secret()?;
-    let (mut found, stranger) = open(&secret);
-    if let Some(file) = file.map(str::trim).filter(|f| !f.is_empty()) {
-        found.retain(|open| Path::new(&file_of(&open.state)).ends_with(file));
-    }
-    match found.len() {
-        1 => Ok((found.remove(0), secret)),
-        0 if stranger => Err("A Blender is open with a bridge that holds another secret than this kleene's: run `kleene art install` and restart Blender.".into()),
-        0 => Err(format!(
-            "No Blender is open with kleene's bridge{}. The person installs it once with `kleene art install` and starts Blender again; then the Blender they have open is seen here. (Without it, work on the file with `blender`, which runs without a window.)",
-            file.map_or(String::new(), |f| format!(" on a file named {f}"))
-        )),
-        _ => Err(format!(
-            "{} Blenders are open: say which with `file`: {}.",
-            found.len(),
-            found.iter().map(|open| file_of(&open.state)).collect::<Vec<_>>().join("; ")
-        )),
-    }
 }
 
 /// Blender as an editor kleene has a bridge for.
@@ -208,21 +105,25 @@ impl Editor for Blender {
     }
 
     fn look(&self, which: Option<&str>, shot: &Path) -> Result<Seen, String> {
-        let (open, secret) = chosen(which)?;
+        let (open, secret) = LINK.chosen(which)?;
         let request = json!({"op": "look", "path": shot});
-        let answer = ask(open.port, &secret, &request, Duration::from_secs(60)).map_err(refused)?;
+        let answer = LINK.ask(open.port, &secret, &request, Duration::from_secs(60)).map_err(refused)?;
         Ok(seen(&answer["state"]))
     }
 
     fn run(&self, which: Option<&str>, code: &str, shot: &Path, wait: Duration) -> Result<Ran, String> {
-        let (open, secret) = chosen(which)?;
+        let (open, secret) = LINK.chosen(which)?;
         let request = json!({"op": "run", "code": code, "path": shot});
-        let answer = ask(open.port, &secret, &request, wait).map_err(refused)?;
+        let answer = LINK.ask(open.port, &secret, &request, wait).map_err(refused)?;
         Ok(Ran {
             said: answer["said"].as_str().unwrap_or_default().to_string(),
             error: answer["error"].as_str().map(String::from),
             seen: seen(&answer["state"]),
         })
+    }
+
+    fn undo(&self) -> &'static str {
+        "One Ctrl+Z of the person's takes it back; nothing is saved unless the code saves."
     }
 
     fn about_look(&self) -> &'static str {
@@ -245,7 +146,7 @@ pub fn told(state: &Value) -> String {
     let mut lines = vec![format!(
         "Blender {} has open {}{}; scene {}, frame {} of {}-{}, engine {}, camera {}.",
         state["blender"].as_str().unwrap_or("?"),
-        file_of(state),
+        LINK.named(state),
         if state["unsaved"] == true { " (with changes not saved)" } else { "" },
         state["scene"].as_str().unwrap_or("?"),
         state["frame"],
@@ -337,68 +238,6 @@ pub fn told(state: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::net::TcpListener;
-
-    /// A bridge as the add-on is one, for one connection: it proves `secret` and answers `answer` to what proves it.
-    fn bridge(listener: TcpListener, secret: &'static str, answer: Value) -> std::thread::JoinHandle<Option<Value>> {
-        std::thread::spawn(move || {
-            let port = listener.local_addr().unwrap().port();
-            let (stream, _) = listener.accept().unwrap();
-            let mut reader = BufReader::new(stream.try_clone().unwrap());
-            let mut stream = stream;
-            let mut line = String::new();
-            reader.read_line(&mut line).unwrap();
-            let hello: Value = serde_json::from_str(&line).unwrap();
-            let proof = mac(secret, &format!("blender:{port}:{}", hello["hello"].as_str().unwrap()));
-            writeln!(stream, "{}", json!({"proof": proof, "nonce": "0123456789abcdef", "version": VERSION})).unwrap();
-            line.clear();
-            if reader.read_line(&mut line).unwrap_or(0) == 0 {
-                return None;
-            }
-            let asked: Value = serde_json::from_str(&line).unwrap();
-            // (As the add-on: what does not prove the secret is not answered.)
-            if asked["proof"] != json!(mac(secret, &format!("kleene:{port}:0123456789abcdef"))) {
-                return None;
-            }
-            writeln!(stream, "{answer}").unwrap();
-            Some(asked)
-        })
-    }
-
-    #[test]
-    fn kleene_and_the_bridge_prove_the_secret_to_each_other_before_anything_is_asked() {
-        let listen = || TcpListener::bind("127.0.0.1:0").unwrap();
-        let wait = Duration::from_secs(5);
-        // Both hold the secret: the request is answered.
-        let listener = listen();
-        let port = listener.local_addr().unwrap().port();
-        let ours = bridge(listener, "the secret of this person's kleene!!", json!({"ok": {"scene": "Scene"}}));
-        let answer = ask(port, "the secret of this person's kleene!!", &json!({"op": "state"}), wait);
-        assert_eq!(answer, Ok(json!({"scene": "Scene"})));
-        assert_eq!(ours.join().unwrap().unwrap()["op"], "state");
-        // A program that listens on the port without the secret gets no request: kleene stops at its proof.
-        let listener = listen();
-        let port = listener.local_addr().unwrap().port();
-        let other = bridge(listener, "another secret, of some other program", json!({"ok": {}}));
-        assert_eq!(
-            ask(port, "the secret of this person's kleene!!", &json!({"op": "run", "code": "x"}), wait),
-            Err(Refused::Stranger)
-        );
-        assert_eq!(other.join().unwrap(), None, "nothing was asked of it");
-        // The bridge's own failure is said as it is; a port nothing listens on is nothing.
-        let listener = listen();
-        let port = listener.local_addr().unwrap().port();
-        bridge(listener, "the secret of this person's kleene!!", json!({"error": "RuntimeError: no 3D viewport"}));
-        assert_eq!(
-            ask(port, "the secret of this person's kleene!!", &json!({"op": "look"}), wait),
-            Err(Refused::Failed("RuntimeError: no 3D viewport".into()))
-        );
-        let free = listen().local_addr().unwrap().port();
-        assert_eq!(
-            ask(free, "the secret of this person's kleene!!", &json!({"op": "state"}), wait),
-            Err(Refused::Nothing)
-        );
-    }
 
     #[test]
     fn an_open_blender_is_told_with_what_is_selected_first() {

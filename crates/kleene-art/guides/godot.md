@@ -8,6 +8,8 @@ What holds a Godot project together:
 - A material is a `StandardMaterial3D` resource: `albedo_texture`, `normal_enabled = true` with `normal_texture` (OpenGL's green, as Blender bakes it), `roughness_texture`, `metallic_texture`; one picture may hold several with `…_texture_channel` naming the channel (an ORM picture: `ORMMaterial3D`).
 - `project.godot` names the scene the game starts in (`run/main_scene`), the autoloads and the input map. A folder with a `.gdignore` in it is not the project's.
 
+When the person speaks of what they have open or selected in the editor ("this node", "the scene I am in"), look into it first with `godot_look`, and work there with `godot_live`: the body of a GDScript function, given the bridge as `plugin`. A node you add needs `owner` set to the scene's root to be kept; Godot keeps no undo step for what you do there unless you make one with `plugin.get_undo_redo()`, so say what you changed. A project nobody has open is worked on as files, and checked with `godot_check` and `godot_run`.
+
 To run something of your own: write a script that `extends SceneTree`, does its work in `_init()` and ends with `quit()`, and give it to `godot_run` as `script`. One that never quits runs until the call's time is out.
 
 Rules:

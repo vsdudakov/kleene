@@ -6,6 +6,7 @@
 //! - [`unity`], [`godot`]: a game engine's project read as files, and the engine run without its window;
 //! - [`pictures`]: pixels measured and changed exactly, pictures generated or cut out, a video's frames;
 //! - [`models`]: what is read of a model file without a program, and a project's rules for its assets;
+//! - [`bridge`]: how kleene and its bridge inside an open program find and know each other;
 //! - [`product`]: the two interfaces a program is known by, an engine's and an open editor's, each implemented
 //!   in the program's own folder;
 //! - [`tools`]: the tools themselves, as the agent is told of them; [`serve`]: the MCP server.
@@ -13,6 +14,7 @@
 //! The work a model does as well by a script, and checking it against what was asked, is left to the model.
 
 pub mod blender;
+pub mod bridge;
 pub mod godot;
 pub mod models;
 pub mod pictures;

@@ -83,15 +83,16 @@ impl Art {
         let said = ran.said.trim_end();
         if let Some(error) = &ran.error {
             return Err(format!(
-                "The code failed in the open {title} (what it did before failing stays, as one undo step):\n{error}\n{said}\nThe {title} now:\n{}",
+                "The code failed in the open {title} (what it did before failing stays):\n{error}\n{said}\nThe {title} now:\n{}",
                 ran.seen.told
             ));
         }
         let marker = self.view_of(editor, &shot)?;
         Ok(Outcome::done(
             format!(
-                "Ran in the open {title}; one undo of the person's takes it back.{}\nThe {title} now:\n{}\nIts view:\n{marker}",
-                if said.is_empty() { String::new() } else { format!(" It printed:\n{said}") },
+                "Ran in the open {title}. {}{}\nThe {title} now:\n{}\nIts view:\n{marker}",
+                editor.undo(),
+                if said.is_empty() { String::new() } else { format!(" It said:\n{said}") },
                 ran.seen.told
             ),
             ToolView::Lines(said.lines().map(String::from).collect()),

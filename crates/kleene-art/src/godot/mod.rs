@@ -2,6 +2,8 @@
 //! (`res://…`), and what a move or a rename breaks is a path nothing is at. And Godot itself run without its
 //! window, where it is installed: it is free and runs headless, so a check by the engine costs no licence.
 
+pub mod live;
+
 use kleene_core::Interrupt;
 use kleene_core::process;
 use std::collections::BTreeSet;
@@ -270,6 +272,9 @@ pub fn check(project: &Path) -> Result<Report, String> {
     Ok(report)
 }
 
+/// How long a script that printed an error has to end by itself.
+const FAILED_GRACE: Duration = Duration::from_secs(3);
+
 /// The lines of Godot's output that are errors: its own, a script's, a failed load.
 fn errors(log: &str) -> Vec<&str> {
     let is_error = |line: &&str| {
@@ -308,7 +313,29 @@ pub fn run(
         }
     }
     cmd.args(args);
-    let out = process::run(cmd, timeout, interrupt).map_err(|e| format!("Godot did not start: {e}"))?;
+    // (A script that fails never reaches its quit(), and Godot runs on with nothing to do: it took the whole of
+    // the call's time to say three lines of errors. Once a script's error is printed and Godot has not ended a
+    // little after, it is stopped, and the errors are the failure.)
+    let mut running = process::start(cmd).map_err(|e| format!("Godot did not start: {e}"))?;
+    let (news, failed) = (running.news(), std::cell::Cell::new(None::<std::time::Instant>));
+    let stuck = || {
+        if failed.get().is_none() && news.lines().is_some_and(|lines| lines.iter().any(|l| l.contains("SCRIPT ERROR:")))
+        {
+            failed.set(Some(std::time::Instant::now()));
+        }
+        script.is_some() && failed.get().is_some_and(|since| since.elapsed() > FAILED_GRACE)
+    };
+    let waited = running.wait(Some(timeout), interrupt, &stuck).map_err(|e| format!("Godot did not finish: {e}"))?;
+    let Some(out) = waited else {
+        let said = running.said();
+        drop(running);
+        let found = errors(&said);
+        return Err(format!(
+            "The script failed and did not quit; Godot was stopped ({} error line(s)):\n{}",
+            found.len(),
+            found.iter().take(40).copied().collect::<Vec<_>>().join("\n")
+        ));
+    };
     let found = errors(&out.text);
     let tail = |n: usize| {
         let lines: Vec<&str> = out.text.lines().filter(|l| !l.trim().is_empty()).collect();

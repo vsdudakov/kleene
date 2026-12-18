@@ -97,6 +97,18 @@ Only your own kleene is answered: the add-on and kleene prove one secret to each
 reaches ([ADR 0022](../adr/0022-kleene-sees-and-works-in-the-open-blender.md)). With several Blenders open kleene
 asks which. To take the bridge away: Blender > Preferences > Add-ons > kleene bridge.
 
+The Godot editor is seen the same way. In the project's folder,
+
+```sh
+kleene art install godot
+```
+
+writes the bridge as a plugin of the project (`addons/kleene_bridge`) and turns it on; open the project again.
+`godot_look` gives the scene you are editing as its tree, the nodes selected and the 3D or 2D view as it is on
+your screen; `godot_live` runs GDScript in the editor. The secret is in your settings folder alone, never in the
+project: someone who opens the project without it gets a plugin that listens to nobody. Godot keeps no undo
+step for what such code does unless the code makes one.
+
 A Godot project is checked the same two ways: by its files (`godot_check`: a scene, resource or script naming a
 `res://` path nothing is at, an `.import` whose asset is gone, assets not imported yet, the first scene missing),
 and by Godot itself without its window (`godot_run`: it imports every asset, or runs a script of yours, and its
