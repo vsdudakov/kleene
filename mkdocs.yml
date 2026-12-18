@@ -68,8 +68,6 @@ plugins:
 # Working notes and decision records kept beside the docs (they link into the source), not pages of the site.
 exclude_docs: |
   adr/
-  design/
-  research-small-model-harness.md
   requirements.txt
 
 markdown_extensions:

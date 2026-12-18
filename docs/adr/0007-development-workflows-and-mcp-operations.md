@@ -97,8 +97,7 @@ and incomplete review coverage are visible failures, not empty success reports.
 Evidence validation establishes provenance and phase completion; it cannot prove
 that the model's hypothesis or coverage plan is semantically correct. Scripted
 regressions cover mechanisms. Real-model measurements remain separate under ADR
-0006. The former subprocess catalog design is historical and superseded by this
-public execution surface.
+0006.
 
 Implementation: `session/task.rs`, `subprocess/machine.rs`, `tools/builtin/workflow.rs`,
 `tools/observations.rs`, `mcp/client.rs`, and the active files in `flows/`.
