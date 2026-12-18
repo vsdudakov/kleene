@@ -7,6 +7,8 @@ use crate::text::{Line, span, style};
 use std::time::Duration;
 
 pub const MOST_ROWS: usize = 4;
+/// The most characters of what an agent does now that its row shows.
+const DOING: usize = 28;
 const SPINNER: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
 /// Finished with nothing left to look at: done, or stopped by the person. It leaves the tray, which is
@@ -142,11 +144,20 @@ fn detail(a: &AgentInfo) -> String {
         AgentStatus::WaitingForYou => "needs you · ",
         _ => "",
     };
+    // (What it does now, so that a long task shows it is alive and where it is: the screen redraws as it spins.)
+    let doing = match a.doing.trim() {
+        line if a.status == AgentStatus::Running && !line.is_empty() => {
+            let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
+            let shown: String = line.chars().take(DOING).collect();
+            format!("{shown}{} · ", if line.chars().count() > DOING { "…" } else { "" })
+        }
+        _ => String::new(),
+    };
     if a.command {
-        return format!("{} ", clock(elapsed));
+        return format!("{doing}{} ", clock(elapsed));
     }
     format!(
-        "{state}{} · {} call{} · ↓ {} ",
+        "{state}{doing}{} · {} call{} · ↓ {} ",
         clock(elapsed),
         a.model_calls,
         if a.model_calls == 1 { "" } else { "s" },
@@ -175,7 +186,23 @@ mod tests {
             elapsed: Some(Duration::from_secs(75)),
             model_calls: 2,
             tokens_received: 1200,
+            doing: String::new(),
         }
+    }
+
+    #[test]
+    fn a_working_agent_shows_what_it_does_now_and_a_finished_one_does_not() {
+        let working = AgentInfo {
+            doing: "Shell(cargo test -q --workspace --locked)".into(),
+            ..agent(1, "x", AgentStatus::Running, None)
+        };
+        let text = row(&working, false, false, false, 0, 120).text();
+        assert!(
+            text.contains("Shell(cargo test -q --worksp…") && text.ends_with("1m 15s · 2 calls · ↓ 1.2k "),
+            "{text}"
+        );
+        let done = AgentInfo { status: AgentStatus::Done, ..working };
+        assert!(!row(&done, false, false, false, 0, 120).text().contains("Shell("));
     }
 
     #[test]

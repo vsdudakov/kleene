@@ -242,6 +242,11 @@ pub enum Command {
     StopAgent {
         agent: u32,
     },
+    /// A background agent or command ended, and the main agent has not taken its report: the session sends this to
+    /// itself, and the main agent reads the report as a turn of its own when it has none at work.
+    AgentEnded {
+        agent: u32,
+    },
     SetMode {
         mode: Mode,
     },

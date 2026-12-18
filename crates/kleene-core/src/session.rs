@@ -46,6 +46,11 @@ pub fn spawn(setup: Setup) -> Handle {
     let interrupt = chat.interrupt();
     let (agents, background) = (chat.agents().clone(), chat.background());
     let _ = channel.background.set(chat.background());
+    // (An agent or a command that ends with no one waiting for it is a message to the worker: a turn when it is idle.)
+    let wake = work.clone();
+    agents.on_end(Arc::new(move |agent| {
+        let _ = wake.send(Command::AgentEnded { agent });
+    }));
     let worker = Arc::clone(&channel);
     std::thread::spawn(move || run(chat, &worker, &queue));
     std::thread::spawn(move || {
@@ -156,6 +161,14 @@ fn run(mut chat: Chat, channel: &Channel, queue: &Receiver<Command>) {
                 channel.busy.store(true, Ordering::SeqCst);
                 chat.flow(&args);
                 channel.turn_over(&mut next, &chat);
+            }
+            Command::AgentEnded { agent } => {
+                // (Taken by the turn that waited for it, meanwhile: nothing to tell.)
+                if let Some(report) = chat.agents().unreported(agent) {
+                    channel.busy.store(true, Ordering::SeqCst);
+                    chat.say_ended(&report);
+                    channel.turn_over(&mut next, &chat);
+                }
             }
             Command::SetEffort { effort } => {
                 chat.set_effort(effort);

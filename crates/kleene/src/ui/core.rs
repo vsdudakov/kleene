@@ -52,6 +52,9 @@ pub struct AgentInfo {
     pub elapsed: Option<std::time::Duration>,
     pub model_calls: u64,
     pub tokens_received: u64,
+    /// What it does now: the tool it called last, or the last line a running command printed; empty when it does
+    /// nothing.
+    pub doing: String,
 }
 
 impl AgentInfo {
@@ -67,6 +70,7 @@ impl AgentInfo {
             elapsed: None,
             model_calls: 0,
             tokens_received: 0,
+            doing: String::new(),
         }
     }
 }
@@ -315,7 +319,16 @@ impl Agents {
                     info.model_calls += 1;
                     info.tokens_received += completion;
                 }
-                Event::TurnFinished { .. } => info.elapsed = info.started.map(|s| s.elapsed()),
+                Event::TurnFinished { .. } => {
+                    info.elapsed = info.started.map(|s| s.elapsed());
+                    info.doing.clear();
+                }
+                Event::ToolStarted { title, .. } => info.doing.clone_from(title),
+                Event::ToolProgress { lines } => {
+                    if let Some(line) = lines.iter().rev().find(|line| !line.trim().is_empty()) {
+                        info.doing = line.trim().to_string();
+                    }
+                }
                 _ => {}
             }
         }

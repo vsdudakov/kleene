@@ -47,6 +47,8 @@ struct Registry {
     agents: BTreeMap<u32, Entry>,
     /// The session ended: what is taken in from now on is stopped at once.
     closed: bool,
+    /// Told the number of each agent that ends without its report taken ([`Agents::on_end`]).
+    on_end: Option<Arc<dyn Fn(u32) + Send + Sync>>,
 }
 
 struct Entry {
@@ -60,6 +62,8 @@ struct Entry {
     command: bool,
     /// It waits its turn to work: [`AT_ONCE`] others work.
     queued: bool,
+    /// Its result was given to the main agent.
+    reported: bool,
 }
 
 /// How an agent that waits its turn is doing, in words.
@@ -209,6 +213,41 @@ impl Agents {
         }
         drop(registry);
         self.shared.1.notify_all();
+        self.announce(id);
+    }
+
+    /// Tells [`Agents::on_end`]'s listener that agent `id` ended, unless it was stopped or its result was taken.
+    fn announce(&self, id: u32) {
+        let registry = self.registry();
+        let listener = registry.on_end.clone();
+        let wanted = registry.agents.get(&id).is_some_and(|entry| {
+            !entry.reported
+                && !entry.interrupt.is_raised()
+                && entry.result.as_ref().is_some_and(|result| result.stop != Some(Stop::Cancelled))
+        });
+        drop(registry);
+        if let (true, Some(listener)) = (wanted, listener) {
+            listener(id);
+        }
+    }
+
+    /// What to tell `listener` of each agent that ends while nobody waits for its report: its number.
+    pub fn on_end(&self, listener: Arc<dyn Fn(u32) + Send + Sync>) {
+        self.registry().on_end = Some(listener);
+    }
+
+    /// The report of agent `id`, once, when it ended and the main agent has not taken it.
+    pub fn unreported(&self, id: u32) -> Option<String> {
+        let mut registry = self.registry();
+        let entry = registry.agents.get_mut(&id).filter(|entry| !entry.reported)?;
+        let result = entry.result.clone()?;
+        entry.reported = true;
+        Some(if entry.command {
+            format!("Command {id} ended.\n{}", result.answer)
+        } else {
+            let word = if result.status == Status::Done { "finished" } else { "stopped" };
+            format!("Agent {id} {word}.\n{}", result.report())
+        })
     }
 
     /// Takes in the command `title`, at work already ([`crate::background`]): its number.
@@ -228,7 +267,8 @@ impl Agents {
         let id = registry.next;
         frontend.set(id);
         let (task, queued) = (task.into(), !command);
-        let entry = Entry { task, result: None, earlier: None, interrupt: stop, frontend, command, queued };
+        let entry =
+            Entry { task, result: None, earlier: None, interrupt: stop, frontend, command, queued, reported: false };
         registry.agents.insert(id, entry);
         id
     }
@@ -252,6 +292,7 @@ impl Agents {
         }
         drop(registry);
         self.shared.1.notify_all();
+        self.announce(id);
         None
     }
 
@@ -285,8 +326,11 @@ impl Agents {
         let mut registry = lock.lock().unwrap_or_else(PoisonError::into_inner);
         let deadline = std::time::Instant::now() + longest;
         loop {
-            let Some(entry) = registry.agents.get(&id) else { return Some(Err(format!("There is no agent {id}."))) };
+            let Some(entry) = registry.agents.get_mut(&id) else {
+                return Some(Err(format!("There is no agent {id}.")));
+            };
             if let Some(result) = &entry.result {
+                entry.reported = true;
                 return Some(Ok(result.clone()));
             }
             let left = deadline.saturating_duration_since(std::time::Instant::now());
@@ -640,6 +684,24 @@ mod tests {
         let stop = crate::Interrupt::default();
         agents.adopt_command("make", stop.clone(), Arc::new(Tagged::new(0, agents.frontend())));
         assert!(stop.is_raised());
+    }
+
+    #[test]
+    fn an_agent_that_ends_unwaited_is_announced_once_with_its_report_and_a_stopped_one_is_not() {
+        let (go, held) = std::sync::mpsc::channel();
+        let agents = agents_with(Arc::new(Held(Mutex::new(held))), Arc::new(Nobody));
+        let (told, ended) = std::sync::mpsc::channel();
+        agents.on_end(Arc::new(move |id| {
+            let _ = told.send(id);
+        }));
+        let (stopped, done) = (agents.start("stopped", None), agents.start("done", None));
+        assert!(agents.stop(stopped));
+        go.send(()).unwrap();
+        assert_eq!(ended.recv_timeout(Duration::from_secs(10)).unwrap(), done);
+        let report = agents.unreported(done).unwrap();
+        assert!(report.starts_with(&format!("Agent {done} finished.")) && report.contains("did done"), "{report}");
+        assert_eq!(agents.unreported(done), None, "a report is given once");
+        assert!(ended.recv_timeout(Duration::from_millis(300)).is_err(), "the stopped one is not announced");
     }
 
     /// Agents that answer with `model`, shown to `frontend`.

@@ -210,6 +210,14 @@ impl Chat {
         self.turn_on(text, Some(MEANWHILE))
     }
 
+    /// One turn on the report of a background agent or command that ended while no turn waited for it: the main
+    /// agent tells the person what came of it, and goes on with what depends on it.
+    pub fn say_ended(&mut self, report: &str) -> TurnResult {
+        const ENDED: &str = "(This ended while no turn of yours waited for it, and the person has not seen it. Tell \
+                             them in a few words what came of it, and go on with the work that depends on it.)";
+        self.turn_on(report, Some(ENDED))
+    }
+
     fn turn_on(&mut self, text: &str, note: Option<&str>) -> TurnResult {
         // (The stop made ready when the last turn ended: the person may have raised it already, before this one began.)
         self.agent.place.interrupt = self.stop.lock().unwrap_or_else(PoisonError::into_inner).clone();
