@@ -80,6 +80,23 @@ A model for Unity is exported as glTF or FBX. Without Unity installed, a project
 (`unity_check`); `unity_run` needs the editor: the newest one Unity Hub installed on macOS, or the one
 `tools.unity` names.
 
+## The Blender you have open
+
+```sh
+kleene art install
+```
+
+puts kleene's bridge among your Blender add-ons and turns it on; start Blender again. From then on kleene sees
+the Blender you have open (`blender_look`: the file, the mode, what is selected, every object, and the viewport
+as you see it) and works in the file you are in (`blender_live`: Python run there, the viewport shown after).
+What it does is one step of your undo; nothing is saved unless you ask. Say "make the selected one half as
+heavy" or "why does this look wrong" and it looks first.
+
+Only your own kleene is answered: the add-on and kleene prove one secret to each other before anything is asked
+(`blender-token` in your settings folder, and beside the add-on), on a port of 127.0.0.1 no other computer
+reaches ([ADR 0022](../adr/0022-kleene-sees-and-works-in-the-open-blender.md)). With several Blenders open kleene
+asks which. To take the bridge away: Blender > Preferences > Add-ons > kleene bridge.
+
 A Godot project is checked the same two ways: by its files (`godot_check`: a scene, resource or script naming a
 `res://` path nothing is at, an `.import` whose asset is gone, assets not imported yet, the first scene missing),
 and by Godot itself without its window (`godot_run`: it imports every asset, or runs a script of yours, and its

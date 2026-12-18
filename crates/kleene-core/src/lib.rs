@@ -47,6 +47,7 @@ pub mod memory;
 pub mod model;
 pub mod paths;
 pub mod process;
+pub mod proof;
 pub mod sandbox;
 pub mod session;
 pub mod sessions;

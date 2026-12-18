@@ -20,6 +20,7 @@
 //! a screenshot comes back as a PNG `data:` URL and is given to the model as the file it is saved to.
 
 use base64::Engine as _;
+use kleene_core::proof::{mac, random, same};
 use serde_json::{Value, json};
 use std::io::Write;
 use std::net::{TcpListener, TcpStream};
@@ -38,67 +39,10 @@ const LOOKED_FOR: Duration = Duration::from_secs(35);
 /// How long a new connection has to prove it is kleene's extension; an older extension never does.
 const INTRODUCED: Duration = Duration::from_secs(2);
 
-/// HMAC-SHA256 of `text` under `secret`, in hex: what kleene and its extension prove to each other with
-/// (`extension/link.js` has the same).
-fn mac(secret: &str, text: &str) -> String {
-    use sha2::{Digest, Sha256};
-    let mut key = [0_u8; 64];
-    if secret.len() > 64 {
-        key[..32].copy_from_slice(&Sha256::digest(secret.as_bytes()));
-    } else {
-        key[..secret.len()].copy_from_slice(secret.as_bytes());
-    }
-    let inner = Sha256::new().chain_update(key.map(|b| b ^ 0x36)).chain_update(text.as_bytes()).finalize();
-    let outer = Sha256::new().chain_update(key.map(|b| b ^ 0x5c)).chain_update(inner).finalize();
-    hex(&outer)
-}
-
-fn hex(bytes: &[u8]) -> String {
-    use std::fmt::Write as _;
-    bytes.iter().fold(String::new(), |mut all, b| {
-        let _ = write!(all, "{b:02x}");
-        all
-    })
-}
-
-/// Whether two proofs are the same, in a time that does not tell where they differ.
-fn same(a: &str, b: &str) -> bool {
-    a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0, |all, (x, y)| all | (x ^ y)) == 0
-}
-
-/// `n` bytes nobody can guess, in hex.
-fn random(n: usize) -> Result<String, String> {
-    let mut bytes = vec![0_u8; n];
-    getrandom::getrandom(&mut bytes).map_err(|e| format!("the system gave no random bytes: {e}"))?;
-    Ok(hex(&bytes))
-}
-
 /// The secret of this person's kleene and its extension, kept in `browser-token` of `dir` (the person's settings
 /// folder), theirs alone to read; made the first time it is asked for.
 pub fn token(dir: &std::path::Path) -> Result<String, String> {
-    let file = dir.join("browser-token");
-    let kept = || std::fs::read_to_string(&file).ok().map(|t| t.trim().to_string()).filter(|t| t.len() >= 32);
-    if let Some(token) = kept() {
-        return Ok(token);
-    }
-    let failed = |e: std::io::Error| format!("{}: {e}", file.display());
-    std::fs::create_dir_all(dir).map_err(failed)?;
-    // (Written whole beside it, then given its name, which fails where another kleene was first: nobody reads half
-    // of it, and there is one for both.)
-    let token = random(32)?;
-    let whole = dir.join(format!("browser-token.{}", std::process::id()));
-    let _ = std::fs::remove_file(&whole);
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    options.open(&whole).and_then(|mut made| made.write_all(token.as_bytes())).map_err(failed)?;
-    let named = std::fs::hard_link(&whole, &file);
-    let _ = std::fs::remove_file(&whole);
-    match named {
-        Ok(()) => Ok(token),
-        Err(e) => kept().ok_or_else(|| failed(e)),
-    }
+    kleene_core::proof::token(dir, "browser-token")
 }
 
 /// What tells this kleene's tabs from another's in the extension: one for a kleene and its agents (`given`, which

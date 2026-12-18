@@ -1,0 +1,49 @@
+# 0022: kleene sees and works in the Blender a person has open
+
+Status: accepted
+Date: 2026-12-18
+
+## Context
+
+The artist's tools ran Blender without its window, on a file: a model measured, rendered, baked, a script run.
+What the person had open was out of reach. "This one", "the selected faces", "what I am looking at" meant
+nothing to kleene; a change was made in a copy of the file on disk while the person's own Blender held another
+state of it, and they had to save, wait and load again. The viewport, the first thing an artist judges by, was
+never seen: only what a script rendered.
+
+## Decision
+
+- A **bridge add-on** in the person's Blender (`crates/kleene-art/src/blender/bridge.py`), put there and turned
+  on by `kleene art install`. It listens on `127.0.0.1`, on the first free port of 18770-18779 (one for each
+  Blender open), from Blender's own timer: a request is answered on Blender's main thread, between two redraws,
+  where `bpy` may be used. A Blender run without a window does not listen.
+- **Each side proves one secret before anything is asked**, as kleene and its browser extension do (ADR 0020):
+  `kleene art install` makes `blender-token` in the person's settings folder and writes it beside the add-on,
+  both theirs alone to read. kleene sends a number; the add-on answers with the HMAC of it and of its port, and a
+  number of its own; kleene's request carries the HMAC of that. A program that listens on the port without the
+  secret is asked nothing, and one that connects without it is answered nothing. The code of the proof is the
+  core's (`kleene_core::proof`), one for the browser and for Blender.
+- Two tools of the artist's server. **`blender_look`** (it only looks): the file, the mode, the active object and
+  the selection (in edit mode, the vertices, edges and faces selected), every object with its size and place, and
+  the viewport as the person sees it, as a picture. **`blender_live`** runs Python in that Blender with a 3D
+  viewport as its context, and shows the viewport after.
+- **What kleene does there is one undo step of the person's.** Nothing is saved unless the code saves.
+- With several Blenders open the tool asks which, by the end of the file's path. With none it says how the
+  bridge is installed, and that `blender` works on a file without a window.
+
+## Consequences
+
+- The gate treats `blender_live` as it treats `blender`: code run on the person's computer, asked for outside
+  auto mode.
+- Blender's window waits while a request runs: long work (a bake, a batch) stays with the tools that run a
+  Blender of their own.
+- The same shape serves the other programs an artist has open (a Godot or a Unity editor): an add-on of the
+  program's own kind, the same proof, the same two tools.
+
+## Tried
+
+In Blender 5.1.2 on macOS, with its settings in a folder apart: the add-on installed into a Blender that never
+had one, and turned on at the next start; the scene, the selection and the viewport read; an object added and
+another moved by `blender_live`, then both taken back by undo; a failing script said with its traceback; with no
+Blender open, how to install said. By tests: the proof both ways, a program with another secret asked nothing,
+the bridge's own failure said as it is (`crates/kleene-art/src/live.rs`).

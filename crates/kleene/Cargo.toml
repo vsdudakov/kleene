@@ -30,7 +30,6 @@ regress = "0.12"
 unicode-normalization = "0.1"
 serde = { version = "1", features = ["derive"] }
 sha2 = "0.10"
-getrandom = "0.2"
 toml = "1"
 ureq = "2"
 # The browser's tools: the extension connects over a WebSocket on 127.0.0.1.

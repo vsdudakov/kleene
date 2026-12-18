@@ -7,6 +7,7 @@ pub mod blender;
 pub mod generate;
 pub mod gltf;
 pub mod godot;
+pub mod live;
 pub mod pixels;
 pub mod rules;
 pub mod serve;

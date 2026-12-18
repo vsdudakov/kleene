@@ -3,7 +3,7 @@
 //! file put back as it was. The work itself is in this crate.
 
 use crate::tools::{CallContext, Effect, Outcome, ToolSpec, ToolView};
-use crate::{blender, generate, gltf, godot, pixels, rules, texture, unity, video};
+use crate::{blender, generate, gltf, godot, live, pixels, rules, texture, unity, video};
 use image::RgbaImage;
 use kleene_core::model::images;
 use kleene_core::paths::{contained, glob_match};
@@ -329,6 +329,60 @@ impl Art {
         Ok(Outcome::done(
             said,
             ToolView::Summary(format!("Unity ran on {path}{}", method.map_or(String::new(), |m| format!(" ({m})")))),
+        ))
+    }
+
+    /// The viewport of an open Blender, asked of it with `request`; what it answered and the picture's marker.
+    fn seen_live(&self, args: &Value, mut request: Value, wait: Duration) -> Result<(Value, String), String> {
+        let (open, secret) = live::chosen(args["file"].as_str())?;
+        let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+        let shot = dir.path().join("viewport.png");
+        request["path"] = json!(shot);
+        let answer = live::ask(open.port, &secret, &request, wait).map_err(|why| match why {
+            live::Refused::Failed(why) => format!("Blender: {why}"),
+            _ => "The open Blender stopped answering (it is busy, or was closed).".to_string(),
+        })?;
+        let marker = match pixels::open(&shot) {
+            Ok(image) => self.show(&pixels::within(&image.to_rgba8(), images::LONG_SIDE))?,
+            Err(_) => "(No picture of the viewport: no 3D viewport is open in that Blender.)".to_string(),
+        };
+        Ok((answer, marker))
+    }
+
+    fn blender_look(&self, args: &Value) -> Result<Outcome, String> {
+        let (answer, marker) = self.seen_live(args, json!({"op": "look"}), Duration::from_secs(60))?;
+        let state = &answer["state"];
+        Ok(Outcome::done(
+            format!(
+                "The Blender the person has open, as it is now:\n{}\nIts viewport, as they see it:\n{marker}",
+                live::told(state)
+            ),
+            ToolView::Summary(format!(
+                "Looked into the open Blender: {}",
+                state["active"].as_str().unwrap_or("nothing active")
+            )),
+        ))
+    }
+
+    fn blender_live(&self, args: &Value) -> Result<Outcome, String> {
+        let code = text(args, "code");
+        if code.trim().is_empty() {
+            return Err("Give `code`, the Python to run in the open Blender.".into());
+        }
+        let (answer, marker) = self.seen_live(args, json!({"op": "run", "code": code}), self.timeout)?;
+        let said = answer["said"].as_str().unwrap_or_default().trim_end();
+        let state = live::told(&answer["state"]);
+        if let Some(error) = answer["error"].as_str() {
+            return Err(format!(
+                "The code failed in the open Blender (what it did before failing stays, as one undo step):\n{error}\n{said}\nThe Blender now:\n{state}"
+            ));
+        }
+        Ok(Outcome::done(
+            format!(
+                "Ran in the open Blender; one Ctrl+Z of the person's takes it back.{}\nThe Blender now:\n{state}\nIts viewport:\n{marker}",
+                if said.is_empty() { String::new() } else { format!(" It printed:\n{said}") }
+            ),
+            ToolView::Lines(said.lines().map(String::from).collect()),
         ))
     }
 
@@ -1005,6 +1059,22 @@ impl Art {
                 object(json!({"project": s, "method": s, "args": list}), &[]),
             ),
             spec(
+                "blender_look",
+                "Look in Blender",
+                Observe,
+                "file",
+                "Look into the Blender the person has open (it needs kleene's bridge add-on there: `kleene art install`): the file, the mode, the active object and what is selected, every object with its size and place, and the viewport as they see it now, as a picture. Use it when they speak of what is on their screen (\"this\", \"the selected one\", \"what I have open\"). `file`: which Blender, by the end of its file's path, when several are open.",
+                object(json!({"file": s}), &[]),
+            ),
+            spec(
+                "blender_live",
+                "Blender (open)",
+                Execute,
+                "code",
+                "Run Python (bpy) in the Blender the person has open, in the file they are working on, and see the viewport after: `code` runs on Blender's main thread with a 3D viewport as its context, so operators work as from its own console; `bpy.context` is theirs (selection, mode, active object). What it changes is one undo step of theirs. Nothing is saved unless the code saves. Keep it short: Blender's window waits while it runs. For work that needs no open window (a batch, a bake, an export of a file) use `blender` instead.",
+                object(json!({"code": s, "file": s}), &["code"]),
+            ),
+            spec(
                 "godot_check",
                 "Godot check",
                 Observe,
@@ -1057,6 +1127,8 @@ impl Art {
             "model_render" => self.model_render(args, context),
             "unity_check" => self.unity_check(args),
             "unity_run" => self.unity_run(args, context),
+            "blender_look" => self.blender_look(args),
+            "blender_live" => self.blender_live(args),
             "godot_check" => self.godot_check(args),
             "godot_run" => self.godot_run(args, context),
             "asset_restore" => self.asset_restore(args),

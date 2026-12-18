@@ -176,11 +176,12 @@ enum Action {
         message: String,
     },
     /// The artist's tools (Blender, pictures, Unity) served over MCP, or the project's assets checked for a build
-    #[command(help_template = SUB_TEMPLATE, override_usage = "kleene art [mcp|check]")]
+    #[command(help_template = SUB_TEMPLATE, override_usage = "kleene art [mcp|check|install]")]
     Art {
         /// `mcp`: serve the tools over MCP. `check`: measure every asset the rules of .kleene/art.json name,
-        /// list those that break one, and fail when any does
-        #[arg(default_value = "mcp", value_parser = ["mcp", "check"], value_name = "mcp|check", hide_possible_values = true)]
+        /// list those that break one, and fail when any does. `install`: put kleene's bridge into your Blender, so
+        /// that kleene sees and works in the Blender you have open
+        #[arg(default_value = "mcp", value_parser = ["mcp", "check", "install"], value_name = "mcp|check|install", hide_possible_values = true)]
         what: String,
     },
     /// Your browser as kleene's tools: install the extension, or serve it over MCP
@@ -395,7 +396,20 @@ fn art_command(what: &str, choices: &settings::Choices) -> Result<ExitCode> {
                 return Ok(ExitCode::FAILURE);
             }
         }
-        other => anyhow::bail!("`kleene art {other}`: it is `kleene art mcp` or `kleene art check`"),
+        // (The bridge into the person's open Blender: put among its add-ons and turned on, with the secret beside it.)
+        "install" => {
+            kleene_art::serve::configure(&settings::files(&choices.root));
+            let go = kleene_core::Interrupt::default();
+            let folder =
+                kleene_art::live::install(std::time::Duration::from_secs(120), &go).map_err(anyhow::Error::msg)?;
+            println!("kleene's bridge is among your Blender add-ons and turned on: {folder}");
+            println!("Start Blender again (a Blender already open gets it at its next start).");
+            println!("Then kleene sees the Blender you have open: its scene, your selection and the viewport,");
+            println!("and works in the file you are in. Only your own kleene is answered: the add-on and kleene");
+            println!("prove one secret to each other, kept beside the add-on and in your settings folder.");
+            println!("To take it away: Blender > Preferences > Add-ons > kleene bridge > Uninstall.");
+        }
+        other => anyhow::bail!("`kleene art {other}`: it is `kleene art mcp`, `check` or `install`"),
     }
     Ok(ExitCode::SUCCESS)
 }

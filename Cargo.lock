@@ -1312,7 +1312,6 @@ dependencies = [
  "clap",
  "cpal",
  "crossterm",
- "getrandom 0.2.17",
  "kleene-art",
  "kleene-core",
  "ort",
@@ -1365,6 +1364,7 @@ name = "kleene-core"
 version = "1.0.21"
 dependencies = [
  "base64 0.22.1",
+ "getrandom 0.2.17",
  "image",
  "regex",
  "schemars",
