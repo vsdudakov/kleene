@@ -15,6 +15,8 @@ const VIEWS: &str = include_str!("blender/views.py");
 const BAKE: &str = include_str!("blender/bake.py");
 const RENDER: &str = include_str!("blender/render.py");
 const APART: &str = include_str!("blender/apart.py");
+const BALL: &str = include_str!("blender/ball.py");
+const CONVERT: &str = include_str!("blender/convert.py");
 
 /// The files Blender opens or imports here.
 pub const MODELS: &[&str] = &["blend", "glb", "gltf", "fbx", "obj", "stl", "ply", "usd", "usda", "usdc", "usdz"];
@@ -590,6 +592,48 @@ pub fn render(model: &Path, spec: &serde_json::Value, timeout: Duration, interru
     let given = dir.path().join("spec.json");
     std::fs::write(&given, spec.to_string()).map_err(|e| e.to_string())?;
     own(RENDER, model, &[given.as_os_str()], timeout, interrupt)
+}
+
+/// A ball wearing the maps `spec` names (see `blender/ball.py`), rendered to its `output`.
+pub fn ball(spec: &serde_json::Value, timeout: Duration, interrupt: &Interrupt) -> Result<(), String> {
+    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let (given, scene) = (dir.path().join("ball.json"), dir.path().join("ball.blend"));
+    std::fs::write(&given, spec.to_string()).map_err(|e| e.to_string())?;
+    own(BALL, &given, &[scene.as_os_str()], timeout, interrupt)?;
+    let shot = serde_json::json!({"output": spec["output"], "view": "front", "width": 768, "height": 768,
+        "engine": "eevee", "samples": 32, "light": "studio", "wireframe": false, "transparent": false, "frames": 0, "fps": 24});
+    render(&scene, &shot, timeout, interrupt)
+}
+
+/// What a conversion made beside the model itself.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct Converted {
+    pub lods: Vec<Part>,
+    pub collision: Vec<Part>,
+    pub lightmap_uv: Vec<String>,
+    pub applied: u64,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct Part {
+    pub name: String,
+    pub triangles: u64,
+}
+
+/// Writes the model at `model` as `spec` says (see `blender/convert.py`).
+pub fn convert(
+    model: &Path,
+    spec: &mut serde_json::Value,
+    timeout: Duration,
+    interrupt: &Interrupt,
+) -> Result<Converted, String> {
+    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let (given, report) = (dir.path().join("spec.json"), dir.path().join("made.json"));
+    spec["report"] = serde_json::json!(report);
+    std::fs::write(&given, spec.to_string()).map_err(|e| e.to_string())?;
+    own(CONVERT, model, &[given.as_os_str()], timeout, interrupt)?;
+    let text = std::fs::read_to_string(&report).map_err(|_| "Blender wrote nothing.".to_string())?;
+    serde_json::from_str(&text).map_err(|e| format!("what Blender made could not be read: {e}"))
 }
 
 /// How much of the outline of the model at `source` the one at `model` keeps.

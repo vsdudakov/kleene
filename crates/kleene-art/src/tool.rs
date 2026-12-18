@@ -3,7 +3,7 @@
 //! file put back as it was. The work itself is in this crate.
 
 use crate::tools::{CallContext, Effect, Outcome, ToolSpec, ToolView};
-use crate::{blender, generate, gltf, pixels, unity, video};
+use crate::{blender, generate, gltf, pixels, texture, unity, video};
 use image::RgbaImage;
 use kleene_core::model::images;
 use kleene_core::paths::{contained, glob_match};
@@ -505,6 +505,241 @@ impl Art {
         ))
     }
 
+    /// One channel of a packed picture, read as [`texture::asked`] says.
+    fn channel(&self, args: &Value, key: &str, default: f32) -> Result<texture::Source, String> {
+        let Some(spec) = args[key].as_str().filter(|s| !s.trim().is_empty()) else {
+            return Ok(texture::Source::Value(args[key].as_f64().map_or(default, |v| v as f32).clamp(0.0, 1.0)));
+        };
+        Ok(match texture::asked(spec)? {
+            texture::Asked::Picture { file, channel, inverted } => {
+                let image = pixels::open(&self.existing(file)?.1)?.to_rgba8();
+                texture::Source::Picture { image, channel, inverted }
+            }
+            texture::Asked::Value(value) => texture::Source::Value(value),
+        })
+    }
+
+    fn image_edit(&self, args: &Value, context: &CallContext) -> Result<Outcome, String> {
+        let op = text(args, "op");
+        let (output, full) = self.writable(text(args, "output"))?;
+        if !images::named(&output) {
+            return Err("Name a picture to write (.png, .jpg, .tga).".into());
+        }
+        let size = match (args["width"].as_u64(), args["height"].as_u64(), args["size"].as_u64()) {
+            (Some(w), Some(h), _) => Some((w.clamp(1, 16384) as u32, h.clamp(1, 16384) as u32)),
+            (_, _, Some(s)) => Some((s.clamp(1, 16384) as u32, s.clamp(1, 16384) as u32)),
+            _ => None,
+        };
+        let input = || -> Result<(String, RgbaImage), String> {
+            let (path, from) = self.existing(text(args, "input"))?;
+            Ok((path, pixels::open(&from)?.to_rgba8()))
+        };
+        let (made, did) = match op {
+            "pack" => {
+                let sources = [
+                    self.channel(args, "r", 0.0)?,
+                    self.channel(args, "g", 0.0)?,
+                    self.channel(args, "b", 0.0)?,
+                    self.channel(args, "a", 1.0)?,
+                ];
+                let largest = sources
+                    .iter()
+                    .filter_map(|s| match s {
+                        texture::Source::Picture { image, .. } => Some(image.dimensions()),
+                        texture::Source::Value(_) => None,
+                    })
+                    .max_by_key(|(w, h)| u64::from(*w) * u64::from(*h));
+                let size = size.or(largest).ok_or("Give at least one picture among r, g, b, a, or a `size`.")?;
+                let said = |key: &str| args[key].as_str().map_or_else(|| args[key].to_string(), String::from);
+                let did = format!(
+                    "red from {}, green from {}, blue from {}, alpha from {} (a picture with no channel named gives its brightness; null is 0, and 1 for alpha)",
+                    said("r"),
+                    said("g"),
+                    said("b"),
+                    said("a")
+                );
+                (texture::pack(sources, size), did)
+            }
+            "normal_from_height" => {
+                let (path, image) = input()?;
+                let strength = args["strength"].as_f64().unwrap_or(2.0).clamp(0.05, 50.0) as f32;
+                let normal = texture::normals(&image, strength);
+                (
+                    normal,
+                    format!(
+                        "a normal map of the heights in {path} (white high), strength {strength}, green up as Blender, glTF and Unity read it (for Unreal flip it: op flip_green), made as of a picture that repeats"
+                    ),
+                )
+            }
+            "flip_green" => {
+                let (path, image) = input()?;
+                (
+                    texture::flip_green(&image),
+                    format!("{path} with its green turned over (OpenGL's normal map to DirectX's, or back)"),
+                )
+            }
+            "seamless" => {
+                let (path, image) = input()?;
+                let band = args["band"].as_f64().unwrap_or(0.2).clamp(0.02, 0.5) as f32;
+                (
+                    texture::tiled(&image, band),
+                    format!(
+                        "{path} made to repeat: a band of {:.0}% at its edges faded into the opposite edge (a strong single feature in the band shows twice, as a ghost: look)",
+                        band * 100.0
+                    ),
+                )
+            }
+            "resize" => {
+                let (path, image) = input()?;
+                let sized = texture::sized(&image, size);
+                let how = if size.is_some() { "at the size asked" } else { "at the powers of two nearest its sides" };
+                (sized, format!("{path} ({}x{}) {how}", image.width(), image.height()))
+            }
+            "ball" => {
+                let mut spec =
+                    json!({"output": full, "repeat": args["repeat"].as_f64().unwrap_or(2.0).clamp(0.25, 16.0)});
+                let mut worn = Vec::new();
+                for map in ["base_color", "normal", "roughness", "metallic", "orm", "emission"] {
+                    if let Some(file) = args[map].as_str().filter(|f| !f.is_empty()) {
+                        let (path, from) = self.existing(file)?;
+                        spec[map] = json!(from);
+                        worn.push(format!("{map} {path}"));
+                    }
+                }
+                if worn.is_empty() {
+                    return Err(
+                        "Give the maps to look at: base_color, normal, roughness, metallic, orm, emission.".into()
+                    );
+                }
+                self.back_up(&output);
+                if let Some(folder) = full.parent() {
+                    std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
+                }
+                blender::ball(&spec, self.timeout, &context.interrupt)?;
+                let image = pixels::open(&full)?.to_rgba8();
+                let marker = self.show(&pixels::within(&image, images::LONG_SIDE))?;
+                return Ok(Outcome::done(
+                    format!(
+                        "Wrote {output}: a ball one metre across wearing {}, under studio light.\n{marker}",
+                        worn.join(", ")
+                    ),
+                    ToolView::Summary(format!("Rendered {output}: the material on a ball")),
+                ));
+            }
+            other => {
+                return Err(format!("No op `{other}`: pack, normal_from_height, flip_green, seamless, resize, ball."));
+            }
+        };
+        let replaced = self.replacing(&output);
+        // (With no transparency in it, written without the channel: a texture that has one is imported as cut out.)
+        let opaque = made.pixels().all(|p| p[3] == 255);
+        let made = if opaque {
+            image::DynamicImage::ImageRgba8(made).to_rgb8().into()
+        } else {
+            image::DynamicImage::ImageRgba8(made)
+        };
+        if let Some(folder) = full.parent() {
+            std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
+        }
+        made.save(&full).map_err(|e| format!("{output} was not written: {e}"))?;
+        let info = pixels::info(&made);
+        let made = made.to_rgba8();
+        let marker = self.show(&pixels::within(&made, images::LONG_SIDE))?;
+        Ok(Outcome::done(
+            format!("Wrote {output}: {did}. {replaced}{}\n{marker}", info.told()),
+            ToolView::Summary(format!("Wrote {output} ({op}, {}x{})", info.width, info.height)),
+        ))
+    }
+
+    fn model_convert(&self, args: &Value, context: &CallContext) -> Result<Outcome, String> {
+        let (path, full) = self.existing(text(args, "path"))?;
+        let (output, out_full) = self.writable(text(args, "output"))?;
+        if !blender::is_model(&output) {
+            return Err("Name the model to write: .glb, .gltf, .fbx, .obj, .stl or .blend.".into());
+        }
+        if out_full == full {
+            return Err("Write the converted model beside its source, not over it.".into());
+        }
+        let lods: Vec<f64> = args["lods"].as_array().into_iter().flatten().filter_map(Value::as_f64).collect();
+        if lods.iter().any(|r| !(0.01..1.0).contains(r)) || lods.len() > 5 {
+            return Err(
+                "`lods`: up to five parts of the triangles to keep, each above 0 and below 1 (0.5, 0.25).".into()
+            );
+        }
+        let before = blender::facts(&full, self.timeout, &context.interrupt)?;
+        self.back_up(&output);
+        if let Some(folder) = out_full.parent() {
+            std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
+        }
+        let mut spec = json!({"output": out_full, "lods": lods, "collision": args["collision"] == true,
+            "lightmap_uv": args["lightmap_uv"] == true, "apply_transforms": args["apply_transforms"] == true,
+            "triangulate": args["triangulate"] == true});
+        let made = blender::convert(&full, &mut spec, self.timeout, &context.interrupt)?;
+        let after = blender::facts(&out_full, self.timeout, &context.interrupt)?;
+        let mut told = format!("Wrote {output} from {path}.");
+        // (What a format drops is said by the two measures, not assumed: read back from the file written.)
+        let grown = |a: f64, b: f64| if b.abs() < 1e-9 { 0.0 } else { (a - b).abs() / b.abs() };
+        let off = (0..3).map(|i| grown(after.size[i], before.size[i])).fold(0.0, f64::max);
+        if off > 0.01 {
+            told.push_str(&format!(
+                " ITS SIZE CHANGED: {:.1} x {:.1} x {:.1} mm, the source is {:.1} x {:.1} x {:.1} mm (a unit or an axis lost on the way).",
+                after.size[0] * 1000.0, after.size[1] * 1000.0, after.size[2] * 1000.0,
+                before.size[0] * 1000.0, before.size[1] * 1000.0, before.size[2] * 1000.0
+            ));
+        } else {
+            told.push_str(" Its size is the source's.");
+        }
+        let extra: u64 = made.lods.iter().skip_while(|l| l.name.ends_with("_LOD0")).map(|l| l.triangles).sum::<u64>()
+            + made.collision.iter().map(|c| c.triangles).sum::<u64>();
+        if lods.is_empty() && args["collision"] != true && after.triangles != before.triangles {
+            told.push_str(&format!(" Triangles: {} where the source has {}.", after.triangles, before.triangles));
+        }
+        let (had, has) = (before.materials().len(), after.materials().len());
+        if had != has {
+            told.push_str(&format!(" Materials: {has} where the source has {had}."));
+        }
+        let (had, has) = (before.textures().len(), after.textures().len());
+        if had != has {
+            told.push_str(&format!(" Textures: {has} where the source has {had} (this format does not carry them, or their files are elsewhere)."));
+        }
+        let (had, has) = (before.holds.skeletons.len(), after.holds.skeletons.len());
+        if had != has {
+            told.push_str(&format!(" Skeletons: {has} where the source has {had}."));
+        }
+        let (had, has) = (before.holds.animations.len(), after.holds.animations.len());
+        if had != has {
+            told.push_str(&format!(" Animations: {has} where the source has {had}."));
+        }
+        let listed = |parts: &[blender::Part]| {
+            parts.iter().map(|p| format!("{} {} triangles", p.name, p.triangles)).collect::<Vec<_>>().join(", ")
+        };
+        if !made.lods.is_empty() {
+            told.push_str(&format!("\nLevels of detail, each an object of the file: {}.", listed(&made.lods)));
+        }
+        if !made.collision.is_empty() {
+            told.push_str(&format!(
+                "\nCollision hulls (convex, named as Unreal reads them): {}.",
+                listed(&made.collision)
+            ));
+        }
+        if !made.lightmap_uv.is_empty() {
+            told.push_str(&format!(
+                "\nA second UV set `Lightmap` with nothing overlapping was made for: {}.",
+                made.lightmap_uv.join(", ")
+            ));
+        }
+        if made.applied > 0 {
+            told.push_str(&format!("\nRotation and scale applied on {} object(s).", made.applied));
+        }
+        let copies =
+            if extra > 0 { format!(" ({extra} of its triangles are the copies above)") } else { String::new() };
+        told.push_str(&format!("\nThe file written, measured{copies}:\n{}", after.told()));
+        Ok(Outcome::done(
+            told,
+            ToolView::Summary(format!("Converted {path} to {output}: {} triangles", after.triangles)),
+        ))
+    }
+
     fn image_cutout(&self, args: &Value, context: &CallContext) -> Result<Outcome, String> {
         let (input, from) = self.existing(text(args, "input"))?;
         let (output, full) = self.writable(text(args, "output"))?;
@@ -613,6 +848,28 @@ impl Art {
                 object(json!({"input": s, "output": s}), &["input", "output"]),
             ),
             spec(
+                "image_edit",
+                "Edit picture",
+                Change,
+                "output",
+                "Exact work on a texture's pixels, which a generator would only guess at; nothing is generated. `op`: pack (one picture from channels: `r`, `g`, `b`, `a`, each a picture's brightness `rough.png`, one of its channels `orm.png:g`, either turned over `rough.png:invert`, or a number 0 to 1; e.g. glTF's ORM is r occlusion, g roughness, b metallic; Unity's metallic-smoothness is r metallic, a `rough.png:invert`); normal_from_height (`input` a height picture, white high; `strength`, 2 by default); flip_green (`input` a normal map: OpenGL's to DirectX's or back); seamless (`input` made to repeat without a seam; `band`, the part of each side faded, 0.2 by default); resize (`input` at `size` or `width` and `height`, or with neither at the powers of two nearest its sides); ball (a render of a ball wearing the maps `base_color`, `normal`, `roughness`, `metallic`, `orm`, `emission`, to look at a material before it is put on a model; `repeat`: how many times they go round it). `output`: the picture to write.",
+                object(
+                    json!({"op": {"type": "string", "enum": ["pack", "normal_from_height", "flip_green", "seamless", "resize", "ball"]}, "input": s, "output": s, "r": s, "g": s, "b": s, "a": s, "strength": {"type": "number"}, "band": {"type": "number"}, "size": {"type": "integer"}, "width": {"type": "integer"}, "height": {"type": "integer"}, "base_color": s, "normal": s, "roughness": s, "metallic": s, "orm": s, "emission": s, "repeat": {"type": "number"}}),
+                    &["op", "output"],
+                ),
+            ),
+            spec(
+                "model_convert",
+                "Convert",
+                Execute,
+                "path",
+                "Write a model in another format with Blender (`output`: .glb, .gltf, .fbx, .obj, .stl, .blend), and say what the file written has lost against its source: it is read back and measured (size, triangles, materials, textures, skeletons, animations). On the way, when asked: `lods` (parts of the triangles to keep, e.g. [0.5, 0.25]: each object becomes <name>_LOD0 with lighter copies _LOD1, _LOD2 beside it), `collision` (a convex hull of each object, UCX_<name>_00), `lightmap_uv` (a second UV set with nothing overlapping, for baked light), `apply_transforms` (rotation and scale), `triangulate`. The source is left as it is.",
+                object(
+                    json!({"path": s, "output": s, "lods": {"type": "array", "items": {"type": "number"}}, "collision": {"type": "boolean"}, "lightmap_uv": {"type": "boolean"}, "apply_transforms": {"type": "boolean"}, "triangulate": {"type": "boolean"}}),
+                    &["path", "output"],
+                ),
+            ),
+            spec(
                 "model_bake",
                 "Bake",
                 Execute,
@@ -679,6 +936,8 @@ impl Art {
             "blender" => self.blender(args, context),
             "image_generate" => self.image_generate(args, context),
             "image_cutout" => self.image_cutout(args, context),
+            "image_edit" => self.image_edit(args, context),
+            "model_convert" => self.model_convert(args, context),
             "model_bake" => self.model_bake(args, context),
             "model_render" => self.model_render(args, context),
             "unity_check" => self.unity_check(args),
@@ -753,6 +1012,41 @@ mod tests {
         assert!(same > 99.9 && (92.0..99.5).contains(&light) && worse < 85.0, "{same} {light} {worse}");
         let alone = call(&mut art, "model_facts", &json!({"path": "ball.glb"}));
         assert!(alone.ok && !alone.for_model.contains("outline"), "{}", alone.for_model);
+    }
+
+    #[test]
+    fn a_texture_s_channels_are_packed_and_its_sides_made_powers_of_two_without_a_generator() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        pixels::save(&RgbaImage::from_pixel(100, 60, Rgba([51, 51, 51, 255])), &root.join("rough.png")).unwrap();
+        let mut art = art(&root);
+        let packed = call(
+            &mut art,
+            "image_edit",
+            &json!({"op": "pack", "output": "maps/mask.png", "r": "0.5", "a": "rough.png:invert", "size": 8}),
+        );
+        assert!(packed.ok, "{}", packed.for_model);
+        let written = pixels::open(&root.join("maps/mask.png")).unwrap().to_rgba8();
+        assert_eq!((written.dimensions(), *written.get_pixel(3, 3)), ((8, 8), Rgba([128, 0, 0, 204])));
+        let sized = call(&mut art, "image_edit", &json!({"op": "resize", "input": "rough.png", "output": "rough.png"}));
+        assert!(
+            sized.ok && sized.for_model.contains("128x64 px, powers of two; no transparency"),
+            "{}",
+            sized.for_model
+        );
+        // (Written over: the picture as it was can be put back.)
+        assert!(call(&mut art, "asset_restore", &json!({"path": "rough.png"})).ok);
+        assert_eq!(pixels::open(&root.join("rough.png")).unwrap().width(), 100);
+        for (bad, said) in [
+            (json!({"op": "blur", "output": "a.png"}), "No op `blur`"),
+            (json!({"op": "pack", "output": "a.png"}), "at least one picture"),
+            (json!({"op": "pack", "output": "a.png", "r": "gone.png"}), "No file gone.png"),
+            (json!({"op": "resize", "input": "rough.png", "output": "locked/a.png"}), "protected"),
+            (json!({"op": "resize", "input": "rough.png", "output": "a.txt"}), "Name a picture"),
+        ] {
+            let failed = call(&mut art, "image_edit", &bad);
+            assert!(!failed.ok && failed.for_model.contains(said), "{}", failed.for_model);
+        }
     }
 
     #[test]

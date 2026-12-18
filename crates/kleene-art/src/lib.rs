@@ -8,6 +8,7 @@ pub mod generate;
 pub mod gltf;
 pub mod pixels;
 pub mod serve;
+pub mod texture;
 pub mod tool;
 pub mod tools;
 pub mod unity;
