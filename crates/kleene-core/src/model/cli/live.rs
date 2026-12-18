@@ -283,10 +283,14 @@ impl CliModel {
                 session.pending.push((id, held));
                 quiet = Some(Instant::now());
             }
-            if quiet.is_some_and(|at| at.elapsed() >= BATCH_QUIET) {
-                break false;
-            }
-            match session.lines.recv_timeout(POLL) {
+            // (Claude Code and Cursor's agent make their calls one at a time, each after the result of the one before:
+            // the call held is the whole of the batch, and waiting for another was 0.4s lost at every step. Codex
+            // makes several at once. What the agent has said up to here is read first, with no wait.)
+            let ready = match session.cli {
+                Cli::Codex => quiet.is_some_and(|at| at.elapsed() >= BATCH_QUIET),
+                Cli::Claude | Cli::Cursor => !calls.is_empty(),
+            };
+            match session.lines.recv_timeout(if ready { Duration::ZERO } else { POLL }) {
                 Ok(line) => {
                     let Ok(event) = serde_json::from_str::<Value>(&line) else { continue };
                     // (Its calls are the ones the server holds; its account of them is not read twice.)
@@ -312,6 +316,7 @@ impl CliModel {
                         quiet = quiet.map(|_| Instant::now());
                     }
                 }
+                Err(mpsc::RecvTimeoutError::Timeout) if ready => break false,
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
                     let _ = session.child.wait();
