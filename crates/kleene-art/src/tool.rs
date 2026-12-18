@@ -3,7 +3,7 @@
 //! file put back as it was. The work itself is in this crate.
 
 use crate::tools::{CallContext, Effect, Outcome, ToolSpec, ToolView};
-use crate::{blender, generate, gltf, pixels, texture, unity, video};
+use crate::{blender, generate, gltf, pixels, rules, texture, unity, video};
 use image::RgbaImage;
 use kleene_core::model::images;
 use kleene_core::paths::{contained, glob_match};
@@ -505,6 +505,61 @@ impl Art {
         ))
     }
 
+    fn asset_check(&self, args: &Value, context: &CallContext) -> Result<Outcome, String> {
+        let given = rules::load(&self.root, None)?;
+        let under = args["folder"].as_str().filter(|f| !f.is_empty());
+        if let Some(folder) = under {
+            contained(&self.root, folder)?;
+        }
+        let report = rules::check(&self.root, &given, under, self.timeout, &context.interrupt)?;
+        let summary = format!(
+            "Checked {} asset(s): {}",
+            report.files.len(),
+            if report.passes() {
+                "all keep to the rules".to_string()
+            } else {
+                format!("{} break them", report.files.iter().filter(|f| !f.broken.is_empty()).count())
+            }
+        );
+        Ok(Outcome::done(
+            format!("The project's assets against its rules ({}):\n{}", rules::FILE, report.told()),
+            ToolView::Summary(summary),
+        ))
+    }
+
+    fn model_generate(&self, args: &Value, context: &CallContext) -> Result<Outcome, String> {
+        let prompt = text(args, "prompt").trim();
+        let mut inputs = Vec::new();
+        for input in args["inputs"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+            inputs.push(self.existing(input)?.1);
+        }
+        if prompt.is_empty() && inputs.is_empty() {
+            return Err("Say what the model is of, or give pictures of it.".into());
+        }
+        let (output, full) = self.writable(text(args, "output"))?;
+        if !output.to_ascii_lowercase().ends_with(".glb") {
+            return Err(
+                "A generated model is written as a .glb: name one (model_convert writes it in another format after)."
+                    .into(),
+            );
+        }
+        let replaced = self.replacing(&output);
+        generate::model(prompt, &inputs, &full, GENERATING, &context.interrupt)?;
+        // (Whatever the command wrote, measured and looked at as any other model: a file Blender cannot read is no model.)
+        let facts = blender::facts(&full, self.timeout, &context.interrupt)
+            .map_err(|e| format!("The generator wrote {output}, which Blender could not read as a model: {e}"))?;
+        let seen =
+            blender::views(&full, &["front", "right", "top", "corner"], None, 512, self.timeout, &context.interrupt)?;
+        let marker = self.show(&pixels::grid(&seen, 2, 1568))?;
+        Ok(Outcome::done(
+            format!(
+                "Wrote {output}. {replaced}A generated model is whatever the generator made of the words: its size is seldom the real one, its triangles are many and uneven, its unwrap is in small pieces. Measure it against what was asked, and scale, lighten (guide `optimize`) and bake it before it is used.\n{}\nFrom the front, the right, the top and a corner:\n{marker}",
+                facts.told()
+            ),
+            ToolView::Summary(format!("Generated {output}: {} triangles", facts.triangles)),
+        ))
+    }
+
     /// One channel of a packed picture, read as [`texture::asked`] says.
     fn channel(&self, args: &Value, key: &str, default: f32) -> Result<texture::Source, String> {
         let Some(spec) = args[key].as_str().filter(|s| !s.trim().is_empty()) else {
@@ -848,6 +903,22 @@ impl Art {
                 object(json!({"input": s, "output": s}), &["input", "output"]),
             ),
             spec(
+                "asset_check",
+                "Check assets",
+                Observe,
+                "folder",
+                "Check every asset the project's rules name (.kleene/art.json) against them, and list the files that break one: a triangle budget, materials, bones, texels a metre, a texture's size and powers of two, a name's shape, closed surfaces, UVs, applied transforms, size. `folder`: only the files under it. With no rules file it says what one holds: write it when the person gives the project's budgets. The same check runs in a build as `kleene art check`.",
+                object(json!({"folder": s}), &[]),
+            ),
+            spec(
+                "model_generate",
+                "Generate model",
+                Execute,
+                "output",
+                "Make a 3D model from words, or from pictures of the thing (`inputs`), with the person's own generator command (settings `tools.modelgen`); it fails and says so when none is set. `output`: the .glb to write. It is measured and shown to you as it comes: a generated mesh is a start to scale, lighten and bake, not a finished asset. Takes minutes.",
+                object(json!({"prompt": s, "output": s, "inputs": list}), &["output"]),
+            ),
+            spec(
                 "image_edit",
                 "Edit picture",
                 Change,
@@ -937,6 +1008,8 @@ impl Art {
             "image_generate" => self.image_generate(args, context),
             "image_cutout" => self.image_cutout(args, context),
             "image_edit" => self.image_edit(args, context),
+            "model_generate" => self.model_generate(args, context),
+            "asset_check" => self.asset_check(args, context),
             "model_convert" => self.model_convert(args, context),
             "model_bake" => self.model_bake(args, context),
             "model_render" => self.model_render(args, context),

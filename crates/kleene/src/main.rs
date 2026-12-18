@@ -175,11 +175,12 @@ enum Action {
         /// The first message
         message: String,
     },
-    /// The artist's tools (Blender, pictures, Unity), served over MCP
-    #[command(help_template = SUB_TEMPLATE, override_usage = "kleene art [mcp]")]
+    /// The artist's tools (Blender, pictures, Unity) served over MCP, or the project's assets checked for a build
+    #[command(help_template = SUB_TEMPLATE, override_usage = "kleene art [mcp|check]")]
     Art {
-        /// Serve the tools over MCP
-        #[arg(default_value = "mcp", value_parser = ["mcp"], value_name = "mcp", hide_possible_values = true)]
+        /// `mcp`: serve the tools over MCP. `check`: measure every asset the rules of .kleene/art.json name,
+        /// list those that break one, and fail when any does
+        #[arg(default_value = "mcp", value_parser = ["mcp", "check"], value_name = "mcp|check", hide_possible_values = true)]
         what: String,
     },
     /// Your browser as kleene's tools: install the extension, or serve it over MCP
@@ -381,7 +382,20 @@ fn art_command(what: &str, choices: &settings::Choices) -> Result<ExitCode> {
             kleene_art::serve::configure(&settings::files(&choices.root));
             kleene_art::serve::serve(&choices.root, std::io::stdin().lock(), std::io::stdout().lock())?;
         }
-        other => anyhow::bail!("`kleene art {other}`: it is `kleene art mcp`"),
+        // (For a build: it fails when a file breaks a rule, and says which.)
+        "check" => {
+            kleene_art::serve::configure(&settings::files(&choices.root));
+            let go = kleene_core::Interrupt::default();
+            let rules = kleene_art::rules::load(&choices.root, None).map_err(anyhow::Error::msg)?;
+            let wait = std::time::Duration::from_secs(600);
+            let report =
+                kleene_art::rules::check(&choices.root, &rules, None, wait, &go).map_err(anyhow::Error::msg)?;
+            println!("{}", report.told());
+            if !report.passes() {
+                return Ok(ExitCode::FAILURE);
+            }
+        }
+        other => anyhow::bail!("`kleene art {other}`: it is `kleene art mcp` or `kleene art check`"),
     }
     Ok(ExitCode::SUCCESS)
 }

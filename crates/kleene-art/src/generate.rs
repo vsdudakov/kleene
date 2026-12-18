@@ -7,6 +7,11 @@
 //! run through the shell with
 //! `KLEENE_PROMPT`, `KLEENE_OUTPUT` (a PNG to write) and `KLEENE_INPUTS`
 //! (the pictures to change, one path a line) in its environment.
+//!
+//! A 3D model from words or pictures ([`model`]) is made by a command of the
+//! person's alone (`KLEENE_MODELGEN`, else `tools.modelgen`), run the same
+//! way with a .glb to write as `KLEENE_OUTPUT`: no generator of models comes
+//! with a login the person already has.
 
 use kleene_core::Interrupt;
 use kleene_core::process;
@@ -23,6 +28,53 @@ pub fn configure(command: Option<String>) {
     if let Ok(mut named) = NAMED.write() {
         *named = command;
     }
+}
+
+static MODELS: std::sync::RwLock<Option<String>> = std::sync::RwLock::new(None);
+
+/// Names the person's own command that generates a 3D model, from the settings (`tools.modelgen`).
+pub fn configure_models(command: Option<String>) {
+    if let Ok(mut named) = MODELS.write() {
+        *named = command;
+    }
+}
+
+/// Makes the 3D model `prompt` asks for at `output` (a .glb), from the pictures `inputs` when it is made of them.
+pub fn model(
+    prompt: &str,
+    inputs: &[PathBuf],
+    output: &Path,
+    timeout: Duration,
+    interrupt: &Interrupt,
+) -> Result<(), String> {
+    let command = std::env::var_os("KLEENE_MODELGEN")
+        .filter(|c| !c.is_empty())
+        .or_else(|| MODELS.read().ok().and_then(|named| named.clone()).map(Into::into))
+        .ok_or(
+            "No generator of 3D models is set: name a command of yours in settings.json (`tools.modelgen`) or in \
+             KLEENE_MODELGEN. It is run through the shell with KLEENE_PROMPT, KLEENE_INPUTS (pictures, one path a \
+             line) and KLEENE_OUTPUT (the .glb to write) in its environment. Until then, build the model in Blender.",
+        )?;
+    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let made = dir.path().join("out.glb");
+    let mut cmd = std::process::Command::new("sh");
+    let listed: Vec<String> = inputs.iter().map(|p| p.display().to_string()).collect();
+    cmd.arg("-c").arg(command).current_dir(dir.path());
+    cmd.env("KLEENE_PROMPT", prompt).env("KLEENE_OUTPUT", &made).env("KLEENE_INPUTS", listed.join("\n"));
+    let out = process::run(cmd, timeout, interrupt).map_err(|e| format!("the generator command did not start: {e}"))?;
+    if out.ended == process::Ended::TimedOut {
+        return Err(format!("the model was not made in {} s.", timeout.as_secs()));
+    }
+    if !out.success() {
+        return Err(format!("the generator command failed ({}): {}", out.status(), tail(&out.text)));
+    }
+    if !made.is_file() {
+        return Err(format!("the generator command wrote no model at $KLEENE_OUTPUT: {}", tail(&out.text)));
+    }
+    if let Some(folder) = output.parent() {
+        std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
+    }
+    std::fs::copy(&made, output).map(|_| ()).map_err(|e| e.to_string())
 }
 
 fn own_command() -> Option<std::ffi::OsString> {
@@ -189,6 +241,33 @@ mod tests {
         let failed = picture("a door", &[source], &out, Duration::from_secs(20), &go).unwrap_err();
         unsafe { std::env::remove_var("KLEENE_IMAGEGEN") };
         assert!(failed.starts_with("the generator command failed"), "{failed}");
+    }
+
+    #[test]
+    fn a_command_of_the_person_s_makes_the_model_and_with_none_it_is_said_how_to_name_one() {
+        // (One test: the variable is the process's.)
+        let tmp = tempfile::tempdir().unwrap();
+        let photo = tmp.path().join("chair.png");
+        std::fs::write(&photo, "a picture").unwrap();
+        let out = tmp.path().join("deep/chair.glb");
+        let go = Interrupt::default();
+        let none = model("a chair", &[], &out, Duration::from_secs(20), &go).unwrap_err();
+        assert!(none.contains("tools.modelgen") && none.contains("KLEENE_OUTPUT"), "{none}");
+        // SAFETY: no other test of this crate reads or sets this variable.
+        unsafe {
+            std::env::set_var(
+                "KLEENE_MODELGEN",
+                "test \"$KLEENE_PROMPT\" = 'a chair' && cp \"$KLEENE_INPUTS\" \"$KLEENE_OUTPUT\"",
+            );
+        };
+        model("a chair", std::slice::from_ref(&photo), &out, Duration::from_secs(20), &go).unwrap();
+        assert_eq!(std::fs::read_to_string(&out).unwrap(), "a picture");
+        let failed = model("a table", std::slice::from_ref(&photo), &out, Duration::from_secs(20), &go).unwrap_err();
+        unsafe { std::env::set_var("KLEENE_MODELGEN", "true") };
+        let nothing = model("a chair", &[photo], &out, Duration::from_secs(20), &go).unwrap_err();
+        unsafe { std::env::remove_var("KLEENE_MODELGEN") };
+        assert!(failed.starts_with("the generator command failed"), "{failed}");
+        assert!(nothing.starts_with("the generator command wrote no model"), "{nothing}");
     }
 
     #[test]

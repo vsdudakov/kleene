@@ -13,7 +13,7 @@ use std::time::Duration;
 /// Blender builds and renders in minutes where a command answers in seconds.
 const BLENDER: Duration = Duration::from_secs(600);
 
-/// Where the programs the tools run are, from the settings files' `tools` (`blender`, `imagegen`, `unity`);
+/// Where the programs the tools run are, from the settings files' `tools` (`blender`, `imagegen`, `modelgen`, `unity`);
 /// each is found on PATH when left out.
 pub fn configure(settings_files: &[PathBuf]) {
     let mut tools = Value::Null;
@@ -30,6 +30,7 @@ pub fn configure(settings_files: &[PathBuf]) {
     let tool = |name: &str| tools[name].as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from);
     crate::blender::configure(tool("blender").map(PathBuf::from));
     crate::generate::configure(tool("imagegen"));
+    crate::generate::configure_models(tool("modelgen"));
     crate::unity::configure(tool("unity").map(PathBuf::from));
 }
 
