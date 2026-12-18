@@ -127,6 +127,12 @@ kleene's own servers are this same program:
 - `kleene art mcp` (`crates/kleene-art`): an artist's tools: Blender run, models measured,
   shown, baked and rendered, pictures generated or cut out, Unity projects read and run. The agent measures and
   looks at what it made before it says the work is done. [An artist's work →](guides/artist.md)
+  Its code lies by the program each part is done with: `blender/` (a Blender run without its window, its scripts,
+  and `live.rs`, the bridge into the Blender a person has open), `unity/`, `godot/`, `pictures/`, `models/`. A
+  program is known by one of two interfaces (`product.rs`): an `Engine` (a project read as files, the engine run
+  without its window) or an `Editor` (an open program with kleene's bridge in it); the tools `<engine>_check`,
+  `<engine>_run`, `<editor>_look` and `<editor>_live` are made from them in `tools/`, so another engine or editor
+  is one more implementation.
 
 ## What is kept
 

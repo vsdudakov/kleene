@@ -387,10 +387,10 @@ fn art_command(what: &str, choices: &settings::Choices) -> Result<ExitCode> {
         "check" => {
             kleene_art::serve::configure(&settings::files(&choices.root));
             let go = kleene_core::Interrupt::default();
-            let rules = kleene_art::rules::load(&choices.root, None).map_err(anyhow::Error::msg)?;
+            let rules = kleene_art::models::rules::load(&choices.root, None).map_err(anyhow::Error::msg)?;
             let wait = std::time::Duration::from_secs(600);
             let report =
-                kleene_art::rules::check(&choices.root, &rules, None, wait, &go).map_err(anyhow::Error::msg)?;
+                kleene_art::models::rules::check(&choices.root, &rules, None, wait, &go).map_err(anyhow::Error::msg)?;
             println!("{}", report.told());
             if !report.passes() {
                 return Ok(ExitCode::FAILURE);
@@ -400,14 +400,11 @@ fn art_command(what: &str, choices: &settings::Choices) -> Result<ExitCode> {
         "install" => {
             kleene_art::serve::configure(&settings::files(&choices.root));
             let go = kleene_core::Interrupt::default();
-            let folder =
-                kleene_art::live::install(std::time::Duration::from_secs(120), &go).map_err(anyhow::Error::msg)?;
-            println!("kleene's bridge is among your Blender add-ons and turned on: {folder}");
-            println!("Start Blender again (a Blender already open gets it at its next start).");
-            println!("Then kleene sees the Blender you have open: its scene, your selection and the viewport,");
-            println!("and works in the file you are in. Only your own kleene is answered: the add-on and kleene");
-            println!("prove one secret to each other, kept beside the add-on and in your settings folder.");
-            println!("To take it away: Blender > Preferences > Add-ons > kleene bridge > Uninstall.");
+            let editor = kleene_art::product::editor("blender").map_err(anyhow::Error::msg)?;
+            let wait = std::time::Duration::from_secs(120);
+            for said in editor.install(&choices.root, wait, &go).map_err(anyhow::Error::msg)? {
+                println!("{said}");
+            }
         }
         other => anyhow::bail!("`kleene art {other}`: it is `kleene art mcp`, `check` or `install`"),
     }

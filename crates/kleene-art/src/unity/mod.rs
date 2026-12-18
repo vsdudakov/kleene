@@ -41,6 +41,71 @@ pub fn program() -> Result<PathBuf, String> {
     })
 }
 
+const ABOUT_CHECK: &str = "Read a Unity project as files, without running Unity: assets with no .meta, .meta files of assets that are gone, a GUID two assets have, and scenes, prefabs and materials that name an asset nothing has (with what it was for and what is seen of it: a missing material or shader shows pink, a missing texture untextured, a missing mesh not at all) or by an object it cannot have. `project`: its folder (the one holding Assets), `.` by default.";
+const ABOUT_RUN: &str = "Run Unity on the project without its window: it imports and compiles, calls `method` when one is given (a static C# method `Class.Method` of an editor script, e.g. a build or an import you wrote), and quits. Its error lines fail the call. `args`: more arguments for Unity's command line. Needs Unity installed; minutes on a large project.";
+
+/// Unity as an engine kleene knows: its project read as files, and Unity run on it without its window.
+pub struct Unity;
+
+impl crate::product::Engine for Unity {
+    fn name(&self) -> &'static str {
+        "unity"
+    }
+
+    fn title(&self) -> &'static str {
+        "Unity"
+    }
+
+    fn locate(&self, program: Option<PathBuf>) {
+        configure(program);
+    }
+
+    fn is_project(&self, dir: &Path) -> bool {
+        is_project(dir)
+    }
+
+    fn check(&self, project: &Path) -> Result<crate::product::Checked, String> {
+        let found = check(project)?;
+        Ok(crate::product::Checked { passes: found.passes(), told: found.told() })
+    }
+
+    fn entry(&self) -> &'static str {
+        "method"
+    }
+
+    fn run(
+        &self,
+        project: &Path,
+        entry: Option<&str>,
+        args: &[String],
+        timeout: Duration,
+        interrupt: &Interrupt,
+    ) -> Result<String, String> {
+        run(project, entry, args, timeout, interrupt)
+    }
+
+    fn about_check(&self) -> &'static str {
+        ABOUT_CHECK
+    }
+
+    fn about_run(&self) -> &'static str {
+        ABOUT_RUN
+    }
+
+    fn guide(&self) -> &'static str {
+        include_str!("../../guides/unity.md")
+    }
+
+    fn guide_is_of(&self) -> &'static str {
+        "a Unity project: materials, a texture's import, prefabs, scenes"
+    }
+
+    fn also(&self) -> &'static str {
+        "\n\nThis is a Unity project: before you change a file under `Assets/`, read the guide `unity` too. It gives \
+         what a `.meta` and a `.mat` hold (a normal map's import type among it)."
+    }
+}
+
 /// Whether `dir` is a Unity project.
 pub fn is_project(dir: &Path) -> bool {
     dir.join("Assets").is_dir() && dir.join("ProjectSettings").is_dir()

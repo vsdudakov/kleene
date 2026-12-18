@@ -196,7 +196,7 @@ mod tests {
         assert!(normal.get_pixel(5, 8)[0] < 100, "left of the ridge faces -X: {:?}", normal.get_pixel(5, 8));
         assert!(normal.get_pixel(10, 8)[0] > 155, "right of it faces +X: {:?}", normal.get_pixel(10, 8));
         assert_eq!(*normal.get_pixel(1, 8), Rgba([128, 128, 255, 255]));
-        assert!(crate::pixels::normals_sound(&normal) > 0.99);
+        assert!(crate::pictures::pixels::normals_sound(&normal) > 0.99);
         // (A step across: lit from above in OpenGL's green, and the other way once flipped.)
         let step = RgbaImage::from_fn(16, 16, |_, y| {
             let v = if (6..10).contains(&y) { 255 } else { 0 };
@@ -211,11 +211,11 @@ mod tests {
     fn a_picture_is_made_to_repeat_and_its_sides_powers_of_two() {
         // (Dark at the left running to light at the right: a seam where it repeats.)
         let ramp = RgbaImage::from_fn(64, 64, |x, y| Rgba([(x * 4) as u8, (y * 4) as u8, 90, 255]));
-        let before = crate::pixels::info(&image::DynamicImage::ImageRgba8(ramp.clone()));
+        let before = crate::pictures::pixels::info(&image::DynamicImage::ImageRgba8(ramp.clone()));
         assert!(!before.seamless(), "{}", before.told());
         let made = tiled(&ramp, 0.25);
         assert_eq!(made.dimensions(), (64, 64));
-        let after = crate::pixels::info(&image::DynamicImage::ImageRgba8(made));
+        let after = crate::pictures::pixels::info(&image::DynamicImage::ImageRgba8(made));
         assert!(after.seamless(), "{}", after.told());
         assert_eq!(
             [power_of_two(1000), power_of_two(1500), power_of_two(3), power_of_two(2048)],

@@ -44,6 +44,68 @@ pub fn program() -> Result<PathBuf, String> {
         })
 }
 
+/// Godot as an engine kleene knows: its project read as files, and Godot run on it without its window.
+pub struct Godot;
+
+impl crate::product::Engine for Godot {
+    fn name(&self) -> &'static str {
+        "godot"
+    }
+
+    fn title(&self) -> &'static str {
+        "Godot"
+    }
+
+    fn locate(&self, program: Option<PathBuf>) {
+        configure(program);
+    }
+
+    fn is_project(&self, dir: &Path) -> bool {
+        is_project(dir)
+    }
+
+    fn check(&self, project: &Path) -> Result<crate::product::Checked, String> {
+        let found = check(project)?;
+        Ok(crate::product::Checked { passes: found.passes(), told: found.told() })
+    }
+
+    fn entry(&self) -> &'static str {
+        "script"
+    }
+
+    fn run(
+        &self,
+        project: &Path,
+        entry: Option<&str>,
+        args: &[String],
+        timeout: Duration,
+        interrupt: &Interrupt,
+    ) -> Result<String, String> {
+        run(project, entry, args, timeout, interrupt)
+    }
+
+    fn about_check(&self) -> &'static str {
+        "Read a Godot project as files, without running Godot: scenes, resources and scripts that name a path (res://…) nothing is at, with the file that names it; .import files of assets that are gone; assets not imported yet; and whether the scene the game starts in is there. `project`: its folder (with project.godot), the project's root when left out."
+    }
+
+    fn about_run(&self) -> &'static str {
+        "Run Godot on the project without its window. With no `script` it imports every asset and quits; with one (a script of the project that extends SceneTree, does its work in _init() and calls quit()) it runs that. Its error lines are the failure. Godot must be installed (`tools.godot` names it)."
+    }
+
+    fn guide(&self) -> &'static str {
+        include_str!("../../guides/godot.md")
+    }
+
+    fn guide_is_of(&self) -> &'static str {
+        "a Godot project: scenes, resources, imports"
+    }
+
+    fn also(&self) -> &'static str {
+        "\n\nThis is a Godot project: before you change a scene, a resource or a script of it, read the guide \
+         `godot` too. It gives how its files name each other and how an asset is imported."
+    }
+}
+
 /// Whether `dir` is a Godot project.
 pub fn is_project(dir: &Path) -> bool {
     dir.join("project.godot").is_file()

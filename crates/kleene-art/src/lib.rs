@@ -1,18 +1,22 @@
-//! An artist's work, served to kleene's agent as MCP tools (`kleene art mcp`): Blender run and its models
-//! measured, shown, baked and rendered ([`blender`]); pictures generated or cut out ([`generate`]); Unity
-//! projects read and run ([`unity`]). The work a model does as well by a script, on pictures, and checking it
-//! against what was asked, is left to the model.
+//! An artist's work, served to kleene's agent as MCP tools (`kleene art mcp`), by the program each part of it is
+//! done with:
+//!
+//! - [`blender`]: models measured, shown, baked, rendered and converted by a Blender run without its window, and
+//!   the Blender a person has open seen and worked in ([`blender::live`]);
+//! - [`unity`], [`godot`]: a game engine's project read as files, and the engine run without its window;
+//! - [`pictures`]: pixels measured and changed exactly, pictures generated or cut out, a video's frames;
+//! - [`models`]: what is read of a model file without a program, and a project's rules for its assets;
+//! - [`product`]: the two interfaces a program is known by, an engine's and an open editor's, each implemented
+//!   in the program's own folder;
+//! - [`tools`]: the tools themselves, as the agent is told of them; [`serve`]: the MCP server.
+//!
+//! The work a model does as well by a script, and checking it against what was asked, is left to the model.
 
 pub mod blender;
-pub mod generate;
-pub mod gltf;
 pub mod godot;
-pub mod live;
-pub mod pixels;
-pub mod rules;
+pub mod models;
+pub mod pictures;
+pub mod product;
 pub mod serve;
-pub mod texture;
-pub mod tool;
 pub mod tools;
 pub mod unity;
-pub mod video;

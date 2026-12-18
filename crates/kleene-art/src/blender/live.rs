@@ -1,8 +1,10 @@
 //! The Blender a person has open, seen and worked in by their kleene: the scene, the selection and the viewport
 //! as they are on the screen, and Python run in the file being worked on. A bridge add-on in that Blender
 //! (`blender/bridge.py`, put there by `kleene art install`) listens on the loopback; the two prove one secret to
-//! each other before anything is asked (ADR 0022), as kleene and its browser extension do.
+//! each other before anything is asked (ADR 0022), as kleene and its browser extension do. [`Blender`] is this
+//! as the [`Editor`] the tools are made from.
 
+use crate::product::{Editor, Ran, Seen};
 use kleene_core::Interrupt;
 use kleene_core::proof::{mac, random, same, token};
 use serde_json::{Value, json};
@@ -12,8 +14,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// The add-on, as written among the person's Blender add-ons.
-pub const BRIDGE: &str = include_str!("blender/bridge.py");
-const INSTALL: &str = include_str!("blender/install.py");
+pub const BRIDGE: &str = include_str!("scripts/bridge.py");
+const INSTALL: &str = include_str!("scripts/install.py");
 /// One for each Blender open with the add-on.
 pub const PORTS: std::ops::Range<u16> = 18770..18780;
 /// The version of the bridge this kleene speaks with.
@@ -162,6 +164,73 @@ pub fn chosen(file: Option<&str>) -> Result<(Open, String), String> {
             found.len(),
             found.iter().map(|open| file_of(&open.state)).collect::<Vec<_>>().join("; ")
         )),
+    }
+}
+
+/// Blender as an editor kleene has a bridge for.
+pub struct Blender;
+
+/// What the bridge answered, as a failure of the tool.
+fn refused(why: Refused) -> String {
+    match why {
+        Refused::Failed(why) => format!("Blender: {why}"),
+        _ => "The open Blender stopped answering (it is busy, or was closed).".to_string(),
+    }
+}
+
+fn seen(state: &Value) -> Seen {
+    Seen { told: told(state), on: state["active"].as_str().unwrap_or("nothing active").to_string() }
+}
+
+impl Editor for Blender {
+    fn name(&self) -> &'static str {
+        "blender"
+    }
+
+    fn title(&self) -> &'static str {
+        "Blender"
+    }
+
+    fn install(&self, _project: &Path, timeout: Duration, interrupt: &Interrupt) -> Result<Vec<String>, String> {
+        let folder = install(timeout, interrupt)?;
+        Ok(vec![
+            format!("kleene's bridge is among your Blender add-ons and turned on: {folder}"),
+            "Start Blender again (a Blender already open gets it at its next start).".into(),
+            "Then kleene sees the Blender you have open: its scene, your selection and the viewport,".into(),
+            "and works in the file you are in. Only your own kleene is answered: the add-on and kleene".into(),
+            "prove one secret to each other, kept beside the add-on and in your settings folder.".into(),
+            "To take it away: Blender > Preferences > Add-ons > kleene bridge > Uninstall.".into(),
+        ])
+    }
+
+    fn chooser(&self) -> &'static str {
+        "file"
+    }
+
+    fn look(&self, which: Option<&str>, shot: &Path) -> Result<Seen, String> {
+        let (open, secret) = chosen(which)?;
+        let request = json!({"op": "look", "path": shot});
+        let answer = ask(open.port, &secret, &request, Duration::from_secs(60)).map_err(refused)?;
+        Ok(seen(&answer["state"]))
+    }
+
+    fn run(&self, which: Option<&str>, code: &str, shot: &Path, wait: Duration) -> Result<Ran, String> {
+        let (open, secret) = chosen(which)?;
+        let request = json!({"op": "run", "code": code, "path": shot});
+        let answer = ask(open.port, &secret, &request, wait).map_err(refused)?;
+        Ok(Ran {
+            said: answer["said"].as_str().unwrap_or_default().to_string(),
+            error: answer["error"].as_str().map(String::from),
+            seen: seen(&answer["state"]),
+        })
+    }
+
+    fn about_look(&self) -> &'static str {
+        "Look into the Blender the person has open (it needs kleene's bridge add-on there: `kleene art install`): the file, the mode, the active object and what is selected, every object with its size and place, and the viewport as they see it now, as a picture. Use it when they speak of what is on their screen (\"this\", \"the selected one\", \"what I have open\"). `file`: which Blender, by the end of its file's path, when several are open."
+    }
+
+    fn about_live(&self) -> &'static str {
+        "Run Python (bpy) in the Blender the person has open, in the file they are working on, and see the viewport after: `code` runs on Blender's main thread with a 3D viewport as its context, so operators work as from its own console; `bpy.context` is theirs (selection, mode, active object). What it changes is one undo step of theirs. Nothing is saved unless the code saves. Keep it short: Blender's window waits while it runs. For work that needs no open window (a batch, a bake, an export of a file) use `blender` instead."
     }
 }
 

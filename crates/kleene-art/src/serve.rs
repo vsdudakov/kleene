@@ -2,8 +2,7 @@
 //! kleene's agent to use as `art__<tool>`. A tool that only looks is said to be read-only, so the gate lets it
 //! run where it would ask before a command.
 
-use crate::tool::Art;
-use crate::tools::{CallContext, Effect};
+use crate::tools::{Art, CallContext, Effect};
 use kleene_core::Interrupt;
 use serde_json::{Value, json};
 use std::io::Write;
@@ -29,10 +28,11 @@ pub fn configure(settings_files: &[PathBuf]) {
     }
     let tool = |name: &str| tools[name].as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from);
     crate::blender::configure(tool("blender").map(PathBuf::from));
-    crate::generate::configure(tool("imagegen"));
-    crate::generate::configure_models(tool("modelgen"));
-    crate::unity::configure(tool("unity").map(PathBuf::from));
-    crate::godot::configure(tool("godot").map(PathBuf::from));
+    crate::pictures::generate::configure(tool("imagegen"));
+    crate::pictures::generate::configure_models(tool("modelgen"));
+    for engine in crate::product::engines() {
+        engine.locate(tool(engine.name()).map(PathBuf::from));
+    }
 }
 
 /// Answers MCP requests from `input` on `output` until `input` ends, for the project at `root`.

@@ -274,7 +274,8 @@ mod tests {
             r#"{"rules": [{"files": "Assets/*.png", "name": "T_*", "max_texture": 64, "power_of_two": true}]}"#,
         )
         .unwrap();
-        let picture = |path: &str, w, h| crate::pixels::save(&image::RgbaImage::new(w, h), &root.join(path)).unwrap();
+        let picture =
+            |path: &str, w, h| crate::pictures::pixels::save(&image::RgbaImage::new(w, h), &root.join(path)).unwrap();
         picture("Assets/T_wall.png", 64, 32);
         picture("Assets/Props/T_big.png", 128, 100);
         picture("Assets/Props/door.png", 16, 16);
