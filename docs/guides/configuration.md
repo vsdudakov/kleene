@@ -63,6 +63,7 @@ they are named.
 | Agents of your own | `<project>/.kleene/agents/<name>.md`, then `.claude/agents/`, `~/.config/kleene/agents/`, `~/.claude/agents/` |
 | Flows | `<project>/.kleene/flows/<name>.toml`, then `~/.config/kleene/flows/` |
 | Folders you trust | `~/.config/kleene/trusted.json` |
+| Who is signed in to Cursor | `~/.config/kleene/cursor-agent.json`: what Cursor's agent wrote of your sign-in, given to its next run so it starts 2.5 s sooner; nothing else of its settings |
 | Memory | `~/.config/kleene/memory/` (yours), `<project>/.kleene/memory/` (the project's) |
 | Project state | `<project>/.kleene/`: sessions, memory, worktrees, pictures shown to the model, the artist's tools' kept versions of files |
 | kleene's own MCP servers | on unless `KLEENE_NO_ART=1`, `KLEENE_NO_BROWSER=1` |

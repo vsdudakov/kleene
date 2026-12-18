@@ -224,6 +224,7 @@ impl CliModel {
                 cmd.args(["-p", "--output-format", "stream-json", "--approve-mcps", "--trust"]);
                 cmd.args(["--allowed-tools", "mcp_tool_call"]);
                 cmd.env("CURSOR_CONFIG_DIR", dir);
+                cursor_seed(dir);
                 if let Some(model) = &self.model {
                     cmd.args(["--model", model]);
                 }
@@ -381,6 +382,56 @@ fn cursor_servers(dir: &std::path::Path, port: u16) -> std::io::Result<()> {
     std::fs::create_dir_all(dir.join(".cursor"))?;
     let servers = json!({"mcpServers": {SERVER: {"url": stub::url(port)}}});
     std::fs::write(dir.join(".cursor").join("mcp.json"), servers.to_string())
+}
+
+/// Where kleene keeps what Cursor's agent knows of the sign-in, between its runs: in the person's own folder of
+/// kleene (`~/.config/kleene`, or the one `KLEENE_CONFIG_DIR` names).
+fn cursor_known() -> Option<std::path::PathBuf> {
+    let folder = match std::env::var_os("KLEENE_CONFIG_DIR").filter(|dir| !dir.is_empty()) {
+        Some(dir) => std::path::PathBuf::from(dir),
+        None => std::path::PathBuf::from(crate::home()?).join(".config/kleene"),
+    };
+    Some(folder.join("cursor-agent.json"))
+}
+
+/// Gives Cursor's agent, in its empty folder `dir`, who is signed in as it wrote it in a run before: with nothing
+/// there it asks its server first, 2.5s of every turn. That alone: its other settings (the model it chose last) are
+/// not carried from one run to the next.
+fn cursor_seed(dir: &std::path::Path) {
+    if let Some(known) = cursor_known() {
+        seed_from(dir, &known);
+    }
+}
+
+fn seed_from(dir: &std::path::Path, known: &std::path::Path) {
+    if let Ok(known) = std::fs::read(known) {
+        let _ = std::fs::write(dir.join("cli-config.json"), known);
+    }
+}
+
+/// Keeps, of what Cursor's agent wrote in `dir`, who is signed in, for [`cursor_seed`]. (Written whole and moved
+/// into place: another kleene reads the one before or this one.)
+pub(super) fn cursor_keep(dir: &std::path::Path) {
+    if let Some(known) = cursor_known() {
+        keep_in(dir, &known);
+    }
+}
+
+fn keep_in(dir: &std::path::Path, known: &std::path::Path) {
+    let written = std::fs::read(dir.join("cli-config.json")).ok();
+    let Some(config) = written.and_then(|text| serde_json::from_slice::<Value>(&text).ok()) else { return };
+    let Some(who) = config.get("authInfo").filter(|who| who.is_object()) else { return };
+    let text = json!({ "authInfo": who }).to_string();
+    if std::fs::read(known).is_ok_and(|kept| kept == text.as_bytes()) {
+        return;
+    }
+    let Some(folder) = known.parent() else { return };
+    let moved =
+        std::fs::create_dir_all(folder).and_then(|()| tempfile::NamedTempFile::new_in(folder)).and_then(|file| {
+            std::fs::write(file.path(), &text)?;
+            file.persist(known).map(drop).map_err(|e| e.error)
+        });
+    let _ = moved;
 }
 
 /// The step's functions as MCP tools.
@@ -547,6 +598,9 @@ impl Model for CliModel {
         };
         crate::process::kill_group(group, &mut child);
         let _ = writer.join();
+        if self.cli == Cli::Cursor {
+            cursor_keep(dir.path());
+        }
         let interrupted = outcome?;
         let mut reply = reading.reply();
         match (self.cli, request.schema) {

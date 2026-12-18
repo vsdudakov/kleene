@@ -18,8 +18,6 @@ use std::process::Child;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
-/// Calls made together come within this of each other; after it, the batch is the reply.
-const BATCH_QUIET: Duration = Duration::from_millis(400);
 const POLL: Duration = Duration::from_millis(25);
 /// Sessions kept at once (a request's agents, a background agent's own): the oldest is let go.
 const MOST: usize = 4;
@@ -43,7 +41,7 @@ pub(super) struct Session {
     lines: mpsc::Receiver<String>,
     calls: mpsc::Receiver<stub::Held>,
     _stub: stub::Stub,
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
     said: Arc<Mutex<String>>,
     /// The tools it was offered, as they were offered.
     tools: String,
@@ -65,6 +63,9 @@ pub(super) struct Session {
 impl Drop for Session {
     fn drop(&mut self) {
         crate::process::kill_group(self.group, &mut self.child);
+        if self.cli == Cli::Cursor {
+            super::cursor_keep(self.dir.path());
+        }
     }
 }
 
@@ -251,7 +252,7 @@ impl CliModel {
             lines,
             calls,
             _stub: stub,
-            _dir: dir,
+            dir,
             said,
             tools: offered,
             pending: Vec::new(),
@@ -270,7 +271,6 @@ impl CliModel {
         let mut claude = ClaudeTurn::default();
         let mut cursor = Cursor::default();
         let mut calls: Vec<ToolCall> = Vec::new();
-        let mut quiet: Option<Instant> = None;
         let ended = loop {
             if interrupt.is_raised() {
                 return Ok(Reply { interrupted: true, ..Reply::default() });
@@ -281,15 +281,12 @@ impl CliModel {
                 on(&Delta::Tool(held.name.clone()));
                 calls.push(ToolCall { id: id.clone(), name: held.name.clone(), arguments: held.arguments.to_string() });
                 session.pending.push((id, held));
-                quiet = Some(Instant::now());
             }
-            // (Claude Code and Cursor's agent make their calls one at a time, each after the result of the one before:
-            // the call held is the whole of the batch, and waiting for another was 0.4s lost at every step. Codex
-            // makes several at once. What the agent has said up to here is read first, with no wait.)
-            let ready = match session.cli {
-                Cli::Codex => quiet.is_some_and(|at| at.elapsed() >= BATCH_QUIET),
-                Cli::Claude | Cli::Cursor => !calls.is_empty(),
-            };
+            // (Each of the agents makes its calls to a server one at a time, the next after the result of the one
+            // before: the call held is the whole of the batch, and waiting for another was 0.4s lost at every step.
+            // Were one to make two at once, the second would be the next step's. What the agent has said up to here
+            // is read first, with no wait.)
+            let ready = !calls.is_empty();
             match session.lines.recv_timeout(if ready { Duration::ZERO } else { POLL }) {
                 Ok(line) => {
                     let Ok(event) = serde_json::from_str::<Value>(&line) else { continue };
@@ -311,9 +308,6 @@ impl CliModel {
                         Ok(true) => break true,
                         Ok(false) => {}
                         Err(e) => return Err(e),
-                    }
-                    if event["item"]["type"] == "mcp_tool_call" || event["type"] == "tool_call" {
-                        quiet = quiet.map(|_| Instant::now());
                     }
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) if ready => break false,

@@ -625,3 +625,26 @@ fn a_list_given_as_the_form_of_an_answer_is_put_in_an_object_for_codex_and_taken
     assert_eq!(schema["additionalProperties"], false);
     assert_eq!(codex_answer(r#"{"answer": ["src/a.rs", "src/b.rs"]}"#), r#"["src/a.rs","src/b.rs"]"#);
 }
+
+#[test]
+fn cursor_s_agent_is_given_who_is_signed_in_from_its_run_before_and_nothing_else_of_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (first, second, known) =
+        (tmp.path().join("first"), tmp.path().join("second"), tmp.path().join("kept/who.json"));
+    std::fs::create_dir_all(&first).unwrap();
+    std::fs::create_dir_all(&second).unwrap();
+    super::seed_from(&second, &known);
+    assert!(!second.join("cli-config.json").exists(), "nothing kept yet: its folder stays empty");
+    let wrote = json!({"authInfo": {"userId": 7}, "model": {"modelId": "the one chosen last"}});
+    std::fs::write(first.join("cli-config.json"), wrote.to_string()).unwrap();
+    super::keep_in(&first, &known);
+    super::seed_from(&second, &known);
+    let given: Value = serde_json::from_slice(&std::fs::read(second.join("cli-config.json")).unwrap()).unwrap();
+    assert_eq!(given, json!({"authInfo": {"userId": 7}}), "the model of one run is not the next one's");
+    // (What is not its settings, or names no one, leaves what is kept as it was.)
+    std::fs::write(first.join("cli-config.json"), "{ not json").unwrap();
+    super::keep_in(&first, &known);
+    std::fs::write(first.join("cli-config.json"), "{}").unwrap();
+    super::keep_in(&first, &known);
+    assert_eq!(std::fs::read_to_string(&known).unwrap(), json!({"authInfo": {"userId": 7}}).to_string());
+}
