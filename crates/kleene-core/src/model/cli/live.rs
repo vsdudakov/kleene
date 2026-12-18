@@ -57,6 +57,9 @@ pub(super) struct Session {
     /// Tokens counted for its replies so far; its own count, at the end of its turn, is the whole.
     counted: Usage,
     used: Instant,
+    /// Among the processes stopped when kleene ends: a session kept between two calls, or left by a turn that was
+    /// stopped, is in a group of its own and would go on without kleene.
+    _at_work: crate::process::AtWork,
 }
 
 impl Drop for Session {
@@ -257,6 +260,7 @@ impl CliModel {
             owed,
             counted: Usage::default(),
             used: Instant::now(),
+            _at_work: crate::process::AtWork::new(group),
         })
     }
 

@@ -86,13 +86,24 @@ impl Tool for Shell {
             (Ok((Some(out), _)), _) => out,
             (Ok((None, running)), Some(background)) => {
                 let said = running.said();
+                let for_message = waiting.as_ref().is_some_and(Waiting::for_message);
                 let id = background.keep(&self.spec().title(args), running, watch);
                 let so_far = if said.trim().is_empty() { "nothing yet" } else { said.trim_end() };
-                return Outcome::done(
+                let why = if for_message {
+                    format!(
+                        "The person wrote while this command ran, and their message comes first: the command runs \
+                         on in the background, with no time limit, as number {id} (`stop_agent` stops it). Answer the \
+                         message; `agent_result` with the number and `wait` true gives the command's end when you \
+                         need it."
+                    )
+                } else {
                     format!(
                         "The person sent this command to the background: it runs on, with no time limit, as number \
-                         {id} (`stop_agent` stops it). {GO_ON}\nIts output so far:\n{so_far}"
-                    ),
+                         {id} (`stop_agent` stops it). {GO_ON}"
+                    )
+                };
+                return Outcome::done(
+                    format!("{why}\nIts output so far:\n{so_far}"),
                     View::Summary(format!("Runs on in the background as {id} — ↓ to see it")),
                 );
             }
@@ -201,6 +212,8 @@ fn read_all(paths: &[String], place: &Place) -> Outcome {
         for_model.push('\n');
         lines.push(path.clone());
     }
+    // (Two models took the numbers for something wrong with the files, and read them again to be sure.)
+    for_model.push_str("(Shown as `read` shows a file: the numbers before `|` are its lines', not in the file.)\n");
     Outcome { ok, refused: false, for_model, view: View::Lines(lines) }
 }
 

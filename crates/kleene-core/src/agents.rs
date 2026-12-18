@@ -464,6 +464,13 @@ impl Tool for AgentResult {
         let sent = || waiting.as_ref().is_some_and(Waiting::sent);
         let word = self.0.registry().agents.get(&id).map_or("Agent", Entry::word);
         match self.0.result(id, wait, longest, &|| place.interrupt.is_raised() || sent()) {
+            None if sent() && waiting.as_ref().is_some_and(Waiting::for_message) => Outcome::done(
+                format!(
+                    "{word} {id} is still working. The person wrote meanwhile, and their message comes first: answer \
+                     it, then wait for {id} again when you need its result."
+                ),
+                View::Summary(format!("{word} {id} works on in the background")),
+            ),
             None if sent() => Outcome::done(
                 format!("{word} {id} is still working: the person wants you not to wait for it. {GO_ON}"),
                 View::Summary(format!("{word} {id} works on in the background")),

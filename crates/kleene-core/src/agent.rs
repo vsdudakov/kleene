@@ -221,6 +221,9 @@ impl Agent {
             turn.stumbled = false;
             let mut message_first = false;
             for (i, call) in reply.tool_calls.iter().enumerate() {
+                // (Written while the reply came, or while the call before this one ran: no call is begun before it
+                // is read.)
+                message_first |= self.place.background.as_ref().is_some_and(Background::message_first);
                 // (Stopped by the person or by the gate: the calls after it in the same reply are not run.)
                 let content = if gate.stop.is_some() || self.place.interrupt.is_raised() {
                     "Not run: the turn stopped before it.".to_string()
@@ -238,7 +241,6 @@ impl Agent {
                         .then_some(0),
                     _ => turn.listed.map(|calls| calls + 1),
                 };
-                message_first |= self.place.background.as_ref().is_some_and(Background::message_first);
                 conversation.push_tool(&call.id, &content);
             }
             if turn.listed.is_some_and(|calls| calls >= LIST_STALE) {

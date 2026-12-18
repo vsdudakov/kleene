@@ -1,7 +1,8 @@
 //! The live area: redrawn in place, while finished output is kept above it.
 //!
 //! On the screen (the default), the terminal's alternate screen is drawn with ratatui: the output is a history
-//! kept here and scrolled here, and the live area sits on the bottom rows. Inline, the live area follows right
+//! kept here and scrolled here, and the live area sits on the bottom rows. What the history shows in short (a
+//! command's long output, a long diff, the reasoning) a click opens in full, and closes again ([`Fold`]). Inline, the live area follows right
 //! after the output, and finished output goes into the normal scrollback.
 
 use crate::render;
@@ -30,14 +31,15 @@ pub struct Live {
 struct Screen {
     terminal: Terminal<CrosstermBackend<io::Stdout>>,
     /// The output so far, as it was printed.
-    history: Vec<Line>,
-    /// `history` broken into rows of `wrapped_at` columns.
+    history: History,
+    /// `history` broken into rows of `wrapped_at` columns, and the line of the history each row is of.
     rows: Vec<Line>,
+    row_line: Vec<usize>,
     wrapped_at: u16,
     /// How many rows up from the end the history is scrolled.
     scroll: usize,
     /// The histories of the agents that are not shown, by their id.
-    others: HashMap<u32, Vec<Line>>,
+    others: HashMap<u32, History>,
     /// The screen's row the live area begins at, as last drawn.
     top: u16,
     /// The next draw paints every cell again.
@@ -46,6 +48,56 @@ struct Screen {
     selection: Option<((usize, usize), (usize, usize))>,
     /// The left button is down on the history.
     selecting: bool,
+}
+
+/// An agent's output: its lines, and which of them a click opens or closes.
+#[derive(Default)]
+struct History {
+    lines: Vec<Line>,
+    /// In the order of the lines.
+    folds: Vec<Fold>,
+}
+
+/// Lines of the history shown in short or in full: `len` lines from `at`, and the other form of them.
+struct Fold {
+    at: usize,
+    len: usize,
+    other: Vec<Line>,
+}
+
+impl History {
+    /// The last lines, from `back` before the end and `len` of them, have `other` for their other form.
+    fn fold(&mut self, back: usize, len: usize, other: Vec<Line>) {
+        if let Some(at) = self.lines.len().checked_sub(back).filter(|_| len > 0 && len <= back) {
+            self.folds.push(Fold { at, len, other });
+        }
+    }
+
+    /// Shows the other form of the fold line `line` is of: the fold's first line; none when it is of no fold.
+    fn toggle(&mut self, line: usize) -> Option<usize> {
+        let k = self.folds.iter().position(|f| (f.at..f.at + f.len).contains(&line))?;
+        let fold = &mut self.folds[k];
+        let other = std::mem::take(&mut fold.other);
+        let (was, now) = (fold.len, other.len());
+        fold.other = self.lines.splice(fold.at..fold.at + was, other).collect();
+        fold.len = now;
+        let first = fold.at;
+        for later in &mut self.folds[k + 1..] {
+            later.at = later.at + now - was;
+        }
+        Some(first)
+    }
+}
+
+/// `lines`, the first of them line `from` of the history, as rows of `columns`, and the line each row is of.
+fn wrapped(lines: &[Line], from: usize, columns: u16) -> (Vec<Line>, Vec<usize>) {
+    let (mut rows, mut of) = (Vec::new(), Vec::new());
+    for (i, line) in lines.iter().enumerate() {
+        let wrapped = render::wrap(std::slice::from_ref(line), usize::from(columns));
+        of.extend(std::iter::repeat_n(from + i, wrapped.len()));
+        rows.extend(wrapped);
+    }
+    (rows, of)
 }
 
 /// What the live area shows: rows no wider than the terminal, and where the cursor goes.
@@ -92,8 +144,9 @@ impl Live {
         let terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
         let screen = Screen {
             terminal,
-            history: Vec::new(),
+            history: History::default(),
             rows: Vec::new(),
+            row_line: Vec::new(),
             wrapped_at: 0,
             scroll: 0,
             others: HashMap::new(),
@@ -125,8 +178,46 @@ impl Live {
     /// view is built from its transcript.
     pub fn keep(&mut self, id: u32, lines: &[Line]) {
         if let Some(history) = self.screen.as_mut().and_then(|s| s.others.get_mut(&id)) {
-            history.extend_from_slice(lines);
+            history.lines.extend_from_slice(lines);
         }
+    }
+
+    /// Lines just kept — of agent `id`, or with none of the agent shown — are shown in short: `len` of them, from
+    /// `back` before the end, and `full` is what a click on them opens.
+    pub fn fold(&mut self, id: Option<u32>, back: usize, len: usize, full: Vec<Line>) {
+        let Some(s) = &mut self.screen else { return };
+        let history = match id {
+            Some(id) => s.others.get_mut(&id),
+            None => Some(&mut s.history),
+        };
+        if let Some(history) = history {
+            history.fold(back, len, full);
+        }
+    }
+
+    /// The left button is down on the history, with nothing selected yet.
+    pub fn pressed(&self) -> bool {
+        self.screen.as_ref().is_some_and(|s| s.selecting && s.range().is_none())
+    }
+
+    /// A click on the row the button went down on: what it shows in short is opened, or closed again. The rows
+    /// above it stay where they are; the end of the history is still followed when what was opened leaves its
+    /// first row in sight, and that row is never left above the screen. False when there is nothing there to open.
+    pub fn toggle(&mut self) -> bool {
+        let Some(s) = &mut self.screen else { return false };
+        let Some(((row, _), _)) = s.selection.take() else { return false };
+        let Some(first) = s.row_line.get(row).and_then(|line| s.history.toggle(*line)) else { return false };
+        let (before, followed, shown) = (s.rows.len(), s.scroll == 0, usize::from(s.top));
+        (s.rows, s.row_line) = wrapped(&s.history.lines, 0, s.wrapped_at);
+        let first = s.row_line.iter().position(|line| *line == first).unwrap_or(0);
+        let last_page = s.rows.len().saturating_sub(shown);
+        s.scroll = (s.scroll + s.rows.len()).saturating_sub(before);
+        if (followed && first >= last_page) || s.rows.len() <= shown {
+            s.scroll = 0;
+        }
+        // (The first row shown is `rows.len() - scroll - shown`.)
+        s.scroll = s.scroll.min(last_page).max(last_page.saturating_sub(first));
+        true
     }
 
     /// Shows the history of agent `to` instead of that of agent `from`; false when there was none yet (it is empty).
@@ -137,6 +228,7 @@ impl Live {
         let had = s.others.contains_key(&to);
         s.history = s.others.remove(&to).unwrap_or_default();
         s.rows.clear();
+        s.row_line.clear();
         s.wrapped_at = 0;
         s.scroll = 0;
         s.selection = None;
@@ -229,13 +321,15 @@ impl Live {
     /// Keeps `lines` above the live area (inline: prints them into the scrollback), then draws the frame.
     pub fn print_above(&mut self, out: &mut impl Write, lines: &[Line], frame: &Frame) -> io::Result<()> {
         if let Some(s) = &mut self.screen {
-            s.history.extend_from_slice(lines);
+            let from = s.history.lines.len();
+            s.history.lines.extend_from_slice(lines);
             if s.wrapped_at == size().0 {
-                let rows = render::wrap(lines, usize::from(s.wrapped_at));
+                let (rows, of) = wrapped(lines, from, s.wrapped_at);
                 if s.scroll > 0 {
                     s.scroll += rows.len();
                 }
                 s.rows.extend(rows);
+                s.row_line.extend(of);
             }
             return s.draw(frame);
         }
@@ -312,7 +406,7 @@ impl Screen {
         }
         let area = self.terminal.size()?;
         if self.wrapped_at != area.width {
-            self.rows = render::wrap(&self.history, usize::from(area.width));
+            (self.rows, self.row_line) = wrapped(&self.history.lines, 0, area.width);
             self.wrapped_at = area.width;
             self.selection = None;
             self.selecting = false;
@@ -405,4 +499,35 @@ fn row(line: &Line) -> ratatui::text::Line<'_> {
 
 fn size() -> (u16, u16) {
     terminal::size().unwrap_or((80, 24))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lines(texts: &[&str]) -> Vec<Line> {
+        texts.iter().map(|text| Line::plain(*text)).collect()
+    }
+
+    fn texts(history: &History) -> Vec<String> {
+        history.lines.iter().map(Line::text).collect()
+    }
+
+    #[test]
+    fn a_click_opens_what_is_shown_in_short_and_closes_it_again() {
+        let mut history = History { lines: lines(&["said", "tool", "… +2 lines"]), folds: Vec::new() };
+        history.fold(2, 2, lines(&["tool", "one", "two", "three"]));
+        history.lines.extend(lines(&["then", "diff", "… +1 line"]));
+        history.fold(2, 2, lines(&["diff", "a", "b"]));
+        assert!(history.toggle(0).is_none() && history.toggle(3).is_none(), "no fold there");
+        assert_eq!(history.toggle(2), Some(1));
+        assert_eq!(texts(&history), ["said", "tool", "one", "two", "three", "then", "diff", "… +1 line"]);
+        // (The one after it is where it is now.)
+        assert_eq!(history.toggle(7), Some(6));
+        assert_eq!(texts(&history)[5..], ["then", "diff", "a", "b"]);
+        assert_eq!(history.toggle(4), Some(1));
+        assert_eq!(texts(&history), ["said", "tool", "… +2 lines", "then", "diff", "a", "b"]);
+        let (rows, of) = wrapped(&lines(&["one two three four", "five"]), 10, 12);
+        assert_eq!((rows.len(), of), (3, vec![10, 10, 11]));
+    }
 }

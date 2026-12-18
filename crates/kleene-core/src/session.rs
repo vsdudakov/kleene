@@ -38,12 +38,14 @@ pub fn spawn(setup: Setup) -> Handle {
         sent_now: AtomicBool::new(false),
         kinds: crate::subagents::load(&setup.agent_dirs),
         busy: AtomicBool::new(false),
+        background: std::sync::OnceLock::new(),
     });
     let (work, queue) = mpsc::channel::<Command>();
     let frontend: Arc<dyn Frontend> = Arc::clone(&channel) as Arc<dyn Frontend>;
     let chat = Chat::new(setup, frontend);
     let interrupt = chat.interrupt();
     let (agents, background) = (chat.agents().clone(), chat.background());
+    let _ = channel.background.set(chat.background());
     let worker = Arc::clone(&channel);
     std::thread::spawn(move || run(chat, &worker, &queue));
     std::thread::spawn(move || {
@@ -102,6 +104,12 @@ pub fn spawn(setup: Setup) -> Handle {
                     let mut said = channel.said.lock().unwrap_or_else(PoisonError::into_inner);
                     if channel.busy.load(Ordering::SeqCst) {
                         said.push(text);
+                        // (Read first, as in Claude Code: a command the turn waits on runs on in the background, and
+                        // the person has their answer at once, not when the command ends. Then it is on its way to
+                        // be read, as if sent now: Ctrl+X Ctrl+S after it finds no call, and would stop the turn.)
+                        if background.message() {
+                            channel.sent_now.store(true, Ordering::SeqCst);
+                        }
                     } else {
                         channel.busy.store(true, Ordering::SeqCst);
                         // (Sent as the turn before it ended: the frontend may hold it for one that waits.)
@@ -225,6 +233,9 @@ struct Channel {
     kinds: Vec<crate::subagents::Subagent>,
     /// A turn works, or is about to.
     busy: AtomicBool,
+    /// Where a call of the turn's waits: told of a message typed meanwhile, and that none waits to be read any more.
+    /// Both under `said`'s lock, as the message itself is kept and read.
+    background: std::sync::OnceLock<crate::background::Background>,
 }
 
 impl Channel {
@@ -272,6 +283,9 @@ impl Channel {
     /// What `said` (held under its lock) had: nothing is sent now any more.
     fn emptied(&self, said: &mut Vec<String>) -> Vec<String> {
         self.sent_now.store(false, Ordering::SeqCst);
+        if let Some(background) = self.background.get() {
+            background.no_message();
+        }
         std::mem::take(said)
     }
 
@@ -366,6 +380,7 @@ mod tests {
             sent_now: AtomicBool::new(false),
             kinds: Vec::new(),
             busy: AtomicBool::new(false),
+            background: std::sync::OnceLock::new(),
         };
         (Arc::new(channel), events)
     }

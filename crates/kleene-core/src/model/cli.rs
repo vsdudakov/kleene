@@ -401,7 +401,8 @@ fn mcp_tools(tools: &Value) -> Vec<Value> {
         .collect()
 }
 
-/// A directory with nothing in it for the agent to stand in.
+/// A directory with nothing in it for the agent to stand in. (Not in kleene's scratch folder: an agent reads the
+/// instructions and settings of the folders above its own, and a command may leave an `AGENTS.md` or a `.git` there.)
 fn nowhere() -> std::io::Result<tempfile::TempDir> {
     tempfile::Builder::new().prefix("kleene-model-").tempdir()
 }
@@ -477,6 +478,8 @@ impl Model for CliModel {
             .spawn()
             .map_err(|e| self.missing(&e))?;
         let group = child.id();
+        // (In a group of its own, it would outlive a kleene that ends while it answers.)
+        let _at_work = crate::process::AtWork::new(group);
         let input = match self.cli {
             Cli::Claude => claude_input(&pieces, &pictures),
             Cli::Codex => pieces.join("\n\n"),

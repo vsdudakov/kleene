@@ -985,6 +985,42 @@ mod tests {
     }
 
     #[test]
+    fn a_message_typed_while_a_command_runs_sends_it_to_the_background_and_is_read_first() {
+        let tmp = tempfile::tempdir().unwrap();
+        let both = vec![
+            call("shell", &json!({"command": "touch up; sleep 600"})),
+            call("write", &json!({"path": "late.txt", "content": "x"})),
+        ];
+        let replies = vec![Reply { tool_calls: both, ..Reply::default() }];
+        let mut chat = chat(tmp.path(), Script { replies: Mutex::new(replies), gate: None });
+        let (background, over) = (chat.background(), Arc::new(std::sync::atomic::AtomicBool::new(false)));
+        let (ended, up) = (Arc::clone(&over), tmp.path().join("up"));
+        let typed = std::thread::spawn(move || {
+            // (Typed once the command runs.)
+            while !up.exists() {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            while !background.message() && !ended.load(std::sync::atomic::Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        });
+        chat.say("run it");
+        over.store(true, std::sync::atomic::Ordering::SeqCst);
+        typed.join().unwrap();
+        let told: Vec<&str> = chat
+            .conversation
+            .messages()
+            .iter()
+            .filter(|m| m["role"] == "tool")
+            .map(|m| m["content"].as_str().unwrap())
+            .collect();
+        assert!(told[0].contains("their message comes first") && told[0].contains("as number 1"), "{told:?}");
+        assert!(told[1].starts_with("Not run: the person wrote meanwhile"), "{told:?}");
+        assert!(!tmp.path().join("late.txt").exists());
+        chat.agents().stop_all();
+    }
+
+    #[test]
     fn with_a_message_to_read_first_the_calls_after_the_one_sent_away_are_not_run() {
         let tmp = tempfile::tempdir().unwrap();
         let both = vec![

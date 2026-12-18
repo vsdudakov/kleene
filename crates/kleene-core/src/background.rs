@@ -6,8 +6,10 @@
 //!                                     - an agent waited for works on, as it did.
 //! ```
 //!
-//! With a message of the person's to be read first (Ctrl+X Ctrl+S), the calls after it in the same reply are not run
-//! ([`Background::message_first`]).
+//! A message the person types while the turn works is read first, as in Claude Code ([`Background::message`]): what
+//! the call at work waits on goes to the background by itself, and the calls after it in the same reply are not run
+//! ([`Background::message_first`]), so that the answer to the message is the next thing the person sees, not the
+//! end of a long command.
 
 use crate::agents::Agents;
 use crate::events::{Event, Status, Stop, TurnResult};
@@ -46,6 +48,11 @@ impl Waiting<'_> {
     pub fn sent(&self) -> bool {
         self.0.call().sent
     }
+
+    /// It went there for a message of the person's to be read, not because they wanted it there.
+    pub fn for_message(&self) -> bool {
+        self.0.call().message_first
+    }
 }
 
 impl Drop for Waiting<'_> {
@@ -69,10 +76,10 @@ impl Background {
         self.call.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// A call begins to wait.
+    /// A call begins to wait. (With a message not read yet, it waits no longer than it takes to see that.)
     pub fn wait(&self) -> Waiting<'_> {
         let mut call = self.call();
-        (call.waits, call.sent) = (true, false);
+        (call.waits, call.sent) = (true, call.message_first);
         drop(call);
         Waiting(self)
     }
@@ -86,6 +93,25 @@ impl Background {
             call.message_first |= message_first;
         }
         call.waits
+    }
+
+    /// The person wrote while the turn works: their message is read before anything else is done. What the call at
+    /// work waits on goes to the background, and so would what a call begins to wait on before the message is read:
+    /// whether a call waited.
+    pub fn message(&self) -> bool {
+        let mut call = self.call();
+        call.message_first = true;
+        call.sent |= call.waits;
+        call.waits
+    }
+
+    /// The message was read, or taken back: nothing is to be read first, and a call that was to make way for it and
+    /// has not yet waits on.
+    pub fn no_message(&self) {
+        let mut call = self.call();
+        if std::mem::take(&mut call.message_first) {
+            call.sent = false;
+        }
     }
 
     /// Whether the person's message comes before the calls left of this reply; asked once.

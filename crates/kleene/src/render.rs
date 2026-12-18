@@ -10,6 +10,8 @@ use kleene_core::tools::{Diff, View};
 
 const RESULT_LINES: usize = 4;
 const DIFF_LINES: usize = 16;
+/// The most lines of a result or a diff opened by a click.
+const OPEN_LINES: usize = 2000;
 const RESULT_MARK: &str = "  ⎿  ";
 const UNDER: &str = "     ";
 
@@ -19,6 +21,8 @@ pub struct Options {
     pub reasoning: bool,
     /// Keys can change what is shown (the interactive UI).
     pub interactive: bool,
+    /// A click opens what is shown in short (the UI's own screen): said where something is left out.
+    pub folds: bool,
 }
 
 /// The lines an event leaves in the scrollback; most events leave none.
@@ -29,7 +33,9 @@ pub fn event(event: &Event, options: Options) -> Vec<Line> {
         // (Dictated words that were no request: nothing to show but that.)
         Event::Answer { text } if crate::voice::talk::is_aside(text) => note(Tone::Info, "Not a request: left alone."),
         Event::Answer { text } => answer(&shown(&crate::voice::talk::without_aside(text))),
-        Event::ToolFinished { title, ok, view } => tool(title, *ok, view),
+        // (The task list is shown above the input, as it is now: not again in the conversation at each change.)
+        Event::ToolFinished { ok: true, view: View::Checklist(_), .. } if options.interactive => Vec::new(),
+        Event::ToolFinished { title, ok, view } => tool(title, *ok, view, shown_lines(options)),
         Event::Note { tone, text } => note(*tone, text),
         // (What a background agent was told. The person's own messages the interface prints as they were typed.)
         Event::Heard { text } => user(text),
@@ -38,7 +44,10 @@ pub fn event(event: &Event, options: Options) -> Vec<Line> {
         Event::TurnFinished { result } => finished(result),
         // (A background agent's: its finished tools and its end, under its number.)
         Event::Agent { agent, event } => match event.as_ref() {
-            Event::ToolFinished { title, ok, view } => tool(&format!("{agent} · {title}"), *ok, view),
+            Event::ToolFinished { ok: true, view: View::Checklist(_), .. } if options.interactive => Vec::new(),
+            Event::ToolFinished { title, ok, view } => {
+                tool(&format!("{agent} · {title}"), *ok, view, shown_lines(options))
+            }
             Event::TurnFinished { result } => {
                 let word = if result.status == Status::Done { "finished" } else { "stopped" };
                 note(Tone::Info, &format!("Agent {agent} {word}."))
@@ -46,6 +55,43 @@ pub fn event(event: &Event, options: Options) -> Vec<Line> {
             _ => Vec::new(),
         },
         _ => Vec::new(),
+    }
+}
+
+/// How many lines of a result and of a diff are shown, and what is said of the rest.
+#[derive(Clone, Copy)]
+pub struct Shown {
+    result: usize,
+    diff: usize,
+    more: &'static str,
+}
+
+/// In short, as the conversation shows a result.
+fn shown_lines(options: Options) -> Shown {
+    let more = if options.folds { " · click to expand" } else { "" };
+    Shown { result: RESULT_LINES, diff: DIFF_LINES, more }
+}
+
+/// The event in full, where [`event`] shows it in short: what a click on it opens.
+pub fn unfolded(event: &Event, options: Options) -> Option<Vec<Line>> {
+    let open = Shown { result: OPEN_LINES, diff: OPEN_LINES, more: "" };
+    let longer = |view: &View| match view {
+        View::Lines(all) => all.iter().filter(|l| !l.trim().is_empty()).count() > RESULT_LINES,
+        View::Diff(diff) => diff.added.len() + diff.removed.len() > DIFF_LINES,
+        View::Summary(_) | View::Checklist(_) => false,
+    };
+    match event {
+        Event::Thought { text, seconds } if !options.reasoning => {
+            Some(thought(text, *seconds, Options { reasoning: true, ..options }))
+        }
+        Event::ToolFinished { title, ok, view } if longer(view) => Some(tool(title, *ok, view, open)),
+        Event::Agent { agent, event } => match event.as_ref() {
+            Event::ToolFinished { title, ok, view } if longer(view) => {
+                Some(tool(&format!("{agent} · {title}"), *ok, view, open))
+            }
+            _ => None,
+        },
+        _ => None,
     }
 }
 
@@ -71,7 +117,11 @@ pub fn user(text: &str) -> Vec<Line> {
 
 fn thought(text: &str, seconds: f64, options: Options) -> Vec<Line> {
     if !options.reasoning {
-        let hint = if options.interactive { " (ctrl+r to show latest reasoning)" } else { "" };
+        let hint = match (options.interactive, options.folds) {
+            (true, true) => " (click to expand)",
+            (true, false) => " (ctrl+o to show latest reasoning)",
+            (false, _) => "",
+        };
         return vec![Line::styled(format!("∴ Thought for {seconds:.0}s{hint}"), style::dim()), Line::default()];
     }
     let mut lines = vec![Line::styled("∴ Thinking…", style::dim())];
@@ -104,14 +154,18 @@ pub fn tool_header(title: &str, color: Color) -> Line {
     line
 }
 
-fn tool(title: &str, ok: bool, view: &View) -> Vec<Line> {
+fn tool(title: &str, ok: bool, view: &View, shown: Shown) -> Vec<Line> {
     let mut lines = vec![tool_header(title, if ok { style::success() } else { style::error() })];
-    lines.extend(view_lines(view, ok));
+    lines.extend(view_shown(view, ok, shown));
     lines.push(Line::default());
     lines
 }
 
 pub fn view_lines(view: &View, ok: bool) -> Vec<Line> {
+    view_shown(view, ok, shown_lines(Options::default()))
+}
+
+fn view_shown(view: &View, ok: bool, most: Shown) -> Vec<Line> {
     let tone = if ok { style::dim() } else { style::fg(style::error()) };
     match view {
         View::Summary(s) => vec![result_line(RESULT_MARK, s, tone)],
@@ -119,19 +173,20 @@ pub fn view_lines(view: &View, ok: bool) -> Vec<Line> {
             let shown: Vec<&String> = all.iter().filter(|l| !l.trim().is_empty()).collect();
             let mut lines: Vec<Line> = shown
                 .iter()
-                .take(RESULT_LINES)
+                .take(most.result)
                 .enumerate()
                 .map(|(i, l)| result_line(if i == 0 { RESULT_MARK } else { UNDER }, l, tone))
                 .collect();
             if lines.is_empty() {
                 lines.push(result_line(RESULT_MARK, "(no output)", style::dim()));
             }
-            if shown.len() > RESULT_LINES {
-                lines.push(result_line(UNDER, &format!("… +{} lines", shown.len() - RESULT_LINES), style::dim()));
+            if shown.len() > most.result {
+                let more = format!("… +{} lines{}", shown.len() - most.result, most.more);
+                lines.push(result_line(UNDER, &more, style::dim()));
             }
             lines
         }
-        View::Diff(diff) => diff_lines(diff),
+        View::Diff(diff) => diff_shown(diff, most),
         View::Checklist(items) => checklist(items),
     }
 }
@@ -158,7 +213,7 @@ fn result_line(prefix: &str, text: &str, tone: crossterm::style::ContentStyle) -
     Line::new(vec![span(prefix, style::dim()), span(text.trim_end(), tone)])
 }
 
-pub fn diff_lines(diff: &Diff) -> Vec<Line> {
+fn diff_shown(diff: &Diff, most: Shown) -> Vec<Line> {
     let (a, r) = (diff.added.len(), diff.removed.len());
     let plural = |n: usize, word: &str| format!("{n} {word}{}", if n == 1 { "" } else { "s" });
     let head = format!("Updated {} with {} and {}", diff.path, plural(a, "addition"), plural(r, "removal"));
@@ -173,15 +228,15 @@ pub fn diff_lines(diff: &Diff) -> Vec<Line> {
         .map(|(i, l)| (number(i), '-', l, style::removed_bg()))
         .chain(diff.added.iter().enumerate().map(|(i, l)| (number(i), '+', l, style::added_bg())));
     let total = a + r;
-    for (n, sign, text, bg) in rows.take(DIFF_LINES) {
+    for (n, sign, text, bg) in rows.take(most.diff) {
         lines.push(Line::new(vec![
             span(UNDER, style::plain()),
             span(format!("{n} "), style::dim()),
             span(format!("{sign} {text}"), style::on(style::plain(), bg)),
         ]));
     }
-    if total > DIFF_LINES {
-        lines.push(result_line(UNDER, &format!("… +{} lines", total - DIFF_LINES), style::dim()));
+    if total > most.diff {
+        lines.push(result_line(UNDER, &format!("… +{} lines{}", total - most.diff, most.more), style::dim()));
     }
     lines
 }
@@ -257,9 +312,10 @@ mod tests {
     #[test]
     fn a_tool_shows_its_first_lines_and_how_many_more() {
         let view = View::Lines((1..=7).map(|i| format!("line {i}")).collect());
-        let lines = tool("Shell(cargo test -q)", true, &view);
+        let event = Event::ToolFinished { title: "Shell(cargo test -q)".into(), ok: true, view };
+        let screen = Options { reasoning: false, interactive: true, folds: true };
         assert_eq!(
-            texts(&lines),
+            texts(&super::event(&event, Options::default())),
             [
                 "⏺ Shell(cargo test -q)",
                 "  ⎿  line 1",
@@ -270,6 +326,20 @@ mod tests {
                 ""
             ]
         );
+        // (Where a click opens it, that is said, and all of it is what the click shows.)
+        assert_eq!(texts(&super::event(&event, screen))[5], "     … +3 lines · click to expand");
+        let full = texts(&unfolded(&event, screen).unwrap());
+        assert_eq!((full.len(), full[7].as_str(), full[8].as_str()), (9, "     line 7", ""));
+        let short = Event::ToolFinished { title: "Read(a)".into(), ok: true, view: View::Lines(vec!["x".into()]) };
+        assert!(unfolded(&short, screen).is_none(), "nothing of it is left out");
+    }
+
+    #[test]
+    fn the_task_list_is_not_printed_into_the_conversation_where_it_is_shown_above_the_input() {
+        let view = View::Checklist(vec![("read".into(), true), ("fix".into(), false)]);
+        let event = Event::ToolFinished { title: "Tasks".into(), ok: true, view };
+        assert!(super::event(&event, Options { interactive: true, ..Options::default() }).is_empty());
+        assert_eq!(super::event(&event, Options::default()).len(), 4, "with no one at the screen it is");
     }
 
     #[test]
@@ -281,7 +351,7 @@ mod tests {
             added: vec!["new".into(), "more".into()],
         };
         assert_eq!(
-            texts(&diff_lines(&diff)),
+            texts(&diff_shown(&diff, shown_lines(Options::default()))),
             [
                 "  ⎿  Updated src/a.rs with 2 additions and 1 removal",
                 "       12 - old",
@@ -294,10 +364,10 @@ mod tests {
     #[test]
     fn reasoning_collapses_and_counts_read_well() {
         assert_eq!(
-            texts(&thought("a\nb", 3.2, Options { reasoning: false, interactive: true }))[0],
-            "∴ Thought for 3s (ctrl+r to show latest reasoning)"
+            texts(&thought("a\nb", 3.2, Options { reasoning: false, interactive: true, folds: false }))[0],
+            "∴ Thought for 3s (ctrl+o to show latest reasoning)"
         );
-        assert_eq!(texts(&thought("a\nb", 3.2, Options { reasoning: true, interactive: true })).len(), 4);
+        assert_eq!(texts(&thought("a\nb", 3.2, Options { reasoning: true, interactive: true, folds: false })).len(), 4);
         assert_eq!(thousands(4100), "4.1K");
         assert_eq!(texts(&answer("**Готово**"))[0], "⏺ Готово");
     }

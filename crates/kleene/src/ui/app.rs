@@ -681,11 +681,15 @@ impl App {
                 self.live.select_drag(mouse.row, mouse.column);
             }
             MouseEventKind::Up(MouseButton::Left) if self.live.is_screen() && !self.dragging => {
+                // (Pressed and let go with nothing selected: a click, which opens what the row shows in short.)
+                let clicked = self.live.pressed();
                 if let Some(text) = self.live.select_end() {
                     match clipboard::copy(&text, &mut self.out) {
                         Ok(()) => self.flash("Copied"),
                         Err(e) => self.flash(&format!("Not copied: {e}")),
                     }
+                } else if clicked {
+                    self.live.toggle();
                 }
             }
             MouseEventKind::Down(MouseButton::Left) => {
@@ -882,7 +886,11 @@ impl App {
             clickable: self.live.top().is_some(),
             agents: others,
             suggestions: self.suggestions(),
-            tasks: here.filter(|u| u.busy.is_some()).map(|u| u.tasks.clone()).unwrap_or_default(),
+            // (While the turn works; and after it, for as long as something of it is left to do.)
+            tasks: here
+                .filter(|u| u.busy.is_some() || u.tasks.iter().any(|(_, done)| !done))
+                .map(|u| u.tasks.clone())
+                .unwrap_or_default(),
             unread: here.map(|u| u.unread.iter().map(|q| q.display.clone()).collect()).unwrap_or_default(),
             queued: here.map(|u| u.queued.iter().map(|q| q.display.clone()).collect()).unwrap_or_default(),
             sends_now: self.view == self.main,
@@ -932,7 +940,7 @@ impl App {
     }
 
     fn options(&self) -> Options {
-        Options { reasoning: self.reasoning, interactive: true }
+        Options { reasoning: self.reasoning, interactive: true, folds: self.live.is_screen() }
     }
 
     fn on_core(&mut self, id: AgentId, e: &Event) -> Result<()> {
@@ -957,6 +965,10 @@ impl App {
             voice.progress((!mine.is_empty()).then(|| voice::talk::agents_progress(done, mine.len(), language)));
         }
         if let Event::Kept { id } = e {
+            // (Another conversation, or a new one: the list of the one before is not its own.)
+            if id.is_none() || (self.kept.is_some() && self.kept != *id) {
+                self.ui.entry(self.main).or_default().tasks.clear();
+            }
             self.kept.clone_from(id);
         }
         if let Event::Unsent { text } = e {
@@ -986,13 +998,17 @@ impl App {
                 self.say(&format!("Effort {effort} · model {model}"))?;
             }
         }
+        // (What is shown in short, a click opens in full.)
+        let lines = render::event(e, self.options());
+        let full = render::unfolded(e, self.options()).filter(|_| !lines.is_empty());
         if id == self.view {
-            let lines = render::event(e, self.options());
             self.print(&lines)?;
         } else {
-            let lines = render::event(e, self.options());
             self.live.keep(id, &lines);
             self.notify(id, e)?;
+        }
+        if let Some(full) = full {
+            self.live.fold((id != self.view).then_some(id), lines.len(), lines.len(), full);
         }
         // (No server to work with, and an agent on this computer that can: said where the failure is.
         // A person typed `claude` as a request, twice, to a server that was not there.)
@@ -1386,18 +1402,27 @@ impl App {
             lines.push(Line::default());
         }
         let main = id == self.main;
+        let mut folds = Vec::new();
         for e in self.agents.transcript(id).to_vec() {
             // (The person's own messages are not in the main agent's transcript, but those that waited are.)
             if main && matches!(e, Event::Heard { .. }) {
                 continue;
             }
-            lines.extend(render::event(&e, self.options()));
+            let shown = render::event(&e, self.options());
+            if let Some(full) = render::unfolded(&e, self.options()).filter(|_| !shown.is_empty()) {
+                folds.push((lines.len(), shown.len(), full));
+            }
+            lines.extend(shown);
         }
         if id != self.main {
             lines.push(Line::styled("  esc or ↓ main to go back to the main conversation", style::dim()));
             lines.push(Line::default());
         }
-        self.print(&lines)
+        self.print(&lines)?;
+        for (at, len, full) in folds {
+            self.live.fold(None, lines.len() - at, len, full);
+        }
+        Ok(())
     }
 
     /// What the input could be completed to: commands after `/`, paths after `@`.
