@@ -236,6 +236,106 @@ pub fn grid(images: &[RgbaImage], columns: usize, long: u32) -> RgbaImage {
     out
 }
 
+/// An unwrap drawn: the UV square of `side` px, white, each face's edges in ink where they lie in it (V up, as
+/// a texture is seen), and what the faces cover tinted. What leaves the square is not drawn.
+pub fn unwrap(faces: &[Vec<[f64; 2]>], side: u32) -> RgbaImage {
+    let mut paper = RgbaImage::from_pixel(side, side, Rgba([255, 255, 255, 255]));
+    let at = |[u, v]: [f64; 2]| (u * f64::from(side - 1), (1.0 - v) * f64::from(side - 1));
+    let mut put = |x: f64, y: f64, ink: Rgba<u8>| {
+        if x >= 0.0 && y >= 0.0 && x < f64::from(side) && y < f64::from(side) {
+            paper.put_pixel(x as u32, y as u32, ink);
+        }
+    };
+    // (Covered first, by the rows each face crosses; then the edges over it.)
+    for face in faces {
+        let corners: Vec<(f64, f64)> = face.iter().map(|c| at(*c)).collect();
+        let (low, high) = corners.iter().fold((f64::MAX, f64::MIN), |(l, h), c| (l.min(c.1), h.max(c.1)));
+        for row in (low.max(0.0) as u32)..=(high.min(f64::from(side - 1)).max(0.0) as u32) {
+            let y = f64::from(row) + 0.5;
+            let mut crossed: Vec<f64> = (0..corners.len())
+                .filter_map(|i| {
+                    let (a, b) = (corners[i], corners[(i + 1) % corners.len()]);
+                    ((a.1 <= y) != (b.1 <= y)).then(|| a.0 + (y - a.1) / (b.1 - a.1) * (b.0 - a.0))
+                })
+                .collect();
+            crossed.sort_by(f64::total_cmp);
+            for pair in crossed.as_chunks::<2>().0 {
+                for x in (pair[0].max(0.0) as u32)..=(pair[1].min(f64::from(side - 1)).max(0.0) as u32) {
+                    put(f64::from(x), f64::from(row), Rgba([214, 228, 245, 255]));
+                }
+            }
+        }
+    }
+    for face in faces {
+        for i in 0..face.len() {
+            let (a, b) = (at(face[i]), at(face[(i + 1) % face.len()]));
+            let steps = (b.0 - a.0).abs().max((b.1 - a.1).abs()).ceil().max(1.0);
+            for step in 0..=(steps as u32) {
+                let t = f64::from(step) / steps;
+                put(a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t, Rgba([40, 60, 90, 255]));
+            }
+        }
+    }
+    paper
+}
+
+/// Where a picture's subject is: what is not transparent, or, in a picture with no transparency, what is unlike
+/// its corners (a photograph on a plain ground, a drawing on paper). White on black.
+pub fn subject(image: &RgbaImage) -> image::GrayImage {
+    let (w, h) = image.dimensions();
+    let clear = image.pixels().any(|p| p[3] < 128);
+    let corners =
+        [(0, 0), (w.saturating_sub(1), 0), (0, h.saturating_sub(1)), (w.saturating_sub(1), h.saturating_sub(1))];
+    let ground: Vec<Rgba<u8>> = corners.iter().map(|(x, y)| *image.get_pixel(*x, *y)).collect();
+    image::GrayImage::from_fn(w, h, |x, y| {
+        let pixel = image.get_pixel(x, y);
+        let there = if clear { pixel[3] >= 128 } else { ground.iter().all(|g| apart(*pixel, *g) > 0.12) };
+        image::Luma([if there { 255 } else { 0 }])
+    })
+}
+
+/// A subject (white on black) cut to its own edges and laid in the middle of a square of `side`, as large as fits:
+/// two subjects so laid are compared by their shapes, whatever the size and place of each in its picture. None
+/// with no subject.
+pub fn framed(mask: &image::GrayImage, side: u32) -> Option<image::GrayImage> {
+    let lit: Vec<(u32, u32)> = mask.enumerate_pixels().filter(|(_, _, p)| p[0] > 127).map(|(x, y, _)| (x, y)).collect();
+    let (x0, x1) = (lit.iter().map(|p| p.0).min()?, lit.iter().map(|p| p.0).max()?);
+    let (y0, y1) = (lit.iter().map(|p| p.1).min()?, lit.iter().map(|p| p.1).max()?);
+    let cut = image::imageops::crop_imm(mask, x0, y0, x1 - x0 + 1, y1 - y0 + 1).to_image();
+    let scale = f64::from(side) / f64::from(cut.width().max(cut.height()));
+    let (w, h) = (((f64::from(cut.width()) * scale) as u32).max(1), ((f64::from(cut.height()) * scale) as u32).max(1));
+    let sized = image::imageops::resize(&cut, w, h, image::imageops::FilterType::Triangle);
+    let mut square = image::GrayImage::new(side, side);
+    image::imageops::overlay(&mut square, &sized, i64::from((side - w) / 2), i64::from((side - h) / 2));
+    Some(square)
+}
+
+/// Two subjects laid over each other: the part they share of what either covers, and a picture of it: grey where
+/// both are, blue where the first alone is, red where the second alone is.
+pub fn over(first: &image::GrayImage, second: &image::GrayImage) -> (f32, RgbaImage) {
+    let (mut both, mut either) = (0u32, 0u32);
+    let shown = RgbaImage::from_fn(first.width().min(second.width()), first.height().min(second.height()), |x, y| {
+        let (a, b) = (first.get_pixel(x, y)[0] > 127, second.get_pixel(x, y)[0] > 127);
+        both += u32::from(a && b);
+        either += u32::from(a || b);
+        Rgba(match (a, b) {
+            (true, true) => [150, 150, 150, 255],
+            (true, false) => [50, 110, 235, 255],
+            (false, true) => [235, 70, 55, 255],
+            (false, false) => [255, 255, 255, 255],
+        })
+    });
+    (if either == 0 { 1.0 } else { both as f32 / either as f32 }, shown)
+}
+
+/// How wide a subject is for its height.
+pub fn wide(mask: &image::GrayImage) -> Option<f64> {
+    let lit: Vec<(u32, u32)> = mask.enumerate_pixels().filter(|(_, _, p)| p[0] > 127).map(|(x, y, _)| (x, y)).collect();
+    let width = lit.iter().map(|p| p.0).max()? - lit.iter().map(|p| p.0).min()? + 1;
+    let height = lit.iter().map(|p| p.1).max()? - lit.iter().map(|p| p.1).min()? + 1;
+    Some(f64::from(width) / f64::from(height))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -250,6 +350,39 @@ mod tests {
             let v = (light + noise) as u8;
             Rgba([v, v, (f32::from(v) * 0.8) as u8, 255])
         })
+    }
+
+    #[test]
+    fn an_unwrap_is_drawn_and_two_shapes_are_laid_over_each_other() {
+        // (One face on the left half of the square: half of the picture is covered, its edge inked.)
+        let drawn = unwrap(&[vec![[0.0, 0.0], [0.5, 0.0], [0.5, 1.0], [0.0, 1.0]]], 64);
+        assert_eq!(*drawn.get_pixel(10, 30), Rgba([214, 228, 245, 255]));
+        assert_eq!(*drawn.get_pixel(50, 30), Rgba([255, 255, 255, 255]));
+        assert_eq!(*drawn.get_pixel(0, 30), Rgba([40, 60, 90, 255]));
+        // (A subject on a plain ground and one on a transparent one are found alike.)
+        let mut photo = RgbaImage::from_pixel(40, 40, Rgba([240, 240, 240, 255]));
+        let mut cut = RgbaImage::from_pixel(80, 80, Rgba([0, 0, 0, 0]));
+        for y in 10..30 {
+            for x in 15..25 {
+                photo.put_pixel(x, y, Rgba([30, 60, 20, 255]));
+                cut.put_pixel(x * 2, y * 2, Rgba([200, 10, 10, 255]));
+                cut.put_pixel(x * 2 + 1, y * 2 + 1, Rgba([200, 10, 10, 255]));
+                cut.put_pixel(x * 2 + 1, y * 2, Rgba([200, 10, 10, 255]));
+                cut.put_pixel(x * 2, y * 2 + 1, Rgba([200, 10, 10, 255]));
+            }
+        }
+        let (a, b) = (subject(&photo), subject(&cut));
+        assert_eq!(wide(&a).map(|w| (w * 100.0).round()), Some(50.0));
+        let (same, _) = over(&framed(&a, 64).unwrap(), &framed(&b, 64).unwrap());
+        assert!(same > 0.97, "the same shape at another size and place: {same}");
+        // (A square against it: half as wide again as it is high.)
+        let square = image::GrayImage::from_fn(40, 40, |x, y| {
+            image::Luma([if (10..30).contains(&x) && (10..30).contains(&y) { 255 } else { 0 }])
+        });
+        let (unlike, laid) = over(&framed(&a, 64).unwrap(), &framed(&square, 64).unwrap());
+        assert!((0.45..0.55).contains(&unlike), "{unlike}");
+        assert_eq!(*laid.get_pixel(2, 32), Rgba([235, 70, 55, 255]), "red: in the second alone");
+        assert!(framed(&image::GrayImage::new(8, 8), 64).is_none(), "nothing to frame");
     }
 
     #[test]

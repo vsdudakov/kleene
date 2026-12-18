@@ -360,19 +360,74 @@ impl Art {
         Ok(Outcome::done(told, ToolView::Summary(summary)))
     }
 
+    /// The model's outline from `view` laid over the subject of a reference picture, each cut to its own edges:
+    /// how much of the two shapes is shared, and where they differ.
+    fn against(
+        &self,
+        path: &str,
+        full: &Path,
+        reference: &str,
+        view: &str,
+        context: &CallContext,
+    ) -> Result<Outcome, String> {
+        let (named, reference_full) = self.existing(reference)?;
+        let picture = pixels::open(&reference_full)?.to_rgba8();
+        let theirs = pixels::subject(&picture);
+        let ours = image::DynamicImage::ImageRgba8(blender::mask(full, view, 768, self.timeout, &context.interrupt)?)
+            .to_luma8();
+        let (Some(their_shape), Some(our_shape)) = (pixels::framed(&theirs, 640), pixels::framed(&ours, 640)) else {
+            return Err(format!(
+                "No subject was found in {named}: it wants a picture of the thing alone, on a transparent or a plain ground (image_cutout makes one)."
+            ));
+        };
+        let (shared, laid) = pixels::over(&their_shape, &our_shape);
+        let marker = self.show(&laid)?;
+        let (their_wide, our_wide) = (pixels::wide(&theirs).unwrap_or(1.0), pixels::wide(&ours).unwrap_or(1.0));
+        Ok(Outcome::done(
+            format!(
+                "{path} from the {view} over the subject of {named}, each cut to its own edges and sized alike: they share {:.0}% of what either covers. The reference is {their_wide:.2} wide for its height, the model {our_wide:.2}. Grey is in both; blue is in the reference and not in the model; red is in the model and not in the reference. (The reference's subject is what is not transparent, or what is unlike the picture's corners; a view in perspective, or a shadow under the thing, is in this number too.)\n{marker}",
+                shared * 100.0
+            ),
+            ToolView::Summary(format!("{path} against {named}: {:.0}% shared", shared * 100.0)),
+        ))
+    }
+
     fn model_views(&self, args: &Value, context: &CallContext) -> Result<Outcome, String> {
         let (path, full) = self.existing(text(args, "path"))?;
         let asked: Vec<&str> = args["views"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+        let show = args["show"].as_str().filter(|s| !s.is_empty());
+        if let Some(reference) = args["reference"].as_str().filter(|r| !r.is_empty()) {
+            return self.against(&path, &full, reference, asked.first().copied().unwrap_or("front"), context);
+        }
+        if show == Some("uv") {
+            let unwrap = blender::unwrap(&full, 1024, self.timeout, &context.interrupt)?;
+            let marker = self.show(&unwrap)?;
+            return Ok(Outcome::done(
+                format!(
+                    "The unwrap of {path}: the UV square whole, its faces drawn where they lie in it (white is unused).\n{marker}"
+                ),
+                ToolView::Summary(format!("Showed the unwrap of {path}")),
+            ));
+        }
         let views = if asked.is_empty() { vec!["front", "right", "top", "corner"] } else { asked };
         if views.len() > 6 {
             return Err("At most six views at once.".into());
         }
         let (each, columns) = if views.len() <= 2 { (768, 2) } else { (512, views.len().div_ceil(2)) };
-        let seen = blender::views(&full, &views, each, self.timeout, &context.interrupt)?;
+        let seen = blender::views(&full, &views, show, each, self.timeout, &context.interrupt)?;
         let marker = self.show(&pixels::grid(&seen, columns, 1568))?;
+        let shown = match show {
+            Some("wire") => " Shown with its edges drawn on it.",
+            Some("clay") => " Shown in one colour, without its textures.",
+            Some("checker") => {
+                " Shown with a grid of squares through its unwrap: where the squares are stretched or of unlike size, a texture is too."
+            }
+            Some("faces") => " Blue is the side a face shows, red its back: a red face points in.",
+            _ => "",
+        };
         Ok(Outcome::done(
             format!(
-                "{path} seen without perspective from: {} (left to right, row by row; `corner` is in perspective). Front looks along +Y, right along -X, top down along -Z with +Y up.\n{marker}",
+                "{path} seen without perspective from: {} (left to right, row by row; `corner` is in perspective). Front looks along +Y, right along -X, top down along -Z with +Y up.{shown}\n{marker}",
                 views.join(", ")
             ),
             ToolView::Summary(format!("Rendered {path}: {}", views.join(", "))),
@@ -527,8 +582,11 @@ impl Art {
                 "Render",
                 Observe,
                 "path",
-                "Look at a 3D model file: Blender renders it from the sides named and shows you the pictures. Views: front, back, right, left, top, bottom (without perspective, to compare proportions with a reference) and corner. Default: front, right, top, corner.",
-                object(json!({"path": s, "views": list}), &["path"]),
+                "Look at a 3D model file: Blender renders it from the sides named and shows you the pictures. Views: front, back, right, left, top, bottom (without perspective, to compare proportions with a reference) and corner. Default: front, right, top, corner. `show`: wire (its edges drawn on it: the topology), clay (one colour, no textures: the shape), checker (a grid through its unwrap: stretching, and unlike texel sizes), faces (blue a face's front, red its back: faces that point in), or uv (the unwrap itself as a picture). `reference`: a picture of the thing from the first view named (front when none), on a transparent or plain ground: the model's outline is laid over its subject, and you are told how much the two shapes share and shown where they differ.",
+                object(
+                    json!({"path": s, "views": list, "show": {"type": "string", "enum": ["wire", "clay", "checker", "faces", "uv"]}, "reference": s}),
+                    &["path"],
+                ),
             ),
             spec(
                 "blender",

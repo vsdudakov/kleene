@@ -20,6 +20,8 @@ and measures and looks at each before it says the work is done. Pictures it chan
 | How far a lighter model's surface lies from its source's, in mm, each way (`model_facts` with `source`) | Blender, the nearest point of one surface from points of the other |
 | A glTF file's tangents, second UVs, compression and picture formats (`model_facts`) | the file itself |
 | A model seen from its sides (`model_views`) | Blender |
+| The same with its edges drawn on it, in clay, with a checker through its unwrap, with the faces that point in marked red; its unwrap as a picture (`model_views` with `show`) | Blender; the unwrap is drawn by kleene |
+| A model's outline laid over a reference picture, and how much the two shapes share (`model_views` with `reference`) | Blender and kleene |
 | A baked normal map: its pixels being directions, rays that missed are not (`model_bake`) | its pixels |
 | A render: something seen in it, lit, none of it the pink of a missing texture (`model_render`) | its pixels |
 | A video's size and length, and its frames showing something (`model_render`) | `ffprobe`, `ffmpeg` |

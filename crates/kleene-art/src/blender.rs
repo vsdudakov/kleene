@@ -508,23 +508,43 @@ pub fn facts(model: &Path, timeout: Duration, interrupt: &Interrupt) -> Result<F
     serde_json::from_str(&text).map_err(|e| format!("Blender's measures could not be read: {e}"))
 }
 
-/// The model seen from `views` (see [`VIEW_NAMES`]), one square picture each of `pixels`.
+/// How a model is shown in its views, beside as it is: its edges drawn on it, in one colour, with a grid through
+/// its unwrap, or by which side each face shows.
+pub const SHOWN: &[&str] = &["wire", "clay", "checker", "faces"];
+
+/// The model seen from `views` (see [`VIEW_NAMES`]), one square picture each of `pixels`; `show`: one of [`SHOWN`].
 pub fn views(
     model: &Path,
     views: &[&str],
+    show: Option<&str>,
     pixels: u32,
     timeout: Duration,
     interrupt: &Interrupt,
 ) -> Result<Vec<image::RgbaImage>, String> {
-    seen(model, views, pixels, false, timeout, interrupt)
+    if let Some(bad) = show.filter(|show| !SHOWN.contains(show)) {
+        return Err(format!("no `show` `{bad}`: {}, or `uv` for the unwrap itself", SHOWN.join(", ")));
+    }
+    seen(model, views, pixels, show, timeout, interrupt)
 }
 
-/// [`views`], or with `mask` the model's outline alone: white on black.
+/// The model's unwrap as a picture of `pixels`: where its islands lie in the UV square.
+pub fn unwrap(model: &Path, pixels: u32, timeout: Duration, interrupt: &Interrupt) -> Result<image::RgbaImage, String> {
+    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let pixels = pixels.to_string();
+    own(VIEWS, model, &[dir.path().as_os_str(), pixels.as_ref(), "uv".as_ref()], timeout, interrupt)?;
+    let text =
+        std::fs::read_to_string(dir.path().join("uv.json")).map_err(|_| "Blender wrote no unwrap.".to_string())?;
+    let faces: Vec<Vec<[f64; 2]>> =
+        serde_json::from_str(&text).map_err(|e| format!("the unwrap could not be read: {e}"))?;
+    Ok(super::pixels::unwrap(&faces, pixels.parse().unwrap_or(1024)))
+}
+
+/// [`views`], shown as `show` says: one of [`SHOWN`], or `mask`, the model's outline alone, white on black.
 fn seen(
     model: &Path,
     views: &[&str],
     pixels: u32,
-    mask: bool,
+    show: Option<&str>,
     timeout: Duration,
     interrupt: &Interrupt,
 ) -> Result<Vec<image::RgbaImage>, String> {
@@ -535,8 +555,8 @@ fn seen(
     let pixels = pixels.to_string();
     let mut more: Vec<&std::ffi::OsStr> = vec![dir.path().as_os_str(), pixels.as_ref()];
     more.extend(views.iter().map(|v| std::ffi::OsStr::new(*v)));
-    if mask {
-        more.push("mask".as_ref());
+    if let Some(show) = show {
+        more.push(show.as_ref());
     }
     own(VIEWS, model, &more, timeout, interrupt)?;
     views.iter().map(|v| super::pixels::open(&dir.path().join(format!("{v}.png"))).map(|i| i.to_rgba8())).collect()
@@ -600,8 +620,8 @@ impl Outline {
 
 /// What a simplified model at `model` keeps of the outline of the one it was made from.
 pub fn outline(model: &Path, source: &Path, timeout: Duration, interrupt: &Interrupt) -> Result<Outline, String> {
-    let model = seen(model, &Outline::SIDES, 384, true, timeout, interrupt)?;
-    let source = seen(source, &Outline::SIDES, 384, true, timeout, interrupt)?;
+    let model = seen(model, &Outline::SIDES, 384, Some("mask"), timeout, interrupt)?;
+    let source = seen(source, &Outline::SIDES, 384, Some("mask"), timeout, interrupt)?;
     Ok(Outline { kept: std::array::from_fn(|side| shared(&model[side], &source[side])) })
 }
 
@@ -646,6 +666,19 @@ pub fn apart(model: &Path, source: &Path, timeout: Duration, interrupt: &Interru
     own(APART, model, &[source.as_os_str(), out.as_os_str()], timeout, interrupt)?;
     let text = std::fs::read_to_string(&out).map_err(|_| "Blender measured nothing.".to_string())?;
     serde_json::from_str(&text).map_err(|e| format!("Blender's measures could not be read: {e}"))
+}
+
+/// The model's outline from `view`, white on black, in a square of `pixels`.
+pub fn mask(
+    model: &Path,
+    view: &str,
+    pixels: u32,
+    timeout: Duration,
+    interrupt: &Interrupt,
+) -> Result<image::RgbaImage, String> {
+    seen(model, &[view], pixels, Some("mask"), timeout, interrupt)?
+        .pop()
+        .ok_or_else(|| "Blender showed nothing.".into())
 }
 
 /// The part of two outlines (white on black) they share.
@@ -913,7 +946,7 @@ mod tests {
         let pair = facts(&tmp.path().join("two.glb"), wait, &go).unwrap();
         assert!(pair.objects.iter().all(|o| o.uv_overlap.unwrap() < 0.005), "{pair:?}");
         assert!(pair.uv_together.unwrap() > 0.99, "{pair:?}");
-        let seen = views(&tmp.path().join("crate.glb"), &["front", "top"], 128, wait, &go).unwrap();
+        let seen = views(&tmp.path().join("crate.glb"), &["front", "top"], None, 128, wait, &go).unwrap();
         assert_eq!(seen.len(), 2);
         // The crate is lighter than the ground it is shown on, in the middle of the picture.
         assert!(seen[0].get_pixel(64, 64)[0] > seen[0].get_pixel(2, 2)[0]);
