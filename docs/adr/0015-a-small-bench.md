@@ -34,8 +34,8 @@ builds.
 
 ## Consequences
 
-- About 2,700 lines of Rust; ADR 0012's gate (its three outcomes, re-checks to six runs, the history of failures)
+- About 2,700 lines of Rust; the old bench's gate (its three outcomes, re-checks to six runs, the history of failures)
   is no longer computed. A task that fails one run in five can pass a two-run pair: a change that touches a task
   is paired on it with more runs (`--only`, `--runs`).
 - Results of the old bench are not read by the new one.
-- Partly supersedes [0012](0012-one-agent-path-and-helpers-that-cannot-hurt.md) (its gate).
+- Replaces the gate of the old bench (record 0012, in Git history).

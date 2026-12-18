@@ -4,7 +4,7 @@ Status: accepted
 
 ## Context
 
-[ADR 0009](0009-the-browser-is-an-mcp-server-the-extension-connects-to.md) made the browser an MCP server,
+An earlier record (0009, in Git history) made the browser an MCP server,
 `kleene browser`, which kleene started with every session and whose tools were offered to the model on every
 call. Only kleene uses it: the agents kleene runs (Codex, Claude Code) already reach every kleene tool through
 the server kleene gives each of their calls. So the browser's own MCP server was a second process and a second
@@ -17,7 +17,7 @@ The browser is one of kleene's own tools (`tools/browser.rs`), and deferred as C
 - The model has `tool_search`, whose description names the deferred connectors (the browser, and any MCP server
   with `"defer": true`). A search starts what it reaches; the browser starts listening on the first free port of
   18760–18769 only then. The tools found are offered from the next call on, as `browser__<tool>`.
-- The extension, its protocol, the `Origin` check, the tab group and the read/act split are as in 0009.
+- The extension, its protocol, the `Origin` check, the tab group and the read/act split are as they were under that record.
 - `kleene browser install` prints the extension's folder and takes an `mcp.browser` an older install wrote out
   of the settings; a session ignores such an entry meanwhile.
 

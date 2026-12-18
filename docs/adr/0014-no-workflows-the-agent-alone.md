@@ -5,7 +5,7 @@ Date: 2026-12-14
 
 ## Context
 
-ADR 0013 made kleene a simple agent core and put the workflows apart: the crate `kleene-flows` (the old core,
+An earlier record (0013, in Git history) made kleene a simple agent core and put the workflows apart: the crate `kleene-flows` (the old core,
 its state machines in TOML), served to the agent as MCP tools (`flows__review`, `flows__fix`, …). Each was to
 stay only if an A/B on the bench showed that it helps.
 
@@ -80,5 +80,6 @@ Implementation:
 - The artist's work is not yet measured on the new path: `artist` and `art_corners` need Blender and are to be
   run before it is called working. Until then, the tools are kept, their tests pass, and the way of working is
   the prompt's.
-- Supersedes ADR 0013's "workflows come back one at a time", and with it ADRs 0001, 0002, 0003, 0004, 0005,
-  0007, 0008, 0010 and 0012, which described the workflows' engine.
+- Supersedes record 0013's "workflows come back one at a time", and with it records 0001, 0002, 0003, 0004, 0005,
+  0007, 0008, 0010 and 0012, which described the workflows' engine. They are no longer kept here: Git history has
+  them.

@@ -22,6 +22,6 @@ never as a second engine. Quality and speed matter more than tokens or cost.
 
 ## Measuring
 
-- A change of behaviour is accepted on the bench (`TASKS.md`, ADR 0012), against a reference at the same model,
+- A change of behaviour is accepted on the bench (`TASKS.md`, ADR 0015), against a reference at the same model,
   concurrency and conditions. A run where the two sides share any state measures nothing.
 - Codex gates run at `--parallel 4`.

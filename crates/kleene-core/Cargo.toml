@@ -1,6 +1,6 @@
 [package]
 name = "kleene-core"
-description = "kleene's agent: one chat, an agent loop with tools behind a permission gate, agents in parallel (ADR 0013)."
+description = "kleene's agent: one chat, an agent loop with tools behind a permission gate, agents in parallel (ADR 0014)."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

@@ -2,8 +2,7 @@
 
 kleene is one agent in one loop, as Claude Code and Codex are. The agent core, `kleene-core`, knows no
 terminal: a frontend (the terminal, `kleene run`, the voice, the bench) sends it commands and shows its
-events. Why it is this simple: [ADR 0013](https://github.com/vsdudakov/kleene/blob/main/docs/adr/0013-a-simple-agent-core-and-workflows-apart.md)
-and [ADR 0014](https://github.com/vsdudakov/kleene/blob/main/docs/adr/0014-no-workflows-the-agent-alone.md).
+events. Why it is this simple: [ADR 0014](https://github.com/vsdudakov/kleene/blob/main/docs/adr/0014-no-workflows-the-agent-alone.md).
 
 ## Components
 

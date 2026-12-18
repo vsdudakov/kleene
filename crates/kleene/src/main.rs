@@ -1,4 +1,4 @@
-//! `kleene`: a coding agent in the terminal, with voice (ADR 0013).
+//! `kleene`: a coding agent in the terminal, with voice (ADR 0014).
 //!
 //! - `kleene`: the chat, in the terminal ([`ui`]).
 //! - `kleene run "<message>"`: the chat with nobody at the screen ([`headless`]), for scripts and the bench.

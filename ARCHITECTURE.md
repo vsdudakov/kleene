@@ -1,8 +1,7 @@
 # Implementation reference
 
 How kleene works now is in [docs/architecture.md](docs/architecture.md); why, in
-[the ADR index](docs/adr/README.md) (the current shape: [ADR 0013](docs/adr/0013-a-simple-agent-core-and-workflows-apart.md)
-and [ADR 0014](docs/adr/0014-no-workflows-the-agent-alone.md)).
+[the ADR index](docs/adr/README.md) (the current shape: [ADR 0014](docs/adr/0014-no-workflows-the-agent-alone.md)).
 
 ## Source map
 

@@ -492,8 +492,8 @@ fn footer(v: &View<'_>, width: usize) -> Vec<Line> {
             .collect();
     }
     if v.help {
-        let mut lines: Vec<Line> = SHORTCUTS.iter().map(|s| Line::styled(format!("  {s}"), style::dim())).collect();
-        lines.push(Line::styled("  /help for every key and command · ? or esc to close", style::dim()));
+        let mut lines = columns(SHORTCUTS, width);
+        lines.push(Line::styled("  /help for all of them · ? or esc to close", style::dim()).truncated(width));
         return lines;
     }
     let agents = match v.agents {
@@ -569,15 +569,35 @@ fn mode_line(text: &str, tone: crossterm::style::ContentStyle) -> Line {
     Line::new(vec![span(format!("  {text}"), tone)])
 }
 
-/// What is needed every day: shown for `?`.
+/// What is needed every day: shown for `?`, in as many columns as the width has room for.
 pub const SHORTCUTS: &[&str] = &[
-    "/ for commands          shift+tab to cycle modes      ! for a shell command",
-    "\\⏎ or shift+⏎ for a new line   ↑ for history   ctrl+r to search it",
-    "esc to interrupt        esc esc to clear or rewind    ⏎ while it works: read at its next step",
-    "click or ctrl+o to open what is shown in short, and to close it    alt+t for the task list",
-    "↓ for the agents        ctrl+b a running command to the background",
-    "ctrl+c to interrupt, clear or exit    ctrl+d to exit",
+    "/ for commands",
+    "! for a shell command",
+    "shift+tab to cycle modes",
+    "\\⏎ or shift+⏎ for a new line",
+    "↑ for history",
+    "ctrl+r to search history",
+    "⏎ while it works: read next",
+    "esc to interrupt",
+    "esc esc to clear or rewind",
+    "click or ctrl+o opens a result",
+    "alt+t for the task list",
+    "↓ for the agents",
+    "ctrl+b: command to background",
+    "ctrl+c to interrupt or exit",
+    "ctrl+d to exit",
 ];
+
+/// `items` in columns of one width, as many as fit: none is cut short where one column fits it.
+fn columns(items: &[&str], width: usize) -> Vec<Line> {
+    let widest = items.iter().map(|item| crate::text::width(item)).max().unwrap_or(0) + 3;
+    let across = (width.saturating_sub(2) / widest.max(1)).max(1);
+    let rows = items.chunks(across).map(|row| {
+        let cells = row.iter().map(|item| format!("{item}{}", " ".repeat(widest - crate::text::width(item))));
+        Line::styled(format!("  {}", cells.collect::<String>().trim_end()), style::dim()).truncated(width)
+    });
+    rows.collect()
+}
 
 /// The rest, with them in `/help`.
 pub const MORE_SHORTCUTS: &[&str] = &[
@@ -836,6 +856,20 @@ mod tests {
         let texts: Vec<String> = frame(&wide).rows.iter().map(Line::text).collect();
         assert_eq!(texts[2], "  └ Queued · read at the next step · 3 more lines", "{texts:?}");
         assert_eq!(texts[8], "  └ Queued · starts when this turn ends", "{texts:?}");
+    }
+
+    #[test]
+    fn the_keys_shown_for_a_question_mark_are_in_columns_and_none_is_cut() {
+        for width in [40, 80, 100, 160] {
+            let rows = columns(SHORTCUTS, width);
+            assert!(rows.iter().all(|row| row.width() <= width && !row.text().ends_with('…')), "{width}");
+            assert_eq!(rows.len(), SHORTCUTS.len().div_ceil(((width - 2) / 34).max(1)), "{width}");
+        }
+        // (Each column begins where the one above it does.)
+        let texts: Vec<String> = columns(SHORTCUTS, 110).iter().map(Line::text).collect();
+        let before = |text: &str, item: &str| crate::text::width(&text[..text.find(item).unwrap()]);
+        assert_eq!(before(&texts[0], "! for"), before(&texts[1], "↑ for"), "{texts:?}");
+        assert_eq!(before(&texts[0], "shift+tab"), before(&texts[4], "ctrl+d"), "{texts:?}");
     }
 
     #[test]

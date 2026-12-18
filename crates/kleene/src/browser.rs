@@ -1,7 +1,7 @@
 //! The person's own Chrome as kleene's tools (tabs, reading a page, clicking, typing, screenshots),
 //! through kleene's extension (`extension/` in this repository).
 //!
-//! An MCP server of its own (`kleene browser mcp`, ADR 0013), which kleene starts for a chat: it listens on the
+//! An MCP server of its own (`kleene browser mcp`, ADR 0014), which kleene starts for a chat: it listens on the
 //! first free port of [`PORTS`] on 127.0.0.1, and the extension's service worker connects to every one of them,
 //! so each kleene that runs has the browser. A connection is taken only from
 //! the extension itself (its `Origin`, which a web page cannot set): no page can drive the browser through it.

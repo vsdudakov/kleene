@@ -1,7 +1,7 @@
 # Tasks
 
 Updated 2026-12-17. What is open comes first; what is done is kept only for the core in use.
-The lists of the old core (ADR 0012's stages, the workflows, the review harness) went with it and are in Git history.
+The lists of the old core (its stages, the workflows, the review harness) went with it and are in Git history.
 
 ## Open
 
@@ -95,9 +95,9 @@ The layout switcher on the voice's text is not made.
 - [ ] Sight for the artist through it: the viewport of Blender, Unity and other 3D programs as the person sees it,
   beside what their scripts render, and tools with no script of their own worked by hand. Accepted on `art`.
 
-## Done: the agent alone (ADR 0013, ADR 0014)
+## Done: the agent alone (ADR 0014)
 
-Added 2026-12-14. Design: [ADR 0013](docs/adr/0013-a-simple-agent-core-and-workflows-apart.md),
+Added 2026-12-14. Design:
 [ADR 0014](docs/adr/0014-no-workflows-the-agent-alone.md). kleene is one agent loop (`crates/kleene-core`) with
 its tools, its gate, background agents (four at once) and MCP servers: its own (`kleene browser mcp`,
 `kleene art mcp`) and the person's. Each commit changes one behaviour. A bug fix first adds the failing request

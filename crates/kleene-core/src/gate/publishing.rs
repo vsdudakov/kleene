@@ -1,4 +1,4 @@
-//! What a publishing command does, as far as kleene recognizes it (ADR 0012, stage 3).
+//! What a publishing command does, as far as kleene recognizes it.
 //!
 //! A refusal is of an effect, not of the words that asked for it. Once "no pull request" is said, or a rule
 //! denies `gh pr create`, the pull request is not opened by `gh api`, `curl` or a script either. Pushing is

@@ -1,4 +1,4 @@
-//! `kleene-core`: kleene's agent (ADRs 0013, 0014).
+//! `kleene-core`: kleene's agent (ADR 0014).
 //!
 //! What it is, from the bottom up. Each layer uses only the layers above it in this list:
 //!
