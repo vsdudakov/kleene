@@ -34,6 +34,9 @@ const ASK_WAITS: Duration = Duration::from_secs(60);
 /// How long after its own words they can still come back through the microphone.
 const ECHO: Duration = Duration::from_secs(4);
 /// What is recognised this soon after it fell silent was said over its own voice.
+/// For how long after its voice a request may begin without the first word, and for how long such a request waits
+/// for more words before it is dropped.
+const FOLLOW: Duration = Duration::from_secs(20);
 const TAIL: Duration = Duration::from_millis(1500);
 /// Samples (16 kHz) the recognition takes at once.
 pub const LONGEST: usize = 28 * 16_000;
@@ -158,6 +161,10 @@ struct Dictation {
     /// The last word was said.
     done: bool,
     at: Instant,
+    /// Begun by the first word (not by speech over its voice or right after it).
+    named: bool,
+    /// When its last words were heard.
+    last: Instant,
 }
 
 struct Asking {
@@ -726,6 +733,7 @@ impl Talk {
                 return;
             }
             heard(out);
+            dict.last = now;
             let ending = if begins.is_some() {
                 match self.word.asked(&command) {
                     Some(Ending::Send) => {
@@ -756,10 +764,23 @@ impl Talk {
             }
             return;
         }
-        let Some(at) = begins else {
-            // (Nothing else is listened to: the room's talk is not even shown. But who speaks over its voice is
-            // not listening to it: it falls silent, whatever they said.)
-            if self.speaking && (is_one_of(&p, STOP) || self.spoken_over(&p)) {
+        // (As a person is spoken to: who speaks over its voice, or goes on within a while of it, need not call it
+        // again. What they say is a request, sent by the word that sends, as any is. Just after its voice only
+        // words mostly not its own: what is left of that voice in the microphone is written down too.)
+        let follows = match &self.echo {
+            _ if self.speaking => self.spoken_over(&p),
+            Some((_, Some(ended))) => {
+                let since = now.saturating_duration_since(*ended);
+                since < FOLLOW && (since >= ECHO || self.spoken_over(&p))
+            }
+            _ => false,
+        };
+        // (A run at work is stopped only by who calls it by the word.)
+        let follows = follows && !is_one_of(&p, STOP) && !is_one_of(&p, CANCEL);
+        let named = begins.is_some();
+        let Some(at) = begins.or(follows.then_some(0)) else {
+            // (Nothing else is listened to: the room's talk is not even shown.)
+            if self.speaking && is_one_of(&p, STOP) {
                 heard(out);
                 self.hush(out, now);
             }
@@ -767,6 +788,7 @@ impl Talk {
         };
         // (Its own voice saying the word, caught by the microphone, calls nobody.)
         if let Some((said, ended)) = &self.echo
+            && named
             && ended.is_none_or(|ended| now.saturating_duration_since(ended) < TAIL)
             && self.word.within(said)
         {
@@ -778,10 +800,14 @@ impl Talk {
         if self.word.asked(&command).is_some() && !self.is_short(&command) {
             return;
         }
-        self.own.push(db);
-        if self.own.len() > 7 {
-            self.own.remove(0);
+        // (Its user's loudness is learnt from what the word began: over its voice they are heard quieter.)
+        if named {
+            self.own.push(db);
+            if self.own.len() > 7 {
+                self.own.remove(0);
+            }
         }
+        let command = if named { command } else { p.clone() };
         let was_speaking = self.speaking;
         self.hush(out, now);
         if self.short(out, &command, was_speaking) {
@@ -796,6 +822,8 @@ impl Talk {
             end_in: false,
             done: false,
             at: now,
+            named,
+            last: now,
         };
         let ending = dict.add(&text[at..], audio, &self.word);
         dict.start_in = !dict.text.is_empty();
@@ -902,6 +930,10 @@ impl Talk {
             } else if !speaking_now && dict.text.is_empty() && now.duration_since(dict.at) > WORD_ALONE {
                 out.play(Sound::Off);
                 self.drop_dictation(out, "nothing was said", now);
+            } else if !speaking_now && !dict.named && now.saturating_duration_since(dict.last) > FOLLOW {
+                // (Begun without the word, and never sent: it was the room's talk.)
+                out.play(Sound::Off);
+                self.drop_dictation(out, "not sent: dropped", now);
             }
         }
         if self.asking.as_ref().is_some_and(|a| a.since.is_some_and(|since| now.duration_since(since) >= ASK_WAITS)) {
@@ -1445,7 +1477,8 @@ mod tests {
         assert!(talk.progress.is_none());
         talk.spoken(&mut out, t + Duration::from_secs(40));
         talk.piece(&mut out, "да, запусти", -20.0, vec![], t + Duration::from_secs(50));
-        assert!(!talk.dictating(), "an answer's question is answered between the two words too");
+        assert!(talk.dictating(), "an answer's question is answered without the first word");
+        talk.drop_request(&mut out, t);
         dictate(&mut talk, &mut out, "да", t + Duration::from_secs(50));
         talk.result(&mut out, "stuck", "The check fails.", t);
         assert_eq!(out.said.last().unwrap(), "Не получилось. The check fails.");
@@ -1580,10 +1613,23 @@ mod tests {
         talk.piece(&mut out, "Ошибки", -30.0, vec![], t);
         assert!(talk.speaking, "its own voice, and a word alone");
         talk.piece(&mut out, "подожди, я не про это", -30.0, vec![], t);
-        assert!(!talk.speaking && !talk.dictating(), "it falls silent, and takes no request of it");
+        assert!(!talk.speaking && talk.dictating(), "it falls silent, and what they say is a request");
+        assert_eq!(out.typed.last().map(String::as_str), Some("подожди, я не про это"));
         let hushed = out.hushed;
         talk.interrupted(&mut out, t);
         assert_eq!(out.hushed, hushed, "silent already");
+        talk.piece(&mut out, "Старт", -20.0, vec![], t + Duration::from_secs(2));
+        talk.tick(&mut out, t + Duration::from_secs(2), false, &mut none);
+        assert!(out.heard.iter().any(|h| matches!(h, Heard::Prompt { text, .. } if text == "подожди, я не про это")));
+        // (Within a while of its voice a request needs no first word; never sent, it is dropped.)
+        talk.result(&mut out, "done", "<say>Хорошо, слушаю.</say>", t);
+        talk.spoken(&mut out, t);
+        talk.piece(&mut out, "Хорошо, слушаю", -30.0, vec![], t + Duration::from_secs(1));
+        assert!(!talk.dictating(), "its own voice");
+        talk.piece(&mut out, "поправь ещё шапку", -20.0, vec![], t + Duration::from_secs(8));
+        assert!(talk.dictating());
+        talk.tick(&mut out, t + Duration::from_secs(40), false, &mut none);
+        assert!(!talk.dictating(), "dropped");
         // (Cut short by who spoke over it, it takes the word from the middle of their piece, as while it spoke.)
         let (mut talk, mut out) = (self::talk("ru"), Seen::default());
         dictate(&mut talk, &mut out, "расскажи", t);
@@ -1597,7 +1643,9 @@ mod tests {
         dictate(&mut talk, &mut out, "расскажи", t);
         talk.result(&mut out, "done", "<say>Исправлены три ошибки в расчёте скидки.</say>", t);
         talk.spoken(&mut out, t);
-        talk.piece(&mut out, "скажи клини чтобы поправил", -20.0, vec![], t + Duration::from_secs(9));
+        talk.piece(&mut out, "поправь ещё шапку", -20.0, vec![], t + Duration::from_secs(30));
+        assert!(!talk.dictating(), "long after its voice the first word is needed");
+        talk.piece(&mut out, "скажи клини чтобы поправил", -20.0, vec![], t + Duration::from_secs(30));
         assert!(!talk.dictating());
     }
 

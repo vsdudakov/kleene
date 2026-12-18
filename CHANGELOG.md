@@ -8,6 +8,11 @@ What changed for someone who uses kleene. Versions follow [semantic versioning](
   own: after a pause, or at the end of what you say. "Kleene" begins it as before, and is known in more of the ways
   the recognition writes it. Words of your own: `voice_stop`, `voice_cancel`. The voice's keys are gone, with `/voice keys`,
   `kleene voice key` and the settings `voice_key_send` and `voice_key_drop`: the three words do it.
+- **You can speak over kleene's voice, and go on without calling it again.** It falls silent when you begin to
+  speak over it, without headphones too, and what you say is a request; so is what you say within 20 seconds of its
+  voice. "Start" sends it as any other; never sent, it is dropped after 20 seconds of silence.
+- **One kleene has the voice at a time**: turned on in a second kleene, it goes off in the first, so that two do
+  not take one request and answer together.
 - **The voice's three words are learnt in your own voice and known by their sound**: a word said alone that the
   recognition wrote wrong («стар» for «старт», "clean" for "kleene") is still the word, from the third time you
   have said it. Measured on twenty voices: the writing knew 23 of 60, the sound 50, and no other speech was taken

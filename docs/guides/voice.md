@@ -43,6 +43,7 @@ The short commands go right after the word and need no "send":
 | "kleene, new session" | The conversation starts afresh |
 | "kleene, how is it going?" while it works | What it is doing now |
 | "stop", alone, while it speaks | It falls silent |
+| Anything, over its voice or within 20 seconds of it | It falls silent, and what you say is a request, with no "kleene" before it: "start" sends it. Never sent, it is dropped after 20 seconds of silence |
 
 A request dictated while kleene works goes to the run at work, as a typed one does. The first word with nothing after
 it is forgotten in half a minute. Where macOS does the hearing (`/voice system`), wait for the tone after the first word:
@@ -147,3 +148,6 @@ sound heard wrong. A name of four letters or fewer takes only the endings you wr
 On Linux and Windows nothing takes the voice out of what the microphone hears,
 so the microphone is given silence while the voice speaks: wait for it to
 finish, or stop it from the keyboard.
+
+One kleene has the voice at a time: turned on in a second kleene, it goes off in the first (two would both take
+what you say and answer together).

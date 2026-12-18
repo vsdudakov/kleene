@@ -331,6 +331,8 @@ impl Sounding {
 const NO_LINE: i32 = i32::MIN;
 /// By how much quieter than its user is a piece may be while kleene's own voice sounds (hundredths of a dB).
 const OVER_ITS_VOICE: i32 = 1400;
+/// Why the voice ends when it is turned on in another kleene.
+const TAKEN: &str = "it was turned on in another kleene (one has it at a time)";
 /// For how long its user speaks over kleene's voice before it falls silent.
 const SPOKEN_OVER: Duration = Duration::from_millis(500);
 
@@ -515,8 +517,23 @@ fn work(
     sounding.given();
     ear.play(&speak::sound(Sound::Ready));
     let _ = say.send(Heard::Ready);
+    // (One kleene has the voice: the one it was last turned on in. Two would both take what is said and answer
+    // together.)
+    let mine = format!("{} {:?}", std::process::id(), std::time::SystemTime::now());
+    let owner = setup.dir.join("owner");
+    let claim = setup.dir.join(format!("owner.{}.tmp", std::process::id()));
+    if std::fs::write(&claim, &mine).and_then(|()| std::fs::rename(&claim, &owner)).is_err() {
+        let _ = std::fs::remove_file(&claim);
+    }
+    let mut owned_at = Instant::now();
     let mut over_since: Option<Instant> = None;
     let ended = loop {
+        if owned_at.elapsed() >= Duration::from_secs(1) {
+            owned_at = Instant::now();
+            if std::fs::read_to_string(&owner).is_ok_and(|its| its != mine) {
+                break Err(TAKEN.to_string());
+            }
+        }
         let mut out = Mouth { ear: &ear, shared: &shared, speaker: &speaker, say, own, terms: &terms };
         let now = Instant::now();
         shared.voicing.store(talk.speaking(), Ordering::Relaxed);
