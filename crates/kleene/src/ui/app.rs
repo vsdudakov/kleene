@@ -1205,6 +1205,11 @@ impl App {
             KeyCode::Char('d') if alt => self.editor.delete_word_forward(),
             KeyCode::Char('p') if alt => self.open_picker(),
             KeyCode::Char('t') if alt => self.tasks_open = !self.tasks_open,
+            // (The voice on and off, as `/voice human` and `/voice off`: a key of this window, not of the system.)
+            KeyCode::Char('m') if alt => {
+                let who = if self.voice.is_some() { None } else { Some(voice::Who::Human) };
+                self.set_voice_on(who)?;
+            }
             KeyCode::Char('o') if ctrl && self.has_log() => self.toggle_log(),
             // (The last of what the conversation shows in short opens where it is, and closes: what a click does.
             // Where a click reaches nothing, the reasoning is shown in full from here on, or in short again.)

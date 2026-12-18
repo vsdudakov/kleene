@@ -11,6 +11,7 @@ What changed for someone who uses kleene. Versions follow [semantic versioning](
 - **You can speak over kleene's voice, and go on without calling it again.** It falls silent when you begin to
   speak over it, without headphones too, and what you say is a request; so is what you say within 20 seconds of its
   voice. "Start" sends it as any other; never sent, it is dropped after 20 seconds of silence.
+- **Alt+M turns the voice on and off** (`/voice human`, `/voice off`), in kleene's own window.
 - **One kleene has the voice at a time**: turned on in a second kleene, it goes off in the first, so that two do
   not take one request and answer together.
 - **The voice's three words are learnt in your own voice and known by their sound**: a word said alone that the

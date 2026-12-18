@@ -582,6 +582,7 @@ pub const SHORTCUTS: &[&str] = &[
     "esc esc to clear or rewind",
     "click or ctrl+o opens a result",
     "alt+t for the task list",
+    "alt+m: voice on or off",
     "↓ for the agents",
     "ctrl+b: command to background",
     "ctrl+c to interrupt or exit",
@@ -869,7 +870,7 @@ mod tests {
         let texts: Vec<String> = columns(SHORTCUTS, 110).iter().map(Line::text).collect();
         let before = |text: &str, item: &str| crate::text::width(&text[..text.find(item).unwrap()]);
         assert_eq!(before(&texts[0], "! for"), before(&texts[1], "↑ for"), "{texts:?}");
-        assert_eq!(before(&texts[0], "shift+tab"), before(&texts[4], "ctrl+d"), "{texts:?}");
+        assert_eq!(before(&texts[0], "shift+tab"), before(&texts[4], "ctrl+c"), "{texts:?}");
     }
 
     #[test]
