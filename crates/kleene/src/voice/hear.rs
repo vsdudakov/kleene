@@ -117,6 +117,16 @@ impl Hearing {
             Hearing::System(words) => words.words(samples),
         }
     }
+
+    /// The sound of the piece last made words of, as the recognition holds it: none where the system hears, or the
+    /// piece was longer than a word.
+    pub fn sound(&self) -> Option<&Vec<Vec<f32>>> {
+        match self {
+            Hearing::Parakeet(parakeet) => Some(&parakeet.sound).filter(|sound| !sound.is_empty()),
+            #[cfg(target_os = "macos")]
+            Hearing::System(_) => None,
+        }
+    }
 }
 
 /// How many pieces of words one step of sound (80 ms) may give at most.
@@ -134,6 +144,9 @@ pub struct Parakeet {
     decoder: Session,
     /// The pieces of words, by number; the last is "nothing".
     pieces: Vec<String>,
+    /// The encoder's vectors of the last piece heard, each of length one, where it was short enough to be one word
+    /// ([`super::bysound`]).
+    sound: Vec<Vec<f32>>,
 }
 
 fn failed(e: impl std::fmt::Display) -> String {
@@ -166,6 +179,7 @@ impl Parakeet {
             encoder: session(env, &dir.join("encoder-model.int8.onnx"))?,
             decoder: session(env, &dir.join("decoder_joint-model.int8.onnx"))?,
             pieces: pieces(&vocab).ok_or("the speech recognition: its words cannot be read")?,
+            sound: Vec::new(),
         })
     }
 
@@ -196,6 +210,15 @@ impl Parakeet {
             let heard = out["encoded_lengths"].try_extract_tensor::<i64>().map_err(failed)?.1[0];
             (shape[1] as usize, shape[2] as usize, data.to_vec(), heard as usize)
         };
+
+        self.sound.clear();
+        if heard.min(steps) <= super::bysound::LONGEST {
+            for at in 0..heard.min(steps) {
+                let vector: Vec<f32> = (0..width).map(|i| encoded[i * steps + at]).collect();
+                let length = vector.iter().map(|v| v * v).sum::<f32>().sqrt().max(1e-9);
+                self.sound.push(vector.iter().map(|v| v / length).collect());
+            }
+        }
 
         let nothing = self.pieces.len() - 1;
         let room = STATE.iter().product();

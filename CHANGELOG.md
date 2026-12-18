@@ -8,6 +8,10 @@ What changed for someone who uses kleene. Versions follow [semantic versioning](
   own: after a pause, or at the end of what you say. "Kleene" begins it as before, and is known in more of the ways
   the recognition writes it. Words of your own: `voice_stop`, `voice_cancel`. `/voice keys` is gone from the menu;
   the keys are set in the settings.
+- **The voice's three words are learnt in your own voice and known by their sound**: a word said alone that the
+  recognition wrote wrong («стар» for «старт», "clean" for "kleene") is still the word, from the third time you
+  have said it. Measured on twenty voices: the writing knew 23 of 60, the sound 50, and no other speech was taken
+  for a word.
 
 - **kleene sees and works in the Unity editor you have open**, as it does in Blender and Godot: `kleene art install
   unity` puts a bridge into the project you are in; kleene then reads the scene, its objects and your selection,

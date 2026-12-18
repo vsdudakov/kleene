@@ -89,7 +89,7 @@ fn wav_f32(bytes: &[u8]) -> Option<Vec<f32>> {
 
 /// The samples of a WAV file of 16-bit numbers and its rate, its channels made one.
 #[cfg_attr(target_os = "macos", allow(dead_code))]
-fn wav_i16(bytes: &[u8]) -> Option<(Vec<f32>, u32)> {
+pub(super) fn wav_i16(bytes: &[u8]) -> Option<(Vec<f32>, u32)> {
     let mut at = 12;
     let (mut channels, mut rate) = (1usize, 22_050u32);
     while at + 8 <= bytes.len() {

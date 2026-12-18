@@ -7,6 +7,7 @@
 //! and Windows it is the default devices, silent while the voice speaks.
 
 mod blue;
+mod bysound;
 #[cfg(target_os = "macos")]
 mod ear;
 #[cfg(not(target_os = "macos"))]
@@ -494,6 +495,8 @@ fn work(
         let text = format!("{wrong}.");
         let _ = say.send(Heard::Log { kind: "error", text });
     }
+    let mut sounds = bysound::Sounds::load(&setup.dir, setup.language);
+    let known = word.clone();
     let mut talk = Talk::new(setup.level, setup.language, word);
     let mut sounding = Sounding::default();
     // (Turned off while it started, which may have taken long: `Close` waits unread, and no sound says it is ready.)
@@ -525,6 +528,19 @@ fn work(
             Ok(Msg::Piece(audio, _)) if detector.as_mut().is_some_and(|d| d.speaks(&audio) == Ok(false)) => {}
             Ok(Msg::Piece(audio, db)) => match hearing.words(&audio) {
                 Ok(text) => {
+                    // (One of the three words said alone is known by its sound too, in the person's own voice; not
+                    // while kleene speaks: its own voice is in the microphone then.)
+                    let text = match hearing.sound() {
+                        Some(sound) if shared.saying() == 0 => {
+                            let (settled, by_sound) = sounds.settle(&known, setup.language, &text, sound);
+                            if by_sound.is_some() {
+                                let text = format!("«{text}» is «{settled}» by its sound");
+                                let _ = say.send(Heard::Log { kind: "state", text });
+                            }
+                            settled
+                        }
+                        _ => text,
+                    };
                     talk.piece(&mut out, &text, db, audio, Instant::now());
                     let line = talk.line();
                     shared

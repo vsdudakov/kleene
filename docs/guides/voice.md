@@ -20,6 +20,15 @@ listened to.
 
 ("Kleene, send" and "kleene, don't send" do the same, as before.)
 
+**The three words are learnt in your voice.** The recognition writes a short word as it likes: «старт» may come as
+«стар», "kleene" as "clean". Each time one of the words is written right and was said alone, kleene keeps how it
+sounded; from the third time on, a word said alone that sounds as those do is that word, whatever was written (the
+log says "by its sound"). How near is near is taken from your own sayings. It needs kleene's own recognition
+(`/voice human`), and knows a word said alone, after a pause: inside a sentence the words are read as written. What
+is kept lies in `~/.cache/kleene/voice/words-<language>.bin`; delete it to begin anew. Measured on recordings of
+twenty English voices, each word learnt from four other voices: of 60 words said alone the writing gave 23 and the
+sound 50, and of 360 other pieces of speech none was taken for a word.
+
 Then kleene says in a sentence or two what it is going to do, at the end what came of it, and in between only what you
 would want to know at once: the plan has changed, or something failed. It asks when it cannot decide without you.
 
