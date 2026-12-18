@@ -19,8 +19,16 @@ pub fn danger(command: &str, root: &Path) -> Option<&'static str> {
     within(command, root, &mut Some(PathBuf::new()), 0)
 }
 
-/// Where the command is by now, from the project's root; `None` once a `cd` left it or cannot be followed.
+/// Where the command is by now: from the project's root, or, whole, a place in the temporary folders; `None` once a
+/// `cd` left both or cannot be followed.
 type At = Option<PathBuf>;
+
+/// Inside the temporary folders, and not one of them itself.
+fn temporary(path: &Path) -> bool {
+    let temp = std::env::temp_dir();
+    ["/tmp", "/private/tmp", "/var/tmp"].iter().any(|t| path.starts_with(t) && path != Path::new(t))
+        || (path.starts_with(&temp) && path != temp)
+}
 
 fn within(command: &str, root: &Path, at: &mut At, depth: usize) -> Option<&'static str> {
     static PIPED: LazyLock<Regex> = LazyLock::new(|| {
@@ -61,19 +69,32 @@ fn part_danger(words: &[String], root: &Path, at: &mut At, depth: usize) -> Opti
             return script.and_then(|script| within(&script, root, at, depth + 1));
         }
         if ["cd", "pushd", "popd"].contains(&program) {
-            *at = at.take().and_then(|at| moved(&at, &rest, root));
+            *at = moved(at.take().as_deref(), &rest, root);
         }
         program_danger(program, &rest, root, at.as_deref())
     })
 }
 
 /// Where `cd` with `args` leads from `at`: none outside the project, or where that is not known here.
-fn moved(at: &Path, args: &[&str], root: &Path) -> At {
+fn moved(at: Option<&Path>, args: &[&str], root: &Path) -> At {
     let dir = args.iter().find(|w| !w.starts_with('-'))?;
+    // (`$TMPDIR` is the one variable whose place is known: the folder a command's scratch files go to. A command
+    // that goes there to clear what it made, `cd $TMPDIR && rm -rf ws`, asked the person each time.)
+    let scratch = dir.strip_prefix("${TMPDIR}").or_else(|| dir.strip_prefix("$TMPDIR"));
+    let scratch = scratch.filter(|rest| rest.is_empty() || rest.starts_with('/'));
+    let dir = match scratch {
+        Some(rest) => format!("{}/scratch{rest}", std::env::temp_dir().display()),
+        None => (*dir).to_string(),
+    };
     if dir.contains(['$', '~', '*', '?', '[', '{', '`']) {
         return None;
     }
-    contained(root, at.join(dir).to_str()?).ok().map(|(rel, _)| PathBuf::from(rel))
+    // (A whole path is a place wherever the command was, also after a `cd` that could not be followed.)
+    let to = if Path::new(&dir).is_absolute() { PathBuf::from(&dir) } else { at?.join(&dir) };
+    if to.is_absolute() && !to.components().any(|c| c == std::path::Component::ParentDir) && temporary(&to) {
+        return Some(to);
+    }
+    contained(root, to.to_str()?).ok().map(|(rel, _)| PathBuf::from(rel))
 }
 
 fn program_danger(program: &str, rest: &[&str], root: &Path, at: Option<&Path>) -> Option<&'static str> {
@@ -161,15 +182,14 @@ fn beyond(path: &str, root: &Path, at: Option<&Path>) -> bool {
     if path.starts_with('$') {
         return false;
     }
+    let plain = !Path::new(path).components().any(|c| c == std::path::Component::ParentDir);
+    // (From a place in the temporary folders, what is under it is temporary too.)
+    if let Some(at) = at.filter(|at| at.is_absolute()) {
+        return !(plain && temporary(&at.join(path.trim_start_matches("./"))));
+    }
     if matches!(path, "" | "." | "*" | ".git" | "./.git" | "./*") {
         return true;
     }
-    let temporary = |p: &Path| {
-        let temp = std::env::temp_dir();
-        ["/tmp", "/private/tmp", "/var/tmp"].iter().any(|t| p.starts_with(t) && p != Path::new(t))
-            || (p.starts_with(&temp) && p != temp)
-    };
-    let plain = !Path::new(path).components().any(|c| c == std::path::Component::ParentDir);
     if plain && temporary(Path::new(path)) {
         return false;
     }
@@ -226,6 +246,10 @@ mod tests {
             "sh -c 'cd /etc; rm -rf nginx'",
             "cd build && rm -rf ..",
             "cd build && rm -rf ../.git",
+            "cd $TMPDIR && rm -rf ../x",
+            "cd $TMPDIRS && rm -rf x",
+            "cd /tmp && rm -rf *",
+            "cd /tmp/scratch-1 && cd / && rm -rf usr",
             "sudo rm -r /etc/nginx",
             "terraform destroy -auto-approve",
             "kubectl delete pod x",
@@ -257,6 +281,10 @@ mod tests {
             "rm -rf /tmp/scratch-1",
             "rm -rf \"$TMPDIR/x\"",
             "T=$(mktemp -d); rm -rf $T",
+            "cd $TMPDIR && rm -rf ws && mkdir -p ws/.cursor",
+            "cd ${TMPDIR}/live1 && git checkout -q calc.py && rm -rf .kleene __pycache__",
+            "cd /tmp/scratch-1 && rm -rf *",
+            "cd /tmp/scratch-1 && rm -rf ./out",
             "terraform plan",
             "kubectl get pods",
             "cargo publish --dry-run",

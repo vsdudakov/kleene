@@ -99,9 +99,182 @@ pub fn classes(command: &str) -> BTreeSet<Class> {
 static PUBLISHER: std::sync::LazyLock<regex::Regex> =
     std::sync::LazyLock::new(|| regex::Regex::new(r"\b(?:push|gh|curl|wget)\b").expect("valid publisher words"));
 
+/// The command as its commands, one a piece, and the scripts it feeds to a shell. What is not a command is left
+/// out: the text of a heredoc (a file being written, a Python script: `python3 - <<EOF` with the words "git push"
+/// in it publishes nothing a shell would), and where input is taken from (`</dev/null`). A heredoc read by a shell
+/// is a script, and is given as one. A piece ends at `;`, `&&`, `||`, `|` or a line's end outside quotes and
+/// substitutions, so that what cannot be read in one command (`git commit -m "$(…)"`) does not hide what the
+/// next one is (`&& git push`).
+fn pieces(command: &str) -> (Vec<String>, Vec<String>) {
+    let (mut pieces, mut scripts) = (vec![String::new()], Vec::new());
+    // (Heredocs begun on this line: the word that ends each, whether its tabs are stripped, and the piece it is of.)
+    let mut begun: Vec<(String, bool, usize)> = Vec::new();
+    let (mut quote, mut depth) = (None::<char>, 0usize);
+    let mut chars = command.chars().peekable();
+    while let Some(c) = chars.next() {
+        let piece = pieces.last_mut().expect("never empty");
+        match (quote, c) {
+            (Some('\''), '\'') | (Some('"'), '"') => quote = None,
+            (Some('"') | None, '\\') => {
+                piece.push(c);
+                piece.extend(chars.next());
+                continue;
+            }
+            (Some('"') | None, '$') if chars.peek() == Some(&'(') => depth += 1,
+            (Some('"') | None, ')') if depth > 0 => depth -= 1,
+            (None, '\'' | '"') => quote = Some(c),
+            // (In a substitution too, where the quotes around it do not hold: `-m "$(cat <<'EOF' … EOF)"`.)
+            (_, '<') if (quote.is_none() || depth > 0) && quote != Some('\'') && chars.peek() == Some(&'<') => {
+                chars.next();
+                if chars.peek() == Some(&'<') {
+                    piece.push_str("<<");
+                } else {
+                    let tabs = chars.next_if_eq(&'-').is_some();
+                    while chars.next_if(|c| *c == ' ' || *c == '\t').is_some() {}
+                    let mut end = String::new();
+                    while let Some(c) = chars.next_if(|c| !c.is_whitespace() && !";|&<>()".contains(*c)) {
+                        end.push(c);
+                    }
+                    let end = end.replace(['\'', '"', '\\'], "");
+                    begun.push((end, tabs, pieces.len() - 1));
+                    continue;
+                }
+            }
+            (None, '<') if depth == 0 && chars.peek() != Some(&'(') => {
+                // (Where its input comes from is no word of the command.)
+                while chars.next_if(|c| *c == ' ' || *c == '&').is_some() {}
+                while chars.next_if(|c| !c.is_whitespace() && !";|&<>()".contains(*c)).is_some() {}
+                continue;
+            }
+            (_, '\n') if !begun.is_empty() => {
+                for (end, tabs, from) in std::mem::take(&mut begun) {
+                    // (A shell reads it: the command it is given to, or the one that is piped to: `cat <<EOF | sh`.)
+                    let shell = pieces[from..]
+                        .iter()
+                        .flat_map(|piece| piece.split_whitespace())
+                        .any(|word| matches!(word.rsplit('/').next(), Some("sh" | "bash" | "zsh" | "dash" | "ksh")));
+                    let mut body = String::new();
+                    loop {
+                        let mut line = String::new();
+                        let mut ended = true;
+                        for c in chars.by_ref() {
+                            if c == '\n' {
+                                ended = false;
+                                break;
+                            }
+                            line.push(c);
+                        }
+                        let text = if tabs { line.trim_start_matches('\t') } else { line.as_str() };
+                        if text.trim_end() == end || (ended && line.is_empty()) {
+                            break;
+                        }
+                        body.push_str(text);
+                        body.push('\n');
+                        if ended {
+                            break;
+                        }
+                    }
+                    if shell {
+                        scripts.push(body);
+                    }
+                }
+                if quote.is_none() && depth == 0 {
+                    pieces.push(String::new());
+                } else {
+                    pieces.last_mut().expect("never empty").push('\n');
+                }
+                continue;
+            }
+            (None, ';' | '\n') if depth == 0 => {
+                pieces.push(String::new());
+                continue;
+            }
+            (None, '&' | '|') if depth == 0 => {
+                // (`2>&1` and `&>` are one command still.)
+                let redirect = c == '&' && (piece.ends_with('>') || chars.peek() == Some(&'>'));
+                if !redirect {
+                    chars.next_if_eq(&c);
+                    pieces.push(String::new());
+                    continue;
+                }
+            }
+            _ => {}
+        }
+        pieces.last_mut().expect("never empty").push(c);
+    }
+    pieces.retain(|piece| !piece.trim().is_empty());
+    (pieces, scripts)
+}
+
 fn classes_within(command: &str, depth: usize) -> BTreeSet<Class> {
+    let (pieces, scripts) = pieces(command);
+    let mut found: BTreeSet<Class> = scripts.iter().flat_map(|script| nested(script, depth)).collect();
+    for piece in &pieces {
+        found.extend(classes_of_one(piece, depth));
+    }
+    found
+}
+
+/// `command` with each `$(…)`, `` `…` `` and `${…}` replaced by a word, and what the first two run.
+fn past_substitutions(command: &str) -> (String, Vec<String>) {
+    let (mut out, mut run) = (String::new(), Vec::new());
+    let mut chars = command.chars().peekable();
+    let mut single = false;
+    while let Some(c) = chars.next() {
+        match c {
+            '\'' => single = !single,
+            '\\' if !single => {
+                out.push(c);
+                out.extend(chars.next());
+                continue;
+            }
+            '$' if !single && matches!(chars.peek(), Some('(' | '{')) => {
+                let open = chars.next().unwrap_or('(');
+                let close = if open == '(' { ')' } else { '}' };
+                let (mut inner, mut depth) = (String::new(), 1usize);
+                for c in chars.by_ref() {
+                    if c == open {
+                        depth += 1;
+                    } else if c == close {
+                        depth -= 1;
+                    }
+                    if depth == 0 {
+                        break;
+                    }
+                    inner.push(c);
+                }
+                if open == '(' {
+                    run.push(inner);
+                }
+                out.push_str("SUBSTITUTED");
+                continue;
+            }
+            '`' if !single => {
+                run.push(chars.by_ref().take_while(|c| *c != '`').collect());
+                out.push_str("SUBSTITUTED");
+                continue;
+            }
+            _ => {}
+        }
+        out.push(c);
+    }
+    (out, run)
+}
+
+fn classes_of_one(command: &str, depth: usize) -> BTreeSet<Class> {
     let Some(parts) = super::reading::parts_past_redirects(command) else {
-        return if PUBLISHER.is_match(command) { BTreeSet::from([Class::Unknown]) } else { BTreeSet::new() };
+        // (With a substitution it cannot be read whole: what the substitution runs is read as a command of its own,
+        // and the command around it without it. `gh run view "$(git rev-parse HEAD)"` reads twice and publishes
+        // nothing; a publisher whose words are substituted, `git push $(…)`, is one whose effect cannot be told.)
+        let (around, run) = past_substitutions(command);
+        if around == command || depth >= 4 || super::reading::parts_past_redirects(&around).is_none() {
+            return if PUBLISHER.is_match(command) { BTreeSet::from([Class::Unknown]) } else { BTreeSet::new() };
+        }
+        let mut found: BTreeSet<Class> = run.iter().flat_map(|inner| nested(inner, depth)).collect();
+        if !classes_of_one(&around, depth + 1).is_empty() {
+            found.insert(Class::Unknown);
+        }
+        return found;
     };
     let mut found = BTreeSet::new();
     for words in &parts {
@@ -239,7 +412,7 @@ fn gh_api_writes(words: &[String]) -> bool {
         }
         if word == "graphql" {
             // (A query reads; a mutation writes, and is told by its word.)
-            return true;
+            return words.any(|word| word.contains("mutation"));
         }
     }
     false
@@ -294,6 +467,37 @@ mod tests {
         assert_eq!(of("gh pr comment 7 --body x >/tmp/out"), [Class::Comment]);
         assert_eq!(of("gh pr view 7 > >(sh)"), [Class::Unknown]);
         assert_eq!(of("gh pr view 7 >(sh)"), [Class::Unknown]);
+    }
+
+    #[test]
+    fn what_is_not_a_command_does_not_make_one_a_publication_and_does_not_hide_one() {
+        // (Each of these asked the person, in auto mode: 60 of the 141 questions of 1826 commands of real work.)
+        let script = "cd repo && python3 - <<'EOF'\np = 'TASKS.md'\ns = open(p).read().replace('x', 'git push and gh pr create')\nEOF";
+        assert!(classes(script).is_empty(), "the text of a script is not a shell's");
+        assert!(classes("cat > notes.md <<EOF\nthen `git push`, then curl -d x\nEOF").is_empty());
+        assert!(classes("rmdir \"$TMPDIR/x\"; cat > $TMPDIR/l.sh <<'E'\napt-get install -y curl\nE\nls").is_empty());
+        assert_eq!(of("git push origin v1.0.18 </dev/null 2>&1 | tail -3; echo push=$?"), [Class::Push]);
+        assert_eq!(of("git tag v1 </dev/null; GIT_TERMINAL_PROMPT=0 git push origin v1 </dev/null"), [Class::Push]);
+        // (What one command cannot be read for does not hide the next.)
+        let commit = "git add -A && git commit -q -m \"$(cat <<'EOF'\nA message; with git push in it\nEOF\n)\" && git push origin main";
+        assert_eq!(of(commit), [Class::Push]);
+        assert_eq!(of("git commit -m \"$(date)\" && gh pr create --fill"), [Class::PullRequest]);
+        // (A heredoc a shell reads is a script; a publisher that cannot be read is still unknown.)
+        assert_eq!(of("bash <<EOF\ngit push origin main\nEOF"), [Class::Push]);
+        assert_eq!(of("ssh host sh <<'E'\ngh pr create --fill\nE"), [Class::PullRequest]);
+        assert_eq!(of("echo ok; git push $(git rev-parse --abbrev-ref HEAD)"), [Class::Unknown]);
+        assert_eq!(of("echo $(git push)"), [Class::Push], "what a substitution runs is a command");
+        assert_eq!(of("cat <<EOF | sh\ngit push\nEOF"), [Class::Push], "piped to a shell, it is a script too");
+        // (Reading with a substitution publishes nothing: 14 more of those questions.)
+        for reads in [
+            "id=$(gh run list --workflow ci.yml --commit \"$(git rev-parse HEAD)\" -L 1 --json databaseId -q '.[0].databaseId'); gh run watch \"$id\"",
+            "for i in $(seq 1 15); do s=$(gh run view 49 --json status -q .status); echo \"$(date +%T) $s\"; sleep 15; done",
+            "echo \"=== $(curl -sL -m 25 -o p.txt -w '%{http_code}' \"$2\")\"",
+        ] {
+            assert!(classes(reads).is_empty(), "{reads}");
+        }
+        assert_eq!(of("gh pr comment 7 --body \"$(cat r.md)\""), [Class::Unknown]);
+        assert_eq!(of("x=`gh pr create --fill`"), [Class::PullRequest]);
     }
 
     #[test]
