@@ -638,6 +638,23 @@ impl Talk {
         sorted[sorted.len() / 2] - NEARER
     }
 
+    /// Whether `p` (plain), heard while it speaks, is someone speaking over it: a few words, most of them not its
+    /// own (what is left of its own voice in the microphone is written down as its own words).
+    fn spoken_over(&self, p: &str) -> bool {
+        let own = self.echo.as_ref().map_or("", |(said, _)| said.as_str());
+        let words: Vec<&str> = p.split(' ').filter(|w| !w.is_empty()).collect();
+        let theirs = words.iter().filter(|word| !own.split(' ').any(|its| its == **word)).count();
+        words.len() >= 2 && theirs * 2 > words.len()
+    }
+
+    /// Its user has been speaking over its voice for a while: it falls silent.
+    pub fn interrupted(&mut self, out: &mut dyn Out, now: Instant) {
+        if self.speaking {
+            out.emit(Heard::Log { kind: "state", text: "spoken over: it falls silent".into() });
+            self.hush(out, now);
+        }
+    }
+
     /// Whether its own voice sounds now.
     pub fn speaking(&self) -> bool {
         self.speaking
@@ -735,8 +752,9 @@ impl Talk {
             return;
         }
         let Some(at) = begins else {
-            // (Nothing else is listened to: the room's talk is not even shown.)
-            if self.speaking && is_one_of(&p, STOP) {
+            // (Nothing else is listened to: the room's talk is not even shown. But who speaks over its voice is
+            // not listening to it: it falls silent, whatever they said.)
+            if self.speaking && (is_one_of(&p, STOP) || self.spoken_over(&p)) {
                 heard(out);
                 self.hush(out, now);
             }
@@ -1549,6 +1567,18 @@ mod tests {
         talk.result(&mut out, "done", "<say>Исправлены три ошибки в расчёте скидки.</say>", t);
         talk.piece(&mut out, "ошибки клини стоп", -30.0, vec![], t);
         assert!(!talk.dictating() && !talk.speaking, "it falls silent");
+        // (Spoken over with any words, it falls silent; its own words come back to it and do not hush it.)
+        let (mut talk, mut out) = (self::talk("ru"), Seen::default());
+        dictate(&mut talk, &mut out, "расскажи", t);
+        talk.result(&mut out, "done", "<say>Исправлены три ошибки в расчёте скидки.</say>", t);
+        talk.piece(&mut out, "три ошибки в расчёте", -30.0, vec![], t);
+        talk.piece(&mut out, "Ошибки", -30.0, vec![], t);
+        assert!(talk.speaking, "its own voice, and a word alone");
+        talk.piece(&mut out, "подожди, я не про это", -30.0, vec![], t);
+        assert!(!talk.speaking && !talk.dictating(), "it falls silent, and takes no request of it");
+        let hushed = out.hushed;
+        talk.interrupted(&mut out, t);
+        assert_eq!(out.hushed, hushed, "silent already");
         // (When it is silent, the word inside the room's talk calls nobody.)
         talk.spoken(&mut out, t);
         talk.piece(&mut out, "скажи клини чтобы поправил", -20.0, vec![], t + Duration::from_secs(9));

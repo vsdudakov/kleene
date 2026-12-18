@@ -255,6 +255,8 @@ struct Shared {
     speaking: AtomicBool,
     /// Its own voice sounds now.
     voicing: AtomicBool,
+    /// Its user is speaking as loud as they do when nothing else sounds: over its voice, that is no echo of it.
+    loud: AtomicBool,
     /// The utterance being said; a later one makes an earlier one stale.
     /// Held while its sound is given to be played and while it is cut
     /// short, so that none of a cancelled utterance is given after the cut.
@@ -329,6 +331,8 @@ impl Sounding {
 const NO_LINE: i32 = i32::MIN;
 /// By how much quieter than its user is a piece may be while kleene's own voice sounds (hundredths of a dB).
 const OVER_ITS_VOICE: i32 = 1400;
+/// For how long its user speaks over kleene's voice before it falls silent.
+const SPOKEN_OVER: Duration = Duration::from_millis(500);
 
 /// The voice's effects: its sound through the ear, its words through the speaker's thread.
 struct Mouth<'a> {
@@ -435,6 +439,8 @@ fn work(
             }
             let theirs = seg.voiced_now() && seg.loud().is_some_and(near);
             heard_by.speaking.store(theirs, Ordering::Relaxed);
+            let loud = line != NO_LINE && seg.voiced_now() && seg.loud().is_some_and(|db| db * 100.0 >= line as f32);
+            heard_by.loud.store(loud, Ordering::Relaxed);
         }
         #[cfg(target_os = "macos")]
         FromEar::Played => {
@@ -509,10 +515,21 @@ fn work(
     sounding.given();
     ear.play(&speak::sound(Sound::Ready));
     let _ = say.send(Heard::Ready);
+    let mut over_since: Option<Instant> = None;
     let ended = loop {
         let mut out = Mouth { ear: &ear, shared: &shared, speaker: &speaker, say, own, terms: &terms };
         let now = Instant::now();
         shared.voicing.store(talk.speaking(), Ordering::Relaxed);
+        // (Spoken over for this long, it falls silent at once, before any words are made of what is said: a
+        // person does not wait for the end of their own sentence to be heard.)
+        if talk.speaking() && shared.loud.load(Ordering::Relaxed) {
+            if over_since.get_or_insert(now).elapsed() >= SPOKEN_OVER {
+                talk.interrupted(&mut out, now);
+                over_since = None;
+            }
+        } else {
+            over_since = None;
+        }
         match from.recv_timeout(Duration::from_millis(100)) {
             // (A knock, a cough, a keyboard: no words are made of it.)
             Ok(Msg::Piece(audio, _)) if detector.as_mut().is_some_and(|d| d.speaks(&audio) == Ok(false)) => {}
