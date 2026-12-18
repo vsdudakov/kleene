@@ -22,7 +22,7 @@
 //! comes in as words, the time as an argument, and what to do goes out
 //! through [`Out`].
 
-use super::keywords::{Ending, Keyword, asked};
+use super::keywords::{Ending, Keyword};
 use std::time::{Duration, Instant};
 
 /// The first word and nothing after it: how long a dictation waits for some (it may have been misheard).
@@ -581,7 +581,8 @@ impl Dictation {
             self.text.push(' ');
         }
         self.text.push_str(text.trim());
-        let ending = word.ending(&self.text);
+        // (The word that sends, or the one that drops, said alone after a pause, whatever came before it.)
+        let ending = word.ending(&self.text).or_else(|| Some((before, word.alone(text)?)));
         if let Some((at, ending)) = ending {
             if ending == Ending::Drop {
                 return Some(ending);
@@ -699,7 +700,7 @@ impl Talk {
             }
             heard(out);
             let ending = if begins.is_some() {
-                match asked(&command) {
+                match self.word.asked(&command) {
                     Some(Ending::Send) => {
                         dict.done = true;
                         return;
@@ -745,7 +746,8 @@ impl Talk {
         }
         heard(out);
         // (Nothing is being said to it: there is nothing to send, or to drop.)
-        if asked(&command).is_some() {
+        // ("cancel" there is the short command, which stops a run at work.)
+        if self.word.asked(&command).is_some() && !self.is_short(&command) {
             return;
         }
         self.own.push(db);
@@ -1375,6 +1377,46 @@ mod tests {
         talk.piece(&mut out, "Клини, отправь", -20.0, vec![], t);
         talk.tick(&mut out, t, false, &mut none);
         assert!(!talk.dictating() && out.heard.is_empty(), "nothing to send");
+    }
+
+    #[test]
+    fn start_sends_what_was_said_and_cancel_clears_it_and_ends_the_listening() {
+        let (mut talk, mut out, t) = (talk("ru"), Seen::default(), Instant::now());
+        let prompts = |out: &Seen| -> Vec<String> {
+            out.heard
+                .iter()
+                .filter_map(|h| if let Heard::Prompt { text, .. } = h { Some(text.clone()) } else { None })
+                .collect()
+        };
+        // (Said alone after a pause.)
+        talk.piece(&mut out, "Клини, поправь футер", -20.0, vec![], t);
+        talk.piece(&mut out, "и нажми на кнопку старт", -20.0, vec![], t);
+        talk.tick(&mut out, t, false, &mut none);
+        assert!(talk.dictating(), "start inside a sentence is the request's own");
+        talk.piece(&mut out, "Старт.", -20.0, vec![], t);
+        talk.tick(&mut out, t, false, &mut none);
+        assert_eq!(prompts(&out), ["поправь футер и нажми на кнопку старт"]);
+        assert_eq!(out.sounds.last(), Some(&Sound::Sent));
+        // (In one breath, as a sentence of its own.)
+        let (mut talk, mut out) = (self::talk("en"), Seen::default());
+        talk.piece(&mut out, "Kleene, run the tests. Start.", -20.0, vec![], t);
+        talk.tick(&mut out, t, false, &mut none);
+        assert_eq!(prompts(&out), ["run the tests."]);
+        // (Cancel: what was said is forgotten, nothing is sent, and nothing more is listened to.)
+        let (mut talk, mut out) = (self::talk("ru"), Seen::default());
+        talk.piece(&mut out, "Клини, удали всё", -20.0, vec![], t);
+        talk.piece(&mut out, "Отмена.", -20.0, vec![], t);
+        assert!(!talk.dictating() && out.sounds.last() == Some(&Sound::Off));
+        talk.piece(&mut out, "Старт", -20.0, vec![], t);
+        talk.tick(&mut out, t, false, &mut none);
+        assert!(prompts(&out).is_empty() && !talk.dictating());
+        talk.piece(&mut out, "Клини, удали всё. Cancel.", -20.0, vec![], t);
+        assert!(!talk.dictating() && prompts(&out).is_empty());
+        // (The first word and start with nothing between: there is nothing to send.)
+        talk.piece(&mut out, "Клини", -20.0, vec![], t);
+        talk.piece(&mut out, "Старт", -20.0, vec![], t);
+        talk.tick(&mut out, t, false, &mut none);
+        assert!(prompts(&out).is_empty() && !talk.dictating());
     }
 
     #[test]

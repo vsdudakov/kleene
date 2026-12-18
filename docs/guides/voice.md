@@ -9,23 +9,24 @@ description: "Talk to kleene instead of typing: recognition and a voice of your 
 runs on your computer. It is made for work where the hands are busy: an artist keeps the pen and the mouse
 in Blender, says what is needed, and hears the answer.
 
-**A request begins and ends with one word.** Say “**kleene**” («клини») and kleene
-listens: a tone says so, and the status line shows it. Then say what you want, with any pauses: nothing is sent while
-you think. Say “**kleene send**” («клини, отправь») and the request is sent, with two tones; “**kleene don't send**”
-(«клини, не отправляй») drops and forgets it. The two stand side by side, at the end of what you say. While you
-dictate, the word alone or with another command is passed over. Before the word and after the sending nothing is
+**A request has three words.** Say “**kleene**” («клини») and kleene listens: a tone says so, and the status line
+shows it. Then say what you want, with any pauses: nothing is sent while you think. Say “**start**” («старт») and the
+request is sent, with two tones; “**cancel**” («отмена») clears what you said and ends the listening. The two count
+where they are a sentence of their own: after a pause, or at the end of what you say ("…and fix the footer. Start.");
+"press the start button" inside a request is the request's own. Before the first word and after the sending nothing is
 listened to.
 
-> Kleene, run the tests and fix what fails… and update the changelog. Kleene, send.
+> Kleene, run the tests and fix what fails… and update the changelog. Start.
+
+("Kleene, send" and "kleene, don't send" do the same, as before.)
 
 Then kleene says in a sentence or two what it is going to do, at the end what came of it, and in between only what you
 would want to know at once: the plan has changed, or something failed. It asks when it cannot decide without you.
 
 **Or a key, in place of the words.** While the voice is on, **Ctrl+Alt+Space** (Control+Option+Space on macOS) begins
 a request and, pressed again, sends it; **Ctrl+Alt+Esc** (Control+Option+Esc) drops it. They work whichever program is
-in front, on macOS, Windows and Linux under X11, and need no permission. `/voice keys` asks for other
-keys, one after the other, and holds them at once. They are kept in `~/.config/kleene/settings.json`, where they may
-also be written:
+in front, on macOS, Windows and Linux under X11, and need no permission. Other keys are written in
+`~/.config/kleene/settings.json`:
 
 ```json
 { "voice_key_send": "ctrl+alt+k", "voice_key_drop": "ctrl+alt+shift+k" }

@@ -355,6 +355,8 @@ pub fn voice(files: &[PathBuf]) -> crate::voice::Setup {
         live: variable("VOICE_LIVE").and_then(|s| s.trim().parse().ok()).unwrap_or(0.0),
         language: language(word("VOICE_LANGUAGE", "voice_language").or_else(profile_language).as_deref()),
         start: word("VOICE_START", "voice_start"),
+        stop: word("VOICE_STOP", "voice_stop"),
+        cancel: word("VOICE_CANCEL", "voice_cancel"),
         keys: (word("VOICE_KEY_SEND", "voice_key_send"), word("VOICE_KEY_DROP", "voice_key_drop")),
         dir,
     }
@@ -378,18 +380,6 @@ fn profile_language() -> Option<String> {
 pub fn keep_voice(who: crate::voice::Who) -> Result<(), String> {
     rewrite(&config_dir().join("settings.json"), false, |all| {
         all.insert("voice".into(), who.name().into());
-    })
-}
-
-/// Keeps the voice's two keys in the person's settings, for the next start; one that is empty is kleene's own again.
-pub fn keep_voice_keys(send: &str, drop: &str) -> Result<(), String> {
-    rewrite(&config_dir().join("settings.json"), false, |all| {
-        for (name, key) in [("voice_key_send", send), ("voice_key_drop", drop)] {
-            all.remove(name);
-            if !key.is_empty() {
-                all.insert(name.into(), key.into());
-            }
-        }
     })
 }
 

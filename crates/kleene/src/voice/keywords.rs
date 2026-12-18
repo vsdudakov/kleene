@@ -1,6 +1,8 @@
-//! The word a dictation begins with. Said again with "send" right after it, the request is sent; with "don't send",
-//! it is dropped. Nothing is listened to before the word, and nothing is sent before "send", however long the speaker
-//! thinks.
+//! The three words of a dictation: the one it begins with ("kleene"), the one that sends it ("start") and the one
+//! that drops it ("cancel"). Nothing is listened to before the first, and nothing is sent before the second, however
+//! long the speaker thinks. The second and the third count where they are a sentence of their own at the end of what
+//! is said, or said alone after a pause: "press start" inside a request is the request's. (The first word said again
+//! with "send" or "don't send" right after it does the same, as before.)
 //!
 //! The recognition writes a word as it likes («Kleene» is «Клини», «Клине» or "Clean"), so each is known in several
 //! spellings, and a longer one by its sounds too.
@@ -9,7 +11,13 @@ use super::talk::{plain, reserved};
 use super::terms::{apart, small, sounds};
 
 /// "kleene" and «клини», and how the recognition writes them.
-const START: &str = "kleene, клини, клине, клин, клиня, клині, клін, клейни, клейн, clean, kleen, klini";
+const START: &str = "kleene, клини, клине, клин, клиня, клині, клін, клейни, клейн, клинни, клени, клинь, клиний, \
+                     клинэ, кляйн, кляйни, клайн, глини, clean, kleen, klini, kleeny, kleenie, cleanie, cleany, \
+                     cleen, clini, klene, kleine, klein, kline, cleene, kleen e, clee nee";
+/// What sends the request and what drops it, said as a sentence of their own, and how the recognition writes them.
+const STOP: &str = "start, старт, стартуй, стард, старт давай, startt";
+const CANCEL: &str = "cancel, отмена, отмени, отменить, отмена запроса, отбой, кансел, кэнсел, кенсел, cancell, \
+                      cansel, cancel it, cancel that";
 /// What, said right after the word, sends the request, and what drops it (as they are after [`plain`]).
 const SEND: [&str; 4] = ["send", "sand", "отправь", "сенд"];
 const DONT_SEND: [&str; 4] = ["don t send", "dont send", "не отправляй", "не отправляйте"];
@@ -20,12 +28,32 @@ pub enum Ending {
     Drop,
 }
 
-/// What `p` (plain), said right after the word, asks of the request.
-pub fn asked(p: &str) -> Option<Ending> {
-    if SEND.contains(&p) {
-        return Some(Ending::Send);
-    }
-    DONT_SEND.contains(&p).then_some(Ending::Drop)
+/// The spellings in `given`, parted by commas: those with letters.
+fn spellings(given: &str) -> Vec<String> {
+    given.split(',').map(str::trim).filter(|s| s.chars().any(char::is_alphabetic)).map(str::to_string).collect()
+}
+
+/// Whether `heard` is one of `spellings`, as written or, a longer one, by its sounds.
+fn known(spellings: &[String], heard: &str) -> bool {
+    let heard = letters(heard);
+    spellings.iter().map(|s| letters(s)).any(|form| {
+        if form == heard {
+            return true;
+        }
+        let (a, b) = (sounds(&form), sounds(&heard));
+        let wrong = match a.len().min(b.len()) {
+            TWO_WRONG.. => 2,
+            ONE_WRONG.. => 1,
+            BY_SOUND.. => 0,
+            _ => return false,
+        };
+        a.first() == b.first() && apart(&a, &b) <= wrong
+    })
+}
+
+/// What ends a sentence, as the recognition writes it.
+fn ends_a_sentence(c: char) -> bool {
+    matches!(c, '.' | '!' | '?' | '…' | '\n')
 }
 
 /// Said before the first word out of habit.
@@ -41,22 +69,89 @@ pub struct Keyword {
     /// As it is shown and said to the person.
     pub shown: String,
     spellings: Vec<String>,
-    /// Its spellings: small letters, no spaces; and how many words the longest is.
-    forms: Vec<String>,
+    /// How many words its longest spelling is.
     words: usize,
+    /// The word that sends a request, and the one that drops it, in their spellings.
+    stop: Vec<String>,
+    cancel: Vec<String>,
 }
 
 impl Keyword {
     /// `given`: the word, or a few spellings of it parted by commas, the first the one shown. None without letters.
     fn of(given: &str) -> Option<Keyword> {
-        let spellings: Vec<&str> =
-            given.split(',').map(str::trim).filter(|s| s.chars().any(char::is_alphabetic)).collect();
+        let spellings = spellings(given);
         Some(Keyword {
-            shown: (*spellings.first()?).to_string(),
-            spellings: spellings.iter().map(ToString::to_string).collect(),
+            shown: spellings.first()?.clone(),
             words: spellings.iter().map(|s| ranges(s).len()).max()?,
-            forms: spellings.iter().map(|s| letters(s)).collect(),
+            spellings,
+            stop: self::spellings(STOP),
+            cancel: self::spellings(CANCEL),
         })
+    }
+
+    /// With the person's own words that send and drop a request (a few spellings each, parted by commas), where
+    /// they gave them; what is wrong with one that cannot be used (kleene's own is, then).
+    pub fn ended_by(mut self, stop: Option<&str>, cancel: Option<&str>) -> (Keyword, Option<String>) {
+        let mut wrong = None;
+        for (given, own, what) in [(stop, &mut self.stop, "sends"), (cancel, &mut self.cancel, "drops")] {
+            let Some(given) = given else { continue };
+            let theirs = spellings(given);
+            if theirs.is_empty() || theirs.iter().any(|s| known(&self.spellings, s)) {
+                wrong = Some(format!("the word that {what} a request needs letters, and is not the first word"));
+            } else {
+                *own = theirs;
+            }
+        }
+        if self.stop.iter().any(|s| known(&self.cancel, s)) {
+            (self.stop, self.cancel) = (spellings(STOP), spellings(CANCEL));
+            wrong = Some("the word that sends a request and the one that drops it are one word".into());
+        }
+        (self, wrong)
+    }
+
+    fn of_language<'a>(spellings: &'a [String], lang: &str) -> &'a str {
+        let its = spellings.iter().find(|s| s.chars().any(super::terms::is_cyrillic) == (lang == "ru"));
+        its.or(spellings.first()).map_or("", String::as_str)
+    }
+
+    /// The word that sends a request, and the one that drops it, as `lang` is written.
+    pub fn stop(&self, lang: &str) -> &str {
+        Self::of_language(&self.stop, lang)
+    }
+
+    pub fn cancel(&self, lang: &str) -> &str {
+        Self::of_language(&self.cancel, lang)
+    }
+
+    /// What `said`, the whole of it, asks of the request: the word that sends it, or the one that drops it.
+    pub fn alone(&self, said: &str) -> Option<Ending> {
+        if known(&self.stop, said) {
+            return Some(Ending::Send);
+        }
+        known(&self.cancel, said).then_some(Ending::Drop)
+    }
+
+    /// What `p` (plain), said right after the first word, asks of the request.
+    pub fn asked(&self, p: &str) -> Option<Ending> {
+        if SEND.contains(&p) {
+            return Some(Ending::Send);
+        }
+        if DONT_SEND.contains(&p) {
+            return Some(Ending::Drop);
+        }
+        self.alone(p)
+    }
+
+    /// Where the last sentence of `text` begins and what it asks, when it is the word that sends or the one that
+    /// drops and nothing more ("Fix the footer. Start."); "press start" is no sentence of its own.
+    fn last_sentence(&self, text: &str) -> Option<(usize, Ending)> {
+        let said = text.trim_end_matches(|c: char| !c.is_alphanumeric());
+        let at = said.char_indices().rev().find(|(_, c)| ends_a_sentence(*c)).map_or(0, |(i, c)| i + c.len_utf8());
+        // (The whole of what is said is asked about by `alone`: here a sentence came before.)
+        if at == 0 {
+            return None;
+        }
+        Some((at, self.alone(&said[at..])?))
     }
 
     /// The word as `lang` is written: what macOS's recognition is told to expect (told "kleene" for Russian speech, it
@@ -85,33 +180,22 @@ impl Keyword {
 
     /// Whether the voice already takes the word for something else: a command, a yes or a no.
     fn taken(&self) -> bool {
-        self.spellings.iter().map(|s| plain(s)).any(|p| reserved(&p) || asked(&p).is_some())
+        self.spellings.iter().map(|s| plain(s)).any(|p| reserved(&p) || self.asked(&p).is_some())
     }
 
-    /// Where the word begins and what it asks, when `text` ends with the word and "send" or "don't send".
+    /// Where what ends the request begins and what it asks, when `text` ends with it: the first word with what
+    /// sends or drops right after it, or a last sentence that is the word that sends, or the one that drops.
     pub fn ending(&self, text: &str) -> Option<(usize, Ending)> {
-        ranges(text).iter().rev().find_map(|word| {
+        let with_the_word = ranges(text).iter().rev().find_map(|word| {
             let rest = &text[word.start..];
-            let ending = asked(&plain(&rest[self.begins(rest)?..]))?;
+            let ending = self.asked(&plain(&rest[self.begins(rest)?..]))?;
             Some((word.start, ending))
-        })
+        });
+        with_the_word.or_else(|| self.last_sentence(text))
     }
 
     fn is(&self, heard: &str) -> bool {
-        let heard = letters(heard);
-        self.forms.iter().any(|form| {
-            if *form == heard {
-                return true;
-            }
-            let (a, b) = (sounds(form), sounds(&heard));
-            let wrong = match a.len().min(b.len()) {
-                TWO_WRONG.. => 2,
-                ONE_WRONG.. => 1,
-                BY_SOUND.. => 0,
-                _ => return false,
-            };
-            a.first() == b.first() && apart(&a, &b) <= wrong
-        })
+        known(&self.spellings, heard)
     }
 
     /// Where what follows the word begins, when `text` begins with it.
@@ -217,10 +301,55 @@ mod tests {
         assert!(word.begins("Jarvis, привет").is_some() && word.begins("Клини, привет").is_none());
         assert_eq!(word.ending("Запусти. Джарвис, отправь."), Some(("Запусти. ".len(), Ending::Send)));
         assert!(Keyword::new(Some("Kleene")).0.begins("Клини, привет").is_some(), "kleene's own, named");
-        for given in ["!", "123", "cancel", "да", "send", "отправь"] {
+        for given in ["!", "123", "cancel", "да", "send", "отправь", "start", "старт"] {
             let (word, wrong) = Keyword::new(Some(given));
             assert!(wrong.is_some(), "{given}");
             assert_eq!(word.shown, "kleene");
         }
+    }
+
+    #[test]
+    fn a_request_is_sent_by_start_and_dropped_by_cancel_said_as_a_sentence_of_their_own() {
+        let word = Keyword::new(None).0;
+        for (said, at, asks) in [
+            ("Поправь футер. Старт.", "Поправь футер.".len(), Ending::Send),
+            ("Fix the footer. Start", "Fix the footer.".len(), Ending::Send),
+            ("Run the tests! start.", "Run the tests!".len(), Ending::Send),
+            ("Поправь футер. Отмена.", "Поправь футер.".len(), Ending::Drop),
+            ("Fix the footer. Cancel!", "Fix the footer.".len(), Ending::Drop),
+            ("Поправь футер, клини, старт", "Поправь футер, ".len(), Ending::Send),
+        ] {
+            assert_eq!(word.ending(said), Some((at, asks)), "{said}");
+        }
+        // (Inside a sentence the words are the request's own.)
+        for other in ["Нажми на кнопку старт", "Press start", "Add a cancel button.", "Старт сервера упал.", "Старт"]
+        {
+            assert_eq!(word.ending(other), None, "{other}");
+        }
+        for (alone, asks) in
+            [("Старт.", Ending::Send), ("start", Ending::Send), ("Отмена", Ending::Drop), ("Cancel.", Ending::Drop)]
+        {
+            assert_eq!(word.alone(alone), Some(asks), "{alone}");
+        }
+        assert_eq!(word.alone("стартап"), None);
+        assert_eq!(
+            (word.stop("ru"), word.stop("en"), word.cancel("ru"), word.cancel("en")),
+            ("старт", "start", "отмена", "cancel")
+        );
+    }
+
+    #[test]
+    fn the_person_s_own_words_send_and_drop_a_request() {
+        let (word, wrong) = Keyword::new(None).0.ended_by(Some("поехали, go"), Some("забудь"));
+        assert_eq!(wrong, None);
+        assert_eq!(word.alone("Поехали!"), Some(Ending::Send));
+        assert_eq!(word.alone("забудь"), Some(Ending::Drop));
+        assert_eq!(word.alone("старт"), None);
+        let (word, wrong) = Keyword::new(None).0.ended_by(Some("клини"), None);
+        assert!(wrong.unwrap().contains("not the first word"));
+        assert_eq!(word.alone("старт"), Some(Ending::Send));
+        let (word, wrong) = Keyword::new(None).0.ended_by(Some("всё"), Some("всё"));
+        assert!(wrong.unwrap().contains("one word"));
+        assert_eq!(word.alone("отмена"), Some(Ending::Drop));
     }
 }

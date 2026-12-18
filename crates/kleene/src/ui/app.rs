@@ -132,7 +132,6 @@ pub struct App {
     /// The card that chooses who speaks, while it is open.
     voice_pick: Option<picker::Speaker>,
     /// The card that sets the voice's keys.
-    voice_keys: Option<picker::VoiceKeys>,
     /// The card that asks to fetch the voice's models, while it is open.
     voice_ask: Option<picker::Download>,
     /// Whether a word typed in the wrong keyboard layout is turned as it is finished (`"layout_switch": true`).
@@ -233,7 +232,6 @@ impl App {
             api_key: None,
             picker: None,
             voice_pick: None,
-            voice_keys: None,
             voice_ask: None,
             layout_switch: false,
             typed: 0,
@@ -313,39 +311,6 @@ impl App {
         kept.or_else(|why| self.say(&format!("(The voice chosen is not kept for the next start: {why})")))
     }
 
-    /// The voice's keys are these (an empty one is kleene's own): kept for the next start, and held at once when the
-    /// voice is on.
-    fn set_voice_keys(&mut self, send: &str, drop: &str) -> Result<()> {
-        if self.voice_at_work() {
-            return self.say(VOICE_AT_WORK);
-        }
-        let given = |key: &str| Some(key.to_string()).filter(|k| !k.is_empty());
-        if let Some(setup) = &mut self.voice_setup {
-            setup.keys = (given(send), given(drop));
-        }
-        let kept = crate::settings::keep_voice_keys(send, drop);
-        if self.voice.take().is_some() {
-            self.start_voice();
-        } else {
-            let (keys, _) =
-                voice::hotkey::combos(given(send).as_deref(), given(drop).as_deref(), self.voice_language());
-            let said = voice::hotkey::said(
-                self.voice_language(),
-                format!("Клавиши {} и {} будут действовать, пока включён голос.", keys[0], keys[1]),
-                format!("The keys are {} and {}, held while the voice is on.", keys[0], keys[1]),
-            );
-            self.say(&said)?;
-        }
-        kept.or_else(|why| {
-            let said = voice::hotkey::said(
-                self.voice_language(),
-                format!("(Клавиши не сохранены для следующего запуска: {why})"),
-                format!("(The keys are not kept for the next start: {why})"),
-            );
-            self.say(&said)
-        })
-    }
-
     /// Who speaks as the settings have it: the one `--voice` starts with.
     pub fn voice_kept(&self) -> Who {
         self.voice_setup.as_ref().map_or(Who::Human, |setup| setup.who)
@@ -376,22 +341,22 @@ impl App {
             match message {
                 Heard::Ready => {
                     self.voice_status = None;
-                    let given = self.voice_setup.as_ref().map(|setup| setup.keys.clone()).unwrap_or_default();
-                    let ([send, drop], _) =
-                        voice::hotkey::combos(given.0.as_deref(), given.1.as_deref(), self.voice_language());
-                    let send = send.to_string();
-                    let on = if self.voice_language() == "ru" {
-                        format!(
-                            "Голос включён. {} начинает запрос и отправляет его, {drop} сбрасывает, в любом \
-                             приложении. /voice off выключает голос.",
-                            send.replace("Space", "Пробел")
-                        )
-                    } else {
-                        format!(
-                            "Voice on. {send} begins a request and sends it, {drop} drops it, in any application. \
-                             /voice off turns it off."
-                        )
-                    };
+                    let lang = self.voice_language();
+                    let word = self.voice_setup.as_ref().map(|setup| setup.word().0);
+                    let on = word.map_or_else(String::new, |word| {
+                        let (start, stop, cancel) = (word.written(lang), word.stop(lang), word.cancel(lang));
+                        if lang == "ru" {
+                            format!(
+                                "Голос включён. «{start}» начинает запрос, «{stop}» отправляет его, «{cancel}» \
+                                 сбрасывает. /voice off выключает голос."
+                            )
+                        } else {
+                            format!(
+                                "Voice on. \"{start}\" begins a request, \"{stop}\" sends it, \"{cancel}\" drops \
+                                 it. /voice off turns it off."
+                            )
+                        }
+                    });
                     self.say(&on)?;
                 }
                 Heard::Log { kind, text } => match kind {
@@ -877,7 +842,6 @@ impl App {
                 .as_ref()
                 .map(Ask::card)
                 .or_else(|| self.voice_pick.as_ref().map(Ask::card))
-                .or_else(|| self.voice_keys.as_ref().map(Ask::card))
                 .or_else(|| self.voice_ask.as_ref().map(Ask::card)),
             person: here.and_then(|u| u.person.as_ref()).map(|(_, q)| q.as_str()),
             mode: self.mode,
@@ -1139,17 +1103,6 @@ impl App {
                     return self.set_voice_on(who);
                 }
                 Outcome::Cancel => self.voice_pick = None,
-            }
-            return Ok(());
-        }
-        if let Some(card) = &mut self.voice_keys {
-            match card.key(key) {
-                Outcome::Stay => {}
-                Outcome::Done((send, drop)) => {
-                    self.voice_keys = None;
-                    return self.set_voice_keys(&send, &drop);
-                }
-                Outcome::Cancel => self.voice_keys = None,
             }
             return Ok(());
         }
@@ -1792,12 +1745,6 @@ impl App {
             }
             Some(Parsed::PickVoice) => {
                 self.pick_voice();
-                return Ok(());
-            }
-            Some(Parsed::VoiceKeys) => {
-                let given = self.voice_setup.as_ref().map(|setup| setup.keys.clone()).unwrap_or_default();
-                self.voice_keys =
-                    Some(picker::VoiceKeys::new(given.0.as_deref(), given.1.as_deref(), self.voice_language()));
                 return Ok(());
             }
             Some(Parsed::Voice(who)) => return self.set_voice_on(who),

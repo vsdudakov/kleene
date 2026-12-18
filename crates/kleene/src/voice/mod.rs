@@ -100,6 +100,9 @@ pub struct Setup {
     pub language: &'static str,
     /// The word that begins a request, as the person has it in the settings.
     pub start: Option<String>,
+    /// The word that sends a request, and the one that drops it, as the person has them in the settings.
+    pub stop: Option<String>,
+    pub cancel: Option<String>,
     /// The keys that begin and send a request, and drop it, as the person has them in the settings: [`hotkey::combos`].
     pub keys: (Option<String>, Option<String>),
 }
@@ -110,9 +113,11 @@ impl Setup {
         self.print.as_ref().filter(|_| self.who == Who::Human)
     }
 
-    /// The word a request begins with, and what is wrong with the person's own.
+    /// The word a request begins with, with those that send and drop it, and what is wrong with the person's own.
     pub fn word(&self) -> (Keyword, Option<String>) {
-        Keyword::new(self.start.as_deref())
+        let (word, wrong) = Keyword::new(self.start.as_deref());
+        let (word, wrong_end) = word.ended_by(self.stop.as_deref(), self.cancel.as_deref());
+        (word, wrong.or(wrong_end))
     }
 }
 

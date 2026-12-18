@@ -4,6 +4,11 @@ What changed for someone who uses kleene. Versions follow [semantic versioning](
 
 ## Unreleased
 
+- **A spoken request is sent by "start" and cleared by "cancel"** («старт», «отмена»), said as a sentence of their
+  own: after a pause, or at the end of what you say. "Kleene" begins it as before, and is known in more of the ways
+  the recognition writes it. Words of your own: `voice_stop`, `voice_cancel`. `/voice keys` is gone from the menu;
+  the keys are set in the settings.
+
 - **kleene sees and works in the Unity editor you have open**, as it does in Blender and Godot: `kleene art install
   unity` puts a bridge into the project you are in; kleene then reads the scene, its objects and your selection,
   sees the scene from where your scene view looks, and runs C# in the editor, with your project's scripts to call.

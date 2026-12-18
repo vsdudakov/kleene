@@ -335,106 +335,6 @@ impl Download {
     }
 }
 
-/// The voice's two keys, typed one after the other (`ctrl+alt+k`); an empty one is kleene's own. The answer is the
-/// two as typed.
-pub struct VoiceKeys {
-    send: String,
-    drop: String,
-    /// Whether the key that drops is being asked.
-    dropping: bool,
-    problem: Option<String>,
-    lang: &'static str,
-}
-
-impl VoiceKeys {
-    pub fn new(send: Option<&str>, drop: Option<&str>, lang: &'static str) -> VoiceKeys {
-        VoiceKeys {
-            lang,
-            send: send.unwrap_or_default().into(),
-            drop: drop.unwrap_or_default().into(),
-            dropping: false,
-            problem: None,
-        }
-    }
-
-    fn text(&mut self) -> &mut String {
-        if self.dropping { &mut self.drop } else { &mut self.send }
-    }
-}
-
-impl Ask for VoiceKeys {
-    type Answer = (String, String);
-
-    fn card(&self) -> Card {
-        let tr = |ru, en| crate::voice::talk::tr(self.lang, ru, en);
-        let (own, label, text) = if self.dropping {
-            ("Ctrl+Alt+Esc", tr("Сбрасывает запрос", "Drops a request"), &self.drop)
-        } else {
-            ("Ctrl+Alt+Space", tr("Начинает и отправляет запрос", "Begins and sends a request"), &self.send)
-        };
-        Card {
-            title: tr("Клавиши голоса", "Keys of the voice").into(),
-            subtitle: if self.dropping { tr("2 из 2", "2 of 2") } else { tr("1 из 2", "1 of 2") }.into(),
-            body: vec![Line::styled(
-                tr(
-                    "Ctrl, Alt (Option), Shift, Cmd (Win, Super) и клавиша: буква, цифра, space, esc, enter, tab, f1–f12.",
-                    "Ctrl, Alt (Option), Shift, Cmd (Win, Super) and a key: a letter, a digit, space, esc, enter, tab, f1 to f12.",
-                ),
-                style::dim(),
-            )],
-            field: Some(Field {
-                label: label.into(),
-                text: text.clone(),
-                secret: false,
-                placeholder: match self.lang {
-                    "ru" => format!("⏎ оставляет {own}, или введите вроде ctrl+alt+k"),
-                    _ => format!("⏎ keeps {own}, or type as ctrl+alt+k"),
-                },
-            }),
-            problem: self.problem.clone(),
-            keys: if self.dropping {
-                tr("⏎ сохранить · esc назад", "⏎ save · esc back")
-            } else {
-                tr("⏎ далее · esc отмена", "⏎ next · esc cancel")
-            }
-            .into(),
-            ..Card::default()
-        }
-    }
-
-    fn key(&mut self, key: KeyEvent) -> Outcome<(String, String)> {
-        match key.code {
-            KeyCode::Esc if self.dropping => self.dropping = false,
-            KeyCode::Esc => return Outcome::Cancel,
-            _ if ctrl(&key, 'c') => return Outcome::Cancel,
-            KeyCode::Backspace => {
-                self.text().pop();
-            }
-            _ if ctrl(&key, 'u') => self.text().clear(),
-            KeyCode::Enter if !self.dropping => self.dropping = true,
-            KeyCode::Enter => {
-                let given = |text: &str| Some(text.trim()).filter(|t| !t.is_empty()).map(str::to_string);
-                let (send, drop) = (given(&self.send), given(&self.drop));
-                if let (_, Some(wrong)) = crate::voice::hotkey::combos(send.as_deref(), drop.as_deref(), self.lang) {
-                    self.problem = Some(wrong);
-                } else {
-                    return Outcome::Done((send.unwrap_or_default(), drop.unwrap_or_default()));
-                }
-            }
-            _ => {
-                if let Some(c) = typed(&key) {
-                    self.text().push(c);
-                }
-            }
-        }
-        Outcome::Stay
-    }
-
-    fn paste(&mut self, text: &str) {
-        self.text().push_str(text.trim());
-    }
-}
-
 /// A size as a person reads it: `1.6 GB`, `220 MB`.
 pub fn size(bytes: u64) -> String {
     #[allow(clippy::cast_precision_loss)]
@@ -922,24 +822,6 @@ mod tests {
 
     fn press(code: KeyCode) -> KeyEvent {
         KeyEvent::new(code, KeyModifiers::NONE)
-    }
-
-    #[test]
-    fn the_voice_keys_are_typed_one_then_the_other_and_a_wrong_one_is_said() {
-        let mut card = VoiceKeys::new(None, None, "en");
-        for c in "ctrl+alt+k".chars() {
-            card.key(press(KeyCode::Char(c)));
-        }
-        assert_eq!(card.key(press(KeyCode::Enter)), Outcome::Stay);
-        assert_eq!(card.card().subtitle, "2 of 2");
-        for c in "hyper+x".chars() {
-            card.key(press(KeyCode::Char(c)));
-        }
-        assert_eq!(card.key(press(KeyCode::Enter)), Outcome::Stay);
-        assert!(card.card().problem.unwrap().contains("hyper"));
-        card.key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
-        // (Empty: kleene's own.)
-        assert_eq!(card.key(press(KeyCode::Enter)), Outcome::Done(("ctrl+alt+k".into(), String::new())));
     }
 
     fn type_in<A: Ask>(card: &mut A, text: &str)
