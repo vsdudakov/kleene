@@ -138,7 +138,7 @@ impl Chat {
                 }
                 let mut tools = boxed(&crate::mcp::afresh(&served));
                 tools.extend(remember(memory.as_ref()));
-                let mut agent = make_agent(&setup, &permissions, tools);
+                let mut agent = make_agent(&setup, &permissions, tools, false);
                 agent.tools.touched.note_in(&others);
                 let mut prompt = system_prompt(&setup, memory.as_ref());
                 if let Some(kind) = kind {
@@ -151,7 +151,7 @@ impl Chat {
         let agents = Agents::new(make, Arc::clone(&frontend), crate::subagents::load(&setup.agent_dirs));
         let conversation = Conversation::new(&system_prompt(&setup, memory.as_ref()));
         let mut chat = Chat {
-            agent: make_agent(&setup, &permissions, Vec::new()),
+            agent: make_agent(&setup, &permissions, Vec::new(), true),
             setup,
             current,
             frontend,
@@ -184,7 +184,7 @@ impl Chat {
         tools.extend(self.agents.tools());
         tools.extend(remember(self.memory.as_ref()));
         tools.push(Box::new(tools::plan::PresentPlan));
-        let mut agent = make_agent(&self.setup, &self.permissions, tools);
+        let mut agent = make_agent(&self.setup, &self.permissions, tools, true);
         agent.ends_turns = true;
         agent.place.background = Some(self.background.clone());
         // (Not for `kleene run`, which ends with its answer, nor for background agents: nobody rewinds their turns.)
@@ -259,7 +259,7 @@ impl Chat {
         if let Some((base_url, key)) = endpoint {
             (self.setup.base_url, self.setup.api_key) = (base_url, key);
         }
-        let (model, max_tokens, replay) = open_model(&self.setup);
+        let (model, max_tokens, replay) = open_model(&self.setup, true);
         (self.agent.model, self.agent.max_tokens, self.agent.replay_reasoning) = (model, max_tokens, replay);
         self.share();
     }
@@ -513,14 +513,19 @@ fn servers(setup: &Setup) -> Vec<Server> {
     all
 }
 
-fn open_model(setup: &Setup) -> (Arc<dyn Model>, u32, bool) {
+fn open_model(setup: &Setup, hands_over: bool) -> (Arc<dyn Model>, u32, bool) {
     let profile = Profile::load(&setup.settings_files, &setup.model);
     let (max_tokens, replay) = (profile.max_tokens.unwrap_or(REPLY_TOKENS), profile.replay_reasoning);
-    (model::open(&setup.base_url, setup.api_key.as_ref(), &setup.model, profile), max_tokens, replay)
+    (model::open(&setup.base_url, setup.api_key.as_ref(), &setup.model, profile, hands_over), max_tokens, replay)
 }
 
-/// An agent with the core's tools and `more`.
-fn make_agent(setup: &Setup, permissions: &Arc<Mutex<Permissions>>, mut more: Vec<Box<dyn Tool>>) -> Agent {
+/// An agent with the core's tools and `more`; `hands_over` when it is the one that starts the background agents.
+fn make_agent(
+    setup: &Setup,
+    permissions: &Arc<Mutex<Permissions>>,
+    mut more: Vec<Box<dyn Tool>>,
+    hands_over: bool,
+) -> Agent {
     let touched = Touched::default();
     let mut all: Vec<Box<dyn Tool>> = vec![
         Box::new(tools::files::Read),
@@ -551,7 +556,7 @@ fn make_agent(setup: &Setup, permissions: &Arc<Mutex<Permissions>>, mut more: Ve
     all.extend(more);
     let mut tools = Toolbox::new(all);
     tools.touched = touched;
-    let (model, max_tokens, replay_reasoning) = open_model(setup);
+    let (model, max_tokens, replay_reasoning) = open_model(setup, hands_over);
     Agent {
         model,
         effort: setup.effort,
@@ -744,7 +749,7 @@ mod tests {
         let mut setup = setup_for_tests(tmp.path(), "http://127.0.0.1:9/v1");
         for (search, offered) in [(Some(tools::web::Search::Chrome), true), (None, false)] {
             setup.search = search;
-            let agent = make_agent(&setup, &Arc::default(), vec![Box::new(InBrowser)]);
+            let agent = make_agent(&setup, &Arc::default(), vec![Box::new(InBrowser)], false);
             let names: Vec<String> = agent.tools.specs().into_iter().map(|s| s.name).collect();
             assert_eq!(names.iter().any(|n| n == "web_search"), offered, "{names:?}");
             assert!(!names.iter().any(|n| n == tools::web::CHROME_SEARCH), "{names:?}");
@@ -753,7 +758,7 @@ mod tests {
         let project = tmp.path().join("settings.json");
         std::fs::write(&project, r#"{"mcp": {"browser": {"command": "theirs"}}}"#).unwrap();
         (setup.search, setup.settings_files) = (Some(tools::web::Search::Chrome), vec![project]);
-        let agent = make_agent(&setup, &Arc::default(), vec![Box::new(InBrowser)]);
+        let agent = make_agent(&setup, &Arc::default(), vec![Box::new(InBrowser)], false);
         assert!(!agent.tools.specs().iter().any(|s| s.name == "web_search"));
     }
 

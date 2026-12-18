@@ -198,10 +198,17 @@ impl Key {
 
 /// The model `name` names: Claude Code, Codex or Cursor's agent for `claude:<model>`, `codex:<model>` and
 /// `cursor:<model>` (`default`: its own default), the one of their models each request needs for `claude`,
-/// `codex` and `cursor` alone or with `:auto`, else that model of the endpoint at `base_url`, asked with `key`.
-pub fn open(base_url: &str, key: Option<&Key>, name: &str, profile: profile::Profile) -> std::sync::Arc<dyn Model> {
+/// `codex` and `cursor` alone or with `:auto` (judged by what the agent does itself, when it `hands_over` work to
+/// background agents), else that model of the endpoint at `base_url`, asked with `key`.
+pub fn open(
+    base_url: &str,
+    key: Option<&Key>,
+    name: &str,
+    profile: profile::Profile,
+    hands_over: bool,
+) -> std::sync::Arc<dyn Model> {
     if let Some(auto) = auto::Auto::new(name) {
-        return std::sync::Arc::new(auto);
+        return std::sync::Arc::new(if hands_over { auto.handing_over() } else { auto });
     }
     match cli::CliModel::new(name) {
         Some(agent) => std::sync::Arc::new(agent),

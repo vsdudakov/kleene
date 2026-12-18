@@ -76,6 +76,14 @@ hardest - rare: long work on its own with many parts that depend on each other, 
 A short reply that goes on with earlier work (\"yes\", \"go on\", \"fix it\") has the level of that work. \
 Between two levels, take the higher.";
 
+/// Added to [`JUDGE`] for the agent the person talks to, which hands work to background agents: each of those is
+/// judged on its own task, so the work in the request is not what this one's model is for.
+const JUDGE_OF_THE_ONE_THAT_HANDS_OVER: &str = "The agent you sort for hands work to background agents, and each \
+of them is sorted on its own task. Sort by what this agent does itself: splitting the work, starting agents, \
+reading their reports, checking and answering. Work it would hand over (an implementation, a review, a search \
+through many files) makes its level usual at most, however large the work is; work it does itself is sorted as \
+above.";
+
 /// What the turns of one `…:auto` share: its models, those that refused lately, and the one that failed at the work.
 struct Ladder {
     /// The models by strength, pool by pool, and last the agent's own default.
@@ -141,6 +149,8 @@ impl Ladder {
 pub struct Auto {
     name: String,
     ladder: Arc<Ladder>,
+    /// It is the agent that hands work to background agents.
+    hands_over: bool,
 }
 
 impl Auto {
@@ -170,12 +180,20 @@ impl Auto {
         }
         let refused = Mutex::new(vec![None; models.len()]);
         let ladder = Ladder { models, pool, levels: pools.levels, refused, failed: Mutex::new(None) };
-        Auto { name: name.trim().to_string(), ladder: Arc::new(ladder) }
+        Auto { name: name.trim().to_string(), ladder: Arc::new(ladder), hands_over: false }
+    }
+
+    /// The chooser for the agent that hands work to background agents.
+    pub fn handing_over(mut self) -> Auto {
+        self.hands_over = true;
+        self
     }
 
     /// The level of the conversation's last request, and what asking cost.
     fn judge(&self, messages: &[Value], interrupt: &Interrupt) -> (usize, Option<Usage>) {
-        let asked = [json!({"role": "system", "content": JUDGE}), json!({"role": "user", "content": shown(messages)})];
+        let system =
+            if self.hands_over { format!("{JUDGE}\n{JUDGE_OF_THE_ONE_THAT_HANDS_OVER}") } else { JUDGE.into() };
+        let asked = [json!({"role": "system", "content": system}), json!({"role": "user", "content": shown(messages)})];
         let none = json!([]);
         let request = Request {
             messages: &asked,
@@ -479,6 +497,32 @@ echo '{{"type":"result","subtype":"success","is_error":false,"result":""}}'
     }
 
     #[test]
+    fn the_agent_that_hands_work_over_is_judged_by_what_it_does_itself() {
+        let tmp = tempfile::tempdir().unwrap();
+        let program = tmp.path().join("agent");
+        // (The judge says `hardest` of any request, unless it was told the agent hands the work over.)
+        let script = r#"#!/bin/sh
+system=
+while [ $# -gt 0 ]; do
+  case "$1" in --system-prompt) system=$2; shift;; esac
+  shift
+done
+cat > /dev/null
+case "$system" in *"hands work to background agents"*) say=usual;; *) say=hardest;; esac
+echo "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"$say\"}"
+"#;
+        crate::process::write_script(&program, script);
+        let open = || Auto::of("claude", &CLAUDE, |name| CliModel::new(name).map(|m| m.with_program(&program)));
+        let messages = [json!({"role": "user", "content": "big work"})];
+        let chosen = |auto: &Auto| {
+            let model = auto.for_turn(&messages, &Interrupt::default()).unwrap().model;
+            (model.name().to_string(), model.turn_effort())
+        };
+        assert_eq!(chosen(&open()), ("claude:fable".to_string(), Some(Effort::High)));
+        assert_eq!(chosen(&open().handing_over()), ("claude:sonnet".to_string(), Some(Effort::Medium)));
+    }
+
+    #[test]
     fn codex_s_two_models_share_the_four_levels() {
         let ladder = Auto::new("codex").unwrap().ladder;
         let at = |level| ladder.models[ladder.order(level)[0]].name().to_string();
@@ -532,7 +576,7 @@ echo '{{"type":"result","subtype":"success","is_error":false,"result":""}}'
         let tmp = tempfile::tempdir().unwrap();
         let usual = auto(tmp.path(), "usual", "");
         works(&usual, "fix it", Some("it failed"));
-        let small = Auto { name: "claude".into(), ladder: Arc::clone(&usual.ladder) };
+        let small = Auto { name: "claude".into(), ladder: Arc::clone(&usual.ladder), hands_over: false };
         std::fs::create_dir(tmp.path().join("small")).unwrap();
         let judge = auto(&tmp.path().join("small"), "small", "");
         let (level, _) = judge.judge(&[], &Interrupt::default());
