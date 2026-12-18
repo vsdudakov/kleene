@@ -131,7 +131,6 @@ pub struct App {
     picker: Option<ModelPicker>,
     /// The card that chooses who speaks, while it is open.
     voice_pick: Option<picker::Speaker>,
-    /// The card that sets the voice's keys.
     /// The card that asks to fetch the voice's models, while it is open.
     voice_ask: Option<picker::Download>,
     /// Whether a word typed in the wrong keyboard layout is turned as it is finished (`"layout_switch": true`).

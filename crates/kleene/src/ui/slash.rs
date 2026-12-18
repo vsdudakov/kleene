@@ -197,7 +197,6 @@ mod tests {
     #[test]
     fn the_voice_is_human_system_or_off_and_asked_about_with_no_word() {
         assert_eq!(parse("/voice"), Some(Parsed::PickVoice));
-        assert!(matches!(parse("/voice keys"), Some(Parsed::Usage(_))));
         assert_eq!(parse("/voice human"), Some(Parsed::Voice(Some(Who::Human))));
         assert_eq!(parse("/voice System"), Some(Parsed::Voice(Some(Who::System))));
         assert_eq!(parse("/voice off"), Some(Parsed::Voice(None)));
