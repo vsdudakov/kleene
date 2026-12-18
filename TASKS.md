@@ -35,23 +35,23 @@ Checked against the code on 2026-12-15.
 
 ### Voice mode in the input
 
-Made (c51ecb8), checked by tests only: not yet tried with a living microphone and the keys, so the boxes stay open.
+Made (c51ecb8), tried with a living microphone and the keys by the person (2026-12-18), except what stays open below.
 The layout switcher on the voice's text is not made.
 
-- [ ] While the voice listens (the listen key held or toggled), a red circle blinks at the bottom right of the
+- [x] While the voice listens (the listen key held or toggled), a red circle blinks at the bottom right of the
   input, so it is plain that the microphone is on.
-- [ ] The words heard while listening appear in the bottom input as they come, as if typed (the same may be fixed
+- [x] The words heard while listening appear in the bottom input as they come, as if typed (the same may be fixed
   or improved where it falls short).
-- [ ] When the key is pressed again (or Enter), the text is sent to the chat as if Enter was pressed, and the red
+- [x] When the key is pressed again (or Enter), the text is sent to the chat as if Enter was pressed, and the red
   circle goes away.
-- [ ] Ctrl+Alt+Esc while listening: it erases the input (or the voice's text), nothing is sent, the circle goes away.
+- [x] Ctrl+Alt+Esc while listening: it erases the input (or the voice's text), nothing is sent, the circle goes away.
   The person may also erase it by hand.
-- [ ] All as in ordinary typing: the text only comes from the microphone instead of the keyboard, and the keyboard
+- [x] All as in ordinary typing: the text only comes from the microphone instead of the keyboard, and the keyboard
   still works on it at the same time (the person can edit, delete, add).
 - [ ] To study: the input's general logic of a layout switcher (Punto Switcher: text typed in the wrong layout is
   put right) works on the voice's text too, as on typed text. Later, grammar and spelling checks may be added to the
   input, the same for typed and for heard text.
-- [ ] The voice's hotkeys (Ctrl+Alt+Space to listen, Ctrl+Alt+Esc to erase) work only while the voice mode is on;
+- [x] The voice's hotkeys (Ctrl+Alt+Space to listen, Ctrl+Alt+Esc to erase) work only while the voice mode is on;
   with it off they are not taken from other programs.
 
 ### Agent
