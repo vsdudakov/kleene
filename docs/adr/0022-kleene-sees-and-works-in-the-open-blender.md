@@ -40,6 +40,19 @@ never seen: only what a script rendered.
   Godot keeps no undo step for such code unless the code makes one, and the tool says so.
 - The finding and the proof are one piece of code for every program (`crates/kleene-art/src/bridge.rs`); a
   program is an `Editor` (`product.rs`) and the two tools are made from it.
+- **The Unity editor too** (`kleene art install unity`, `unity_look`, `unity_live`): the bridge is a package of
+  the project (`Packages/com.kleene.bridge`, C#), on a port of 18790-18799, with a secret of its own
+  (`unity-token`); where the secret is kept is written into the project's `Library`, which is one computer's. It
+  gives the scene edited, the objects with their components and missing scripts, the selection, and the scene from
+  where the scene view looks (its camera drawn anew, so without the editor's handles). Unity runs no code it is
+  handed: the code, the body of a static method, is built into an assembly of its own outside the project's
+  (`AssemblyBuilder`, which does not make the editor load its scripts anew) with the project's assemblies to
+  name, loaded and called on the editor's thread. The person's undo takes back what the code recorded with
+  `Undo`, and the tool says so. The port is let go before the editor loads its scripts anew and taken after. A
+  package that does not compile puts a project into Unity's safe mode: it is compiled by Unity 6000.7 here, and
+  uses nothing newer than Unity 2021.3 has. Tried in Unity 6000.7.1 on macOS, on a project in a folder apart:
+  the scene read and drawn, an object made, selected and undone, a method of the project's own called, a failing
+  and an uncompilable code said, the bridge answering again after a reload of scripts.
 
 ## Consequences
 

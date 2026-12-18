@@ -103,8 +103,8 @@ The layout switcher on the voice's text is not made.
 - [ ] Sight for the artist: the viewport of Blender, Unity and other 3D programs as the person sees it, beside
   what their scripts render. Blender is done by an add-on of kleene's in it, not through the screen
   ([ADR 0022](docs/adr/0022-kleene-sees-and-works-in-the-open-blender.md): `kleene art install`, `blender_look`,
-  `blender_live`), and so is Godot (`kleene art install godot`, `godot_look`, `godot_live`); the same for a Unity
-  editor is to do, and tools with no script of their own,
+  `blender_live`), and so is Godot (`kleene art install godot`, `godot_look`, `godot_live`) and Unity (`kleene art install unity`,
+  `unity_look`, `unity_live`); to do: tools with no script of their own,
   worked by hand through the computer tool above. Accepted on `art`.
 
 ## Done: the agent alone (ADR 0014)

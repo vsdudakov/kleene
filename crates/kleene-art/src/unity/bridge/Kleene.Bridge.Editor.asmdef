@@ -1,0 +1,5 @@
+{
+  "name": "Kleene.Bridge.Editor",
+  "includePlatforms": ["Editor"],
+  "autoReferenced": false
+}

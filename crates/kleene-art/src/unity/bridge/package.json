@@ -1,0 +1,7 @@
+{
+  "name": "com.kleene.bridge",
+  "version": "1.0.0",
+  "displayName": "kleene bridge",
+  "description": "Lets your kleene see this editor (the scene, the selection, the scene view) and work in it. Only your own kleene is answered.",
+  "unity": "2021.3"
+}

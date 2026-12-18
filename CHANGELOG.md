@@ -2,6 +2,13 @@
 
 What changed for someone who uses kleene. Versions follow [semantic versioning](https://semver.org/).
 
+## Unreleased
+
+- **kleene sees and works in the Unity editor you have open**, as it does in Blender and Godot: `kleene art install
+  unity` puts a bridge into the project you are in; kleene then reads the scene, its objects and your selection,
+  sees the scene from where your scene view looks, and runs C# in the editor, with your project's scripts to call.
+  A Unity run without its window on a project the editor has open says so, where it said "fatal error".
+
 ## 1.0.22
 
 - **kleene sees and works in the Blender and the Godot editor you have open.** `kleene art install` puts a bridge

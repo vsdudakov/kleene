@@ -102,7 +102,7 @@ pub fn engines() -> &'static [&'static dyn Engine] {
 
 /// Every editor kleene has a bridge for.
 pub fn editors() -> &'static [&'static dyn Editor] {
-    &[&crate::blender::live::Blender, &crate::godot::live::Godot]
+    &[&crate::blender::live::Blender, &crate::godot::live::Godot, &crate::unity::live::Unity]
 }
 
 /// The editor named so.

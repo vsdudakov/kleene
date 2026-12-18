@@ -18,4 +18,5 @@ For a standalone headset (Quest, Pico):
 Rules:
 - A console error is found before it is fixed: read the message, find the file and line or the asset it names, and correct that.
 - Change only what the task asks; a scene is a large file, and an edit to it touches the lines of the objects concerned and no others.
+- When the person speaks of what they have open or selected in the editor ("this object", "the scene I am in"), look into it first with `unity_look`, and work there with `unity_live`: the body of a C# static method, with the project's own scripts to call. Record what you change with `Undo` (`Undo.RecordObject` before a change, `Undo.RegisterCreatedObjectUndo` for an object made) so that they can take it back, and say what you changed. While the editor has the project open, `unity_run` cannot open it again: call the method in `unity_live` instead. A file you write under Assets is taken in by the open editor when it next looks (`AssetDatabase.Refresh();`), and it then compiles: ask again a few seconds later.
 - Never commit unless asked.

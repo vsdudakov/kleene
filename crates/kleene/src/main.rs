@@ -176,18 +176,18 @@ enum Action {
         message: String,
     },
     /// The artist's tools (Blender, pictures, Unity) served over MCP, or the project's assets checked for a build
-    #[command(help_template = SUB_TEMPLATE, override_usage = "kleene art [mcp|check|install [blender|godot]]")]
+    #[command(help_template = SUB_TEMPLATE, override_usage = "kleene art [mcp|check|install [blender|godot|unity]]")]
     Art {
         /// `mcp`: serve the tools over MCP. `check`: measure every asset the rules of .kleene/art.json name,
         /// list those that break one, and fail when any does. `install`: put kleene's bridge into your Blender, or
-        /// into the Godot project here, so that kleene sees and works in the one you have open
+        /// into the Godot or Unity project here, so that kleene sees and works in the one you have open
         #[arg(default_value = "mcp", value_parser = ["mcp", "check", "install"], value_name = "mcp|check|install", hide_possible_values = true)]
         what: String,
-        /// For `install`: the program the bridge is for (godot: a plugin of the project at the root)
+        /// For `install`: the program the bridge is for (godot, unity: a plugin, a package of the project at the root)
         #[arg(
             default_value = "blender",
-            value_parser = ["blender", "godot"],
-            value_name = "blender|godot",
+            value_parser = ["blender", "godot", "unity"],
+            value_name = "blender|godot|unity",
             hide_possible_values = true,
             hide_default_value = true
         )]

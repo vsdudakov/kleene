@@ -109,6 +109,18 @@ your screen; `godot_live` runs GDScript in the editor. The secret is in your set
 project: someone who opens the project without it gets a plugin that listens to nobody. Godot keeps no undo
 step for what such code does unless the code makes one.
 
+And the Unity editor: in the project's folder,
+
+```sh
+kleene art install unity
+```
+
+writes the bridge as a package of the project (`Packages/com.kleene.bridge`); the editor compiles it when it next
+has its window in front. `unity_look` gives the scene you are editing, its objects with their components, what
+you have selected, and the scene from where your scene view looks; `unity_live` runs C# in the editor, with your
+project's own scripts to call. Your undo takes back what such code recorded with Unity's `Undo`. While the
+project is open in the editor `unity_run` cannot open it a second time, and says so.
+
 A Godot project is checked the same two ways: by its files (`godot_check`: a scene, resource or script naming a
 `res://` path nothing is at, an `.import` whose asset is gone, assets not imported yet, the first scene missing),
 and by Godot itself without its window (`godot_run`: it imports every asset, or runs a script of yours, and its
