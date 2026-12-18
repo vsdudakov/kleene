@@ -2,6 +2,30 @@
 
 What changed for someone who uses kleene. Versions follow [semantic versioning](https://semver.org/).
 
+## 1.0.21
+
+- **Faster with Claude Code, Codex or Cursor's agent as the model.** A step no longer waits 0.4 s for a second call
+  (the same five-call task: 5.5 s to 3.9 s with Claude Code, 16.7 s to 10.7 s with Cursor's agent). Claude Code's
+  process is kept from one of your turns to the next and given only what was said since: about a second less each
+  turn. Cursor's agent starts knowing who is signed in, 2.5 s sooner.
+- **Auto mode asks less.** The text of a heredoc (a file being written, a script) and where a command's input comes
+  from are no command; what a `$(…)` runs is read as a command of its own; a GraphQL query reads; a command that goes
+  to the temporary folders (`cd $TMPDIR && rm -rf ws`) may clear what is there. Of 1826 commands of real work it asked
+  about 141, now 88, of which 73 are a `git push`.
+- **A message typed while a turn works is read first**: the command the turn waits on goes to the background by
+  itself, and the message waits in a `❯` block that says what it waits for.
+- **The task list is one row above the input**, how far the work is and the step at hand; a click or Alt+T shows
+  every step. The list and the waiting messages take a third of the screen at most.
+- **A click on a result, a diff or the reasoning shown in short opens it in place**, and Ctrl+O opens the last one.
+- **A command typed with the Russian layout on is the command meant**: `/рудз` is `/help`, `!пше ыефегы -ыи` is
+  `!git status -sb`; your own words are kept.
+- **`/settings`** gathers `layout`, `permissions` and `memory`; the old commands still work.
+- **The keys shown for `?` are in columns**, as many as the terminal has room for, none cut short; the status line
+  sits on the input.
+- **Agents and background commands end cleanly**: a panic on an agent's thread is said as its failure and its place
+  is free again; a process dropped while it runs is stopped; ended by a signal, kleene stops its commands and removes
+  its scratch folder.
+
 ## 1.0.20
 
 - **Cursor's agent is a model**, beside Claude Code and Codex: `--model cursor` (or `cursor:<model>`, one of
