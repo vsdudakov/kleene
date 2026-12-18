@@ -178,8 +178,28 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "click",
-        description: "Click an element of a page (by ref, selector or visible text).",
-        properties: || with_tab(&target()),
+        description: "Click an element of a page (by ref, selector or visible text), or a point of it (`x`, `y`, as in a screenshot). It is the browser's own click, as a person's. `double` clicks twice; `button` is `left` (usual), `right` or `middle`.",
+        properties: || {
+            let mut p = with_tab(&target());
+            p["x"] =
+                json!({"type": "number", "description": "A point's distance from the left of what the tab shows."});
+            p["y"] = json!({"type": "number", "description": "A point's distance from its top."});
+            p["double"] = json!({"type": "boolean"});
+            p["button"] = json!({"type": "string", "enum": ["left", "right", "middle"]});
+            p
+        },
+        required: &["tab"],
+        reads: false,
+    },
+    Tool {
+        name: "hover",
+        description: "Move the mouse over an element of a page (by ref, selector or visible text) or a point of it, for what shows only then: a menu, a tooltip.",
+        properties: || {
+            let mut p = with_tab(&target());
+            p["x"] = json!({"type": "number"});
+            p["y"] = json!({"type": "number"});
+            p
+        },
         required: &["tab"],
         reads: false,
     },
@@ -197,7 +217,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "press",
-        description: "Press a key in the focused element: Enter, Escape, Tab, ArrowDown, Backspace, …",
+        description: "Press a key where the page's focus is: Enter, Escape, Tab, ArrowDown, Backspace, a letter; or a chord: cmd+a, ctrl+shift+k.",
         properties: || with_tab(&json!({"key": {"type": "string"}})),
         required: &["tab", "key"],
         reads: false,
@@ -215,7 +235,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "screenshot",
-        description: "A picture of what a tab shows (the tab is brought to the front). Returns the PNG file it is saved to.",
+        description: "A picture of what a tab shows, a pixel for each of the page's own: a point of it is a point `click` takes. Returns the PNG file it is saved to.",
         properties: tab,
         required: &["tab"],
         reads: true,
@@ -229,10 +249,32 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "javascript",
-        description: "Run JavaScript in a page (its own world) and return the value of the last expression as JSON. A page's content security policy may forbid it.",
+        description: "Run JavaScript in a page (its own world) and return the value of the last expression as JSON; a promise is waited for.",
         properties: || with_tab(&json!({"code": {"type": "string"}})),
         required: &["tab", "code"],
         reads: false,
+    },
+    Tool {
+        name: "console",
+        description: "A tab's console since kleene opened it: what the page logged and the errors it threw, the newest last. `errors` gives the errors and warnings alone; `pattern` those like a regular expression; `clear` empties it after.",
+        properties: || {
+            with_tab(
+                &json!({"errors": {"type": "boolean"}, "pattern": {"type": "string"}, "clear": {"type": "boolean"}}),
+            )
+        },
+        required: &["tab"],
+        reads: true,
+    },
+    Tool {
+        name: "network",
+        description: "A tab's requests since kleene opened it, each with its status, method and address. `failed` gives those that failed or were answered 400 and over; `pattern` those whose address is like a regular expression; `clear` empties the list after.",
+        properties: || {
+            with_tab(
+                &json!({"failed": {"type": "boolean"}, "pattern": {"type": "string"}, "clear": {"type": "boolean"}}),
+            )
+        },
+        required: &["tab"],
+        reads: true,
     },
     Tool {
         name: "close",
@@ -762,6 +804,7 @@ const MANIFESTS: [(Kind, &[u8]); 2] = [
 const EXTENSION: &[(&str, &[u8])] = &[
     ("background.js", include_bytes!("../../../extension/background.js")),
     ("link.js", include_bytes!("../../../extension/link.js")),
+    ("debug.js", include_bytes!("../../../extension/debug.js")),
     ("page.js", include_bytes!("../../../extension/page.js")),
     ("search.js", include_bytes!("../../../extension/search.js")),
     ("popup.html", include_bytes!("../../../extension/popup.html")),
@@ -1100,6 +1143,63 @@ process.exit(0);
         assert_eq!(said["closedByA"], "Closed tab 100.");
     }
 
+    /// What the extension makes of a key's name, and how it gives a tab's console and requests.
+    #[test]
+    fn the_extension_reads_a_chord_and_gives_the_console_and_the_requests_asked_for() {
+        let debug = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extension/debug.js");
+        let script = r#"
+const { can, chord, consoleOf, requestsOf } = await import(process.argv[1]);
+const state = {
+  console: [{ level: "log", text: "loaded" }, { level: "error", text: "TypeError: x is undefined" }, { level: "warning", text: "slow" }],
+  requests: [{ method: "GET", url: "http://a/app.js", type: "Script", status: 200 }, { method: "POST", url: "http://a/api/cart", type: "Fetch", status: 500 },
+    { method: "GET", url: "http://b/pixel", type: "Image", failed: "net::ERR_BLOCKED_BY_CLIENT" }, { method: "GET", url: "http://a/slow", type: "XHR" }],
+  byId: new Map(),
+};
+console.log(JSON.stringify({
+  can,
+  keys: ["Enter", "cmd+a", "ctrl+shift+k", "A", "shift+a", "ArrowDown", "f5", "ctrl++", "nonsense", "hyper+a", ""].map(chord),
+  all: consoleOf(state, {}), errors: consoleOf(state, { errors: true }), like: consoleOf(state, { pattern: "type.*undef" }),
+  none: consoleOf(state, { pattern: "(" }), cleared: (consoleOf(state, { clear: true }), consoleOf(state, {})),
+  requests: requestsOf(state, {}), failed: requestsOf(state, { failed: true }), api: requestsOf(state, { pattern: "/api/" }),
+}));
+"#;
+        let out = std::process::Command::new("node")
+            .args(["--input-type=module", "-e", script])
+            .arg(url_of(&debug))
+            .output()
+            .expect("the test needs Node (node on PATH)");
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let said: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(said["can"], false, "where the browser has no debugging protocol it is not used");
+        let keys = said["keys"].as_array().unwrap();
+        assert_eq!(
+            keys[0],
+            json!({"key": "Enter", "code": "Enter", "windowsVirtualKeyCode": 13, "modifiers": 0, "text": "\r"})
+        );
+        // (With Cmd or Ctrl held a key is a command: it types nothing.)
+        assert_eq!(keys[1], json!({"key": "a", "code": "KeyA", "windowsVirtualKeyCode": 65, "modifiers": 4}));
+        assert_eq!(keys[2], json!({"key": "K", "code": "KeyK", "windowsVirtualKeyCode": 75, "modifiers": 10}));
+        assert_eq!((&keys[3]["text"], &keys[4]["text"], &keys[4]["modifiers"]), (&json!("A"), &json!("A"), &json!(8)));
+        assert_eq!((&keys[5]["windowsVirtualKeyCode"], &keys[6]["key"]), (&json!(40), &json!("F5")));
+        assert_eq!((&keys[7]["key"], &keys[7]["modifiers"]), (&json!("+"), &json!(2)));
+        assert_eq!(keys[8..], [Value::Null, Value::Null, Value::Null], "what is no key is refused");
+        assert_eq!(said["all"], "[log] loaded\n[error] TypeError: x is undefined\n[warning] slow");
+        assert_eq!(said["errors"], "[error] TypeError: x is undefined\n[warning] slow");
+        assert_eq!(said["like"], "[error] TypeError: x is undefined");
+        assert_eq!(said["none"], "No such messages in the console.", "what is no pattern is looked for as it is");
+        assert_eq!(said["cleared"], "The console is empty.");
+        assert_eq!(
+            said["requests"],
+            "200 GET http://a/app.js (Script)\n500 POST http://a/api/cart (Fetch)\n\
+             FAILED net::ERR_BLOCKED_BY_CLIENT GET http://b/pixel (Image)\n… GET http://a/slow (XHR)"
+        );
+        assert_eq!(
+            said["failed"],
+            "500 POST http://a/api/cart (Fetch)\nFAILED net::ERR_BLOCKED_BY_CLIENT GET http://b/pixel (Image)"
+        );
+        assert_eq!(said["api"], "500 POST http://a/api/cart (Fetch)");
+    }
+
     /// The extension as it connects: it has kleene prove itself on its nonce, then proves itself and says which
     /// profile it is.
     fn paired(
@@ -1394,7 +1494,11 @@ console.log(JSON.stringify({ mac: await mac("key", "The quick brown fox jumps ov
         assert_eq!(theirs["background"]["scripts"], json!(["background.js"]));
         assert!(theirs["background"].get("service_worker").is_none() && theirs.get("key").is_none());
         assert_eq!(theirs["browser_specific_settings"]["gecko"]["id"], "kleene@kleene.agent");
-        assert_eq!((&theirs["version"], &theirs["permissions"]), (&source["version"], &source["permissions"]));
+        assert_eq!(theirs["version"], source["version"]);
+        // (Firefox gives an extension no debugging protocol: the one permission it does not ask for.)
+        let asked = |of: &Value| of["permissions"].as_array().unwrap().iter().filter(|p| *p != "debugger").count();
+        assert_eq!((asked(&theirs), asked(&source)), (5, 5));
+        assert!(theirs["permissions"].as_array().unwrap().iter().all(|p| p != "debugger"));
         assert!(EXTENSION.iter().all(|(name, _)| firefox.join(name).is_file()));
         let value: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
         assert_eq!(value["model"], "codex");

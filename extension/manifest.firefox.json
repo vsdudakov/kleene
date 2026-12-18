@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "kleene",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Lets kleene, the coding agent in your terminal, use this browser: its own tabs, reading pages, clicking, typing, screenshots.",
   "permissions": [
     "tabs",

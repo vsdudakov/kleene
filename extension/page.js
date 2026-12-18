@@ -228,8 +228,43 @@ export async function page(name, args, extensionVersion) {
     return true;
   };
 
-  if (["read", "find", "click", "type", "press", "scroll"].includes(name)) showActivity();
+  // The kinds of field that take typed text as it comes; the others (a date, a colour, a list of options) are set.
+  const TYPED = ["", "text", "search", "email", "url", "tel", "password", "number"];
+  if (["read", "find", "click", "type", "press", "scroll", "point", "focus"].includes(name)) showActivity();
   switch (name) {
+    // Where to click an element, for a click that is the browser's own: the middle of it, brought into view, and
+    // whether something else lies over that point (the click would go to it).
+    case "point": {
+      const el = target(args);
+      if (!el) return { error: `No element for ${named(args)}: read the page for refs` };
+      el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
+      if (showCursor(el, !!args.click)) await new Promise((resolve) => setTimeout(resolve, 160));
+      if (!el.isConnected) return { error: `Element for ${named(args)} disappeared before the click` };
+      const r = el.getBoundingClientRect();
+      const [x, y] = [r.x + r.width / 2, r.y + r.height / 2];
+      const top = document.elementFromPoint(x, y);
+      const covered = !top || !(el === top || el.contains(top) || top.contains(el));
+      return { x, y, covered, line: line(el) };
+    }
+    // The field typing goes to, with what is in it selected, for text that is the browser's own typing; `typed`
+    // is whether it is a field that takes typing so.
+    case "focus": {
+      const el = args.ref != null || args.selector || args.text ? target(args) : document.activeElement;
+      if (!el || el === document.body) return { error: `No field for ${named(args)}: read the page for refs` };
+      const tag = el.tagName;
+      const typed = el.isContentEditable || tag === "TEXTAREA" || (tag === "INPUT" && TYPED.includes(el.type));
+      if (!typed || el.disabled || el.readOnly) return { typed: false };
+      el.scrollIntoView({ block: "center", behavior: "instant" });
+      el.focus();
+      showCursor(el);
+      if (el.isContentEditable) document.execCommand("selectAll", false);
+      else el.select();
+      return { typed: document.activeElement === el || el.contains(document.activeElement), line: line(el) };
+    }
+    case "line": {
+      const el = args.ref != null || args.selector || args.text ? target(args) : document.activeElement;
+      return el ? line(el) : { error: "the field is gone" };
+    }
     case "read": {
       const list = elements().map(line);
       const head = `${document.title}\n${location.href}\n`;

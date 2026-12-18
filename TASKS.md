@@ -62,13 +62,14 @@ The layout switcher on the voice's text is not made.
 - [ ] A running command's log opened by a click, and an agent shown by a click on its row: tried in tmux only, not in
   the person's terminals. While there is something to click, the first turn of the wheel or drag goes to kleene, not
   the terminal: see whether that gets in the way.
-- [ ] The extension 0.2.0 (ADR 0020) tried in a browser: the proofs, a tab group for each kleene and addresses with
-  no scheme are covered by tests that run its code in Node over stubs, and by kleene's own; it was not loaded in
-  Chrome. Firefox was not at hand at all: whether its background script stays awake under a call, whether it
+- [ ] The extension 0.3.0 (ADR 0020, 0021) tried by a person in their own Chrome: it was tried in a Chromium with a
+  profile made for it (the proofs, two kleenes' tabs kept apart, a server with another secret, addresses with no
+  scheme, the browser's own click, typing and keys, the console, the requests, a dialog, a screenshot of a tab
+  behind another), not in a signed-in Chrome on real sites, nor on the bench. Firefox was not at hand at all: whether its background script stays awake under a call, whether it
   reaches `ws://127.0.0.1`, and `tabs.group` there are read from its documentation, not seen.
 - [ ] Of the browser's review (2026-12-18), not made: refs that name another element after a navigation or on a
-  cloned node; frames and shadow DOM not read; a screenshot of the tab the person switched to; screenshots never
-  removed from the temporary folder; `javascript` not awaiting a promise; a load that timed out said as loaded.
+  cloned node; frames and shadow DOM not read; screenshots never removed from the temporary folder; a load that
+  timed out said as loaded; a dialog always answered with OK, where the model might be asked.
 - [ ] `web_search` through Chrome: tried to the end in the person's Chrome (2026-12-17), one profile. Not tried: several
   Chrome profiles; extension 0.1.3 (results read as they come, an engine that asks paused 5 min, a consent page told
   apart) against a real question whether a person is searching. Nor measured on the bench. The other ways of

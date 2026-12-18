@@ -29,12 +29,15 @@ done each side proves to the other that it has the secret `kleene browser instal
 nonce; the secret is never sent): the extension obeys no other program that listens on a port, and kleene asks
 nothing of what merely connects. No web page can connect at all (the `Origin` is an extension's).
 
-Tools (kleene names them `browser__<tool>`): `tabs`, `open`, `navigate`, `read`, `find`, `click`, `type`,
-`press`, `scroll`, `screenshot`, `wait`, `javascript`, `close`. Reading tools run without asking; the others are
+Tools (kleene names them `browser__<tool>`): `tabs`, `open`, `navigate`, `read`, `find`, `click`, `hover`, `type`,
+`press`, `scroll`, `screenshot`, `wait`, `javascript`, `console`, `network`, `close`. Reading tools run without asking; the others are
 asked about as kleene's mode says (auto runs them, manual asks).
 
-Clicks and typing are DOM events from a content script, not the debugger: a page that only trusts real input may
-ignore them. `javascript` runs in the page's own world and a strict content security policy may forbid it.
+In Chrome the extension attaches to kleene's tabs with the browser's debugging protocol (`debug.js`): clicks, keys
+and typing are the browser's own input, the console and the requests are kept for kleene to read, a screenshot is
+taken without bringing the tab to the front, and a dialog is answered. Chrome shows its bar while a tab is attached
+to. Firefox has no such protocol for extensions: there the input is DOM events from a content script (`page.js`),
+which a page that only trusts real input may ignore.
 
 `web_search` goes through it too: `search` opens DuckDuckGo (Google, when that gives no results) in a tab of the group,
 behind yours, reads the results as soon as they are on the page and closes it. An engine that asks whether a person is

@@ -1,6 +1,7 @@
 // kleene's hands in this browser. Every kleene whose task uses the browser listens on one of PORTS on
 // 127.0.0.1; this background script keeps a connection to each and does what they ask, each in its own
 // tab group only: the person's other tabs, and another kleene's, are never read or touched.
+import * as debug from "./debug.js";
 import { address, mac, nonce } from "./link.js";
 import { page } from "./page.js";
 import { ENGINES, asked, found } from "./search.js";
@@ -90,6 +91,8 @@ async function connect(port) {
   socket.onclose = () => {
     clearTimeout(unproved);
     if (sockets.get(port) === link) sockets.delete(port);
+    // (The last connection of a kleene gone: its tabs are let go of, and the browser's bar with them.)
+    if (link.kleene && !open().some((l) => l.kleene === link.kleene)) debug.release(link.kleene);
     status();
   };
   socket.onerror = () => {};
@@ -317,18 +320,84 @@ async function answer(tabId, engine) {
   return last;
 }
 
+// ---- input ----
+
+// A click, typed text or a key in the tab. With the browser's debugging protocol it is the browser's own input, as a
+// person's: the page takes it as theirs (events it trusts, a rich editor's own handling of typing, the browser's
+// own Tab and Enter). Without it, or where it would not reach the element (one under something else, a list of
+// options, a date), it is the page's events made by hand.
+async function input(tab, tool, args, kleene) {
+  const state = tool === "scroll" || tool === "wait" ? null : await debugged(tab, kleene);
+  if (!state) {
+    if (args.x != null) throw new Error(`a click at a point ${WITHOUT}: name the element`);
+    return inPage(tab.id, tool, args);
+  }
+  if (tool === "click") {
+    const options = { button: args.button, count: args.double ? 2 : 1 };
+    if (args.x != null && args.y != null) {
+      await debug.mouse(tab.id, Number(args.x), Number(args.y), options);
+      return `Clicked at (${args.x}, ${args.y})`;
+    }
+    const at = await inPage(tab.id, "point", { ...args, click: true });
+    if (at.covered) return inPage(tab.id, "click", args);
+    await debug.mouse(tab.id, at.x, at.y, options);
+    return `Clicked ${at.line}`;
+  }
+  if (tool === "type") {
+    const field = await inPage(tab.id, "focus", args);
+    if (!field.typed) return inPage(tab.id, "type", args);
+    const value = String(args.value ?? "");
+    // (What was in the field is selected: typing replaces it, and Delete alone empties it.)
+    if (value) await debug.insert(tab.id, value);
+    else await debug.press(tab.id, debug.chord("Delete"));
+    if (args.submit) await debug.press(tab.id, debug.chord("Enter"));
+    const line = await inPage(tab.id, "line", args).catch(() => field.line);
+    return `Typed into ${line}${args.submit ? " and pressed Enter" : ""}`;
+  }
+  const key = debug.chord(args.key);
+  if (!key) throw new Error(`No key \`${args.key}\`: a key's name (Enter, Escape, Tab, ArrowDown, Backspace, a) or a chord (cmd+a, ctrl+shift+k)`);
+  await debug.press(tab.id, key);
+  return `Pressed ${args.key}`;
+}
+
 // ---- tools ----
 
+// What is kept of the tab under the browser's debugging protocol, attached to at its first use; none where the
+// browser has no such protocol for extensions (Firefox), or will not attach (another extension holds the tab).
+async function debugged(tab, kleene) {
+  if (!debug.can) return null;
+  try {
+    return await debug.attach(tab.id, kleene);
+  } catch {
+    return null;
+  }
+}
+
+const WITHOUT = "needs the browser's debugging protocol, which this browser does not give an extension";
+
 async function run(tool, args, kleene) {
+  const said = await act(tool, args, kleene);
+  return typeof said === "string" && args.tab != null ? said + debug.dialogs(Number(args.tab)) : said;
+}
+
+async function act(tool, args, kleene) {
   switch (tool) {
     case "tabs": {
       const tabs = await ownTabs(kleene);
       return tabs.length ? tabs.map(describe).join("\n") : "kleene has no tabs: open one with open.";
     }
     case "open": {
-      const tab = await newTab(address(args.url), true, kleene);
+      // (Opened empty and attached to before the page is asked for: its console and requests are kept from the
+      // first.)
+      const first = debug.can && args.url;
+      const tab = await newTab(first ? "about:blank" : address(args.url), true, kleene);
+      if (first && (await debugged(tab, kleene))) await new Promise((r) => setTimeout(r, 50));
+      if (first) {
+        await chrome.tabs.update(tab.id, { url: address(args.url) });
+        await new Promise((r) => setTimeout(r, 300));
+      }
       if (args.url) await loaded(tab.id);
-      return describe(await chrome.tabs.get(tab.id));
+      return describe(await chrome.tabs.get(tab.id)) + debug.dialogs(tab.id);
     }
     case "navigate": {
       const tab = await ownTab(args.tab, kleene);
@@ -347,14 +416,29 @@ async function run(tool, args, kleene) {
       return inPage((await ownTab(args.tab, kleene)).id, "read", { interactive: !!args.interactive });
     case "find":
       return inPage((await ownTab(args.tab, kleene)).id, "find", { query: String(args.query || "") });
+    case "console":
+    case "network": {
+      const tab = await ownTab(args.tab, kleene);
+      const state = await debugged(tab, kleene);
+      if (!state) throw new Error(`${tool} ${WITHOUT}`);
+      return tool === "console" ? debug.consoleOf(state, args) : debug.requestsOf(state, args);
+    }
+    case "hover": {
+      const tab = await ownTab(args.tab, kleene);
+      if (!(await debugged(tab, kleene))) throw new Error(`hover ${WITHOUT}`);
+      const at = args.x != null && args.y != null ? { x: Number(args.x), y: Number(args.y) } : await inPage(tab.id, "point", args);
+      await debug.mouse(tab.id, at.x, at.y, { press: false });
+      await new Promise((r) => setTimeout(r, 200));
+      return `The mouse is over ${at.line ?? `(${at.x}, ${at.y})`}`;
+    }
     case "click":
     case "type":
     case "press":
     case "scroll":
     case "wait": {
       const tab = await ownTab(args.tab, kleene);
-      const said = await inPage(tab.id, tool, args);
-      if (tool === "click" || (tool === "type" && args.submit) || (tool === "press" && args.key === "Enter")) {
+      const said = await input(tab, tool, args, kleene);
+      if (tool === "click" || (tool === "type" && args.submit) || (tool === "press" && /enter$/i.test(String(args.key)))) {
         await new Promise((r) => setTimeout(r, 500));
         await loaded(tab.id, 10000);
       }
@@ -362,6 +446,7 @@ async function run(tool, args, kleene) {
     }
     case "javascript": {
       const tab = await ownTab(args.tab, kleene);
+      if (await debugged(tab, kleene)) return debug.evaluate(tab.id, String(args.code || ""));
       const [frame] = await chrome.scripting.executeScript({
         target: { tabId: tab.id },
         world: "MAIN",
@@ -381,6 +466,11 @@ async function run(tool, args, kleene) {
     }
     case "screenshot": {
       const tab = await ownTab(args.tab, kleene);
+      // (Taken where the tab is, behind the person's own; brought to the front only where it cannot be.)
+      if (await debugged(tab, kleene)) {
+        const image = await debug.shot(tab.id).catch(() => null);
+        if (image) return { image };
+      }
       await chrome.tabs.update(tab.id, { active: true });
       await chrome.windows.update(tab.windowId, { focused: true });
       await new Promise((r) => setTimeout(r, 300));

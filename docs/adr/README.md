@@ -15,6 +15,7 @@ these records explain the choices behind them.
 | [0018](0018-permission-modes-as-in-claude-code.md) | The permission modes are Claude Code's, and auto goes by rules | accepted |
 | [0019](0019-speech-is-recognized-in-kleene-itself.md) | Speech is recognized in kleene itself, or by macOS | accepted |
 | [0020](0020-kleene-and-its-extension-prove-themselves.md) | kleene and its extension prove themselves to each other with a secret | accepted |
+| [0021](0021-the-browsers-own-input-console-and-requests.md) | In Chrome kleene acts with the browser's own input, and reads the console and the requests | accepted |
 
 The records these replaced (0001–0005, 0007–0010, 0012, 0013: the workflow engine, and the browser as a server
 started with every session) are not kept here; Git history has them.

@@ -51,9 +51,10 @@ The browser is built in and deferred: its tools are loaded only when a task need
 | --- | --- |
 | `tabs`, `open`, `navigate`, `close` | The tabs of its group: list, open, go to a URL, close |
 | `read`, `find` | The page as text; elements by what they say |
-| `click`, `type`, `press`, `scroll` | Act on the page |
-| `screenshot` | What the page looks like, for the model to see |
-| `wait`, `javascript` | Wait for something; run a script in the page |
+| `click`, `hover`, `type`, `press`, `scroll` | Act on the page: an element or a point, a key or a chord (`cmd+a`) |
+| `console`, `network` | What the page logged and threw, and its requests: all, or the errors and the failed alone |
+| `screenshot` | What the page looks like, for the model to see; the tab stays behind yours |
+| `wait`, `javascript` | Wait for something; run a script in the page (a promise is waited for) |
 
 Reading tools run without asking. The others follow your mode: auto runs them, manual asks first.
 
@@ -69,8 +70,15 @@ to the other that it has it before anything is asked or done, and the secret its
 only listens on one of those ports is not obeyed, and no web page can connect at all. An extension that was not
 written by `kleene browser install` has no secret and connects to nothing.
 
-Clicks and typing are DOM events from a content script, not the debugger: a page that trusts only real input may
-ignore them. `javascript` runs in the page's own world, and a strict content security policy may forbid it.
+In Chrome, clicks, keys and typing are the browser's own input, as yours are, through its debugging protocol: a
+page cannot tell them from a person's. While kleene works in a tab Chrome shows its bar, "kleene started debugging
+this browser"; it goes when kleene is done. The console and the requests are kept from the moment kleene opens a
+tab, the last 500 of each. A dialog a page opens (alert, confirm) is answered with OK, and kleene is told what it
+asked.
+
+Firefox gives an extension no such protocol: there clicks and typing are the page's events made by the extension
+(a page that trusts only real input may ignore them), a screenshot brings the tab to the front, and `console`,
+`network` and `hover` are not to be had.
 
 `KLEENE_NO_BROWSER=1` turns the browser off.
 
