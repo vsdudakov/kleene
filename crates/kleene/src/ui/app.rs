@@ -1293,6 +1293,8 @@ impl App {
                 if c == ' ' && self.layout_switch {
                     self.editor.fix_layout(self.typed);
                 }
+                // (A command's name is in English whatever the layout is: `/рудз` is `/help`, `!пше` is `!git`.)
+                self.fix_command(false);
             }
             KeyCode::Enter if key.modifiers.intersects(KeyModifiers::SHIFT | KeyModifiers::ALT) => {
                 self.editor.insert("\n");
@@ -1676,7 +1678,22 @@ impl App {
         self.redraw()
     }
 
+    /// A command's name typed with the Russian layout on, put in English; `whole`: the line is being sent.
+    fn fix_command(&mut self, whole: bool) {
+        if !self.editor.text().starts_with(['/', '!', '.']) {
+            return;
+        }
+        let names: Vec<String> = slash::COMMANDS
+            .iter()
+            .map(|c| c.name.to_string())
+            .chain(self.custom.iter().map(|c| format!("/{}", c.name)))
+            .chain(self.flows.iter().map(|(name, _)| format!("/{name}")))
+            .collect();
+        self.editor.fix_command(whole, &|typed| names.iter().any(|name| name.starts_with(typed)));
+    }
+
     fn on_enter(&mut self) -> Result<()> {
+        self.fix_command(true);
         let typed = self.editor.text().trim().to_string();
         let exact = slash::COMMANDS.iter().any(|c| c.name == typed);
         if self.popup_open() && !exact {

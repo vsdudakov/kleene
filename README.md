@@ -105,7 +105,8 @@ It writes the extension to `~/.config/kleene/extension`. In Chrome, open `chrome
 
 **Typed in the wrong keyboard layout?** Ctrl+T turns the word before the cursor (`ghbdtn` → «привет»), and
 `/settings layout on` does it as you type, as Punto Switcher does: short words too (`lf` → «да»), names and the
-trade's words (`git`, `ls`, `R`) left as they are. The system's layout is not touched.
+trade's words (`git`, `ls`, `R`) left as they are. A command is in English whatever the layout is, always: `/рудз`
+is `/help`, `!пше ыефегы` is `!git status`. The system's layout is not touched.
 
 ## Models
 

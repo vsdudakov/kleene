@@ -48,6 +48,59 @@ pub fn switch(text: &str) -> String {
     text.chars().map(|c| from.chars().position(|k| k == c).and_then(|i| to.chars().nth(i)).unwrap_or(c)).collect()
 }
 
+/// The Russian letters of `text` as the same keys give them in the English layout; the rest as it is.
+fn in_english(text: &str) -> String {
+    text.chars().map(|c| RU.chars().position(|k| k == c).and_then(|i| EN.chars().nth(i)).unwrap_or(c)).collect()
+}
+
+/// A line that begins a command, typed with the Russian layout on, as it was meant; `None` when it is as it should
+/// be. A command's name is in English whatever the layout:
+/// - `/рудз`, and `.рудз` (the `/` key gives a full stop there), is `/help`: when it begins none of the commands as it
+///   is, and begins one of them in English (`known` says which names begin a command);
+/// - after `!` the program and its options are a shell's, and so is a word that reads as nonsense in Russian and as
+///   a word in English: `!пше ыефегы -ыи` is `!git status -sb`. A word of the person's own (a message in quotes,
+///   «привет») is kept. The last word is judged once it is finished: by a space, or `whole`, when the line is sent.
+pub fn command(text: &str, whole: bool, known: &dyn Fn(&str) -> bool) -> Option<String> {
+    let russian = |word: &str| word.chars().any(is_russian);
+    if let Some(shell) = text.strip_prefix('!') {
+        // (The first word, and each one that begins with a dash, to its `=`.)
+        let mut out = String::from("!");
+        let mut first = true;
+        for part in shell.split_inclusive(char::is_whitespace) {
+            let word = part.trim_end();
+            let option = word.starts_with('-');
+            if !word.is_empty() && (first || option) {
+                let (name, value) = word.split_once('=').map_or((word, ""), |(name, _)| (name, &word[name.len()..]));
+                out.push_str(&in_english(name));
+                out.push_str(value);
+                out.push_str(&part[word.len()..]);
+            } else if let Some(meant) = Some(word)
+                // (A word of its own, finished: turned when it reads as nonsense in Russian and as a word in English,
+                // as `ыефегы` is `status`; a word of the person's, `привет`, is kept.)
+                .filter(|word| (whole || part.len() > word.len()) && russian(word))
+                .and_then(|word| mistyped(word, None))
+            {
+                out.push_str(&meant);
+                out.push_str(&part[word.len()..]);
+            } else {
+                out.push_str(part);
+            }
+            first &= word.is_empty() || option || word.contains('=');
+        }
+        return (out != text).then_some(out);
+    }
+    let dot = text.starts_with('.') && text[1..].chars().next().is_some_and(is_russian);
+    if !(text.starts_with('/') || dot) {
+        return None;
+    }
+    let name = text.split(char::is_whitespace).next().unwrap_or(text);
+    if !russian(name) || (!dot && known(name)) {
+        return None;
+    }
+    let meant = format!("/{}", in_english(&name[1..]));
+    known(&meant).then(|| format!("{meant}{}", &text[name.len()..]))
+}
+
 /// The word `text` ends with, as a byte range: back to the whitespace before it.
 pub fn last_word(text: &str) -> std::ops::Range<usize> {
     let end = text.trim_end().len();
@@ -475,6 +528,29 @@ pub fn mistyped(word: &str, previous: Option<&str>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_command_typed_with_the_russian_layout_on_is_the_command_meant() {
+        let names = ["/help", "/clear", "/settings", "/мой"];
+        let known = |typed: &str| names.iter().any(|name| name.starts_with(typed));
+        let meant = |text: &str| command(text, false, &known);
+        assert_eq!(meant("/рудз").as_deref(), Some("/help"));
+        assert_eq!(meant("/р").as_deref(), Some("/h"), "as it is typed, letter by letter");
+        assert_eq!(meant("/hу").as_deref(), Some("/he"));
+        assert_eq!(meant(".рудз").as_deref(), Some("/help"), "the / key gives a full stop there");
+        assert_eq!(meant("/ыуеештпы дфнщге щт").as_deref(), Some("/settings дфнщге щт"), "its name alone");
+        assert_eq!(meant("/мо"), None, "a command of the person's own, named in Russian");
+        assert_eq!(meant("/яяя"), None, "no command begins so in English either");
+        assert_eq!((meant("/help"), meant("привет"), meant(".gitignore"), meant(". Так")), (None, None, None, None));
+        assert_eq!(meant("!пше ыефегы -ыи").as_deref(), Some("!git status -sb"), "the program, its words, its options");
+        assert_eq!(meant("!пше ыефегы").as_deref(), Some("!git ыефегы"), "a word is judged once it is finished");
+        assert_eq!(command("!пше ыефегы", true, &known).as_deref(), Some("!git status"), "or the line is sent");
+        assert_eq!(meant("!echo привет мир "), None, "the person's own words");
+        assert_eq!(meant("!git commit -ь \"правка\"").as_deref(), Some("!git commit -m \"правка\""));
+        assert_eq!(meant("!echo привет --тфьу=имя"), Some("!echo привет --name=имя".to_string()));
+        assert_eq!(meant("!A=1 ды").as_deref(), Some("!A=1 ls"), "after what it sets, the program");
+        assert_eq!((meant("!ls -la"), meant("!")), (None, None));
+    }
 
     #[test]
     fn a_word_is_switched_between_the_layouts_and_back() {

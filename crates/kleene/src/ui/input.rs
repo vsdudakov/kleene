@@ -287,6 +287,20 @@ impl Editor {
         true
     }
 
+    /// After a character is typed: a command's name typed with the Russian layout on is put in English
+    /// ([`super::layout::command`]); `known` says which names begin a command, `whole` that the line is being sent.
+    /// The cursor stays at its character.
+    pub fn fix_command(&mut self, whole: bool, known: &dyn Fn(&str) -> bool) -> bool {
+        if self.has_pastes() || self.text.contains('\n') {
+            return false;
+        }
+        let Some(meant) = super::layout::command(&self.text, whole, known) else { return false };
+        let at = self.text[..self.cursor].chars().count();
+        self.replace(0..self.text.len(), &meant);
+        self.cursor = self.text.char_indices().nth(at).map_or(self.text.len(), |(i, _)| i);
+        true
+    }
+
     /// After a space is typed: the word before it turned into the other layout if it was surely typed in the wrong
     /// one (Ctrl+_ takes it back). `typed`: how many characters were typed one by one just now, the space with them:
     /// only a word typed whole is judged, never pasted text. Never in a command (`/`, `!`) or inside backticks.
