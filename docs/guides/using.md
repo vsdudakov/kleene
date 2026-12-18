@@ -91,7 +91,7 @@ session goes on, but after it there is no history to go back to.
   on the command does the same, and a click on an agent's row under the input shows that agent.
 - A result, a diff or the reasoning shown in short ends with **▸**: a click on it opens it in full, and closes it
   again; **Ctrl+O** does that to the last one.
-- The task list is one row above the input, how far the work is and the step at hand: a click or **Alt+T** shows
+- The task list is one row above the input, how far the work is and the step at hand: a click or **Ctrl+Q** (Alt+T too) shows
   every step.
 
 A click reaches kleene once the input is at the bottom of the screen. While there is something to click, a turn of the

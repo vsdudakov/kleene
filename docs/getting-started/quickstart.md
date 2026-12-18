@@ -53,9 +53,11 @@ The keys are Claude Code's.
 | Shift+Tab, `/plan [task]` | Change permission mode; plan mode at once |
 | Escape | Dismiss completion, or stop the run or the `!` command; a message that still waited is back in the input |
 | Escape Escape | With text, clear it (↑ brings it back); on an empty prompt, rewind |
-| ↑ ↓, Ctrl+P Ctrl+N | History (Ctrl+P first opens a collapsed paste) |
+| ↑ ↓, Ctrl+P Ctrl+N | History |
 | Ctrl+R | Search the history for the text typed; again for older |
-| Ctrl+O | Show latest reasoning; toggle expanded reasoning |
+| Ctrl+O | Open what is shown in short: a collapsed paste in the input, else a result or the reasoning |
+| Ctrl+Q, Alt+T | The task list, open or closed |
+| Ctrl+F, Alt+M | The voice, on or off |
 | Ctrl+B | Send the running command, or the agent waited for, to the background (twice in tmux) |
 | Ctrl+X Ctrl+S, Ctrl+Enter | Send a waiting message now |
 | ↑ on an empty input | Take back a waiting message, to change it and send it again |
@@ -71,7 +73,7 @@ The keys are Claude Code's.
 | Ctrl+T | Switch the word before the cursor to the other keyboard layout: `ghbdtn` → «привет», `сщььше` → "commit", again → back (`"layout_switch": true` does it as you type) |
 | Ctrl+L | Redraw the screen |
 | Ctrl+Z | Suspend (Unix); `fg` resumes |
-| Alt+P | Choose the model |
+| Alt+P | Choose the model (on macOS Option is Alt in any terminal, with no setup) |
 | Ctrl+C, Ctrl+D | Ctrl+C interrupts what runs; with nothing running it clears the text (↑ brings it back), then exits. Ctrl+D with text deletes forward |
 | `/resume`, `/rewind [n] [code\|chat]` | Resume a session, or go back to before a turn (its files, the conversation, or both) |
 | `/bg <task>`, `/agents` | Start an agent in the background; list the agents |

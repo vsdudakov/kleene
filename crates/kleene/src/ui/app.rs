@@ -290,6 +290,47 @@ impl App {
         Ok(())
     }
 
+    /// What is set now, and what changes each: `/settings`.
+    fn settings_now(&self) -> String {
+        let on = |on: bool| if on { "on" } else { "off" };
+        let voice = match (&self.voice, &self.voice_setup) {
+            (Some(_), Some(setup)) => {
+                let lang = self.voice_language();
+                let word = setup.word().0;
+                format!(
+                    "{} · {lang} · \"{}\" begins, \"{}\" sends, \"{}\" clears",
+                    setup.who.name(),
+                    word.written(lang),
+                    word.stop(lang),
+                    word.cancel(lang)
+                )
+            }
+            _ => "off".to_string(),
+        };
+        let search = match crate::settings::search() {
+            Ok(Some(_)) => "your Chrome".to_string(),
+            Ok(None) => "off".to_string(),
+            Err(why) => why,
+        };
+        let rows = [
+            ("model", self.model.clone(), "/model · alt+p"),
+            ("effort", self.effort.as_str().to_string(), "/effort <level>"),
+            ("mode", format!("{:?}", self.mode).to_lowercase(), "shift+tab · /plan"),
+            ("voice", voice, "/voice · ctrl+f"),
+            ("layout fix", on(self.layout_switch).to_string(), "/settings layout [on|off] · ctrl+t: one word"),
+            ("web search", search, "\"search\" in settings.json"),
+            ("rules", "allow and deny".to_string(), "/settings permissions"),
+            ("memory", "what kleene keeps".to_string(), "/settings memory · /remember"),
+        ];
+        let mut text = String::from("Settings now");
+        for (name, value, how) in rows {
+            let _ = std::fmt::Write::write_fmt(&mut text, format_args!("\n{name:<11} {value:<44} {how}"));
+        }
+        let file = crate::settings::config_dir().join("settings.json");
+        let _ = std::fmt::Write::write_fmt(&mut text, format_args!("\nThe file: {}", file.display()));
+        text
+    }
+
     /// A dictated request is at work: it is answered by the voice it was asked in.
     fn voice_at_work(&self) -> bool {
         self.voice.is_some() && self.voice_turn
@@ -1060,6 +1101,7 @@ impl App {
     }
 
     fn on_key(&mut self, key: KeyEvent) -> Result<()> {
+        let key = option_as_alt(key);
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let chord = std::mem::take(&mut self.chord);
         match key.code {
@@ -1204,15 +1246,10 @@ impl App {
             KeyCode::Char('f') if alt => self.editor.word_right(),
             KeyCode::Char('d') if alt => self.editor.delete_word_forward(),
             KeyCode::Char('p') if alt => self.open_picker(),
+            KeyCode::Char('q') if ctrl => self.tasks_open = !self.tasks_open,
             KeyCode::Char('t') if alt => self.tasks_open = !self.tasks_open,
-            // (The voice on and off, as `/voice human` and `/voice off`: a key of this window, not of the system.
-            // Ctrl+F is the key: macOS's terminals write a letter for Option+M (`µ`) unless told to send Alt, and
-            // that is taken too.)
+            // (The voice on and off, as `/voice human` and `/voice off`: a key of this window, not of the system.)
             KeyCode::Char('f') if ctrl => {
-                let who = if self.voice.is_some() { None } else { Some(voice::Who::Human) };
-                self.set_voice_on(who)?;
-            }
-            KeyCode::Char('µ') => {
                 let who = if self.voice.is_some() { None } else { Some(voice::Who::Human) };
                 self.set_voice_on(who)?;
             }
@@ -1220,6 +1257,8 @@ impl App {
                 let who = if self.voice.is_some() { None } else { Some(voice::Who::Human) };
                 self.set_voice_on(who)?;
             }
+            // (Ctrl+O opens what is shown in short: first the pasted text in the input, which is nearest.)
+            KeyCode::Char('o') if ctrl && self.editor.has_pastes() => self.editor.expand_pastes(),
             KeyCode::Char('o') if ctrl && self.has_log() => self.toggle_log(),
             // (The last of what the conversation shows in short opens where it is, and closes: what a click does.
             // Where a click reaches nothing, the reasoning is shown in full from here on, or in short again.)
@@ -1234,8 +1273,6 @@ impl App {
                 self.flash(&format!("Reasoning {state} from the next answer"));
             }
             KeyCode::Char('u') if ctrl => self.editor.delete_to_start(),
-            // (A collapsed paste is opened first; with none, ↑ through the history, as in Claude Code.)
-            KeyCode::Char('p') if ctrl && self.editor.has_pastes() => self.editor.expand_pastes(),
             KeyCode::Char('p') if ctrl => self.editor.up(),
             KeyCode::Char('w') if ctrl => self.editor.delete_word(),
             KeyCode::Char('a') if ctrl => self.editor.home(),
@@ -1767,6 +1804,7 @@ impl App {
                 return Ok(());
             }
             Some(Parsed::Usage(why)) => return self.say(&why),
+            Some(Parsed::Settings) => return self.say(&self.settings_now()),
             Some(Parsed::Background(task)) => {
                 self.agents.start(&task);
                 return self.say("Started an agent in the background — ↓ to see it");
@@ -2100,6 +2138,27 @@ fn agents_hint(installed: &[&str]) -> Option<String> {
         installed.iter().map(|name| format!("/model {}", name.trim_end_matches("-agent"))).collect();
     (!commands.is_empty())
         .then(|| format!(" Or work without a server, with an agent on this computer: {}.", commands.join(" or ")))
+}
+
+/// macOS's terminals write a letter for Option with a key unless told to send Alt (Option+P is `π`): those letters
+/// are the Alt keys they stand for, so that the keys work in a terminal as it comes. (The US layout's; they are not
+/// typed into a prompt.)
+fn option_as_alt(key: KeyEvent) -> KeyEvent {
+    let KeyCode::Char(written) = key.code else { return key };
+    let of = match written {
+        'π' => 'p',
+        '†' => 't',
+        'µ' => 'm',
+        '∫' => 'b',
+        'ƒ' => 'f',
+        '∂' => 'd',
+        '√' => 'v',
+        _ => return key,
+    };
+    if !cfg!(target_os = "macos") || key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) {
+        return key;
+    }
+    KeyEvent::new(KeyCode::Char(of), KeyModifiers::ALT)
 }
 
 #[cfg(test)]

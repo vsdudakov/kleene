@@ -34,11 +34,11 @@ pub const COMMANDS: &[Slash] = &[
         about: "the effort, for the agent and every agent it starts",
     },
     Slash { name: "/plan", args: "[task]", about: "plan mode: look, change nothing, present a plan to approve" },
-    Slash { name: "/model", args: "[name]", about: "choose the model: Claude, Codex or an API's" },
+    Slash { name: "/model", args: "[name]", about: "choose the model: Claude, Codex or an API's (alt+p)" },
     Slash {
         name: "/voice",
         args: "[human|system|off]",
-        about: "talk instead of typing: choose who speaks, or turn it off",
+        about: "talk instead of typing: choose who speaks, or turn it off (ctrl+f)",
     },
     Slash { name: "/update", args: "", about: "update kleene, the way it was installed" },
     Slash {
@@ -49,7 +49,7 @@ pub const COMMANDS: &[Slash] = &[
     Slash {
         name: "/settings",
         args: "[layout [on|off] | permissions | memory]",
-        about: "what kleene keeps for you: the keyboard-layout fix, the allow and deny rules, the memory",
+        about: "what is set now and what changes it; the keyboard-layout fix, the rules, the memory",
     },
     Slash { name: "/help", args: "", about: "commands and shortcuts" },
     Slash { name: "/exit", args: "", about: "leave" },
@@ -73,6 +73,8 @@ pub enum Parsed {
     Update,
     /// Turns the layout switch on or off (`None`: the other of what it is).
     LayoutSwitch(Option<bool>),
+    /// What is set now.
+    Settings,
     /// Opens the card that chooses who speaks.
     PickVoice,
     /// Turns the voice on as this one, or off (`None`).
@@ -144,6 +146,7 @@ pub fn parse(text: &str) -> Option<Parsed> {
             ["layout", "off"] => Parsed::LayoutSwitch(Some(false)),
             ["permissions"] => Parsed::Core(Command::ShowPermissions),
             ["memory"] => Parsed::Core(Command::ShowMemory),
+            [] => Parsed::Settings,
             _ => Parsed::Usage(
                 "Settings: /settings layout [on|off] fixes words typed in the wrong keyboard layout (ghbdtn → привет) · \
                  /settings permissions shows the saved allow and deny rules · /settings memory shows the memory blocks"

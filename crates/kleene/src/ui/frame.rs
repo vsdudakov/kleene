@@ -551,7 +551,7 @@ fn beside(v: &View<'_>, right: &str, width: usize) -> Line {
 
 fn left_of(v: &View<'_>, short: bool) -> Line {
     if v.editor.has_pastes() && v.flash.is_none() {
-        return Line::styled("  ctrl+p to expand pasted text", style::dim());
+        return Line::styled("  ctrl+o to expand pasted text", style::dim());
     }
     let line = |text: &str, tone| if short { Line::styled(format!("  {text}"), tone) } else { mode_line(text, tone) };
     match (v.flash, v.mode) {
@@ -581,8 +581,9 @@ pub const SHORTCUTS: &[&str] = &[
     "esc to interrupt",
     "esc esc to clear or rewind",
     "click or ctrl+o opens a result",
-    "alt+t for the task list",
+    "ctrl+q for the task list",
     "ctrl+f: voice on or off",
+    "alt+p to choose the model",
     "↓ for the agents",
     "ctrl+b: command to background",
     "ctrl+c to interrupt or exit",
@@ -606,8 +607,8 @@ pub const MORE_SHORTCUTS: &[&str] = &[
     "ctrl+x ctrl+s or ctrl+⏎: a waiting message is read now, and the reply being written is stopped for it",
     "ctrl+g to edit in $EDITOR",
     "ctrl+s to stash         ctrl+_ to undo                ctrl+k ctrl+y to cut and paste back",
-    "ctrl+l to redraw        ctrl+z to suspend             alt+p to switch model",
-    "ctrl+p to expand pasted text",
+    "ctrl+l to redraw        ctrl+z to suspend             ctrl+o opens pasted text",
+    "alt+t, alt+m: the task list and the voice too (on macOS option is alt, with no setup)",
     "ctrl+v to paste (alt+v on Windows); drop a picture's file on the terminal",
     "drag to select, then ctrl+c copies, ctrl+x cuts; right click pastes",
     "ctrl+t to switch the last word's keyboard layout (ghbdtn → привет)",
@@ -819,7 +820,7 @@ mod tests {
         let f = frame(&view(&editor));
         let text = f.rows.iter().map(Line::text).collect::<Vec<_>>().join("\n");
         assert!(text.contains("Pasted text · 120 lines"));
-        assert!(text.contains("ctrl+p"));
+        assert!(text.contains("ctrl+o"));
         assert!(!text.contains("source line"));
         assert!(f.rows.len() <= 5);
     }
@@ -870,7 +871,7 @@ mod tests {
         let texts: Vec<String> = columns(SHORTCUTS, 110).iter().map(Line::text).collect();
         let before = |text: &str, item: &str| crate::text::width(&text[..text.find(item).unwrap()]);
         assert_eq!(before(&texts[0], "! for"), before(&texts[1], "↑ for"), "{texts:?}");
-        assert_eq!(before(&texts[0], "shift+tab"), before(&texts[4], "ctrl+c"), "{texts:?}");
+        assert_eq!(before(&texts[0], "shift+tab"), before(&texts[4], "ctrl+b"), "{texts:?}");
     }
 
     #[test]

@@ -149,5 +149,7 @@ On Linux and Windows nothing takes the voice out of what the microphone hears,
 so the microphone is given silence while the voice speaks: wait for it to
 finish, or stop it from the keyboard.
 
+**Ctrl+F** (Alt+M too) turns the voice on and off, as `/voice human` and `/voice off` do.
+
 One kleene has the voice at a time: turned on in a second kleene, it goes off in the first (two would both take
 what you say and answer together).

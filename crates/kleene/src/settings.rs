@@ -332,7 +332,7 @@ fn rewrite(
 /// 1.1 unless said) and as lively as `KLEENE_VOICE_LIVE` (0 to 1). The language spoken and said, `en` unless
 /// `"voice_language": "ru"` in the settings (or `KLEENE_VOICE_LANGUAGE=ru`), else Russian where the person's profile
 /// (`memory/human.md`) says it: both the recognition and the speech are held to it, never guessed. `"voice_start"` (`KLEENE_VOICE_START`) is the word a request begins with,
-/// `"voice_stop"` the one that sends it and `"voice_cancel"` the one that drops it.
+/// `"voice_send"` the one that sends it and `"voice_cancel"` the one that drops it.
 pub fn voice(files: &[PathBuf]) -> crate::voice::Setup {
     let home = kleene_core::home().map_or_else(|| PathBuf::from("."), PathBuf::from);
     let dir = home.join(".cache/kleene/voice");
@@ -354,7 +354,7 @@ pub fn voice(files: &[PathBuf]) -> crate::voice::Setup {
         live: variable("VOICE_LIVE").and_then(|s| s.trim().parse().ok()).unwrap_or(0.0),
         language: language(word("VOICE_LANGUAGE", "voice_language").or_else(profile_language).as_deref()),
         start: word("VOICE_START", "voice_start"),
-        stop: word("VOICE_STOP", "voice_stop"),
+        stop: word("VOICE_SEND", "voice_send"),
         cancel: word("VOICE_CANCEL", "voice_cancel"),
         dir,
     }
