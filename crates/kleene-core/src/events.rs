@@ -123,6 +123,9 @@ pub enum Event {
     SentToBackground {
         agent: u32,
         title: String,
+        /// Not by the person's key: it made way for a message they typed, and the turn goes back to it.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        quiet: bool,
     },
     /// An agent was started in the background on a task: it runs under the number `agent`, and is listed as `title`.
     AgentStarted {

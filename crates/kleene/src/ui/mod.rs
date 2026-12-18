@@ -400,7 +400,8 @@ pub(super) fn help_lines() -> Vec<Line> {
     }
     lines.push(Line::default());
     lines.push(Line::styled("Shortcuts", style::bold()));
-    lines.extend(frame::SHORTCUTS.iter().map(|s| Line::styled(format!("  {s}"), style::dim())));
+    let all = frame::SHORTCUTS.iter().chain(frame::MORE_SHORTCUTS);
+    lines.extend(all.map(|s| Line::styled(format!("  {s}"), style::dim())));
     lines.push(Line::default());
     lines
 }

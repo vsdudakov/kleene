@@ -104,7 +104,7 @@ It writes the extension to `~/.config/kleene/extension`. In Chrome, open `chrome
 [your MCP servers](https://vsdudakov.github.io/kleene/guides/mcp/)
 
 **Typed in the wrong keyboard layout?** Ctrl+T turns the word before the cursor (`ghbdtn` → «привет»), and
-`/layout-switch on` does it as you type, as Punto Switcher does: short words too (`lf` → «да»), names and the
+`/settings layout on` does it as you type, as Punto Switcher does: short words too (`lf` → «да»), names and the
 trade's words (`git`, `ls`, `R`) left as they are. The system's layout is not touched.
 
 ## Models

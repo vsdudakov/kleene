@@ -45,6 +45,8 @@ pub struct AgentInfo {
     pub parent: Option<AgentId>,
     /// A command sent to the background, not an agent.
     pub command: bool,
+    /// A command that went there to make way for the person's message, not by their key.
+    pub quiet: bool,
     /// When its turn began, while it works; how long it took, once it is done.
     pub started: Option<std::time::Instant>,
     pub elapsed: Option<std::time::Duration>,
@@ -60,6 +62,7 @@ impl AgentInfo {
             status: AgentStatus::Idle,
             parent,
             command: false,
+            quiet: false,
             started: None,
             elapsed: None,
             model_calls: 0,
@@ -297,11 +300,11 @@ impl Agents {
         {
             self.infos.push(AgentInfo::new(*agent, title.clone(), Some(MAIN_ID)));
         }
-        if let Event::SentToBackground { agent, title } = event
+        if let Event::SentToBackground { agent, title, quiet } = event
             && self.info(*agent).is_none()
         {
             let mut info = AgentInfo::new(*agent, title.clone(), Some(MAIN_ID));
-            info.command = true;
+            (info.command, info.quiet) = (true, *quiet);
             (info.status, info.started) = (AgentStatus::Running, Some(std::time::Instant::now()));
             self.infos.push(info);
         }

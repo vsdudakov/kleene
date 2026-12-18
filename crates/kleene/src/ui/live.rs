@@ -114,6 +114,8 @@ pub struct Frame {
 pub enum Target {
     /// The running command: its log opens and closes.
     Log,
+    /// The task list: all of it is shown, or how far it is alone.
+    Tasks,
     /// An agent of the tray, by its place in the tray's list: it is shown.
     Agent(usize),
     /// The notice of a newer kleene: it is installed.
@@ -198,6 +200,15 @@ impl Live {
     /// The left button is down on the history, with nothing selected yet.
     pub fn pressed(&self) -> bool {
         self.screen.as_ref().is_some_and(|s| s.selecting && s.range().is_none())
+    }
+
+    /// Opens or closes the last of what the history shows in short, where it is (Ctrl+O): false when there is none.
+    pub fn toggle_last(&mut self) -> bool {
+        let Some(s) = &mut self.screen else { return false };
+        let Some(line) = s.history.folds.last().map(|fold| fold.at) else { return false };
+        let Some(row) = s.row_line.iter().position(|of| *of == line) else { return false };
+        s.selection = Some(((row, 0), (row, 0)));
+        self.toggle()
     }
 
     /// A click on the row the button went down on: what it shows in short is opened, or closed again. The rows

@@ -87,7 +87,7 @@ impl Tool for Shell {
             (Ok((None, running)), Some(background)) => {
                 let said = running.said();
                 let for_message = waiting.as_ref().is_some_and(Waiting::for_message);
-                let id = background.keep(&self.spec().title(args), running, watch);
+                let id = background.keep(&self.spec().title(args), running, watch, for_message);
                 let so_far = if said.trim().is_empty() { "nothing yet" } else { said.trim_end() };
                 let why = if for_message {
                     format!(

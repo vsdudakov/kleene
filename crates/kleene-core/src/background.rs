@@ -119,12 +119,13 @@ impl Background {
         std::mem::take(&mut self.call().message_first)
     }
 
-    /// Lets the command `title` run on in the background: its number there.
-    pub fn keep(&self, title: &str, mut running: Running, watch: Option<Watch>) -> u32 {
+    /// Lets the command `title` run on in the background: its number there. `quiet`: the person did not send it
+    /// there themselves.
+    pub fn keep(&self, title: &str, mut running: Running, watch: Option<Watch>, quiet: bool) -> u32 {
         let stop = crate::Interrupt::default();
         let shown = Arc::new(Tagged::new(0, self.agents.frontend()));
         let id = self.agents.adopt_command(title, stop.clone(), Arc::clone(&shown));
-        self.agents.frontend().emit(Event::SentToBackground { agent: id, title: title.to_string() });
+        self.agents.frontend().emit(Event::SentToBackground { agent: id, title: title.to_string(), quiet });
         let turn = format!("command-{}-{id}", std::process::id());
         shown.emit(Event::TurnStarted { turn: turn.clone() });
         shown.emit(Event::ToolStarted { title: title.to_string(), waits: false });

@@ -93,6 +93,10 @@ pub struct App {
     /// A newer kleene that is out, once known.
     newer: Option<String>,
     flash: Option<(String, Instant)>,
+    /// What the flash says went wrong, or needs the person.
+    flash_warns: bool,
+    /// The task list above the input shows every item, not how far it is alone.
+    tasks_open: bool,
     exit_armed: Option<Instant>,
     /// Ctrl+X was the last key: the next one may end the chord.
     chord: bool,
@@ -207,6 +211,8 @@ impl App {
             update_check: None,
             newer: None,
             flash: None,
+            flash_warns: false,
+            tasks_open: false,
             exit_armed: None,
             chord: false,
             tick: 0,
@@ -646,6 +652,7 @@ impl App {
     fn click_target(&mut self, target: Target) -> Result<()> {
         match target {
             Target::Log => self.toggle_log(),
+            Target::Tasks => self.tasks_open = !self.tasks_open,
             Target::Update => self.update()?,
             Target::Agent(index) => {
                 if let Some(id) = self.tray_id(index) {
@@ -686,7 +693,7 @@ impl App {
                 if let Some(text) = self.live.select_end() {
                     match clipboard::copy(&text, &mut self.out) {
                         Ok(()) => self.flash("Copied"),
-                        Err(e) => self.flash(&format!("Not copied: {e}")),
+                        Err(e) => self.warn(&format!("Not copied: {e}")),
                     }
                 } else if clicked {
                     self.live.toggle();
@@ -761,7 +768,7 @@ impl App {
             Ok(()) => {
                 self.editor.delete_selection();
             }
-            Err(e) => self.flash(&format!("Not cut: {e}")),
+            Err(e) => self.warn(&format!("Not cut: {e}")),
         }
     }
 
@@ -769,7 +776,7 @@ impl App {
         let Some(text) = self.editor.selected_text() else { return };
         match clipboard::copy(text, &mut self.out) {
             Ok(()) => self.flash("Copied"),
-            Err(e) => self.flash(&format!("Not copied: {e}")),
+            Err(e) => self.warn(&format!("Not copied: {e}")),
         }
         self.editor.deselect();
     }
@@ -809,7 +816,7 @@ impl App {
         match content {
             Ok(clipboard::Content::Picture(marker)) => self.editor.insert(&format!("{marker} ")),
             Ok(clipboard::Content::Text(text)) => self.editor.paste(&text),
-            Err(why) => self.flash(&why),
+            Err(why) => self.warn(&why),
         }
         true
     }
@@ -881,6 +888,7 @@ impl App {
             help: self.help,
             popup: self.popup.unwrap_or_default(),
             flash: self.flash.as_ref().map(|(f, _)| f.as_str()).or(self.voice_status.as_deref()),
+            flash_warning: self.flash.is_some() && self.flash_warns,
             tray,
             tray_first: tray::first(self.tray_focus),
             clickable: self.live.top().is_some(),
@@ -893,7 +901,7 @@ impl App {
                 .unwrap_or_default(),
             unread: here.map(|u| u.unread.iter().map(|q| q.display.clone()).collect()).unwrap_or_default(),
             queued: here.map(|u| u.queued.iter().map(|q| q.display.clone()).collect()).unwrap_or_default(),
-            sends_now: self.view == self.main,
+            tasks_open: self.tasks_open,
             update: self.newer.as_deref(),
         }
     }
@@ -933,6 +941,13 @@ impl App {
 
     fn flash(&mut self, text: &str) {
         self.flash = Some((text.to_string(), Instant::now()));
+        self.flash_warns = false;
+    }
+
+    /// A flash of what went wrong or needs the person: in the colour of a warning.
+    fn warn(&mut self, text: &str) {
+        self.flash(text);
+        self.flash_warns = true;
     }
 
     fn name(&self, id: AgentId) -> String {
@@ -999,7 +1014,14 @@ impl App {
             }
         }
         // (What is shown in short, a click opens in full.)
-        let lines = render::event(e, self.options());
+        let mut lines = render::event(e, self.options());
+        // (The task list leaves the screen with the turn that finished it: how far it came stays in the conversation.)
+        if matches!(e, Event::TurnFinished { .. })
+            && let Some(tasks) = self.ui.get(&id).map(|u| &u.tasks).filter(|tasks| !tasks.is_empty())
+        {
+            let done = tasks.iter().filter(|(_, done)| *done).count();
+            lines.insert(0, Line::styled(format!("☑ Tasks {done}/{}", tasks.len()), style::dim()));
+        }
         let full = render::unfolded(e, self.options()).filter(|_| !lines.is_empty());
         if id == self.view {
             self.print(&lines)?;
@@ -1054,7 +1076,7 @@ impl App {
         let name = self.name(id);
         match e {
             Event::PermissionAsked { .. } | Event::PlanAsked { .. } | Event::QuestionAsked { .. } => {
-                self.flash(&format!("agent {name} needs you — ↓ to answer"));
+                self.warn(&format!("agent {name} needs you — ↓ to answer"));
             }
             Event::TurnFinished { result } => {
                 // (One that is done leaves the tray: there is nothing below to open.)
@@ -1204,7 +1226,7 @@ impl App {
             KeyCode::Char('b') if ctrl => self.send_to_background(),
             KeyCode::Char('x') if ctrl => {
                 self.chord = true;
-                self.flash("ctrl+x · ctrl+s sends the waiting message now");
+                self.flash("ctrl+x · ctrl+s: the waiting message is read now");
             }
             KeyCode::Char('s') if ctrl && chord => self.send_now()?,
             KeyCode::Char('r') if ctrl => self.search_history(),
@@ -1230,21 +1252,17 @@ impl App {
             KeyCode::Char('f') if alt => self.editor.word_right(),
             KeyCode::Char('d') if alt => self.editor.delete_word_forward(),
             KeyCode::Char('p') if alt => self.open_picker(),
+            KeyCode::Char('t') if alt => self.tasks_open = !self.tasks_open,
             KeyCode::Char('o') if ctrl && self.has_log() => self.toggle_log(),
+            // (The last of what the conversation shows in short opens where it is, and closes: what a click does.
+            // Where a click reaches nothing, the reasoning is shown in full from here on, or in short again.)
+            KeyCode::Char('o') if ctrl && self.live.is_screen() => {
+                if !self.live.toggle_last() {
+                    self.flash("Nothing here is shown in short");
+                }
+            }
             KeyCode::Char('o') if ctrl => {
                 self.reasoning = !self.reasoning;
-                if self.reasoning {
-                    let latest = self
-                        .agents
-                        .transcript(self.view)
-                        .iter()
-                        .rev()
-                        .find(|e| matches!(e, Event::Thought { .. }))
-                        .cloned();
-                    if let Some(event) = latest {
-                        self.print(&render::event(&event, self.options()))?;
-                    }
-                }
                 let state = if self.reasoning { "in full" } else { "collapsed" };
                 self.flash(&format!("Reasoning {state} from the next answer"));
             }
@@ -1491,7 +1509,7 @@ impl App {
             self.quit = true;
         } else {
             self.exit_armed = Some(Instant::now());
-            self.flash("Press Ctrl-C again to exit");
+            self.warn("Press Ctrl-C again to exit");
         }
     }
 
@@ -1637,7 +1655,7 @@ impl App {
                 self.editor.set(text.trim_end_matches('\n'));
             }
             Ok(status) => self.flash(&format!("{editor} ended with {status}: the prompt is as it was")),
-            Err(e) => self.flash(&format!("{editor} did not start: {e}")),
+            Err(e) => self.warn(&format!("{editor} did not start: {e}")),
         }
         let _ = std::fs::remove_dir_all(&dir);
         self.draw()

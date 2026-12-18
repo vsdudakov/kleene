@@ -20,7 +20,12 @@ fn gone(status: AgentStatus) -> bool {
 /// back), then each agent followed by its children. Empty without agents. An agent that is done is
 /// not listed ([`gone`]), unless one of its own is still listed.
 pub fn listed(infos: &[AgentInfo], main: AgentId) -> Vec<&AgentInfo> {
-    let stays = |a: &AgentInfo| !gone(a.status) || infos.iter().any(|c| c.parent == Some(a.id) && !gone(c.status));
+    // (A command that made way for the person's message is the turn's own business while the turn works: the
+    // person did not ask for it there. Left running when the turn has ended, it is theirs to see and to stop.)
+    let at_work = infos.iter().any(|a| a.id == main && a.status.is_active());
+    let stays = |a: &AgentInfo| {
+        !(a.quiet && at_work) && (!gone(a.status) || infos.iter().any(|c| c.parent == Some(a.id) && !gone(c.status)))
+    };
     let infos: Vec<&AgentInfo> = infos.iter().filter(|a| a.id == main || stays(a)).collect();
     let top: Vec<&AgentInfo> =
         infos.iter().copied().filter(|a| a.id != main && a.parent.is_none_or(|p| p == main)).collect();
@@ -165,11 +170,23 @@ mod tests {
             status,
             parent,
             command: false,
+            quiet: false,
             started: None,
             elapsed: Some(Duration::from_secs(75)),
             model_calls: 2,
             tokens_received: 1200,
         }
+    }
+
+    #[test]
+    fn a_command_that_made_way_for_a_message_is_listed_only_once_the_turn_has_ended() {
+        let command = AgentInfo { command: true, quiet: true, ..agent(2, "make", AgentStatus::Running, Some(1)) };
+        let at_work = [agent(1, "main", AgentStatus::Running, None), command.clone()];
+        assert!(listed(&at_work, 1).is_empty(), "the turn goes back to it by itself");
+        let ended = [agent(1, "main", AgentStatus::Idle, None), command.clone()];
+        assert_eq!(listed(&ended, 1).len(), 2, "left running: the person's to see and to stop");
+        let sent = AgentInfo { quiet: false, ..command };
+        assert_eq!(listed(&[agent(1, "main", AgentStatus::Running, None), sent], 1).len(), 2, "sent by their key");
     }
 
     #[test]

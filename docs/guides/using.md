@@ -26,9 +26,9 @@ a feature, a question, a Git operation or an artist's work are all requests to t
 | `/effort <level>` | How hard the model thinks, for the agent and every agent it starts |
 | `/model [name]` | Show the models, or switch |
 | `/voice [human\|system\|off]` | Talk instead of typing: choose who speaks, or turn it off |
-| `/layout-switch [on\|off]` | Fix words typed in the wrong keyboard layout as you type (Ctrl+T: the word before the cursor) |
-| `/memory`, `/remember [--me] <text>` | Show the memory; keep a line for this project (`--me`: for you, everywhere) |
-| `/permissions` | Show the saved allow and deny rules |
+| `/settings layout [on\|off]` | Fix words typed in the wrong keyboard layout as you type (Ctrl+T: the word before the cursor) |
+| `/settings permissions`, `/settings memory` | Show the saved allow and deny rules; show the memory |
+| `/remember [--me] <text>` | Keep a line for this project (`--me`: for you, everywhere) |
 | `/update` | Update kleene, the way it was installed |
 | `/help`, `/exit` | Commands and shortcuts; leave |
 
@@ -81,13 +81,18 @@ session goes on, but after it there is no history to go back to.
 - **Ctrl+B** sends the running command, or the agent waited for, to the background, and the turn goes on without it
   (↓ to see it). A command there has no time limit and ends with kleene. A call that runs long says so on its line.
   In tmux press it twice.
-- A message typed while the agent works goes to it, and is answered at its next step. Until the model reads it, it
-  waits above the input, marked "waiting". With a background agent in view, the message is that agent's.
+- A message typed while the agent works goes to it, and is answered at its next step: a command the turn waits on
+  moves to the background by itself, and the turn goes back to it after the answer. Until the model reads it, it waits
+  above the input, marked "Queued". With a background agent in view, the message is that agent's.
 - **Ctrl+X Ctrl+S** or **Ctrl+Enter** sends a waiting message now: the command or the agent waited for moves to the
   background; a reply being written, or other work, is stopped.
 - **↑** on an empty input takes a waiting message back, to change it and send it again. One the model has read stays.
 - **Ctrl+O** opens the output of the running command, and closes it: closed, its last line is shown under it. A click
   on the command does the same, and a click on an agent's row under the input shows that agent.
+- A result, a diff or the reasoning shown in short ends with **▸**: a click on it opens it in full, and closes it
+  again; **Ctrl+O** does that to the last one.
+- The task list is one row above the input, how far the work is and the step at hand: a click or **Alt+T** shows
+  every step.
 
 A click reaches kleene once the input is at the bottom of the screen. While there is something to click, a turn of the
 wheel or a drag beside it gives the mouse back to the terminal, to scroll and select.
@@ -155,7 +160,7 @@ up again with `/resume` has no turns to go back to.
 
 The agent keeps by itself what took it effort to find out, or you told it, and will matter again: how the tests must
 be run, why something is as it is, a decision. The next conversation then does not look for it again. You keep a line
-yourself with `/remember`, and `/memory` shows everything.
+yourself with `/remember`, and `/settings memory` shows everything.
 
 | What | Where | When it is read |
 | --- | --- | --- |

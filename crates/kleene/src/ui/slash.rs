@@ -42,17 +42,15 @@ pub const COMMANDS: &[Slash] = &[
     },
     Slash { name: "/update", args: "", about: "update kleene, the way it was installed" },
     Slash {
-        name: "/layout-switch",
-        args: "[on|off]",
-        about: "fix words typed in the wrong keyboard layout as you type (ghbdtn → привет)",
-    },
-    Slash { name: "/memory", args: "", about: "show the memory blocks" },
-    Slash {
         name: "/remember",
         args: "[--me] <text>",
         about: "keep a line for this project (--me: for you, in every project)",
     },
-    Slash { name: "/permissions", args: "", about: "show the saved allow and deny rules" },
+    Slash {
+        name: "/settings",
+        args: "[layout [on|off] | permissions | memory]",
+        about: "what kleene keeps for you: the keyboard-layout fix, the allow and deny rules, the memory",
+    },
     Slash { name: "/help", args: "", about: "commands and shortcuts" },
     Slash { name: "/exit", args: "", about: "leave" },
 ];
@@ -142,6 +140,19 @@ pub fn parse(text: &str) -> Option<Parsed> {
             ),
         },
         "/update" => Parsed::Update,
+        // (The settings under one name; each still answers to the name it had.)
+        "/settings" => match rest.split_whitespace().collect::<Vec<_>>()[..] {
+            ["layout"] => Parsed::LayoutSwitch(None),
+            ["layout", "on"] => Parsed::LayoutSwitch(Some(true)),
+            ["layout", "off"] => Parsed::LayoutSwitch(Some(false)),
+            ["permissions"] => Parsed::Core(Command::ShowPermissions),
+            ["memory"] => Parsed::Core(Command::ShowMemory),
+            _ => Parsed::Usage(
+                "Settings: /settings layout [on|off] fixes words typed in the wrong keyboard layout (ghbdtn → привет) · \
+                 /settings permissions shows the saved allow and deny rules · /settings memory shows the memory blocks"
+                    .into(),
+            ),
+        },
         "/layout-switch" => match rest {
             "" => Parsed::LayoutSwitch(None),
             "on" => Parsed::LayoutSwitch(Some(true)),

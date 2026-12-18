@@ -41,7 +41,7 @@ pub fn event(event: &Event, options: Options) -> Vec<Line> {
         Event::Heard { text } => user(text),
         Event::QuestionAsked { question, .. } => answer(question),
         Event::PlanAsked { plan, .. } => answer(plan),
-        Event::TurnFinished { result } => finished(result),
+        Event::TurnFinished { result } => finished(result, options),
         // (A background agent's: its finished tools and its end, under its number.)
         Event::Agent { agent, event } => match event.as_ref() {
             Event::ToolFinished { ok: true, view: View::Checklist(_), .. } if options.interactive => Vec::new(),
@@ -63,18 +63,30 @@ pub fn event(event: &Event, options: Options) -> Vec<Line> {
 pub struct Shown {
     result: usize,
     diff: usize,
-    more: &'static str,
+    /// A click opens and closes it: `▸` marks what is left out, `▾` where it ends once open.
+    folds: bool,
 }
 
 /// In short, as the conversation shows a result.
 fn shown_lines(options: Options) -> Shown {
-    let more = if options.folds { " · click to expand" } else { "" };
-    Shown { result: RESULT_LINES, diff: DIFF_LINES, more }
+    Shown { result: RESULT_LINES, diff: DIFF_LINES, folds: options.folds }
+}
+
+/// The row that says `more` lines are left out.
+fn left_out(more: usize, shown: Shown) -> Line {
+    let mark = if shown.folds { "▸" } else { "…" };
+    result_line(UNDER, &format!("{mark} +{more} lines"), style::dim())
 }
 
 /// The event in full, where [`event`] shows it in short: what a click on it opens.
 pub fn unfolded(event: &Event, options: Options) -> Option<Vec<Line>> {
-    let open = Shown { result: OPEN_LINES, diff: OPEN_LINES, more: "" };
+    let open = Shown { result: OPEN_LINES, diff: OPEN_LINES, folds: false };
+    // (Its last row says that it closes again.)
+    let opened = |title: &str, ok: bool, view: &View| {
+        let mut lines = tool(title, ok, view, open);
+        lines.insert(lines.len() - 1, result_line(UNDER, "▾ less", style::dim()));
+        lines
+    };
     let longer = |view: &View| match view {
         View::Lines(all) => all.iter().filter(|l| !l.trim().is_empty()).count() > RESULT_LINES,
         View::Diff(diff) => diff.added.len() + diff.removed.len() > DIFF_LINES,
@@ -84,10 +96,10 @@ pub fn unfolded(event: &Event, options: Options) -> Option<Vec<Line>> {
         Event::Thought { text, seconds } if !options.reasoning => {
             Some(thought(text, *seconds, Options { reasoning: true, ..options }))
         }
-        Event::ToolFinished { title, ok, view } if longer(view) => Some(tool(title, *ok, view, open)),
+        Event::ToolFinished { title, ok, view } if longer(view) => Some(opened(title, *ok, view)),
         Event::Agent { agent, event } => match event.as_ref() {
             Event::ToolFinished { title, ok, view } if longer(view) => {
-                Some(tool(&format!("{agent} · {title}"), *ok, view, open))
+                Some(opened(&format!("{agent} · {title}"), *ok, view))
             }
             _ => None,
         },
@@ -118,7 +130,7 @@ pub fn user(text: &str) -> Vec<Line> {
 fn thought(text: &str, seconds: f64, options: Options) -> Vec<Line> {
     if !options.reasoning {
         let hint = match (options.interactive, options.folds) {
-            (true, true) => " (click to expand)",
+            (true, true) => " ▸",
             (true, false) => " (ctrl+o to show latest reasoning)",
             (false, _) => "",
         };
@@ -181,8 +193,7 @@ fn view_shown(view: &View, ok: bool, most: Shown) -> Vec<Line> {
                 lines.push(result_line(RESULT_MARK, "(no output)", style::dim()));
             }
             if shown.len() > most.result {
-                let more = format!("… +{} lines{}", shown.len() - most.result, most.more);
-                lines.push(result_line(UNDER, &more, style::dim()));
+                lines.push(left_out(shown.len() - most.result, most));
             }
             lines
         }
@@ -236,7 +247,7 @@ fn diff_shown(diff: &Diff, most: Shown) -> Vec<Line> {
         ]));
     }
     if total > most.diff {
-        lines.push(result_line(UNDER, &format!("… +{} lines{}", total - most.diff, most.more), style::dim()));
+        lines.push(left_out(total - most.diff, most));
     }
     lines
 }
@@ -256,7 +267,7 @@ fn note(tone: Tone, text: &str) -> Vec<Line> {
     lines
 }
 
-fn finished(result: &TurnResult) -> Vec<Line> {
+fn finished(result: &TurnResult, options: Options) -> Vec<Line> {
     let mut lines = Vec::new();
     match (result.status, result.stop) {
         (Status::Done, _) => {}
@@ -270,18 +281,26 @@ fn finished(result: &TurnResult) -> Vec<Line> {
             lines.push(l);
         }
     }
-    lines.push(stats_line(result));
+    lines.push(stats_line(result, options));
     lines.push(Line::default());
     lines
 }
 
-pub fn stats_line(result: &TurnResult) -> Line {
+/// What the turn took. For the person at the screen: how long, and how many files it changed. With no one there
+/// (a log, a script's output): the model's calls and the tokens too.
+fn stats_line(result: &TurnResult, options: Options) -> Line {
     let s = &result.stats;
+    let seconds = s.elapsed_ms as f64 / 1000.0;
+    if options.interactive {
+        let files = match result.files_changed.len() {
+            0 => String::new(),
+            1 => " · 1 file changed".into(),
+            n => format!(" · {n} files changed"),
+        };
+        return Line::styled(format!("✻ {seconds:.1}s{files}"), style::dim());
+    }
     let calls = if s.model_calls == 1 { "1 model call".to_string() } else { format!("{} model calls", s.model_calls) };
-    Line::styled(
-        format!("✻ {:.1}s · {calls} · {} tokens sent", s.elapsed_ms as f64 / 1000.0, thousands(s.tokens_sent)),
-        style::dim(),
-    )
+    Line::styled(format!("✻ {seconds:.1}s · {calls} · {} tokens sent", thousands(s.tokens_sent)), style::dim())
 }
 
 /// `4100` → `4.1K`.
@@ -327,9 +346,9 @@ mod tests {
             ]
         );
         // (Where a click opens it, that is said, and all of it is what the click shows.)
-        assert_eq!(texts(&super::event(&event, screen))[5], "     … +3 lines · click to expand");
+        assert_eq!(texts(&super::event(&event, screen))[5], "     ▸ +3 lines");
         let full = texts(&unfolded(&event, screen).unwrap());
-        assert_eq!((full.len(), full[7].as_str(), full[8].as_str()), (9, "     line 7", ""));
+        assert_eq!(full[7..], ["     line 7", "     ▾ less", ""]);
         let short = Event::ToolFinished { title: "Read(a)".into(), ok: true, view: View::Lines(vec!["x".into()]) };
         assert!(unfolded(&short, screen).is_none(), "nothing of it is left out");
     }

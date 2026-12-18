@@ -142,6 +142,8 @@ pub struct View<'a> {
     pub help: bool,
     pub popup: usize,
     pub flash: Option<&'a str>,
+    /// What it says went wrong: it has the colour of a warning, not of a word in passing.
+    pub flash_warning: bool,
     /// The agents tray's rows, already laid out.
     pub tray: Vec<Line>,
     /// Which of the agents the tray's first row is.
@@ -152,14 +154,14 @@ pub struct View<'a> {
     pub agents: usize,
     /// What the input could be completed to: (insert, about).
     pub suggestions: Vec<(String, String)>,
-    /// The running agent's task list, shown above the input.
+    /// The running agent's task list, shown above the input: in one line, how far it is and what is being done; with
+    /// `tasks_open`, every item.
     pub tasks: Vec<(String, bool)>,
+    pub tasks_open: bool,
     /// Messages given to the run at work that its model has not read yet.
     pub unread: Vec<String>,
     /// Messages typed while the agent in view works, in the order they go.
     pub queued: Vec<String>,
-    /// What waits can be sent at once: the main agent is in view.
-    pub sends_now: bool,
     /// The version of a newer kleene that is out: a row says so, and a click on it updates.
     pub update: Option<&'a str>,
 }
@@ -167,7 +169,37 @@ pub struct View<'a> {
 /// Waiting messages listed above the input; the rest counted.
 const MOST_QUEUED: usize = 3;
 /// The lines shown of one waiting message; the rest counted.
-const MOST_LINES: usize = 4;
+const MOST_LINES: usize = 2;
+
+/// The rows the task list and the waiting messages may each take above the input: a third of the screen, so that
+/// the conversation and the input keep theirs.
+fn share(height: u16) -> usize {
+    usize::from(height / 3).max(4)
+}
+
+/// The task list above the input: how far it is and what is being done, in one row; open, every item, as many as
+/// there is room for.
+fn task_rows(v: &View<'_>, width: usize) -> Vec<Line> {
+    let done = v.tasks.iter().filter(|(_, done)| *done).count();
+    let now = v.tasks.iter().find(|(_, done)| !done).map_or("all done", |(text, _)| text.as_str());
+    let mut head = Line::styled(if v.tasks_open { "  ▾ " } else { "  ▸ " }, style::dim());
+    head.push(format!("{done}/{}", v.tasks.len()), style::fg(style::accent_soft()));
+    if !v.tasks_open {
+        head.push(format!(" · {now}"), style::plain());
+        return vec![head.truncated(width)];
+    }
+    let room = share(v.height).saturating_sub(1).max(1);
+    let mut rows = vec![head];
+    // (What is left to do is what there is room for first: the items done are the ones counted.)
+    let more = v.tasks.len().saturating_sub(room);
+    let hidden = v.tasks.iter().filter(|(_, done)| *done).count().min(more);
+    let listed: Vec<(String, bool)> = v.tasks.iter().skip(hidden).take(room).cloned().collect();
+    rows.extend(crate::render::checklist(&listed).into_iter().map(|row| row.truncated(width)));
+    if more > 0 {
+        rows.push(Line::styled(format!("     … +{more} more"), style::dim()));
+    }
+    rows
+}
 /// The columns from which a waiting message's row has room for the keys that send it.
 const WIDE: usize = 60;
 
@@ -177,7 +209,9 @@ pub fn frame(v: &View<'_>) -> super::live::Frame {
     let mut rows = Vec::new();
     let mut targets = Vec::new();
     if !v.tasks.is_empty() {
-        rows.extend(crate::render::checklist(&v.tasks));
+        let tasks = task_rows(v, width);
+        targets.extend((0..tasks.len()).map(|row| (row, Target::Tasks)));
+        rows.extend(tasks);
     }
     if let Some(b) = v.busy {
         let top = rows.len();
@@ -185,28 +219,31 @@ pub fn frame(v: &View<'_>) -> super::live::Frame {
         rows.extend(busy);
         targets.extend(log.map(|row| (top + row, Target::Log)));
     }
-    // (Each as the conversation will show it once it is read, and under it that it waits: the keys that send it
-    // now, said once.)
-    let mut keys = v.sends_now && width >= WIDE;
-    for waiting in [&v.unread, &v.queued] {
+    // (Each as the conversation will show it once it is read, and under it what it waits for. Together they take
+    // their share of the screen and no more: the rest are counted.)
+    let mut room = share(v.height);
+    for (waiting, until) in [(&v.unread, "read at the next step"), (&v.queued, "starts when this turn ends")] {
+        let mut shown = 0;
         for text in waiting.iter().take(MOST_QUEUED) {
+            let needs = text.lines().count().clamp(1, MOST_LINES) + 2;
+            if shown > 0 && needs > room {
+                break;
+            }
+            (shown, room) = (shown + 1, room.saturating_sub(needs));
             let mut message = crate::render::user(text);
             // (Without the empty row that ends it there.)
             message.pop();
             let more = message.len().saturating_sub(MOST_LINES);
             rows.extend(message.into_iter().take(MOST_LINES).map(|row| row.truncated(width)));
-            let mut how = String::from("  └ Queued");
+            let mut how = format!("  └ Queued · {until}");
             if more > 0 {
                 how.push_str(&format!(" · {more} more line{}", if more == 1 { "" } else { "s" }));
             }
-            if std::mem::take(&mut keys) {
-                how.push_str(" · ctrl+x ctrl+s to send now");
-            }
-            rows.push(Line::styled(how, style::dim()));
+            rows.push(Line::styled(how, style::dim()).truncated(width));
             rows.push(Line::default());
         }
-        if waiting.len() > MOST_QUEUED {
-            rows.push(Line::styled(format!("  +{} more queued", waiting.len() - MOST_QUEUED), style::dim()));
+        if waiting.len() > shown {
+            rows.push(Line::styled(format!("  +{} more queued", waiting.len() - shown), style::dim()));
         }
     }
     let cursor;
@@ -255,16 +292,6 @@ pub fn frame(v: &View<'_>) -> super::live::Frame {
     super::live::Frame { rows, cursor, input, targets }
 }
 
-/// How far the task list is: `2/5 · 40% · `, or nothing without a list. It
-/// counts steps finished, which is all that is known of the work left.
-fn progress(tasks: &[(String, bool)]) -> String {
-    if tasks.is_empty() {
-        return String::new();
-    }
-    let done = tasks.iter().filter(|(_, done)| *done).count();
-    format!("{done}/{} · {}% · ", tasks.len(), done * 100 / tasks.len())
-}
-
 /// How long a call runs before it is said that it can go to the background.
 const LONG: Duration = Duration::from_secs(5);
 
@@ -275,7 +302,7 @@ fn background_keys() -> &'static str {
 
 /// The running command's rows, and which of them a click opens or closes its log on.
 fn busy_rows(b: &Busy, v: &View<'_>, width: usize) -> (Vec<Line>, std::ops::Range<usize>) {
-    let (tasks, tick) = (&v.tasks, v.tick);
+    let tick = v.tick;
     let mut rows = Vec::new();
     let mut log = 0..0;
     let waiting = b.waiting_since.is_some();
@@ -305,11 +332,11 @@ fn busy_rows(b: &Busy, v: &View<'_>, width: usize) -> (Vec<Line>, std::ops::Rang
         (None, Phase::Writing) => "Writing…",
         (None, Phase::Calling) => "Calling tools…",
     };
+    // (How long, and how to stop it: how far the work is, the task list says, in its own row.)
     let secs = b.working().as_secs();
-    let tokens = render::thousands(b.earlier_tokens + b.tokens).to_lowercase();
     let mut line = Line::styled(format!("{} ", SPINNER[tick % SPINNER.len()]), style::fg(style::accent()));
     line.push(verb, style::fg(style::accent()));
-    line.push(format!(" ({}{secs}s · ↓ {tokens} tokens · esc to interrupt)", progress(tasks)), style::dim());
+    line.push(format!(" ({secs}s · esc to interrupt)"), style::dim());
     rows.push(line.truncated(width));
     rows.push(Line::default());
     (rows, log)
@@ -464,7 +491,7 @@ fn footer(v: &View<'_>, width: usize) -> Vec<Line> {
     }
     if v.help {
         let mut lines: Vec<Line> = SHORTCUTS.iter().map(|s| Line::styled(format!("  {s}"), style::dim())).collect();
-        lines.push(Line::styled("  ? or esc to close", style::dim()));
+        lines.push(Line::styled("  /help for every key and command · ? or esc to close", style::dim()));
         return lines;
     }
     let agents = match v.agents {
@@ -472,7 +499,8 @@ fn footer(v: &View<'_>, width: usize) -> Vec<Line> {
         1 => "1 agent · ↓ to manage · ".into(),
         n => format!("{n} agents · ↓ to manage · "),
     };
-    let effort = format!("effort {} ", v.effort);
+    // (Said when it was chosen: `auto`, as it is unless the person says otherwise, is not news.)
+    let effort = if v.effort == Effort::Auto { String::new() } else { format!("effort {} ", v.effort) };
     let right_row = |text: &str| {
         let pad = " ".repeat(width.saturating_sub(crate::text::width(text)));
         Line::styled(format!("{pad}{text}"), style::dim()).truncated(width)
@@ -482,7 +510,11 @@ fn footer(v: &View<'_>, width: usize) -> Vec<Line> {
         Some(chosen) => format!("{} → {}", v.model, chosen.split_once(':').map_or(chosen, |(_, m)| m)),
         None => v.model.to_string(),
     };
-    let model = if name.is_empty() { String::new() } else { format!("model {name} · ") };
+    let model = match (name.is_empty(), effort.is_empty()) {
+        (true, _) => String::new(),
+        (false, true) => format!("model {name} "),
+        (false, false) => format!("model {name} · "),
+    };
     // (One line when all of it fits: what the input is in on the left, the agents, the model and the effort on the
     // right. Else the left keeps the first line, beside the model, and the agents and the effort go under it.)
     let whole = format!("{agents}{model}{effort}");
@@ -521,28 +553,38 @@ fn left_of(v: &View<'_>, short: bool) -> Line {
     }
     let line = |text: &str, tone| if short { Line::styled(format!("  {text}"), tone) } else { mode_line(text, tone) };
     match (v.flash, v.mode) {
-        (Some(f), _) => Line::styled(format!("  {f}"), style::fg(style::warning())),
-        (None, Mode::Manual) => line("⏸ manual mode on", style::dim()),
+        (Some(f), _) if v.flash_warning => Line::styled(format!("  {f}"), style::fg(style::warning())),
+        (Some(f), _) => Line::styled(format!("  {f}"), style::plain()),
+        (None, Mode::Manual) => line("⏸ manual mode on", style::fg(style::accent_soft())),
         (None, Mode::AcceptEdits) => line("⏵⏵ accept edits on", style::fg(style::accent_soft())),
         (None, Mode::Plan) => line("⏸ plan mode on", style::fg(style::success())),
-        (None, Mode::Auto) => line("⏵⏵ auto mode on", style::fg(style::warning())),
+        // (The mode kleene is in unless the person says otherwise: nothing to warn of.)
+        (None, Mode::Auto) => line("⏵⏵ auto mode on", style::dim()),
     }
 }
 
 fn mode_line(text: &str, tone: crossterm::style::ContentStyle) -> Line {
-    Line::new(vec![span(format!("  {text}"), tone), span(" (shift+tab to cycle)", style::dim())])
+    Line::new(vec![span(format!("  {text}"), tone)])
 }
 
+/// What is needed every day: shown for `?`.
 pub const SHORTCUTS: &[&str] = &[
     "/ for commands          shift+tab to cycle modes      ! for a shell command",
-    "\\⏎ or shift+⏎ for a new line   ↑ ctrl+p ctrl+n for history   ctrl+r to search it",
-    "esc to interrupt        esc esc to clear or rewind    ⏎ while it works: added to the run",
-    "ctrl+x ctrl+s or ctrl+⏎ to send a waiting message now",
-    "↑ to take back a message not yet read",
-    "ctrl+b a running command to background    ctrl+o to show reasoning or a log    ctrl+g to edit in $EDITOR",
+    "\\⏎ or shift+⏎ for a new line   ↑ for history   ctrl+r to search it",
+    "esc to interrupt        esc esc to clear or rewind    ⏎ while it works: read at its next step",
+    "click or ctrl+o to open what is shown in short, and to close it    alt+t for the task list",
+    "↓ for the agents        ctrl+b a running command to the background",
+    "ctrl+c to interrupt, clear or exit    ctrl+d to exit",
+];
+
+/// The rest, with them in `/help`.
+pub const MORE_SHORTCUTS: &[&str] = &[
+    "ctrl+p ctrl+n for history   ↑ to take back a message not yet read",
+    "ctrl+x ctrl+s or ctrl+⏎: a waiting message is read now, and the reply being written is stopped for it",
+    "ctrl+g to edit in $EDITOR",
     "ctrl+s to stash         ctrl+_ to undo                ctrl+k ctrl+y to cut and paste back",
     "ctrl+l to redraw        ctrl+z to suspend             alt+p to switch model",
-    "ctrl+c to interrupt, clear or exit    ctrl+d to exit    ctrl+p to expand pasted text",
+    "ctrl+p to expand pasted text",
     "ctrl+v to paste (alt+v on Windows); drop a picture's file on the terminal",
     "drag to select, then ctrl+c copies, ctrl+x cuts; right click pastes",
     "ctrl+t to switch the last word's keyboard layout (ghbdtn → привет)",
@@ -571,6 +613,7 @@ mod tests {
             help: false,
             popup: 0,
             flash: None,
+            flash_warning: false,
             tray: Vec::new(),
             tray_first: 0,
             clickable: true,
@@ -579,7 +622,7 @@ mod tests {
             tasks: Vec::new(),
             unread: Vec::new(),
             queued: Vec::new(),
-            sends_now: true,
+            tasks_open: false,
             update: None,
         }
     }
@@ -765,7 +808,6 @@ mod tests {
         busy.waiting_since = Instant::now().checked_sub(Duration::from_secs(4));
         assert_eq!(busy.working().as_secs(), 6);
         let rows = busy_rows(&busy, &view(&Editor::default()), 80).0;
-        assert_eq!(progress(&[("a".into(), true), ("b".into(), false), ("c".into(), false)]), "1/3 · 33% · ");
         assert_eq!(rows[0].text(), "⏸ Waiting for your answer… (6s working)");
         busy.answered();
         assert_eq!(busy.waited.as_secs(), 4);
@@ -778,19 +820,39 @@ mod tests {
         let unread = vec!["a message longer than the forty columns there are\nwith\nfive\nlines\nin all".to_string()];
         let v = View { unread, queued, ..view(&editor) };
         let texts: Vec<String> = frame(&v).rows.iter().map(Line::text).collect();
-        // (As the conversation shows a message, as many lines as there is room for, and under it that it waits.)
+        // (As the conversation shows a message, two lines of it, and under it what it waits for. What waits takes
+        // a third of the screen and no more: the rest is counted.)
         assert!(texts[0].starts_with("> a message") && texts[0].ends_with('…'), "{texts:?}");
-        assert!(frame(&v).rows[0].width() < 40, "{texts:?}");
-        assert_eq!(texts[1..6], ["  with ", "  five ", "  lines ", "  └ Queued · 1 more line", ""], "{texts:?}");
-        assert_eq!(texts[6..9], ["> first thing ", "  └ Queued", ""], "{texts:?}");
-        assert_eq!(texts[9..11], ["> second thing ", "  └ Queued"], "{texts:?}");
-        assert!(texts[12].starts_with("╭─"), "{texts:?}");
-        let wide = View { width: 100, ..v };
+        assert!(frame(&v).rows.iter().all(|row| row.width() <= 40), "{texts:?}");
+        assert_eq!(texts[1], "  with ", "{texts:?}");
+        assert!(texts[2].starts_with("  └ Queued · read at the next step"), "{texts:?}");
+        assert_eq!(texts[4], "> first thing ", "{texts:?}");
+        assert!(texts[5].starts_with("  └ Queued · starts when this turn"), "{texts:?}");
+        assert_eq!(texts[7], "  +1 more queued", "{texts:?}");
+        assert!(texts[8].starts_with("╭─"), "{texts:?}");
+        let wide = View { width: 100, height: 60, ..v };
         let texts: Vec<String> = frame(&wide).rows.iter().map(Line::text).collect();
-        assert_eq!(texts[4], "  └ Queued · 1 more line · ctrl+x ctrl+s to send now", "{texts:?}");
-        assert_eq!(texts[7], "  └ Queued", "the keys are said once: {texts:?}");
-        let agents = View { sends_now: false, ..wide };
-        assert_eq!(frame(&agents).rows[4].text(), "  └ Queued · 1 more line");
+        assert_eq!(texts[2], "  └ Queued · read at the next step · 3 more lines", "{texts:?}");
+        assert_eq!(texts[8], "  └ Queued · starts when this turn ends", "{texts:?}");
+    }
+
+    #[test]
+    fn the_task_list_is_one_row_until_it_is_opened_and_never_takes_the_input_its_room() {
+        let editor = Editor::default();
+        let tasks: Vec<(String, bool)> = (0..30).map(|i| (format!("step {i}"), i < 3)).collect();
+        let v = View { tasks, ..view(&editor) };
+        let f = frame(&v);
+        assert_eq!(f.rows[0].text(), "  ▸ 3/30 · step 3");
+        assert!(f.rows[1].text().starts_with("╭─"), "one row, then the input");
+        assert!(f.targets.contains(&(0, Target::Tasks)), "a click opens it");
+        let open = frame(&View { tasks_open: true, ..v });
+        let texts: Vec<String> = open.rows.iter().map(Line::text).collect();
+        assert_eq!(texts[0], "  ▾ 3/30");
+        // (What is done is the first to be left out; a third of the screen, and the input is still there.)
+        assert!(texts[1].contains("step 3") && texts[8] == "     … +23 more", "{texts:?}");
+        assert!(texts[9].starts_with("╭─"), "{texts:?}");
+        let done = View { tasks: vec![("a".into(), true)], ..view(&editor) };
+        assert_eq!(frame(&done).rows[0].text(), "  ▸ 1/1 · all done");
     }
 
     #[test]

@@ -246,7 +246,7 @@ pub fn keep_model(model: &str, endpoint: Option<(&str, Option<&Key>)>) -> Result
     keep_model_in(&config_dir(), model, endpoint)
 }
 
-/// Keeps the layout switch on or off in the person's settings (`/layout-switch`).
+/// Keeps the layout switch on or off in the person's settings (`/settings layout`).
 pub fn keep_layout_switch(on: bool) -> Result<(), String> {
     rewrite(&config_dir().join("settings.json"), false, |all| {
         all.insert("layout_switch".into(), on.into());
