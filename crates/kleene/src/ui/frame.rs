@@ -582,7 +582,7 @@ pub const SHORTCUTS: &[&str] = &[
     "esc esc to clear or rewind",
     "click or ctrl+o opens a result",
     "alt+t for the task list",
-    "alt+m: voice on or off",
+    "ctrl+f: voice on or off",
     "↓ for the agents",
     "ctrl+b: command to background",
     "ctrl+c to interrupt or exit",

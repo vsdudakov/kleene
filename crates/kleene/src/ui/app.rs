@@ -1205,7 +1205,17 @@ impl App {
             KeyCode::Char('d') if alt => self.editor.delete_word_forward(),
             KeyCode::Char('p') if alt => self.open_picker(),
             KeyCode::Char('t') if alt => self.tasks_open = !self.tasks_open,
-            // (The voice on and off, as `/voice human` and `/voice off`: a key of this window, not of the system.)
+            // (The voice on and off, as `/voice human` and `/voice off`: a key of this window, not of the system.
+            // Ctrl+F is the key: macOS's terminals write a letter for Option+M (`µ`) unless told to send Alt, and
+            // that is taken too.)
+            KeyCode::Char('f') if ctrl => {
+                let who = if self.voice.is_some() { None } else { Some(voice::Who::Human) };
+                self.set_voice_on(who)?;
+            }
+            KeyCode::Char('µ') => {
+                let who = if self.voice.is_some() { None } else { Some(voice::Who::Human) };
+                self.set_voice_on(who)?;
+            }
             KeyCode::Char('m') if alt => {
                 let who = if self.voice.is_some() { None } else { Some(voice::Who::Human) };
                 self.set_voice_on(who)?;
