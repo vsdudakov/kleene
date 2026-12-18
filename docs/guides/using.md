@@ -228,8 +228,8 @@ As in Claude Code, the main agent gives work to it (`start_agent` with `agent: r
 is for, writing in its task what it needs to know from the conversation, waits for its report and answers from it.
 Name it in a message, `@reviewer look at the uncommitted change`, and the work is given to it (after `@` the
 terminal offers your agents first, then the project's files). A flow's steps use your agents too. It works with its instructions after kleene's own, only the `tools` given (all when left out;
-`disallowedTools` takes some away), and starts with the instructions of its `skills`. `model` and `effort` replace
-the session's (`inherit`, and Claude's own `sonnet`, `opus`, `haiku`, keep the session's). Tools are named as kleene
+`disallowedTools` takes some away), and starts with the instructions of its `skills`. `model`, `effort` and
+`fallback` (the models that take over when its model is not there) replace the session's (`inherit`, and Claude's own `sonnet`, `opus`, `haiku`, keep the session's). Tools are named as kleene
 names them (`read`, `shell`, `art__guide`, `art` for all of a server) or as Claude Code does (`Read`, `Bash`,
 `mcp__art__guide`).
 
@@ -286,6 +286,10 @@ on = { approved = "ship", again = "back" }
 task = "Commit and push the fix. What was said: {ask}"
 next = "done"
 ```
+
+A state may name its own `model`, `effort` and `fallback`, over its agent's and the session's (`model =
+"claude:opus"`, `effort = "high"`, `fallback = ["codex", "cursor:auto"]`); `fallback` at the top of the file is
+every state's that names none.
 
 A flow's [hooks](configuration.md) are `flow_start`, `step_start` (what it prints is added to the step's task; when
 it fails, the step does not run), `step_end`, `flow_waits` and `flow_end`. With `kleene run --json` the flow's

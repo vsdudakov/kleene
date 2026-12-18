@@ -6,6 +6,7 @@
 pub mod auto;
 pub mod budgeted;
 pub mod cli;
+pub mod fallback;
 pub mod http;
 pub mod images;
 pub mod profile;

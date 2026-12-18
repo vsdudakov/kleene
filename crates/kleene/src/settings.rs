@@ -154,6 +154,21 @@ pub fn setup(choices: &Choices) -> kleene_core::chat::Setup {
         skill_dirs: skill_dirs(&root),
         agent_dirs: agent_dirs(&root),
         flow_dirs: flow_dirs(&root),
+        // (`KLEENE_FALLBACK=codex,cursor:auto`, or `"fallback": ["codex", "cursor:auto"]`.)
+        fallback: variable("FALLBACK").map_or_else(
+            || {
+                let listed = setting(&settings_files, "fallback");
+                listed
+                    .as_ref()
+                    .and_then(|v| v.as_array())
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|v| v.as_str())
+                    .map(String::from)
+                    .collect()
+            },
+            |v| v.split(',').map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect(),
+        ),
         search: search().unwrap_or(None),
         settings_files,
         root,

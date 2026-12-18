@@ -70,10 +70,13 @@ pub struct Flow {
     /// The words every waiting state takes, and where each leads.
     #[serde(default)]
     pub on: BTreeMap<String, String>,
+    /// The models that take over in every state whose model is not there, where the state names none.
+    #[serde(default)]
+    pub fallback: Vec<String>,
     pub states: BTreeMap<String, State>,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct State {
     /// The agent of one's own that works in it; `None`: the general agent.
@@ -86,6 +89,12 @@ pub struct State {
     /// The state after it for each word its report ends with (`NEXT: <word>`), or, waiting, it is told.
     #[serde(default)]
     pub on: BTreeMap<String, String>,
+    /// The model its agent works with, in place of the agent's and the session's.
+    pub model: Option<String>,
+    pub effort: Option<crate::model::Effort>,
+    /// The models that take over when its model is not there.
+    #[serde(default)]
+    pub fallback: Vec<String>,
 }
 
 impl State {
@@ -419,8 +428,7 @@ fn go(flow: &Flow, mut run: Run, around: &Around) -> Result<String, String> {
                 return Err(ended(around, &run, false, why));
             }
         }
-        let kind = state.agent.as_ref().and_then(|a| around.agents.kinds().iter().find(|k| &k.name == a));
-        let id = around.agents.start(&task, kind);
+        let id = around.agents.start(&task, kind_of(flow, state, around.agents).as_ref());
         around.frontend.emit(Event::FlowStep {
             run: run.id.clone(),
             flow: name.clone(),
@@ -449,6 +457,23 @@ fn go(flow: &Flow, mut run: Run, around: &Around) -> Result<String, String> {
         around.follow(&around.hooks.step_end, &run, &next, &result.answer);
         run.came_from = Some(std::mem::replace(&mut run.at, next));
     }
+}
+
+/// The agent that works in `state`: its agent of one's own, or the general one, with the model, the effort and the
+/// models to fall back on the state and the flow name over its own.
+fn kind_of(flow: &Flow, state: &State, agents: &Agents) -> Option<crate::subagents::Subagent> {
+    let own = state.agent.as_ref().and_then(|a| agents.kinds().iter().find(|k| &k.name == a)).cloned();
+    let fallback = if state.fallback.is_empty() { &flow.fallback } else { &state.fallback };
+    if state.model.is_none() && state.effort.is_none() && fallback.is_empty() {
+        return own;
+    }
+    let mut kind = own.unwrap_or_default();
+    kind.model = state.model.clone().or(kind.model);
+    kind.effort = state.effort.or(kind.effort);
+    if !fallback.is_empty() {
+        kind.fallback.clone_from(fallback);
+    }
+    Some(kind)
 }
 
 /// Keeps `run`, which waits in a state of `flow` for a word, and says how it goes on.
@@ -528,15 +553,9 @@ on = { approved = "done", changes = "fix" }
         assert!(task.contains("is of that agent, not of you"));
         let review = &fix.states["review"];
         assert!(task_of(review, "", &reports, None).ends_with("one of: approved, changes."));
-        let odd =
-            State { agent: None, task: "{input} {nope} {".into(), next: Some("done".into()), on: BTreeMap::new() };
+        let odd = State { task: "{input} {nope} {".into(), next: Some("done".into()), ..State::default() };
         assert!(task_of(&odd, "has {find}", &reports, None).starts_with("has {find} {nope} {"));
-        let upper = State {
-            agent: None,
-            task: String::new(),
-            next: None,
-            on: BTreeMap::from([("Approved".into(), "done".into())]),
-        };
+        let upper = State { on: BTreeMap::from([("Approved".into(), "done".into())]), ..State::default() };
         assert_eq!(next_of(&upper, "NEXT: Approved"), Ok("done".into()));
         assert_eq!(next_of(review, "Looks fine.\n**NEXT: Approved.**"), Ok("done".into()));
         assert_eq!(next_of(review, "NEXT: changes\n"), Ok("fix".into()));
@@ -656,5 +675,15 @@ next = "done"
         odd.states.get_mut("fix").unwrap().next = Some("back".into());
         odd.states.get_mut("ask").unwrap().agent = None;
         assert!(odd.check(&[]).unwrap_err().contains("goes to `back`"), "only a waiting state goes back");
+
+        assert_eq!(kind_of(&flow, &flow.states["fix"], &agents), None, "the general agent as it is");
+        let mut chosen = flow.clone();
+        chosen.fallback = vec!["cursor:auto".into()];
+        chosen.states.get_mut("fix").unwrap().model = Some("codex:gpt-5".into());
+        let kind = kind_of(&chosen, &chosen.states["fix"], &agents).unwrap();
+        assert_eq!(
+            (kind.name.as_str(), kind.model.as_deref(), kind.fallback.as_slice()),
+            ("", Some("codex:gpt-5"), ["cursor:auto".to_string()].as_slice())
+        );
     }
 }

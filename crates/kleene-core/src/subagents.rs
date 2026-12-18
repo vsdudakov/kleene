@@ -24,7 +24,7 @@ use crate::skills::{Skill, frontmatter_field};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Subagent {
     pub name: String,
     /// What it is for: when the main agent starts it.
@@ -38,6 +38,8 @@ pub struct Subagent {
     /// The model it works with, in place of the session's.
     pub model: Option<String>,
     pub effort: Option<Effort>,
+    /// The models that take over when its model is not there; none: the session's.
+    pub fallback: Vec<String>,
     /// The skills whose instructions it starts with.
     pub skills: Vec<String>,
 }
@@ -132,7 +134,8 @@ fn parse(file: &Path) -> Option<Subagent> {
     let model = field("model").filter(|m| !["inherit", "sonnet", "opus", "haiku", "fable"].contains(&m.as_str()));
     let effort = field("effort").and_then(|e| e.parse().ok());
     let skills = list("skills").unwrap_or_default();
-    Some(Subagent { name, description, prompt, tools, disallowed, model, effort, skills })
+    let fallback = list("fallback").unwrap_or_default();
+    Some(Subagent { name, description, prompt, tools, disallowed, model, effort, fallback, skills })
 }
 
 /// A list in frontmatter: `a, b`, `[a, b]` or lines `- a` under the key.

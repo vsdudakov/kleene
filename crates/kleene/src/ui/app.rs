@@ -2212,6 +2212,7 @@ mod tests {
             skill_dirs: Vec::new(),
             agent_dirs: Vec::new(),
             flow_dirs: Vec::new(),
+            fallback: Vec::new(),
         };
         App::new(Agents::new(setup), Live::inline(), Mode::Manual, Effort::Medium, root.into())
     }

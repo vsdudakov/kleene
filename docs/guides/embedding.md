@@ -40,6 +40,7 @@ fn review(root: PathBuf) -> TurnResult {
         skill_dirs: Vec::new(),
         agent_dirs: Vec::new(),
         flow_dirs: Vec::new(),
+        fallback: Vec::new(),
         search: None,
     };
     let mut chat = Chat::new(setup, Arc::new(Nobody));

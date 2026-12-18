@@ -76,6 +76,8 @@ pub struct Setup {
     pub agent_dirs: Vec<PathBuf>,
     /// The folders of flows of one's own ([`crate::flows`]), the first's winning.
     pub flow_dirs: Vec<PathBuf>,
+    /// The models that take over, in order, when `model` is not there ([`model::fallback`]).
+    pub fallback: Vec<String>,
 }
 
 pub struct Chat {
@@ -135,13 +137,17 @@ impl Chat {
                 if let Some(kind) = kind {
                     setup.model = kind.model.clone().unwrap_or(setup.model);
                     setup.effort = kind.effort.unwrap_or(setup.effort);
+                    if !kind.fallback.is_empty() {
+                        setup.fallback.clone_from(&kind.fallback);
+                    }
                 }
                 let mut tools = boxed(&crate::mcp::afresh(&served));
                 tools.extend(remember(memory.as_ref()));
                 let mut agent = make_agent(&setup, &permissions, tools, false);
                 agent.tools.touched.note_in(&others);
                 let mut prompt = system_prompt(&setup, memory.as_ref());
-                if let Some(kind) = kind {
+                // (A kind with no name only sets the model: a flow's state over the general agent.)
+                if let Some(kind) = kind.filter(|kind| !kind.name.is_empty()) {
                     agent.tools.retain(|name| kind.may_use(name));
                     prompt = format!("{prompt}\n\n{}", kind.role(&crate::skills::load(&setup.skill_dirs)));
                 }
@@ -538,7 +544,13 @@ fn servers(setup: &Setup) -> Vec<Server> {
 fn open_model(setup: &Setup, hands_over: bool) -> (Arc<dyn Model>, u32, bool) {
     let profile = Profile::load(&setup.settings_files, &setup.model);
     let (max_tokens, replay) = (profile.max_tokens.unwrap_or(REPLY_TOKENS), profile.replay_reasoning);
-    (model::open(&setup.base_url, setup.api_key.as_ref(), &setup.model, profile, hands_over), max_tokens, replay)
+    let open = |name: &str, profile| model::open(&setup.base_url, setup.api_key.as_ref(), name, profile, hands_over);
+    let first = open(&setup.model, profile);
+    let then: Vec<Arc<dyn Model>> = (setup.fallback.iter().filter(|name| **name != setup.model))
+        .map(|name| open(name, Profile::load(&setup.settings_files, name)))
+        .collect();
+    let model = if then.is_empty() { first } else { Arc::new(model::fallback::Fallback::new(first, then)) };
+    (model, max_tokens, replay)
 }
 
 /// An agent with the core's tools and `more`; `hands_over` when it is the one that starts the background agents.
@@ -688,6 +700,7 @@ pub(crate) fn setup_for_tests(root: &std::path::Path, base_url: &str) -> Setup {
         skill_dirs: Vec::new(),
         agent_dirs: Vec::new(),
         flow_dirs: Vec::new(),
+        fallback: Vec::new(),
     }
 }
 
