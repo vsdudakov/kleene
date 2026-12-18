@@ -138,11 +138,12 @@ impl Art {
 
     fn asset_check(&self, args: &Value, context: &CallContext) -> Result<Outcome, String> {
         let given = rules::load(&self.root, None)?;
-        let under = args["folder"].as_str().filter(|f| !f.is_empty());
-        if let Some(folder) = under {
-            contained(&self.root, folder)?;
-        }
-        let report = rules::check(&self.root, &given, under, self.timeout, &context.interrupt)?;
+        // (As the path within the project: `./Assets` and the folder's whole path name the same files.)
+        let under = match args["folder"].as_str().filter(|f| !f.is_empty()) {
+            Some(folder) => Some(contained(&self.root, folder)?.0),
+            None => None,
+        };
+        let report = rules::check(&self.root, &given, under.as_deref(), self.timeout, &context.interrupt)?;
         let summary = format!(
             "Checked {} asset(s): {}",
             report.files.len(),

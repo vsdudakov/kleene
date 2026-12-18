@@ -197,9 +197,22 @@ fn named(text: &str) -> Vec<(String, String)> {
         let mut rest = trimmed;
         while let Some(at) = rest.find("res://") {
             let from = &rest[at..];
-            let end = from
-                .find(|c: char| c == '"' || c == '\'' || c == ')' || c == ',' || c.is_whitespace())
-                .unwrap_or(from.len());
+            // (In quotes it ends at the quote, spaces and all; one a script goes on to add to
+            // (`"res://levels/level_" + str(n)`) is the beginning of a path and names no file.)
+            let quote = rest[..at].chars().next_back().filter(|c| *c == '"' || *c == '\'');
+            let end = match quote.and_then(|quote| from.find(quote)) {
+                Some(end) => {
+                    let after = from[end + 1..].trim_start();
+                    if after.starts_with('+') || after.starts_with('%') || from[..end].contains('%') {
+                        rest = &from[end..];
+                        continue;
+                    }
+                    end
+                }
+                None => from
+                    .find(|c: char| c == '"' || c == '\'' || c == ')' || c == ',' || c.is_whitespace())
+                    .unwrap_or(from.len()),
+            };
             let path = from[..end].split("::").next().unwrap_or_default().to_string();
             let how: String = trimmed
                 .trim_start_matches('[')
@@ -273,7 +286,7 @@ pub fn check(project: &Path) -> Result<Report, String> {
 }
 
 /// How long a script that printed an error has to end by itself.
-const FAILED_GRACE: Duration = Duration::from_secs(3);
+const FAILED_GRACE: Duration = Duration::from_secs(4);
 
 /// The lines of Godot's output that are errors: its own, a script's, a failed load.
 fn errors(log: &str) -> Vec<&str> {
@@ -317,9 +330,12 @@ pub fn run(
     // the call's time to say three lines of errors. Once a script's error is printed and Godot has not ended a
     // little after, it is stopped, and the errors are the failure.)
     let mut running = process::start(cmd).map_err(|e| format!("Godot did not start: {e}"))?;
+    // (Silent that long after an error: a script that fails in one of a hundred files and works on prints on,
+    // and is left to.)
     let (news, failed) = (running.news(), std::cell::Cell::new(None::<std::time::Instant>));
     let stuck = || {
-        if failed.get().is_none() && news.lines().is_some_and(|lines| lines.iter().any(|l| l.contains("SCRIPT ERROR:")))
+        if let Some(lines) = news.lines()
+            && (failed.get().is_some() || lines.iter().any(|l| l.contains("SCRIPT ERROR:")))
         {
             failed.set(Some(std::time::Instant::now()));
         }
@@ -415,5 +431,14 @@ mod tests {
         put(root, "project.godot", "[application]\nconfig/name=\"x\"\n");
         assert!(check(root).unwrap().main_scene.unwrap().contains("names no scene"));
         assert_eq!(errors("Godot Engine v4.4\nERROR: Failed loading resource: res://a.png.\n   at: load\nSCRIPT ERROR: Parse Error: x\nok").len(), 2);
+    }
+
+    #[test]
+    fn a_path_in_quotes_is_whole_and_a_beginning_of_one_names_nothing() {
+        let found = |text: &str| named(text).into_iter().map(|(path, _)| path).collect::<Vec<_>>();
+        assert_eq!(found(r#"[ext_resource path="res://art/My Texture.png" id="1"]"#), ["res://art/My Texture.png"]);
+        assert_eq!(found(r#"var s = load("res://levels/level_" + str(n) + ".tscn")"#), Vec::<String>::new());
+        assert_eq!(found(r#"var s = load("res://levels/%s.tscn" % n)"#), Vec::<String>::new());
+        assert_eq!(found(r#"a = preload("res://a.gd"); b = preload('res://b.gd')"#), ["res://a.gd", "res://b.gd"]);
     }
 }

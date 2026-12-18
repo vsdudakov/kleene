@@ -12,6 +12,7 @@ const VERSION := 1
 const FIRST_PORT := 18780
 const PORTS := 10
 const MOST_NODES := 400
+const MOST_CLIENTS := 8
 
 var _server := TCPServer.new()
 var _port := 0
@@ -53,7 +54,14 @@ func _exit_tree() -> void:
 
 
 func _secret() -> String:
-	var folder := OS.get_environment("KLEENE_CONFIG_DIR")
+	# (Where the kleene that installed this keeps it, written by it into the project's own folder of the editor's,
+	# `.godot`, which is nobody else's: an editor started from the Dock knows nothing of kleene's environment.)
+	var folder := ""
+	var told := FileAccess.open(ProjectSettings.globalize_path("res://.godot/kleene_bridge"), FileAccess.READ)
+	if told != null:
+		folder = told.get_as_text().strip_edges()
+	if folder.is_empty():
+		folder = OS.get_environment("KLEENE_CONFIG_DIR")
 	if folder.strip_edges().is_empty():
 		var home := OS.get_environment("HOME")
 		if home.is_empty():
@@ -75,6 +83,9 @@ func _process(_delta: float) -> void:
 		return
 	while _server.is_connection_available():
 		var peer := _server.take_connection()
+		# (No more than a few at once: the oldest gives its place.)
+		while _clients.size() >= MOST_CLIENTS:
+			_drop(_clients[0])
 		_clients.append({"peer": peer, "buf": PackedByteArray(), "nonce": "", "born": Time.get_ticks_msec()})
 	for client in _clients.duplicate():
 		var peer: StreamPeerTCP = client.peer
@@ -89,7 +100,8 @@ func _process(_delta: float) -> void:
 				_drop(client)
 				continue
 			client.buf.append_array(got[1])
-		if client.buf.size() > (8 << 20):
+		# (Before the greeting nothing long is kept: a greeting is a line of a hundred bytes.)
+		if client.buf.size() > ((8 << 20) if client.nonce != "" else 1024):
 			_drop(client)
 			continue
 		var end: int = client.buf.find(10)

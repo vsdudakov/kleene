@@ -5,10 +5,10 @@
 
 use kleene_core::proof::{mac, random, same, token};
 use serde_json::{Value, json};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// The person's own folder of kleene: `KLEENE_CONFIG_DIR`, else `~/.config/kleene`.
 pub fn config_dir() -> PathBuf {
@@ -47,6 +47,8 @@ pub enum Refused {
     /// A bridge that holds another secret (an add-on installed by another person's kleene, or before the secret
     /// was made anew), or a program posing as one.
     Stranger,
+    /// Something listens there and says nothing: the program, busy with work of its own (a render, an import).
+    Busy,
     /// The bridge answered with a failure of its own.
     Failed(String),
 }
@@ -69,19 +71,40 @@ impl Link {
         let address = SocketAddr::from(([127, 0, 0, 1], port));
         let stream = TcpStream::connect_timeout(&address, Duration::from_millis(400)).map_err(|_| Refused::Nothing)?;
         // (Its first answer comes at the program's next tick; one that is busy answers when it is done.)
-        stream.set_read_timeout(Some(Duration::from_secs(4))).map_err(|_| Refused::Nothing)?;
         stream.set_write_timeout(Some(Duration::from_secs(4))).map_err(|_| Refused::Nothing)?;
         let mut reader = BufReader::new(stream.try_clone().map_err(|_| Refused::Nothing)?);
         let mut stream = stream;
         let mine = random(16).map_err(Refused::Failed)?;
-        let mut heard = |stream: &mut TcpStream, said: Value| -> Result<Value, Refused> {
+        // (One line, within `wait` for the whole of it and never longer than a state is: what sends a byte now
+        // and then, or without end, is not read without end.)
+        let mut heard = |stream: &mut TcpStream, said: Value, wait: Duration| -> Result<Value, Refused> {
             writeln!(stream, "{said}").map_err(|_| Refused::Nothing)?;
-            let mut line = String::new();
-            // (Never more than a state is long: a program that sends without end is not read without end.)
-            std::io::Read::take(&mut reader, 16 << 20).read_line(&mut line).map_err(|_| Refused::Nothing)?;
-            serde_json::from_str(&line).map_err(|_| Refused::Nothing)
+            let (until, mut line) = (Instant::now() + wait, Vec::new());
+            loop {
+                let left = until.saturating_duration_since(Instant::now());
+                if left.is_zero() || line.len() > (16 << 20) {
+                    return Err(Refused::Busy);
+                }
+                stream.set_read_timeout(Some(left)).map_err(|_| Refused::Nothing)?;
+                let got = match reader.fill_buf() {
+                    Ok([]) => return Err(Refused::Nothing),
+                    Ok(got) => got,
+                    Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+                        return Err(Refused::Busy);
+                    }
+                    Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                    Err(_) => return Err(Refused::Nothing),
+                };
+                let end = got.iter().position(|b| *b == b'\n');
+                let taken = end.map_or(got.len(), |end| end + 1);
+                line.extend_from_slice(&got[..end.unwrap_or(got.len())]);
+                reader.consume(taken);
+                if end.is_some() {
+                    return serde_json::from_slice(&line).map_err(|_| Refused::Nothing);
+                }
+            }
         };
-        let first = heard(&mut stream, json!({"hello": mine}))?;
+        let first = heard(&mut stream, json!({"hello": mine}), Duration::from_secs(4))?;
         let expected = mac(secret, &format!("{}:{port}:{mine}", self.name));
         let Some(theirs) = first["nonce"].as_str() else { return Err(Refused::Nothing) };
         if !same(first["proof"].as_str().unwrap_or_default(), &expected) {
@@ -95,25 +118,26 @@ impl Link {
         }
         let mut request = request.clone();
         request["proof"] = json!(mac(secret, &format!("kleene:{port}:{theirs}")));
-        stream.set_read_timeout(Some(wait)).map_err(|_| Refused::Nothing)?;
-        let answer = heard(&mut stream, request)?;
+        let answer = heard(&mut stream, request, wait)?;
         match answer.get("error").and_then(Value::as_str) {
             Some(why) => Err(Refused::Failed(why.to_string())),
             None => Ok(answer["ok"].clone()),
         }
     }
 
-    /// Every one open with this person's bridge, and whether one was met that holds another secret.
-    pub fn open(&self, secret: &str) -> (Vec<Open>, bool) {
-        let (mut found, mut stranger) = (Vec::new(), false);
+    /// Every one open with this person's bridge; whether one was met that holds another secret, and whether one
+    /// that listens and does not answer.
+    pub fn open(&self, secret: &str) -> (Vec<Open>, bool, bool) {
+        let (mut found, mut stranger, mut busy) = (Vec::new(), false, false);
         for port in self.ports.clone() {
             match self.ask(port, secret, &json!({"op": "state"}), Duration::from_secs(20)) {
                 Ok(state) => found.push(Open { port, state }),
                 Err(Refused::Stranger) => stranger = true,
+                Err(Refused::Busy) => busy = true,
                 Err(_) => {}
             }
         }
-        (found, stranger)
+        (found, stranger, busy)
     }
 
     /// What one has open, as a person names it.
@@ -127,13 +151,16 @@ impl Link {
     /// The one meant: the only one open, or the one whose file's (or project's) path ends with `which`.
     pub fn chosen(&self, which: Option<&str>) -> Result<(Open, String), String> {
         let secret = self.secret()?;
-        let (mut found, stranger) = self.open(&secret);
+        let (mut found, stranger, busy) = self.open(&secret);
         if let Some(which) = which.map(str::trim).filter(|f| !f.is_empty()) {
             found.retain(|open| Path::new(&self.named(&open.state)).ends_with(which));
         }
         let (title, install) = (self.title, self.install);
         match found.len() {
             1 => Ok((found.remove(0), secret)),
+            0 if busy => Err(format!(
+                "A {title} is open and does not answer: it is busy with work of its own (a render, an import, a window that waits for an answer). Ask again when it is done."
+            )),
             0 if stranger => Err(format!(
                 "A {title} is open with a bridge that holds another secret than this kleene's: run `{install}` and start {title} again."
             )),

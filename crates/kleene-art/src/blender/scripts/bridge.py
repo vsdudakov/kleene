@@ -166,7 +166,9 @@ def _run(code):
             work()
     else:
         work()
-    # (Pushed with the viewport as its context: without one Blender has no window to keep the step for.)
+    # (Pushed with the viewport as its context: without one Blender has no window to keep the step for. Found
+    # anew: code that opened a file left the windows found before it dead.)
+    view = _view()
     try:
         if view:
             with bpy.context.temp_override(window=view[0], area=view[1], region=view[2]):
@@ -244,6 +246,9 @@ def _tick():
         return 0.5
 
 
+MOST_CLIENTS = 8
+
+
 def _heard_all():
     server, secret = _link["server"], _secret()
     if server is None:
@@ -252,6 +257,9 @@ def _heard_all():
         while True:
             sock, _ = server.accept()
             sock.setblocking(False)
+            # (No more than a few at once: the oldest gives its place.)
+            while len(_link["clients"]) >= MOST_CLIENTS:
+                _drop(_link["clients"][0])
             _link["clients"].append({"sock": sock, "buf": b"", "nonce": None, "born": time.monotonic()})
     except (BlockingIOError, OSError):
         pass
@@ -267,7 +275,9 @@ def _heard_all():
         except OSError:
             _drop(client)
             continue
-        if secret is None or len(client["buf"]) > (8 << 20) or time.monotonic() - client["born"] > 30:
+        # (Before the greeting nothing long is kept: a greeting is a line of a hundred bytes.)
+        most = (8 << 20) if client["nonce"] else 1024
+        if secret is None or len(client["buf"]) > most or time.monotonic() - client["born"] > 30:
             _drop(client)
             continue
         while b"\n" in client["buf"]:

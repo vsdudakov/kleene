@@ -214,13 +214,16 @@ for obj in scene.objects:
         hidden += bool(obj.hide_render)
     elif obj.type in ("CURVE", "FONT", "SURFACE", "META", "GREASEPENCIL", "GPENCIL", "VOLUME", "POINTCLOUD", "CURVES"):
         others[obj.type.lower()] = others.get(obj.type.lower(), 0) + 1
-instanced, copies = 0, 0
+instanced, copies, counted = 0, 0, {}
 for instance in depsgraph.object_instances:
     if copies > 200_000:
         break
     if instance.is_instance and instance.object.type == "MESH":
         copies += 1
-        instanced += sum(len(p.vertices) - 2 for p in instance.object.data.polygons)
+        mesh = instance.object.data
+        if mesh.name_full not in counted:
+            counted[mesh.name_full] = sum(len(p.vertices) - 2 for p in mesh.polygons)
+        instanced += counted[mesh.name_full]
 lights = {}
 for obj in scene.objects:
     if obj.type == "LIGHT":

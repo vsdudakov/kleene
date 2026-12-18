@@ -71,6 +71,7 @@ pub struct Blender;
 fn refused(why: Refused) -> String {
     match why {
         Refused::Failed(why) => format!("Blender: {why}"),
+        Refused::Busy => "The open Blender did not answer in time: it is still at work (what was asked may yet be done there). Look again when it is done.".to_string(),
         _ => "The open Blender stopped answering (it is busy, or was closed).".to_string(),
     }
 }

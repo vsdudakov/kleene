@@ -20,6 +20,9 @@ made = {"lods": [], "collision": [], "lightmap_uv": [], "applied": 0}
 
 def only(obj):
     bpy.ops.object.select_all(action="DESELECT")
+    # (One hidden in the viewport cannot be selected; how it renders and exports is not this.)
+    obj.hide_viewport = False
+    obj.hide_set(False)
     obj.select_set(True)
     bpy.context.view_layer.objects.active = obj
 
@@ -47,16 +50,17 @@ if spec.get("lightmap_uv"):
         only(obj)
         if not obj.data.uv_layers:
             obj.data.uv_layers.new(name="UVMap")
-        first = obj.data.uv_layers[0]
-        second = obj.data.uv_layers.get("Lightmap") or obj.data.uv_layers.new(name="Lightmap")
-        obj.data.uv_layers.active = second
+        if obj.data.uv_layers.get("Lightmap") is None:
+            obj.data.uv_layers.new(name="Lightmap")
+        obj.data.uv_layers.active = obj.data.uv_layers["Lightmap"]
         bpy.ops.object.mode_set(mode="EDIT")
         bpy.ops.mesh.select_all(action="SELECT")
         bpy.ops.uv.smart_project(island_margin=0.02)
         bpy.ops.object.mode_set(mode="OBJECT")
         # (The first set stays the one a texture is read by.)
-        obj.data.uv_layers.active = first
-        first.active_render = True
+        # (Asked for again: a set added, or the edit, moves them all in memory.)
+        obj.data.uv_layers.active = obj.data.uv_layers[0]
+        obj.data.uv_layers[0].active_render = True
         made["lightmap_uv"].append(obj.name)
 for obj in objects:
     name = obj.name

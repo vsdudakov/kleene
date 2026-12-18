@@ -270,6 +270,10 @@ pub fn unwrap(faces: &[Vec<[f64; 2]>], side: u32) -> RgbaImage {
         for i in 0..face.len() {
             let (a, b) = (at(face[i]), at(face[(i + 1) % face.len()]));
             let steps = (b.0 - a.0).abs().max((b.1 - a.1).abs()).ceil().max(1.0);
+            // (A corner far off the square, as a broken unwrap has, would be walked to pixel by pixel.)
+            if !steps.is_finite() || steps > f64::from(side) * 16.0 {
+                continue;
+            }
             for step in 0..=(steps as u32) {
                 let t = f64::from(step) / steps;
                 put(a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t, Rgba([40, 60, 90, 255]));

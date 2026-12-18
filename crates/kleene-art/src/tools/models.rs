@@ -218,7 +218,7 @@ impl Art {
         } else {
             told.push_str(" Its size is the source's.");
         }
-        let extra: u64 = made.lods.iter().skip_while(|l| l.name.ends_with("_LOD0")).map(|l| l.triangles).sum::<u64>()
+        let extra: u64 = made.lods.iter().filter(|l| !l.name.ends_with("_LOD0")).map(|l| l.triangles).sum::<u64>()
             + made.collision.iter().map(|c| c.triangles).sum::<u64>();
         if lods.is_empty() && args["collision"] != true && after.triangles != before.triangles {
             told.push_str(&format!(" Triangles: {} where the source has {}.", after.triangles, before.triangles));

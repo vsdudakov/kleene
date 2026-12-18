@@ -183,6 +183,22 @@ impl Art {
             }
             "resize" => {
                 let (path, image) = input()?;
+                // (One side asked: the other keeps the picture's shape.)
+                let other = |asked: u64, of: u32, across: u32| {
+                    let asked = asked.clamp(1, 16384) as u32;
+                    (
+                        asked,
+                        ((f64::from(asked) * f64::from(across) / f64::from(of.max(1))).round() as u32).clamp(1, 16384),
+                    )
+                };
+                let size = match (size, args["width"].as_u64(), args["height"].as_u64()) {
+                    (None, Some(w), None) => Some(other(w, image.width(), image.height())),
+                    (None, None, Some(h)) => {
+                        let (h, w) = other(h, image.height(), image.width());
+                        Some((w, h))
+                    }
+                    _ => size,
+                };
                 let sized = texture::sized(&image, size);
                 let how = if size.is_some() { "at the size asked" } else { "at the powers of two nearest its sides" };
                 (sized, format!("{path} ({}x{}) {how}", image.width(), image.height()))

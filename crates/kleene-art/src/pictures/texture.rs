@@ -116,6 +116,10 @@ pub fn flip_green(normal: &RgbaImage) -> RgbaImage {
 /// back. What is in the band is in the result twice, half seen: a strong single feature there shows as a ghost.
 pub fn tiled(image: &RgbaImage, band: f32) -> RgbaImage {
     let (w, h) = image.dimensions();
+    // (A line of pixels has no band to fade.)
+    if w < 2 || h < 2 {
+        return image.clone();
+    }
     let band = band.clamp(0.02, 0.5);
     let (bx, by) = (((w as f32 * band) as u32).clamp(1, w / 2), ((h as f32 * band) as u32).clamp(1, h / 2));
     let mix = |a: Rgba<u8>, b: Rgba<u8>, t: f32| {
@@ -224,5 +228,11 @@ mod tests {
         assert_eq!(sized(&ramp, None).dimensions(), (64, 64));
         assert_eq!(sized(&RgbaImage::new(100, 300), None).dimensions(), (128, 256));
         assert_eq!(sized(&ramp, Some((32, 16))).dimensions(), (32, 16));
+    }
+
+    #[test]
+    fn a_line_of_pixels_is_left_as_it_is_by_the_seam() {
+        let line = RgbaImage::from_pixel(1, 9, Rgba([9, 8, 7, 255]));
+        assert_eq!(tiled(&line, 0.25), line);
     }
 }

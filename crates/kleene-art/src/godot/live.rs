@@ -69,6 +69,14 @@ pub fn install(project: &Path) -> Result<String, String> {
     for (name, text) in FILES {
         std::fs::write(folder.join(name), text).map_err(|e| format!("{name}: {e}"))?;
     }
+    // (Where the secret is, for an editor that is started without kleene's environment: in `.godot`, the editor's
+    // own folder of this project on this computer, which is not shared.)
+    let own = project.join(".godot");
+    std::fs::create_dir_all(&own).map_err(|e| format!("{}: {e}", own.display()))?;
+    let kept = crate::bridge::config_dir();
+    let kept = kept.canonicalize().unwrap_or(kept);
+    std::fs::write(own.join("kleene_bridge"), kept.to_string_lossy().as_bytes())
+        .map_err(|e| format!(".godot/kleene_bridge: {e}"))?;
     let file = project.join("project.godot");
     let settings = std::fs::read_to_string(&file).map_err(|e| format!("project.godot: {e}"))?;
     let with = turned_on(&settings);
@@ -84,6 +92,7 @@ pub struct Godot;
 fn refused(why: Refused) -> String {
     match why {
         Refused::Failed(why) => format!("Godot: {why}"),
+        Refused::Busy => "The open Godot did not answer in time: it is still at work (what was asked may yet be done there). Look again when it is done.".to_string(),
         _ => "The open Godot stopped answering (it is busy, or was closed).".to_string(),
     }
 }

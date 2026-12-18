@@ -120,8 +120,25 @@ impl Report {
     }
 }
 
-/// Folders that hold no asset of the person's.
-const NOT_ASSETS: &[&str] = &[".git", ".kleene", "node_modules", "target", "Library", "Temp", "Logs", "obj", ".godot"];
+/// Folders that hold no asset of the person's, wherever they lie.
+const NOT_ASSETS: &[&str] = &[".git", ".kleene", "node_modules", ".godot"];
+
+/// Whether the folder `name` in `dir` is what a tool made there and no asset: Unity's own folders beside a
+/// project's `Assets`, cargo's beside a `Cargo.toml`. (By name alone a folder of models named `obj` was passed by.)
+fn made_by_a_tool(dir: &Path, name: &str) -> bool {
+    match name {
+        "Library" | "Temp" | "Logs" | "obj" => dir.join("Assets").is_dir() && dir.join("ProjectSettings").is_dir(),
+        "target" => dir.join("Cargo.toml").is_file(),
+        _ => false,
+    }
+}
+
+/// Whether the rule's `files` names `path`: a glob where `**/` is any folders, none too (`Props/**/*.fbx` names
+/// `Props/crate.fbx`).
+fn names(files: &str, path: &str) -> bool {
+    glob_match(files, path)
+        || files.match_indices("**/").any(|(at, _)| names(&format!("{}{}", &files[..at], &files[at + 3..]), path))
+}
 
 fn walk(dir: &Path, root: &Path, into: &mut Vec<String>) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
@@ -130,7 +147,7 @@ fn walk(dir: &Path, root: &Path, into: &mut Vec<String>) {
     for path in entries {
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         if path.is_dir() {
-            if !NOT_ASSETS.contains(&name.as_str()) && !path.is_symlink() {
+            if !NOT_ASSETS.contains(&name.as_str()) && !made_by_a_tool(dir, &name) && !path.is_symlink() {
                 walk(&path, root, into);
             }
         } else if let Ok(rel) = path.strip_prefix(root) {
@@ -215,7 +232,7 @@ pub fn check(
         if under.is_some_and(|folder| !path.starts_with(&format!("{folder}/")) && path != folder) {
             continue;
         }
-        let named: Vec<&Rule> = rules.rules.iter().filter(|rule| glob_match(&rule.files, &path)).collect();
+        let named: Vec<&Rule> = rules.rules.iter().filter(|rule| names(&rule.files, &path)).collect();
         if named.is_empty() {
             continue;
         }
@@ -354,5 +371,22 @@ mod tests {
         );
         // (A rule that asks nothing still says a texture whose file is gone: no project wants one.)
         assert_eq!(model(&Rule { files: "*".into(), ..Rule::default() }, &facts), ["texture c.png is missing"]);
+    }
+
+    #[test]
+    fn two_stars_and_a_slash_name_any_folders_and_none() {
+        assert!(names("Assets/Props/**/*.fbx", "Assets/Props/SM_crate.fbx"));
+        assert!(names("Assets/Props/**/*.fbx", "Assets/Props/a/b/SM_crate.fbx"));
+        assert!(names("**/*.png", "top.png"));
+        assert!(!names("Assets/Props/**/*.fbx", "Assets/Other/SM_crate.fbx"));
+        let tmp = tempfile::tempdir().unwrap();
+        for file in ["Models/obj/chair.obj", "Game/Library/cache.png", "Game/Assets/a.png", "Game/ProjectSettings/x"] {
+            std::fs::create_dir_all(tmp.path().join(file).parent().unwrap()).unwrap();
+            std::fs::write(tmp.path().join(file), "").unwrap();
+        }
+        let mut all = Vec::new();
+        walk(tmp.path(), tmp.path(), &mut all);
+        assert!(all.contains(&"Models/obj/chair.obj".to_string()), "a folder of models named obj is read: {all:?}");
+        assert!(!all.iter().any(|f| f.contains("Library")), "Unity's own folder is not: {all:?}");
     }
 }
