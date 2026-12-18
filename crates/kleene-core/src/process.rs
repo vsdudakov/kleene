@@ -476,10 +476,18 @@ mod tests {
 
     #[test]
     fn a_process_dropped_while_it_runs_is_stopped() {
+        // (Asked of its group itself: a search of the processes by their command lines missed it now and then, on a
+        // computer at work.)
+        let there = |group: u32| {
+            let mut kill = Command::new("kill");
+            kill.args(["-0", "--", &format!("-{group}")]).stdout(Stdio::null()).stderr(Stdio::null());
+            kill.status().is_ok_and(|s| s.success())
+        };
         let running = start(shell("sleep 7.33", Path::new("."))).unwrap();
-        assert!(alive("sleep 7.33"));
+        let group = running.group;
+        assert!(there(group));
         drop(running);
-        assert!(!alive("sleep 7.33"));
+        assert!(!there(group));
     }
 
     #[test]

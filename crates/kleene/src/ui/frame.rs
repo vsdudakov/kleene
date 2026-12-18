@@ -218,6 +218,10 @@ pub fn frame(v: &View<'_>) -> super::live::Frame {
         let (busy, log) = busy_rows(b, v, width);
         rows.extend(busy);
         targets.extend(log.map(|row| (top + row, Target::Log)));
+        // (The status sits on the input: a row between them is kept only for a message that waits there.)
+        if !v.unread.is_empty() || !v.queued.is_empty() {
+            rows.push(Line::default());
+        }
     }
     // (Each as the conversation will show it once it is read, and under it what it waits for. Together they take
     // their share of the screen and no more: the rest are counted.)
@@ -320,7 +324,6 @@ fn busy_rows(b: &Busy, v: &View<'_>, width: usize) -> (Vec<Line>, std::ops::Rang
         line.push("Waiting for your answer…", style::fg(style::accent()));
         line.push(format!(" ({}s working)", b.working().as_secs()), style::dim());
         rows.push(line.truncated(width));
-        rows.push(Line::default());
         return (rows, log);
     }
     if b.waits_from.is_some_and(|from| b.working().saturating_sub(from) >= LONG) {
@@ -338,7 +341,6 @@ fn busy_rows(b: &Busy, v: &View<'_>, width: usize) -> (Vec<Line>, std::ops::Rang
     line.push(verb, style::fg(style::accent()));
     line.push(format!(" ({secs}s · esc to interrupt)"), style::dim());
     rows.push(line.truncated(width));
-    rows.push(Line::default());
     (rows, log)
 }
 
