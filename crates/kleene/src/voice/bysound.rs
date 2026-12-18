@@ -293,7 +293,7 @@ mod tests {
             assert_eq!(sounds.settle(&word, "ru", "Клини", &saying(3, 6, off), true), ("Клини".to_string(), None));
         }
         assert_eq!(
-            sounds.settle(&word, "ru", "Стар.", &saying(0, 6, 0.07), true),
+            sounds.settle(&word, "ru", "Спор.", &saying(0, 6, 0.07), true),
             ("старт".to_string(), Some(Which::Stop))
         );
         assert_eq!(
@@ -350,6 +350,14 @@ mod tests {
         };
         let heard: Vec<(usize, Vec<(String, Saying)>)> =
             items.iter().enumerate().map(|(at, item)| (at, sound_of(item["file"].as_str().unwrap()))).collect();
+        // (What the recognition wrote of each word said alone: the spellings the word must be known by.)
+        for (at, pieces) in &heard {
+            let item = &items[*at];
+            if item["label"] != "none" && item["alone"] == true {
+                let wrote: Vec<&str> = pieces.iter().map(|(text, _)| text.as_str()).collect();
+                println!("wrote {} {} {wrote:?}", item["lang"], item["label"]);
+            }
+        }
         let which_of = |label: &str| match label {
             "kleene" => Some(Which::Start),
             "start" => Some(Which::Stop),

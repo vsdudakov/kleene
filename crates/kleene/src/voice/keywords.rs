@@ -15,9 +15,11 @@ const START: &str = "kleene, клини, клине, клин, клиня, кл�
                      клинэ, кляйн, кляйни, клайн, глини, clean, kleen, klini, kleeny, kleenie, cleanie, cleany, \
                      cleen, clini, klene, kleine, klein, kline, cleene, kleen e, clee nee";
 /// What sends the request and what drops it, said as a sentence of their own, and how the recognition writes them.
-const STOP: &str = "start, старт, стартуй, стард, старт давай, startt";
+const STOP: &str = "start, старт, стартуй, стард, старт давай, startt, star, starts, стар, старть, с тарт, штарт, \
+                    эстарт, стартс";
 const CANCEL: &str = "cancel, отмена, отмени, отменить, отмена запроса, отбой, кансел, кэнсел, кенсел, cancell, \
-                      cansel, cancel it, cancel that";
+                      cansel, cancel it, cancel that, cadle, cadzel, cabsol, padsel, cansol, отменя, атмена, от мена, \
+                      отменна, отмен";
 /// What, said right after the word, sends the request, and what drops it (as they are after [`plain`]).
 const SEND: [&str; 4] = ["send", "sand", "отправь", "сенд"];
 const DONT_SEND: [&str; 4] = ["don t send", "dont send", "не отправляй", "не отправляйте"];
