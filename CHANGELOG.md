@@ -2,6 +2,11 @@
 
 What changed for someone who uses kleene. Versions follow [semantic versioning](https://semver.org/).
 
+## 1.0.32
+
+- **An agent's state may be tried again**: with `tries` and `failed`, a step whose agent did not finish leaves the run waiting there, `/flow resume <run> again` runs it once more, and after `tries` times in a row the run goes to `failed`. Without them a step that does not finish ends the run, as before.
+- **A command is told when it is asked once more**: `KLEENE_WORD` is `again` then, and empty the first time the run is in its state.
+
 ## 1.0.31
 
 - **A word told from outside counts each state's `most` anew**: a state passed over to `past` works again once a person has said the run goes on. A command's `again` is no such word, and `most_steps` still counts the whole run.

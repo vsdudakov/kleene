@@ -321,6 +321,10 @@ most = 3                        # the fourth time it would work, the run goes to
 past = "ask"
 ```
 
+An agent's state with `tries = 3` and `failed = "ask"` is tried again: a step whose agent did not finish leaves the
+run waiting there for `again`, and after 3 times in a row the run goes to `failed`. Without them such a step ends
+the run. A command sees `KLEENE_WORD=again` when it is asked once more, and nothing there the first time.
+
 `most` and `past` bound one state, an agent's or a command's, until a word is told to the run from outside: a
 person's say that it goes on counts each state anew (a command's `again` does not); `most_steps` at the top
 bounds the agents' steps of the whole run. A command state may lead `back`, as a state that waits may: by a word

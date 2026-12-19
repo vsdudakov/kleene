@@ -74,6 +74,11 @@ ticket, post the draft.
 - **`most` and `past` bound one state** between the words told to a run from outside: the time after its `most`,
   the run goes to `past` (a person's question, as a rule), and the person's word counts each state anew, so what
   they sent back works again. A command's `again` is no such word.
+- **`tries` and `failed` on an agent's state** say what a step that did not finish does: the run waits there for
+  `again`, and after `tries` times in a row goes to `failed`. A failure is not a turn of the flow's own logic, so
+  it has its own count, apart from `most`; a person's stop is no try.
+- **A command asked once more is told so** (`KLEENE_WORD=again`): a program that keeps what it saw when the run
+  came to its state can tell that from being asked again.
 - **A command state may lead `back`**, where the run came from, by a word told to it while it waits or by the
   `NEXT: back` it prints: a state that both reads the facts and waits for a person needs no second state. `most_steps` at a flow's top is the number of its agents' steps, 20
   where it names none: work that lives for days takes more than a flow written for one sitting.
