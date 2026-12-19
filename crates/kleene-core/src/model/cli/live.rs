@@ -45,6 +45,11 @@ pub(super) trait Live: Sync {
         ""
     }
 
+    /// How long it is given, after a call of a tool that only reads, to make the others it makes at once.
+    fn gathers(&self) -> Duration {
+        Duration::ZERO
+    }
+
     /// The conversation as it is given at its start.
     fn input(&self, system: &str, tools: &Value, pieces: &[String], pictures: &[Vec<PathBuf>]) -> String;
 
@@ -80,6 +85,12 @@ pub(super) trait Turn {
     /// One line of its output; true at the end of its turn.
     fn event(&mut self, event: &Value, on: &mut dyn FnMut(&Delta)) -> Result<bool, ModelError>;
 
+    /// How many calls of kleene's tools its last model call made, once that call has ended; none when it does not
+    /// say.
+    fn called(&self) -> Option<usize> {
+        None
+    }
+
     /// The error it told of, the reason when it then ends with no answer.
     fn error(&self) -> Option<String> {
         None
@@ -112,6 +123,12 @@ impl Live for ClaudeCode {
 
     fn prefix(&self) -> &'static str {
         CLAUDE_PREFIX
+    }
+
+    /// (It runs the calls of tools marked as only reading together, each a request of its own, begun up to 0.2s
+    /// apart; its stream says how many there are as its model's call ends, so this is a bound, seldom waited.)
+    fn gathers(&self) -> Duration {
+        Duration::from_secs(1)
     }
 
     fn input(&self, _: &str, _: &Value, pieces: &[String], pictures: &[Vec<PathBuf>]) -> String {
@@ -535,23 +552,34 @@ impl CliModel {
     fn read(session: &mut Session, interrupt: &Interrupt, on: &mut dyn FnMut(&Delta)) -> Result<Reply, ModelError> {
         let mut turn = session.agent.turn();
         let mut calls: Vec<ToolCall> = Vec::new();
+        let mut last_call = Instant::now();
         let ended = loop {
             if interrupt.is_raised() {
                 return Ok(Reply { interrupted: true, ..Reply::default() });
             }
             while let Ok(held) = session.calls.try_recv() {
+                last_call = Instant::now();
                 session.made += 1;
                 let id = format!("codex-{}-{}", session.group, session.made);
                 on(&Delta::Tool(held.name.clone()));
                 calls.push(ToolCall { id: id.clone(), name: held.name.clone(), arguments: held.arguments.to_string() });
                 session.pending.push((id, held));
             }
-            // (Each of the agents makes its calls to a server one at a time, the next after the result of the one
-            // before: the call held is the whole of the batch, and waiting for another was 0.4s lost at every step.
-            // Were one to make two at once, the second would be the next step's. What the agent has said up to here
-            // is read first, with no wait.)
+            // (An agent makes its calls one at a time, the next after the result of the one before, but for tools that
+            // only read, of which one may make several at once: after such calls the batch waits for the others,
+            // until the agent says how many its model made ([`Turn::called`]) or, at most, what it
+            // [`Live::gathers`]. After any other call it is closed at once, as waiting was 0.4s lost at every step.
+            // What the agent has said up to here is read first.)
             let ready = !calls.is_empty();
-            match session.lines.recv_timeout(if ready { Duration::ZERO } else { POLL }) {
+            // (All the calls its model made are here once their number is: nothing more to wait for.)
+            let all = turn.called().is_some_and(|called| calls.len() >= called);
+            let left = if !all && calls.iter().all(|c| super::reads_only(&c.name)) {
+                (last_call + session.agent.gathers()).saturating_duration_since(Instant::now())
+            } else {
+                Duration::ZERO
+            };
+            let wait = if ready { left.min(POLL) } else { POLL };
+            match session.lines.recv_timeout(wait) {
                 Ok(line) => {
                     let Ok(event) = serde_json::from_str::<Value>(&line) else { continue };
                     match turn.event(&event, on) {
@@ -560,7 +588,7 @@ impl CliModel {
                         Err(e) => return Err(e),
                     }
                 }
-                Err(mpsc::RecvTimeoutError::Timeout) if ready => break false,
+                Err(mpsc::RecvTimeoutError::Timeout) if ready && left <= POLL => break false,
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
                     let _ = session.child.wait();
@@ -632,9 +660,17 @@ struct ClaudeTurn {
     /// The last model call ended at the token limit. (Claude Code asks it to go on by itself a few times; then its
     /// turn ends as an error.)
     cut: bool,
+    /// The calls of kleene's tools in the model call being streamed.
+    calls: usize,
+    /// Those of the last model call, once it ended.
+    called: Option<usize>,
 }
 
 impl Turn for ClaudeTurn {
+    fn called(&self) -> Option<usize> {
+        self.called
+    }
+
     fn reply(mut self: Box<Self>) -> Reply {
         Reply {
             usage: Some(self.usage()),
@@ -676,10 +712,14 @@ impl Turn for ClaudeTurn {
                         if let Some(tool) =
                             e["content_block"]["name"].as_str().and_then(|n| n.strip_prefix(CLAUDE_PREFIX))
                         {
+                            self.calls += 1;
                             on(&Delta::Tool(tool.into()));
                         }
                     }
                     "message_start" | "message_delta" => {
+                        if e["type"] == "message_start" {
+                            (self.calls, self.called) = (0, None);
+                        }
                         let usage = if e["type"] == "message_start" { &e["message"]["usage"] } else { &e["usage"] };
                         let n = |key: &str| usage[key].as_u64().unwrap_or(0);
                         let cached = n("cache_read_input_tokens");
@@ -694,6 +734,7 @@ impl Turn for ClaudeTurn {
                         }
                     }
                     "message_stop" => {
+                        self.called = Some(self.calls);
                         let call = std::mem::take(&mut self.current);
                         self.spent = (self.spent.0 + call.0, self.spent.1 + call.1, self.spent.2 + call.2);
                     }
@@ -736,6 +777,25 @@ impl ClaudeTurn {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn claude_s_stream_says_how_many_calls_of_kleene_s_tools_its_model_made_once_the_call_ended() {
+        let mut turn = ClaudeTurn::default();
+        let mut on = |_: &Delta| {};
+        let event = |e: Value| json!({"type": "stream_event", "event": e});
+        let block = |name: &str| {
+            event(json!({"type": "content_block_start", "content_block": {"type": "tool_use", "name": name}}))
+        };
+        turn.event(&event(json!({"type": "message_start", "message": {"usage": {}}})), &mut on).unwrap();
+        for name in ["mcp__kleene__read", "mcp__kleene__grep", "mcp__other__x"] {
+            turn.event(&block(name), &mut on).unwrap();
+        }
+        assert_eq!(turn.called(), None, "not before the model's call ended");
+        turn.event(&event(json!({"type": "message_stop"})), &mut on).unwrap();
+        assert_eq!(turn.called(), Some(2));
+        turn.event(&event(json!({"type": "message_start", "message": {"usage": {}}})), &mut on).unwrap();
+        assert_eq!(turn.called(), None, "a new call of the model");
+    }
 
     #[test]
     fn a_result_the_engine_dropped_does_not_make_the_conversation_another() {

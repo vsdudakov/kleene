@@ -448,9 +448,17 @@ fn mcp_tools(tools: &Value) -> Vec<Value> {
                 Value::Object(schema) if schema.get("type").is_some_and(|t| t == "object") => f["parameters"].clone(),
                 _ => json!({"type": "object", "properties": {}}),
             };
-            Some(json!({"name": name, "description": f["description"].as_str().unwrap_or_default(), "inputSchema": schema}))
+            let description = f["description"].as_str().unwrap_or_default();
+            // (A tool marked as only reading is one the agent may call several of at once.)
+            let annotations = json!({"readOnlyHint": reads_only(name)});
+            Some(json!({"name": name, "description": description, "inputSchema": schema, "annotations": annotations}))
         })
         .collect()
+}
+
+/// Whether kleene's tool `name` only reads, so that its calls of one step may run at once (`Toolbox::runs_beside`).
+fn reads_only(name: &str) -> bool {
+    matches!(name, "read" | "grep" | "glob")
 }
 
 /// A directory with nothing in it for the agent to stand in. (Not in kleene's scratch folder: an agent reads the

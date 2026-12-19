@@ -71,6 +71,9 @@ fn the_conversation_goes_as_a_transcript_a_piece_a_message() {
     assert_eq!(pieces[2], "<tool_result id=\"c1\">\ndef tax(): ...\n</tool_result>");
     assert!(pieces[3].contains("must call a tool"));
     assert_eq!(mcp_tools(&tools)[0]["inputSchema"]["required"][0], "path");
+    assert_eq!(mcp_tools(&tools)[0]["annotations"]["readOnlyHint"], true, "a read may be made beside others");
+    let shell = json!([{"type": "function", "function": {"name": "shell", "parameters": {"type": "object"}}}]);
+    assert_eq!(mcp_tools(&shell)[0]["annotations"]["readOnlyHint"], false);
 }
 
 #[test]
