@@ -2,6 +2,11 @@
 
 What changed for someone who uses kleene. Versions follow [semantic versioning](https://semver.org/).
 
+## 1.0.31
+
+- **A word told from outside counts each state's `most` anew**: a state passed over to `past` works again once a person has said the run goes on. A command's `again` is no such word, and `most_steps` still counts the whole run.
+- **A command state may lead `back`**, where the run came from: by a word told to it while it waits, or by the `NEXT: back` it prints.
+
 ## 1.0.30
 
 - **A flow's state may be a command of your own, with no model**: `run = "<command>"` in place of a task. What it prints is the state's report, and its last `NEXT: <word>` line (or `next`) names the state after it, so a program that knows the facts decides the way and does what is to be done on the way. A command that fails or names no word leaves the run waiting there; `/flow resume <run> again` runs it once more. It is told `KLEENE_FROM`, the state before it.

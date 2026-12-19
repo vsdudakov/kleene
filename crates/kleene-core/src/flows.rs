@@ -155,7 +155,8 @@ impl Flow {
             return Err(format!("its `on` goes to `{to}`, a state it does not have"));
         }
         for (name, state) in &self.states {
-            let back = |s: &String| state.waits() && s == BACK;
+            // (`back` is where a word told from outside may lead: from a state that waits, or a command's.)
+            let back = |s: &String| (state.waits() || state.commands()) && s == BACK;
             if let Some(to) = state.next.iter().chain(state.on.values()).find(|s| !known(s) && !back(s)) {
                 return Err(format!("its state `{name}` goes to `{to}`, a state it does not have"));
             }
@@ -464,6 +465,11 @@ pub fn resume(flows: &[Flow], args: &str, around: &Around) -> Result<String, Str
         run.last = Some(run.at.clone());
     }
     let back = run.came_from.clone().unwrap_or_else(|| flow.start.clone());
+    // (A word told from outside is someone's say that the run goes on: each state's `most` is counted anew. A
+    // command's `again` is no such word.)
+    if to != run.at {
+        run.times.clear();
+    }
     // (Once more in the same state came from where it came before.)
     if to != run.at {
         run.came_from = Some(run.at.clone());
@@ -535,6 +541,11 @@ fn go(flow: &Flow, mut run: Run, around: &Around) -> Result<String, String> {
                 run.reports.insert(run.at.clone(), said.clone());
                 run.last = Some(run.at.clone());
             }
+            // (A command that says `back` sends the run where it came from, as a person's word does.)
+            let next = next.map(|next| match next.as_str() {
+                BACK => run.came_from.clone().unwrap_or_else(|| flow.start.clone()),
+                _ => next,
+            });
             match next {
                 Ok(next) => {
                     around.follow(&around.hooks.step_end, &run, &next, said.as_deref().unwrap_or_default());
@@ -895,6 +906,21 @@ next = "done"
         assert!(kept[0].reports["fix"].contains("two tests fail"), "a command's report is put in a task");
         let from = fs::read_to_string(tmp.path().join("seen")).unwrap();
         assert_eq!(from.lines().collect::<Vec<_>>(), ["from=", "from=", "from=fix", "from=fix"]);
+
+        // A word told from outside counts each state anew: sent back, `fix` works again, twice more. A command
+        // state takes `back` too, as a word told to it or as what it says.
+        let mut again = flow.clone();
+        again.states.get_mut("ask").unwrap().on.insert("more".into(), "back".into());
+        again.states.get_mut("checks").unwrap().on.insert("undo".into(), "back".into());
+        assert_eq!(again.check(&[]), Ok(()));
+        let copy = tmp.path().join("kept-run.json");
+        fs::copy(runs.join(format!("{id}.json")), &copy).unwrap();
+        let said = resume(std::slice::from_ref(&again), &format!("{id} more"), &around).unwrap();
+        assert!(said.starts_with("The flow `checks` waits at `ask` for"), "{said}");
+        let kept = waiting(&runs);
+        assert_eq!((kept[0].steps, kept[0].times["fix"]), (4, 2), "each state counted from the word on");
+        fs::rename(&copy, runs.join(format!("{id}.json"))).unwrap();
+        seen.0.lock().unwrap().clear();
 
         // A command with `next` does what is to be done on the way, with the report before it.
         let done = resume(std::slice::from_ref(&flow), &format!("{id} approved"), &around).unwrap();

@@ -321,8 +321,10 @@ most = 3                        # the fourth time it would work, the run goes to
 past = "ask"
 ```
 
-`most` and `past` bound one state, an agent's or a command's, over all the legs of a run; `most_steps` at the top
-bounds the agents' steps of the whole run. A command is no step of an agent and asks no model; a leg that goes
+`most` and `past` bound one state, an agent's or a command's, until a word is told to the run from outside: a
+person's say that it goes on counts each state anew (a command's `again` does not); `most_steps` at the top
+bounds the agents' steps of the whole run. A command state may lead `back`, as a state that waits may: by a word
+told to it, or by the `NEXT: back` it prints. A command is no step of an agent and asks no model; a leg that goes
 through 200 states without waiting or ending is stopped.
 
 A state may name its own `model`, `effort` and `fallback`, over its agent's and the session's (`model =

@@ -71,8 +71,11 @@ ticket, post the draft.
   conditions are the program's, and the flow holds only the words and where they lead, as for an agent's report.
 - **A command that fails or names no word the state has leaves the run waiting there.** `again` runs it once more;
   a word told from outside goes on as from any waiting state. So "nothing to do yet" needs no state of its own.
-- **`most` and `past` bound one state** over all the legs of a run: the time after its `most`, the run goes to
-  `past` (a person's question, as a rule). `most_steps` at a flow's top is the number of its agents' steps, 20
+- **`most` and `past` bound one state** between the words told to a run from outside: the time after its `most`,
+  the run goes to `past` (a person's question, as a rule), and the person's word counts each state anew, so what
+  they sent back works again. A command's `again` is no such word.
+- **A command state may lead `back`**, where the run came from, by a word told to it while it waits or by the
+  `NEXT: back` it prints: a state that both reads the facts and waits for a person needs no second state. `most_steps` at a flow's top is the number of its agents' steps, 20
   where it names none: work that lives for days takes more than a flow written for one sitting.
 - A command asks no model and is no agent's step; a leg that goes through 200 states without waiting or ending is
   stopped, so a loop of commands ends.
