@@ -1346,8 +1346,14 @@ console.log(JSON.stringify({ mac: await mac("key", "The quick brown fox jumps ov
         until(&["private", "Work"]);
         // (One that says nothing, as an older extension, is no profile: nothing is asked of it.)
         let _old = extension(port, "chrome-extension://kleenetest").unwrap();
+        // (Its connection is kept a moment after it has it: waited for until it is, and for the time it has to prove
+        // itself.)
+        let end = Instant::now() + Duration::from_secs(10);
+        while !link.unproved() {
+            assert!(Instant::now() < end, "waited for, it proved nothing");
+            std::thread::sleep(Duration::from_millis(10));
+        }
         until(&["private", "Work"]);
-        assert!(link.unproved(), "waited for, it proved nothing");
         // (What a connection that is over said last changes nothing.)
         let over = link.connected().remove(0).socket;
         link.drop_one(&over);
