@@ -184,7 +184,7 @@ pub enum Event {
         flow: String,
         word: Option<String>,
     },
-    /// A run of a flow entered `state`, where background agent `agent` works.
+    /// A run of a flow entered `state`, where background agent `agent` works; `0`: the state's own command does.
     FlowStep {
         run: String,
         flow: String,

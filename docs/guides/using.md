@@ -273,7 +273,7 @@ Only you run a flow; the agent is not offered them. `/flow` lists your flows; `/
 `/fix-bugs calc.py`) runs one, also in `kleene run "/flow fix-bugs calc.py"`. Each step is a background agent,
 shown under its number; Esc stops the flow. Then the agent knows what the flow did, for your next message. In a task, `{input}` is what the flow was given, `{<state>}` the
 last report of that state, `{last}` the last report of all. A step's agent starts with its own skills. `done` ends
-the flow, and so does a 20th step. A flow file that is not right is named when kleene starts.
+the flow, and so does a 20th step of its agents (`most_steps` at the top of the file names another number). A flow file that is not right is named when kleene starts.
 
 A state with no `task` waits for a word from outside: your answer, or something that happened elsewhere (a pull
 request merged, a ticket closed), told by you or by a program. The flow keeps its run in
@@ -298,13 +298,40 @@ task = "Commit and push the fix. What was said: {ask}"
 next = "done"
 ```
 
+A state with `run` in place of a task is a command of your own, with no agent and no model: a program that knows
+the facts (are the checks green, is the ticket closed) decides the way, and does what is to be done on the way
+(move the ticket, post the draft). It is run in the project as a [hook](configuration.md) is, with `KLEENE_FLOW`,
+`KLEENE_RUN`, `KLEENE_STATE`, `KLEENE_FROM` (the state before it), `KLEENE_INPUT` and `KLEENE_REPORT` (the report
+before it) in its environment. What it prints is the state's report, and the state after it is `next`, or the one
+its last `NEXT: <word>` line names. A command that fails, or names no word the state has, leaves the run waiting
+there: `/flow resume <run> again` runs it once more, and a word of the state's told from outside goes on as from
+any waiting state.
+
+```toml
+most_steps = 60                 # the agents' steps of one run, all its legs together; 20 where none is named
+
+[states.checks]
+run = "ci-state"                # prints `NEXT: green`, `NEXT: red`, or nothing yet
+on = { green = "review", red = "fix" }
+
+[states.fix]
+task = "Fix what the checks say: {checks}"
+next = "checks"
+most = 3                        # the fourth time it would work, the run goes to `past` instead
+past = "ask"
+```
+
+`most` and `past` bound one state, an agent's or a command's, over all the legs of a run; `most_steps` at the top
+bounds the agents' steps of the whole run. A command is no step of an agent and asks no model; a leg that goes
+through 200 states without waiting or ending is stopped.
+
 A state may name its own `model`, `effort` and `fallback`, over its agent's and the session's (`model =
 "claude:opus"`, `effort = "high"`, `fallback = ["codex", "cursor:auto"]`); `fallback` at the top of the file is
 every state's that names none.
 
 A flow's [hooks](configuration.md) are `flow_start`, `step_start` (what it prints is added to the step's task; when
 it fails, the step does not run), `step_end`, `flow_waits` and `flow_end`. With `kleene run --json` the flow's
-events are `flow_started`, `flow_step` (a state and its agent), `flow_waits` (its words) and `flow_ended`.
+events are `flow_started`, `flow_step` (a state and its agent; agent `0`: the state's own command), `flow_waits` (its words) and `flow_ended`.
 
 ## The project's instructions
 

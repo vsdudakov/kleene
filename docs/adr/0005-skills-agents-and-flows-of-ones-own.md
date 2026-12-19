@@ -58,3 +58,21 @@ outside a run: a person's yes, a pull request merged, a ticket closed.
   person's hooks there: `step_start`'s output is added to the step's task (what the program knows now of the
   ticket), and its failure refuses the step.
 - kleene stays a program that runs and ends: what wakes a waiting run (a timer, a webhook) is the caller's.
+
+## A state may be a command, with no model
+
+Much of such a process is decided by facts no model should be asked for: the checks are green, the pull request
+conflicts, the ticket was moved. And a step on the way is often something to do, not to think about: move the
+ticket, post the draft.
+
+- **A state with `run`** is the person's own command in place of an agent, run as a hook is, with the flow's
+  place in its environment (`KLEENE_FROM` and the report before it among them). What it prints is the state's
+  report; the state after it is `next`, or the one its last `NEXT: <word>` line names. It is no second engine: the
+  conditions are the program's, and the flow holds only the words and where they lead, as for an agent's report.
+- **A command that fails or names no word the state has leaves the run waiting there.** `again` runs it once more;
+  a word told from outside goes on as from any waiting state. So "nothing to do yet" needs no state of its own.
+- **`most` and `past` bound one state** over all the legs of a run: the time after its `most`, the run goes to
+  `past` (a person's question, as a rule). `most_steps` at a flow's top is the number of its agents' steps, 20
+  where it names none: work that lives for days takes more than a flow written for one sitting.
+- A command asks no model and is no agent's step; a leg that goes through 200 states without waiting or ending is
+  stopped, so a loop of commands ends.

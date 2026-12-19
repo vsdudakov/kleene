@@ -23,8 +23,8 @@
 //! ```
 //!
 //! A task's `{input}` is what the flow was given, `{<state>}` the last report of that state and `{last}` the last
-//! report of all. `done` ends the flow; a flow ends too after [`MOST_STEPS`] steps, or when a state's agent names
-//! no next state it has.
+//! report of all. `done` ends the flow; a flow ends too after its `most_steps` steps of agents ([`MOST_STEPS`] where
+//! it names none), or when a state's agent names no next state it has.
 //!
 //! A state with no `task` waits for a word from outside: a person's answer, something that happened elsewhere
 //! (a pull request merged, a ticket closed). The run is kept in a file of its own and the flow returns; `/flow resume
@@ -36,6 +36,28 @@
 //!
 //! [states.ask]
 //! on = { approved = "fix", declined = "done" }   # waits; what is added after the word is this state's report
+//! ```
+//!
+//! A state with `run` in place of a task is the person's own command, with no agent and no model: it is run in
+//! the project with what the flow is at in its environment (as a hook is), what it prints is the state's report,
+//! and the state after it is `next`, or the one the last `NEXT: <word>` line it printed names. A command that
+//! fails, or names no word the state has, leaves the run waiting there: `again` runs it once more, and a word of
+//! the state's, told from outside, goes on as from any waiting state. So a program that keeps the facts (is the
+//! pull request green, is the ticket closed) decides the way without a model, and does what is to be done on the
+//! way (move the ticket, post the draft).
+//!
+//! ```toml
+//! most_steps = 60                     # the agents' steps of one run, all its legs together; 20 where none is named
+//!
+//! [states.checks]
+//! run = "ci-state"                    # prints `NEXT: green`, `NEXT: red`, or nothing yet
+//! on = { green = "review", red = "fix" }
+//!
+//! [states.fix]
+//! task = "Fix what the checks say: {checks}"
+//! next = "checks"
+//! most = 3                            # the fourth time it would work, the run goes to `past` instead
+//! past = "ask"
 //! ```
 //!
 //! A flow tells the frontend each state it enters ([`Event::FlowStep`]), where it waits ([`Event::FlowWaits`]) and
@@ -52,8 +74,13 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-/// The most steps of one flow: a loop between two states ends there.
+/// The most steps of agents in one run of a flow that names no `most_steps`: a loop between two states ends there.
 pub const MOST_STEPS: usize = 20;
+/// The most states one leg of a run goes through, commands and states passed over included: a loop of states that
+/// ask no model ends there.
+const MOST_MOVES: usize = 200;
+/// The word that runs a waiting command state's command once more.
+const AGAIN: &str = "again";
 /// The state that ends a flow.
 const DONE: &str = "done";
 /// Where a waiting state's word leads to go back to the state it came from.
@@ -73,6 +100,8 @@ pub struct Flow {
     /// The models that take over in every state whose model is not there, where the state names none.
     #[serde(default)]
     pub fallback: Vec<String>,
+    /// The most steps of agents in one run, all its legs together; none: [`MOST_STEPS`].
+    pub most_steps: Option<usize>,
     pub states: BTreeMap<String, State>,
 }
 
@@ -81,9 +110,16 @@ pub struct Flow {
 pub struct State {
     /// The agent of one's own that works in it; `None`: the general agent.
     pub agent: Option<String>,
-    /// What its agent is to do; none: the state waits for a word from outside.
+    /// What its agent is to do; none, and no `run`: the state waits for a word from outside.
     #[serde(default)]
     pub task: String,
+    /// The person's command that works in it in place of an agent: what it prints is the state's report.
+    #[serde(default)]
+    pub run: String,
+    /// The most times it works in one run; the time after, the run goes to `past` instead.
+    pub most: Option<usize>,
+    /// The state a run goes to once this one worked `most` times.
+    pub past: Option<String>,
     /// The state after it, whatever it reports.
     pub next: Option<String>,
     /// The state after it for each word its report ends with (`NEXT: <word>`), or, waiting, it is told.
@@ -98,8 +134,13 @@ pub struct State {
 }
 
 impl State {
+    /// Whether a command works in it, in place of an agent.
+    fn commands(&self) -> bool {
+        !self.run.trim().is_empty()
+    }
+
     fn waits(&self) -> bool {
-        self.task.trim().is_empty()
+        self.task.trim().is_empty() && !self.commands()
     }
 }
 
@@ -126,6 +167,30 @@ impl Flow {
             if state.next.is_some() != state.on.is_empty() {
                 return Err(format!("its state `{name}` needs one of `next` and `on`"));
             }
+            let agents_own = state.agent.is_some()
+                || state.model.is_some()
+                || state.effort.is_some()
+                || !state.fallback.is_empty()
+                || !state.task.trim().is_empty();
+            if state.commands() && agents_own {
+                return Err(format!(
+                    "its state `{name}` runs a command, so no agent works in it: it takes no `task`, `agent`, `model`, \
+                     `effort` or `fallback`"
+                ));
+            }
+            match (&state.most, &state.past) {
+                (None, None) => {}
+                (Some(_), Some(past)) if !state.waits() && known(past) => {}
+                (Some(_), Some(past)) if !state.waits() => {
+                    return Err(format!("its state `{name}` goes to `{past}`, a state it does not have"));
+                }
+                _ => {
+                    return Err(format!(
+                        "its state `{name}` needs `most` and `past` together, and only where an agent or a command \
+                         works"
+                    ));
+                }
+            }
             if let Some(agent) = state.agent.as_ref().filter(|a| !agents.contains(a)) {
                 return Err(format!("its state `{name}` has the agent `{agent}`, and there is none of that name"));
             }
@@ -137,6 +202,15 @@ impl Flow {
     fn told(&self, state: &State, word: &str) -> Option<String> {
         let word = word.to_lowercase();
         state.on.iter().chain(&self.on).find(|(k, _)| k.to_lowercase() == word).map(|(_, to)| to.clone())
+    }
+
+    /// The words a run waiting in `state` takes: the state's own, the flow's, and for a command `again`.
+    fn words(&self, state: &State) -> Vec<String> {
+        let mut words: Vec<String> = state.on.keys().chain(self.on.keys()).cloned().collect();
+        if state.commands() && !words.iter().any(|w| w.to_lowercase() == AGAIN) {
+            words.push(AGAIN.to_string());
+        }
+        words
     }
 }
 
@@ -158,6 +232,9 @@ pub struct Run {
     /// The steps its agents took, all its legs together.
     #[serde(default)]
     pub steps: usize,
+    /// How many times each state worked, all its legs together.
+    #[serde(default)]
+    pub times: BTreeMap<String, usize>,
 }
 
 /// What a flow runs with: the background agents and the turn's stop, who is shown its work, its hooks, and the
@@ -173,7 +250,8 @@ pub struct Around<'a> {
 
 impl Around<'_> {
     /// Runs `commands` of the person's hooks with what the flow is at in the environment: `KLEENE_FLOW`,
-    /// `KLEENE_RUN`, `KLEENE_STATE`, and `KLEENE_WORD` and `KLEENE_REPORT` where there is one.
+    /// `KLEENE_RUN`, `KLEENE_STATE`, `KLEENE_FROM` (the state before it), and `KLEENE_WORD` and `KLEENE_REPORT`
+    /// where there is one.
     fn hook(&self, commands: &[String], run: &Run, word: &str, report: &str) -> Result<String, String> {
         hooks::run(commands, self.root, &env_of(run, word, report), self.stop)
     }
@@ -184,11 +262,12 @@ impl Around<'_> {
     }
 }
 
-fn env_of<'a>(run: &'a Run, word: &'a str, report: &'a str) -> [(&'static str, &'a str); 6] {
+fn env_of<'a>(run: &'a Run, word: &'a str, report: &'a str) -> [(&'static str, &'a str); 7] {
     [
         ("KLEENE_FLOW", run.flow.as_str()),
         ("KLEENE_RUN", run.id.as_str()),
         ("KLEENE_STATE", run.at.as_str()),
+        ("KLEENE_FROM", run.came_from.as_deref().unwrap_or_default()),
         ("KLEENE_INPUT", run.input.as_str()),
         ("KLEENE_WORD", word),
         ("KLEENE_REPORT", report),
@@ -351,7 +430,12 @@ pub fn resume(flows: &[Flow], args: &str, around: &Around) -> Result<String, Str
         let flow = flows.iter().find(|f| f.name == run.flow)?;
         Some((flow, run))
     });
-    let to = found.as_ref().and_then(|(flow, run)| flow.told(flow.states.get(&run.at)?, word));
+    let to = found.as_ref().and_then(|(flow, run)| {
+        let state = flow.states.get(&run.at)?;
+        // (A command's `again` runs it once more, where the flow gives the word no way of its own.)
+        let again = || (state.commands() && word.eq_ignore_ascii_case(AGAIN)).then(|| run.at.clone());
+        flow.told(state, word).or_else(again)
+    });
     let (Some((flow, mut run)), Some(to)) = (found, to) else {
         let _ = fs::rename(&taken, &file);
         let words = flows
@@ -380,14 +464,17 @@ pub fn resume(flows: &[Flow], args: &str, around: &Around) -> Result<String, Str
         run.last = Some(run.at.clone());
     }
     let back = run.came_from.clone().unwrap_or_else(|| flow.start.clone());
-    run.came_from = Some(run.at.clone());
-    run.at = if to == BACK { back } else { to };
+    // (Once more in the same state came from where it came before.)
+    if to != run.at {
+        run.came_from = Some(run.at.clone());
+        run.at = if to == BACK { back } else { to };
+    }
     go(flow, run, around)
 }
 
 /// The words a run waiting in `state` takes, in words.
 fn words_of(flow: &Flow, state: &State) -> String {
-    let words: Vec<String> = state.on.keys().chain(flow.on.keys()).map(|w| format!("`{w}`")).collect();
+    let words: Vec<String> = flow.words(state).iter().map(|w| format!("`{w}`")).collect();
     words.join(", ")
 }
 
@@ -403,7 +490,9 @@ fn run_id(flow: &str) -> String {
 /// Runs `run` of `flow` on from where it is.
 fn go(flow: &Flow, mut run: Run, around: &Around) -> Result<String, String> {
     let name = &flow.name;
+    let most_steps = flow.most_steps.unwrap_or(MOST_STEPS);
     let mut trail: Vec<String> = Vec::new();
+    let mut moves = 0;
     loop {
         if run.at == DONE {
             return Ok(ended(around, &run, true, format!("The flow `{name}` is done.\n\n{}", trail.join("\n\n"))));
@@ -412,11 +501,58 @@ fn go(flow: &Flow, mut run: Run, around: &Around) -> Result<String, String> {
         if state.waits() {
             return wait(flow, &run, around, &trail);
         }
-        if run.steps >= MOST_STEPS {
-            let why = format!("The flow `{name}` went past {MOST_STEPS} steps.\n\n{}", trail.join("\n\n"));
+        moves += 1;
+        if moves > MOST_MOVES {
+            let why = format!(
+                "The flow `{name}` went through {MOST_MOVES} states without waiting or ending.\n\n{}",
+                trail.join("\n\n")
+            );
+            return Err(ended(around, &run, false, why));
+        }
+        // (A state that worked its `most` times is passed over: the run goes where `past` says.)
+        let worked = run.times.get(&run.at).copied().unwrap_or_default();
+        if let (Some(most), Some(past)) = (state.most, &state.past)
+            && worked >= most
+        {
+            trail.push(format!("Step `{}` worked {worked} times, its most: on to `{past}`.", run.at));
+            run.came_from = Some(std::mem::replace(&mut run.at, past.clone()));
+            continue;
+        }
+        if state.commands() {
+            *run.times.entry(run.at.clone()).or_default() += 1;
+            around.frontend.emit(Event::FlowStep {
+                run: run.id.clone(),
+                flow: name.clone(),
+                state: run.at.clone(),
+                agent: 0,
+            });
+            let before = run.last.as_ref().and_then(|s| run.reports.get(s)).cloned().unwrap_or_default();
+            // (What it prints is its report; a failure, or no word the state has, leaves the run waiting here.)
+            let said = around.hook(std::slice::from_ref(&state.run), &run, "", &before);
+            let next = said.as_ref().map_err(Clone::clone).and_then(|said| next_of(state, said));
+            if let Ok(said) = &said {
+                trail.push(format!("Step `{}` (command):\n{said}", run.at));
+                run.reports.insert(run.at.clone(), said.clone());
+                run.last = Some(run.at.clone());
+            }
+            match next {
+                Ok(next) => {
+                    around.follow(&around.hooks.step_end, &run, &next, said.as_deref().unwrap_or_default());
+                    run.came_from = Some(std::mem::replace(&mut run.at, next));
+                    continue;
+                }
+                Err(why) => {
+                    trail.push(format!("Step `{}` (command) names no way on yet: {why}.", run.at));
+                    return wait(flow, &run, around, &trail);
+                }
+            }
+        }
+        if run.steps >= most_steps {
+            let why = format!("The flow `{name}` went past {most_steps} steps.\n\n{}", trail.join("\n\n"));
             return Err(ended(around, &run, false, why));
         }
         run.steps += 1;
+        *run.times.entry(run.at.clone()).or_default() += 1;
         let mut task = task_of(state, &run.input, &run.reports, run.last.as_deref());
         // (A `step_start` hook says what the step's agent needs to know now, or refuses the step.)
         match around.hook(&around.hooks.step_start, &run, "", "") {
@@ -492,7 +628,7 @@ fn wait(flow: &Flow, run: &Run, around: &Around, trail: &[String]) -> Result<Str
         let why = format!("The flow `{name}` cannot wait at `{at}`: {why}.\n\n{}", trail.join("\n\n"));
         return Err(ended(around, run, false, why));
     }
-    let words: Vec<String> = flow.states[at].on.keys().chain(flow.on.keys()).cloned().collect();
+    let words = flow.words(&flow.states[at]);
     around.frontend.emit(Event::FlowWaits { run: run.id.clone(), flow: name.clone(), state: at.clone(), words });
     around.follow(&around.hooks.flow_waits, run, "", "");
     let how = format!(
@@ -685,5 +821,122 @@ next = "done"
             (kind.name.as_str(), kind.model.as_deref(), kind.fallback.as_slice()),
             ("", Some("codex:gpt-5"), ["cursor:auto".to_string()].as_slice())
         );
+    }
+    const CHECKS: &str = r#"
+start = "checks"
+most_steps = 5
+on = { closed = "done" }
+
+[states.checks]
+run = "echo \"from=$KLEENE_FROM\" >> seen; cat state 2>/dev/null"
+on = { green = "ship", red = "fix" }
+
+[states.fix]
+task = "Fix {checks}"
+next = "checks"
+most = 2
+past = "ask"
+
+[states.ask]
+on = { approved = "ship" }
+
+[states.ship]
+run = "echo \"shipped after: $KLEENE_REPORT\" | tee shipped"
+next = "done"
+"#;
+
+    #[test]
+    fn a_command_state_decides_the_way_without_a_model_and_waits_where_it_names_none() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut flow: Flow = toml::from_str(CHECKS).unwrap();
+        flow.name = "checks".into();
+        assert_eq!(flow.check(&[]), Ok(()));
+        let agents = crate::agents::tests::agents_with(
+            std::sync::Arc::new(crate::agents::tests::Echo),
+            std::sync::Arc::new(crate::frontend::Nobody),
+        );
+        let (seen, stop, runs, hooks) =
+            (Seen::default(), Interrupt::default(), tmp.path().join("runs"), Hooks::default());
+        let around = Around {
+            agents: &agents,
+            stop: &stop,
+            frontend: &seen,
+            hooks: &hooks,
+            root: tmp.path(),
+            runs: Some(&runs),
+        };
+
+        // The command names no word yet: the run waits there, for the state's words, the flow's and `again`.
+        let said = run(&flow, "the login", &around).unwrap();
+        assert!(
+            said.starts_with("The flow `checks` waits at `checks` for `green`, `red`, `closed`, `again`."),
+            "{said}"
+        );
+        let kept = waiting(&runs);
+        let id = kept[0].id.clone();
+        assert_eq!((kept[0].at.as_str(), kept[0].steps, kept[0].times["checks"]), ("checks", 0, 1));
+        let words: Vec<String> = ["green", "red", "closed", "again"].map(String::from).to_vec();
+        assert_eq!(
+            seen.0.lock().unwrap().split_off(0),
+            [
+                Event::FlowStarted { run: id.clone(), flow: "checks".into(), word: None },
+                Event::FlowStep { run: id.clone(), flow: "checks".into(), state: "checks".into(), agent: 0 },
+                Event::FlowWaits { run: id.clone(), flow: "checks".into(), state: "checks".into(), words },
+            ]
+        );
+
+        // Once more with the checks red: fix, check, fix, check, and the third fix is passed over to `ask`.
+        fs::write(tmp.path().join("state"), "two tests fail\nNEXT: red\n").unwrap();
+        let said = resume(std::slice::from_ref(&flow), &format!("{id} again"), &around).unwrap();
+        assert!(said.starts_with("The flow `checks` waits at `ask` for `approved`, `closed`."), "{said}");
+        assert!(said.contains("Step `fix` worked 2 times, its most: on to `ask`."), "{said}");
+        let kept = waiting(&runs);
+        assert_eq!((kept[0].at.as_str(), kept[0].steps, kept[0].times["fix"]), ("ask", 2, 2));
+        assert!(kept[0].reports["fix"].contains("two tests fail"), "a command's report is put in a task");
+        let from = fs::read_to_string(tmp.path().join("seen")).unwrap();
+        assert_eq!(from.lines().collect::<Vec<_>>(), ["from=", "from=", "from=fix", "from=fix"]);
+
+        // A command with `next` does what is to be done on the way, with the report before it.
+        let done = resume(std::slice::from_ref(&flow), &format!("{id} approved"), &around).unwrap();
+        assert!(done.starts_with("The flow `checks` is done."), "{done}");
+        let shipped = fs::read_to_string(tmp.path().join("shipped")).unwrap();
+        assert!(shipped.starts_with("shipped after: two tests fail"), "{shipped}");
+
+        // A word told from outside goes on from a waiting command as from any waiting state.
+        fs::remove_file(tmp.path().join("state")).unwrap();
+        run(&flow, "x", &around).unwrap();
+        let id = waiting(&runs)[0].id.clone();
+        let done = resume(std::slice::from_ref(&flow), &format!("{id} Green"), &around).unwrap();
+        assert!(done.starts_with("The flow `checks` is done."), "{done}");
+
+        // A command that fails leaves its run waiting too, and its agents' steps are the flow's own number.
+        let mut failing = flow.clone();
+        failing.states.get_mut("ship").unwrap().run = "echo no network >&2; exit 3".into();
+        fs::write(tmp.path().join("state"), "NEXT: green\n").unwrap();
+        let said = run(&failing, "x", &around).unwrap();
+        assert!(said.starts_with("The flow `checks` waits at `ship` for `closed`, `again`."), "{said}");
+        assert!(said.contains("names no way on yet") && said.contains("no network"), "{said}");
+        let id = waiting(&runs)[0].id.clone();
+        resume(std::slice::from_ref(&flow), &format!("{id} again"), &around).unwrap();
+        assert!(waiting(&runs).is_empty());
+        let mut long = flow.clone();
+        long.states.get_mut("fix").unwrap().most = Some(9);
+        fs::write(tmp.path().join("state"), "NEXT: red\n").unwrap();
+        assert!(run(&long, "x", &around).unwrap_err().starts_with("The flow `checks` went past 5 steps."));
+        let mut round = flow.clone();
+        round.states.get_mut("fix").unwrap().run = "true".into();
+        round.states.get_mut("fix").unwrap().task = String::new();
+        round.states.get_mut("fix").unwrap().most = Some(1000);
+        let spun = run(&round, "x", &around).unwrap_err();
+        assert!(spun.starts_with("The flow `checks` went through 200 states without waiting or ending."), "{spun}");
+
+        let mut odd = flow.clone();
+        odd.states.get_mut("ship").unwrap().task = "Ship".into();
+        assert!(odd.check(&[]).unwrap_err().contains("runs a command, so no agent works in it"));
+        odd.states.get_mut("ship").unwrap().task = String::new();
+        odd.states.get_mut("fix").unwrap().past = None;
+        assert!(odd.check(&[]).unwrap_err().contains("needs `most` and `past` together"));
+        odd.states.get_mut("fix").unwrap().past = Some("nowhere".into());
+        assert!(odd.check(&[]).unwrap_err().contains("goes to `nowhere`"));
     }
 }

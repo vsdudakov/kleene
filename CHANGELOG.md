@@ -2,6 +2,11 @@
 
 What changed for someone who uses kleene. Versions follow [semantic versioning](https://semver.org/).
 
+## 1.0.30
+
+- **A flow's state may be a command of your own, with no model**: `run = "<command>"` in place of a task. What it prints is the state's report, and its last `NEXT: <word>` line (or `next`) names the state after it, so a program that knows the facts decides the way and does what is to be done on the way. A command that fails or names no word leaves the run waiting there; `/flow resume <run> again` runs it once more. It is told `KLEENE_FROM`, the state before it.
+- **A state's `most` and `past`** bound how many times it works in one run, and say where the run goes the time after; **`most_steps`** at a flow's top is the number of its agents' steps, 20 where it names none.
+
 ## 1.0.29
 
 - **Each background agent works in a Git worktree of its own**, `.kleene/worktrees/agent-<pid>-<n>` on its own branch, so agents at work together never write the same files; the main agent merges their branches when they have finished. Outside a Git repository, or without a commit, they work in the project as before.
