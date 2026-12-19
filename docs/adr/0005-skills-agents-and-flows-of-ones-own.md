@@ -1,12 +1,12 @@
-# 0016: Skills, agents and flows are the person's or the project's own files, on the one agent core
+# 0005: Skills, agents and flows are the person's or the project's own files, on the one agent core
 
 Status: accepted
 Date: 2026-12-14
 
 ## Context
 
-ADR 0014 removed kleene's built-in workflows: on the bench they gave no measured help, and they cost a second
-core. The person still wants three things Claude Code has, or that they build on it:
+kleene has no built-in workflows ([ADR 0003](0003-no-workflows-the-agent-alone.md)). The person still wants three
+things Claude Code has, or that they build on it:
 - skills: instructions for one kind of work;
 - agents of their own: instructions, tools and a model for one role;
 - flows: state machines that hand the steps of one piece of work to such agents, each with its skills.
@@ -17,7 +17,7 @@ between them for the agent.
 ## Decision
 
 Each is a file the person or the project writes, read from the places Claude Code reads (and kleene's own), and
-given to the one agent of ADR 0014 as a tool. None is a second engine.
+given to the one agent of ADR 0003 as a tool. None is a second engine.
 - A skill is `<name>/SKILL.md` ([`skills.rs`](../../crates/kleene-core/src/skills.rs)). Its description goes in the
   prompt; the `skill` tool reads the whole of it; the person types `/<name>`.
 - An agent of one's own is `<name>.md` ([`subagents.rs`](../../crates/kleene-core/src/subagents.rs)). As in Claude
@@ -31,7 +31,7 @@ given to the one agent of ADR 0014 as a tool. None is a second engine.
   [`agents.rs`](../../crates/kleene-core/src/agents.rs), one after another, at most 20 steps. Another step's report
   is put in a task marked as that agent's, and the conversation keeps what the flow did.
 
-What stays true: with no such file there is no such tool and nothing in the prompt, and kleene is as ADR 0014 left
+What stays true: with no such file there is no such tool and nothing in the prompt, and kleene is as ADR 0003 left
 it.
 
 ## Consequences
@@ -41,14 +41,12 @@ it.
 - Each was checked on the local model (inkling-2-mini): a project's skill read and followed; a project's agent
   started for the work it is for, and for `@bug-hunter`, waiting for its report; a flow of three states with two agents and a skill ran to `approved`.
 - A flow's worth is that of the person's own design. kleene ships none, so none is measured on the bench.
-- First run: a finder's report put bare in the fixer's task ("I only report, I don't fix") kept the fixer from
-  fixing for three rounds. Reports are now quoted as another agent's.
+- Another step's report is quoted in a task as that agent's: put bare, a finder's "I only report, I don't fix" kept the fixer from fixing.
 
-## Addendum (2026-12-18): a flow waits for a word from outside
+## A flow waits for a word from outside
 
-A program that keeps a team's work (Underdy) is to keep only its screens and connections, with its process written
-as kleene's flows. Its work waits for days on things outside a run: a person's yes, a pull request merged, a ticket
-closed. A flow was one run to its end, held by nothing.
+A program that keeps a team's work can write its process as kleene's flows. Such work waits for days on things
+outside a run: a person's yes, a pull request merged, a ticket closed.
 
 - **A state with no task waits** for a word. The run is kept in `<sessions>/flows/<run>.json` and the flow returns;
   `/flow resume <run> <word> [what to add]` goes on with it, in any kleene of the project, the person's or a

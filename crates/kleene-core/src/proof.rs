@@ -1,5 +1,5 @@
 //! What kleene and a program of its own on the same computer prove to each other before either does anything
-//! the other asks: that both hold one secret, which only this person's files give (ADR 0020). A port on the
+//! the other asks: that both hold one secret, which only this person's files give (ADR 0009). A port on the
 //! loopback is open to every program of the computer; the secret is not.
 
 use std::io::Write as _;

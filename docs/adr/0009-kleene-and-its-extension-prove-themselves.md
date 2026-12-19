@@ -1,16 +1,15 @@
-# 0020: kleene and its extension prove themselves to each other with a secret
+# 0009: kleene and its extension prove themselves to each other with a secret
 
 Status: accepted
 Date: 2026-12-18
 
 ## Context
 
-The extension connected to whatever listened on a port of 18760–18769 and did what it was asked: open a page, read
-it, run a script in a tab where the person is signed in. Only kleene checked the other end (the extension's
-`Origin`). Any program on the computer, another user's too, could listen there and drive the person's browser.
-The `Origin` check also names Chrome's fixed extension id; in Firefox each installation has an id of its own, so
-there was nothing to check it against. All kleenes shared one tab group, found by its title: one listed, moved and
-closed another's tabs.
+The extension does what it is asked in the person's browser: open a page, read it, run a script in a tab where the
+person is signed in. If it connected to whatever listens on a port of 18760–18769, any program on the computer,
+another user's too, could listen there and drive the browser; the `Origin` check alone does not stop it, and in
+Firefox, where each installation has an id of its own, there is nothing to check it against. Kleenes that shared one
+tab group, found by its title, would list, move and close each other's tabs.
 
 ## Decision
 
@@ -35,10 +34,10 @@ closed another's tabs.
 ## Consequences
 
 - A program that only listens on a port, or only connects to one, gets nothing.
-- The extension before this one (0.1.3) proves nothing: kleene says to run `kleene browser install` and reload it.
-  A kleene before this one is not obeyed by the new extension: the two versions cannot share a browser.
+- An extension that proves nothing is told to run `kleene browser install` and reload; the extension and kleene
+  must be of versions that both prove themselves.
 - What can read the person's own files can read the secret; such a program has their browser's profile anyway.
-- Firefox was not at hand: its part is checked by the tests of the shared code and by reading, not in a Firefox.
+- Firefox's part is not tried in a Firefox: it is checked by the tests of the shared code and by reading, not in a Firefox.
   Unsigned, it is loaded as a temporary add-on and is gone when Firefox closes; one that stays needs Mozilla's
   signature, which then needs another way to hand it the secret (native messaging).
 - Safari is not taken: it needs an app around the extension, Apple's signature, and has no tab groups for

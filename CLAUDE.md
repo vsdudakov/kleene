@@ -1,7 +1,7 @@
 # Working on kleene
 
 kleene is a Claude Code / Codex-style agent in Rust, with voice: one agent, its tools, its gate, background
-agents and MCP servers (ADR 0014). A capability comes as a tool or a rule of the prompt, measured on the bench;
+agents and MCP servers (ADR 0003). A capability comes as a tool or a rule of the prompt, measured on the bench;
 never as a second engine. Quality and speed matter more than tokens or cost.
 
 ## Fix the cause, in kleene
@@ -22,6 +22,6 @@ never as a second engine. Quality and speed matter more than tokens or cost.
 
 ## Measuring
 
-- A change of behaviour is accepted on the bench (`TASKS.md`, ADR 0015), against a reference at the same model,
+- A change of behaviour is accepted on the bench (`TASKS.md`, ADR 0004), against a reference at the same model,
   concurrency and conditions. A run where the two sides share any state measures nothing.
 - Codex gates run at `--parallel 4`.

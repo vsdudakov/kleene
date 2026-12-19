@@ -6,7 +6,7 @@ extends EditorPlugin
 ##
 ## It listens on 127.0.0.1, on the first free port of 18780-18789 (one for each editor open), and answers only a
 ## program that proves it holds the secret of this person's kleene (`godot-token` in their settings folder,
-## never in the project), proving the same of itself first (kleene's ADR 0022).
+## never in the project), proving the same of itself first (kleene's ADR 0011).
 
 const VERSION := 1
 const FIRST_PORT := 18780

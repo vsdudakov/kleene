@@ -94,7 +94,7 @@ heavy" or "why does this look wrong" and it looks first.
 
 Only your own kleene is answered: the add-on and kleene prove one secret to each other before anything is asked
 (`blender-token` in your settings folder, and beside the add-on), on a port of 127.0.0.1 no other computer
-reaches ([ADR 0022](../adr/0022-kleene-sees-and-works-in-the-open-blender.md)). With several Blenders open kleene
+reaches ([ADR 0011](../adr/0011-kleene-sees-and-works-in-the-open-blender.md)). With several Blenders open kleene
 asks which. To take the bridge away: Blender > Preferences > Add-ons > kleene bridge.
 
 The Godot editor is seen the same way. In the project's folder,

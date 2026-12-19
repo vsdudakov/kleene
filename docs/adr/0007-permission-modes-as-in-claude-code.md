@@ -1,19 +1,18 @@
-# 0018: The permission modes are Claude Code's, and auto goes by rules
+# 0007: The permission modes are Claude Code's, and auto goes by rules
 
 Status: accepted
 Date: 2026-12-15
 
 ## Context
 
-kleene had the modes ask, accept edits, auto and plan under names of its own. A person who comes from Claude Code
-expects its names and what they do. In kleene accept-edits asked about `mkdir`, a plan was only words (the person
-changed the mode and asked again), and auto ran `git reset --hard` unasked.
+A person who comes from Claude Code expects its mode names and what they do: accept-edits does not ask about
+`mkdir`, a plan is shown and approved, and auto does not run `git reset --hard` unasked.
 
 ## Decision
 
 - The names are `manual`, `acceptEdits`, `plan`, `auto`, in that order on Shift+Tab; `--permission-mode` takes them.
   `ask`, `--ask` and `--auto` stay. An MCP server is still told `ask`. A wrong name is an error, not the default.
-- kleene still starts in auto mode, as the person decided earlier; Claude Code starts in manual.
+- kleene starts in auto mode; Claude Code starts in manual.
 - Accept-edits also runs plain file commands whose every path is inside the project
   ([`gate/editing.rs`](../../crates/kleene-core/src/gate/editing.rs)). What cannot be proved so asks.
 - In a turn that begins in plan mode the agent is offered `present_plan`

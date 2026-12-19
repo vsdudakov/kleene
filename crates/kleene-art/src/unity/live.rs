@@ -1,7 +1,7 @@
 //! The Unity editor a person has open, seen and worked in by their kleene: the scene being edited, the objects
 //! selected, the scene view from where they look, and C# run in the editor. A package of the project's (`bridge/`,
 //! put into `Packages/com.kleene.bridge` by `kleene art install unity`) listens on the loopback, and the two prove
-//! one secret to each other before anything is asked ([`crate::bridge`], ADR 0022). The secret is kept in the
+//! one secret to each other before anything is asked ([`crate::bridge`], ADR 0011). The secret is kept in the
 //! person's settings folder alone: nothing of it lies in what the project shares.
 
 use crate::bridge::{Link, Refused};

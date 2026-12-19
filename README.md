@@ -137,7 +137,7 @@ With `claude` or `codex`, a light model first judges how hard the request is, an
 
 On our 13 quick tasks `claude:auto` passed all of them with about half the tokens of Claude Code's default model, at
 about 2¢ a task instead of 11¢ (API prices). `codex:auto` costs about 60% less than Codex's default, but does not use
-fewer tokens ([the measurements](docs/adr/0017-the-model-is-chosen-by-the-request.md)). Inside one client, a model
+fewer tokens ([the measurements](docs/adr/0006-the-model-is-chosen-by-the-request.md)). Inside one client, a model
 that is out of its limit is passed over for another.
 
 ### Local and small models

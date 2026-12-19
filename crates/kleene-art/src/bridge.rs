@@ -1,6 +1,6 @@
 //! How kleene and a bridge of its own inside a program the person has open find and know each other: the bridge
 //! listens on the loopback, on one of a few ports (one for each of the program's windows open), and each side
-//! proves one secret to the other before anything is asked (ADR 0022), as kleene and its browser extension do.
+//! proves one secret to the other before anything is asked (ADR 0011), as kleene and its browser extension do.
 //! One [`Link`] for each program; what is asked over it, and what is made of the answers, is the program's own.
 
 use kleene_core::proof::{mac, random, same, token};

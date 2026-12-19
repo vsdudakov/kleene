@@ -1,7 +1,7 @@
 # Implementation reference
 
 How kleene works now is in [docs/architecture.md](docs/architecture.md); why, in
-[the ADR index](docs/adr/README.md) (the current shape: [ADR 0014](docs/adr/0014-no-workflows-the-agent-alone.md)).
+[the ADR index](docs/adr/README.md) (the current shape: [ADR 0003](docs/adr/0003-no-workflows-the-agent-alone.md)).
 
 ## Source map
 
@@ -34,7 +34,7 @@ How kleene works now is in [docs/architecture.md](docs/architecture.md); why, in
   its `events::Event`s.
 - A capability of another program is an MCP server, the person's (`mcp` in `settings.json`) or kleene's own.
 
-A new behaviour comes as a tool or a rule of the prompt, measured on the bench against a reference (ADR 0014),
+A new behaviour comes as a tool or a rule of the prompt, measured on the bench against a reference (ADR 0003),
 never as a second engine.
 
 ## Tests

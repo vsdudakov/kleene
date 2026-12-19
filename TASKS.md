@@ -16,7 +16,7 @@ Checked against the code on 2026-12-15.
 
 ### Voice
 
-- [ ] The recognition tried on living speech: it was chosen on 56 phrases said by two synthetic voices (ADR 0019).
+- [ ] The recognition tried on living speech: it was chosen on 56 phrases said by two synthetic voices (ADR 0008).
 - [ ] The terms put right (`voices/terms.toml`) tried on living speech: on synthetic voices 58 of 93 in phrases held
   out, 5 of 93 without it.
 - [ ] The tune of a Russian question for a yes or a no: it goes up in 10 of 16. A print made from asking speech did not
@@ -59,7 +59,7 @@ The layout switcher on the voice's text is not made.
 - [ ] A running command's log opened by a click, and an agent shown by a click on its row: tried in tmux only, not in
   the person's terminals. While there is something to click, the first turn of the wheel or drag goes to kleene, not
   the terminal: see whether that gets in the way.
-- [ ] The extension 0.3.0 (ADR 0020, 0021) tried by a person in their own Chrome: it was tried in a Chromium with a
+- [ ] The extension 0.3.0 (ADR 0009, 0010) tried by a person in their own Chrome: it was tried in a Chromium with a
   profile made for it (the proofs, two kleenes' tabs kept apart, a server with another secret, addresses with no
   scheme, the browser's own click, typing and keys, the console, the requests, a dialog, a screenshot of a tab
   behind another), not in a signed-in Chrome on real sites, nor on the bench. Firefox was not at hand at all: whether its background script stays awake under a call, whether it
@@ -99,18 +99,18 @@ The layout switcher on the voice's text is not made.
   and one program.
 - [ ] Sight for the artist: the viewport of Blender, Unity and other 3D programs as the person sees it, beside
   what their scripts render. Blender is done by an add-on of kleene's in it, not through the screen
-  ([ADR 0022](docs/adr/0022-kleene-sees-and-works-in-the-open-blender.md): `kleene art install`, `blender_look`,
+  ([ADR 0011](docs/adr/0011-kleene-sees-and-works-in-the-open-blender.md): `kleene art install`, `blender_look`,
   `blender_live`), and so is Godot (`kleene art install godot`, `godot_look`, `godot_live`) and Unity (`kleene art install unity`,
   `unity_look`, `unity_live`); to do: tools with no script of their own,
   worked by hand through the computer tool above. Accepted on `art`.
 
-## Done: the agent alone (ADR 0014)
+## How kleene is built and checked
 
-Added 2026-12-14. Design:
-[ADR 0014](docs/adr/0014-no-workflows-the-agent-alone.md). kleene is one agent loop (`crates/kleene-core`) with
+Design:
+[ADR 0003](docs/adr/0003-no-workflows-the-agent-alone.md). kleene is one agent loop (`crates/kleene-core`) with
 its tools, its gate, background agents (four at once) and MCP servers: its own (`kleene browser mcp`,
 `kleene art mcp`) and the person's. Each commit changes one behaviour. A bug fix first adds the failing request
-to the corpus. A capability comes back as a tool or a rule of the prompt, accepted on the bench, never as a
+to the corpus. A capability comes as a tool or a rule of the prompt, accepted on the bench, never as a
 second engine.
 
 ### Checking
@@ -122,4 +122,4 @@ second engine.
 | A change of behaviour | `kleene-bench pair dev --a kleene:binary=<reference> --b kleene:binary=<candidate> --runs 2` (or `--only` the tasks it concerns) | about an hour |
 
 A change is accepted when no task is lost and the difference's interval is not below zero, at the same model and
-`--parallel` (4: Codex did not hold 8, 2026-12-13).
+`--parallel` (4: Codex does not hold 8).

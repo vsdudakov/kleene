@@ -1,7 +1,7 @@
 //! The Blender a person has open, seen and worked in by their kleene: the scene, the selection and the viewport
 //! as they are on the screen, and Python run in the file being worked on. A bridge add-on in that Blender
 //! (`blender/bridge.py`, put there by `kleene art install`) listens on the loopback; the two prove one secret to
-//! each other before anything is asked (ADR 0022), as kleene and its browser extension do. [`Blender`] is this
+//! each other before anything is asked (ADR 0011), as kleene and its browser extension do. [`Blender`] is this
 //! as the [`Editor`] the tools are made from.
 
 use crate::bridge::{Link, Refused};

@@ -1,7 +1,7 @@
 # kleene's bridge into the Blender a person has open: their kleene sees the scene, the selection and the viewport,
 # and runs Python here, in the file they are working on. Installed by `kleene art install`, which writes the
 # secret beside it (token.json): this add-on answers only a program that proves it holds the same secret, and
-# proves the same of itself first, so no other program of the computer is listened to (kleene's ADR 0022).
+# proves the same of itself first, so no other program of the computer is listened to (kleene's ADR 0011).
 #
 # It listens on 127.0.0.1, on the first free port of 18770-18779 (one for each Blender open), from Blender's own
 # timer: every request is answered on Blender's main thread, between two redraws, where bpy may be used.

@@ -1,15 +1,14 @@
-# 0022: kleene sees and works in the Blender a person has open
+# 0011: kleene sees and works in the Blender a person has open
 
 Status: accepted
 Date: 2026-12-18
 
 ## Context
 
-The artist's tools ran Blender without its window, on a file: a model measured, rendered, baked, a script run.
-What the person had open was out of reach. "This one", "the selected faces", "what I am looking at" meant
-nothing to kleene; a change was made in a copy of the file on disk while the person's own Blender held another
-state of it, and they had to save, wait and load again. The viewport, the first thing an artist judges by, was
-never seen: only what a script rendered.
+The artist's tools can run Blender without its window, on a file. What the person has open is out of reach then:
+"this one", "the selected faces", "what I am looking at" mean nothing to kleene; a change is made in a copy of the
+file on disk while the person's own Blender holds another state of it, and they have to save, wait and load again.
+The viewport, the first thing an artist judges by, is never seen: only what a script rendered.
 
 ## Decision
 
@@ -17,7 +16,7 @@ never seen: only what a script rendered.
   on by `kleene art install`. It listens on `127.0.0.1`, on the first free port of 18770-18779 (one for each
   Blender open), from Blender's own timer: a request is answered on Blender's main thread, between two redraws,
   where `bpy` may be used. A Blender run without a window does not listen.
-- **Each side proves one secret before anything is asked**, as kleene and its browser extension do (ADR 0020):
+- **Each side proves one secret before anything is asked**, as kleene and its browser extension do ([ADR 0009](0009-kleene-and-its-extension-prove-themselves.md)):
   `kleene art install` makes `blender-token` in the person's settings folder and writes it beside the add-on,
   both theirs alone to read. kleene sends a number; the add-on answers with the HMAC of it and of its port, and a
   number of its own; kleene's request carries the HMAC of that. A program that listens on the port without the
@@ -30,7 +29,6 @@ never seen: only what a script rendered.
 - **What kleene does there is one undo step of the person's.** Nothing is saved unless the code saves.
 - With several Blenders open the tool asks which, by the end of the file's path. With none it says how the
   bridge is installed, and that `blender` works on a file without a window.
-
 - **The Godot editor the same way** (`kleene art install godot`, `godot_look`, `godot_live`): the bridge is a
   plugin of the project (`addons/kleene_bridge`, GDScript), on a port of 18780-18789, with a secret of its own
   (`godot-token`) that lies in the person's settings folder alone, since a project is shared: a person without

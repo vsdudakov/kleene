@@ -19,7 +19,7 @@ files, your browser, Blender) until the work is done, and says what changed and 
 kleene keeps what matters to you: a gate every change and command passes, agents in the background, a memory,
 each turn's files to go back to, and the tools of other programs over MCP. What you give it is yours: skills,
 agents and flows, as files
-([ADR 0016](https://github.com/vsdudakov/kleene/blob/main/docs/adr/0016-skills-agents-and-flows-of-ones-own.md)).
+([ADR 0005](https://github.com/vsdudakov/kleene/blob/main/docs/adr/0005-skills-agents-and-flows-of-ones-own.md)).
 
 ![kleene: Claude Code fixes a bug and runs the tests, then /model codex, and Codex commits the fix in the same conversation](assets/demo.gif)
 

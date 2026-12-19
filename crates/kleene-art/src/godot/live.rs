@@ -1,7 +1,7 @@
 //! The Godot editor a person has open, seen and worked in by their kleene: the scene being edited, the nodes
 //! selected, the main screen as it is on their screen, and `GDScript` run in the editor. A plugin of the project's
 //! (`bridge/`, put there by `kleene art install godot`) listens on the loopback, and the two prove one secret to
-//! each other before anything is asked ([`crate::bridge`], ADR 0022). The secret is kept in the person's settings
+//! each other before anything is asked ([`crate::bridge`], ADR 0011). The secret is kept in the person's settings
 //! folder alone: nothing of it lies in the project, which others share.
 
 use crate::bridge::{Link, Refused};

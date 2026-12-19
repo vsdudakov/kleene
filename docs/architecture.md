@@ -2,7 +2,7 @@
 
 kleene is one agent in one loop, as Claude Code and Codex are. The agent core, `kleene-core`, knows no
 terminal: a frontend (the terminal, `kleene run`, the voice, the bench) sends it commands and shows its
-events. Why it is this simple: [ADR 0014](https://github.com/vsdudakov/kleene/blob/main/docs/adr/0014-no-workflows-the-agent-alone.md).
+events. Why it is this simple: [ADR 0003](https://github.com/vsdudakov/kleene/blob/main/docs/adr/0003-no-workflows-the-agent-alone.md).
 
 ## Components
 
@@ -31,7 +31,7 @@ flowchart TD
   not depend on each other together), give it the results, until it answers without a tool call.
 - **The model** (`model/`) is Claude Code or Codex run headless under the person's own login, or an
   OpenAI-compatible endpoint with tool calling. Every agent runs on the model and effort the person chose;
-  with `claude:auto` or `codex:auto` (`auto.rs`, ADR 0017) each turn runs on the one its request needs.
+  with `claude:auto` or `codex:auto` (`auto.rs`, ADR 0006) each turn runs on the one its request needs.
 
 ## A turn
 
@@ -101,7 +101,7 @@ offers this once, this very command, or, where it can be told, every command of 
 | `load_tools` | Offers the model the tools of an MCP server, which it is not offered until then |
 | `present_plan` | In plan mode: the plan, for the person to approve |
 
-Skills, agents and flows of one's own are files the person or the project writes ([ADR 0016](https://github.com/vsdudakov/kleene/blob/main/docs/adr/0016-skills-agents-and-flows-of-ones-own.md)):
+Skills, agents and flows of one's own are files the person or the project writes ([ADR 0005](https://github.com/vsdudakov/kleene/blob/main/docs/adr/0005-skills-agents-and-flows-of-ones-own.md)):
 `skills.rs`, `subagents.rs` and `flows.rs` read them. As in Claude Code, a skill (`skill`) and an agent of one's
 own (`start_agent`'s `agent`) are offered to the model, each with what it is for; a message that names an agent
 with `@` is read with a note that the work is to be given to it (`subagents::noted`). A flow is run only by the person (`/flow <name> <input>`, `Command::Flow`, `Chat::flow`), as a turn of
@@ -156,5 +156,5 @@ nothing but what the person keeps.
 Scripted models test the loop, the gate, rewind, background agents and MCP. They do not show that a real model
 does the work well: that is measured on the bench, on isolated inputs with known outcomes, against a reference
 at the same model and concurrency
-([ADR 0006](https://github.com/vsdudakov/kleene/blob/main/docs/adr/0006-quality-is-measured-on-isolated-inputs.md),
+([ADR 0001](https://github.com/vsdudakov/kleene/blob/main/docs/adr/0001-quality-is-measured-on-isolated-inputs.md),
 [Benchmarks](guides/benchmarks.md)).
