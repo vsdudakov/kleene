@@ -162,6 +162,8 @@ pub struct View<'a> {
     /// `tasks_open`, every item.
     pub tasks: Vec<(String, bool)>,
     pub tasks_open: bool,
+    /// How far the item at work is, in percent, as the model says.
+    pub progress: Option<u8>,
     /// Messages given to the run at work that its model has not read yet.
     pub unread: Vec<String>,
     /// Messages typed while the agent in view works, in the order they go.
@@ -188,8 +190,16 @@ fn task_rows(v: &View<'_>, width: usize) -> Vec<Line> {
     let now = v.tasks.iter().find(|(_, done)| !done).map_or("all done", |(text, _)| text.as_str());
     let mut head = Line::styled(if v.tasks_open { "  ▾ " } else { "  ▸ " }, style::dim());
     head.push(format!("{done}/{}", v.tasks.len()), style::fg(style::accent_soft()));
+    let percent = v.progress.map(|p| format!(" {p}%")).unwrap_or_default();
+    let spinner = SPINNER[v.tick % SPINNER.len()];
     if !v.tasks_open {
-        head.push(format!(" · {now}"), style::plain());
+        if done < v.tasks.len() {
+            head.push(format!(" · {spinner} "), style::fg(style::accent()));
+            head.push(now, style::plain());
+            head.push(percent, style::fg(style::accent_soft()));
+        } else {
+            head.push(format!(" · {now}"), style::plain());
+        }
         return vec![head.truncated(width)];
     }
     let room = share(v.height).saturating_sub(1).max(1);
@@ -198,7 +208,18 @@ fn task_rows(v: &View<'_>, width: usize) -> Vec<Line> {
     let more = v.tasks.len().saturating_sub(room);
     let hidden = v.tasks.iter().filter(|(_, done)| *done).count().min(more);
     let listed: Vec<(String, bool)> = v.tasks.iter().skip(hidden).take(room).cloned().collect();
-    rows.extend(crate::render::checklist(&listed).into_iter().map(|row| row.truncated(width)));
+    let mut items = crate::render::checklist(&listed);
+    // (The item at work turns: its box is the spinner.)
+    if let Some(at) = listed.iter().position(|(_, done)| !done) {
+        let mark = if at == 0 { "  ⎿  " } else { "     " };
+        items[at] = Line::new(vec![
+            span(mark, style::dim()),
+            span(format!("{spinner} "), style::fg(style::accent())),
+            span(listed[at].0.clone(), style::bold()),
+            span(percent, style::fg(style::accent_soft())),
+        ]);
+    }
+    rows.extend(items.into_iter().map(|row| row.truncated(width)));
     if more > 0 {
         rows.push(Line::styled(format!("     … +{more} more"), style::dim()));
     }
@@ -657,6 +678,7 @@ mod tests {
             unread: Vec::new(),
             queued: Vec::new(),
             tasks_open: false,
+            progress: None,
             update: None,
         }
     }
@@ -899,9 +921,9 @@ mod tests {
     fn the_task_list_is_one_row_until_it_is_opened_and_never_takes_the_input_its_room() {
         let editor = Editor::default();
         let tasks: Vec<(String, bool)> = (0..30).map(|i| (format!("step {i}"), i < 3)).collect();
-        let v = View { tasks, ..view(&editor) };
+        let v = View { tasks, progress: Some(40), ..view(&editor) };
         let f = frame(&v);
-        assert_eq!(f.rows[0].text(), "  ▸ 3/30 · step 3");
+        assert_eq!(f.rows[0].text(), "  ▸ 3/30 · · step 3 40%");
         assert!(f.rows[1].text().starts_with("╭─"), "one row, then the input");
         assert!(f.targets.contains(&(0, Target::Tasks)), "a click opens it");
         let open = frame(&View { tasks_open: true, ..v });

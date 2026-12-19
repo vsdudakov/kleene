@@ -64,6 +64,8 @@ struct AgentUi {
     last_task: String,
     /// The model's latest task list in the current run.
     tasks: Vec<(String, bool)>,
+    /// How far the item at work is, in percent, as the model said with that list.
+    progress: Option<u8>,
     /// The turn's first reasoning was shown: it says what the agent took on and will do, and is shown in full.
     thought_shown: bool,
 }
@@ -928,6 +930,7 @@ impl App {
                 .filter(|u| u.busy.is_some() || u.tasks.iter().any(|(_, done)| !done))
                 .map(|u| u.tasks.clone())
                 .unwrap_or_default(),
+            progress: here.and_then(|u| u.progress),
             unread: here.map(|u| u.unread.iter().map(|q| q.display.clone()).collect()).unwrap_or_default(),
             queued: here.map(|u| u.queued.iter().map(|q| q.display.clone()).collect()).unwrap_or_default(),
             tasks_open: self.tasks_open,
@@ -1025,6 +1028,7 @@ impl App {
             // (Another conversation, or a new one: the list of the one before is not its own.)
             if id.is_none() || (self.kept.is_some() && self.kept != *id) {
                 self.ui.entry(self.main).or_default().tasks.clear();
+                self.ui.entry(self.main).or_default().progress = None;
             }
             self.kept.clone_from(id);
         }
@@ -2083,6 +2087,7 @@ fn track(ui: &mut AgentUi, e: &Event) {
     match e {
         Event::TurnStarted { .. } => {
             ui.tasks.clear();
+            ui.progress = None;
             ui.thought_shown = false;
             ui.busy.get_or_insert_with(Busy::new);
         }
@@ -2118,8 +2123,9 @@ fn track(ui: &mut AgentUi, e: &Event) {
                 (b.tool, b.waits_from) = (None, None);
                 (b.log, b.log_open) = (Vec::new(), false);
             }
-            if let kleene_core::tools::View::Checklist(items) = view {
+            if let kleene_core::tools::View::Checklist(items, progress) = view {
                 ui.tasks.clone_from(items);
+                ui.progress = *progress;
             }
         }
         Event::PermissionAsked { id, title, question, effect, preview, kind, .. } => {

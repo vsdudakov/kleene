@@ -2,6 +2,11 @@
 
 What changed for someone who uses kleene. Versions follow [semantic versioning](https://semver.org/).
 
+## 1.0.29
+
+- **Each background agent works in a Git worktree of its own**, `.kleene/worktrees/agent-<pid>-<n>` on its own branch, so agents at work together never write the same files; the main agent merges their branches when they have finished. Outside a Git repository, or without a commit, they work in the project as before.
+- **The task list shows how far the item at work is**: its box turns, and the model's `progress` (0–100) is shown beside it.
+
 ## 1.0.28
 
 - **Reasoning is shown in full** on the screen: a turn's "Thinking…" is no longer folded to "Thought for Ns", so an answer to a message sent while the turn works is seen at once. Ctrl+O and a click still fold it.

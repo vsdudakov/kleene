@@ -34,7 +34,7 @@ pub fn event(event: &Event, options: Options) -> Vec<Line> {
         Event::Answer { text } if crate::voice::talk::is_aside(text) => note(Tone::Info, "Not a request: left alone."),
         Event::Answer { text } => answer(&shown(&crate::voice::talk::without_aside(text))),
         // (The task list is shown above the input, as it is now: not again in the conversation at each change.)
-        Event::ToolFinished { ok: true, view: View::Checklist(_), .. } if options.interactive => Vec::new(),
+        Event::ToolFinished { ok: true, view: View::Checklist(..), .. } if options.interactive => Vec::new(),
         Event::ToolFinished { title, ok, view } => tool(title, *ok, view, shown_lines(options)),
         Event::Note { tone, text } => note(*tone, text),
         // (What a background agent was told. The person's own messages the interface prints as they were typed.)
@@ -44,7 +44,7 @@ pub fn event(event: &Event, options: Options) -> Vec<Line> {
         Event::TurnFinished { result } => finished(result, options),
         // (A background agent's: its finished tools and its end, under its number.)
         Event::Agent { agent, event } => match event.as_ref() {
-            Event::ToolFinished { ok: true, view: View::Checklist(_), .. } if options.interactive => Vec::new(),
+            Event::ToolFinished { ok: true, view: View::Checklist(..), .. } if options.interactive => Vec::new(),
             Event::ToolFinished { title, ok, view } => {
                 tool(&format!("{agent} · {title}"), *ok, view, shown_lines(options))
             }
@@ -90,7 +90,7 @@ pub fn unfolded(event: &Event, options: Options) -> Option<Vec<Line>> {
     let longer = |view: &View| match view {
         View::Lines(all) => all.iter().filter(|l| !l.trim().is_empty()).count() > RESULT_LINES,
         View::Diff(diff) => diff.added.len() + diff.removed.len() > DIFF_LINES,
-        View::Summary(_) | View::Checklist(_) => false,
+        View::Summary(_) | View::Checklist(..) => false,
     };
     match event {
         Event::Thought { text, seconds } if !options.reasoning => {
@@ -198,7 +198,7 @@ fn view_shown(view: &View, ok: bool, most: Shown) -> Vec<Line> {
             lines
         }
         View::Diff(diff) => diff_shown(diff, most),
-        View::Checklist(items) => checklist(items),
+        View::Checklist(items, _) => checklist(items),
     }
 }
 
@@ -357,7 +357,7 @@ mod tests {
 
     #[test]
     fn the_task_list_is_not_printed_into_the_conversation_where_it_is_shown_above_the_input() {
-        let view = View::Checklist(vec![("read".into(), true), ("fix".into(), false)]);
+        let view = View::Checklist(vec![("read".into(), true), ("fix".into(), false)], None);
         let event = Event::ToolFinished { title: "Tasks".into(), ok: true, view };
         assert!(super::event(&event, Options { interactive: true, ..Options::default() }).is_empty());
         assert_eq!(super::event(&event, Options::default()).len(), 4, "with no one at the screen it is");

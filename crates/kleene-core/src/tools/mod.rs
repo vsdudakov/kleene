@@ -117,7 +117,8 @@ pub enum View {
     /// One replacement in a file.
     Diff(Diff),
     /// The agent's task list: each item and whether it is done.
-    Checklist(Vec<(String, bool)>),
+    /// The items, each with whether it is done, and how far the one at work is, in percent, as the model says.
+    Checklist(Vec<(String, bool)>, Option<u8>),
 }
 
 /// One replacement in a file, for showing.

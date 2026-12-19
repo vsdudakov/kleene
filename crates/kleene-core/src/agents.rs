@@ -174,8 +174,19 @@ impl Agents {
             };
             return self.end(id, result, frontend);
         };
-        let (mut agent, system) = (self.make)(frontend, kind);
+        let (mut agent, mut system) = (self.make)(frontend, kind);
         agent.place.interrupt = stop.clone();
+        // (Each agent works in a worktree of its own, so that agents at work together never write the same files;
+        // the main agent merges the branches when they have finished.)
+        if let Some((path, branch)) = worktree(&agent.place.root, id) {
+            system.push_str(&format!(
+                "\n\nYou work in a Git worktree of your own, {}, on the branch `{branch}`: the project's other \
+                 files are not yours to change. Commit your work there before you report, and name the branch in \
+                 your report: the main agent merges it.",
+                path.display()
+            ));
+            agent.place.root = path;
+        }
         let mut conversation = Conversation::new(&system);
         let mut message = task.to_string();
         loop {
@@ -440,6 +451,32 @@ fn turn_of(id: u32) -> String {
     format!("agent-{}-{id}", std::process::id())
 }
 
+/// A Git worktree of its own for agent `id`, on a new branch, under `root/.kleene/worktrees`: its folder and the
+/// branch. None when `root` is not the top of a Git repository with a commit, or Git refuses.
+fn worktree(root: &std::path::Path, id: u32) -> Option<(std::path::PathBuf, String)> {
+    let git = |args: &[&str]| {
+        std::process::Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args(args)
+            .stderr(std::process::Stdio::null())
+            .output()
+            .ok()
+            .filter(|out| out.status.success())
+    };
+    git(&["rev-parse", "--verify", "HEAD"])?;
+    let top = git(&["rev-parse", "--show-toplevel"])?;
+    let top = std::path::PathBuf::from(String::from_utf8_lossy(&top.stdout).trim());
+    if top.canonicalize().ok()? != root.canonicalize().ok()? {
+        return None;
+    }
+    let name = turn_of(id);
+    let path = root.join(".kleene").join("worktrees").join(&name);
+    let branch = format!("worktree-{name}");
+    git(&["worktree", "add", path.to_str()?, "-b", &branch])?;
+    Some((path, branch))
+}
+
 /// How work ended whose thread panicked, with what the panic said.
 pub(crate) fn broke(turn: String, panic: &(dyn std::any::Any + Send)) -> TurnResult {
     let said =
@@ -473,7 +510,9 @@ impl Tool for StartAgent {
     fn spec(&self) -> Spec {
         let mut description = "Start an agent in the background on a task of its own, with the same tools. It works \
             in parallel with you; take its report with `agent_result`. Give it everything it needs to know: it sees \
-            nothing of this conversation."
+            nothing of this conversation. In a Git repository it works in a worktree of its own, on its own branch, so \
+            that agents never disturb each other or you; when the agents have finished, merge their branches into \
+            yours (`git merge <branch>`), settle the conflicts, then remove the worktrees and branches."
             .to_string();
         let mut parameters = json!({"task": {"type": "string"}});
         let kinds = self.0.kinds();
@@ -689,6 +728,31 @@ pub(crate) mod tests {
     use crate::gate::Permissions;
     use crate::model::{Delta, Effort, Model, ModelError, Reply, Request};
     use crate::tools::Toolbox;
+
+    #[test]
+    fn each_agent_gets_a_worktree_of_its_own() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let git = |args: &[&str]| {
+            let ok = std::process::Command::new("git")
+                .arg("-C")
+                .arg(root)
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(args)
+                .status()
+                .unwrap()
+                .success();
+            assert!(ok, "git {args:?}");
+        };
+        // (No commit yet: no worktree.)
+        git(&["init", "-q"]);
+        assert!(worktree(root, 1).is_none());
+        git(&["commit", "-q", "--allow-empty", "-m", "first"]);
+        let (one, branch) = worktree(root, 1).unwrap();
+        let (two, _) = worktree(root, 2).unwrap();
+        assert!(one.is_dir() && two.is_dir() && one != two);
+        assert_eq!(branch, format!("worktree-{}", turn_of(1)));
+    }
 
     /// A model that answers each task with its own words after a moment.
     pub(crate) struct Echo;
