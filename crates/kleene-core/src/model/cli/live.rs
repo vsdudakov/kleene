@@ -282,6 +282,8 @@ pub(super) struct Session {
     owed: u64,
     /// Tokens counted for its replies so far; its own count, at the end of its turn, is the whole.
     counted: Usage,
+    /// The dollars it said its process has cost so far, where it says (Claude Code, as each of its turns ends).
+    cost: f64,
     used: Instant,
     /// Among the processes stopped when kleene ends: a session kept between two calls, or left by a turn that was
     /// stopped, is in a group of its own and would go on without kleene.
@@ -543,6 +545,7 @@ impl CliModel {
             made: 0,
             owed,
             counted: Usage::default(),
+            cost: 0.0,
             used: Instant::now(),
             _at_work: crate::process::AtWork::new(group),
         })
@@ -614,6 +617,13 @@ impl CliModel {
             }
         };
         let mut reply = turn.reply();
+        // (The cost it tells is of its whole process: what it told at the end of its turns before is taken off.)
+        if let Some(usage) = &mut reply.usage
+            && let Some(total) = usage.cost_usd
+        {
+            usage.cost_usd = Some((total - session.cost).max(0.0));
+            session.cost = total;
+        }
         if session.agent.counts_each_call() {
             // (The reply's tokens are those it said, not counted.)
             let finish = match (calls.is_empty(), reply.finish.take()) {
@@ -634,9 +644,11 @@ impl CliModel {
                 completion: told.completion.saturating_sub(session.counted.completion),
                 cached: told.cached,
                 estimated: false,
+                cost_usd: told.cost_usd,
             }
         } else {
-            let usage = Usage { prompt: std::mem::take(&mut session.owed), completion, cached: None, estimated: true };
+            let prompt = std::mem::take(&mut session.owed);
+            let usage = Usage { prompt, completion, cached: None, estimated: true, cost_usd: None };
             session.counted.prompt += usage.prompt;
             session.counted.completion += completion;
             usage
@@ -664,6 +676,12 @@ struct ClaudeTurn {
     calls: usize,
     /// Those of the last model call, once it ended.
     called: Option<usize>,
+    /// What its process has cost so far, as it says at the end of its turn (`total_cost_usd`).
+    cost: Option<f64>,
+    /// The last model call ended the turn with its answer (`end_turn`).
+    whole: bool,
+    /// It ended its turn at the budget it was given (`--max-budget-usd`) before its model's answer was whole.
+    out_of_budget: bool,
 }
 
 impl Turn for ClaudeTurn {
@@ -672,9 +690,10 @@ impl Turn for ClaudeTurn {
     }
 
     fn reply(mut self: Box<Self>) -> Reply {
+        let finish = if self.out_of_budget { Some(crate::model::OUT_OF_BUDGET) } else { self.cut.then_some("length") };
         Reply {
-            usage: Some(self.usage()),
-            finish: self.cut.then(|| "length".to_string()),
+            usage: Some(Usage { cost_usd: self.cost, ..self.usage() }),
+            finish: finish.map(String::from),
             content: std::mem::take(&mut self.content),
             reasoning: std::mem::take(&mut self.reasoning),
             ..Reply::default()
@@ -730,7 +749,7 @@ impl Turn for ClaudeTurn {
                             self.current.2.max(n("output_tokens")),
                         );
                         if let Some(why) = e["delta"]["stop_reason"].as_str() {
-                            self.cut = why == "max_tokens";
+                            (self.cut, self.whole) = (why == "max_tokens", why == "end_turn");
                         }
                     }
                     "message_stop" => {
@@ -743,7 +762,14 @@ impl Turn for ClaudeTurn {
                 Ok(false)
             }
             "result" => {
+                self.cost = m["total_cost_usd"].as_f64();
                 if self.cut && !self.content.trim().is_empty() {
+                    return Ok(true);
+                }
+                // (It ends its turn after the model call that passed the budget: an answer that came whole is the
+                // answer, and less than that is none.)
+                if m["subtype"] == super::BUDGET_ENDED {
+                    self.out_of_budget = !self.whole;
                     return Ok(true);
                 }
                 if m["is_error"] == true || m["subtype"].as_str().is_some_and(|s| s != "success") {
@@ -769,6 +795,7 @@ impl ClaudeTurn {
             completion: ended.2 + open.2,
             cached: Some(ended.1 + open.1),
             estimated: false,
+            cost_usd: None,
         }
     }
 }

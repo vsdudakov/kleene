@@ -15,7 +15,8 @@
 //! 4. [`events`]: the words between the core and a frontend; [`frontend`]: what the core needs of one.
 //! 5. [`gate`]: whether a tool call may run.
 //! 6. [`mcp`]: the tools of other programs (the person's servers, the browser, the artist's tools).
-//! 7. [`conversation`]: the messages of one conversation; [`agent`]: the loop of one turn.
+//! 7. [`conversation`]: the messages of one conversation; [`agent`]: the loop of one turn; [`limits`]: the most
+//!    model calls and dollars a run with nobody at it may take.
 //! 8. [`agents`]: agents in parallel, in the background; [`background`]: what the person sends there.
 //! 9. [`chat`]: one conversation of the person's with the main agent; [`session`]: a chat on a thread of its
 //!    own, driven by [`events::Command`]s, as a frontend that waits for nothing uses it.
@@ -42,6 +43,7 @@ pub mod gate;
 pub mod hooks;
 pub mod instructions;
 pub mod interrupt;
+pub mod limits;
 pub mod mcp;
 pub mod memory;
 pub mod model;

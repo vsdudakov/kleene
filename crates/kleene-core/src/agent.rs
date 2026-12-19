@@ -13,7 +13,8 @@
 //!   └──────┘ the results go back to the model
 //! ```
 //!
-//! A turn has no limit of steps: it goes on until the model answers or the person stops it.
+//! A turn has no limit of steps: it goes on until the model answers or the person stops it; a run with nobody at
+//! it may be given one, and a budget ([`crate::limits`]).
 //! A reply cut off at the token limit ends nothing: the model is told so and goes on from where it stopped.
 //!
 //! Two safety limits only stop; they never send the work anywhere else:
@@ -27,7 +28,8 @@ use crate::frontend::Frontend;
 use crate::gate::{Permissions, TurnGate};
 use crate::hooks;
 use crate::interrupt::Interrupt;
-use crate::model::{Delta, Effort, Model, ModelError, Reply, Request, repair};
+use crate::limits::Limits;
+use crate::model::{Delta, Effort, Model, ModelError, Reply, Request, Usage, repair};
 use crate::tools::{Place, Toolbox, View, plan};
 use crate::trouble::Trouble;
 use serde_json::Value;
@@ -83,6 +85,8 @@ pub struct Agent {
     pub permissions: Arc<Mutex<Permissions>>,
     /// Its turns are the person's (the main agent): the `turn_end` hooks follow each.
     pub ends_turns: bool,
+    /// The run's limits, shared with the chat's other agents; none: it works until it answers.
+    pub limits: Option<Arc<Limits>>,
 }
 
 impl Agent {
@@ -99,7 +103,10 @@ impl Agent {
         self.place.request = message.to_string();
         self.tools.touched.look_ahead();
         let mut turn = turn;
-        self.choose(conversation, frontend, &mut turn);
+        // (A turn that may make no call of the work pays for none to choose its model.)
+        if self.limits.as_ref().is_none_or(|limits| limits.over().is_none()) {
+            self.choose(conversation, frontend, &mut turn);
+        }
         let (status, stop, reason) = self.work(conversation, frontend, &mut turn);
         // (Cut off, and its end never came: what there is of it is the person's all the same.)
         if !turn.unfinished.is_empty() {
@@ -109,6 +116,9 @@ impl Agent {
             Some(why) => turn.model.worked(Some(&why)),
             None if status == Status::Done && turn.trouble.none() => turn.model.worked(None),
             None => {}
+        }
+        if stop.is_some_and(Stop::is_limit) {
+            conversation.push_user("(This request was stopped here, unfinished: the run's limit was reached.)");
         }
         if stop == Some(Stop::Cancelled) {
             // (Else the model takes the work up again with the next message.)
@@ -143,15 +153,27 @@ impl Agent {
         }
         if let Some(usage) = chosen.usage {
             let ms = started.elapsed().as_millis() as u64;
-            turn.stats.tokens_sent += usage.prompt;
-            turn.stats.tokens_received += usage.completion;
+            self.count(&usage, turn);
             frontend.emit(Event::ModelUsage {
                 ttft_ms: ms,
                 ms,
                 prompt: usage.prompt,
                 cached: usage.cached,
                 completion: usage.completion,
+                cost_usd: usage.cost_usd,
             });
+        }
+    }
+
+    /// Adds what a model call took to the turn's cost, and what it said it cost to what the run has spent.
+    fn count(&self, usage: &Usage, turn: &mut Turn) {
+        turn.stats.tokens_sent += usage.prompt;
+        turn.stats.tokens_received += usage.completion;
+        if let Some(cost) = usage.cost_usd {
+            turn.stats.cost_usd = Some(turn.stats.cost_usd.unwrap_or(0.0) + cost);
+            if let Some(limits) = &self.limits {
+                limits.spend(cost);
+            }
         }
     }
 
@@ -168,6 +190,12 @@ impl Agent {
             if interrupt.is_raised() {
                 return (Status::Stopped, Some(Stop::Cancelled), Some("The person stopped it.".into()));
             }
+            // (Before the call, not after it: the calls of the reply before were paid for, and have run.)
+            let left_usd = match self.limits.as_ref().map(|limits| limits.take()) {
+                Some(Err((stop, why))) => return (Status::Stopped, Some(stop), Some(why)),
+                Some(Ok(left)) => left,
+                None => None,
+            };
             let mut unanswered = false;
             for said in frontend.said() {
                 // (An answer cut off before it is not the beginning of the answer to it.)
@@ -181,7 +209,7 @@ impl Agent {
             }
             conversation.compact(&self.place.budget);
             self.tools.recall(conversation.messages());
-            let mut reply = match self.ask(conversation, frontend, turn) {
+            let mut reply = match self.ask(conversation, frontend, turn, left_usd) {
                 Ok(reply) => reply,
                 Err(e) if interrupt.is_raised() => {
                     return (Status::Stopped, Some(Stop::Cancelled), Some(format!("The person stopped it ({e}).")));
@@ -196,6 +224,14 @@ impl Agent {
                     conversation.push_reply(&reply, false);
                 }
                 return (Status::Stopped, Some(Stop::Cancelled), Some("The person stopped it.".into()));
+            }
+            // (The model's own agent ended its work at what was left of the budget: its words so far are kept.)
+            if let (true, Some(limits)) = (reply.out_of_budget(), &self.limits) {
+                if !reply.content.trim().is_empty() {
+                    conversation.push_reply(&Reply { tool_calls: Vec::new(), ..reply }, false);
+                }
+                let (stop, why) = limits.spent();
+                return (Status::Stopped, Some(stop), Some(why));
             }
             if turn.wrote_call {
                 conversation.push_user(WRITTEN_CALL);
@@ -285,7 +321,13 @@ impl Agent {
     }
 
     /// One model call, streamed: its progress, its reasoning and its words go to the frontend.
-    fn ask(&self, conversation: &Conversation, frontend: &dyn Frontend, turn: &mut Turn) -> Result<Reply, ModelError> {
+    fn ask(
+        &self,
+        conversation: &Conversation,
+        frontend: &dyn Frontend,
+        turn: &mut Turn,
+        left_usd: Option<f64>,
+    ) -> Result<Reply, ModelError> {
         let tools = self.tools.schemas();
         // (`auto`: the turn's first step and the one after a failed call are thought through, the rest quickly.
         // A model that keeps one effort for a turn says which.)
@@ -297,6 +339,7 @@ impl Agent {
             max_tokens: self.max_tokens,
             require_tool: false,
             schema: None,
+            left_usd,
         };
         frontend.emit(Event::ModelStarted { effort, model: turn.chosen.then(|| turn.model.name().to_string()) });
         let started = Instant::now();
@@ -331,8 +374,7 @@ impl Agent {
         let ms = started.elapsed().as_millis() as u64;
         turn.stats.model_calls += 1;
         if let Some(usage) = &reply.usage {
-            turn.stats.tokens_sent += usage.prompt;
-            turn.stats.tokens_received += usage.completion;
+            self.count(usage, turn);
             let ttft_ms = first_token.map_or(ms, |t| t.duration_since(started).as_millis() as u64);
             frontend.emit(Event::ModelUsage {
                 ttft_ms,
@@ -340,6 +382,7 @@ impl Agent {
                 prompt: usage.prompt,
                 cached: usage.cached,
                 completion: usage.completion,
+                cost_usd: usage.cost_usd,
             });
         }
         if !reply.reasoning.trim().is_empty() {
@@ -522,6 +565,8 @@ fn stop_reason(stop: Stop) -> &'static str {
         Stop::CutOff => "the answer was cut off at the token limit",
         Stop::Refused => "the person said no",
         Stop::Cancelled => "the person stopped it",
+        Stop::MaxTurns => "the work took the model calls it may",
+        Stop::MaxBudget => "the run spent its budget",
     }
 }
 
@@ -606,6 +651,7 @@ mod tests {
             },
             permissions: Arc::new(Mutex::new(Permissions::default())),
             ends_turns: false,
+            limits: None,
         }
     }
 
@@ -1111,5 +1157,158 @@ mod tests {
             let result = agent(tmp.path(), vec![words(data)]).turn(&mut Conversation::new("s"), "go", &person);
             assert_eq!((result.answer.as_str(), result.stats.model_calls), (data, 1));
         }
+    }
+
+    #[test]
+    fn a_turn_stops_at_the_model_calls_the_message_may_take_and_a_new_message_has_them_again() {
+        let tmp = tempfile::tempdir().unwrap();
+        let replies = vec![
+            calls(&[("write", serde_json::json!({"path": "a.txt", "content": "hi"}))]),
+            calls(&[("read", serde_json::json!({"path": "a.txt"}))]),
+            words("Wrote a.txt."),
+        ];
+        let person = Person { mode: Mode::Auto, answer: Answer::Yes, events: M::new(Vec::new()) };
+        let mut agent = agent(tmp.path(), replies);
+        let limits = Arc::new(Limits::new(Some(2), None));
+        agent.limits = Some(Arc::clone(&limits));
+        let mut conversation = Conversation::new("s");
+        let result = agent.turn(&mut conversation, "write a.txt", &person);
+        assert_eq!((result.status, result.stop), (Status::Stopped, Some(Stop::MaxTurns)));
+        let why = "the work on this message made 2 model calls, the most it may (max_turns)";
+        assert_eq!(result.reason.as_deref(), Some(why));
+        // (What the two replies called was paid for: it ran.)
+        assert_eq!((result.stats.model_calls, result.stats.tool_calls), (2, 2));
+        assert_eq!(result.files_changed, ["a.txt"]);
+        // (As `kleene run --json` prints it.)
+        let finished = serde_json::to_value(person.events.lock().unwrap().last().unwrap()).unwrap();
+        assert_eq!(finished["type"], "turn_finished");
+        assert_eq!(
+            (&finished["result"]["status"], &finished["result"]["stop"]),
+            (&"stopped".into(), &"max_turns".into())
+        );
+        assert_eq!(finished["result"]["reason"], why);
+        let told = conversation.messages().last().unwrap()["content"].as_str().unwrap().to_string();
+        assert!(told.contains("the run's limit was reached"), "{told}");
+        // (A turn the run starts itself for the same message, on a background agent's report, has no call left.)
+        let report = agent.turn(&mut conversation, "Agent 1 finished.", &person);
+        assert_eq!((report.stop, report.stats.model_calls), (Some(Stop::MaxTurns), 0));
+        limits.new_message();
+        let next = agent.turn(&mut conversation, "go on", &person);
+        assert_eq!((next.status, next.answer.as_str()), (Status::Done, "Wrote a.txt."));
+    }
+
+    #[test]
+    fn the_model_calls_of_the_agents_of_one_chat_count_together() {
+        let tmp = tempfile::tempdir().unwrap();
+        let person = Person { mode: Mode::Auto, answer: Answer::Yes, events: M::new(Vec::new()) };
+        let read = || calls(&[("read", serde_json::json!({"path": "missing.txt"}))]);
+        let limits = Arc::new(Limits::new(Some(3), None));
+        let mut background = agent(tmp.path(), vec![read(), words("Found nothing.")]);
+        let mut main = agent(tmp.path(), vec![read(), words("Never said.")]);
+        (background.limits, main.limits) = (Some(Arc::clone(&limits)), Some(limits));
+        let report = background.turn(&mut Conversation::new("s"), "look", &person);
+        assert_eq!((report.status, report.stats.model_calls), (Status::Done, 2));
+        // (The background agent took two of the three: the main agent has one.)
+        let result = main.turn(&mut Conversation::new("s"), "go", &person);
+        assert_eq!((result.stop, result.stats.model_calls), (Some(Stop::MaxTurns), 1));
+    }
+
+    /// A model whose replies say what they cost, where a cost is given; it keeps what each request said is left.
+    struct Priced {
+        replies: M<Vec<(Reply, Option<f64>)>>,
+        left: M<Vec<Option<f64>>>,
+    }
+
+    impl Model for Priced {
+        fn name(&self) -> &'static str {
+            "priced"
+        }
+        fn complete(
+            &self,
+            request: &Request<'_>,
+            _: &crate::Interrupt,
+            _: &mut dyn FnMut(&Delta),
+        ) -> Result<Reply, ModelError> {
+            self.left.lock().unwrap().push(request.left_usd);
+            let (reply, cost_usd) = self.replies.lock().unwrap().remove(0);
+            Ok(Reply { usage: Some(Usage { prompt: 100, completion: 10, cost_usd, ..Usage::default() }), ..reply })
+        }
+    }
+
+    fn priced(root: &std::path::Path, budget: f64, replies: Vec<(Reply, Option<f64>)>) -> (Agent, Arc<Priced>) {
+        let model = Arc::new(Priced { replies: M::new(replies), left: M::new(Vec::new()) });
+        let mut agent = agent(root, Vec::new());
+        agent.model = Arc::clone(&model) as Arc<dyn Model>;
+        agent.limits = Some(Arc::new(Limits::new(None, Some(budget))));
+        (agent, model)
+    }
+
+    #[test]
+    fn a_turn_stops_when_the_run_has_spent_its_budget_by_what_the_calls_said_they_cost() {
+        let tmp = tempfile::tempdir().unwrap();
+        let person = Person { mode: Mode::Auto, answer: Answer::Yes, events: M::new(Vec::new()) };
+        let read = |path: &str| (calls(&[("read", serde_json::json!({"path": path}))]), Some(0.25));
+        let replies = vec![read("a.txt"), read("b.txt"), read("c.txt"), (words("Never said."), None)];
+        let (mut agent, model) = priced(tmp.path(), 0.75, replies);
+        let mut conversation = Conversation::new("s");
+        let result = agent.turn(&mut conversation, "look", &person);
+        assert_eq!((result.status, result.stop), (Status::Stopped, Some(Stop::MaxBudget)));
+        let why = "the run spent $0.7500 of its budget of $0.75 (max_budget_usd)";
+        assert_eq!(result.reason.as_deref(), Some(why));
+        // (The call that passed the budget was the last; its calls ran.)
+        assert_eq!((result.stats.model_calls, result.stats.tool_calls), (3, 3));
+        assert_eq!(result.stats.cost_usd, Some(0.75));
+        // (Each call was told what was left, for an agent that keeps to a budget itself.)
+        assert_eq!(*model.left.lock().unwrap(), [Some(0.75), Some(0.5), Some(0.25)]);
+        let events = person.events.lock().unwrap();
+        let costs: Vec<Option<f64>> = events
+            .iter()
+            .filter_map(|e| match e {
+                Event::ModelUsage { cost_usd, .. } => Some(*cost_usd),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(costs, [Some(0.25); 3]);
+        let finished = serde_json::to_value(events.last().unwrap()).unwrap();
+        assert_eq!(finished["result"]["stop"], "max_budget_usd");
+        assert_eq!(finished["result"]["stats"]["cost_usd"], 0.75);
+        drop(events);
+        // (Money spent is spent: a further message of the run has none, and no call is made for it.)
+        agent.limits.as_ref().unwrap().new_message();
+        let next = agent.turn(&mut conversation, "go on", &person);
+        assert_eq!((next.stop, next.stats.model_calls, next.stats.cost_usd), (Some(Stop::MaxBudget), 0, None));
+    }
+
+    #[test]
+    fn an_answer_that_passes_the_budget_is_the_answer_and_a_model_s_own_stop_at_the_budget_is_none() {
+        let tmp = tempfile::tempdir().unwrap();
+        let person = Person { mode: Mode::Auto, answer: Answer::Yes, events: M::new(Vec::new()) };
+        let (mut agent, _) = priced(tmp.path(), 0.25, vec![(words("All done."), Some(0.5))]);
+        let result = agent.turn(&mut Conversation::new("s"), "do it", &person);
+        assert_eq!((result.status, result.answer.as_str()), (Status::Done, "All done."));
+        assert_eq!(result.stats.cost_usd, Some(0.5));
+        // (Claude Code says its cost as its own turn ends, and ends it at what was left: its words so far are
+        // no answer.)
+        let half = Reply { finish: Some(crate::model::OUT_OF_BUDGET.into()), ..words("I have read one file so far.") };
+        let replies = vec![(calls(&[("read", serde_json::json!({"path": "missing.txt"}))]), None), (half, Some(0.5))];
+        let (mut agent, model) = priced(tmp.path(), 0.25, replies);
+        let result = agent.turn(&mut Conversation::new("s"), "do it", &person);
+        assert_eq!((result.status, result.stop), (Status::Stopped, Some(Stop::MaxBudget)));
+        assert_eq!(result.reason.as_deref(), Some("the run spent $0.5000 of its budget of $0.25 (max_budget_usd)"));
+        assert_eq!((result.answer.as_str(), result.stats.cost_usd), ("I have read one file so far.", Some(0.5)));
+        // (With nothing told of its cost, the whole budget was still left for the second call.)
+        assert_eq!(*model.left.lock().unwrap(), [Some(0.25), Some(0.25)]);
+    }
+
+    #[test]
+    fn with_no_limits_no_request_is_given_a_budget() {
+        let tmp = tempfile::tempdir().unwrap();
+        let person = Person { mode: Mode::Auto, answer: Answer::Yes, events: M::new(Vec::new()) };
+        let (mut agent, model) = priced(tmp.path(), 1.0, vec![(words("Hi."), Some(9.0))]);
+        agent.limits = None;
+        let result = agent.turn(&mut Conversation::new("s"), "hi", &person);
+        // (The cost is told all the same.)
+        assert_eq!((result.status, result.stats.cost_usd), (Status::Done, Some(9.0)));
+        assert_eq!(*model.left.lock().unwrap(), [None]);
     }
 }

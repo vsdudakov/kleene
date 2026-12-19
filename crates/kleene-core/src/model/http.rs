@@ -273,6 +273,7 @@ mod tests {
             max_tokens: 10,
             require_tool: false,
             schema: None,
+            left_usd: None,
         };
         let started = std::time::Instant::now();
         assert!(model.complete(&request, &interrupt, &mut |_| {}).unwrap().interrupted);
@@ -302,6 +303,7 @@ mod tests {
             max_tokens: 16,
             require_tool: false,
             schema: None,
+            left_usd: None,
         };
         // The old retry loop used up this deadline and returned cancellation.
         let interrupt = Interrupt::default().with_timeout(Duration::from_secs(2));
@@ -362,6 +364,7 @@ mod tests {
                 max_tokens: 100,
                 require_tool: false,
                 schema: None,
+                left_usd: None,
             });
             assert_eq!(body["reasoning_effort"], name);
         }
@@ -378,6 +381,7 @@ mod tests {
             max_tokens: 8192,
             require_tool: true,
             schema: None,
+            left_usd: None,
         };
         let plain = HttpModel::new("http://h/v1", "m").body(&request);
         assert_eq!((plain["temperature"].as_f64(), plain["top_p"].as_f64()), (Some(1.0), Some(1.0)));

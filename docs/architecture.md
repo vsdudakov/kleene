@@ -94,7 +94,7 @@ offers this once, this very command, or, where it can be told, every command of 
 | `remember` | Kept for the next conversations: a note of the project, or a line about the person |
 | `recall` | The project's notes that are about something, found by their words |
 | `fetch` | A web page |
-| `web_search` | What a search in the person's Chrome finds, when kleene's extension is installed and `search` is not `off` |
+| `web_search` | What a search in the person's Chrome finds, when kleene's extension is installed; without Chrome, what the program of the agent's model (Claude Code, Codex, Cursor's agent) finds with its own search, in a run of its own. None when `search` is `off` |
 | `start_agent`, `agent_result` | An agent in the background (with `agent`, one of the person's own); its report |
 | `list_agents`, `tell_agent`, `stop_agent` | The background agents: listed, told more while they work, stopped one or all |
 | `skill` | A skill's instructions, when there are skills |

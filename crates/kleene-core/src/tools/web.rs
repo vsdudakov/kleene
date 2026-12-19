@@ -1,5 +1,5 @@
-//! `fetch`: a web page, as text; `web_search`: what a search in the person's Chrome finds. They reach outside the
-//! machine, so the gate treats them as a command.
+//! `fetch`: a web page, as text; `web_search`: what a search in the person's Chrome finds, or one made by the program
+//! of the agent's model. They reach outside the machine, so the gate treats them as a command.
 
 use super::{Effect, Outcome, Place, Spec, Tool, View, object, text};
 use crate::frontend::Frontend;
@@ -64,6 +64,9 @@ pub const CHROME_SEARCH: &str = "browser__search";
 pub enum Search {
     /// In the person's Chrome, through kleene's extension ([`CHROME_SEARCH`]).
     Chrome,
+    /// By the program of the agent's model (Claude Code, Codex, Cursor's agent), with its own search
+    /// ([`ModelSearch`]): an agent whose model is an endpoint's has no `web_search`.
+    Model,
 }
 
 /// `web_search`.
@@ -185,6 +188,35 @@ impl Tool for ChromeSearch {
     }
 }
 
+/// `web_search` by the program of the agent's model, where the person's Chrome is not
+/// ([`crate::model::cli::search`]).
+pub struct ModelSearch;
+
+impl Tool for ModelSearch {
+    fn spec(&self) -> Spec {
+        spec()
+    }
+
+    fn call(&mut self, args: &Value, place: &Place, _: &dyn Frontend) -> Outcome {
+        let query = text(args, "query").trim();
+        if query.is_empty() {
+            return Outcome::failed("Give `query`.");
+        }
+        // (The model at work now: another may have taken over from the one the agent began with.)
+        let Some(program) = crate::model::cli::search::by(&place.model) else {
+            return Outcome::failed(format!(
+                "The search failed: it is made by the program of the agent's model (Claude Code, Codex, Cursor's \
+                 agent), and `{}` is no such program's.",
+                place.model
+            ));
+        };
+        match program.search(query, &place.interrupt) {
+            Ok(results) => listed(&results),
+            Err(why) => Outcome::failed(format!("The search failed: {why}")),
+        }
+    }
+}
+
 static TAGS: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?is)<(script|style)[^>]*>.*?</(script|style)>|<[^>]+>").expect("valid regex"));
 static SPACES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[ \t]+").expect("valid regex"));
@@ -274,5 +306,16 @@ mod tests {
         assert_eq!((none.ok, none.for_model.as_str()), (true, "Nothing found."));
         let failed = tool.call(&json!({"query": "else"}), &place(), &crate::frontend::Nobody);
         assert!(!failed.ok && failed.for_model.contains("Chrome is not connected"), "{failed:?}");
+    }
+
+    #[test]
+    fn a_search_by_the_model_s_program_is_the_same_tool_and_says_when_the_model_has_no_program() {
+        let mut tool = ModelSearch;
+        assert_eq!(tool.spec().name, "web_search");
+        let none = tool.call(&json!({"query": " "}), &place(), &crate::frontend::Nobody);
+        assert_eq!((none.ok, none.for_model.as_str()), (false, "Give `query`."));
+        let endpoint = Place { model: "inkling-2-mini".into(), ..place() };
+        let failed = tool.call(&json!({"query": "rust vec"}), &endpoint, &crate::frontend::Nobody);
+        assert!(!failed.ok && failed.for_model.contains("`inkling-2-mini` is no such program's"), "{failed:?}");
     }
 }

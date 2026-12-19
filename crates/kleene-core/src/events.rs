@@ -74,13 +74,16 @@ pub enum Event {
         phase: Phase,
         tokens: u64,
     },
-    /// What one model call cost: the time to its first token, its whole time, and its tokens.
+    /// What one model call cost: the time to its first token, its whole time, its tokens, and its price in dollars
+    /// where the model says it ([`crate::model::Usage::cost_usd`]).
     ModelUsage {
         ttft_ms: u64,
         ms: u64,
         prompt: u64,
         cached: Option<u64>,
         completion: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cost_usd: Option<f64>,
     },
     /// The reasoning of one reply, once it is complete.
     Thought {
@@ -350,20 +353,36 @@ pub enum Stop {
     Refused,
     /// The person stopped the turn.
     Cancelled,
+    /// The work on the message took the model calls it may ([`crate::limits::Limits`], `max_turns`).
+    MaxTurns,
+    /// The run spent its budget (`max_budget_usd`).
+    #[serde(rename = "max_budget_usd")]
+    MaxBudget,
+}
+
+impl Stop {
+    /// A limit of the run stopped the turn: nothing goes on after it.
+    pub fn is_limit(self) -> bool {
+        matches!(self, Stop::MaxTurns | Stop::MaxBudget)
+    }
 }
 
 /// What one model call or a whole turn cost.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Stats {
     pub elapsed_ms: u64,
     pub model_calls: u32,
     pub tool_calls: u32,
     pub tokens_sent: u64,
     pub tokens_received: u64,
+    /// What its model calls cost in dollars, summed over those that said it; none when no call did (Codex, Cursor
+    /// and most endpoints tell tokens only, and Claude Code tells its cost as its own turn ends).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_usd: Option<f64>,
 }
 
 /// How a turn ended.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TurnResult {
     pub turn: String,
     pub status: Status,
@@ -395,6 +414,10 @@ impl TurnResult {
             tool_calls: self.stats.tool_calls + next.stats.tool_calls,
             tokens_sent: self.stats.tokens_sent + next.stats.tokens_sent,
             tokens_received: self.stats.tokens_received + next.stats.tokens_received,
+            cost_usd: match (self.stats.cost_usd, next.stats.cost_usd) {
+                (None, None) => None,
+                (a, b) => Some(a.unwrap_or(0.0) + b.unwrap_or(0.0)),
+            },
         };
         TurnResult { answer, files_changed, stats, ..next }
     }

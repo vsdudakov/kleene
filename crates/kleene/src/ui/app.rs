@@ -314,7 +314,11 @@ impl App {
             _ => "off".to_string(),
         };
         let search = match crate::settings::search() {
-            Ok(Some(_)) => "your Chrome".to_string(),
+            Ok(Some(kleene_core::tools::web::Search::Chrome)) => "your Chrome".to_string(),
+            Ok(Some(kleene_core::tools::web::Search::Model)) => match kleene_core::model::cli::parse(&self.model) {
+                Some(_) => "the model's own program".to_string(),
+                None => "off: this model has no program of its own".to_string(),
+            },
             Ok(None) => "off".to_string(),
             Err(why) => why,
         };
@@ -2240,6 +2244,8 @@ mod tests {
             agent_dirs: Vec::new(),
             flow_dirs: Vec::new(),
             fallback: Vec::new(),
+            max_turns: None,
+            max_budget_usd: None,
         };
         App::new(Agents::new(setup), Live::inline(), Mode::Manual, Effort::Medium, root.into())
     }

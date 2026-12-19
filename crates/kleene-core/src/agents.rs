@@ -747,6 +747,7 @@ pub(crate) mod tests {
                 place: place(),
                 permissions: Arc::new(Mutex::new(Permissions::default())),
                 ends_turns: false,
+                limits: None,
             };
             (agent, "system".into())
         });

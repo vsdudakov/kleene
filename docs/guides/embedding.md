@@ -42,6 +42,8 @@ fn review(root: PathBuf) -> TurnResult {
         flow_dirs: Vec::new(),
         fallback: Vec::new(),
         search: None,
+        max_turns: None,
+        max_budget_usd: None,
     };
     let mut chat = Chat::new(setup, Arc::new(Nobody));
     chat.say("Review the uncommitted changes")
@@ -53,7 +55,9 @@ fn review(root: PathBuf) -> TurnResult {
 effort, the permission mode, the settings files with their rules, hooks and MCP servers, and MCP servers of its own
 in `servers`) and a `Frontend` (`kleene_core::frontend`): it is shown every event, answers each permission question
 and says the mode. `Nobody` shows nothing and answers every question `Answer::Nobody`, which refuses the step and
-not the turn. `kleene_core::session::spawn` runs a chat on a thread of its own, driven by commands, as a frontend
+not the turn. `max_turns` and `max_budget_usd` bound what the work may take, as
+[`kleene run --max-turns` and `--max-budget-usd`](using.md#limits) do: a turn stopped by one ends with `stop`
+`max_turns` or `max_budget_usd`. `kleene_core::session::spawn` runs a chat on a thread of its own, driven by commands, as a frontend
 that waits for nothing uses it. See the [architecture guide](../architecture.md).
 
 A program that gives a `sandbox` calls `kleene_core::sandbox::enter()` first in its `main`: on Windows it is started

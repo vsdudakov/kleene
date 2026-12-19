@@ -176,7 +176,35 @@ enum Action {
         /// A further message, sent when the turn before it ends (repeatable)
         #[arg(long = "then", value_name = "MESSAGE")]
         then: Vec<String>,
-        /// The first message
+        /// The most model calls the work on one message may take; then it stops, and the run fails
+        // (The long help is an attribute, not a doc paragraph: rustdoc's backticks would show in the terminal.)
+        #[arg(
+            long,
+            value_name = "N",
+            value_parser = settings::max_turns,
+            long_help = "The most model calls the work on one message may take; then it stops, and the run fails\n\n\
+                         A model call is what Claude Code names a turn. The calls of the background agents count \
+                         too. Each message (--then, a say of --commands) has N again. The turn ends as stopped, \
+                         with stop \"max_turns\" in its turn_finished, and the run exits with 1. Also \
+                         $KLEENE_MAX_TURNS, and \"max_turns\" in the settings."
+        )]
+        max_turns: Option<u32>,
+        /// The most dollars the run's model calls may cost; then it stops, and the run fails
+        #[arg(
+            long,
+            value_name = "USD",
+            value_parser = settings::max_budget_usd,
+            long_help = "The most dollars the run's model calls may cost; then it stops, and the run fails\n\n\
+                         Counted from what each model call says it cost, the background agents' too, over all the \
+                         messages of the run; the call that passes the budget is the last. Claude Code says its \
+                         cost (claude, claude:<model>), and keeps to what is left within its own turn; Codex, \
+                         Cursor and most endpoints tell tokens only: with them the run says at its start that \
+                         the budget cannot bound it, and nothing is priced in their place. The turn ends as \
+                         stopped, with stop \"max_budget_usd\", and the run exits with 1. Also \
+                         $KLEENE_MAX_BUDGET_USD, and \"max_budget_usd\" in the settings."
+        )]
+        max_budget_usd: Option<f64>,
+        /// The first message; `-` reads it from stdin, to its end (not with --commands, whose stdin is commands)
         message: String,
     },
     /// The artist's tools (Blender, pictures, Unity) served over MCP, or the project's assets checked for a build
@@ -343,7 +371,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             }
             Ok(ExitCode::SUCCESS)
         }
-        Some(Action::Run { json, commands, then, message }) => {
+        Some(Action::Run { json, commands, then, max_turns, max_budget_usd, message }) => {
             if !settings::trusted(&root) {
                 moved.push(format!(
                     "kleene: {} is not a folder you trusted (kleene in it, once, asks); `kleene run` applies its \
@@ -354,19 +382,37 @@ fn run(cli: Cli) -> Result<ExitCode> {
             for said in &moved {
                 eprintln!("{said}");
             }
+            let message = first_message(message, commands, std::io::stdin().lock())?;
             let messages: Vec<String> = std::iter::once(message).chain(then).collect();
+            // (The limits are of a run with nobody at it: at the screen the person stops the agent themselves.)
+            let mut setup = settings::setup(&choices);
+            let (turns, usd) = settings::limits(&root).map_err(anyhow::Error::msg)?;
+            (setup.max_turns, setup.max_budget_usd) = (max_turns.or(turns), max_budget_usd.or(usd));
             // (What it did is printed as it goes, its end included.)
-            let result = if commands {
-                headless::talk(settings::setup(&choices), &messages)
-            } else {
-                headless::run(settings::setup(&choices), &messages, json)
-            }
-            .context("the run's output could not be written")?;
+            let result =
+                if commands { headless::talk(setup, &messages) } else { headless::run(setup, &messages, json) }
+                    .context("the run's output could not be written")?;
             Ok(if result.status == Status::Done { ExitCode::SUCCESS } else { ExitCode::FAILURE })
         }
         Some(Action::Art { what, program }) => art_command(&what, &program, &choices),
         Some(Action::Browser { .. } | Action::Voice { .. }) => Ok(ExitCode::SUCCESS),
     }
+}
+
+/// The first message of `kleene run`: `-` is what `input` holds to its end, so a long task or one that is nobody
+/// else's to read (a process's arguments are anyone's) goes in through stdin.
+fn first_message(message: String, commands: bool, mut input: impl std::io::Read) -> Result<String> {
+    if message != "-" {
+        return Ok(message);
+    }
+    anyhow::ensure!(
+        !commands,
+        "`kleene run --commands -`: with --commands stdin holds commands, so the first message is an argument"
+    );
+    let mut text = String::new();
+    input.read_to_string(&mut text).context("the first message could not be read from stdin")?;
+    anyhow::ensure!(!text.trim().is_empty(), "`kleene run -`: stdin held no message");
+    Ok(text)
 }
 
 /// Said at the start in a folder that is not in a Git repository.
@@ -519,6 +565,36 @@ mod tests {
         let Some(Action::Run { json, then, message, .. }) = cli.command else { panic!("expected run") };
         assert!(json);
         assert_eq!((message.as_str(), then), ("fix it", vec!["and post it".to_string()]));
+    }
+
+    #[test]
+    fn a_runs_first_message_dash_is_read_from_stdin() {
+        let first = |message: &str, commands: bool, input: &str| {
+            first_message(message.into(), commands, input.as_bytes()).map_err(|e| e.to_string())
+        };
+        assert_eq!(first("fix it", false, "ignored").unwrap(), "fix it");
+        assert_eq!(first("-", false, "fix it\nwith care\n").unwrap(), "fix it\nwith care\n");
+        assert!(first("-", false, " \n").unwrap_err().contains("no message"));
+        assert!(first("-", true, "fix it").unwrap_err().contains("--commands"));
+    }
+
+    #[test]
+    fn a_run_takes_its_limits_and_none_that_is_not_one() {
+        let run = |args: &[&str]| {
+            let all = ["kleene", "run"].iter().chain(args).chain(&["fix it"]);
+            Cli::try_parse_from(all).map(|cli| match cli.command {
+                Some(Action::Run { max_turns, max_budget_usd, .. }) => (max_turns, max_budget_usd),
+                _ => panic!("expected run"),
+            })
+        };
+        assert_eq!(run(&[]).unwrap(), (None, None));
+        assert_eq!(run(&["--max-turns", "30", "--max-budget-usd", "2.5"]).unwrap(), (Some(30), Some(2.5)));
+        // (Taken for no limit, a run would cost what it was to be kept from.)
+        for wrong in
+            [["--max-turns", "0"], ["--max-turns", "many"], ["--max-budget-usd", "0"], ["--max-budget-usd", "-1"]]
+        {
+            assert!(run(&wrong).is_err(), "{wrong:?}");
+        }
     }
 
     #[test]

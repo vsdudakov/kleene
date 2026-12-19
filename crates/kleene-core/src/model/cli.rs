@@ -10,11 +10,13 @@
 //! A model is named `claude`, `codex` or `cursor`, with the agent's own model after a
 //! colon where one is wanted: `claude:opus`, `codex:gpt-5.2`, `cursor:claude-opus-5-5-high`; `claude:default` is
 //! the one the agent picks itself (for Cursor, its own Auto). (`claude` and `claude:auto` choose by the request:
-//! [`super::auto`].) Cursor's agent has its own tools left out by `--allowed-tools`.
+//! [`super::auto`].) Cursor's agent has its own tools left out by `--allowed-tools`. (The one use of an agent's own
+//! tool is a search of the web where the person's Chrome is not, in a run of its own: [`search`].)
 //! Checked with Claude Code 2.1.346, codex-cli 0.176.0 and cursor-agent 2026.12.15-99da7c2.
 
 mod live;
 pub mod plan;
+pub mod search;
 pub(crate) mod stub;
 
 use super::{Delta, Effort, Model, ModelError, Reply, Request, ToolCall, Usage};
@@ -182,6 +184,11 @@ impl CliModel {
                 }
                 if let Some((_, schema)) = request.schema {
                     cmd.args(["--json-schema", &claude_schema(schema).to_string()]);
+                }
+                // (It says what its model calls cost only as its turn ends: the budget is its own to keep until
+                // then. It ends its turn after the call that passes it, `error_max_budget_usd`.)
+                if let Some(left) = request.left_usd {
+                    cmd.args(["--max-budget-usd", &left.to_string()]);
                 }
             }
             Cli::Codex => {
@@ -493,6 +500,7 @@ impl CliModel {
                     completion: crate::budget::estimate_tokens(&said) as u64,
                     cached: None,
                     estimated: true,
+                    cost_usd: reply.usage.and_then(|told| told.cost_usd),
                 });
             }
         }
@@ -507,6 +515,11 @@ impl Model for CliModel {
     /// (Claude Code 2.1.347 says yes to a new effort sent to it within a turn, and goes on at the old one.)
     fn turn_effort(&self) -> Option<Effort> {
         (!self.one_shot).then_some(Effort::Medium)
+    }
+
+    /// (Claude Code's `result` has `total_cost_usd`; Codex's and Cursor's have tokens.)
+    fn tells_cost(&self) -> Option<bool> {
+        Some(self.cli == Cli::Claude)
     }
 
     fn complete(
@@ -596,6 +609,7 @@ impl Model for CliModel {
                         break Ok(false);
                     }
                 }
+                Err(mpsc::RecvTimeoutError::Disconnected) if reading.whole() => break Ok(false),
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
                     // (What it wrote on its way out says why.)
                     let _ = child.wait();
@@ -766,6 +780,11 @@ impl Reading {
         }
     }
 
+    /// Its answer came whole, though it ended before it said what the answer cost.
+    fn whole(&self) -> bool {
+        matches!(self, Reading::Claude(Claude { whole: true, .. }))
+    }
+
     fn batch_over(&self) -> bool {
         match self {
             Reading::Claude(_) | Reading::Cursor(_) => false,
@@ -865,6 +884,7 @@ impl Cursor {
                     prompt: n("inputTokens") + cached + n("cacheWriteTokens"),
                     completion: n("outputTokens"),
                     cached: Some(cached),
+                    cost_usd: None,
                 });
                 return Ok(true);
             }
@@ -893,7 +913,12 @@ struct Claude {
     /// The content block being streamed, where it is a call of the step's.
     call: Option<usize>,
     structured: bool,
+    /// Its model's answer ended the turn (`end_turn`): the answer is whole, and only its `result` is to come.
+    whole: bool,
 }
+
+/// The `subtype` of the `result` Claude Code ends a turn with at its `--max-budget-usd`.
+const BUDGET_ENDED: &str = "error_max_budget_usd";
 
 impl Claude {
     fn event(&mut self, m: &Value, on: &mut dyn FnMut(&Delta)) -> Result<bool, ModelError> {
@@ -904,6 +929,17 @@ impl Claude {
                 Ok(false)
             }
             "result" => {
+                if let Some(cost) = m["total_cost_usd"].as_f64() {
+                    self.reply.usage.get_or_insert_with(Usage::default).cost_usd = Some(cost);
+                }
+                // (It ended at the budget it was given, after the call that passed it: an answer that came whole
+                // is the answer, anything less is none.)
+                if m["subtype"] == BUDGET_ENDED {
+                    if !self.whole {
+                        self.reply.finish = Some(super::OUT_OF_BUDGET.into());
+                    }
+                    return Ok(true);
+                }
                 if m["is_error"] == true || m["subtype"].as_str().is_some_and(|s| s != "success") {
                     let why = m["result"].as_str().map_or_else(|| m["subtype"].to_string(), String::from);
                     return Err(ModelError::Server(why));
@@ -980,15 +1016,18 @@ impl Claude {
                         completion: n("output_tokens").max(before.completion),
                         // (A later count that says nothing of the cache does not take it back.)
                         cached: Some(cached.max(before.cached.unwrap_or(0))),
+                        cost_usd: None,
                     });
                 }
                 if e["delta"]["stop_reason"] == "max_tokens" {
                     self.reply.finish = Some("length".into());
                 }
+                self.whole |= e["delta"]["stop_reason"] == "end_turn";
             }
             // One answer of the model is the reply: what the agent would do
-            // next (run the calls, answer again) is the engine's to do.
-            "message_stop" => return true,
+            // next (run the calls, answer again) is the engine's to do. (After an answer that ends its turn it
+            // does nothing more but say what the turn cost, at once: that is read too.)
+            "message_stop" => return !(self.whole && self.reply.tool_calls.is_empty()),
             _ => {}
         }
         false
@@ -1044,6 +1083,7 @@ impl Codex {
                         prompt,
                         completion: n("output_tokens").unwrap_or(0),
                         cached: n("cached_input_tokens"),
+                        cost_usd: None,
                     });
                 }
                 return Ok(true);

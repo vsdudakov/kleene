@@ -98,6 +98,12 @@ impl Model for Fallback {
         self.models[self.now()].turn_effort()
     }
 
+    /// (Any of them may come to work: one that tells no cost is the answer, then one that may not.)
+    fn tells_cost(&self) -> Option<bool> {
+        let told: Vec<Option<bool>> = self.models.iter().map(|model| model.tells_cost()).collect();
+        if told.contains(&Some(false)) { Some(false) } else { told.iter().copied().min().flatten() }
+    }
+
     fn complete(
         &self,
         request: &Request<'_>,
@@ -157,6 +163,7 @@ mod tests {
             max_tokens: 50,
             require_tool: false,
             schema: None,
+            left_usd: None,
         };
         let first = model.for_turn(&[], &Interrupt::default()).unwrap();
         assert_eq!((first.model.name(), first.note), ("claude:opus", None));

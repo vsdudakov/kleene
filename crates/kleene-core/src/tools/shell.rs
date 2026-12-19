@@ -57,6 +57,21 @@ impl Tool for Shell {
     }
 
     fn call(&mut self, args: &Value, place: &Place, frontend: &dyn Frontend) -> Outcome {
+        let mut outcome = self.run(args, place, frontend);
+        if let Some(most) = place.budget.shell_chars {
+            outcome.for_model = kept(&outcome.for_model, most);
+        }
+        outcome
+    }
+
+    fn waits(&self, _: &Value) -> bool {
+        true
+    }
+}
+
+impl Shell {
+    /// The command run, its output whole.
+    fn run(&mut self, args: &Value, place: &Place, frontend: &dyn Frontend) -> Outcome {
         let command = text(args, "command").trim();
         if command.is_empty() {
             return Outcome::failed("Give `command`.");
@@ -129,10 +144,35 @@ impl Tool for Shell {
         let ok = out.success() || (reader_stopped && piped && !command.contains("&&"));
         Outcome { ok, refused: false, for_model, view }
     }
+}
 
-    fn waits(&self, _: &Value) -> bool {
-        true
+/// `output` when it is at most `most` characters; else its beginning and its end, `most` in all, around where the
+/// whole of it is kept: a file of this program's scratch folder.
+fn kept(output: &str, most: usize) -> String {
+    let count = output.chars().count();
+    if count <= most {
+        return output.to_string();
     }
+    let lines = output.lines().count();
+    let whole = match keep(output) {
+        Ok(path) => format!(
+            "The whole output, {lines} lines, is in {}: read on in it with `sed -n '<from>,<to>p'` or `grep -n`.",
+            path.display()
+        ),
+        Err(e) => format!("The whole output could not be kept: {e}."),
+    };
+    let head: String = output.chars().take(most / 2).collect();
+    let tail: String = output.chars().skip(count - (most - most / 2)).collect();
+    format!("{head}\n… {} characters left out here. {whole}\n{tail}", count - most)
+}
+
+/// `output` in a file of its own in the scratch folder, kept until the program ends.
+fn keep(output: &str) -> std::io::Result<std::path::PathBuf> {
+    let dir = process::scratch().unwrap_or_else(std::env::temp_dir);
+    let mut file = tempfile::Builder::new().prefix("output-").suffix(".txt").tempfile_in(dir)?;
+    std::io::Write::write_all(&mut file, output.as_bytes())?;
+    let (_, path) = file.keep().map_err(|e| e.error)?;
+    Ok(path)
 }
 
 /// Said after text of files that came with no line numbers.
@@ -262,6 +302,33 @@ mod tests {
         let ends: Vec<&str> = told.iter().map(|lines| lines.last().unwrap().as_str()).collect();
         assert_eq!(ends, ["40", "after"]);
         assert_eq!(told[0].len(), 15, "{:?}", told[0]);
+    }
+
+    #[test]
+    fn a_longer_output_than_the_bound_is_kept_whole_in_a_file_it_names() {
+        let tmp = tempfile::tempdir().unwrap();
+        let place = |shell_chars| Place {
+            root: tmp.path().into(),
+            interrupt: Interrupt::default(),
+            budget: Budget { shell_chars, ..Budget::default() },
+            model: String::new(),
+            effort: crate::model::Effort::Medium,
+            request: String::new(),
+            background: None,
+        };
+        let run = |shell_chars| {
+            Shell::default().call(&json!({"command": "seq 1 1000"}), &place(shell_chars), &Told::default()).for_model
+        };
+        let whole = run(None);
+        assert!(whole.starts_with("1\n2\n") && whole.ends_with("1000\n(exit code 0)"), "unset: as it was");
+        let short = run(Some(200));
+        assert!(short.starts_with("1\n2\n") && short.ends_with("1000\n(exit code 0)"), "{short}");
+        assert!(short.contains("characters left out here"), "{short}");
+        let path = short.split(" is in ").nth(1).and_then(|rest| rest.split(": read on").next()).unwrap();
+        assert_eq!(std::fs::read_to_string(path).unwrap(), whole, "the whole output, in the file named");
+        let note = short.lines().find(|line| line.contains("left out here")).unwrap();
+        assert_eq!(short.len() - note.len(), 200 + 2, "the beginning and the end, 200 characters, around the note");
+        assert_eq!(run(Some(10_000)), whole, "a short output stays as it is");
     }
 
     #[test]

@@ -2,6 +2,13 @@
 
 What changed for someone who uses kleene. Versions follow [semantic versioning](https://semver.org/).
 
+## Unreleased
+
+- **The agent searches the web without Chrome** (a server, `KLEENE_NO_BROWSER=1`): `web_search` is then made by the
+  program of the agent's model, with its own web search (Claude Code, Codex, Cursor's agent), in a run of its own
+  under the same sign-in. `"search": "model"` chooses it where Chrome is there too; with Chrome connected nothing
+  changes.
+
 ## 1.0.25
 
 - **A flow can wait for a word from outside**: a state with no `task` keeps the run in `<sessions>/flows/<run>.json`

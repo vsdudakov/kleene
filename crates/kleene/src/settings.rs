@@ -80,6 +80,39 @@ pub fn mode(root: &Path) -> Result<Option<Mode>, String> {
     variable("MODE").or_else(|| named(&files(root), "mode")).map(|mode| mode.parse()).transpose()
 }
 
+/// The limits of `kleene run` the person set, where its options name none: `KLEENE_MAX_TURNS`, else `"max_turns"`
+/// of the settings; `KLEENE_MAX_BUDGET_USD`, else `"max_budget_usd"`. A value that is none is an error: taken for
+/// no limit, the run would cost what the person meant to bound.
+pub fn limits(root: &Path) -> Result<(Option<u32>, Option<f64>), String> {
+    limits_in(&files(root), &variable)
+}
+
+fn limits_in(
+    files: &[PathBuf],
+    variable: &dyn Fn(&str) -> Option<String>,
+) -> Result<(Option<u32>, Option<f64>), String> {
+    let said = |name: &str, key: &str| {
+        let set = setting(files, key).filter(|v| !v.is_null());
+        variable(name)
+            .filter(|v| !v.trim().is_empty())
+            .or_else(|| set.map(|v| v.as_str().map_or_else(|| v.to_string(), String::from)))
+    };
+    let turns = said("MAX_TURNS", "max_turns").map(|v| max_turns(&v)).transpose()?;
+    Ok((turns, said("MAX_BUDGET_USD", "max_budget_usd").map(|v| max_budget_usd(&v)).transpose()?))
+}
+
+/// `--max-turns`: a whole number of model calls, one at least.
+pub fn max_turns(said: &str) -> Result<u32, String> {
+    let turns = said.trim().parse().ok().filter(|turns| *turns > 0);
+    turns.ok_or_else(|| format!("max_turns is a whole number of model calls, 1 or more: not `{said}`"))
+}
+
+/// `--max-budget-usd`: dollars, more than none.
+pub fn max_budget_usd(said: &str) -> Result<f64, String> {
+    let usd = said.trim().parse::<f64>().ok().filter(|usd| usd.is_finite() && *usd > 0.0);
+    usd.ok_or_else(|| format!("max_budget_usd is a number of dollars above 0: not `{said}`"))
+}
+
 /// The chat's setup for the core: the model and the effort the person chose, for the main agent and every agent;
 /// the person's settings and the project's instructions; and kleene's own MCP servers, the artist's tools and
 /// the browser, started from this very program.
@@ -128,7 +161,7 @@ pub fn setup(choices: &Choices) -> kleene_core::chat::Setup {
         base_url,
         effort: choices.effort,
         mode: choices.mode,
-        budget: kleene_core::budget::Budget { context_tokens: choices.context_tokens, ..Default::default() },
+        budget: budget(&settings_files, choices.context_tokens),
         instructions: kleene_core::instructions::candidates(
             &git_root(&root).unwrap_or_else(|| root.clone()),
             &root,
@@ -172,6 +205,28 @@ pub fn setup(choices: &Choices) -> kleene_core::chat::Setup {
         search: search().unwrap_or(None),
         settings_files,
         root,
+        // (Of `kleene run` alone, which sets them: [`limits`].)
+        max_turns: None,
+        max_budget_usd: None,
+    }
+}
+
+/// The limits of a request, with what one tool result shows the model as `"tool_output"` of the settings sets it:
+/// `lines` and `chars` of any result, `shell_chars` of a command's output, `mcp_chars` of an MCP tool's answer.
+/// Each unset, or not a number above 0, is the core's own.
+fn budget(files: &[PathBuf], context_tokens: usize) -> kleene_core::budget::Budget {
+    let bounds = setting(files, "tool_output").unwrap_or_default();
+    let number = |key: &str| {
+        bounds.get(key).and_then(serde_json::Value::as_u64).and_then(|n| usize::try_from(n).ok()).filter(|&n| n > 0)
+    };
+    let usual = kleene_core::budget::Budget::default();
+    kleene_core::budget::Budget {
+        context_tokens,
+        result_lines: number("lines").unwrap_or(usual.result_lines),
+        result_chars: number("chars").unwrap_or(usual.result_chars),
+        shell_chars: number("shell_chars"),
+        mcp_chars: number("mcp_chars"),
+        ..usual
     }
 }
 
@@ -200,9 +255,9 @@ pub fn browser_profile() -> Option<String> {
     Some(name.trim().to_string()).filter(|name| !name.is_empty())
 }
 
-/// Where the web is searched: `KLEENE_SEARCH`, else `"search"` of the person's settings: `chrome` or `off`. A
-/// project's settings are not asked: what is searched for goes there. With none named it is their Chrome, once
-/// kleene's extension was installed for it.
+/// Where the web is searched: `KLEENE_SEARCH`, else `"search"` of the person's settings: `chrome`, `model` or `off`.
+/// A project's settings are not asked: what is searched for goes there. With none named it is their Chrome, once
+/// kleene's extension was installed for it, else the program of the agent's model (a server has no Chrome).
 pub fn search() -> Result<Option<Search>, String> {
     let own = [config_dir().join("settings.json")];
     let named = variable("SEARCH").filter(|s| !s.trim().is_empty()).or_else(|| named(&own, "search"));
@@ -215,13 +270,14 @@ pub fn search() -> Result<Option<Search>, String> {
 /// `extension`: whether kleene's extension was installed; none when the browser is turned off.
 fn search_by(named: Option<&str>, extension: Option<bool>) -> Result<Option<Search>, String> {
     let Some(named) = named.map(str::trim) else {
-        return Ok((extension == Some(true)).then_some(Search::Chrome));
+        return Ok(Some(if extension == Some(true) { Search::Chrome } else { Search::Model }));
     };
     match named {
         "off" => Ok(None),
+        "model" => Ok(Some(Search::Model)),
         "chrome" if extension.is_some() => Ok(Some(Search::Chrome)),
         "chrome" => Err("Web search is off: it is to go through Chrome, which KLEENE_NO_BROWSER=1 turns off.".into()),
-        _ => Err("Web search is off: `search` is `chrome` or `off`.".into()),
+        _ => Err("Web search is off: `search` is `chrome`, `model` or `off`.".into()),
     }
 }
 
@@ -630,16 +686,61 @@ mod tests {
     }
 
     #[test]
-    fn web_search_is_in_chrome_or_off() {
+    fn the_bounds_of_a_tool_result_are_the_settings_over_the_core_s_own() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (person, project) = (tmp.path().join("person.json"), tmp.path().join("project.json"));
+        let usual = kleene_core::budget::Budget::default();
+        let none = budget(std::slice::from_ref(&person), 50_000);
+        assert_eq!(
+            (none.context_tokens, none.result_lines, none.result_chars, none.shell_chars, none.mcp_chars),
+            (50_000, usual.result_lines, usual.result_chars, None, None),
+            "unset: as before"
+        );
+        std::fs::write(&person, r#"{"tool_output": {"shell_chars": 30000, "mcp_chars": 100000, "lines": 0}}"#).unwrap();
+        std::fs::write(&project, r#"{"tool_output": {"chars": 4000, "mcp_chars": "many"}}"#).unwrap();
+        let set = budget(&[person, project], 50_000);
+        assert_eq!(
+            (set.result_lines, set.result_chars, set.shell_chars, set.mcp_chars),
+            (usual.result_lines, 4000, Some(30_000), None),
+            "merged key by key; a key that is no number above 0 is unset"
+        );
+    }
+
+    #[test]
+    fn the_limits_of_a_run_are_the_environment_s_then_the_settings_and_a_wrong_one_is_an_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("settings.json");
+        let files = [file.clone()];
+        let none = |_: &str| None;
+        assert_eq!(limits_in(&files, &none), Ok((None, None)));
+        std::fs::write(&file, r#"{"max_turns": 40, "max_budget_usd": 2.5}"#).unwrap();
+        assert_eq!(limits_in(&files, &none), Ok((Some(40), Some(2.5))));
+        let set = |name: &str| (name == "MAX_TURNS").then(|| "7".to_string());
+        assert_eq!(limits_in(&files, &set), Ok((Some(7), Some(2.5))));
+        // (Taken for no limit, the run would cost what it was to be kept from.)
+        std::fs::write(&file, r#"{"max_turns": "many"}"#).unwrap();
+        assert!(limits_in(&files, &none).unwrap_err().contains("max_turns is a whole number"));
+        std::fs::write(&file, r#"{"max_budget_usd": 0}"#).unwrap();
+        assert!(limits_in(&files, &none).unwrap_err().contains("max_budget_usd is a number of dollars above 0"));
+        assert_eq!((max_turns(" 3 "), max_budget_usd("0.5")), (Ok(3), Ok(0.5)));
+        assert!(max_turns("0").is_err() && max_turns("1.5").is_err() && max_budget_usd("inf").is_err());
+    }
+
+    #[test]
+    fn web_search_is_in_chrome_by_the_model_s_program_or_off() {
         // (Chrome, when nothing is named and kleene's extension was installed; or by its name.)
         assert_eq!(search_by(None, Some(true)), Ok(Some(Search::Chrome)));
         assert_eq!(search_by(Some(" chrome "), Some(false)), Ok(Some(Search::Chrome)));
         assert_eq!(search_by(Some("off"), Some(true)), Ok(None));
-        assert_eq!((search_by(None, Some(false)), search_by(None, None)), (Ok(None), Ok(None)));
+        // (Without Chrome, no extension or the browser turned off, the program of the agent's model; or by its name.)
+        let model = Ok(Some(Search::Model));
+        assert_eq!((search_by(None, Some(false)), search_by(None, None)), (model.clone(), model.clone()));
+        assert_eq!((search_by(Some("model"), Some(true)), search_by(Some(" model "), None)), (model.clone(), model));
+        assert_eq!(search_by(Some("off"), None), Ok(None));
         assert!(search_by(Some("chrome"), None).unwrap_err().contains("KLEENE_NO_BROWSER"));
         // (The services of old are named no more: said, not taken for Chrome.)
         for gone in ["brave", "tavily", "http://127.0.0.1:8888"] {
-            assert!(search_by(Some(gone), Some(true)).unwrap_err().contains("`chrome` or `off`"), "{gone}");
+            assert!(search_by(Some(gone), Some(true)).unwrap_err().contains("`chrome`, `model` or `off`"), "{gone}");
         }
     }
 

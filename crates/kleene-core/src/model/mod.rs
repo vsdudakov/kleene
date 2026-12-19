@@ -96,6 +96,9 @@ pub struct Request<'a> {
     /// The answer in words must be JSON of this schema (its name, the schema):
     /// sent as `response_format`, so the endpoint decodes to it.
     pub schema: Option<(&'a str, &'a Value)>,
+    /// What the run may still spend, in dollars, where it has a budget ([`crate::limits`]): given to an agent that
+    /// keeps to one itself (Claude Code), which makes several model calls before it says what they cost.
+    pub left_usd: Option<f64>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -148,6 +151,12 @@ pub trait Model: Send + Sync {
     /// What `auto` is for the whole turn, where the model cannot change its effort between the turn's steps
     /// (Claude Code and Codex, one process a turn); none where each step has its own ([`Effort::at_step`]).
     fn turn_effort(&self) -> Option<Effort> {
+        None
+    }
+
+    /// Whether its calls say what they cost in dollars ([`Usage::cost_usd`]): Claude Code's do, Codex's and Cursor's
+    /// tell tokens only; none where it is the endpoint's to say or not (`usage.cost`, as `OpenRouter` does).
+    fn tells_cost(&self) -> Option<bool> {
         None
     }
 
@@ -258,7 +267,7 @@ impl ToolCall {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Usage {
     pub prompt: u64,
     pub completion: u64,
@@ -266,6 +275,9 @@ pub struct Usage {
     pub cached: Option<u64>,
     /// Counted by kleene, not told by the model's provider (an agent ended before it said its usage).
     pub estimated: bool,
+    /// What the call cost in dollars, as the model's provider says: Claude Code's `total_cost_usd` (told as its own
+    /// turn ends, for all the model calls of that turn), an endpoint's `usage.cost`. Never priced by kleene.
+    pub cost_usd: Option<f64>,
 }
 
 /// One model answer, put together from its stream.
@@ -275,12 +287,21 @@ pub struct Reply {
     pub reasoning: String,
     pub tool_calls: Vec<ToolCall>,
     pub usage: Option<Usage>,
-    /// Why it ended, as chat completions name it: `stop`, `tool_calls`, `length` ([`Reply::cut_off`]).
+    /// Why it ended, as chat completions name it: `stop`, `tool_calls`, `length` ([`Reply::cut_off`]); and `budget`
+    /// ([`Reply::out_of_budget`]).
     pub finish: Option<String>,
     pub interrupted: bool,
 }
 
+/// The finish of a reply that the model's own agent ended at the budget it was given ([`Request::left_usd`]).
+pub const OUT_OF_BUDGET: &str = "budget";
+
 impl Reply {
+    /// The model's agent stopped its work at the budget it was given, before an answer: this is no answer.
+    pub fn out_of_budget(&self) -> bool {
+        self.finish.as_deref() == Some(OUT_OF_BUDGET)
+    }
+
     /// It ended at the token limit, not where the model meant to. (`max_tokens`: an endpoint that passes on the
     /// word of Anthropic's API.)
     pub fn cut_off(&self) -> bool {

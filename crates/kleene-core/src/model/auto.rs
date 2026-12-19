@@ -209,6 +209,7 @@ impl Auto {
             max_tokens: 50,
             require_tool: false,
             schema: None,
+            left_usd: None,
         };
         // (The first of the weakest pool that has not refused lately; one that refuses now is left to rest, and
         // the next request is judged by another.)
@@ -228,6 +229,11 @@ impl Auto {
 impl Model for Auto {
     fn name(&self) -> &str {
         &self.name
+    }
+
+    /// (Its models are one agent's.)
+    fn tells_cost(&self) -> Option<bool> {
+        self.ladder.models.first().and_then(Model::tells_cost)
     }
 
     fn for_turn(&self, messages: &[Value], interrupt: &Interrupt) -> Option<ForTurn> {
@@ -486,6 +492,7 @@ echo '{{"type":"result","subtype":"success","is_error":false,"result":""}}'
             max_tokens: 100,
             require_tool: false,
             schema: None,
+            left_usd: None,
         };
         let model = auto.for_turn(&messages, &Interrupt::default()).unwrap().model;
         let reply = model.complete(&request, &Interrupt::default(), &mut |_| {});

@@ -304,7 +304,8 @@ holds yours for every project.
 ## Nobody at the screen
 
 `kleene run '<request>'` does one request and prints what it did (`--json`: each event a JSON line; `--then`:
-a further message after the turn ends). With nobody to ask, the agent does not stop to ask: it takes the reading
+a further message after the turn ends; `kleene run -` reads the request from stdin, so a long one, or one that is
+nobody else's to read, stays off the command line). With nobody to ask, the agent does not stop to ask: it takes the reading
 the words support and says it, and a step that needs your yes (a push your rules do not allow) is not done and
 is said as not done.
 
@@ -315,3 +316,50 @@ would. `{"type":"answer","id":3,"answer":{"type":"yes"}}` answers the question `
 `{"type":"flow","args":"resume <run> approved"}` goes on with a flow; `{"type":"stop_agent","agent":2}`,
 `{"type":"shutdown"}`. Once its input is closed, what is asked is answered `nobody`, and the run ends when no turn
 and no agent works.
+
+### Limits
+
+A run with nobody to stop it can be given two limits, as `claude -p --max-turns N --max-budget-usd X` has:
+
+```sh
+kleene run --json --max-turns 40 --max-budget-usd 2.50 'fix the failing test'
+```
+
+`--max-turns <N>` is the most model calls the work on one message may take. A model call is what Claude Code
+names a turn; kleene's own turn is the whole work on a message. The calls of the background agents count too,
+and so does the turn the main agent takes on an agent's report. Each message has `N` again: each `--then`, each
+`say` of `--commands`, each `/flow`. Before call `N+1` the turn stops: what the calls before it asked for has run.
+
+`--max-budget-usd <X>` is the most dollars the model calls of the whole run may cost, all its messages and
+background agents together. kleene prices nothing itself: it adds up what each call says it cost, and the call
+that passes the budget is the last.
+
+- Claude Code (`claude`, `claude:<model>`) says what its calls cost, at list prices, under a subscription too. It
+  says so as its own turn ends, so it is given what is left of the budget (its `--max-budget-usd`) and stops
+  itself after the model call that passes it.
+- Codex and Cursor tell tokens, not dollars: with them the run says at its start, in a `note`, that the budget
+  does not bound it. So it does with a model to fall back on, and with a background agent of another model.
+- An endpoint's model is counted where the endpoint says the cost of each call (`usage.cost`, as OpenRouter
+  does); the run says at its start that it may not.
+
+A turn that reaches a limit ends as `stopped`, the run ends there (no `--then` after it, no waiting for the
+background agents), and `kleene run` exits with 1:
+
+```json
+{"type":"turn_finished","result":{"turn":"…","status":"stopped","stop":"max_turns",
+ "reason":"the work on this message made 40 model calls, the most it may (max_turns)",
+ "answer":"","files_changed":["src/tax.rs"],
+ "stats":{"elapsed_ms":61200,"model_calls":40,"tool_calls":57,"tokens_sent":412000,"tokens_received":9100}}}
+```
+
+With the budget it is `"stop":"max_budget_usd"` and
+`"reason":"the run spent $2.5312 of its budget of $2.5 (max_budget_usd)"`. An answer that came whole from the
+call that passed the budget is still the answer: the turn is `done`, and the next message is the one that stops.
+
+Where the model says it, `stats` has `cost_usd`, the dollars the turn's model calls cost, and each `model_usage`
+event has the `cost_usd` of its call. Claude Code tells its cost for all the calls of its turn at once, with the
+last of them; a turn stopped before that (by `--max-turns`, or by you) has no `cost_usd`, though it cost.
+
+Both are also `KLEENE_MAX_TURNS` and `KLEENE_MAX_BUDGET_USD`, and `"max_turns"` and `"max_budget_usd"` in the
+[settings](configuration.md): the option first, then the variable, then the settings. They bound `kleene run`
+only: at the screen you stop the agent yourself.

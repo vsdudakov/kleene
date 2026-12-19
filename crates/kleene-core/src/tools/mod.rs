@@ -336,7 +336,7 @@ impl Toolbox {
         if outcome.ok {
             self.touched.keep(before);
         }
-        outcome.for_model = place.budget.clip(&outcome.for_model, "a narrower call");
+        outcome.for_model = place.budget.result(&spec.name, &outcome.for_model);
         if matches!(spec.effect, Effect::Change | Effect::Execute) {
             outcome.for_model.extend(conflict::unstaged(&place.root));
         }
@@ -386,8 +386,9 @@ impl Toolbox {
         Some(
             outcomes
                 .into_iter()
-                .map(|mut outcome| {
-                    outcome.for_model = place.budget.clip(&outcome.for_model, "a narrower call");
+                .zip(calls)
+                .map(|(mut outcome, (name, _))| {
+                    outcome.for_model = place.budget.result(name, &outcome.for_model);
                     outcome
                 })
                 .collect(),

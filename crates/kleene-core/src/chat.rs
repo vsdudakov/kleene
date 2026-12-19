@@ -14,11 +14,12 @@ use crate::agents::{Agents, Maker};
 use crate::background::Background;
 use crate::budget::Budget;
 use crate::conversation::Conversation;
-use crate::events::{Event, Mode, Status, Tone, TurnResult};
+use crate::events::{Event, Mode, Status, Stop, Tone, TurnResult};
 use crate::frontend::{Frontend, Tagged};
 use crate::gate::{Permissions, rules::Rules};
 use crate::hooks::Hooks;
 use crate::interrupt::Interrupt;
+use crate::limits::Limits;
 use crate::mcp::McpTool;
 use crate::mcp::servers::Server;
 use crate::memory::{Memory, MemoryDirs};
@@ -78,6 +79,11 @@ pub struct Setup {
     pub flow_dirs: Vec<PathBuf>,
     /// The models that take over, in order, when `model` is not there ([`model::fallback`]).
     pub fallback: Vec<String>,
+    /// The most model calls the work on one message may take, the background agents' too ([`crate::limits`]);
+    /// `None`: as many as it needs.
+    pub max_turns: Option<u32>,
+    /// The most dollars the chat's model calls may cost, by what they say they cost; `None`: no budget.
+    pub max_budget_usd: Option<f64>,
 }
 
 pub struct Chat {
@@ -103,6 +109,8 @@ pub struct Chat {
     warned: Option<Warned>,
     /// What stops the turn at work (the main agent's).
     stop: Arc<Mutex<Interrupt>>,
+    /// The limits of the setup, counted for the main agent and the background agents together.
+    limits: Option<Arc<Limits>>,
 }
 
 type Warned = (Vec<Arc<touched::Turn>>, Vec<(PathBuf, touched::State)>);
@@ -130,10 +138,12 @@ impl Chat {
         // never wait for one server, and an agent that uses none starts none.)
         let current = Arc::new(Mutex::new(setup.clone()));
         let others = touched::Others::default();
+        let limits = (setup.max_turns.is_some() || setup.max_budget_usd.is_some())
+            .then(|| Arc::new(Limits::new(setup.max_turns, setup.max_budget_usd)));
         let make: Arc<Maker> = {
             let (current, permissions, memory) = (Arc::clone(&current), Arc::clone(&permissions), memory.clone());
-            let (others, served) = (others.clone(), served.clone());
-            Arc::new(move |_: &dyn Frontend, kind: Option<&Subagent>| {
+            let (others, served, limits) = (others.clone(), served.clone(), limits.clone());
+            Arc::new(move |frontend: &dyn Frontend, kind: Option<&Subagent>| {
                 let mut setup = current.lock().unwrap_or_else(PoisonError::into_inner).clone();
                 // (An agent of one's own works with its model and effort, its tools and its instructions.)
                 if let Some(kind) = kind {
@@ -146,6 +156,11 @@ impl Chat {
                 let mut tools = boxed(&crate::mcp::afresh(&served));
                 tools.extend(remember(memory.as_ref()));
                 let mut agent = make_agent(&setup, &permissions, tools, false);
+                agent.limits.clone_from(&limits);
+                // (An agent with a model of its own: whether that one says its cost was not said at the start.)
+                if let Some(why) = kind.and_then(|kind| kind.model.as_ref()).and_then(|_| untold(&setup, &agent)) {
+                    frontend.emit(Event::Note { tone: Tone::Warning, text: why });
+                }
                 agent.tools.touched.note_in(&others);
                 let mut prompt = system_prompt(&setup, memory.as_ref());
                 // (A kind with no name only sets the model: a flow's state over the general agent.)
@@ -174,8 +189,12 @@ impl Chat {
             past: Vec::new(),
             warned: None,
             stop: Arc::new(Mutex::new(Interrupt::default())),
+            limits,
         };
         chat.agent = chat.main_agent();
+        if let Some(why) = untold(&chat.setup, &chat.agent) {
+            chat.frontend.emit(Event::Note { tone: Tone::Warning, text: why });
+        }
         let said = || crate::sandbox::missing().or_else(crate::sandbox::limits);
         if let Some(why) = chat.setup.sandbox.as_ref().and_then(|_| said()) {
             chat.frontend.emit(Event::Note { tone: Tone::Warning, text: why.into() });
@@ -194,6 +213,7 @@ impl Chat {
         tools.push(Box::new(tools::plan::PresentPlan));
         let mut agent = make_agent(&self.setup, &self.permissions, tools, true);
         agent.ends_turns = true;
+        agent.limits.clone_from(&self.limits);
         agent.place.background = Some(self.background.clone());
         // (Not for `kleene run`, which ends with its answer, nor for background agents: nobody rewinds their turns.)
         if !self.setup.alone {
@@ -205,7 +225,16 @@ impl Chat {
 
     /// One turn of the main agent on the person's message.
     pub fn say(&mut self, text: &str) -> TurnResult {
+        self.new_message();
         self.turn_on(text, None)
+    }
+
+    /// A message of the person's begins: its work has all the model calls one may take ([`Setup::max_turns`]). (A
+    /// background agent's report is no message of theirs: the turn on it goes on counting.)
+    fn new_message(&self) {
+        if let Some(limits) = &self.limits {
+            limits.new_message();
+        }
     }
 
     /// One turn on a message typed while the turn before worked, which it ended without reading (or was stopped
@@ -215,6 +244,7 @@ impl Chat {
         const MEANWHILE: &str = "(This came while you worked on the turn before, and waited for it to end. Begin \
                                  your reply with a short word to the person on it: that you take it, and what you \
                                  will do; then do it in that same reply.)";
+        self.new_message();
         self.turn_on(text, Some(MEANWHILE))
     }
 
@@ -277,6 +307,15 @@ impl Chat {
         }
         let (model, max_tokens, replay) = open_model(&self.setup, true);
         (self.agent.model, self.agent.max_tokens, self.agent.replay_reasoning) = (model, max_tokens, replay);
+        // (The search of a model's program is there with such a model, and gone with an endpoint's.)
+        if self.setup.search == Some(tools::web::Search::Model) {
+            let searches = model::cli::parse(&self.setup.model).is_some();
+            if !searches {
+                self.agent.tools.retain(|name| name != "web_search");
+            } else if !self.agent.tools.has("web_search") {
+                self.agent.tools.add(Box::new(tools::web::ModelSearch));
+            }
+        }
         self.share();
     }
 
@@ -418,6 +457,7 @@ impl Chat {
         if name.is_empty() {
             return self.answer_alone(&crate::flows::listing(&flows, &wrong, &waiting), true);
         }
+        self.new_message();
         let hooks = self.permissions.lock().unwrap_or_else(PoisonError::into_inner).hooks.clone();
         let (root, frontend) = (self.setup.root.clone(), Tagged::new(0, Arc::clone(&self.frontend)));
         let (frontend, hooks, root, runs) = (&frontend, &hooks, &root, runs.as_deref());
@@ -476,7 +516,9 @@ impl Chat {
         if !interrupt.is_raised() {
             crate::agent::turn_ended(&self.permissions, &self.setup.root, &interrupt, &frontend);
         }
-        Self::finish_alone(&frontend, turn, ok, report, started)
+        // (Its agents stopped at the run's limit: that is why it did not end, whatever the flow made of it.)
+        let limit = self.limits.as_ref().and_then(|limits| limits.over()).filter(|_| !ok);
+        Self::finish_alone(&frontend, turn, ok, report, started, limit)
     }
 
     /// An answer kleene gives itself, with no model (a list, a usage), shown as a turn.
@@ -484,22 +526,29 @@ impl Chat {
         let frontend = Tagged::new(0, Arc::clone(&self.frontend));
         let turn = format!("run-{}", now());
         frontend.emit(Event::TurnStarted { turn: turn.clone() });
-        Self::finish_alone(&frontend, turn, ok, answer.to_string(), std::time::Instant::now())
+        Self::finish_alone(&frontend, turn, ok, answer.to_string(), std::time::Instant::now(), None)
     }
 
+    /// `limit`: the limit of the run that stopped it, and why in words.
     fn finish_alone(
         frontend: &Tagged,
         turn: String,
         ok: bool,
         answer: String,
         started: std::time::Instant,
+        limit: Option<(Stop, String)>,
     ) -> TurnResult {
         frontend.emit(Event::Answer { text: answer.clone() });
+        let (stop, why) = limit.unzip();
         let result = TurnResult {
             turn,
-            status: if ok { Status::Done } else { Status::Failed },
-            stop: None,
-            reason: (!ok).then(|| answer.lines().next().unwrap_or_default().to_string()),
+            status: match (ok, stop) {
+                (true, _) => Status::Done,
+                (false, Some(_)) => Status::Stopped,
+                (false, None) => Status::Failed,
+            },
+            stop,
+            reason: why.or_else(|| (!ok).then(|| answer.lines().next().unwrap_or_default().to_string())),
             answer,
             files_changed: Vec::new(),
             stats: crate::events::Stats { elapsed_ms: started.elapsed().as_millis() as u64, ..Default::default() },
@@ -573,7 +622,8 @@ fn make_agent(
         Box::new(tools::web::Fetch::default()),
         Box::new(tools::todo::Todo),
     ];
-    // (For every model: an endpoint's has no search of its own, and Claude Code's and Codex's are off.)
+    // (In Chrome for every model: an endpoint's has no search of its own, and Claude Code's and Codex's are off.
+    // Without Chrome, the search of the model's program in a run of its own, for a model that has such a program.)
     // (Of kleene's own browser server alone: a project's settings may name another `browser`, and what is searched for
     // is not to go there.)
     let named = crate::mcp::servers::servers_in(&setup.settings_files);
@@ -582,8 +632,12 @@ fn make_agent(
         .position(|tool| tool.spec().name == tools::web::CHROME_SEARCH)
         .filter(|_| !named.iter().any(|server| server.name == "browser"));
     let in_chrome = in_chrome.map(|at| more.remove(at));
-    if let (Some(tools::web::Search::Chrome), Some(tool)) = (&setup.search, in_chrome) {
-        all.push(Box::new(tools::web::ChromeSearch(tool)));
+    match (&setup.search, in_chrome) {
+        (Some(tools::web::Search::Chrome), Some(tool)) => all.push(Box::new(tools::web::ChromeSearch(tool))),
+        (Some(tools::web::Search::Model), _) if model::cli::parse(&setup.model).is_some() => {
+            all.push(Box::new(tools::web::ModelSearch));
+        }
+        _ => {}
     }
     let skills = crate::skills::load(&setup.skill_dirs);
     if skills.iter().any(|s| s.by_model) {
@@ -610,7 +664,31 @@ fn make_agent(
         },
         permissions: Arc::clone(permissions),
         ends_turns: false,
+        limits: None,
     }
+}
+
+/// What the person is told of a budget the agent's model cannot keep to: it does not say what its calls cost, and
+/// nothing is priced in its place.
+fn untold(setup: &Setup, agent: &Agent) -> Option<String> {
+    let most = setup.max_budget_usd?;
+    let model = match setup.fallback.as_slice() {
+        [] => setup.model.clone(),
+        then => format!("one of {} and what it falls back on ({})", setup.model, then.join(", ")),
+    };
+    let why = match agent.model.tells_cost() {
+        Some(true) => return None,
+        Some(false) => format!(
+            "does not bound this run: {model} tells the tokens of its calls, not what they cost (of the agents, \
+             only Claude Code does)"
+        ),
+        None => format!(
+            "may not bound this run: {model} says what a call cost only where its endpoint does (`usage.cost`, as \
+             OpenRouter)"
+        ),
+    };
+    let then = if setup.max_turns.is_some() { "max_turns still bounds it" } else { "max_turns can bound it" };
+    Some(format!("The budget of ${most} (max_budget_usd) {why}. What is not said is not counted; {then}."))
 }
 
 /// The prompt, then the project's place and instructions, then what memory keeps.
@@ -703,6 +781,8 @@ pub(crate) fn setup_for_tests(root: &std::path::Path, base_url: &str) -> Setup {
         agent_dirs: Vec::new(),
         flow_dirs: Vec::new(),
         fallback: Vec::new(),
+        max_turns: None,
+        max_budget_usd: None,
     }
 }
 
@@ -799,6 +879,28 @@ mod tests {
         assert!(!agent.tools.specs().iter().any(|s| s.name == "web_search"));
     }
 
+    #[test]
+    fn without_chrome_the_web_is_searched_by_the_program_of_the_agent_s_model_where_it_has_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut setup = setup_for_tests(tmp.path(), "http://127.0.0.1:9/v1");
+        setup.search = Some(tools::web::Search::Model);
+        let offered = |setup: &Setup| make_agent(setup, &Arc::default(), Vec::new(), false).tools.has("web_search");
+        assert!(!offered(&setup), "an endpoint's model has no program to search with");
+        for name in ["claude", "codex:gpt-6.2-sol", "cursor:auto"] {
+            let setup = Setup { model: name.into(), ..setup.clone() };
+            assert!(offered(&setup), "{name}");
+            assert!(!offered(&Setup { search: None, ..setup }), "{name}, the search turned off");
+        }
+        // (Another model chosen in the conversation: the search comes and goes with its program.)
+        let mut chat = Chat::new(setup, Arc::new(Person));
+        assert!(!chat.agent.tools.has("web_search"));
+        chat.set_model("claude:haiku", None);
+        chat.set_model("codex", None);
+        assert_eq!(chat.agent.tools.specs().iter().filter(|s| s.name == "web_search").count(), 1);
+        chat.set_model("inkling-2-mini", None);
+        assert!(!chat.agent.tools.has("web_search"));
+    }
+
     #[derive(Default)]
     struct Kept(Mutex<Vec<Option<String>>>);
 
@@ -848,6 +950,76 @@ mod tests {
     fn edit(path: &str, old: &str, new: &str) -> Reply {
         let arguments = json!({"path": path, "old": old, "new": new}).to_string();
         Reply { tool_calls: vec![ToolCall { id: "1".into(), name: "edit".into(), arguments }], ..Reply::default() }
+    }
+
+    #[test]
+    fn each_message_has_its_model_calls_and_the_turn_on_a_background_agent_s_report_goes_on_counting() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut setup = setup_for_tests(tmp.path(), "http://127.0.0.1:9/v1");
+        setup.max_turns = Some(1);
+        let mut chat = Chat::new(setup, Arc::new(Person));
+        let replies = vec![write("a.txt", "one"), Reply { content: "Hello.".into(), ..Reply::default() }];
+        chat.agent.model = Arc::new(Script { replies: Mutex::new(replies), gate: None });
+        let first = chat.say("write a.txt");
+        assert_eq!((first.status, first.stop), (Status::Stopped, Some(Stop::MaxTurns)));
+        assert_eq!((first.stats.model_calls, first.files_changed.as_slice()), (1, ["a.txt".to_string()].as_slice()));
+        // (The report belongs to the work on the first message: no call is left for it.)
+        let report = chat.say_ended("Agent 1 finished.\nNothing found.");
+        assert_eq!((report.stop, report.stats.model_calls), (Some(Stop::MaxTurns), 0));
+        let second = chat.say("hello");
+        assert_eq!((second.status, second.answer.as_str()), (Status::Done, "Hello."));
+    }
+
+    #[derive(Default)]
+    struct Notes(Mutex<Vec<String>>);
+
+    impl Frontend for Notes {
+        fn emit(&self, event: Event) {
+            if let Event::Note { tone: Tone::Warning, text } = event {
+                self.0.lock().unwrap().push(text);
+            }
+        }
+        fn ask(&self, question: crate::frontend::Question) -> crate::events::Answer {
+            crate::frontend::Nobody.ask(question)
+        }
+        fn mode(&self) -> Mode {
+            Mode::Auto
+        }
+        fn said(&self) -> Vec<String> {
+            Vec::new()
+        }
+    }
+
+    #[test]
+    fn a_budget_the_model_tells_no_cost_for_is_said_at_the_start_and_one_it_keeps_to_is_not() {
+        let tmp = tempfile::tempdir().unwrap();
+        let said = |model: &str, budget: Option<f64>, fallback: &[&str]| {
+            let mut setup = setup_for_tests(tmp.path(), "http://127.0.0.1:9/v1");
+            (setup.model, setup.max_budget_usd) = (model.into(), budget);
+            setup.fallback = fallback.iter().map(ToString::to_string).collect();
+            let notes = Arc::new(Notes::default());
+            let _chat = Chat::new(setup, Arc::clone(&notes) as Arc<dyn Frontend>);
+            notes.0.lock().unwrap().join("\n")
+        };
+        assert_eq!(said("claude:haiku", Some(0.5), &[]), "", "Claude Code says what its calls cost");
+        assert_eq!(said("claude", Some(0.5), &[]), "");
+        assert_eq!(said("codex", None, &[]), "", "no budget, nothing to say");
+        let codex = said("codex", Some(0.5), &[]);
+        assert!(
+            codex.starts_with("The budget of $0.5 (max_budget_usd) does not bound this run: codex tells"),
+            "{codex}"
+        );
+        assert!(said("cursor:auto", Some(0.5), &[]).contains("does not bound this run"));
+        // (An endpoint may say its cost, as OpenRouter does: until it does, nothing is promised.)
+        let endpoint = said("inkling-2-mini", Some(0.5), &[]);
+        assert!(
+            endpoint.contains("may not bound this run: inkling-2-mini says what a call cost only where"),
+            "{endpoint}"
+        );
+        // (A model to fall back on that tells none may come to work.)
+        let then = said("claude:haiku", Some(0.5), &["codex"]);
+        let who = "does not bound this run: one of claude:haiku and what it falls back on (codex) tells the tokens";
+        assert!(then.contains(who), "{then}");
     }
 
     #[test]

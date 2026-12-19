@@ -52,6 +52,8 @@ impl Accumulator {
                 prompt: usage["prompt_tokens"].as_u64().unwrap_or(0),
                 completion: usage["completion_tokens"].as_u64().unwrap_or(0),
                 cached: usage["prompt_tokens_details"]["cached_tokens"].as_u64(),
+                // (Where the endpoint says it: OpenRouter's `cost`, the dollars charged for the call.)
+                cost_usd: usage["cost"].as_f64(),
             });
         }
         let Some(choice) = chunk["choices"].get(0) else { return out };
@@ -143,7 +145,7 @@ mod tests {
             "",
             r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"th\": \"a\"}"}}]},"finish_reason":"tool_calls"}]}"#,
             "",
-            r#"data: {"choices":[],"usage":{"prompt_tokens":23,"completion_tokens":5}}"#,
+            r#"data: {"choices":[],"usage":{"prompt_tokens":23,"completion_tokens":5,"cost":0.0125}}"#,
             "",
         ]);
         assert_eq!(reply.reasoning, "Think");
@@ -152,7 +154,9 @@ mod tests {
         assert_eq!(reply.tool_calls[0].name, "read");
         assert_eq!(reply.tool_calls[0].args()["path"], "a");
         assert_eq!(reply.finish.as_deref(), Some("tool_calls"));
-        assert_eq!(reply.usage, Some(Usage { estimated: false, prompt: 23, completion: 5, cached: None }));
+        // (The cost is the endpoint's own word, where it says one, as OpenRouter does.)
+        let usage = Usage { estimated: false, prompt: 23, completion: 5, cached: None, cost_usd: Some(0.0125) };
+        assert_eq!(reply.usage, Some(usage));
         let message = reply.message();
         assert_eq!(message["tool_calls"][0]["function"]["name"], "read");
         assert!(message.get("reasoning").is_none());

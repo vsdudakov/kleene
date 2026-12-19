@@ -63,6 +63,7 @@ mod tests {
             max_tokens: 50,
             require_tool: false,
             schema: None,
+            left_usd: None,
         };
         assert!(model.complete(&request, &Interrupt::default(), &mut |_| {}).is_ok());
         assert!(model.complete(&request, &Interrupt::default(), &mut |_| {}).is_err());

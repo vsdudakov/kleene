@@ -16,6 +16,12 @@ pub struct Budget {
     /// The most lines and characters one tool result shows.
     pub result_lines: usize,
     pub result_chars: usize,
+    /// The most characters of one command's output the model is shown: a longer one is kept whole in a file the
+    /// result names. None: it is cut as any result is.
+    pub shell_chars: Option<usize>,
+    /// The most characters of one answer of an MCP server's tool: a longer one is cut, saying so. None: it is cut
+    /// as any result is.
+    pub mcp_chars: Option<usize>,
     /// The system prompt's share for project instructions.
     pub instructions_chars: usize,
 }
@@ -27,6 +33,8 @@ impl Default for Budget {
             answer_tokens: 4_096,
             result_lines: 120,
             result_chars: 8_000,
+            shell_chars: None,
+            mcp_chars: None,
             instructions_chars: 6_000,
         }
     }
@@ -41,6 +49,27 @@ impl Budget {
     /// `text` cut to the result limits, saying what was left out and how to see it.
     pub fn clip(&self, text: &str, narrow_with: &str) -> String {
         clip(text, self.result_lines, self.result_chars, narrow_with)
+    }
+
+    /// The result of `tool` as the model is shown it: an MCP server's tool's (`server__tool`) cut to
+    /// [`Budget::mcp_chars`]; the shell's, when [`Budget::shell_chars`] is set, as the shell bounded it; any other
+    /// cut to the result limits.
+    pub fn result(&self, tool: &str, text: &str) -> String {
+        match self.mcp_chars {
+            Some(most) if tool.split_once("__").is_some_and(|(server, _)| !server.is_empty()) => {
+                let count = text.chars().count();
+                if count <= most {
+                    return text.to_string();
+                }
+                let head: String = text.chars().take(most).collect();
+                format!(
+                    "{head}\n… the answer cut at {most} of its {count} characters: ask the tool for less (a narrower \
+                     query, a page)"
+                )
+            }
+            _ if tool == "shell" && self.shell_chars.is_some() => text.to_string(),
+            _ => self.clip(text, "a narrower call"),
+        }
     }
 }
 
@@ -85,5 +114,29 @@ mod tests {
         assert_eq!(clip("a\nb\nc\nd", 2, 100, "a range"), "a\nb\n… 2 more lines, narrow with a range");
         assert_eq!(clip("aaaa\nbbbb", 9, 6, "x"), "aaaa\n… 1 more lines, narrow with x");
         assert!(clip(&"z".repeat(50), 9, 10, "x").starts_with("zzzzzzzzzz\n… output cut"));
+    }
+
+    #[test]
+    fn each_tool_s_result_is_cut_to_its_own_bound() {
+        let long = (1..=300).map(|n| n.to_string()).collect::<Vec<_>>().join("\n");
+        let usual = Budget::default();
+        let clipped = usual.clip(&long, "a narrower call");
+        for tool in ["read", "shell", "tracker__search"] {
+            assert_eq!(usual.result(tool, &long), clipped, "unset: {tool} as before");
+        }
+        let bounded = Budget { shell_chars: Some(50), mcp_chars: Some(100), ..Budget::default() };
+        assert_eq!(bounded.result("read", &long), clipped);
+        assert_eq!(bounded.result("shell", &long), long, "the shell bounds its own output");
+        let cut = bounded.result("tracker__search", &long);
+        assert!(cut.starts_with(&long[..100]), "{cut}");
+        assert!(
+            cut.ends_with(&format!(
+                "cut at 100 of its {} characters: ask the tool for less (a narrower query, a page)",
+                long.len()
+            )),
+            "{cut}"
+        );
+        assert_eq!(bounded.result("tracker__search", "short"), "short");
+        assert_eq!(bounded.result("__x", &long), clipped, "not a server's tool");
     }
 }

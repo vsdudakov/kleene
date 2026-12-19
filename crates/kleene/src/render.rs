@@ -300,7 +300,9 @@ fn stats_line(result: &TurnResult, options: Options) -> Line {
         return Line::styled(format!("✻ {seconds:.1}s{files}"), style::dim());
     }
     let calls = if s.model_calls == 1 { "1 model call".to_string() } else { format!("{} model calls", s.model_calls) };
-    Line::styled(format!("✻ {seconds:.1}s · {calls} · {} tokens sent", thousands(s.tokens_sent)), style::dim())
+    // (Where the model said what its calls cost.)
+    let cost = s.cost_usd.map(|usd| format!(" · ${usd:.4}")).unwrap_or_default();
+    Line::styled(format!("✻ {seconds:.1}s · {calls} · {} tokens sent{cost}", thousands(s.tokens_sent)), style::dim())
 }
 
 /// `4100` → `4.1K`.

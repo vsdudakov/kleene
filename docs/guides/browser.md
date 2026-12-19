@@ -105,3 +105,17 @@ key is needed. A page found twice is listed once, and the parameters that only t
 - A word that begins with `!` is searched for as it is, not taken by DuckDuckGo for a jump to another site.
 - With several profiles it is made in `browser_profile`, else in the first by name.
 - `"search": "off"` in your settings turns it off.
+
+### Without Chrome
+
+Where `kleene browser install` was not run, or `KLEENE_NO_BROWSER=1` turns the browser off (a server, `kleene run`
+in CI), `web_search` is made by the program of the agent's model, with that program's own web search: Claude Code
+(`claude`), Codex (`codex`) or Cursor's agent (`cursor`). Each search is one more run of the program, under the same
+sign-in and with the same model, with its web search alone turned on and none of your settings of it (as when it
+answers as a model); it answers with the titles, addresses and snippets, listed as the search in Chrome lists them.
+What to know of it:
+
+- It takes 10 to 30 seconds, and is counted by the program as any use of it. The snippets are written by its model
+  from what the search gave.
+- A model of an endpoint (`base_url`) has no such program: without Chrome its agent has no `web_search`.
+- `"search": "model"` chooses it where Chrome is there too; `"search": "chrome"` is Chrome alone.

@@ -61,8 +61,14 @@ impl Frontend for Printer {
     }
 }
 
+/// Whether nothing goes on after a turn that ended so: it failed, the person stopped it, or it reached a limit of
+/// the run (`--max-turns`, `--max-budget-usd`).
+fn ends(result: &TurnResult) -> bool {
+    result.status == Status::Failed || result.stop.is_some_and(|stop| stop == Stop::Cancelled || stop.is_limit())
+}
+
 /// Runs `messages` as turns of one chat, each after the one before ends; the last turn's result. A turn that
-/// failed or was stopped by the person ends the run: nobody would go on after it.
+/// failed, was stopped by the person or reached a limit of the run ends the run: nobody would go on after it.
 pub fn run(mut setup: Setup, messages: &[String], json: bool) -> io::Result<TurnResult> {
     // (A run with nobody at it: what it asks in its answer is never answered.)
     setup.alone = true;
@@ -76,18 +82,18 @@ pub fn run(mut setup: Setup, messages: &[String], json: bool) -> io::Result<Turn
                 Some(args) => chat.flow(args),
                 None => chat.say(message),
             };
-        let ends = result.status == Status::Failed || result.stop == Some(Stop::Cancelled);
+        let ended = ends(&result);
         last = Some(result);
-        if ends {
+        if ended {
             break;
         }
     }
     // (As in the terminal, what a background agent made of its work is read by the main agent, a turn of its own,
     // though it ended after the main agent's last answer.)
-    let mut done = last.as_ref().is_some_and(|r| r.status == Status::Failed || r.stop == Some(Stop::Cancelled));
+    let mut done = last.as_ref().is_some_and(ends);
     while !done && let Some(report) = chat.agents().next_report(std::time::Duration::from_mins(30), &|| false) {
         let result = chat.say_ended(&report);
-        done = result.status == Status::Failed || result.stop == Some(Stop::Cancelled);
+        done = ends(&result);
         last = Some(result);
     }
     chat.agents().stop_all();
@@ -159,7 +165,7 @@ pub fn talk(mut setup: Setup, messages: &[String]) -> io::Result<TurnResult> {
                     Event::TurnFinished { result } => {
                         turns = turns.saturating_sub(1);
                         // (As without --commands, a turn that failed or was stopped ends what was to follow it.)
-                        if result.status == Status::Failed || result.stop == Some(Stop::Cancelled) {
+                        if ends(result) {
                             queue.by_ref().for_each(drop);
                         } else if let Some(next) = queue.next() {
                             say(next);
@@ -202,5 +208,30 @@ fn asked_in(event: &Event) -> Option<u64> {
         Event::PermissionAsked { id, .. } | Event::QuestionAsked { id, .. } | Event::PlanAsked { id, .. } => Some(*id),
         Event::Agent { event, .. } => asked_in(event),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_turn_stopped_at_a_limit_of_the_run_ends_the_run_and_one_the_person_was_refused_in_does_not() {
+        let ended = |status, stop| {
+            ends(&TurnResult {
+                turn: "t".into(),
+                status,
+                stop,
+                reason: None,
+                answer: String::new(),
+                files_changed: Vec::new(),
+                stats: kleene_core::events::Stats::default(),
+            })
+        };
+        assert!(ended(Status::Stopped, Some(Stop::MaxTurns)) && ended(Status::Stopped, Some(Stop::MaxBudget)));
+        assert!(ended(Status::Failed, None) && ended(Status::Stopped, Some(Stop::Cancelled)));
+        // (A step that was refused, or an answer cut short: the messages after it are still sent.)
+        assert!(!ended(Status::Done, None) && !ended(Status::Stopped, Some(Stop::Refused)));
+        assert!(!ended(Status::Stopped, Some(Stop::CutOff)));
     }
 }

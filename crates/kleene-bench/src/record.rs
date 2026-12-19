@@ -91,7 +91,7 @@ impl Metrics {
         let mut m = Metrics::default();
         for e in events {
             match e {
-                Event::ModelUsage { ttft_ms, ms, prompt, cached, completion } => {
+                Event::ModelUsage { ttft_ms, ms, prompt, cached, completion, .. } => {
                     m.model_calls += 1;
                     m.prompt_tokens += prompt;
                     m.completion_tokens += completion;
@@ -160,11 +160,19 @@ mod tests {
 
     #[test]
     fn metrics_add_up_kleene_s_events() {
+        let usage = |ttft_ms, ms, prompt, cached, completion| Event::ModelUsage {
+            ttft_ms,
+            ms,
+            prompt,
+            cached,
+            completion,
+            cost_usd: None,
+        };
         let events = [
-            Event::ModelUsage { ttft_ms: 300, ms: 1000, prompt: 2000, cached: Some(1800), completion: 50 },
+            usage(300, 1000, 2000, Some(1800), 50),
             Event::ToolFinished { title: "Read(src/a.rs)".into(), ok: true, view: ToolView::Summary(String::new()) },
             Event::ToolFinished { title: "Read(src/b.rs)".into(), ok: true, view: ToolView::Summary(String::new()) },
-            Event::ModelUsage { ttft_ms: 500, ms: 2000, prompt: 2100, cached: None, completion: 70 },
+            usage(500, 2000, 2100, None, 70),
         ];
         let m = Metrics::from_events(&events);
         assert_eq!((m.model_calls, m.prompt_tokens, m.cached_tokens, m.model_ms), (2, 4100, 1800, 3000));

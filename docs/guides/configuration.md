@@ -35,14 +35,17 @@ variable, a variable over the files.
 | `hooks` | Your commands around the work. `before_tool` runs before a tool call: one that fails blocks the call, and its output says why. `after_edit` runs after kleene's file tools change a file: you and the model are shown what it says. `turn_end` runs after each of your turns that you did not stop. A hook sees `KLEENE_TOOL` (`Shell`, `Update`, …, or `turn_end`), around a call `KLEENE_TITLE` (the call as it is shown), after an edit `KLEENE_FILE`. Around a [flow](using.md#flows-of-your-own): `flow_start`, `step_start` (what it prints is added to the step's task; one that fails refuses the step), `step_end`, `flow_waits` and `flow_end`, which see `KLEENE_FLOW`, `KLEENE_RUN`, `KLEENE_STATE`, `KLEENE_INPUT`, `KLEENE_WORD` and `KLEENE_REPORT` | |
 | `mcp` | Servers whose tools the model gets: a program to start, or an address. `"publishes": ["send_message"]` names the server's tools that send something to people (a message, a comment, an email): as a push, no mode lets one run, only your rule that names it (`slack:send_message`) or your yes. A server marks such a tool itself with `_meta: {"kleene/publication": true}` in its `tools/list` | |
 | `mode` | The [permission mode](using.md#permission-modes) to start in: `"manual"`, `"acceptEdits"`, `"plan"` or `"auto"` (unset). `"ask"` is `"manual"` | `--permission-mode`, `--ask`, `--auto`, `KLEENE_MODE`, Shift+Tab |
+| `max_turns` | For `kleene run` only: the most model calls the work on one message may take, the background agents' too; then the turn stops and the run fails ([limits](using.md#limits)). No limit unless set | `--max-turns`, `KLEENE_MAX_TURNS` |
+| `max_budget_usd` | For `kleene run` only: the most dollars the run's model calls may cost, by what they say they cost; then the turn stops and the run fails ([limits](using.md#limits)). No budget unless set | `--max-budget-usd`, `KLEENE_MAX_BUDGET_USD` |
 | `models` | A model's profile, by its name (below) | |
 | `layout_switch` | `true`: a word typed in the wrong keyboard layout (`ghbdtn`) is turned into the right one («привет») as you finish it, as Punto Switcher does; Ctrl+_ takes it back. Off unless set; Ctrl+T turns a word by hand either way | `/layout-switch [on\|off]`, `KLEENE_LAYOUT_SWITCH=1` |
 | `voice` | `"human"` or `"system"`: who speaks and hears when the [voice](voice.md) is on. Human unless chosen | `/voice human\|system` |
 | `voice_language` | `"ru"`: the [voice](voice.md) hears and speaks Russian. English unless set; never guessed from the speech | `KLEENE_VOICE_LANGUAGE=ru` |
-| `search` | Where the agent searches the web: `chrome` ([your own](browser.md#searching-the-web)) or `off`. Without it: `chrome` once `kleene browser install` was run, else there is no `web_search`. Read from your settings only, never a project's | `KLEENE_SEARCH` |
+| `search` | Where the agent searches the web: `chrome` ([your own](browser.md#searching-the-web)), `model` (the program of the agent's model, with its own web search: Claude Code, Codex, Cursor's agent; [more](browser.md#without-chrome)) or `off`. Without it: `chrome` once `kleene browser install` was run, else `model` (with `KLEENE_NO_BROWSER=1` too); a model of an endpoint then has no `web_search`. Read from your settings only, never a project's | `KLEENE_SEARCH` |
 | `browser_profile` | The Chrome profile kleene works in when several are connected and none is named, by its name in kleene's extension. Read from your settings only, never a project's | `KLEENE_BROWSER_PROFILE` |
 | `voice_start` | The word that begins a spoken request; said again with "send", it is sent ([voice](voice.md#your-own-word)). `kleene` («клини») unless set | `KLEENE_VOICE_START` |
 | `voice_send`, `voice_cancel` | The word that sends a spoken request, and the one that clears it and ends the listening; a few spellings each, parted by commas. `start` («старт») and `cancel` («отмена») unless set | `KLEENE_VOICE_SEND`, `KLEENE_VOICE_CANCEL` |
+| `tool_output` | How much of one tool result the model is shown, in characters: `lines` and `chars` of any result (120 and 8,000 unless set; more is cut, saying so); `shell_chars` of a command's output, whose beginning and end are shown and the whole kept in a file of kleene's scratch folder that the result names; `mcp_chars` of an MCP server's tool's answer, cut at it, saying so. Without `shell_chars` or `mcp_chars`, those are cut as any result. `{"shell_chars": 30000, "mcp_chars": 100000}` | |
 | `update_check` | `false`: kleene does not ask, once a day, whether a newer version is out | `KLEENE_NO_UPDATE_CHECK=1` |
 
 A profile is for what a model's endpoint wants; an agent needs none.
@@ -109,6 +112,11 @@ varies; kleene does not silently replace a rejected level.
 ## Execution limits
 
 A turn has no limit of steps, of tokens or of time: it goes on until the agent
-answers or you stop it. `--context-tokens` (120,000 by default) is the model's
+answers or you stop it. A run with nobody at it can be given a limit of model
+calls and a budget: `kleene run --max-turns`, `--max-budget-usd`
+([limits](using.md#limits)). `--context-tokens` (120,000 by default) is the model's
 context per request. A shell command stops after its timeout (120 seconds unless
 the agent asks for more, at most 600); one sent to the background has none.
+One tool result shows the model what `tool_output` allows (above); past 80% of
+the context, the oldest results but the last four are dropped, each for a line
+that says so, until under 60%.
