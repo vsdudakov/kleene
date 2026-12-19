@@ -2,6 +2,15 @@
 
 What changed for someone who uses kleene. Versions follow [semantic versioning](https://semver.org/).
 
+## 1.0.27
+
+- **A closed sandbox for a server that runs kleene for other people**: `"sandbox"` in the person's settings (`true`,
+  or `{"read": [...], "write": [...], "network": bool}`; never a project's, so a repository cannot open it; a value
+  of another shape closes it with nothing named). `read` lets the commands read only the system's programs,
+  libraries and `/etc`, where they write and the folders named, and of the temp folder only kleene's own. On Linux
+  bwrap binds those alone, gives a `/tmp` of their own and namespaces of pid, ipc and uts, so no other process nor
+  its environment in `/proc` is seen; on macOS the profile denies reading but there.
+
 ## 1.0.26
 
 - **`kleene run` for a program that runs it for others**: `kleene run -` reads the request from stdin, so a long
