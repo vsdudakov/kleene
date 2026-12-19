@@ -2,6 +2,12 @@
 
 What changed for someone who uses kleene. Versions follow [semantic versioning](https://semver.org/).
 
+## 1.0.28
+
+- **Reasoning is shown in full** on the screen: a turn's "Thinking…" is no longer folded to "Thought for Ns", so an answer to a message sent while the turn works is seen at once. Ctrl+O and a click still fold it.
+- **A background command that ended** is answered in a line when nothing depends on it, and its output is said to be as of when it ran. Exit code 141 (a pipe closed by its reader, as `| head` does) is said not to be a failure.
+- **The architecture records are 0001–0011**: renumbered and cut to what holds now; links follow.
+
 ## 1.0.27
 
 - **A closed sandbox for a server that runs kleene for other people**: `"sandbox"` in the person's settings (`true`,

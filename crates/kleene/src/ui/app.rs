@@ -208,7 +208,7 @@ impl App {
             editor: Editor::default(),
             mode,
             effort,
-            reasoning: false,
+            reasoning: true,
             help: false,
             popup: Some(0),
             connection: None,
@@ -2347,6 +2347,8 @@ mod tests {
     fn the_first_reasoning_of_a_turn_is_shown_in_full_and_the_rest_as_the_person_chose() {
         let tmp = tempfile::tempdir().unwrap();
         let mut app = app(tmp.path());
+        assert!(app.reasoning, "all reasoning is in full unless the person collapsed it");
+        app.reasoning = false;
         let id = app.main;
         let thought = Event::Thought { text: "I take it on".into(), seconds: 2.0 };
         let turn = Event::TurnStarted { turn: "go".into() };
@@ -2370,7 +2372,7 @@ mod tests {
         assert!(app.here().busy.as_ref().unwrap().log_open);
         app.on_key(ctrl_o).unwrap();
         assert!(!app.here().busy.as_ref().unwrap().log_open);
-        assert!(!app.reasoning, "the log took the key");
+        assert!(app.reasoning, "the log took the key");
         app.click_target(Target::Log).unwrap();
         track(app.here(), &Event::ToolStarted { title: "Shell(make test)".into(), waits: false });
         let busy = app.here().busy.as_ref().unwrap();
