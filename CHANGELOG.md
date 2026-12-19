@@ -2,6 +2,27 @@
 
 What changed for someone who uses kleene. Versions follow [semantic versioning](https://semver.org/).
 
+## 1.0.25
+
+- **A flow can wait for a word from outside**: a state with no `task` keeps the run in `<sessions>/flows/<run>.json`
+  and stops; `/flow resume <run> <word> [what to add]` goes on with it from any kleene of the project. `on` at the
+  top of the file holds words every waiting state takes, and a word may lead `back`. Flows have the hooks
+  `flow_start`, `step_start`, `step_end`, `flow_waits`, `flow_end`, and a state may name its own `model`, `effort`
+  and `fallback`.
+- **Models to fall back on** (`fallback` in the settings, `KLEENE_FALLBACK`, an agent or a flow): when a model is not
+  there (limit hit, overloaded, signed out), the next takes the same call and you are told.
+- **`kleene run --commands`**: a program at the other end, with events as JSON lines out and commands (answers,
+  cancel, say, flow) as JSON lines in.
+- **An MCP tool that sends something to people is a publication** (`_meta` `kleene/publication`, or `publishes` in
+  the settings): in `auto` mode it needs your rule or your yes, as a push does.
+- **Long sessions with Claude Code keep their tools**: a restarted process no longer gets "No such tool", the
+  engine dropping old results no longer restarts the live process, and a session that waits on a call is never
+  evicted.
+- **Faster**: reads (`read`, `grep`, `glob`) of one reply run at once, with Claude Code too; in `claude:auto`, a short
+  reply that goes on with the work ("yes", "go on") keeps the work's level without asking the judge.
+- **`auto` mode keeps each question it asks** in `<sessions>/asks.jsonl` (what, why, your answer), and the first
+  reasoning of a turn is shown in full.
+
 ## 1.0.24
 
 - **A background agent or command that ends while you are not waiting for it wakes kleene**: it reads the report
