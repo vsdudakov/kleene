@@ -378,7 +378,7 @@ mod tests {
     #[test]
     fn the_keys_of_kleenes_model_do_not_reach_a_command() {
         let tmp = tempfile::tempdir().unwrap();
-        for sandbox in [None, Some(Sandbox { writable: vec![tmp.path().into()], network: false })] {
+        for sandbox in [None, Some(Sandbox { writable: vec![tmp.path().into()], network: false, readable: None })] {
             let cmd = Shell { sandbox, ..Shell::default() }.command("env", tmp.path());
             let removed: Vec<_> = cmd.get_envs().filter(|(_, value)| value.is_none()).map(|(name, _)| name).collect();
             for key in ["KLEENE_API_KEY", "OPENAI_API_KEY"] {

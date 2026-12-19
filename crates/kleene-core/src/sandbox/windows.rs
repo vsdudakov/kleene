@@ -83,7 +83,7 @@ pub fn works() -> std::result::Result<(), String> {
     let outside = tempfile::tempdir_in(home).map_err(|e| format!("no folder to try it in: {e}"))?;
     let (kept, made) = (outside.path().join("kept"), outside.path().join("made"));
     std::fs::write(&kept, "").map_err(|e| format!("no file to try it on: {e}"))?;
-    let nowhere = Sandbox { writable: Vec::new(), network: true };
+    let nowhere = Sandbox { writable: Vec::new(), network: true, readable: None };
     let mut cmd = shell(&nowhere, "echo no > made; echo no >> kept; echo ran", outside.path());
     let out = cmd.stdin(Stdio::null()).output().map_err(|e| format!("the command tried did not start: {e}"))?;
     if !out.stdout.starts_with(b"ran") {

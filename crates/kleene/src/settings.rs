@@ -113,6 +113,46 @@ pub fn max_budget_usd(said: &str) -> Result<f64, String> {
     usd.ok_or_else(|| format!("max_budget_usd is a number of dollars above 0: not `{said}`"))
 }
 
+/// The person's own settings files, not the project's: what a repository holds must not loosen what holds it.
+fn person_files(root: &Path) -> Vec<PathBuf> {
+    let project = root.join(".kleene/settings.json");
+    files(root).into_iter().filter(|file| *file != project).collect()
+}
+
+/// The sandbox of the commands: `--sandbox`, or `"sandbox"` of the person's settings — `true`, or
+/// `{"read": [...], "write": [...], "network": bool}`, where `read` closes it to the system, the places it writes
+/// and those named. A value of another shape closes it with nothing named: taken for none, the commands would run
+/// free where the person meant to hold them.
+fn sandbox(
+    said: Option<&serde_json::Value>,
+    choices: &Choices,
+    mut writable: Vec<PathBuf>,
+) -> Option<kleene_core::sandbox::Sandbox> {
+    use serde_json::Value;
+    fn canonical(paths: Vec<PathBuf>) -> Vec<PathBuf> {
+        paths.into_iter().map(|p| p.canonicalize().unwrap_or(p)).collect()
+    }
+    let paths = |value: Option<&Value>| -> Vec<PathBuf> {
+        let listed = value.and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str);
+        listed.map(PathBuf::from).collect()
+    };
+    let (on, readable, network) = match said {
+        None | Some(Value::Bool(false)) => (choices.sandbox, None, false),
+        Some(Value::Bool(true)) => (true, None, false),
+        Some(Value::Object(given)) => {
+            writable.extend(paths(given.get("write")));
+            let network = given.get("network").and_then(Value::as_bool).unwrap_or(false);
+            (true, given.contains_key("read").then(|| paths(given.get("read"))), network)
+        }
+        Some(_) => (true, Some(Vec::new()), false),
+    };
+    on.then(|| kleene_core::sandbox::Sandbox {
+        writable: canonical(writable),
+        network: choices.web || network,
+        readable: readable.map(canonical),
+    })
+}
+
 /// The chat's setup for the core: the model and the effort the person chose, for the main agent and every agent;
 /// the person's settings and the project's instructions; and kleene's own MCP servers, the artist's tools and
 /// the browser, started from this very program.
@@ -168,19 +208,17 @@ pub fn setup(choices: &Choices) -> kleene_core::chat::Setup {
             Some(&config_dir().join("AGENTS.md")),
         ),
         sessions_dir: Some(root.join(".kleene/sessions")),
-        sandbox: choices.sandbox.then(|| kleene_core::sandbox::Sandbox {
-            writable: [
+        sandbox: sandbox(
+            setting(&person_files(&root), "sandbox").as_ref(),
+            choices,
+            vec![
                 root.clone(),
                 home.join(".cargo"),
                 home.join(".npm"),
                 home.join("Library/Caches"),
                 home.join(".cache"),
-            ]
-            .into_iter()
-            .map(|p| p.canonicalize().unwrap_or(p))
-            .collect(),
-            network: choices.web,
-        }),
+            ],
+        ),
         servers,
         memory: Some(kleene_core::memory::MemoryDirs::new(&config_dir(), &root)),
         alone: false,
@@ -683,6 +721,51 @@ mod tests {
         for other in ["", "auto", "pt", "-l"] {
             assert_eq!(language(Some(other)), "en", "{other}");
         }
+    }
+
+    #[test]
+    fn the_sandbox_is_the_flag_or_the_person_s_setting_and_a_setting_of_another_shape_closes_it() {
+        let choices = |sandbox: bool, web: bool| Choices {
+            root: PathBuf::from("/work/p"),
+            model: None,
+            endpoint: None,
+            effort: Effort::Medium,
+            context_tokens: 0,
+            mode: Mode::default(),
+            sandbox,
+            web,
+        };
+        let usual = || vec![PathBuf::from("/work/p")];
+        let of = |said: Option<serde_json::Value>, on: bool, web: bool| {
+            super::sandbox(said.as_ref(), &choices(on, web), usual())
+        };
+        assert_eq!(of(None, false, false), None);
+        assert_eq!(of(Some(serde_json::json!(false)), false, false), None);
+        let open = of(None, true, true).unwrap();
+        assert_eq!((open.writable, open.network, open.readable), (usual(), true, None));
+        assert_eq!(of(Some(serde_json::json!(true)), false, false).unwrap().readable, None);
+        let closed = of(
+            Some(serde_json::json!({"read": ["/opt/tools"], "write": ["/runs/1/home"], "network": true})),
+            false,
+            false,
+        )
+        .unwrap();
+        assert_eq!(closed.writable, [PathBuf::from("/work/p"), PathBuf::from("/runs/1/home")]);
+        assert_eq!(closed.readable, Some(vec![PathBuf::from("/opt/tools")]));
+        assert!(closed.network);
+        let open_object = of(Some(serde_json::json!({"write": ["/x"]})), false, false).unwrap();
+        assert_eq!(open_object.readable, None, "no `read`: the whole disk is read");
+        let odd = of(Some(serde_json::json!("closed")), false, false).unwrap();
+        assert_eq!((odd.readable, odd.network), (Some(Vec::new()), false));
+    }
+
+    #[test]
+    fn the_sandbox_is_read_from_the_person_s_settings_not_the_project_s() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir(root.path().join(".kleene")).unwrap();
+        std::fs::write(root.path().join(".kleene/settings.json"), r#"{"sandbox": {"write": ["/"]}}"#).unwrap();
+        assert!(!person_files(root.path()).contains(&root.path().join(".kleene/settings.json")));
+        assert_eq!(setting(&person_files(root.path()), "sandbox").and_then(|s| s.get("write").cloned()), None);
     }
 
     #[test]

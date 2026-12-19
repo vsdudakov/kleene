@@ -110,6 +110,17 @@ With `--sandbox` the commands the model runs write only in the project, temp and
 you allow it: on macOS, and on Linux with `bwrap` (the package bubblewrap). Where it cannot work, kleene says at the
 start that nothing is isolated.
 
+### A closed sandbox
+
+They still read the whole disk. A server that runs kleene for other people closes it with `"sandbox": {"read": [...]}`
+in the settings (`KLEENE_SETTINGS`): the commands then read the system's programs, libraries and `/etc`, the project,
+the places they write (`write`) and the folders named in `read`, and nothing else, not your home; of the temp folder
+only kleene's own. On Linux they also run in namespaces of their own, so they see no process but theirs, nor another's
+environment in `/proc`. Name the home the commands work in among `write` (Git stops at a `~/.gitconfig` it may not
+read), and the toolchains outside the system's folders among `read`. kleene's own reading, editing and search keep to
+the project either way. The sandbox is taken from your settings, never a project's: a repository cannot open it. On
+Windows reading is not closed.
+
 On Windows it holds the making and changing of files alone, with [busybox](https://frippery.org/busybox/) on the path: commands run through
 its `sh`, as Git's does not start with the rights left to them. `scoop install busybox` installs it; its author's
 `busybox64u.exe`, taken first when it is there, also reads letters outside the system's own language.

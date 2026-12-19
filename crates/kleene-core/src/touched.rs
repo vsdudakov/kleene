@@ -1435,7 +1435,8 @@ mod tests {
         let out = outside.path().join("out");
         for (sandboxed, written) in [(false, true), (true, false)] {
             let (tmp, touched) = filtered(&format!("echo x > '{}'; cat", out.display()));
-            let sandbox = Sandbox { writable: vec![tmp.path().canonicalize().unwrap()], network: false };
+            let sandbox =
+                Sandbox { writable: vec![tmp.path().canonicalize().unwrap()], network: false, readable: None };
             touched.watch(tmp.path(), sandboxed.then_some(sandbox));
             undone(&turn(&touched, tmp.path(), "echo x > a.txt"));
             assert_eq!(fs::read(tmp.path().join("a.txt")).unwrap(), b"a", "sandboxed: {sandboxed}");

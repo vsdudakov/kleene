@@ -60,7 +60,7 @@ mod windows {
     }
 
     fn only(folder: &Path) -> Sandbox {
-        Sandbox { writable: vec![folder.to_path_buf()], network: true }
+        Sandbox { writable: vec![folder.to_path_buf()], network: true, readable: None }
     }
 
     fn ran(cmd: Command) -> Output {
