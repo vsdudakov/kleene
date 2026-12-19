@@ -64,6 +64,8 @@ struct AgentUi {
     last_task: String,
     /// The model's latest task list in the current run.
     tasks: Vec<(String, bool)>,
+    /// The turn's first reasoning was shown: it says what the agent took on and will do, and is shown in full.
+    thought_shown: bool,
 }
 
 const VOICE_AT_WORK: &str = "The voice is at work on your request: choose another once it is done.";
@@ -978,6 +980,19 @@ impl App {
         Options { reasoning: self.reasoning, interactive: true, folds: self.live.is_screen() }
     }
 
+    /// The options `e` of agent `id` is shown with: the first reasoning of a turn is in full whatever the person
+    /// chose, since it says what the agent took on and will do; the rest is as chosen.
+    fn options_for(&mut self, id: AgentId, e: &Event) -> Options {
+        let options = self.options();
+        if let Event::Thought { .. } = e
+            && let Some(ui) = self.ui.get_mut(&id)
+            && !std::mem::replace(&mut ui.thought_shown, true)
+        {
+            return Options { reasoning: true, ..options };
+        }
+        options
+    }
+
     fn on_core(&mut self, id: AgentId, e: &Event) -> Result<()> {
         track(self.ui.entry(id).or_default(), e);
         if matches!(e, Event::TurnFinished { .. }) {
@@ -1034,7 +1049,8 @@ impl App {
             }
         }
         // (What is shown in short, a click opens in full.)
-        let mut lines = render::event(e, self.options());
+        let options = self.options_for(id, e);
+        let mut lines = render::event(e, options);
         // (The task list leaves the screen with the turn that finished it: how far it came stays in the conversation.)
         if matches!(e, Event::TurnFinished { .. })
             && let Some(tasks) = self.ui.get(&id).map(|u| &u.tasks).filter(|tasks| !tasks.is_empty())
@@ -1042,7 +1058,7 @@ impl App {
             let done = tasks.iter().filter(|(_, done)| *done).count();
             lines.insert(0, Line::styled(format!("☑ Tasks {done}/{}", tasks.len()), style::dim()));
         }
-        let full = render::unfolded(e, self.options()).filter(|_| !lines.is_empty());
+        let full = render::unfolded(e, options).filter(|_| !lines.is_empty());
         if id == self.view {
             self.print(&lines)?;
         } else {
@@ -1443,13 +1459,23 @@ impl App {
         }
         let main = id == self.main;
         let mut folds = Vec::new();
+        let mut thought_shown = false;
         for e in self.agents.transcript(id).to_vec() {
             // (The person's own messages are not in the main agent's transcript, but those that waited are.)
             if main && matches!(e, Event::Heard { .. }) {
                 continue;
             }
-            let shown = render::event(&e, self.options());
-            if let Some(full) = render::unfolded(&e, self.options()).filter(|_| !shown.is_empty()) {
+            if matches!(e, Event::TurnStarted { .. }) {
+                thought_shown = false;
+            }
+            let options = match e {
+                Event::Thought { .. } if !std::mem::replace(&mut thought_shown, true) => {
+                    Options { reasoning: true, ..self.options() }
+                }
+                _ => self.options(),
+            };
+            let shown = render::event(&e, options);
+            if let Some(full) = render::unfolded(&e, options).filter(|_| !shown.is_empty()) {
                 folds.push((lines.len(), shown.len(), full));
             }
             lines.extend(shown);
@@ -2038,6 +2064,7 @@ fn track(ui: &mut AgentUi, e: &Event) {
     match e {
         Event::TurnStarted { .. } => {
             ui.tasks.clear();
+            ui.thought_shown = false;
             ui.busy.get_or_insert_with(Busy::new);
         }
         Event::ModelStarted { effort, model } => {
@@ -2293,6 +2320,21 @@ mod tests {
         assert!(app.tray_focus.is_none());
         app.on_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL)).unwrap();
         assert!(app.quit);
+    }
+
+    #[test]
+    fn the_first_reasoning_of_a_turn_is_shown_in_full_and_the_rest_as_the_person_chose() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = app(tmp.path());
+        let id = app.main;
+        let thought = Event::Thought { text: "I take it on".into(), seconds: 2.0 };
+        let turn = Event::TurnStarted { turn: "go".into() };
+        track(app.ui.entry(id).or_default(), &turn);
+        assert!(app.options_for(id, &thought).reasoning, "the first is in full");
+        assert!(!app.options_for(id, &thought).reasoning, "the next is short");
+        assert!(!app.options_for(id, &turn).reasoning);
+        track(app.ui.entry(id).or_default(), &turn);
+        assert!(app.options_for(id, &thought).reasoning, "a new turn has a first again");
     }
 
     #[test]

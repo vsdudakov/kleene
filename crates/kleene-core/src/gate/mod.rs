@@ -49,6 +49,8 @@ pub struct Permissions {
     commands: BTreeSet<String>,
     /// A change answered "always": every change goes ahead.
     changes: bool,
+    /// Where each question to the person is kept with its answer (`asks.jsonl`), to see which were needless.
+    pub asks: Option<PathBuf>,
 }
 
 impl Permissions {
@@ -244,6 +246,34 @@ impl<'a> TurnGate<'a> {
         }
     }
 
+    /// Adds a line to the file of questions: what was asked, why auto mode asked, and what the person answered.
+    fn keep_ask(&self, spec: &Spec, title: &str, command: &str, danger: Option<&str>, answer: &Answer) {
+        let Some(file) = self.permissions.lock().unwrap_or_else(PoisonError::into_inner).asks.clone() else { return };
+        let said = match answer {
+            Answer::Yes => "yes",
+            Answer::Always => "always",
+            Answer::AlwaysKind => "always_kind",
+            Answer::Nobody => "nobody",
+            Answer::No { .. } => "no",
+        };
+        let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let line = serde_json::json!({
+            "at": at,
+            "tool": spec.label,
+            "title": title,
+            "command": command,
+            "why": danger,
+            "answer": said,
+        });
+        if let Some(dir) = file.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let opened = std::fs::OpenOptions::new().create(true).append(true).open(file);
+        if let Ok(mut opened) = opened {
+            let _ = std::io::Write::write_all(&mut opened, format!("{line}\n").as_bytes());
+        }
+    }
+
     /// `danger`: why auto mode asks.
     fn ask(
         &mut self,
@@ -285,6 +315,7 @@ impl<'a> TurnGate<'a> {
                 named.map(|pattern| format!("`{pattern}`")).collect::<Vec<_>>().join(", ")
             }),
         });
+        self.keep_ask(spec, title, command, danger, &answer);
         match answer {
             Answer::Yes => Admission::Allow,
             Answer::AlwaysKind => {
@@ -425,6 +456,21 @@ mod tests {
         assert_eq!(who.asked.lock().unwrap().len(), 1, "the same tool is not asked again");
         assert_eq!(gate.admit(&tool("bank:pay"), "bank:pay", &json!({})), Admission::Allow);
         assert_eq!(who.asked.lock().unwrap().len(), 2, "another tool is asked of its own");
+    }
+
+    #[test]
+    fn each_question_to_the_person_is_kept_with_why_it_was_asked_and_the_answer() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("sessions").join("asks.jsonl");
+        let (permissions, who) = (rules(&[], &[]), person(Mode::Auto, Answer::No { say: None }));
+        permissions.lock().unwrap().asks = Some(file.clone());
+        let mut gate = TurnGate::new(&permissions, &who, ".".into(), Interrupt::default());
+        let _ = admit(&mut gate, "git reset --hard HEAD~1");
+        let kept: Value =
+            serde_json::from_str(std::fs::read_to_string(&file).unwrap().lines().next().unwrap()).unwrap();
+        assert_eq!(kept["command"], "git reset --hard HEAD~1");
+        assert_eq!(kept["answer"], "no");
+        assert_eq!(kept["why"], "it throws away changes that are not committed");
     }
 
     #[test]

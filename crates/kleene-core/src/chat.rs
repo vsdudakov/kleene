@@ -120,7 +120,9 @@ impl Chat {
     pub fn new(setup: Setup, frontend: Arc<dyn Frontend>) -> Chat {
         let rules = Rules::load(&setup.settings_files);
         let hooks = Hooks::load(&setup.settings_files);
-        let permissions = Arc::new(Mutex::new(Permissions::new(rules, hooks)));
+        let mut asked = Permissions::new(rules, hooks);
+        asked.asks = setup.sessions_dir.as_ref().map(|dir| dir.join("asks.jsonl"));
+        let permissions = Arc::new(Mutex::new(asked));
         let memory = setup.memory.clone().map(Memory::new);
         let served = connect(&setup, frontend.as_ref());
         // (The setup as it is now: a background agent works with the model and the effort chosen last. It has
