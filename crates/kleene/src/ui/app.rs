@@ -100,6 +100,8 @@ pub struct App {
     /// The task list above the input shows every item, not how far it is alone.
     tasks_open: bool,
     exit_armed: Option<Instant>,
+    /// ↑ asked for the message that waits to come back, and the answer has not come: nothing was stopped for it.
+    asked_back: bool,
     /// Ctrl+X was the last key: the next one may end the chord.
     chord: bool,
     tick: usize,
@@ -216,6 +218,7 @@ impl App {
             flash_warns: false,
             tasks_open: false,
             exit_armed: None,
+            asked_back: false,
             chord: false,
             tick: 0,
             quit: false,
@@ -1029,7 +1032,13 @@ impl App {
             let unread = std::mem::take(&mut self.ui.entry(id).or_default().unread);
             // (As they were typed: what kleene adds to a dictated one is not the person's.)
             let typed: Vec<String> = unread.into_iter().map(|q| if q.dictated { q.display } else { q.text }).collect();
-            self.take_back(&if typed.is_empty() { text.clone() } else { typed.join("\n\n") });
+            // (Taken back with ↑, the turn works on: only a stop says it stopped.)
+            let stopped = !(id == self.main && std::mem::take(&mut self.asked_back));
+            self.take_back(&if typed.is_empty() { text.clone() } else { typed.join("\n\n") }, stopped);
+        }
+        // (Read before ↑ reached it, or the turn ended: nothing comes back for that ↑ any more.)
+        if id == self.main && matches!(e, Event::Heard { .. } | Event::TurnFinished { .. }) {
+            self.asked_back = false;
         }
         if let Event::Heard { text } = e {
             return self.heard(id, text);
@@ -1371,6 +1380,7 @@ impl App {
             }
             // (One the model has not read yet is taken back too: it comes as `Event::Unsent`.)
             KeyCode::Up if self.editor.is_empty() && self.view == self.main && !self.here().unread.is_empty() => {
+                self.asked_back = true;
                 self.agents.send(Command::TakeBack);
             }
             KeyCode::Up => self.editor.up(),
@@ -1565,14 +1575,19 @@ impl App {
         }
     }
 
-    /// Puts a message that was not sent back in the input, before what is typed there.
-    fn take_back(&mut self, text: &str) {
+    /// Puts a message that was not sent back in the input, before what is typed there; `stopped`: the turn was
+    /// stopped, and it was not only the message taken back while the turn works on.
+    fn take_back(&mut self, text: &str, stopped: bool) {
         let draft = self.editor.take();
         self.editor.set(text);
         if !draft.trim().is_empty() {
             self.editor.insert(&format!("\n{draft}"));
         }
-        self.flash("Stopped. The message that waited is back in the input: ⏎ sends it");
+        self.flash(if stopped {
+            "Stopped. The message that waited is back in the input: ⏎ sends it"
+        } else {
+            "The message that waited is back in the input, and the turn works on: ⏎ sends it again"
+        });
     }
 
     /// Whether the agent in view works, or a `!` command runs: what Esc and Ctrl+C stop.
@@ -1587,7 +1602,7 @@ impl App {
         self.agents.cancel(self.view);
         let waited: Vec<String> = self.here().queued.drain(..).map(|q| q.text).collect();
         if !waited.is_empty() {
-            self.take_back(&waited.join("\n\n"));
+            self.take_back(&waited.join("\n\n"), true);
         }
     }
 
@@ -2408,6 +2423,33 @@ mod tests {
         app.on_core(app.main, &Event::Unsent { text: sent }).unwrap();
         assert!(app.view().unread.is_empty());
         assert_eq!(app.editor.text(), "and the docs");
+        assert!(app.flash.as_ref().is_some_and(|(f, _)| f.starts_with("Stopped.")));
+    }
+
+    #[test]
+    fn a_message_taken_back_with_up_is_not_said_to_have_stopped_the_turn() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = app(tmp.path());
+        app.here().busy = Some(Busy::new());
+        app.editor.insert("and the tests");
+        app.on_enter().unwrap();
+        app.on_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE)).unwrap();
+        app.on_core(app.main, &Event::Unsent { text: "and the tests".into() }).unwrap();
+        assert_eq!(app.editor.text(), "and the tests");
+        assert!(app.here().busy.is_some(), "the turn works on");
+        assert!(app.flash.as_ref().is_some_and(|(f, _)| !f.starts_with("Stopped")), "{:?}", app.flash);
+        // (The next one comes back because the turn was stopped: said so.)
+        app.on_enter().unwrap();
+        app.on_core(app.main, &Event::Unsent { text: "and the tests".into() }).unwrap();
+        assert!(app.flash.as_ref().is_some_and(|(f, _)| f.starts_with("Stopped.")));
+        // (Read before ↑ reached it: the ↑ is forgotten, and a stop after it is a stop.)
+        app.on_enter().unwrap();
+        app.on_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE)).unwrap();
+        app.on_core(app.main, &Event::Heard { text: "and the tests".into() }).unwrap();
+        app.editor.insert("one more");
+        app.on_enter().unwrap();
+        app.on_core(app.main, &Event::Unsent { text: "one more".into() }).unwrap();
+        assert!(app.flash.as_ref().is_some_and(|(f, _)| f.starts_with("Stopped.")));
     }
 
     #[test]
