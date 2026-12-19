@@ -270,8 +270,9 @@ fn text_of(content: &Value) -> String {
 
 /// The system prompt and the conversation as the agent is given it: one
 /// piece a message, so a conversation that grew by a message begins with the
-/// same pieces (what the agent's provider caches).
-fn transcript(request: &Request<'_>) -> (String, Vec<String>, Vec<Vec<std::path::PathBuf>>) {
+/// same pieces (what the agent's provider caches). A call is written with the name the agent calls the tool by
+/// (`prefix` and the tool's: Claude Code's `mcp__kleene__read`), so that it copies what it sees and calls it right.
+fn transcript(request: &Request<'_>, prefix: &str) -> (String, Vec<String>, Vec<Vec<std::path::PathBuf>>) {
     let mut system = String::new();
     let mut rest = request.messages;
     while let Some(first) = rest.first().filter(|m| m["role"] == "system") {
@@ -293,7 +294,7 @@ fn transcript(request: &Request<'_>) -> (String, Vec<String>, Vec<Vec<std::path:
                 for call in message["tool_calls"].as_array().into_iter().flatten() {
                     let f = &call["function"];
                     piece.push_str(&format!(
-                        "\n<tool_call id=\"{}\" name=\"{}\">{}</tool_call>",
+                        "\n<tool_call id=\"{}\" name=\"{prefix}{}\">{}</tool_call>",
                         call["id"].as_str().unwrap_or_default(),
                         f["name"].as_str().unwrap_or_default(),
                         f["arguments"].as_str().map_or_else(|| f["arguments"].to_string(), String::from)
@@ -515,7 +516,7 @@ impl Model for CliModel {
         if request.schema.is_none() && !tools.is_empty() && !self.one_shot {
             return self.complete_live(request, tools, interrupt, on);
         }
-        let (system, pieces, pictures) = transcript(request);
+        let (system, pieces, pictures) = transcript(request, self.cli.live().prefix());
         let offered = if tools.is_empty() { None } else { Some(stub::serve(tools).map_err(local)?) };
         let dir = nowhere().map_err(local)?;
         if let (Cli::Codex, Some((_, schema))) = (self.cli, request.schema) {

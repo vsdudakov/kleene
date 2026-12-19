@@ -40,6 +40,11 @@ pub(super) trait Live: Sync {
     /// someone to approve them, as it does headless.)
     fn prepare(&self, cmd: &mut Command, dir: &Path, port: u16) -> std::io::Result<()>;
 
+    /// What its name for a tool of kleene's has before the tool's own, written so in the transcript's calls.
+    fn prefix(&self) -> &'static str {
+        ""
+    }
+
     /// The conversation as it is given at its start.
     fn input(&self, system: &str, tools: &Value, pieces: &[String], pictures: &[Vec<PathBuf>]) -> String;
 
@@ -103,6 +108,10 @@ impl Live for ClaudeCode {
         cmd.args(["--allowedTools", &format!("mcp__{SERVER}")]);
         cmd.env("MCP_TOOL_TIMEOUT", "86400000");
         Ok(())
+    }
+
+    fn prefix(&self) -> &'static str {
+        CLAUDE_PREFIX
     }
 
     fn input(&self, _: &str, _: &Value, pieces: &[String], pictures: &[Vec<PathBuf>]) -> String {
@@ -281,11 +290,16 @@ fn key(messages: &[Value]) -> u64 {
     std::hash::Hasher::finish(&hash)
 }
 
-/// These messages, to the letter.
+/// These messages, to the letter, but for what a tool returned: the engine drops old results to save context
+/// ([`crate::conversation`]), and a process that has the whole of one goes on all the same.
 fn seen(messages: &[Value]) -> u64 {
     let mut hash = std::collections::hash_map::DefaultHasher::new();
     for message in messages {
-        std::hash::Hash::hash(&message.to_string(), &mut hash);
+        if message["role"] == "tool" {
+            std::hash::Hash::hash(&("tool", message["tool_call_id"].as_str()), &mut hash);
+        } else {
+            std::hash::Hash::hash(&message.to_string(), &mut hash);
+        }
     }
     std::hash::Hasher::finish(&hash)
 }
@@ -352,7 +366,7 @@ impl Session {
             return None;
         }
         // (The pieces are the messages after the system prompt's, and then what the step asks of the reply.)
-        let (_, pieces, pictures) = super::transcript(request);
+        let (_, pieces, pictures) = super::transcript(request, self.agent.prefix());
         let before = messages.iter().take_while(|m| m["role"] == "system").count();
         let from = (ended.messages + 1).checked_sub(before)?;
         self.agent.further(pieces.get(from..)?, pictures.get(from..)?)
@@ -429,8 +443,11 @@ impl CliModel {
         if (waits || session.ended.is_some())
             && let Ok(mut sessions) = self.sessions.0.lock()
         {
+            // (The oldest that waits on no call is let go: one that holds a call has an agent at work on it, and
+            // letting it go ends that agent's turn with its call unrun. With none to let go the limit is passed.)
             if sessions.len() >= MOST
-                && let Some(oldest) = sessions.iter().min_by_key(|(_, s)| s.used).map(|(k, _)| *k)
+                && let Some(oldest) =
+                    sessions.iter().filter(|(_, s)| s.pending.is_empty()).min_by_key(|(_, s)| s.used).map(|(k, _)| *k)
             {
                 sessions.remove(&oldest);
             }
@@ -447,7 +464,7 @@ impl CliModel {
         instruction: String,
     ) -> Result<Session, ModelError> {
         let local = |e: std::io::Error| ModelError::Server(format!("cannot prepare the call: {e}"));
-        let (system, pieces, pictures) = super::transcript(request);
+        let (system, pieces, pictures) = super::transcript(request, self.cli.live().prefix());
         let system = system.replace(super::PROTOCOL, PROTOCOL);
         let agent = self.cli.live();
         let (stub, calls) = stub::serve_held(tools, agent.patience(), agent.sees_pictures()).map_err(local)?;
@@ -712,5 +729,30 @@ impl ClaudeTurn {
             cached: Some(ended.1 + open.1),
             estimated: false,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_result_the_engine_dropped_does_not_make_the_conversation_another() {
+        let before = [
+            json!({"role": "user", "content": "go"}),
+            json!({"role": "tool", "tool_call_id": "c1", "content": "a long result"}),
+        ];
+        let after = [
+            json!({"role": "user", "content": "go"}),
+            json!({"role": "tool", "tool_call_id": "c1", "content": "(dropped)"}),
+        ];
+        let other = [
+            json!({"role": "user", "content": "go"}),
+            json!({"role": "tool", "tool_call_id": "c2", "content": "a long result"}),
+        ];
+        assert_eq!(seen(&before), seen(&after));
+        assert_ne!(seen(&before), seen(&other));
+        assert_ne!(seen(&before), seen(&[json!({"role": "user", "content": "stop"}), before[1].clone()]));
     }
 }

@@ -59,7 +59,9 @@ fn the_conversation_goes_as_a_transcript_a_piece_a_message() {
         json!({"role": "tool", "tool_call_id": "c1", "content": "def tax(): ..."}),
     ];
     let tools = tools();
-    let (system, pieces, _) = transcript(&Request { require_tool: true, ..request(&messages, &tools) });
+    let (system, pieces, _) = transcript(&Request { require_tool: true, ..request(&messages, &tools) }, "");
+    let (_, claude, _) = transcript(&request(&messages, &tools), "mcp__kleene__");
+    assert!(claude[1].contains("name=\"mcp__kleene__read\""), "Claude Code is shown the name it calls");
     assert!(system.starts_with("You fix code.") && system.contains("MCP server `kleene`"));
     assert_eq!(pieces[0], "<user>\nFix the tax.\n</user>");
     assert_eq!(
@@ -670,7 +672,7 @@ fn a_conversation_that_is_not_the_one_claude_s_session_saw_is_given_whole_to_a_n
     let tools = tools();
     let said = |content: &str| json!({"role": "user", "content": content});
     let changes: [(&str, Change); 5] = [
-        ("an earlier message changed (rewound, shortened)", |m| m[3]["content"] = json!("fn other() {}")),
+        ("an earlier message changed (rewound, shortened)", |m| m[3]["tool_call_id"] = json!("other")),
         ("another answer than the one it gave", |m| m[4]["content"] = json!("Something else.")),
         ("nothing new said", |m| {
             m.pop();
@@ -689,6 +691,14 @@ fn a_conversation_that_is_not_the_one_claude_s_session_saw_is_given_whole_to_a_n
         assert_eq!(starts, 2, "{why}");
         assert!(!tmp.path().join("further").exists(), "{why}");
     }
+    // (An old result the engine dropped to save context is not a change: the process has it whole.)
+    let tmp = tempfile::tempdir().unwrap();
+    let model = CliModel::new("claude:haiku").unwrap().with_program(claude_in_session(tmp.path()));
+    let mut messages = turn_of_claude(&model, &tools);
+    messages.push(said("and b.rs?"));
+    messages[3]["content"] = json!("(an earlier result, dropped to save context: call the tool again if you need it)");
+    let _ = ask(&model, &request(&messages, &tools));
+    assert_eq!(std::fs::read_to_string(tmp.path().join("starts")).unwrap().lines().count(), 1);
     // (Another effort is another process too: it is an option of its start.)
     let tmp = tempfile::tempdir().unwrap();
     let model = CliModel::new("claude:haiku").unwrap().with_program(claude_in_session(tmp.path()));
