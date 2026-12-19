@@ -2,12 +2,23 @@
 
 What changed for someone who uses kleene. Versions follow [semantic versioning](https://semver.org/).
 
-## Unreleased
+## 1.0.26
+
+- **`kleene run` for a program that runs it for others**: `kleene run -` reads the request from stdin, so a long
+  one, or one nobody else is to read, stays off the command line. `--max-turns` (`KLEENE_MAX_TURNS`, `max_turns`)
+  bounds the model calls of the work on one message, background agents' included; `--max-budget-usd`
+  (`KLEENE_MAX_BUDGET_USD`, `max_budget_usd`) bounds the dollars of the whole run where the model says what a call
+  cost (Claude Code, an endpoint's `usage.cost`). Each stops the turn with its own stop and exit 1.
+- **`tool_output` in the settings** bounds what a tool hands the model: `shell_chars` keeps a longer command output
+  whole in a file it names and shows its beginning and end, `mcp_chars` cuts a longer MCP answer and says so. Unset,
+  nothing changes.
 
 - **The agent searches the web without Chrome** (a server, `KLEENE_NO_BROWSER=1`): `web_search` is then made by the
   program of the agent's model, with its own web search (Claude Code, Codex, Cursor's agent), in a run of its own
   under the same sign-in. `"search": "model"` chooses it where Chrome is there too; with Chrome connected nothing
   changes.
+- **A message taken back with ↑ is not said to have stopped the turn**: the line under the input says it is back
+  in the input and the turn works on; "Stopped." is said only when the turn was stopped.
 
 ## 1.0.25
 
