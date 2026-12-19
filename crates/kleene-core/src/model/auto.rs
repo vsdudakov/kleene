@@ -63,6 +63,10 @@ const REST: Duration = Duration::from_secs(600);
 /// How much of the request, and of what was said before it, is shown to judge it by.
 const SHOWN: usize = 4000;
 const SHOWN_BEFORE: usize = 1200;
+/// The most characters of a reply that goes on with earlier work at its level, unjudged ("yes", "go on").
+const GOES_ON: usize = 20;
+/// The conversations whose level is kept: the main agent's and its background agents'.
+const AGENTS_KEPT: usize = 16;
 
 const JUDGE: &str = "You sort the requests people make to a coding agent by how strong a model the work needs. \
 You do not do the work and do not answer the request. Reply with one word, the level:\n\
@@ -94,6 +98,8 @@ struct Ladder {
     levels: [usize; 4],
     refused: Mutex<Vec<Option<Instant>>>,
     failed: Mutex<Option<Failure>>,
+    /// The level each of the last conversations was judged to have, by its first message, the latest last.
+    judged: Mutex<Vec<(String, usize)>>,
 }
 
 /// A model failed at the work, and it is not done yet.
@@ -179,7 +185,8 @@ impl Auto {
             }
         }
         let refused = Mutex::new(vec![None; models.len()]);
-        let ladder = Ladder { models, pool, levels: pools.levels, refused, failed: Mutex::new(None) };
+        let ladder =
+            Ladder { models, pool, levels: pools.levels, refused, failed: Mutex::new(None), judged: Mutex::default() };
         Auto { name: name.trim().to_string(), ladder: Arc::new(ladder), hands_over: false }
     }
 
@@ -224,13 +231,30 @@ impl Model for Auto {
     }
 
     fn for_turn(&self, messages: &[Value], interrupt: &Interrupt) -> Option<ForTurn> {
-        let (work, usage) = self.judge(messages, interrupt);
         // (With no reply in it yet, the conversation is a new one, though it may begin as an earlier one did.)
-        if !messages.iter().any(|m| m["role"] == "assistant") {
+        let going = messages.iter().any(|m| m["role"] == "assistant");
+        if !going {
             *self.ladder.failed.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         }
         let first = messages.iter().find(|m| m["role"] == "user").and_then(|m| m["content"].as_str());
         let conversation = first.unwrap_or_default().to_string();
+        // (A short reply that goes on with the work, "yes", "go on", has that work's level: the judge is not asked.)
+        let last = messages.iter().rev().find(|m| m["role"] == "user").and_then(|m| m["content"].as_str());
+        let short = last.is_some_and(|said| !said.trim().contains('\n') && said.trim().chars().count() <= GOES_ON);
+        let mut judged = self.ladder.judged.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let before = judged.iter().rev().find(|(c, _)| *c == conversation).map(|(_, work)| *work);
+        drop(judged);
+        let (work, usage) = match before.filter(|_| going && short) {
+            Some(work) => (work, None),
+            None => self.judge(messages, interrupt),
+        };
+        judged = self.ladder.judged.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        judged.retain(|(c, _)| *c != conversation);
+        judged.push((conversation.clone(), work));
+        if judged.len() > AGENTS_KEPT {
+            judged.remove(0);
+        }
+        drop(judged);
         let (level, note) = self.ladder.raised(work, &conversation);
         let at = AtomicUsize::new(self.ladder.order(level)[0]);
         let model = Arc::new(Chosen { ladder: Arc::clone(&self.ladder), conversation, work, level, at });
@@ -520,6 +544,38 @@ echo "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\"
         };
         assert_eq!(chosen(&open()), ("claude:fable".to_string(), Some(Effort::High)));
         assert_eq!(chosen(&open().handing_over()), ("claude:sonnet".to_string(), Some(Effort::Medium)));
+    }
+
+    #[test]
+    fn a_short_reply_that_goes_on_keeps_the_level_of_the_work_and_the_judge_is_not_asked() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (program, calls) = (tmp.path().join("agent"), tmp.path().join("calls"));
+        let script = format!(
+            "#!/bin/sh\ncat > /dev/null\necho x >> '{}'\necho '{{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"hard\"}}'\n",
+            calls.display()
+        );
+        crate::process::write_script(&program, &script);
+        let auto = Auto::of("claude", &CLAUDE, |name| CliModel::new(name).map(|m| m.with_program(&program)));
+        let asked = || std::fs::read_to_string(&calls).map_or(0, |t| t.lines().count());
+        let level = |messages: &[Value]| {
+            let model = auto.for_turn(messages, &Interrupt::default()).unwrap().model;
+            model.name().to_string()
+        };
+        let mut messages = vec![json!({"role": "user", "content": "find why the login fails"})];
+        let hard = level(&messages);
+        assert_eq!(asked(), 1);
+        let usual = auto.ladder.models[auto.ladder.own(USUAL)].name().to_string();
+        assert_ne!(hard, usual, "the judge's level, not the usual one");
+        messages.push(json!({"role": "assistant", "content": "The token expires early. Fix it?"}));
+        messages.push(json!({"role": "user", "content": "да, делай"}));
+        assert_eq!((level(&messages), asked()), (hard, 1), "a short reply is not judged");
+        messages.push(json!({"role": "assistant", "content": "Fixed."}));
+        messages.push(json!({"role": "user", "content": "now add a test for the expiry, and one for the refresh"}));
+        let _ = level(&messages);
+        assert_eq!(asked(), 2, "a request of its own is judged");
+        let other = [json!({"role": "user", "content": "да"})];
+        let _ = level(&other);
+        assert_eq!(asked(), 3, "a new conversation is judged, however short");
     }
 
     #[test]

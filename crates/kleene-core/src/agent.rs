@@ -220,10 +220,26 @@ impl Agent {
             }
             turn.stumbled = false;
             let mut message_first = false;
+            let mut ready: std::collections::BTreeMap<usize, crate::tools::Outcome> = std::collections::BTreeMap::new();
             for (i, call) in reply.tool_calls.iter().enumerate() {
                 // (Written while the reply came, or while the call before this one ran: no call is begun before it
                 // is read.)
                 message_first |= self.place.background.as_ref().is_some_and(Background::message_first);
+                // (Reads one after another in the reply run at once: the model waits for the slowest, not the sum.)
+                if !ready.contains_key(&i) && gate.stop.is_none() && !self.place.interrupt.is_raised() && !message_first
+                {
+                    let args: Vec<(usize, Value)> = (reply.tool_calls.iter().enumerate().skip(i))
+                        .take_while(|(j, c)| !cut_calls.contains(j) && self.tools.runs_beside(&c.name))
+                        .map(|(j, c)| (j, c.args()))
+                        .collect();
+                    if args.len() > 1 {
+                        let calls: Vec<(&str, &Value)> =
+                            args.iter().map(|(j, a)| (reply.tool_calls[*j].name.as_str(), a)).collect();
+                        self.place.model = self.model.name().to_string();
+                        let done = self.tools.call_together(&calls, &mut gate, &self.place, frontend);
+                        ready.extend(args.iter().map(|(j, _)| *j).zip(done.into_iter().flatten()));
+                    }
+                }
                 // (Stopped by the person or by the gate: the calls after it in the same reply are not run.)
                 let content = if gate.stop.is_some() || self.place.interrupt.is_raised() {
                     "Not run: the turn stopped before it.".to_string()
@@ -232,7 +248,7 @@ impl Agent {
                 } else if message_first {
                     "Not run: the person wrote meanwhile, and their message comes first.".to_string()
                 } else {
-                    self.call(&call.name, &call.args(), &mut gate, frontend, turn)
+                    self.call(&call.name, &call.args(), &mut gate, frontend, turn, ready.remove(&i))
                 };
                 turn.listed = match call.name.as_str() {
                     "todo" => call.args()["items"]
@@ -354,7 +370,7 @@ impl Agent {
             && repair::looks_like_call(&reply.content, &names)
     }
 
-    /// One tool call: what the model is told of it.
+    /// One tool call: what the model is told of it. `ready`: its outcome, when it ran already beside others.
     fn call(
         &mut self,
         name: &str,
@@ -362,6 +378,7 @@ impl Agent {
         gate: &mut TurnGate<'_>,
         frontend: &dyn Frontend,
         turn: &mut Turn,
+        ready: Option<crate::tools::Outcome>,
     ) -> String {
         let title = self.tools.title(name, args);
         let key = format!("{name} {args}");
@@ -378,7 +395,10 @@ impl Agent {
         let waits = self.place.background.is_some() && self.tools.waits(name, args);
         frontend.emit(Event::ToolStarted { title: title.clone(), waits });
         (self.place.model, self.place.effort) = (self.model.name().to_string(), self.effort_at(turn, true));
-        let outcome = self.tools.call(name, args, gate, &self.place, frontend);
+        let outcome = match ready {
+            Some(outcome) => outcome,
+            None => self.tools.call(name, args, gate, &self.place, frontend),
+        };
         turn.stats.tool_calls += 1;
         turn.stumbled |= !outcome.ok;
         // (A command the person stopped did not fail.)

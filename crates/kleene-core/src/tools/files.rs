@@ -25,6 +25,10 @@ pub struct Edit;
 pub struct Write;
 
 impl Tool for Read {
+    fn fork(&self) -> Option<Box<dyn Tool>> {
+        Some(Box::new(Read))
+    }
+
     fn spec(&self) -> Spec {
         Spec {
             name: "read".into(),

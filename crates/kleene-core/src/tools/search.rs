@@ -17,6 +17,10 @@ pub struct Glob;
 pub struct Grep;
 
 impl Tool for Glob {
+    fn fork(&self) -> Option<Box<dyn Tool>> {
+        Some(Box::new(Glob))
+    }
+
     fn spec(&self) -> Spec {
         Spec {
             name: "glob".into(),
@@ -44,6 +48,10 @@ fn matches_path(pattern: &str, path: &str) -> bool {
 }
 
 impl Tool for Grep {
+    fn fork(&self) -> Option<Box<dyn Tool>> {
+        Some(Box::new(Grep))
+    }
+
     fn spec(&self) -> Spec {
         Spec {
             name: "grep".into(),

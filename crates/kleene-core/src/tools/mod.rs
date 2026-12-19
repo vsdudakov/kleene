@@ -158,6 +158,10 @@ pub trait Tool: Send {
     fn waits(&self, _args: &Value) -> bool {
         false
     }
+    /// Another of it, for a call that runs beside this one's: only a tool that reads and keeps nothing has one.
+    fn fork(&self) -> Option<Box<dyn Tool>> {
+        None
+    }
 }
 
 /// Whether a call may run.
@@ -339,6 +343,57 @@ impl Toolbox {
         outcome
     }
 
+    /// Whether a call of `name` can run beside others of the same reply: its tool only reads and keeps nothing.
+    pub fn runs_beside(&self, name: &str) -> bool {
+        self.find(name)
+            .is_some_and(|i| self.tools[i].spec().effect == Effect::Observe && self.tools[i].fork().is_some())
+    }
+
+    /// Runs `calls`, each of a tool that [`Toolbox::runs_beside`], at once: the gate admits each in turn first,
+    /// then they run together. Their outcomes, in order; none when one of them cannot run beside the others.
+    pub fn call_together(
+        &self,
+        calls: &[(&str, &Value)],
+        gate: &mut dyn Gate,
+        place: &Place,
+        frontend: &dyn Frontend,
+    ) -> Option<Vec<Outcome>> {
+        let mut forks = Vec::new();
+        for (name, _) in calls {
+            let i = self.find(name).filter(|_| self.runs_beside(name))?;
+            forks.push(self.tools[i].fork()?);
+        }
+        let refused: Vec<Option<Outcome>> = (forks.iter().zip(calls))
+            .map(|(tool, (_, args))| {
+                let spec = tool.spec();
+                match gate.admit(&spec, &spec.title(args), args) {
+                    Admission::Allow => None,
+                    Admission::Refuse(why) => Some(Outcome::refused(why)),
+                }
+            })
+            .collect();
+        let outcomes = std::thread::scope(|scope| {
+            let running: Vec<_> = (forks.into_iter().zip(calls).zip(refused))
+                .map(|((mut tool, (_, args)), refused)| {
+                    scope.spawn(move || refused.unwrap_or_else(|| tool.call(args, place, frontend)))
+                })
+                .collect();
+            running
+                .into_iter()
+                .map(|run| run.join().unwrap_or_else(|_| Outcome::refused("The call failed.")))
+                .collect::<Vec<_>>()
+        });
+        Some(
+            outcomes
+                .into_iter()
+                .map(|mut outcome| {
+                    outcome.for_model = place.budget.clip(&outcome.for_model, "a narrower call");
+                    outcome
+                })
+                .collect(),
+        )
+    }
+
     /// Whether what the call waits on can go on in the background.
     pub fn waits(&self, name: &str, args: &Value) -> bool {
         self.find(name).is_some_and(|i| self.tools[i].waits(args))
@@ -432,6 +487,38 @@ mod tests {
         fn admit(&mut self, _: &Spec, _: &str, _: &Value) -> Admission {
             Admission::Allow
         }
+    }
+
+    /// A read that takes a moment and says what it was given.
+    struct Slow;
+    impl Tool for Slow {
+        fn spec(&self) -> Spec {
+            Spec { name: "slow".into(), effect: Effect::Observe, ..Echo.spec() }
+        }
+        fn call(&mut self, args: &Value, _: &Place, _: &dyn Frontend) -> Outcome {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            Outcome::done(text(args, "command"), View::Summary(String::new()))
+        }
+        fn fork(&self) -> Option<Box<dyn Tool>> {
+            Some(Box::new(Slow))
+        }
+    }
+
+    #[test]
+    fn reads_of_one_reply_run_at_once_in_order_and_a_command_does_not_run_beside_them() {
+        let tools = Toolbox::new(vec![Box::new(Slow), Box::new(Echo)]);
+        assert!(tools.runs_beside("slow") && !tools.runs_beside("echo") && !tools.runs_beside("nope"));
+        let args: Vec<Value> = (0..3).map(|i| json!({"command": format!("r{i}")})).collect();
+        let calls: Vec<(&str, &Value)> = args.iter().map(|a| ("slow", a)).collect();
+        let started = std::time::Instant::now();
+        let done = tools.call_together(&calls, &mut Allow, &place(), &crate::frontend::Nobody).unwrap();
+        assert!(started.elapsed() < std::time::Duration::from_millis(800), "{:?}", started.elapsed());
+        let said: Vec<&str> = done.iter().map(|o| o.for_model.as_str()).collect();
+        assert_eq!(said, ["r0", "r1", "r2"]);
+        let refused = tools.call_together(&calls, &mut Refuse, &place(), &crate::frontend::Nobody).unwrap();
+        assert!(refused.iter().all(|o| o.refused), "the gate admits each");
+        let mixed = [("slow", &args[0]), ("echo", &args[1])];
+        assert!(tools.call_together(&mixed, &mut Allow, &place(), &crate::frontend::Nobody).is_none());
     }
 
     fn offered(tools: &Toolbox) -> Vec<String> {
