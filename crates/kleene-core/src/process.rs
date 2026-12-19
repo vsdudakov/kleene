@@ -120,6 +120,7 @@ impl Output {
     /// How it ended, in words, for a person or the model.
     pub fn status(&self) -> String {
         match self.ended {
+            Ended::Exited(141) => "exit code 141 (a pipe closed by its reader, as `| head` does: not a failure)".into(),
             Ended::Exited(code) => format!("exit code {code}"),
             Ended::Signalled => "killed by a signal".into(),
             Ended::TimedOut => "timed out".into(),

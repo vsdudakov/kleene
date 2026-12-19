@@ -251,8 +251,10 @@ impl Chat {
     /// One turn on the report of a background agent or command that ended while no turn waited for it: the main
     /// agent tells the person what came of it, and goes on with what depends on it.
     pub fn say_ended(&mut self, report: &str) -> TurnResult {
-        const ENDED: &str = "(This ended while no turn of yours waited for it, and the person has not seen it. Tell \
-                             them in a few words what came of it, and go on with the work that depends on it.)";
+        const ENDED: &str = "(This ended while no turn of yours waited for it, and the person has not seen it. What \
+                             it shows is as of when it ran, and may be older than the work done since. Tell them in a few words what came of it, and go on with the work that \
+                             depends on it. When nothing depends on it, or it is of no use any more, one line is \
+                             the whole answer: do not tell the work over again.)";
         self.turn_on(report, Some(ENDED))
     }
 
