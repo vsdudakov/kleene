@@ -277,7 +277,7 @@ the flow, and so does a 20th step of its agents (`most_steps` at the top of the 
 
 A state with no `task` waits for a word from outside: your answer, or something that happened elsewhere (a pull
 request merged, a ticket closed), told by you or by a program. The flow keeps its run in
-`.kleene/sessions/flows/<run>.json` and stops there; `/flow resume <run> <word> [what to add]` goes on with it, in
+`~/.kleene/projects/<project>/sessions/flows/<run>.json` and stops there; `/flow resume <run> <word> [what to add]` goes on with it, in
 this kleene or another one in the project (`kleene run "/flow resume <run> approved ship it"`). What you add after
 the word is that state's report, for the tasks after it. `on` at the top of the file holds words every waiting state
 takes, and a waiting state's word may lead `back`, to the state it came from. `/flow` lists the runs that wait.

@@ -53,11 +53,17 @@ impl MemoryDirs {
     /// All memory lives in `base` (`~/.kleene`), as Claude Code's does in `~/.claude`: the person's blocks in
     /// `memory`, the project's in `projects/<its path, with all but letters and digits as '-'>/memory`.
     pub fn new(base: &Path, root: &Path) -> MemoryDirs {
-        let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
-        let name: String =
-            root.to_string_lossy().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
-        MemoryDirs { global: base.join("memory"), project: base.join("projects").join(name).join("memory") }
+        MemoryDirs { global: base.join("memory"), project: project_dir(base, root).join("memory") }
     }
+}
+
+/// What kleene keeps of the project at `root`, all of it in `base` (`~/.kleene`): `projects/<its path, with all but
+/// letters and digits as '-'>`. The project itself holds only its configuration.
+pub fn project_dir(base: &Path, root: &Path) -> PathBuf {
+    let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let name: String =
+        root.to_string_lossy().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+    base.join("projects").join(name)
 }
 
 /// The memory of a chat: read from disk each time, so that what another kleene, an agent or the person wrote is

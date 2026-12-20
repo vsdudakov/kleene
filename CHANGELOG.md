@@ -2,6 +2,11 @@
 
 What changed for someone who uses kleene. Versions follow [semantic versioning](https://semver.org/).
 
+## 1.0.34
+
+- **Conversations and flow runs are in `~/.kleene/projects/<its path>/sessions/`**, not in the project: a project keeps only its configuration. `<project>/.kleene/sessions` is moved there, once, when kleene starts in the project.
+- **Tab after `/flow ` completes the names of your flows.**
+
 ## 1.0.33
 
 - **All memory is in `~/.kleene`**, as Claude Code's is in `~/.claude`: yours in `~/.kleene/memory/`, a project's in `~/.kleene/projects/<its path>/memory/`. What was kept in `~/.config/kleene/memory` and `<project>/.kleene/memory` is moved there, once, when kleene starts in the project.

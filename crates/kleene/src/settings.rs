@@ -207,7 +207,7 @@ pub fn setup(choices: &Choices) -> kleene_core::chat::Setup {
             &root,
             Some(&config_dir().join("AGENTS.md")),
         ),
-        sessions_dir: Some(root.join(".kleene/sessions")),
+        sessions_dir: Some(kleene_core::memory::project_dir(&memory_base(), &root).join("sessions")),
         sandbox: sandbox(
             setting(&person_files(&root), "sandbox").as_ref(),
             choices,
@@ -502,7 +502,7 @@ pub fn migrate(root: &Path) -> Vec<String> {
     let home = kleene_core::home().map(PathBuf::from);
     let (mut said, failed) = migrate_in(home.as_deref(), root);
     said.extend(failed);
-    said.extend(migrate_memory(root));
+    said.extend(migrate_kept(root));
     said
 }
 
@@ -620,11 +620,13 @@ pub fn memory_base() -> PathBuf {
     }
 }
 
-/// Moves the memory kept the old way (`~/.config/kleene/memory`, `<project>/.kleene/memory`) into `memory_base()`,
-/// where nothing is yet; says what it moved and what it could not.
-pub fn migrate_memory(root: &Path) -> Vec<String> {
+/// Moves what was kept the old way into `memory_base()`, where nothing is yet: the memory (`~/.config/kleene/memory`,
+/// `<project>/.kleene/memory`) and the conversations with the flows' runs (`<project>/.kleene/sessions`); says what
+/// it moved and what it could not.
+pub fn migrate_kept(root: &Path) -> Vec<String> {
     let dirs = kleene_core::memory::MemoryDirs::new(&memory_base(), root);
-    let mut old = vec![(root.join(".kleene/memory"), dirs.project)];
+    let sessions = kleene_core::memory::project_dir(&memory_base(), root).join("sessions");
+    let mut old = vec![(root.join(".kleene/memory"), dirs.project), (root.join(".kleene/sessions"), sessions)];
     if let Some(home) = kleene_core::home() {
         old.push((PathBuf::from(home).join(".config/kleene/memory"), dirs.global));
     }
@@ -635,8 +637,8 @@ pub fn migrate_memory(root: &Path) -> Vec<String> {
         }
         let moved = to.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::rename(&from, &to));
         said.push(match moved {
-            Ok(()) => format!("Moved the memory {} to {}.", from.display(), to.display()),
-            Err(e) => format!("Could not move the memory {} to {} ({e}).", from.display(), to.display()),
+            Ok(()) => format!("Moved {} to {}.", from.display(), to.display()),
+            Err(e) => format!("Could not move {} to {} ({e}).", from.display(), to.display()),
         });
     }
     said

@@ -119,7 +119,7 @@ is `/help`, `!пше ыефегы` is `!git status`. The system's layout is not 
 
 ### One memory, whichever works
 
-Conversations (`.kleene/sessions/`) and memory (`~/.kleene/projects/<project>/memory/`) are plain files, the same for every
+Conversations (`~/.kleene/projects/<project>/sessions/`) and memory (`~/.kleene/projects/<project>/memory/`) are plain files, the same for every
 model. Claude has reached its limit? `/model codex`, and the next message goes on where you were; `/resume` opens an
 earlier conversation with any model. The agent notes by itself what took it effort to find out, and the next
 conversation knows it, whoever does the work. The footer shows what is left of your plan and when it resets.

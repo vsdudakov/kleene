@@ -138,7 +138,7 @@ kleene's own servers are this same program:
 
 | | Where |
 | --- | --- |
-| Conversations | `<project>/.kleene/sessions/` (`/resume`, `--continue`, `--resume <id>`) |
+| Conversations | `~/.kleene/projects/<project>/sessions/` (`/resume`, `--continue`, `--resume <id>`) |
 | Memory | `~/.kleene/memory/` (the person's), `~/.kleene/projects/<project>/memory/` (the project's) |
 | Commands of the person's | `<project>/.kleene/commands/`, `~/.config/kleene/commands/` |
 | Skills | `<project>/.kleene/skills/`, `<project>/.claude/skills/`, `~/.config/kleene/skills/`, `~/.claude/skills/` |
