@@ -242,8 +242,12 @@ pub enum Command {
     Background {
         task: String,
     },
-    /// Sends what the main agent waits on (a command, another agent) to the background: the turn goes on.
-    SendToBackground,
+    /// Sends what an agent waits on (a command, an MCP call, another agent) to the background: the turn goes on.
+    /// `agent`: a background agent's number; none, the main agent.
+    SendToBackground {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent: Option<u32>,
+    },
     /// What the person wrote while the turn works is read now: what the turn waits on goes to the background, and what
     /// cannot go there is stopped.
     SendNow,

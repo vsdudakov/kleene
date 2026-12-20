@@ -190,13 +190,13 @@ fn task_rows(v: &View<'_>, width: usize) -> Vec<Line> {
     let now = v.tasks.iter().find(|(_, done)| !done).map_or("all done", |(text, _)| text.as_str());
     let mut head = Line::styled(if v.tasks_open { "  ▾ " } else { "  ▸ " }, style::dim());
     head.push(format!("{done}/{}", v.tasks.len()), style::fg(style::accent_soft()));
-    let percent = v.progress.map(|p| format!(" {p}%")).unwrap_or_default();
+    let percent = v.progress.map(|p| format!("{p}% ")).unwrap_or_default();
     let spinner = SPINNER[v.tick % SPINNER.len()];
     if !v.tasks_open {
         if done < v.tasks.len() {
             head.push(format!(" · {spinner} "), style::fg(style::accent()));
-            head.push(now, style::plain());
             head.push(percent, style::fg(style::accent_soft()));
+            head.push(now, style::plain());
         } else {
             head.push(format!(" · {now}"), style::plain());
         }
@@ -215,8 +215,8 @@ fn task_rows(v: &View<'_>, width: usize) -> Vec<Line> {
         items[at] = Line::new(vec![
             span(mark, style::dim()),
             span(format!("{spinner} "), style::fg(style::accent())),
-            span(listed[at].0.clone(), style::bold()),
             span(percent, style::fg(style::accent_soft())),
+            span(listed[at].0.clone(), style::bold()),
         ]);
     }
     rows.extend(items.into_iter().map(|row| row.truncated(width)));
@@ -923,7 +923,7 @@ mod tests {
         let tasks: Vec<(String, bool)> = (0..30).map(|i| (format!("step {i}"), i < 3)).collect();
         let v = View { tasks, progress: Some(40), ..view(&editor) };
         let f = frame(&v);
-        assert_eq!(f.rows[0].text(), "  ▸ 3/30 · · step 3 40%");
+        assert_eq!(f.rows[0].text(), "  ▸ 3/30 · · 40% step 3");
         assert!(f.rows[1].text().starts_with("╭─"), "one row, then the input");
         assert!(f.targets.contains(&(0, Target::Tasks)), "a click opens it");
         let open = frame(&View { tasks_open: true, ..v });

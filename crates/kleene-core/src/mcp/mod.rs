@@ -17,6 +17,7 @@ pub mod servers;
 
 use crate::events::{Answer, Event, Tone};
 use crate::frontend::{Frontend, Question};
+use crate::process::{Ended, Output};
 use crate::tools::{Effect, Outcome, Place, Spec, Tool, View};
 use connection::{Connection, Handler};
 use serde_json::{Value, json};
@@ -147,16 +148,90 @@ impl Tool for McpTool {
         let meta = json!({"kleene/mode": mode, "kleene/model": place.model, "kleene/effort": place.effort,
                           "kleene/request": place.request});
         let params = json!({"name": self.tool, "arguments": args, "_meta": meta});
-        let mut held = self.connection.connection.lock().unwrap_or_else(PoisonError::into_inner);
-        let connection = match self.connection.connection(&mut held) {
-            Ok(connection) => connection,
-            Err(why) => return Outcome::failed(why),
+        let Some(background) = &place.background else {
+            return call_on(&self.connection, &params, &place.interrupt, frontend, &Mutex::default());
         };
-        let mut person = Person { frontend, server: connection.name.clone() };
-        match connection.request("tools/call", &params, &place.interrupt, &mut person) {
-            Ok(result) => outcome_of(&result),
-            Err(e) => Outcome::failed(e),
+        // (On a thread of its own, so that it can go on in the background: sent there by the person, or making way
+        // for their message. A bake or a render takes minutes.)
+        let (shown, stop, waiting) = (background.shown(), crate::Interrupt::default(), background.wait());
+        let asks = Arc::new(Mutex::new(false));
+        let (done, outcome) = std::sync::mpsc::channel();
+        let (slot, on, stopped, asking) =
+            (Arc::clone(&self.connection), Arc::clone(&shown), stop.clone(), Arc::clone(&asks));
+        std::thread::spawn(move || {
+            let _ = done.send(call_on(&slot, &params, &stopped, on.as_ref(), &asking));
+        });
+        let broke = || Outcome::failed("The MCP call broke off: kleene failed while it waited.");
+        loop {
+            match outcome.recv_timeout(crate::interrupt::POLL) {
+                Ok(outcome) => return outcome,
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return broke(),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            }
+            if place.interrupt.is_raised() {
+                // (It ends at once, as stopped; or, while it waits for another call to the server, never begins.)
+                stop.raise();
+                return Outcome::failed(format!(
+                    "Stopped: the effect of {} is unknown, check before trying again.",
+                    self.spec.label
+                ));
+            }
+            // (Not while its server's question waits for the person: asked under this agent's number, it would stay
+            // there, and the call could not be stopped under its own. Their answer lets it go. Under the lock the
+            // question is asked with: one asked after this is asked under the new number.)
+            let asked = asks.lock().unwrap_or_else(PoisonError::into_inner);
+            if waiting.sent() && !*asked {
+                let title = self.spec.title(args);
+                let id = background.take_in(&title, stop, &shown, waiting.for_message());
+                drop(asked);
+                background.end_on_thread(id, &title, shown, move || {
+                    let outcome = outcome.recv().unwrap_or_else(|_| broke());
+                    let ended = if outcome.ok { Ended::Exited(0) } else { Ended::Exited(1) };
+                    Output { ended, text: outcome.for_model }
+                });
+                let why = waiting.told("call", "until its server's time limit", id);
+                return Outcome::done(why, View::Summary(format!("Runs on in the background as {id} — ↓ to see it")));
+            }
         }
+    }
+
+    fn waits(&self, _: &Value) -> bool {
+        true
+    }
+}
+
+/// A call to the server in `slot`, its `params` given, stopped by `stop`: what came of it. What the server sends
+/// meanwhile goes to `frontend`; `asking` is true while its question waits for the person.
+fn call_on(
+    slot: &Slot,
+    params: &Value,
+    stop: &crate::Interrupt,
+    frontend: &dyn Frontend,
+    asking: &Mutex<bool>,
+) -> Outcome {
+    // (Another call of the agent's may hold the server, sent to the background: this one is stopped meanwhile too,
+    // and then not sent at all.)
+    let mut held = loop {
+        match slot.connection.try_lock() {
+            Ok(held) => break held,
+            Err(std::sync::TryLockError::Poisoned(held)) => break held.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) if stop.is_raised() => {
+                return Outcome::failed("Stopped before it was sent: it did nothing.");
+            }
+            Err(std::sync::TryLockError::WouldBlock) => std::thread::sleep(crate::interrupt::POLL),
+        }
+    };
+    if stop.is_raised() {
+        return Outcome::failed("Stopped before it was sent: it did nothing.");
+    }
+    let connection = match slot.connection(&mut held) {
+        Ok(connection) => connection,
+        Err(why) => return Outcome::failed(why),
+    };
+    let mut person = Person { frontend, server: connection.name.clone(), asking };
+    match connection.request("tools/call", params, stop, &mut person) {
+        Ok(result) => outcome_of(&result),
+        Err(e) => Outcome::failed(e),
     }
 }
 
@@ -183,6 +258,8 @@ fn outcome_of(result: &Value) -> Outcome {
 struct Person<'a> {
     frontend: &'a dyn Frontend,
     server: String,
+    /// True while a question waits for the person's answer.
+    asking: &'a Mutex<bool>,
 }
 
 impl Handler for Person<'_> {
@@ -203,7 +280,10 @@ impl Handler for Person<'_> {
             plan: None,
             kind: None,
         };
-        Ok(match self.frontend.ask(question) {
+        *self.asking.lock().unwrap_or_else(PoisonError::into_inner) = true;
+        let answer = self.frontend.ask(question);
+        *self.asking.lock().unwrap_or_else(PoisonError::into_inner) = false;
+        Ok(match answer {
             Answer::Yes => json!({"action": "accept", "content": {"answer": "yes"}}),
             Answer::Always | Answer::AlwaysKind => json!({"action": "accept", "content": {"answer": "always"}}),
             Answer::No { say } => {
@@ -356,6 +436,150 @@ for line in sys.stdin:
         assert_eq!(own[1].call(&json!({}), &place(Interrupt::default()), &nobody).for_model, "rested");
         assert_eq!(own[0].call(&json!({}), &place(Interrupt::default()), &nobody).for_model, "rested");
         assert_eq!(started(), 3);
+    }
+
+    #[test]
+    fn a_call_makes_way_for_the_person_s_message_runs_on_in_the_background_and_its_server_ends_with_its_group() {
+        let tmp = tempfile::tempdir().unwrap();
+        let starts = tmp.path().join("starts");
+        // (The server starts a program of its own, as `npx` does: it is stopped with the server.)
+        let child = tmp.path().join("child");
+        let script = format!(
+            "import subprocess\nopen('{}', 'w').write(str(subprocess.Popen(['sleep', '600'], stdin=subprocess.DEVNULL, \
+             stdout=subprocess.DEVNULL).pid))\n{STARTS}",
+            child.display()
+        );
+        let server = Server {
+            name: "bed".into(),
+            command: "python3".into(),
+            args: vec!["-c".into(), script, starts.to_string_lossy().into_owned()],
+            ..Server::default()
+        };
+        let (mut tools, errors) = connect(&[server], tmp.path());
+        assert!(errors.is_empty(), "{errors:?}");
+        let agents =
+            crate::agents::tests::agents_with(Arc::new(crate::agents::tests::Echo), Arc::new(crate::frontend::Nobody));
+        let background = crate::background::Background::new(agents.clone(), 0);
+        let place = Place {
+            root: tmp.path().into(),
+            interrupt: Interrupt::default(),
+            budget: Budget::default(),
+            model: String::new(),
+            effort: crate::model::Effort::Medium,
+            request: String::new(),
+            background: Some(background.clone()),
+        };
+        let typed = std::thread::spawn(move || {
+            while !background.message() {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        });
+        let started = std::time::Instant::now();
+        let outcome = tools[0].call(&json!({"seconds": 1}), &place, &crate::frontend::Nobody);
+        typed.join().unwrap();
+        assert!(started.elapsed() < std::time::Duration::from_millis(900), "it did not wait for the call");
+        assert!(outcome.for_model.contains("their message comes first") && outcome.for_model.contains("number 1"));
+        let result = agents.result(1, true, std::time::Duration::from_secs(10), &|| false).unwrap().unwrap();
+        assert!(result.answer.starts_with("rested"), "{}", result.answer);
+        // (Its server's group goes with the server: nothing it started is left behind.)
+        let pid = std::fs::read_to_string(&child).unwrap();
+        let alive = || std::process::Command::new("kill").args(["-0", pid.trim()]).status().unwrap().success();
+        assert!(alive());
+        drop(tools);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while alive() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert!(!alive(), "the program the server started is stopped with it");
+    }
+
+    /// A person who answers yes once the test lets them, telling it when they are asked.
+    struct Slow(Mutex<std::sync::mpsc::Sender<()>>, Mutex<std::sync::mpsc::Receiver<()>>);
+    impl Frontend for Slow {
+        fn emit(&self, _: Event) {}
+        fn ask(&self, _: Question) -> Answer {
+            self.0.lock().unwrap().send(()).unwrap();
+            self.1.lock().unwrap().recv().unwrap();
+            Answer::Yes
+        }
+        fn mode(&self) -> Mode {
+            Mode::Auto
+        }
+        fn said(&self) -> Vec<String> {
+            Vec::new()
+        }
+    }
+
+    #[test]
+    fn a_call_whose_server_asks_the_person_goes_to_the_background_only_once_they_answered() {
+        let tmp = tempfile::tempdir().unwrap();
+        let server = Server {
+            name: "tracker".into(),
+            command: "python3".into(),
+            args: vec!["-c".into(), STUB.into()],
+            ..Server::default()
+        };
+        let (mut tools, errors) = connect(&[server], tmp.path());
+        assert!(errors.is_empty(), "{errors:?}");
+        let ((asked, on_ask), (answer, answered)) = (std::sync::mpsc::channel(), std::sync::mpsc::channel());
+        let person: Arc<dyn Frontend> = Arc::new(Slow(Mutex::new(asked), Mutex::new(answered)));
+        let agents = crate::agents::tests::agents_with(Arc::new(crate::agents::tests::Echo), Arc::clone(&person));
+        let background = crate::background::Background::new(agents.clone(), 0);
+        let place = Place {
+            root: tmp.path().into(),
+            interrupt: Interrupt::default(),
+            budget: Budget::default(),
+            model: String::new(),
+            effort: crate::model::Effort::Medium,
+            request: String::new(),
+            background: Some(background.clone()),
+        };
+        let pressed = std::thread::spawn(move || {
+            on_ask.recv().unwrap();
+            assert!(background.send(false), "the call waits");
+            // (Ctrl+B while the question waits: nothing goes to the background until the person answers.)
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            assert!(agents.list().is_empty(), "it went while its question waited");
+            answer.send(()).unwrap();
+            agents
+        });
+        let outcome = tools[0].call(&json!({"key": "PROJ-1"}), &place, person.as_ref());
+        let agents = pressed.join().unwrap();
+        // (Answered, it goes, or has ended already: either way what came of it is the answer's.)
+        let ended = if outcome.for_model.contains("as number 1") {
+            agents.result(1, true, std::time::Duration::from_secs(10), &|| false).unwrap().unwrap().answer
+        } else {
+            outcome.for_model
+        };
+        assert!(ended.starts_with("Ticket PROJ-1 (yes, auto)"), "{ended}");
+    }
+
+    #[test]
+    fn a_call_stopped_while_another_holds_its_server_ends_at_once_and_sends_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let server = Server {
+            name: "tracker".into(),
+            command: "python3".into(),
+            args: vec!["-c".into(), STUB.into()],
+            ..Server::default()
+        };
+        let (tools, errors) = connect(&[server], tmp.path());
+        assert!(errors.is_empty(), "{errors:?}");
+        let held = tools[0].connection.connection.lock().unwrap();
+        let stop = Interrupt::default();
+        let (slot, stopped) = (Arc::clone(&tools[0].connection), stop.clone());
+        let call = std::thread::spawn(move || {
+            call_on(&slot, &json!({}), &stopped, &crate::frontend::Nobody, &Mutex::default()).for_model
+        });
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        stop.raise();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while !call.is_finished() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(call.is_finished(), "it ends while the other still holds the server");
+        assert_eq!(call.join().unwrap(), "Stopped before it was sent: it did nothing.");
+        drop(held);
     }
 
     #[test]

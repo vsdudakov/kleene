@@ -2,6 +2,17 @@
 
 What changed for someone who uses kleene. Versions follow [semantic versioning](https://semver.org/).
 
+## 1.0.35
+
+- **A message comes first during an MCP call too**: a long call (a bake, a render) moves to the background as a command does, and **Ctrl+B** sends it there. Before, the message waited for the call's end.
+- **A message to a background agent comes first for it**: the command or the agent it waits on moves to the background, and **Ctrl+B** works in its view. A command an agent sent there is stopped with the agent.
+- **A background agent's report waits for the message you just sent**: it no longer starts first and keeps your message waiting, shown as read.
+- **`/clear` and `/resume` stop the background work of the conversation before**, and none of its reports comes into the new one.
+- **An MCP server is stopped with all it started** (a Blender, a browser, what `npx` runs), and when kleene ends.
+- **A message taken back with ↑** after the call went to the background for it: the model is told so, not asked to answer a message that is gone.
+- **An agent's worktree with nothing in it is removed** when the agent ends, with its branch.
+- The task list shows how far the item at work is right after its spinner: `⠋ 40% step 3`.
+
 ## 1.0.34
 
 - **Conversations and flow runs are in `~/.kleene/projects/<its path>/sessions/`**, not in the project: a project keeps only its configuration. `<project>/.kleene/sessions` is moved there, once, when kleene starts in the project.

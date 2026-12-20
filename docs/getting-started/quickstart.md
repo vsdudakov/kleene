@@ -58,7 +58,7 @@ The keys are Claude Code's.
 | Ctrl+O | Open what is shown in short: a collapsed paste in the input, else a result or the reasoning |
 | Ctrl+Q, Alt+T | The task list, open or closed |
 | Ctrl+F, Alt+M | The voice, on or off |
-| Ctrl+B | Send the running command, or the agent waited for, to the background (twice in tmux) |
+| Ctrl+B | Send the running command, MCP call, or the agent waited for, to the background (twice in tmux) |
 | Ctrl+X Ctrl+S, Ctrl+Enter | Send a waiting message now |
 | ↑ on an empty input | Take back a waiting message, to change it and send it again |
 | Ctrl+S | Stash the prompt; on an empty prompt, bring it back |

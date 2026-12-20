@@ -40,7 +40,9 @@ impl Handler for Ignore {
 
 pub struct Connection {
     pub name: String,
-    child: Option<Child>,
+    /// The server kleene started, in a process group of its own: stopped with all it started (a Blender, a
+    /// browser, the program `npx` runs), and by [`crate::process::stop_all`] when kleene ends.
+    child: Option<(Child, crate::process::AtWork)>,
     input: Sender<String>,
     output: Receiver<Result<Value, String>>,
     /// Broken: a request was stopped or timed out, or the server went away. Its effect is unknown; it is not used
@@ -153,26 +155,31 @@ impl Connection {
 
     fn close(&mut self) {
         self.closed = true;
-        if let Some(child) = &mut self.child {
-            let _ = child.kill();
+        // (Taken out once stopped: its number may be another process's later, which nothing here is to stop.)
+        if let Some((mut child, at_work)) = self.child.take() {
+            crate::process::kill_group(child.id(), &mut child);
+            drop(at_work);
         }
     }
 }
 
 impl Drop for Connection {
     fn drop(&mut self) {
-        if let Some(child) = &mut self.child {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
+        self.close();
     }
 }
 
 type Replies = mpsc::SyncSender<Result<Value, String>>;
 
 /// A server kleene starts: a message a line on its streams.
-fn over_streams(server: &Server, root: &Path, writes: Receiver<String>, replies: Replies) -> Result<Child, String> {
+fn over_streams(
+    server: &Server,
+    root: &Path,
+    writes: Receiver<String>,
+    replies: Replies,
+) -> Result<(Child, crate::process::AtWork), String> {
     let mut command = Command::new(&server.command);
+    crate::process::own_group(&mut command);
     let mut child = command
         .args(&server.args)
         .envs(server.env.iter().map(|(name, value)| (name, value)))
@@ -182,6 +189,7 @@ fn over_streams(server: &Server, root: &Path, writes: Receiver<String>, replies:
         .stderr(Stdio::null())
         .spawn()
         .map_err(|e| format!("Could not start the MCP server {}: {e}", server.name))?;
+    let at_work = crate::process::AtWork::new(child.id());
     let mut stdin = child.stdin.take().ok_or("no stdin")?;
     let stdout = child.stdout.take().ok_or("no stdout")?;
     let errors = replies.clone();
@@ -210,7 +218,7 @@ fn over_streams(server: &Server, root: &Path, writes: Receiver<String>, replies:
             }
         }
     });
-    Ok(child)
+    Ok((child, at_work))
 }
 
 /// The message of a `data:` line of an event stream; `None` for any other line.

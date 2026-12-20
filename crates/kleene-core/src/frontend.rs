@@ -49,16 +49,29 @@ pub struct Tagged {
     inner: Arc<dyn Frontend>,
     /// What a background agent was told and has not read yet.
     told: Mutex<Vec<String>>,
+    /// What sends the call it waits on to the background when it is told something ([`Tagged::listen`]).
+    lever: std::sync::OnceLock<crate::background::Lever>,
 }
 
 impl Tagged {
     pub fn new(agent: u32, inner: Arc<dyn Frontend>) -> Tagged {
-        Tagged { agent: AtomicU32::new(agent), inner, told: Mutex::new(Vec::new()) }
+        Tagged { agent: AtomicU32::new(agent), inner, told: Mutex::new(Vec::new()), lever: std::sync::OnceLock::new() }
+    }
+
+    /// From now on, what a background agent is told comes first: what its call at work waits on goes to the
+    /// background, by `lever`, and it reads what it was told at once.
+    pub fn listen(&self, lever: crate::background::Lever) {
+        let _ = self.lever.set(lever);
     }
 
     /// Something more for a background agent: it reads it at its next step.
     pub fn tell(&self, text: &str) {
-        self.told.lock().unwrap_or_else(PoisonError::into_inner).push(text.to_string());
+        // (Under the lock it is read with: a call makes way for what is not read yet, never for what was.)
+        let mut told = self.told.lock().unwrap_or_else(PoisonError::into_inner);
+        told.push(text.to_string());
+        if let Some(lever) = self.lever.get() {
+            lever.message();
+        }
     }
 
     /// From now on, the turn is agent `agent`'s.
@@ -93,7 +106,12 @@ impl Frontend for Tagged {
         if self.agent() == 0 {
             return self.inner.said();
         }
-        let told = std::mem::take(&mut *self.told.lock().unwrap_or_else(PoisonError::into_inner));
+        let mut held = self.told.lock().unwrap_or_else(PoisonError::into_inner);
+        let told = std::mem::take(&mut *held);
+        if let Some(lever) = self.lever.get() {
+            lever.no_message();
+        }
+        drop(held);
         for text in &told {
             self.emit(Event::Heard { text: text.clone() });
         }

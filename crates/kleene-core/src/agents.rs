@@ -11,7 +11,7 @@
 //! a flow of theirs; it works with its instructions and tools.
 
 use crate::agent::Agent;
-use crate::background::{Background, GO_ON, Waiting};
+use crate::background::{Background, GO_ON, Lever, Waiting};
 use crate::conversation::Conversation;
 use crate::events::{Event, Stats, Status, Stop, TurnResult};
 use crate::frontend::{Frontend, Tagged};
@@ -38,6 +38,8 @@ pub struct Agents {
     frontend: Arc<dyn Frontend>,
     /// The agents of one's own there are.
     kinds: Arc<Vec<Subagent>>,
+    /// As a background agent's tools see them: only the work that agent sent to the background ([`Agents::of`]).
+    only: Option<u32>,
 }
 
 #[derive(Default)]
@@ -64,6 +66,10 @@ struct Entry {
     queued: bool,
     /// Its result was given to the main agent.
     reported: bool,
+    /// The agent whose call it was, for a command taken in: stopped with it. 0: the main agent's, or none.
+    owner: u32,
+    /// What sends the call it waits on to the background, for an agent at work.
+    lever: Option<Lever>,
 }
 
 /// How an agent that waits its turn is doing, in words.
@@ -115,11 +121,22 @@ impl Entry {
 impl Agents {
     pub fn new(make: Arc<Maker>, frontend: Arc<dyn Frontend>, kinds: Vec<Subagent>) -> Agents {
         let shared = Arc::new((Mutex::new(Registry::default()), Condvar::new()));
-        Agents { shared, make, frontend, kinds: Arc::new(kinds) }
+        Agents { shared, make, frontend, kinds: Arc::new(kinds), only: None }
     }
 
     pub fn frontend(&self) -> Arc<dyn Frontend> {
         Arc::clone(&self.frontend)
+    }
+
+    /// The same, as agent `owner`'s tools see them: only what it sent to the background is there to take or stop.
+    fn of(&self, owner: u32) -> Agents {
+        Agents { only: Some(owner), ..self.clone() }
+    }
+
+    /// Whether `id` is there for these tools to take or stop.
+    fn yours(&self, id: u32) -> bool {
+        let registry = self.registry();
+        self.only.is_none_or(|owner| registry.agents.get(&id).is_some_and(|e| e.command && e.owner == owner))
     }
 
     /// The agents of one's own there are.
@@ -136,7 +153,7 @@ impl Agents {
         let stop = crate::Interrupt::default();
         let listed = kind.map_or_else(|| task.to_string(), |kind| format!("({}) {task}", kind.name));
         let frontend = Arc::new(Tagged::new(0, Arc::clone(&self.frontend)));
-        let id = self.adopt(&listed, stop.clone(), Arc::clone(&frontend), false);
+        let id = self.adopt(&listed, stop.clone(), Arc::clone(&frontend), None);
         self.frontend.emit(crate::events::Event::AgentStarted { agent: id, title: listed.clone() });
         // (A place there is, is its own from here on: it works, as the list says, before its thread has begun.)
         let placed = self.place(id);
@@ -176,16 +193,34 @@ impl Agents {
         };
         let (mut agent, mut system) = (self.make)(frontend, kind);
         agent.place.interrupt = stop.clone();
+        // (What it is told comes first, as the person's message does to the main agent: a command or an agent it
+        // waits on goes on in the background, and so does what the person sends there from its view.)
+        let background = Background::new(self.clone(), id);
+        frontend.listen(background.lever());
+        if let Some(entry) = self.registry().agents.get_mut(&id) {
+            entry.lever = Some(background.lever());
+        }
+        agent.place.background = Some(background);
+        // (What it sends there is its to take and to stop: it is told so.)
+        for tool in [Box::new(AgentResult(self.of(id))) as Box<dyn Tool>, Box::new(StopAgent(self.of(id)))] {
+            let name = tool.spec().name;
+            if !agent.tools.has(&name) && kind.is_none_or(|kind| kind.may_use(&name)) {
+                agent.tools.add(tool);
+            }
+        }
         // (Each agent works in a worktree of its own, so that agents at work together never write the same files;
         // the main agent merges the branches when they have finished.)
-        if let Some((path, branch)) = worktree(&agent.place.root, id) {
+        let root = agent.place.root.clone();
+        let tree = worktree(&root, id);
+        if let Some(tree) = &tree {
             system.push_str(&format!(
-                "\n\nYou work in a Git worktree of your own, {}, on the branch `{branch}`: the project's other \
+                "\n\nYou work in a Git worktree of your own, {}, on the branch `{}`: the project's other \
                  files are not yours to change. Commit your work there before you report, and name the branch in \
                  your report: the main agent merges it.",
-                path.display()
+                tree.path.display(),
+                tree.branch
             ));
-            agent.place.root = path;
+            agent.place.root.clone_from(&tree.path);
         }
         let mut conversation = Conversation::new(&system);
         let mut message = task.to_string();
@@ -193,6 +228,12 @@ impl Agents {
             let result = agent.turn(&mut conversation, &message, frontend);
             let Some(more) = self.finish(id, result) else { break };
             message = more;
+        }
+        // (A worktree with nothing in it is no work to merge: left, it would be there for ever. Not while a command
+        // of the agent's runs on in it.)
+        let at_work = self.registry().agents.values().any(|entry| entry.owner == id && entry.works());
+        if let (Some(tree), false) = (tree, at_work) {
+            tree.remove_if_unused(&root);
         }
     }
 
@@ -259,6 +300,13 @@ impl Agents {
         self.registry().on_end = Some(listener);
     }
 
+    /// No report of the agents there are is to be told: the conversation they were of is over.
+    pub fn drop_reports(&self) {
+        for entry in self.registry().agents.values_mut() {
+            entry.reported = true;
+        }
+    }
+
     /// The report of agent `id`, once, when it ended and the main agent has not taken it.
     pub fn unreported(&self, id: u32) -> Option<String> {
         let mut registry = self.registry();
@@ -292,27 +340,46 @@ impl Agents {
         }
     }
 
-    /// Takes in the command `title`, at work already ([`crate::background`]): its number.
-    pub fn adopt_command(&self, title: &str, stop: crate::Interrupt, frontend: Arc<Tagged>) -> u32 {
-        self.adopt(title, stop, frontend, true)
+    /// Takes in the command `title`, at work already ([`crate::background`]), a call of agent `owner`'s (0: the main
+    /// agent's): its number.
+    pub fn adopt_command(&self, title: &str, stop: crate::Interrupt, frontend: Arc<Tagged>, owner: u32) -> u32 {
+        self.adopt(title, stop, frontend, Some(owner))
     }
 
     /// Takes in work that runs on a thread of its own, stopped by `stop` and shown by `frontend`, which takes its
-    /// number: that number. [`Agents::finish`] gives its result.
-    fn adopt(&self, task: &str, stop: crate::Interrupt, frontend: Arc<Tagged>, command: bool) -> u32 {
+    /// number: that number. A command has the number of the agent whose call it was. [`Agents::finish`] gives its
+    /// result.
+    fn adopt(&self, task: &str, stop: crate::Interrupt, frontend: Arc<Tagged>, command: Option<u32>) -> u32 {
         let mut registry = self.registry();
-        // (A command may be on its way here as the session ends.)
-        if registry.closed {
+        // (A command may be on its way here as the session ends, or as the agent whose call it was is stopped.)
+        let owner = command.unwrap_or(0);
+        if registry.closed || registry.agents.get(&owner).is_some_and(|o| o.interrupt.is_raised()) {
             stop.raise();
         }
         registry.next += 1;
         let id = registry.next;
         frontend.set(id);
-        let (task, queued) = (task.into(), !command);
-        let entry =
-            Entry { task, result: None, earlier: None, interrupt: stop, frontend, command, queued, reported: false };
+        let (task, queued) = (task.into(), command.is_none());
+        let entry = Entry {
+            task,
+            result: None,
+            earlier: None,
+            interrupt: stop,
+            frontend,
+            command: command.is_some(),
+            queued,
+            reported: false,
+            owner,
+            lever: None,
+        };
         registry.agents.insert(id, entry);
         id
+    }
+
+    /// Sends what agent `id` waits on to the background (Ctrl+B in its view): whether a call of its waited.
+    pub fn send_to_background(&self, id: u32) -> bool {
+        let lever = self.registry().agents.get(&id).and_then(|entry| entry.lever.clone());
+        lever.is_some_and(|lever| lever.send(false))
     }
 
     /// A turn of agent `id` ended. What it was told and had not read by then comes back: its next message, which it
@@ -409,8 +476,14 @@ impl Agents {
 
     fn stop_those(&self, which: impl Fn(u32) -> bool) -> Vec<u32> {
         let registry = self.registry();
-        let stopped: Vec<u32> =
+        let mut stopped: Vec<u32> =
             registry.agents.iter().filter(|(id, e)| which(**id) && e.works()).map(|(id, _)| *id).collect();
+        // (A command an agent sent to the background is stopped with it: nobody else knows of it.)
+        let theirs: Vec<u32> = (registry.agents.iter())
+            .filter(|(id, e)| e.owner != 0 && stopped.contains(&e.owner) && !stopped.contains(id) && e.works())
+            .map(|(id, _)| *id)
+            .collect();
+        stopped.extend(theirs);
         for id in &stopped {
             registry.agents[id].interrupt.raise();
         }
@@ -446,26 +519,41 @@ impl Drop for Slot<'_> {
     }
 }
 
+/// What a background agent is told of number `id`, which is not of the work it sent to the background.
+fn not_yours(id: u32) -> String {
+    format!("{id} is not of the work you sent to the background: only that is yours to take or stop.")
+}
+
 /// The name of the turn of agent `id` that no turn of its own names.
 fn turn_of(id: u32) -> String {
     format!("agent-{}-{id}", std::process::id())
 }
 
-/// A Git worktree of its own for agent `id`, on a new branch, under `root/.kleene/worktrees`: its folder and the
-/// branch. None when `root` is not the top of a Git repository with a commit, or Git refuses.
-fn worktree(root: &std::path::Path, id: u32) -> Option<(std::path::PathBuf, String)> {
-    let git = |args: &[&str]| {
-        std::process::Command::new("git")
-            .arg("-C")
-            .arg(root)
-            .args(args)
-            .stderr(std::process::Stdio::null())
-            .output()
-            .ok()
-            .filter(|out| out.status.success())
-    };
-    git(&["rev-parse", "--verify", "HEAD"])?;
-    let top = git(&["rev-parse", "--show-toplevel"])?;
+/// An agent's Git worktree: its folder, its branch, and the commit it began at.
+struct Worktree {
+    path: std::path::PathBuf,
+    branch: String,
+    base: String,
+}
+
+/// `git -C <at> <args>`, when it succeeds.
+fn git(at: &std::path::Path, args: &[&str]) -> Option<std::process::Output> {
+    std::process::Command::new("git")
+        .arg("-C")
+        .arg(at)
+        .args(args)
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()
+        .filter(|out| out.status.success())
+}
+
+/// A Git worktree of its own for agent `id`, on a new branch, under `root/.kleene/worktrees`. None when `root` is
+/// not the top of a Git repository with a commit, or Git refuses.
+fn worktree(root: &std::path::Path, id: u32) -> Option<Worktree> {
+    let base = git(root, &["rev-parse", "--verify", "HEAD"])?;
+    let base = String::from_utf8_lossy(&base.stdout).trim().to_string();
+    let top = git(root, &["rev-parse", "--show-toplevel"])?;
     let top = std::path::PathBuf::from(String::from_utf8_lossy(&top.stdout).trim());
     if top.canonicalize().ok()? != root.canonicalize().ok()? {
         return None;
@@ -473,8 +561,24 @@ fn worktree(root: &std::path::Path, id: u32) -> Option<(std::path::PathBuf, Stri
     let name = turn_of(id);
     let path = root.join(".kleene").join("worktrees").join(&name);
     let branch = format!("worktree-{name}");
-    git(&["worktree", "add", path.to_str()?, "-b", &branch])?;
-    Some((path, branch))
+    git(root, &["worktree", "add", path.to_str()?, "-b", &branch])?;
+    Some(Worktree { path, branch, base })
+}
+
+impl Worktree {
+    /// Removes it and its branch, of the repository at `root`, when the agent left nothing there: no commit over
+    /// the one it began at, no file changed or new.
+    fn remove_if_unused(&self, root: &std::path::Path) {
+        // (Both where it is and its branch: an agent may have committed there, then gone back to look at the base.)
+        let at = |rev: &str| git(&self.path, &["rev-parse", rev]);
+        let unchanged = [at("HEAD"), at(&format!("refs/heads/{}", self.branch))]
+            .iter()
+            .all(|rev| rev.as_ref().is_some_and(|rev| String::from_utf8_lossy(&rev.stdout).trim() == self.base));
+        let clean = git(&self.path, &["status", "--porcelain"]).is_some_and(|status| status.stdout.is_empty());
+        if unchanged && clean && git(root, &["worktree", "remove", &self.path.to_string_lossy()]).is_some() {
+            git(root, &["branch", "-D", &self.branch]);
+        }
+    }
 }
 
 /// How work ended whose thread panicked, with what the panic said.
@@ -571,6 +675,9 @@ impl Tool for AgentResult {
 
     fn call(&mut self, args: &Value, place: &Place, _: &dyn Frontend) -> Outcome {
         let Some(id) = number(args) else { return Outcome::failed("Give `agent`, its number.") };
+        if !self.0.yours(id) {
+            return Outcome::failed(not_yours(id));
+        }
         let wait = args["wait"].as_bool().unwrap_or(false);
         // (Waiting stops when the main agent is stopped.)
         let longest = place.interrupt.remaining().unwrap_or(Duration::from_mins(30)).min(Duration::from_mins(30));
@@ -578,6 +685,13 @@ impl Tool for AgentResult {
         let sent = || waiting.as_ref().is_some_and(Waiting::sent);
         let word = self.0.registry().agents.get(&id).map_or("Agent", Entry::word);
         match self.0.result(id, wait, longest, &|| place.interrupt.is_raised() || sent()) {
+            None if sent() && waiting.as_ref().is_some_and(Waiting::taken_back) => Outcome::done(
+                format!(
+                    "{word} {id} is still working. The person wrote meanwhile, then took their message back: wait \
+                     for {id} again when you need its result. {GO_ON}"
+                ),
+                View::Summary(format!("{word} {id} works on in the background")),
+            ),
             None if sent() && waiting.as_ref().is_some_and(Waiting::for_message) => Outcome::done(
                 format!(
                     "{word} {id} is still working. The person wrote meanwhile, and their message comes first: answer \
@@ -698,6 +812,12 @@ impl Tool for StopAgent {
 
     fn call(&mut self, args: &Value, _: &Place, _: &dyn Frontend) -> Outcome {
         let stopped = match (number(args), args["all"].as_bool().unwrap_or(false)) {
+            (Some(id), false) if !self.0.yours(id) => return Outcome::failed(not_yours(id)),
+            (None, true) if self.0.only.is_some() => {
+                let ids: Vec<u32> = self.0.registry().agents.keys().copied().collect();
+                let mine: Vec<u32> = ids.into_iter().filter(|id| self.0.yours(*id)).collect();
+                self.0.stop_those(|id| mine.contains(&id))
+            }
             (Some(id), false) if self.0.registry().agents.contains_key(&id) => {
                 if !self.0.stop(id) {
                     return Outcome::done(
@@ -748,10 +868,26 @@ pub(crate) mod tests {
         git(&["init", "-q"]);
         assert!(worktree(root, 1).is_none());
         git(&["commit", "-q", "--allow-empty", "-m", "first"]);
-        let (one, branch) = worktree(root, 1).unwrap();
-        let (two, _) = worktree(root, 2).unwrap();
-        assert!(one.is_dir() && two.is_dir() && one != two);
-        assert_eq!(branch, format!("worktree-{}", turn_of(1)));
+        let one = worktree(root, 1).unwrap();
+        let two = worktree(root, 2).unwrap();
+        let three = worktree(root, 3).unwrap();
+        assert!(one.path.is_dir() && two.path.is_dir() && one.path != two.path);
+        assert_eq!(one.branch, format!("worktree-{}", turn_of(1)));
+        // (An agent that left nothing leaves no worktree and no branch; one that committed, or wrote a file, does.)
+        let branches = || {
+            let out = std::process::Command::new("git").arg("-C").arg(root).args(["branch"]).output().unwrap();
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+        git(&["-C", &two.path.to_string_lossy(), "commit", "-q", "--allow-empty", "-m", "work"]);
+        // (Committed, then gone back to look at the base: its branch has the work.)
+        git(&["-C", &two.path.to_string_lossy(), "checkout", "-q", "--detach", &two.base]);
+        std::fs::write(three.path.join("new.txt"), "x").unwrap();
+        for tree in [&one, &two, &three] {
+            tree.remove_if_unused(root);
+        }
+        assert!(!one.path.exists() && !branches().contains(&one.branch), "{}", branches());
+        assert!(two.path.is_dir() && branches().contains(&two.branch));
+        assert!(three.path.join("new.txt").is_file() && branches().contains(&three.branch));
     }
 
     /// A model that answers each task with its own words after a moment.
@@ -777,7 +913,7 @@ pub(crate) mod tests {
         let agents = agents_with(Arc::new(Echo), Arc::new(Nobody));
         agents.close();
         let stop = crate::Interrupt::default();
-        agents.adopt_command("make", stop.clone(), Arc::new(Tagged::new(0, agents.frontend())));
+        agents.adopt_command("make", stop.clone(), Arc::new(Tagged::new(0, agents.frontend())), 0);
         assert!(stop.is_raised());
     }
 
@@ -854,6 +990,113 @@ pub(crate) mod tests {
             }
             Ok(Reply { interrupted: true, ..Reply::default() })
         }
+    }
+
+    /// A model that runs its command first, then answers with all it was told and given since its task.
+    struct Runs(String, std::sync::atomic::AtomicBool);
+    impl Model for Runs {
+        fn name(&self) -> &'static str {
+            "runs"
+        }
+        fn complete(
+            &self,
+            request: &Request<'_>,
+            _: &crate::Interrupt,
+            _: &mut dyn FnMut(&Delta),
+        ) -> Result<Reply, ModelError> {
+            if !self.1.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                let arguments = json!({"command": self.0}).to_string();
+                let call = crate::model::ToolCall { id: "1".into(), name: "shell".into(), arguments };
+                return Ok(Reply { tool_calls: vec![call], ..Reply::default() });
+            }
+            let said: Vec<&str> = request.messages.iter().skip(2).filter_map(|m| m["content"].as_str()).collect();
+            Ok(Reply { content: said.join("\n"), ..Reply::default() })
+        }
+    }
+
+    /// A person who allows everything.
+    struct Allows;
+    impl Frontend for Allows {
+        fn emit(&self, _: crate::events::Event) {}
+        fn ask(&self, _: crate::frontend::Question) -> crate::events::Answer {
+            crate::events::Answer::Yes
+        }
+        fn mode(&self) -> crate::events::Mode {
+            crate::events::Mode::Auto
+        }
+        fn said(&self) -> Vec<String> {
+            Vec::new()
+        }
+    }
+
+    #[test]
+    fn what_an_agent_is_told_or_ctrl_b_in_its_view_sends_the_command_it_waits_on_to_the_background() {
+        for told in [true, false] {
+            let tmp = tempfile::tempdir().unwrap();
+            let up = tmp.path().join("up");
+            let command = format!("touch '{}'; sleep 600", up.display());
+            let root = tmp.path().to_path_buf();
+            let make: Arc<Maker> = Arc::new(move |_: &dyn Frontend, _: Option<&Subagent>| {
+                let agent = Agent {
+                    model: Arc::new(Runs(command.clone(), std::sync::atomic::AtomicBool::new(false))),
+                    effort: Effort::Medium,
+                    max_tokens: 100,
+                    replay_reasoning: false,
+                    tools: Toolbox::new(vec![Box::new(crate::tools::shell::Shell::default())]),
+                    place: Place { root: root.clone(), ..place() },
+                    permissions: Arc::new(Mutex::new(Permissions::default())),
+                    ends_turns: false,
+                    limits: None,
+                };
+                (agent, "system".into())
+            });
+            let agents = Agents::new(make, Arc::new(Allows), Vec::new());
+            let id = agents.start("build it", None);
+            while !up.exists() {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            if told {
+                agents.tell(id, "the tests first").unwrap();
+            } else {
+                while !agents.send_to_background(id) {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
+            let result = agents.result(id, true, Duration::from_secs(20), &|| false).unwrap().unwrap();
+            let why = if told { "their message comes first" } else { "The person sent this command" };
+            assert!(result.answer.contains(why) && result.answer.contains("as number 2"), "{}", result.answer);
+            assert_eq!(told, result.answer.contains("the tests first"), "{}", result.answer);
+            // (The command runs on, its own, under the agent's number.)
+            assert_eq!(agents.list().iter().filter(|(_, _, done)| !done).count(), 1);
+            assert_eq!(agents.registry().agents[&2].owner, id);
+            // (Its tools take and stop what it sent there, and nothing else.)
+            let mine = agents.of(id);
+            let other = AgentResult(mine.clone()).call(&json!({"agent": id}), &place(), &Nobody);
+            assert!(!other.ok && other.for_model.contains("not of the work you sent"), "{}", other.for_model);
+            assert!(AgentResult(mine.clone()).call(&json!({"agent": 2}), &place(), &Nobody).ok);
+            let stopped = StopAgent(mine).call(&json!({"all": true}), &place(), &Nobody);
+            assert_eq!(stopped.for_model, "Stopped: agent 2.");
+            agents.stop_all();
+        }
+    }
+
+    #[test]
+    fn a_command_an_agent_sent_to_the_background_is_stopped_with_the_agent() {
+        let (_go, held) = std::sync::mpsc::channel();
+        let held = agents_with(Arc::new(Held(Mutex::new(held))), Arc::new(Nobody));
+        let id = held.start("work", None);
+        let stop = crate::Interrupt::default();
+        let command = held.adopt_command("make", stop.clone(), Arc::new(Tagged::new(id, held.frontend())), id);
+        let main =
+            held.adopt_command("serve", crate::Interrupt::default(), Arc::new(Tagged::new(0, held.frontend())), 0);
+        assert!(held.stop(id));
+        assert!(stop.is_raised(), "the agent's command is stopped with it");
+        assert!(!held.registry().agents[&main].interrupt.is_raised(), "the main agent's is not");
+        // (One taken in once its agent was stopped is stopped at once.)
+        let late = crate::Interrupt::default();
+        held.adopt_command("late", late.clone(), Arc::new(Tagged::new(id, held.frontend())), id);
+        assert!(late.is_raised() && command != main);
+        held.stop_all();
     }
 
     /// Keeps the numbers of the agents whose questions were withdrawn.

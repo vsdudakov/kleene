@@ -78,12 +78,16 @@ session goes on, but after it there is no history to go back to.
 - **Esc** stops the turn at work, or the `!` command. A message you typed meanwhile that the agent had not read is
   back in the input, not sent. **Esc Esc** on an empty line lists the turns to go back to.
 - **Ctrl+C** interrupts what works. With nothing at work it clears the text (↑ brings it back), then exits.
-- **Ctrl+B** sends the running command, or the agent waited for, to the background, and the turn goes on without it
-  (↓ to see it). A command there has no time limit and ends with kleene. A call that runs long says so on its line.
-  In tmux press it twice.
-- A message typed while the agent works goes to it, and is answered at its next step: a command the turn waits on
-  moves to the background by itself, and the turn goes back to it after the answer. Until the model reads it, it waits
-  above the input, marked "Queued". With a background agent in view, the message is that agent's.
+- **Ctrl+B** sends the running command, the MCP call (a bake, a render), or the agent waited for, to the background,
+  and the turn goes on without it (↓ to see it). It does so for the agent in view, a background agent too. A command
+  there has no time limit and ends with kleene, or with the agent that sent it; an MCP call keeps its server's time
+  limit. A call that runs long says so on its line. In tmux press it twice.
+- A message typed while the agent works goes to it, and is answered at its next step: a command or an MCP call the
+  turn waits on moves to the background by itself, and the turn goes back to it after the answer. Until the model reads
+  it, it waits above the input, marked "Queued". With a background agent in view, the message is that agent's, and
+  comes first for it the same way.
+- `/clear` and `/resume` stop the background agents and commands of the conversation before: their reports would
+  come into one that knows nothing of them.
 - **Ctrl+X Ctrl+S** or **Ctrl+Enter** sends a waiting message now: the command or the agent waited for moves to the
   background; a reply being written, or other work, is stopped.
 - **↑** on an empty input takes a waiting message back, to change it and send it again. One the model has read stays.

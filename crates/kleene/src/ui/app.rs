@@ -1678,12 +1678,12 @@ impl App {
         Some(Command::Start { task })
     }
 
-    /// Ctrl+B: the command or the agent the main agent waits on goes on in the background, and so does the turn
-    /// without it.
+    /// Ctrl+B: the command, the MCP call or the agent that the agent in view waits on goes on in the background, and
+    /// so does the turn without it.
     fn send_to_background(&mut self) {
-        let busy = self.ui.get(&self.main).and_then(|u| u.busy.as_ref());
-        if self.view == self.main && busy.is_some_and(|b| b.waits_from.is_some()) {
-            self.agents.send(Command::SendToBackground);
+        let busy = self.ui.get(&self.view).and_then(|u| u.busy.as_ref());
+        if busy.is_some_and(|b| b.waits_from.is_some()) {
+            self.agents.send(Command::SendToBackground { agent: self.view });
         } else {
             self.flash("No command running to send to the background");
         }

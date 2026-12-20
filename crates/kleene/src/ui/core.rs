@@ -138,8 +138,10 @@ pub enum Command {
     Shell {
         command: String,
     },
-    /// Sends the command or the agent the main agent waits on to the background (Ctrl+B).
-    SendToBackground,
+    /// Sends the command, the MCP call or the agent that agent `agent` waits on to the background (Ctrl+B).
+    SendToBackground {
+        agent: AgentId,
+    },
     /// What was typed while the main agent works is read now (Ctrl+X Ctrl+S).
     SendNow,
     /// A message not yet read comes back to the input.
@@ -253,7 +255,9 @@ impl Agents {
             Command::Resume { id } => events::Command::Resume { id },
             Command::ListSessions => events::Command::ListSessions,
             Command::ShowPermissions => events::Command::ShowPermissions,
-            Command::SendToBackground => events::Command::SendToBackground,
+            Command::SendToBackground { agent } => {
+                events::Command::SendToBackground { agent: (agent != MAIN_ID).then_some(agent) }
+            }
             Command::SendNow => events::Command::SendNow,
             Command::TakeBack => events::Command::TakeBack,
             // (The person counts turns from 1.)

@@ -79,8 +79,11 @@ pub fn spawn(setup: Setup) -> Handle {
                 Command::Background { task } => {
                     agents.start(&task, None);
                 }
-                Command::SendToBackground => {
+                Command::SendToBackground { agent: None } => {
                     background.send(false);
+                }
+                Command::SendToBackground { agent: Some(agent) } => {
+                    agents.send_to_background(agent);
                 }
                 Command::TakeBack => {
                     // (Under the lock the turn reads it with: what it has read is not taken back.)
@@ -142,6 +145,8 @@ pub fn spawn(setup: Setup) -> Handle {
 fn run(mut chat: Chat, channel: &Channel, queue: &Receiver<Command>) {
     channel.emit(chat.settings());
     let mut next: VecDeque<String> = VecDeque::new();
+    // (The background agents that ended while a message of the person's was on its way: told after it.)
+    let mut later: VecDeque<u32> = VecDeque::new();
     loop {
         // (What was typed while the turn before worked, and not read by it: the next turn, answered first.)
         if let Some(text) = next.pop_front() {
@@ -150,7 +155,18 @@ fn run(mut chat: Chat, channel: &Channel, queue: &Receiver<Command>) {
             channel.turn_over(&mut next, &chat);
             continue;
         }
-        let Ok(command) = queue.recv() else { return };
+        let command = if later.is_empty() {
+            let Ok(command) = queue.recv() else { return };
+            command
+        } else {
+            match queue.recv_timeout(crate::interrupt::POLL) {
+                Ok(command) => command,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    Command::AgentEnded { agent: later.pop_front().unwrap_or_default() }
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => return,
+            }
+        };
         match command {
             Command::Say { text } => {
                 channel.busy.store(true, Ordering::SeqCst);
@@ -163,12 +179,19 @@ fn run(mut chat: Chat, channel: &Channel, queue: &Receiver<Command>) {
                 channel.turn_over(&mut next, &chat);
             }
             Command::AgentEnded { agent } => {
-                // (Taken by the turn that waited for it, meanwhile: nothing to tell.)
-                if let Some(report) = chat.agents().unreported(agent) {
-                    channel.busy.store(true, Ordering::SeqCst);
-                    chat.say_ended(&report);
-                    channel.turn_over(&mut next, &chat);
+                // (Under the lock `Say` takes: a message of the person's on its way to be the next turn comes first,
+                // and the report after it. Started now, it would keep the message waiting, shown as read.)
+                let said = channel.said.lock().unwrap_or_else(PoisonError::into_inner);
+                if channel.busy.load(Ordering::SeqCst) {
+                    later.push_back(agent);
+                    continue;
                 }
+                // (Taken by the turn that waited for it, meanwhile: nothing to tell.)
+                let Some(report) = chat.agents().unreported(agent) else { continue };
+                channel.busy.store(true, Ordering::SeqCst);
+                drop(said);
+                chat.say_ended(&report);
+                channel.turn_over(&mut next, &chat);
             }
             Command::SetEffort { effort } => {
                 chat.set_effort(effort);
@@ -180,12 +203,14 @@ fn run(mut chat: Chat, channel: &Channel, queue: &Receiver<Command>) {
             }
             Command::SetMode { .. } => channel.emit(chat.settings()),
             Command::Clear => {
+                let left = leave_behind(&chat, &mut later);
                 chat.clear();
-                channel.note("A new conversation.");
+                channel.note(&format!("A new conversation.{left}"));
             }
             Command::Resume { id } => {
                 if chat.resume(id.as_deref()) {
-                    channel.note("The conversation goes on.");
+                    let left = leave_behind(&chat, &mut later);
+                    channel.note(&format!("The conversation goes on.{left}"));
                 } else {
                     channel.note("There is no such kept conversation.");
                 }
@@ -222,13 +247,26 @@ fn run(mut chat: Chat, channel: &Channel, queue: &Receiver<Command>) {
             Command::Answer { .. }
             | Command::Cancel
             | Command::Background { .. }
-            | Command::SendToBackground
+            | Command::SendToBackground { .. }
             | Command::SendNow
             | Command::TakeBack
             | Command::TellAgent { .. }
             | Command::StopAgent { .. } => {}
         }
     }
+}
+
+/// Another conversation begins (`/clear`, `/resume`): the background agents and commands of the one before are
+/// stopped, and none of their reports comes into this one, where nothing is known of them. What is said of it.
+fn leave_behind(chat: &Chat, later: &mut VecDeque<u32>) -> String {
+    later.clear();
+    let stopped = chat.agents().stop_all();
+    chat.agents().drop_reports();
+    if stopped.is_empty() {
+        return String::new();
+    }
+    let numbers: Vec<String> = stopped.iter().map(u32::to_string).collect();
+    format!(" The background work of the one before is stopped: {}.", numbers.join(", "))
 }
 
 /// The frontend the chat sees: events into the channel, questions waiting for their answer by number.
@@ -531,6 +569,70 @@ mod tests {
         let meanwhile = asked.matches("came while you worked on the turn before").count();
         assert_eq!(meanwhile, 1, "{asked}");
         send(Command::Shutdown);
+    }
+
+    /// A chat for `channel`, its model a server that takes the connection and never answers; and that server.
+    fn silent_chat(root: &std::path::Path, channel: &Arc<Channel>) -> (Chat, std::net::TcpListener) {
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let setup = crate::chat::setup_for_tests(root, &format!("http://{}/v1", silent.local_addr().unwrap()));
+        (Chat::new(setup, Arc::clone(channel) as Arc<dyn Frontend>), silent)
+    }
+
+    /// A command of the main agent's that ended, its report not taken: its number.
+    fn ended_command(chat: &Chat) -> u32 {
+        let agents = chat.agents();
+        let shown = Arc::new(crate::frontend::Tagged::new(0, agents.frontend()));
+        let id = agents.adopt_command("make", crate::Interrupt::default(), shown, 0);
+        assert!(agents.finish(id, crate::agents::broke("make".into(), &"it broke")).is_none());
+        id
+    }
+
+    #[test]
+    fn a_report_that_comes_as_the_person_s_message_is_on_its_way_is_told_after_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (channel, _events) = channel();
+        let (chat, silent) = silent_chat(tmp.path(), &channel);
+        let id = ended_command(&chat);
+        // (The command ended just as the person wrote: its report, then their message, on their way to the worker.)
+        let (work, queue) = mpsc::channel();
+        work.send(Command::AgentEnded { agent: id }).unwrap();
+        channel.busy.store(true, Ordering::SeqCst);
+        work.send(Command::Say { text: "hello there".into() }).unwrap();
+        let worker = Arc::clone(&channel);
+        std::thread::spawn(move || run(chat, &worker, &queue));
+        // (The first turn never ends: what it was on is the one asked.)
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        silent.set_nonblocking(true).unwrap();
+        let mut asked = String::new();
+        while let Ok((mut connection, _)) = silent.accept() {
+            connection.set_nonblocking(false).unwrap();
+            connection.set_read_timeout(Some(std::time::Duration::from_millis(500))).unwrap();
+            let mut buf = [0u8; 8192];
+            while let Ok(n @ 1..) = std::io::Read::read(&mut connection, &mut buf) {
+                asked.push_str(&String::from_utf8_lossy(&buf[..n]));
+            }
+        }
+        assert!(asked.contains("hello there"), "{asked}");
+        assert!(!asked.contains("ended while no turn of yours waited"), "{asked}");
+    }
+
+    #[test]
+    fn a_new_conversation_stops_the_background_work_of_the_one_before_and_takes_none_of_its_reports() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (channel, _events) = channel();
+        let (chat, _silent) = silent_chat(tmp.path(), &channel);
+        let ended = ended_command(&chat);
+        let stop = crate::Interrupt::default();
+        let shown = Arc::new(crate::frontend::Tagged::new(0, chat.agents().frontend()));
+        let working = chat.agents().adopt_command("serve", stop.clone(), shown, 0);
+        let mut later = VecDeque::from([ended]);
+        let said = leave_behind(&chat, &mut later);
+        assert_eq!(said, format!(" The background work of the one before is stopped: {working}."));
+        assert!(stop.is_raised() && later.is_empty());
+        assert_eq!(chat.agents().unreported(ended), None, "its report is not told in the new conversation");
+        // (Stopped, it ends, as its thread would end it.)
+        chat.agents().finish(working, crate::agents::broke("serve".into(), &"stopped"));
+        assert_eq!(leave_behind(&chat, &mut later), "", "nothing at work: nothing said");
     }
 
     #[test]

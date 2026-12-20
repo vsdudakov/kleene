@@ -181,7 +181,7 @@ impl Chat {
             permissions,
             memory,
             served,
-            background: Background::new(agents.clone()),
+            background: Background::new(agents.clone(), 0),
             agents,
             others,
             conversation,

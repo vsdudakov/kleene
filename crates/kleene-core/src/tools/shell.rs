@@ -1,7 +1,7 @@
 //! `shell`: one command in the project's folder, with a timeout and the interrupt.
 
 use super::{Effect, Outcome, Place, Spec, Tool, View, object, text};
-use crate::background::{Background, GO_ON, Waiting};
+use crate::background::{Background, Waiting};
 use crate::events::Event;
 use crate::frontend::Frontend;
 use crate::process;
@@ -101,22 +101,10 @@ impl Shell {
             (Ok((Some(out), _)), _) => out,
             (Ok((None, running)), Some(background)) => {
                 let said = running.said();
-                let for_message = waiting.as_ref().is_some_and(Waiting::for_message);
-                let id = background.keep(&self.spec().title(args), running, watch, for_message);
+                let Some(waiting) = &waiting else { unreachable!("a background has its call waiting") };
+                let id = background.keep(&self.spec().title(args), running, watch, waiting.for_message());
                 let so_far = if said.trim().is_empty() { "nothing yet" } else { said.trim_end() };
-                let why = if for_message {
-                    format!(
-                        "The person wrote while this command ran, and their message comes first: the command runs \
-                         on in the background, with no time limit, as number {id} (`stop_agent` stops it). Answer the \
-                         message; `agent_result` with the number and `wait` true gives the command's end when you \
-                         need it."
-                    )
-                } else {
-                    format!(
-                        "The person sent this command to the background: it runs on, with no time limit, as number \
-                         {id} (`stop_agent` stops it). {GO_ON}"
-                    )
-                };
+                let why = waiting.told("command", "with no time limit", id);
                 return Outcome::done(
                     format!("{why}\nIts output so far:\n{so_far}"),
                     View::Summary(format!("Runs on in the background as {id} — ↓ to see it")),
