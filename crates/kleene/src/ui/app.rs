@@ -1531,6 +1531,14 @@ impl App {
                         .filter(|(name, _)| format!("/{name}").starts_with(word))
                         .map(|(name, about)| (format!("/{name}"), format!("{:<26}flow: {about}", "<input>"))),
                 );
+            } else if let Some(partial) = text.strip_prefix("/flow ").filter(|p| !p.contains(' ')) {
+                // (`/flow <Tab>` names the flows of one's own, as `/flow <name> <input>` takes them.)
+                all.extend(
+                    self.flows
+                        .iter()
+                        .filter(|(name, _)| name.starts_with(partial))
+                        .map(|(name, about)| (format!("/flow {name}"), format!("{:<26}flow: {about}", "<input>"))),
+                );
             }
             return all;
         }
@@ -2298,6 +2306,16 @@ mod tests {
         assert!(!app.popup_open());
         app.on_key(KeyEvent::new(KeyCode::Char('l'), KeyModifiers::NONE)).unwrap();
         assert!(app.popup_open());
+    }
+
+    #[test]
+    fn tab_completes_a_flow_name_after_flow() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = app(tmp.path());
+        app.flows = vec![("review-loop".into(), "review until it passes".into()), ("release".into(), "ship".into())];
+        app.editor.insert("/flow rev");
+        app.on_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE)).unwrap();
+        assert_eq!(app.editor.text(), "/flow review-loop ");
     }
 
     #[test]
