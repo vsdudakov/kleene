@@ -1,5 +1,6 @@
 //! Memory: markdown blocks on disk that outlive a conversation. The person's in their kleene folder
-//! (`human.md`, `persona.md`), the project's in `<project>/.kleene/memory/project.md`. Nothing is written anywhere
+//! (`~/.kleene/memory/human.md`, `persona.md`), the project's in `~/.kleene/projects/<project>/memory/project.md`
+//! ([`MemoryDirs`]). Nothing is written anywhere
 //! else. The blocks are read into the system prompt when a conversation starts; a change is on disk at once and in
 //! the prompt from the next conversation. The agent keeps a line with `remember`, the person with `/remember`.
 //! What was learned of the project is kept as notes ([`notes`]), read when needed.
@@ -49,9 +50,13 @@ pub struct MemoryDirs {
 }
 
 impl MemoryDirs {
-    /// The person's blocks in `config` (their kleene folder), the project's in `root`.
-    pub fn new(config: &Path, root: &Path) -> MemoryDirs {
-        MemoryDirs { global: config.join("memory"), project: root.join(".kleene/memory") }
+    /// All memory lives in `base` (`~/.kleene`), as Claude Code's does in `~/.claude`: the person's blocks in
+    /// `memory`, the project's in `projects/<its path, with all but letters and digits as '-'>/memory`.
+    pub fn new(base: &Path, root: &Path) -> MemoryDirs {
+        let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+        let name: String =
+            root.to_string_lossy().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+        MemoryDirs { global: base.join("memory"), project: base.join("projects").join(name).join("memory") }
     }
 }
 
@@ -191,7 +196,11 @@ mod tests {
     use super::*;
 
     fn store(tmp: &Path) -> MemoryStore {
-        MemoryStore::open(&MemoryDirs::new(&tmp.join("home/.config/kleene"), &tmp.join("repo")))
+        MemoryStore::open(&MemoryDirs::new(&tmp.join("home/.kleene"), &tmp.join("repo")))
+    }
+
+    fn memory_project_dir(tmp: &Path) -> PathBuf {
+        MemoryDirs::new(&tmp.join("home/.kleene"), &tmp.join("repo")).project
     }
 
     #[test]
@@ -212,8 +221,8 @@ mod tests {
         let mut memory = store(tmp.path());
         memory.set("project", "Check: `cargo test -q`").unwrap();
         memory.set("human", "Prefers Russian.").unwrap();
-        assert!(tmp.path().join("repo/.kleene/memory/project.md").exists());
-        assert!(tmp.path().join("home/.config/kleene/memory/human.md").exists());
+        assert!(memory_project_dir(tmp.path()).join("project.md").exists());
+        assert!(tmp.path().join("home/.kleene/memory/human.md").exists());
         let again = store(tmp.path());
         assert_eq!(again.get("project").unwrap(), "Check: `cargo test -q`");
         assert!(again.prompt_section().contains("## persona (how you should behave)\n(empty)"));

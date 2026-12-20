@@ -47,6 +47,11 @@ pub const COMMANDS: &[Slash] = &[
         about: "keep a line for this project (--me: for you, in every project)",
     },
     Slash {
+        name: "/import",
+        args: "",
+        about: "take in the memory of Claude Code, Codex and Cursor: yours and this project's",
+    },
+    Slash {
         name: "/settings",
         args: "[layout [on|off] | permissions | memory]",
         about: "what is set now and what changes it; the keyboard-layout fix, the rules, the memory",
@@ -138,6 +143,21 @@ pub fn parse(text: &str) -> Option<Parsed> {
                 |who| Parsed::Voice(Some(who)),
             ),
         },
+        "/import" => start(
+            "Import the memory of the person's other agents into kleene's memory. Read what they keep, in the \
+             person's home folder: Claude Code (`~/.claude/CLAUDE.md`, `~/.claude/projects/*/memory/*.md`), Codex \
+             (`~/.codex/AGENTS.md`, `~/.codex/memories/`, the `stage1_outputs` table of `~/.codex/memories_1.sqlite` \
+             if `sqlite3` is there) and Cursor (`~/.cursor/rules`, `~/.cursor/memories`, `~/.cursor/AGENTS.md`), \
+             whichever exist. Their memory is one heap for every project; kleene's is split. Sort each fact: what \
+             is true of the person in every project (who they are, the language they speak, how they like to work) \
+             goes to the `human` block with `remember`; what is about this project (the folder you work in; its \
+             Claude Code memory is the folder named for its path in `~/.claude/projects`) goes to `remember` as a \
+             project note or line. Either part alone is enough: keep the project's even when there is nothing for \
+             `human`, and the person's even when the project has none. Leave out what is about other projects, what \
+             the code or its documents say, anything stale, and secrets. Keep each fact short, once, and what is \
+             already in the memory below is not kept again. End with what went where."
+                .into(),
+        ),
         "/update" => Parsed::Update,
         // (The settings under one name; each still answers to the name it had.)
         "/settings" => match rest.split_whitespace().collect::<Vec<_>>()[..] {
@@ -224,6 +244,13 @@ mod tests {
         assert!(matches!(parse("/layout-switch on"), Some(Parsed::LayoutSwitch(Some(true)))));
         assert!(matches!(parse("/layout-switch off"), Some(Parsed::LayoutSwitch(Some(false)))));
         assert!(matches!(parse("/layout-switch maybe"), Some(Parsed::Usage(_))));
+    }
+
+    #[test]
+    fn import_starts_a_task_over_the_other_agents_memory() {
+        let Some(Parsed::Core(Command::Start { task })) = parse("/import") else { panic!("not a task") };
+        assert!(task.contains("~/.claude/projects") && task.contains("~/.codex") && task.contains("~/.cursor"));
+        assert!(suggestions("/imp").iter().any(|(name, _)| name == "/import"));
     }
 
     #[test]

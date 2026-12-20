@@ -1,4 +1,4 @@
-//! The project's notes: one fact a file, `<project>/.kleene/memory/notes/<title>.md`, its title on the first line.
+//! The project's notes: one fact a file, `<the project's memory folder>/notes/<title>.md`, its title on the first line.
 //! A conversation's prompt has their titles alone; a note is read when it is needed, found by its words
 //! ([`Notes::find`]). Plain files: the person reads, changes and deletes them as any other.
 

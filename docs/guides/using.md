@@ -175,9 +175,9 @@ yourself with `/remember`, and `/settings memory` shows everything.
 
 | What | Where | When it is read |
 | --- | --- | --- |
-| Notes of this project, one fact a file | `<project>/.kleene/memory/notes/` | The titles in every conversation; a note when it is needed (the `recall` tool finds it by its words) |
-| Your own lines for this project (`/remember`) | `<project>/.kleene/memory/project.md` | In every conversation |
-| You, in every project (`/remember --me`) | `~/.config/kleene/memory/human.md` | In every conversation |
+| Notes of this project, one fact a file | `~/.kleene/projects/<project>/memory/notes/` | The titles in every conversation; a note when it is needed (the `recall` tool finds it by its words) |
+| Your own lines for this project (`/remember`) | `~/.kleene/projects/<project>/memory/project.md` | In every conversation |
+| You, in every project (`/remember --me`) | `~/.kleene/memory/human.md` | In every conversation |
 
 They are plain text: change or delete them as any file. Keeping something is a change, so the gate judges it; reading
 is not. Where code is, the agent searches for each time: a note of that would only grow old.

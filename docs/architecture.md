@@ -139,7 +139,7 @@ kleene's own servers are this same program:
 | | Where |
 | --- | --- |
 | Conversations | `<project>/.kleene/sessions/` (`/resume`, `--continue`, `--resume <id>`) |
-| Memory | `~/.config/kleene/memory/` (the person's), `<project>/.kleene/memory/` (the project's) |
+| Memory | `~/.kleene/memory/` (the person's), `~/.kleene/projects/<project>/memory/` (the project's) |
 | Commands of the person's | `<project>/.kleene/commands/`, `~/.config/kleene/commands/` |
 | Skills | `<project>/.kleene/skills/`, `<project>/.claude/skills/`, `~/.config/kleene/skills/`, `~/.claude/skills/` |
 | Agents of one's own | `<project>/.kleene/agents/`, `<project>/.claude/agents/`, `~/.config/kleene/agents/`, `~/.claude/agents/` |

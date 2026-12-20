@@ -2,6 +2,11 @@
 
 What changed for someone who uses kleene. Versions follow [semantic versioning](https://semver.org/).
 
+## 1.0.33
+
+- **All memory is in `~/.kleene`**, as Claude Code's is in `~/.claude`: yours in `~/.kleene/memory/`, a project's in `~/.kleene/projects/<its path>/memory/`. What was kept in `~/.config/kleene/memory` and `<project>/.kleene/memory` is moved there, once, when kleene starts in the project.
+- **`/import`** takes the memory of Claude Code, Codex and Cursor in: what is true of you in every project goes to your memory, what is about this project to the project's.
+
 ## 1.0.32
 
 - **An agent's state may be tried again**: with `tries` and `failed`, a step whose agent did not finish leaves the run waiting there, `/flow resume <run> again` runs it once more, and after `tries` times in a row the run goes to `failed`. Without them a step that does not finish ends the run, as before.

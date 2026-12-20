@@ -220,7 +220,7 @@ pub fn setup(choices: &Choices) -> kleene_core::chat::Setup {
             ],
         ),
         servers,
-        memory: Some(kleene_core::memory::MemoryDirs::new(&config_dir(), &root)),
+        memory: Some(kleene_core::memory::MemoryDirs::new(&memory_base(), &root)),
         alone: false,
         skill_dirs: skill_dirs(&root),
         agent_dirs: agent_dirs(&root),
@@ -479,7 +479,7 @@ pub fn language(given: Option<&str>) -> &'static str {
 
 /// The language the person's profile (what kleene keeps of who they are) says they speak, where it names Russian.
 fn profile_language() -> Option<String> {
-    let profile = std::fs::read_to_string(config_dir().join("memory/human.md")).ok()?.to_lowercase();
+    let profile = std::fs::read_to_string(memory_base().join("memory/human.md")).ok()?.to_lowercase();
     (profile.contains("russian") || profile.contains("русск")).then(|| "ru".to_string())
 }
 
@@ -502,6 +502,7 @@ pub fn migrate(root: &Path) -> Vec<String> {
     let home = kleene_core::home().map(PathBuf::from);
     let (mut said, failed) = migrate_in(home.as_deref(), root);
     said.extend(failed);
+    said.extend(migrate_memory(root));
     said
 }
 
@@ -608,6 +609,37 @@ pub fn config_dir() -> PathBuf {
         Some(dir) if !dir.trim().is_empty() => PathBuf::from(dir),
         _ => kleene_core::home().map_or_else(|| PathBuf::from("."), PathBuf::from).join(".config/kleene"),
     }
+}
+
+/// Where all the memory is: `~/.kleene`, or the folder `KLEENE_CONFIG_DIR` names (a kleene that must not read the
+/// person's memory, as the bench's).
+pub fn memory_base() -> PathBuf {
+    match variable("CONFIG_DIR") {
+        Some(dir) if !dir.trim().is_empty() => PathBuf::from(dir),
+        _ => kleene_core::home().map_or_else(|| PathBuf::from("."), PathBuf::from).join(".kleene"),
+    }
+}
+
+/// Moves the memory kept the old way (`~/.config/kleene/memory`, `<project>/.kleene/memory`) into `memory_base()`,
+/// where nothing is yet; says what it moved and what it could not.
+pub fn migrate_memory(root: &Path) -> Vec<String> {
+    let dirs = kleene_core::memory::MemoryDirs::new(&memory_base(), root);
+    let mut old = vec![(root.join(".kleene/memory"), dirs.project)];
+    if let Some(home) = kleene_core::home() {
+        old.push((PathBuf::from(home).join(".config/kleene/memory"), dirs.global));
+    }
+    let mut said = Vec::new();
+    for (from, to) in old {
+        if !from.is_dir() || to.exists() || from == to {
+            continue;
+        }
+        let moved = to.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::rename(&from, &to));
+        said.push(match moved {
+            Ok(()) => format!("Moved the memory {} to {}.", from.display(), to.display()),
+            Err(e) => format!("Could not move the memory {} to {} ({e}).", from.display(), to.display()),
+        });
+    }
+    said
 }
 
 /// Where custom commands are: the project's, then the person's.

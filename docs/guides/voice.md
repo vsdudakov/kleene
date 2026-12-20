@@ -67,7 +67,7 @@ dictate, so you can see how your word is written down. Say a word of several wor
 
 The voice hears and speaks one language, English unless the settings say Russian: `"voice_language": "ru"` in
 `~/.config/kleene/settings.json` (`KLEENE_VOICE_LANGUAGE` sets it for one start), or your profile
-(`~/.config/kleene/memory/human.md`) names Russian. The language is never guessed: the recognition is told it, so your speech is written down in it, the
+(`~/.kleene/memory/human.md`) names Russian. The language is never guessed: the recognition is told it, so your speech is written down in it, the
 agent is asked to answer aloud in it, and the voice reads its own words (“Done.”, “Allow it?”) and the answer
 in it. English terms in Russian speech are written as the project has them: «обнови ридми и запушь в мейн» reaches
 the agent as «обнови README и запушь в main» ([your own terms](#your-own-terms)).
