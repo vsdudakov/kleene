@@ -161,6 +161,8 @@ mod tests {
             tools: &tools,
             effort: Effort::Low,
             max_tokens: 50,
+            session_prefix: None,
+            prompt_tokens: crate::budget::Budget::default().prompt_tokens(),
             require_tool: false,
             schema: None,
             left_usd: None,

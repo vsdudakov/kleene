@@ -260,6 +260,10 @@ fn budget(files: &[PathBuf], context_tokens: usize) -> kleene_core::budget::Budg
     let usual = kleene_core::budget::Budget::default();
     kleene_core::budget::Budget {
         context_tokens,
+        compact_after_tokens: setting(files, "compact_after_tokens")
+            .and_then(|value| value.as_u64())
+            .and_then(|number| usize::try_from(number).ok())
+            .unwrap_or(usual.compact_after_tokens),
         result_lines: number("lines").unwrap_or(usual.result_lines),
         result_chars: number("chars").unwrap_or(usual.result_chars),
         shell_chars: number("shell_chars"),
@@ -800,6 +804,18 @@ mod tests {
         std::fs::write(root.path().join(".kleene/settings.json"), r#"{"sandbox": {"write": ["/"]}}"#).unwrap();
         assert!(!person_files(root.path()).contains(&root.path().join(".kleene/settings.json")));
         assert_eq!(setting(&person_files(root.path()), "sandbox").and_then(|s| s.get("write").cloned()), None);
+    }
+
+    #[test]
+    fn the_summary_threshold_defaults_to_sixty_thousand_and_can_be_set_or_disabled() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("settings.json");
+        let files = std::slice::from_ref(&file);
+        assert_eq!(budget(files, 120_000).compact_after_tokens, 60_000);
+        for threshold in [45_000, 0] {
+            std::fs::write(&file, serde_json::json!({"compact_after_tokens": threshold}).to_string()).unwrap();
+            assert_eq!(budget(files, 120_000).compact_after_tokens, threshold);
+        }
     }
 
     #[test]

@@ -334,6 +334,89 @@ fn transcript(request: &Request<'_>, prefix: &str) -> (String, Vec<String>, Vec<
     (system, pieces, pictures)
 }
 
+/// Only a new process gets the history. Keep the saved messages and live session indices intact.
+fn fit_history(
+    cli: Cli,
+    request: &Request<'_>,
+    system: &str,
+    pieces: &mut Vec<String>,
+    pictures: &mut Vec<Vec<PathBuf>>,
+) -> Result<(), ModelError> {
+    let fixed = match cli {
+        Cli::Cursor => cursor_input(system, request.tools, &[], request.schema).chars().count(),
+        _ => {
+            system.chars().count()
+                + request.tools.to_string().chars().count()
+                + request.schema.map_or(0, |(_, schema)| schema.to_string().chars().count())
+        }
+    };
+    // Inverse of budget::estimate_tokens. Codex also checks the text of turn/start itself.
+    let mut limit = (request.prompt_tokens.saturating_mul(7) / 2).saturating_sub(fixed);
+    if cli == Cli::Codex {
+        limit = limit.min(1_048_576);
+    }
+    let sizes: Vec<_> = pieces.iter().map(|p| p.chars().count() + 2).collect();
+    let mut total = sizes.iter().sum::<usize>().saturating_sub(2);
+    if total <= limit {
+        return Ok(());
+    }
+    let messages = request.messages;
+    let messages = &messages[messages.iter().take_while(|m| m["role"] == "system").count()..];
+    let user = messages.iter().rposition(|m| m["role"] == "user");
+    let omitted = "<system>Earlier messages omitted to fit the context.</system>";
+    let notice_size = omitted.len() + 2;
+    total += notice_size;
+    let mut end = 0;
+    let mut show_notice = true;
+    while total > limit {
+        let start = end;
+        end += 1;
+        // A call and all its results leave together. Keep the latest exchange and any final instructions.
+        while end < messages.len() && messages[end]["role"] == "tool" {
+            end += 1;
+        }
+        if end >= messages.len() {
+            if start > 0 && total - notice_size <= limit {
+                end = start;
+                show_notice = false;
+                break;
+            }
+            return Err(ModelError::Limit(format!(
+                "The latest request and required instructions exceed the available context ({limit} characters for messages). Shorten the request or tool output."
+            )));
+        }
+        if Some(start) != user {
+            total -= sizes[start..end].iter().sum::<usize>();
+        }
+    }
+    let mut kept = Vec::new();
+    let mut images = Vec::new();
+    if show_notice {
+        kept.push(omitted.to_owned());
+        images.push(Vec::new());
+    }
+    if let Some(i) = user.filter(|&i| i < end) {
+        kept.push(std::mem::take(&mut pieces[i]));
+        images.push(std::mem::take(&mut pictures[i]));
+    }
+    pieces.splice(..end, kept);
+    pictures.splice(..end, images);
+    Ok(())
+}
+
+fn stream_error(why: &str) -> ModelError {
+    let detail = why.chars().take(800).collect();
+    let lower = why.to_ascii_lowercase();
+    if ["input_too_large", "input exceeds the maximum length", "context_length_exceeded", "prompt is too long"]
+        .iter()
+        .any(|s| lower.contains(s))
+    {
+        ModelError::Limit(detail)
+    } else {
+        ModelError::Stream(detail)
+    }
+}
+
 /// The transcript as Claude Code's `stream-json` input: one user message, a piece a part, each picture beside
 /// the piece that names it.
 fn claude_input(pieces: &[String], pictures: &[Vec<std::path::PathBuf>]) -> String {
@@ -537,7 +620,8 @@ impl Model for CliModel {
         if request.schema.is_none() && !tools.is_empty() && !self.one_shot {
             return self.complete_live(request, tools, interrupt, on);
         }
-        let (system, pieces, pictures) = transcript(request, self.cli.live().prefix());
+        let (system, mut pieces, mut pictures) = transcript(request, self.cli.live().prefix());
+        fit_history(self.cli, request, &system, &mut pieces, &mut pictures)?;
         let offered = if tools.is_empty() { None } else { Some(stub::serve(tools).map_err(local)?) };
         let dir = nowhere().map_err(local)?;
         if let (Cli::Codex, Some((_, schema))) = (self.cli, request.schema) {
@@ -795,19 +879,18 @@ impl Reading {
     /// The output ended with no whole answer.
     fn ended(&self, said: &str) -> ModelError {
         if let Reading::Codex(Codex { error: Some(why), .. }) = self {
-            return ModelError::Stream(why.clone());
+            return stream_error(why);
         }
         let last: String =
             said.lines().rev().take(6).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n");
         let why = if last.is_empty() { "it ended without an answer".to_string() } else { last };
-        let why = why.chars().take(800).collect();
         match self {
             // (Cursor's agent refuses a model the plan has not, "Cannot use this model: …", in what it says on its
             // way out, before any answer: a refusal another model may not meet.)
             Reading::Cursor(Cursor { reply }) if reply.content.is_empty() && reply.tool_calls.is_empty() => {
-                ModelError::Server(why)
+                ModelError::Server(why.chars().take(800).collect())
             }
-            _ => ModelError::Stream(why),
+            _ => stream_error(&why),
         }
     }
 

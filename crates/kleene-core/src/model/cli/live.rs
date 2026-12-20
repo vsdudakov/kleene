@@ -275,6 +275,8 @@ pub(super) struct Session {
     tools: String,
     /// The calls it made and waits on, by the id they were given.
     pending: Vec<(String, stub::Held)>,
+    /// Prefix of the request that led to the pending calls.
+    prior: Option<(usize, u64)>,
     /// The last instruction the engine sent after the conversation, said again only when it changes.
     instruction: String,
     made: usize,
@@ -332,6 +334,10 @@ impl Session {
     /// them; none when the request does not go on from this session.
     fn results(&self, request: &Request<'_>) -> Option<(Vec<String>, String)> {
         let messages = request.messages;
+        let (count, hash) = self.prior?;
+        if seen(messages.get(..count)?) != hash {
+            return None;
+        }
         let ids: Vec<&str> = self.pending.iter().map(|(id, _)| id.as_str()).collect();
         let at = messages.iter().rposition(|m| {
             m["role"] == "assistant"
@@ -407,7 +413,7 @@ impl CliModel {
         interrupt: &Interrupt,
         on: &mut dyn FnMut(&Delta),
     ) -> Result<Reply, ModelError> {
-        let key = key(request.messages);
+        let key = key(request.session_prefix.unwrap_or(request.messages));
         let offered = Value::Array(tools.clone()).to_string();
         let kept = self.sessions.0.lock().ok().and_then(|mut sessions| {
             // (One that waited too long for the turn after is let go: its process is not kept for nothing.)
@@ -449,6 +455,17 @@ impl CliModel {
         // (A session waiting on calls is kept for the next request; so is one whose turn ended with its answer,
         // where the agent takes what is said next. One that failed, was stopped or was cut short is let go.)
         let waits = matches!(&reply, Ok(r) if !r.tool_calls.is_empty() && !r.interrupted);
+        session.prior = waits.then(|| {
+            let messages = request.messages;
+            // Callers without a stable opening may replace their last step instruction on continuation.
+            let count = messages.len()
+                - usize::from(
+                    request.session_prefix.is_none()
+                        && messages.len() > 2
+                        && messages.last().is_some_and(|message| message["role"] == "user"),
+                );
+            (count, seen(&messages[..count]))
+        });
         if let Ok(r) = &reply
             && !waits
             && !r.interrupted
@@ -483,8 +500,9 @@ impl CliModel {
         instruction: String,
     ) -> Result<Session, ModelError> {
         let local = |e: std::io::Error| ModelError::Server(format!("cannot prepare the call: {e}"));
-        let (system, pieces, pictures) = super::transcript(request, self.cli.live().prefix());
+        let (system, mut pieces, mut pictures) = super::transcript(request, self.cli.live().prefix());
         let system = system.replace(super::PROTOCOL, PROTOCOL);
+        super::fit_history(self.cli, request, &system, &mut pieces, &mut pictures)?;
         let agent = self.cli.live();
         let (stub, calls) = stub::serve_held(tools, agent.patience(), agent.sees_pictures()).map_err(local)?;
         let dir = super::nowhere().map_err(local)?;
@@ -541,6 +559,7 @@ impl CliModel {
             said,
             tools: offered,
             pending: Vec::new(),
+            prior: None,
             instruction,
             made: 0,
             owed,
@@ -612,7 +631,7 @@ impl CliModel {
                     } else {
                         last
                     });
-                    return Err(ModelError::Stream(why.chars().take(800).collect()));
+                    return Err(super::stream_error(&why));
                 }
             }
         };

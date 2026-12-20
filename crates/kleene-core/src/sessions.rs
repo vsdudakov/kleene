@@ -3,6 +3,7 @@
 //! per line (the system prompt is left out and rebuilt on resume, the same
 //! way as for a new session, so the cached prefix still matches).
 
+use crate::conversation::Summary;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fs;
@@ -19,6 +20,8 @@ pub struct SessionInfo {
     pub title: String,
     pub model_calls: u32,
     pub messages: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) summary: Option<Summary>,
 }
 
 pub fn save(dir: &Path, info: &SessionInfo, messages: &[Value]) -> std::io::Result<()> {
@@ -80,13 +83,17 @@ mod tests {
             title: "Fix the tea price".into(),
             model_calls: 2,
             messages: 2,
+            summary: None,
         };
         let messages =
             vec![json!({"role": "user", "content": "Привет"}), json!({"role": "assistant", "content": "ok"})];
-        save(tmp.path(), &info("a", 10), &messages).unwrap();
+        let mut summarized = info("a", 10);
+        summarized.summary = Some(Summary { end: 2, text: "The person said hello.".into() });
+        save(tmp.path(), &summarized, &messages).unwrap();
         save(tmp.path(), &info("b", 20), &messages[..1]).unwrap();
         let (back, kept) = load(tmp.path(), "a").unwrap();
-        assert_eq!(back, info("a", 10));
+        assert_eq!(back, summarized);
+        assert!(load(tmp.path(), "b").unwrap().0.summary.is_none());
         assert_eq!(kept, messages);
         assert_eq!(list(tmp.path()).iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["b", "a"]);
         assert!(load(tmp.path(), "../a").is_none());

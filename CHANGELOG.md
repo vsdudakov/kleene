@@ -2,6 +2,11 @@
 
 What changed for someone who uses kleene. Versions follow [semantic versioning](https://semver.org/).
 
+## 1.0.36
+
+- **Long conversations are summarized automatically** at an estimated 60,000 tokens by default. Recent exchanges and the current request stay in context, and the full history stays on disk. Set `compact_after_tokens` to change the threshold or to `0` to disable summaries.
+- **Codex, Claude Code and Cursor fit the transcript to the prompt budget** when starting a process. Kleene also checks Codex's 1,048,576-character input limit and reports an oversized request without retrying it as a connection error.
+
 ## 1.0.35
 
 - **A message comes first during an MCP call too**: a long call (a bake, a render) moves to the background as a command does, and **Ctrl+B** sends it there. Before, the message waited for the call's end.

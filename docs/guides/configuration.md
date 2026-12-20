@@ -45,6 +45,7 @@ variable, a variable over the files.
 | `browser_profile` | The Chrome profile kleene works in when several are connected and none is named, by its name in kleene's extension. Read from your settings only, never a project's | `KLEENE_BROWSER_PROFILE` |
 | `voice_start` | The word that begins a spoken request; said again with "send", it is sent ([voice](voice.md#your-own-word)). `kleene` («клини») unless set | `KLEENE_VOICE_START` |
 | `voice_send`, `voice_cancel` | The word that sends a spoken request, and the one that clears it and ends the listening; a few spellings each, parted by commas. `start` («старт») and `cancel` («отмена») unless set | `KLEENE_VOICE_SEND`, `KLEENE_VOICE_CANCEL` |
+| `compact_after_tokens` | Estimated prompt size at which kleene summarizes older messages. Defaults to 60,000. Set to 0 to disable conversation summaries | |
 | `tool_output` | How much of one tool result the model is shown, in characters: `lines` and `chars` of any result (120 and 8,000 unless set; more is cut, saying so); `shell_chars` of a command's output, whose beginning and end are shown and the whole kept in a file of kleene's scratch folder that the result names; `mcp_chars` of an MCP server's tool's answer, cut at it, saying so. Without `shell_chars` or `mcp_chars`, those are cut as any result. `{"shell_chars": 30000, "mcp_chars": 100000}` | |
 | `sandbox` | The sandbox of the commands the model runs, as `--sandbox` (`true`), or `{"read": [...], "write": [...], "network": true}`: `write` adds places they may write, `network` lets them reach it, and `read` closes it: they read the system's programs, libraries and `/etc`, where they write and the folders named alone, and of the temp folder only kleene's own; on Linux they see no process but their own ([more](using.md#a-closed-sandbox)). A value of another shape closes it with nothing named. Read from your settings only, never a project's | |
 | `update_check` | `false`: kleene does not ask, once a day, whether a newer version is out | `KLEENE_NO_UPDATE_CHECK=1` |
@@ -118,6 +119,17 @@ calls and a budget: `kleene run --max-turns`, `--max-budget-usd`
 ([limits](using.md#limits)). `--context-tokens` (120,000 by default) is the model's
 context per request. A shell command stops after its timeout (120 seconds unless
 the agent asks for more, at most 600); one sent to the background has none.
-One tool result shows the model what `tool_output` allows (above); past 80% of
-the context, the oldest results but the last four are dropped, each for a line
-that says so, until under 60%.
+One tool result shows the model what `tool_output` allows (above). At
+`compact_after_tokens` or 80% of the prompt budget, whichever is lower,
+kleene asks the selected model for one summary of the older conversation.
+It aims to keep roughly a quarter of the threshold in the prompt, including
+recent messages and the current request. The saved conversation includes its
+full message history and the summary, which is reused when you resume the session.
+The summary call counts toward the run's model calls and reported cost.
+If the prompt still exceeds 80% of its budget, older tool results may be replaced
+with a one-line notice in that request. When starting Codex, Claude Code or Cursor, kleene
+also checks the formatted transcript against the estimated remaining prompt budget.
+Codex accepts at most 1,048,576 characters of input. If needed, kleene omits older
+messages from this request, keeping the latest user message and the latest call
+with its results. If those alone cannot fit, kleene reports the limit without retrying.
+A running agent manages its own accumulated context.

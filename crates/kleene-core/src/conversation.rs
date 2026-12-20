@@ -1,11 +1,10 @@
-//! A conversation with the model: the system prompt first, then messages only appended.
-//!
-//! When the history outgrows the budget, the oldest tool results become one-line stubs. Everything before the
-//! first stub stays byte for byte as it was, so the model's provider keeps serving it from its prefix cache.
+//! The full conversation is saved for replay and rewind. Model requests can use a summary and a recent suffix.
 
 use crate::budget::{Budget, estimate_tokens};
 use crate::model::Reply;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::borrow::Cow;
 
 /// Tool results this close to the end are never stubbed.
 const KEEP_RECENT: usize = 4;
@@ -13,11 +12,19 @@ const KEEP_RECENT: usize = 4;
 #[derive(Clone, Debug)]
 pub struct Conversation {
     messages: Vec<Value>,
+    pub(crate) summary: Option<Summary>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Summary {
+    /// Index of the first message after the summary.
+    pub(crate) end: usize,
+    pub(crate) text: String,
 }
 
 impl Conversation {
     pub fn new(system: &str) -> Conversation {
-        Conversation { messages: vec![json!({"role": "system", "content": system})] }
+        Conversation { messages: vec![json!({"role": "system", "content": system})], summary: None }
     }
 
     /// A kept conversation, under a system prompt built afresh.
@@ -30,6 +37,9 @@ impl Conversation {
     /// Back to its first `count` messages (the system prompt is always kept).
     pub fn truncate(&mut self, count: usize) {
         self.messages.truncate(count.max(1));
+        if self.summary.as_ref().is_some_and(|summary| summary.end > self.messages.len()) {
+            self.summary = None;
+        }
     }
 
     pub fn messages(&self) -> &[Value] {
@@ -53,29 +63,133 @@ impl Conversation {
         self.messages.push(json!({"role": "tool", "tool_call_id": call_id, "content": content}));
     }
 
-    pub fn estimate_tokens(&self) -> usize {
-        self.messages.iter().map(|m| estimate_tokens(&m.to_string())).sum()
+    /// Selects the older messages, aiming to leave about a quarter of the threshold.
+    pub(crate) fn summary_end(&self, budget: Budget, user: usize) -> Option<usize> {
+        let threshold = budget.compact_after_tokens.min(budget.prompt_tokens().saturating_mul(4) / 5);
+        if threshold == 0 {
+            return None;
+        }
+        let start = self.summary.as_ref().map_or(1, |summary| summary.end);
+        let fixed = tokens(&self.messages[0]) + self.summary.as_ref().map_or(0, |s| estimate_tokens(&s.text));
+        let sizes: Vec<_> = self.messages[start..].iter().map(tokens).collect();
+        let user = user.min(self.messages.len());
+        let user_cost = self
+            .messages
+            .get(user..start)
+            .into_iter()
+            .flatten()
+            .filter(|message| message["role"] == "user")
+            .map(tokens)
+            .sum::<usize>();
+        if fixed + user_cost + sizes.iter().sum::<usize>() <= threshold {
+            return None;
+        }
+        let tail_budget = (threshold / 4).saturating_sub(fixed + user_cost);
+        let mut end = self.messages.len().checked_sub(1)?;
+        let mut tail = sizes.last().copied()?;
+        let newest_call = self.messages[start.max(user)..]
+            .iter()
+            .rposition(|message| message["tool_calls"].as_array().is_some_and(|calls| !calls.is_empty()))
+            .map_or(end, |index| index + start.max(user));
+        while end > start
+            && (end > newest_call
+                || self.messages[end]["role"] == "tool"
+                || tail + sizes[end - start - 1] <= tail_budget)
+        {
+            end -= 1;
+            tail += sizes[end - start];
+        }
+        let removed = sizes[..end - start].iter().sum::<usize>();
+        let kept = self
+            .messages
+            .get(user.max(start)..end)
+            .into_iter()
+            .flatten()
+            .filter(|message| message["role"] == "user")
+            .map(tokens)
+            .sum::<usize>();
+        (removed.saturating_sub(kept) > 0).then_some(end)
     }
 
-    /// Past 80% of the prompt budget, stubs the oldest tool results until under 60%. Returns how many.
-    pub fn compact(&mut self, budget: &Budget) -> usize {
-        let limit = budget.prompt_tokens();
-        if self.estimate_tokens() * 5 <= limit * 4 {
-            return 0;
-        }
-        let results: Vec<usize> = (0..self.messages.len())
-            .filter(|&i| self.messages[i]["role"] == "tool" && !is_stub(&self.messages[i]))
-            .collect();
-        let mut stubbed = 0;
-        for &i in &results[..results.len().saturating_sub(KEEP_RECENT)] {
-            if self.estimate_tokens() * 5 <= limit * 3 {
+    /// Bounds each summary request at a whole exchange. Only an exchange that alone exceeds this
+    /// budget is excerpted. Further exchanges go into the next summary request.
+    pub(crate) fn summary_source(&self, end: usize, max_chars: usize) -> (String, usize) {
+        use std::fmt::Write;
+        let start = self.summary.as_ref().map_or(1, |summary| summary.end);
+        let mut source = self.summary.as_ref().map_or_else(String::new, |s| format!("Previous summary:\n{}\n", s.text));
+        let mut remaining = max_chars.saturating_sub(json!(source).to_string().chars().count());
+        let mut at = start;
+        while at < end {
+            let mut next = at + 1;
+            while next < end && self.messages[next]["role"] == "tool" {
+                next += 1;
+            }
+            let mut exchange = String::new();
+            for message in &self.messages[at..next] {
+                let mut message = message.clone();
+                if let Some(fields) = message.as_object_mut() {
+                    fields.remove("reasoning_content");
+                }
+                let _ = writeln!(exchange, "{message}");
+            }
+            let size = json!(exchange).to_string().chars().count() - 2;
+            if size > remaining {
+                if at == start {
+                    let half = remaining.saturating_sub(80) / 4;
+                    let head: String = exchange.chars().take(half).collect();
+                    let tail: String =
+                        exchange.chars().rev().take(half).collect::<Vec<_>>().into_iter().rev().collect();
+                    let _ = write!(source, "{head}\n[Middle of this exchange omitted for length.]\n{tail}");
+                    at = next;
+                }
                 break;
             }
-            self.messages[i]["content"] = Value::String(STUB.into());
-            stubbed += 1;
+            source.push_str(&exchange);
+            remaining -= size;
+            at = next;
         }
-        stubbed
+        (source, at)
     }
+
+    pub(crate) fn prompt(&self, budget: Budget, user: usize) -> Cow<'_, [Value]> {
+        let mut messages = if let Some(summary) = self.summary.as_ref().filter(|_| budget.compact_after_tokens > 0) {
+            let mut prompt = vec![
+                self.messages[0].clone(),
+                json!({"role": "assistant", "content": format!("Earlier conversation summary:\n{}", summary.text)}),
+            ];
+            if let Some(current) = self.messages.get(user..summary.end) {
+                prompt.extend(current.iter().filter(|message| message["role"] == "user").cloned());
+            }
+            prompt.extend_from_slice(&self.messages[summary.end..]);
+            Cow::Owned(prompt)
+        } else {
+            Cow::Borrowed(self.messages())
+        };
+        let limit = budget.prompt_tokens();
+        let mut total = messages.iter().map(tokens).sum::<usize>();
+        if total.saturating_mul(5) > limit.saturating_mul(4) {
+            let results: Vec<_> = messages
+                .iter()
+                .enumerate()
+                .filter(|(_, m)| m["role"] == "tool" && !is_stub(m))
+                .map(|(i, _)| i)
+                .collect();
+            for &i in &results[..results.len().saturating_sub(KEEP_RECENT)] {
+                if total.saturating_mul(5) <= limit.saturating_mul(3) {
+                    break;
+                }
+                let message = &mut messages.to_mut()[i];
+                let before = tokens(message);
+                message["content"] = Value::String(STUB.into());
+                total = total - before + tokens(message);
+            }
+        }
+        messages
+    }
+}
+
+fn tokens(message: &Value) -> usize {
+    estimate_tokens(&message.to_string())
 }
 
 const STUB: &str = "(an earlier result, dropped to save context: call the tool again if you need it)";
@@ -89,6 +203,43 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_compacted_prompt_keeps_mid_turn_user_messages_verbatim() {
+        let mut conversation = Conversation::new("system");
+        conversation.push_user("current request");
+        conversation.push_reply(&Reply::default(), false);
+        conversation.push_user("new constraint");
+        conversation.push_reply(&Reply::default(), false);
+        conversation.summary = Some(Summary { end: 4, text: "Previous work.".into() });
+        let prompt = conversation.prompt(Budget::default(), 1);
+        assert_eq!(prompt[2]["content"], "current request");
+        assert_eq!(prompt[3]["content"], "new constraint");
+        assert_eq!(prompt[4]["role"], "assistant");
+    }
+
+    #[test]
+    fn summary_chunks_keep_calls_and_results_together() {
+        let messages = vec![
+            json!({"role": "user", "content": "old request"}),
+            json!({"role": "assistant", "tool_calls": [{"id":"first", "function": {"name": "read", "arguments": "{}"}}]}),
+            json!({"role": "tool", "tool_call_id": "first", "content": "first result"}),
+            json!({"role": "assistant", "tool_calls": [{"id":"second", "function": {"name": "read", "arguments": "{}"}}]}),
+            json!({"role": "tool", "tool_call_id": "second", "content": format!("second result {}", "a".repeat(400))}),
+            json!({"role": "user", "content": "current request"}),
+        ];
+        let mut conversation = Conversation::resumed("system", messages);
+        let (source, end) = conversation.summary_source(6, 450);
+        assert_eq!(end, 4);
+        assert!(source.contains("first result"));
+        assert!(!source.contains("second result"));
+        conversation.summary = Some(Summary { end, text: "The first read succeeded.".into() });
+        let (source, end) = conversation.summary_source(6, 450);
+        assert_eq!(end, 6);
+        assert!(source.contains("The first read succeeded."));
+        assert!(source.contains("omitted for length"));
+        assert_eq!(conversation.messages()[5]["content"].as_str().unwrap().len(), 414);
+    }
+
+    #[test]
     fn old_results_are_stubbed_and_the_beginning_stays_as_it_was() {
         let mut conversation = Conversation::new("system");
         conversation.push_user("task");
@@ -96,9 +247,11 @@ mod tests {
             conversation.push_tool(&i.to_string(), &"x".repeat(4000));
         }
         let budget = Budget { context_tokens: 12_000, answer_tokens: 0, ..Budget::default() };
-        assert!(conversation.compact(&budget) > 0);
-        assert_eq!(conversation.messages()[1]["content"], "task");
-        let last: Vec<&Value> = conversation.messages().iter().rev().take(KEEP_RECENT).collect();
+        let prompt = conversation.prompt(budget, 1);
+        assert!(prompt.iter().any(is_stub));
+        assert!(!conversation.messages().iter().any(is_stub));
+        assert_eq!(prompt[1]["content"], "task");
+        let last: Vec<&Value> = prompt.iter().rev().take(KEEP_RECENT).collect();
         assert!(last.iter().all(|m| !is_stub(m)), "the recent results are kept");
     }
 }

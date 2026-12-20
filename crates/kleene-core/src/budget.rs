@@ -11,6 +11,8 @@ pub fn estimate_tokens(text: &str) -> usize {
 pub struct Budget {
     /// The model's context for one request: prompt and answer.
     pub context_tokens: usize,
+    /// Estimated prompt size at which to summarize older messages. Zero disables summaries.
+    pub compact_after_tokens: usize,
     /// What a request leaves for the answer.
     pub answer_tokens: usize,
     /// The most lines and characters one tool result shows.
@@ -30,6 +32,7 @@ impl Default for Budget {
     fn default() -> Budget {
         Budget {
             context_tokens: 120_000,
+            compact_after_tokens: 60_000,
             answer_tokens: 4_096,
             result_lines: 120,
             result_chars: 8_000,

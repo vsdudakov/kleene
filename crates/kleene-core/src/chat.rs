@@ -429,6 +429,11 @@ impl Chat {
         };
         let Some((info, messages)) = sessions::load(dir, &id) else { return false };
         self.conversation = Conversation::resumed(&system_prompt(&self.setup, self.memory.as_ref()), messages);
+        self.conversation.summary = info.summary.clone().filter(|summary| {
+            let messages = self.conversation.messages();
+            (2..=messages.len()).contains(&summary.end)
+                && messages.get(summary.end).is_none_or(|message| message["role"] != "tool")
+        });
         self.kept = info;
         self.past.clear();
         self.frontend.emit(Event::Kept { id: Some(self.kept.id.clone()) });
@@ -576,6 +581,7 @@ impl Chat {
         let Some(dir) = &self.setup.sessions_dir else { return };
         self.kept.updated = now();
         self.kept.messages = self.conversation.messages().len();
+        self.kept.summary.clone_from(&self.conversation.summary);
         let said = match sessions::save(dir, &self.kept, self.conversation.messages()) {
             Ok(()) => Event::Kept { id: Some(self.kept.id.clone()) },
             Err(e) => Event::Note { tone: Tone::Warning, text: format!("The conversation was not kept: {e}") },
@@ -758,7 +764,7 @@ fn now() -> u64 {
 fn new_session() -> SessionInfo {
     let started = now();
     let id = format!("{started}-{}", std::process::id());
-    SessionInfo { id, started, updated: started, title: String::new(), model_calls: 0, messages: 0 }
+    SessionInfo { id, started, updated: started, title: String::new(), model_calls: 0, messages: 0, summary: None }
 }
 
 #[cfg(test)]

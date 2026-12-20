@@ -88,6 +88,10 @@ impl FromStr for Effort {
 /// One completion request. `tools` is the function list as the endpoint takes it.
 pub struct Request<'a> {
     pub messages: &'a [Value],
+    /// The original opening messages, used to find a live CLI session after compaction.
+    pub session_prefix: Option<&'a [Value]>,
+    /// Estimated space left for the prompt after reserving the answer.
+    pub prompt_tokens: usize,
     pub tools: &'a Value,
     pub effort: Effort,
     pub max_tokens: u32,
@@ -114,7 +118,7 @@ pub enum ModelError {
     /// The server answered the request and then reported an error of its own.
     #[error("the model server reported an error: {0}")]
     Server(String),
-    /// The run's own limit on model calls, not a fault of the endpoint.
+    /// A limit on the request size or the number of model calls.
     #[error("{0}")]
     Limit(String),
 }

@@ -39,6 +39,8 @@ fn request<'a>(messages: &'a [Value], tools: &'a Value) -> Request<'a> {
         tools,
         effort: Effort::None,
         max_tokens: 4096,
+        session_prefix: None,
+        prompt_tokens: crate::budget::Budget::default().prompt_tokens(),
         require_tool: false,
         schema: None,
         left_usd: None,
@@ -281,6 +283,86 @@ fn codex_s_calls_are_its_batch_and_what_it_says_after_them_is_not_waited_for() {
     assert!(args.contains(r#"developer_instructions="S \"quoted\"\nline"#), "{args}");
     assert!(args.contains("mcp_servers.kleene.url=\"http://127.0.0.1:"));
     assert_eq!(std::fs::read_to_string(tmp.path().join("input")).unwrap(), "<user>\ngo\n</user>");
+}
+
+#[test]
+fn codex_limits_the_joined_text_in_characters_before_starting_a_turn() {
+    let none = json!([]);
+    let tmp = tempfile::tempdir().unwrap();
+    let lines = [
+        r#"{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"hi"}}"#,
+        r#"{"type":"turn.completed","usage":{"input_tokens":100,"output_tokens":7}}"#,
+    ];
+    let model = CliModel::new("codex").unwrap().with_program(recorded(tmp.path(), &lines, ""));
+    let input = || std::fs::read_to_string(tmp.path().join("input")).unwrap();
+    for size in [1_048_576, 1_098_808] {
+        let overhead = "<assistant>\n\n</assistant>\n\n<user>\nnext\n</user>".len();
+        let messages = [
+            json!({"role":"assistant","content":"я".repeat(size - overhead)}),
+            json!({"role":"user","content":"next"}),
+        ];
+        let req = Request { prompt_tokens: 500_000, ..request(&messages, &none) };
+        assert_eq!(transcript(&req, "").1.join("\n\n").chars().count(), size);
+        ask(&model, &req).0.unwrap();
+        let sent = input();
+        assert!(sent.ends_with("<user>\nnext\n</user>"));
+        if size == 1_048_576 {
+            assert_eq!(sent.chars().count(), size);
+        } else {
+            assert!(sent.contains("omitted") && sent.chars().count() < 1_048_576);
+        }
+    }
+    let final_text = "x".repeat(1_048_576 - "<user>\n\n</user>".len());
+    let messages = [json!({"role":"assistant","content":"old"}), json!({"role":"user","content":final_text})];
+    let req = Request { prompt_tokens: 500_000, ..request(&messages, &none) };
+    ask(&model, &req).0.unwrap();
+    assert_eq!(input().chars().count(), 1_048_576);
+    assert!(input().starts_with("<user>\n"));
+
+    let messages = [json!({"role":"user","content":"x".repeat(1_048_577)})];
+    let req = Request { prompt_tokens: 500_000, ..request(&messages, &none) };
+    assert!(matches!(ask(&model, &req).0, Err(ModelError::Limit(_))));
+}
+
+#[test]
+fn new_cli_processes_keep_the_request_and_whole_recent_exchanges() {
+    let messages = [
+        json!({"role":"system","content":"instructions"}),
+        json!({"role":"user","content":"keep me"}),
+        json!({"role":"assistant","content":"a".repeat(40_000)}),
+        json!({"role":"tool","tool_call_id":"old","content":"old result"}),
+        json!({"role":"assistant","tool_calls":[{"id":"recent","function":{"name":"read","arguments":"{}"}}]}),
+        json!({"role":"tool","tool_call_id":"recent","content":"new result"}),
+    ];
+    let tools = tools();
+    let req = Request { prompt_tokens: 8_000, require_tool: true, ..request(&messages, &tools) };
+    for cli in [Cli::Claude, Cli::Cursor, Cli::Codex] {
+        let (system, mut pieces, mut pictures) = transcript(&req, cli.live().prefix());
+        pictures[4].push("recent.png".into());
+        fit_history(cli, &req, &system, &mut pieces, &mut pictures).unwrap();
+        assert!(system.contains("instructions"));
+        assert_eq!(pieces.len(), 5);
+        assert_eq!(pictures.len(), pieces.len());
+        assert!(pieces[0].contains("omitted") && pieces[1].contains("keep me"));
+        assert!(pieces[2].contains("recent") && pieces[3].contains("new result"));
+        assert_eq!(pictures[3], [PathBuf::from("recent.png")]);
+        assert!(pieces[4].contains("must call a tool"));
+    }
+}
+
+#[test]
+fn codex_input_errors_do_not_trigger_connection_retries() {
+    for tools in [json!([]), tools()] {
+        let tmp = tempfile::tempdir().unwrap();
+        let model = CliModel::new("codex").unwrap().with_program(recorded(
+            tmp.path(),
+            &[],
+            "echo 'turn/start failed: input_too_large' >&2; exit 1",
+        ));
+        let messages = [json!({"role":"user","content":"hi"})];
+        let error = ask(&model, &request(&messages, &tools)).0.unwrap_err();
+        assert!(matches!(error, ModelError::Limit(ref why) if why.contains("input_too_large")), "{error}");
+    }
 }
 
 #[test]

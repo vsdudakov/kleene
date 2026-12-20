@@ -43,6 +43,17 @@ impl Limits {
         Ok(self.max_budget_usd.map(|most| most - used.1))
     }
 
+    /// An optional summary may use a call when there is also room for the work to continue.
+    pub(crate) fn take_for_summary(&self) -> Result<Option<f64>, (Stop, String)> {
+        let mut used = self.used.lock().unwrap_or_else(PoisonError::into_inner);
+        let after = (used.0.saturating_add(1), used.1);
+        if let Some(why) = self.reached(after) {
+            return Err(why);
+        }
+        *used = after;
+        Ok(self.max_budget_usd.map(|most| most - used.1))
+    }
+
     /// A model call said it cost this many dollars.
     pub fn spend(&self, usd: f64) {
         self.used.lock().unwrap_or_else(PoisonError::into_inner).1 += usd;
