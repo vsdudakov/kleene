@@ -135,6 +135,10 @@ pub enum Event {
         agent: u32,
         title: String,
     },
+    /// The agent has no more turns. A `TurnFinished` alone may be followed by a pending clarification.
+    AgentFinished {
+        agent: u32,
+    },
     /// The conversation is kept, or goes on, under `id`: what continues it later. None: a new one, not kept yet.
     Kept {
         id: Option<String>,
@@ -163,10 +167,14 @@ pub enum Event {
     },
     /// A message sent while the agent worked goes to the model now: until this, it waited.
     Heard {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<u64>,
         text: String,
     },
     /// What the person typed while a turn worked and no model read before they stopped it: theirs again, not sent.
     Unsent {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<u64>,
         text: String,
     },
     /// A turn ended.
@@ -200,6 +208,10 @@ pub enum Event {
     /// A run of a flow waits in `state` for one of `words` from outside, kept until then.
     FlowWaits {
         run: String,
+        #[serde(default)]
+        revision: u64,
+        #[serde(default)]
+        input: String,
         flow: String,
         state: String,
         words: Vec<String>,
@@ -235,6 +247,12 @@ pub enum Tone {
 pub enum Command {
     /// A message of the person's: a turn of the agent. Sent while a turn works, the turn takes it at its next step.
     Say {
+        text: String,
+    },
+    /// A follow-up with a client-assigned receipt. Agent zero is the main conversation.
+    Submit {
+        agent: u32,
+        message: u64,
         text: String,
     },
     /// The answer to a question with this id.

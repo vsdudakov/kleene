@@ -27,7 +27,7 @@ use std::io::{self, Stdout, Write};
 use std::sync::mpsc::RecvTimeoutError;
 use std::time::{Duration, Instant};
 
-const TICK: Duration = Duration::from_millis(80);
+const TICK: Duration = Duration::from_millis(40);
 /// How long what is typed waits for the clipboard to answer.
 const PASTE_WAIT: Duration = Duration::from_secs(5);
 const FLASH_FOR: Duration = Duration::from_secs(3);
@@ -41,6 +41,7 @@ const MOST_SUGGESTIONS: usize = 8;
 /// A message that waits for its agent to be free.
 #[derive(Debug, PartialEq, Eq)]
 struct Queued {
+    message: Option<u64>,
     text: String,
     /// As the input showed it (a paste collapsed).
     display: String,
@@ -48,9 +49,19 @@ struct Queued {
     dictated: bool,
 }
 
+impl Queued {
+    fn matches(&self, message: Option<u64>, text: &str) -> bool {
+        message.map_or_else(|| self.message.is_none() && self.text == text, |id| self.message == Some(id))
+    }
+    fn original(self) -> String {
+        if self.dictated { self.display } else { self.text }
+    }
+}
+
 /// What the UI keeps per agent.
 #[derive(Default)]
 struct AgentUi {
+    draft: Editor,
     effort: Option<Effort>,
     /// The model chosen for the turn at work (`claude:auto`).
     model: Option<String>,
@@ -62,6 +73,7 @@ struct AgentUi {
     /// Messages given to the run at work that its model has not read yet (see `Event::Heard`).
     unread: Vec<Queued>,
     last_task: String,
+    failed: bool,
     /// The model's latest task list in the current run.
     tasks: Vec<(String, bool)>,
     /// How far the item at work is, in percent, as the model said with that list.
@@ -70,10 +82,44 @@ struct AgentUi {
     thought_shown: bool,
 }
 
+struct WaitingFlow {
+    run: String,
+    revision: u64,
+    input: String,
+    flow: String,
+    state: String,
+    words: Vec<String>,
+}
+
+impl WaitingFlow {
+    fn free_text(&self) -> bool {
+        self.words.len() == 1 && matches!(self.words[0].as_str(), "continue" | "reply" | "answer" | "next")
+    }
+    fn reply(&self, text: &str) -> Option<String> {
+        if self.free_text() {
+            return Some(format!("resume {}@{} {} {}", self.run, self.revision, self.words[0], text.trim()));
+        }
+        let (word, more) = text.trim().split_once(char::is_whitespace).unwrap_or((text.trim(), ""));
+        let normalized = word.trim_end_matches([',', '.', '!']).to_lowercase();
+        let choice = self
+            .words
+            .iter()
+            .find(|w| w.to_lowercase() == normalized)
+            .or_else(|| self.words.get(normalized.parse::<usize>().ok()?.checked_sub(1)?));
+        let choice = choice?;
+        Some(format!("resume {}@{} {choice} {}", self.run, self.revision, more.trim()))
+    }
+}
+
 const VOICE_AT_WORK: &str = "The voice is at work on your request: choose another once it is done.";
 
 #[allow(clippy::struct_excessive_bools)]
 pub struct App {
+    waits: Vec<WaitingFlow>,
+    flow_focus: Option<usize>,
+    step: Option<String>,
+    step_agents: Vec<u32>,
+    receipt: u64,
     agents: Agents,
     ui: HashMap<AgentId, AgentUi>,
     /// The main conversation.
@@ -200,6 +246,11 @@ impl App {
             }
         }
         App {
+            waits: Vec::new(),
+            flow_focus: None,
+            step: None,
+            step_agents: Vec::new(),
+            receipt: 0,
             agents,
             ui: HashMap::new(),
             main,
@@ -545,12 +596,14 @@ impl App {
             // next step. The person speaks to that run now, so how it ends is said.
             self.voice_turn = true;
             self.voice_agent = Some(main);
+            self.receipt += 1;
             self.ui.entry(main).or_default().unread.push(Queued {
+                message: Some(self.receipt),
                 text: task.clone(),
                 display: text.to_string(),
                 dictated: true,
             });
-            self.agents.send(Command::Add { text: task });
+            self.agents.send(Command::Submit { agent: main, message: self.receipt, text: task });
             return Ok(());
         }
         self.voice_turn = true;
@@ -561,7 +614,7 @@ impl App {
         self.print(&render::user(text))?;
         let ui = self.ui.entry(main).or_default();
         ui.busy = Some(Busy::new());
-        ui.last_task.clone_from(&task);
+        ui.last_task = text.into();
         self.agents.run(&task);
         Ok(())
     }
@@ -613,7 +666,13 @@ impl App {
                     changed = true;
                 }
             }
-            for (id, e) in self.agents.poll() {
+            // Tray indices move when another agent completes. Keep the selection on the same task.
+            let selected = self.tray_focus.and_then(|i| self.tray_id(i));
+            let events = self.agents.poll();
+            if let Some(agent) = selected {
+                self.tray_focus = tray::listed(self.agents.list(), self.main).iter().position(|a| a.id == agent);
+            }
+            for (id, e) in events {
                 self.on_core(id, &e)?;
                 changed = true;
             }
@@ -885,13 +944,66 @@ impl App {
         self.ui.entry(self.view).or_default()
     }
 
+    fn context(&self) -> Vec<String> {
+        let mut lines = Vec::new();
+        if self.view != self.main {
+            lines.push(format!("Agent {} · Esc main · Ctrl+C stop", self.view));
+            return lines;
+        }
+        if let Some(step) = &self.step {
+            match self.step_agents.as_slice() {
+                [id] => lines.push(format!("{step} · Enter to clarify with agent {id}")),
+                [] => lines.push(step.clone()),
+                ids => {
+                    let names = ids.iter().take(4).map(|id| format!("#{id}")).collect::<Vec<_>>().join(" ");
+                    lines.push(format!("{names} · #id message · Alt+↓ select"));
+                }
+            }
+        } else if self.ui.get(&self.main).is_some_and(|ui| ui.failed && !ui.last_task.is_empty()) {
+            lines.push("/retry · edit the last task before sending".into());
+        }
+        let mut questions: Vec<_> = self
+            .ui
+            .iter()
+            .filter(|(id, _)| **id != self.main)
+            .filter_map(|(id, u)| u.person.as_ref().map(|(_, q)| (*id, q)))
+            .collect();
+        questions.sort_by_key(|(id, _)| *id);
+        for (id, q) in questions.iter().take(2) {
+            lines.push(format!("#{id} <answer> · {}", q.lines().next().unwrap_or_default()));
+        }
+        if let Some(i) = self.flow_focus
+            && let Some(w) = self.waits.get(i)
+        {
+            let choices =
+                w.words.iter().enumerate().map(|(j, name)| format!("{} {name}", j + 1)).collect::<Vec<_>>().join("   ");
+            let count = if self.waits.len() > 1 {
+                format!(" {}/{} · Tab switch", i + 1, self.waits.len())
+            } else {
+                String::new()
+            };
+            lines.push(format!("{} · {}{count} · Esc chat", w.flow, w.state));
+            if self.waits.len() > 1 {
+                lines.push(format!("{} · {}", w.input, w.run));
+            }
+            if w.free_text() {
+                lines.push("↳ Type your answer · Enter to continue".into());
+            } else {
+                lines.push(format!("↳ {choices} · number or word + details"));
+            }
+        } else if !self.waits.is_empty() {
+            lines.push(format!("{} paused · /flow to continue", self.waits.len()));
+        }
+        lines
+    }
+
     fn view(&self) -> frame::View<'_> {
         let (width, height) = terminal::size().unwrap_or((80, 24));
         let here = self.ui.get(&self.view);
         let infos = self.agents.list();
-        let others = tray::listed(&infos, self.main).len().saturating_sub(1);
+        let others = tray::listed(infos, self.main).len().saturating_sub(1);
         let tray =
-            tray::rows(&infos, self.main, self.view, self.tray_focus, self.tick, usize::from(width).saturating_sub(1));
+            tray::rows(infos, self.main, self.view, self.tray_focus, self.tick, usize::from(width).saturating_sub(1));
         frame::View {
             width,
             height,
@@ -931,6 +1043,7 @@ impl App {
                 .map(|u| u.tasks.clone())
                 .unwrap_or_default(),
             progress: here.and_then(|u| u.progress),
+            context: self.context(),
             unread: here.map(|u| u.unread.iter().map(|q| q.display.clone()).collect()).unwrap_or_default(),
             queued: here.map(|u| u.queued.iter().map(|q| q.display.clone()).collect()).unwrap_or_default(),
             tasks_open: self.tasks_open,
@@ -1004,6 +1117,44 @@ impl App {
     }
 
     fn on_core(&mut self, id: AgentId, e: &Event) -> Result<()> {
+        if id == self.main {
+            match e {
+                Event::FlowWaits { run, revision, input, flow, state, words } => {
+                    self.waits.retain(|w| w.run != *run);
+                    self.waits.push(WaitingFlow {
+                        revision: *revision,
+                        input: input.clone(),
+                        run: run.clone(),
+                        flow: flow.clone(),
+                        state: state.clone(),
+                        words: words.clone(),
+                    });
+                    self.step = None;
+                    self.step_agents.clear();
+                    if self.view == self.main && self.editor.is_empty() {
+                        self.flow_focus = Some(self.waits.len() - 1);
+                    }
+                }
+                Event::FlowStarted { run, .. } | Event::FlowEnded { run, .. } => {
+                    self.waits.retain(|w| w.run != *run);
+                    self.flow_focus = None;
+                    self.step = None;
+                    self.step_agents.clear();
+                }
+                Event::AgentFinished { agent } => self.step_agents.retain(|a| a != agent),
+                Event::FlowStep { flow, state, agent, .. } => {
+                    if *agent != 0 {
+                        self.step_agents.push(*agent);
+                    }
+                    self.step = Some(format!("{flow} › {state}"));
+                }
+                _ => {}
+            }
+        }
+        if id == self.main && matches!(e, Event::TurnFinished { .. }) {
+            self.step = None;
+            self.step_agents.clear();
+        }
         track(self.ui.entry(id).or_default(), e);
         if matches!(e, Event::TurnFinished { .. }) {
             self.plan.spent();
@@ -1027,32 +1178,39 @@ impl App {
         if let Event::Kept { id } = e {
             // (Another conversation, or a new one: the list of the one before is not its own.)
             if id.is_none() || (self.kept.is_some() && self.kept != *id) {
+                self.flow_focus = None;
+                self.ui.entry(self.main).or_default().last_task.clear();
                 self.ui.entry(self.main).or_default().tasks.clear();
                 self.ui.entry(self.main).or_default().progress = None;
             }
             self.kept.clone_from(id);
         }
-        if let Event::Unsent { text } = e {
-            let unread = std::mem::take(&mut self.ui.entry(id).or_default().unread);
-            // (As they were typed: what kleene adds to a dictated one is not the person's.)
-            let typed: Vec<String> = unread.into_iter().map(|q| if q.dictated { q.display } else { q.text }).collect();
-            // (Taken back with ↑, the turn works on: only a stop says it stopped.)
+        if let Event::Unsent { message, text } = e {
             let stopped = !(id == self.main && std::mem::take(&mut self.asked_back));
-            self.take_back(&if typed.is_empty() { text.clone() } else { typed.join("\n\n") }, stopped);
+            let unread = &mut self.ui.entry(id).or_default().unread;
+            if let Some(at) = unread.iter().position(|q| q.matches(*message, text)) {
+                let item = unread.remove(at);
+                self.restore(id, &item.original(), stopped);
+            } else if message.is_none() {
+                self.restore(id, text, stopped);
+            }
         }
         // (Read before ↑ reached it, or the turn ended: nothing comes back for that ↑ any more.)
         if id == self.main && matches!(e, Event::Heard { .. } | Event::TurnFinished { .. }) {
             self.asked_back = false;
         }
-        if let Event::Heard { text } = e {
-            return self.heard(id, text);
+        if let Event::Heard { message, text } = e {
+            return self.heard(id, *message, text);
         }
         // (A background agent that was stopped reads nothing more.)
         if let Event::TurnFinished { result } = e
             && id != self.main
             && result.stop == Some(kleene_core::events::Stop::Cancelled)
         {
-            self.ui.entry(id).or_default().unread.clear();
+            let pending = std::mem::take(&mut self.ui.entry(id).or_default().unread);
+            if !pending.is_empty() {
+                self.restore(id, &pending.into_iter().map(Queued::original).collect::<Vec<_>>().join("\n\n"), true);
+            }
         }
         if let Event::Settings { mode, effort, model } = e {
             if id == self.main {
@@ -1113,12 +1271,18 @@ impl App {
     }
 
     /// Agent `id`'s model reads `text` now: it is in the conversation from here.
-    fn heard(&mut self, id: AgentId, text: &str) -> Result<()> {
+    fn heard(&mut self, id: AgentId, message: Option<u64>, text: &str) -> Result<()> {
         let unread = &mut self.ui.entry(id).or_default().unread;
-        let shown = match unread.iter().position(|q| q.text == text) {
+        let shown = match unread.iter().position(|q| q.matches(message, text)) {
             Some(at) => {
                 let display = unread.remove(at).display;
-                return if self.view == id { self.print_user(text, &display) } else { Ok(()) };
+                if self.view == id || (self.view == self.main && self.step_agents.contains(&id)) {
+                    self.print_user(text, &display)?;
+                }
+                if self.view != id {
+                    self.live.keep(id, &render::user(&display));
+                }
+                return Ok(());
             }
             // (One that did not wait was printed as it was sent.)
             None if id == self.main => return Ok(()),
@@ -1139,23 +1303,24 @@ impl App {
 
     /// One line about what a background agent did that needs a look.
     fn notify(&mut self, id: AgentId, e: &Event) -> Result<()> {
-        let name = self.name(id);
         match e {
             Event::PermissionAsked { .. } | Event::PlanAsked { .. } | Event::QuestionAsked { .. } => {
-                self.warn(&format!("agent {name} needs you — ↓ to answer"));
+                self.warn(&format!("Agent {id} needs you · ↓ to answer"));
             }
             Event::TurnFinished { result } => {
                 // (One that is done leaves the tray: there is nothing below to open.)
-                let hint = if result.status == kleene_core::events::Status::Done { "" } else { " — ↓ to inspect" };
+                let hint = if id == self.main { String::new() } else { format!(" · /agent {id}") };
                 let what = if self.agents.info(id).is_some_and(|a| a.command) { "Command" } else { "Agent" };
-                let who = if id == self.main { "Main conversation".to_string() } else { format!("{what} \"{name}\"") };
+                let who = if id == self.main { "Main conversation".to_string() } else { format!("{what} {id}") };
                 let text =
                     format!("{who} {} · {:.1}s{hint}", status_word(result), result.stats.elapsed_ms as f64 / 1000.0);
                 self.print(&render::event(
-                    &Event::Note { tone: kleene_core::events::Tone::Info, text },
+                    &Event::Note { tone: kleene_core::events::Tone::Info, text: text.clone() },
                     self.options(),
                 ))?;
-                self.flash(&format!("{} {name}: {} — ↓ to see it", what.to_lowercase(), status_word(result)));
+                if id != self.main {
+                    self.flash(&text);
+                }
             }
             _ => {}
         }
@@ -1367,6 +1532,14 @@ impl App {
             }
             KeyCode::Enter if ctrl => self.send_now()?,
             KeyCode::Enter => self.on_enter()?,
+            KeyCode::Tab
+                if self.view == self.main
+                    && self.flow_focus.is_some()
+                    && self.editor.is_empty()
+                    && !self.waits.is_empty() =>
+            {
+                self.flow_focus = Some((self.flow_focus.unwrap_or_default() + 1) % self.waits.len());
+            }
             KeyCode::Tab => self.complete(),
             KeyCode::BackTab => self.cycle_mode(),
             KeyCode::Esc => self.on_esc()?,
@@ -1388,7 +1561,9 @@ impl App {
                 );
             }
             KeyCode::Down if self.popup_open() => self.popup = Some(self.popup.unwrap_or_default() + 1),
-            KeyCode::Down if self.editor.is_empty() && self.tray_len() > 0 => self.tray_focus = Some(0),
+            KeyCode::Down if (alt || self.editor.is_empty()) && self.tray_len() > 0 => {
+                self.tray_focus = Some(usize::from(self.view == self.main));
+            }
             // The last queued message comes back to the input while it waits.
             KeyCode::Up if self.editor.is_empty() && self.ui.get(&self.view).is_some_and(|u| !u.queued.is_empty()) => {
                 if let Some(last) = self.here().queued.pop() {
@@ -1426,11 +1601,11 @@ impl App {
     }
 
     fn tray_len(&self) -> usize {
-        tray::listed(&self.agents.list(), self.main).len()
+        tray::listed(self.agents.list(), self.main).len()
     }
 
     fn tray_id(&self, index: usize) -> Option<AgentId> {
-        tray::listed(&self.agents.list(), self.main).get(index).map(|a| a.id)
+        tray::listed(self.agents.list(), self.main).get(index).map(|a| a.id)
     }
 
     fn on_tray_key(&mut self, key: KeyEvent) -> Result<()> {
@@ -1453,7 +1628,8 @@ impl App {
                 }
             }
             KeyCode::Char(c @ '0'..='9') => {
-                if let Some(id) = self.tray_id(c as usize - '0' as usize) {
+                let id = u32::from(c) - u32::from('0');
+                if tray::listed(self.agents.list(), self.main).iter().any(|a| a.id == id) {
                     self.switch(id)?;
                 }
             }
@@ -1469,6 +1645,11 @@ impl App {
             return Ok(());
         }
         let from = std::mem::replace(&mut self.view, id);
+        self.ui.entry(from).or_default().draft = std::mem::take(&mut self.editor);
+        self.editor = std::mem::take(&mut self.ui.entry(id).or_default().draft);
+        self.popup = None;
+        self.search = None;
+        self.typed = 0;
         // (On the screen each agent has a history of its own: the one shown is swapped, not added to.)
         if self.live.is_screen() && self.live.show(from, id) {
             return self.draw();
@@ -1491,7 +1672,7 @@ impl App {
         let main = id == self.main;
         let mut folds = Vec::new();
         let mut thought_shown = false;
-        for e in self.agents.transcript(id).to_vec() {
+        for e in self.agents.transcript(id) {
             // (The person's own messages are not in the main agent's transcript, but those that waited are.)
             if main && matches!(e, Event::Heard { .. }) {
                 continue;
@@ -1505,8 +1686,8 @@ impl App {
                 }
                 _ => self.options(),
             };
-            let shown = render::event(&e, options);
-            if let Some(full) = render::unfolded(&e, options).filter(|_| !shown.is_empty()) {
+            let shown = render::event(e, options);
+            if let Some(full) = render::unfolded(e, options).filter(|_| !shown.is_empty()) {
                 folds.push((lines.len(), shown.len(), full));
             }
             lines.extend(shown);
@@ -1600,6 +1781,20 @@ impl App {
         }
     }
 
+    fn restore(&mut self, id: AgentId, text: &str, stopped: bool) {
+        if id == self.view {
+            self.take_back(text, stopped);
+        } else {
+            let editor = &mut self.ui.entry(id).or_default().draft;
+            let draft = editor.take();
+            editor.set(text);
+            if !draft.is_empty() {
+                editor.insert(&format!("\n{draft}"));
+            }
+            self.warn(&format!("Draft restored · /agent {id} to open"));
+        }
+    }
+
     /// Puts a message that was not sent back in the input, before what is typed there; `stopped`: the turn was
     /// stopped, and it was not only the message taken back while the turn works on.
     fn take_back(&mut self, text: &str, stopped: bool) {
@@ -1658,6 +1853,9 @@ impl App {
     fn on_esc(&mut self) -> Result<()> {
         if self.view != self.main {
             return self.switch(self.main);
+        }
+        if !self.at_work() && self.flow_focus.take().is_some() {
+            return Ok(());
         }
         if self.at_work() {
             self.interrupt();
@@ -1782,10 +1980,26 @@ impl App {
         self.editor.fix_command(whole, &|typed| names.iter().any(|name| name.starts_with(typed)));
     }
 
+    fn submit_message(&mut self, agent: AgentId, text: String, display: String) {
+        self.receipt += 1;
+        let message = self.receipt;
+        self.ui.entry(agent).or_default().unread.push(Queued {
+            message: Some(message),
+            text: text.clone(),
+            display,
+            dictated: false,
+        });
+        self.agents.send(Command::Submit { agent, message, text });
+        if self.view != agent {
+            self.flash(&format!("Queued for agent {agent}"));
+        }
+    }
+
     fn on_enter(&mut self) -> Result<()> {
         self.fix_command(true);
         let typed = self.editor.text().trim().to_string();
-        let exact = slash::COMMANDS.iter().any(|c| c.name == typed);
+        let exact = slash::COMMANDS.iter().any(|c| c.name == typed)
+            || self.flows.iter().any(|(name, _)| typed.strip_prefix('/') == Some(name.as_str()));
         if self.popup_open() && !exact {
             self.complete();
             return Ok(());
@@ -1805,6 +2019,30 @@ impl App {
         {
             voice.drop_request();
         }
+        // A named recipient wins over a simultaneous question in the main conversation.
+        if self.view == self.main
+            && let Some((tag, body)) = text.trim().split_once(char::is_whitespace)
+            && let Some(agent) = tag.strip_prefix('#').and_then(|s| s.parse::<u32>().ok())
+            && agent != self.main
+            && (self.step.is_some() || self.ui.get(&agent).is_some_and(|ui| ui.person.is_some()))
+        {
+            if let Some(ui) = self.ui.get_mut(&agent)
+                && let Some((id, _)) = ui.person.take()
+            {
+                if let Some(b) = &mut ui.busy {
+                    b.answered();
+                }
+                self.agents.send(Command::Answer { id, answer: Answer::Text { text: body.trim().into() } });
+                return self.print_user(&text, &display);
+            }
+            if self.step_agents.contains(&agent) && self.ui.get(&agent).is_none_or(|ui| ui.permission.is_none()) {
+                self.submit_message(agent, body.trim().to_owned(), display);
+            } else {
+                self.editor.set(&text);
+                self.warn("This agent cannot receive that message · Alt+↓ to inspect");
+            }
+            return Ok(());
+        }
         if let Some((id, _)) = self.here().person.take() {
             self.print(&render::user(&display))?;
             if let Some(b) = &mut self.here().busy {
@@ -1818,26 +2056,98 @@ impl App {
             self.agents.send(Command::Shell { command: command.trim().to_string() });
             return Ok(());
         }
-        let plain = self.custom_command(&text).is_none() && slash::parse(&text).is_none();
-        if self.here().busy.is_some() && plain {
-            // As in Claude Code: a message typed while it works goes to the run in progress, which reads it
-            // at its next step (and asks it next if it ends first). Until then it is shown as waiting: after a long
-            // command that is minutes, and in the transcript it would look read.
-            let text = text.trim().to_string();
-            self.here().unread.push(Queued { text: text.clone(), display, dictated: false });
-            let agent = self.view;
-            self.agents.send(if agent == self.main { Command::Add { text } } else { Command::Tell { agent, text } });
+        if text.trim() == "/retry" {
+            let last = self.here().last_task.clone();
+            if last.is_empty() {
+                self.warn("No previous task in this chat");
+            } else {
+                self.editor.set(&last);
+                self.flash("Edit the task · Enter to retry");
+            }
             return Ok(());
         }
-        let starts_a_run = self.custom_command(&text).is_some()
-            || match slash::parse(&text) {
-                None | Some(Parsed::Core(Command::Start { .. } | Command::Flow { .. })) => true,
-                Some(Parsed::Plan(task)) => !task.is_empty(),
-                Some(_) => false,
+        if let Some(id) = text.trim().strip_prefix("/agent ").and_then(|s| s.parse::<u32>().ok()) {
+            if id == self.main || self.agents.info(id).is_some() {
+                return self.switch(id);
+            }
+            self.warn("Unknown agent");
+            return Ok(());
+        }
+        if self.view == self.main && text.trim() == "/flow" && !self.waits.is_empty() {
+            self.flow_focus = Some(self.waits.len() - 1);
+        }
+        if self.view == self.main
+            && !text.trim().starts_with('/')
+            && let Some(wait) = self.flow_focus.and_then(|i| self.waits.get(i))
+        {
+            if self.ui.get(&self.main).is_some_and(|u| u.busy.is_some()) {
+                self.editor.set(&text);
+                self.warn("Wait for the current step to finish");
+                return Ok(());
+            }
+            let Some(args) = wait.reply(&text) else {
+                self.editor.set(&text);
+                self.warn("Choose a word or number before your answer · Esc for chat");
+                return Ok(());
             };
+            self.flow_focus = None;
+            self.print_user(&text, &display)?;
+            self.here().busy = Some(Busy::new());
+            self.agents.send(Command::Flow { args });
+            return Ok(());
+        }
+        let parsed = self.custom_command(&text).map(Parsed::Core).or_else(|| slash::parse(&text));
+        let plain = parsed.is_none();
+        if plain && self.view == self.main && self.step.is_some() {
+            let [agent] = self.step_agents.as_slice() else {
+                self.editor.set(&text);
+                self.warn(if self.step_agents.is_empty() {
+                    "Command running · draft kept"
+                } else {
+                    "Add #id before your message or use Alt+↓"
+                });
+                return Ok(());
+            };
+            let agent = *agent;
+            let ui = self.ui.entry(agent).or_default();
+            if let Some((id, _)) = ui.person.take() {
+                if let Some(b) = &mut ui.busy {
+                    b.answered();
+                }
+                self.agents.send(Command::Answer { id, answer: Answer::Text { text: text.clone() } });
+                return self.print_user(&text, &display);
+            }
+            if ui.permission.is_some() {
+                self.editor.set(&text);
+                self.warn("Alt+↓ to review the permission request");
+                return Ok(());
+            }
+            self.submit_message(agent, text, display);
+            return Ok(());
+        }
+        if plain
+            && self.view != self.main
+            && self.agents.info(self.view).is_some_and(|a| a.command || !a.status.is_active())
+        {
+            self.editor.set(&text);
+            self.warn("This task cannot receive messages · Esc returns to main · draft saved here");
+            return Ok(());
+        }
+        if (self.here().busy.is_some() || self.view != self.main) && plain {
+            self.submit_message(self.view, text.trim().to_owned(), display);
+            return Ok(());
+        }
+        let starts_a_run = match parsed {
+            None | Some(Parsed::Core(Command::Start { .. } | Command::Flow { .. })) => true,
+            Some(Parsed::Plan(task)) => !task.is_empty(),
+            Some(_) => false,
+        };
+        if starts_a_run && self.view != self.main {
+            self.switch(self.main)?;
+        }
         if self.here().busy.is_some() && starts_a_run {
             // Shown above the input as queued; ↑ takes the last one back.
-            self.here().queued.push(Queued { text, display, dictated: false });
+            self.here().queued.push(Queued { message: None, text, display, dictated: false });
             return Ok(());
         }
         self.start_in(self.view, &text, &display)
@@ -1896,17 +2206,30 @@ impl App {
                 return self.say("Started an agent in the background — ↓ to see it");
             }
         };
+        if matches!(command, Command::Clear | Command::Resume { .. }) {
+            self.flow_focus = None;
+            let main = self.ui.entry(self.main).or_default();
+            let waiting = std::mem::take(&mut main.queued);
+            if !waiting.is_empty() {
+                self.restore(
+                    self.main,
+                    &waiting.into_iter().map(Queued::original).collect::<Vec<_>>().join("\n\n"),
+                    true,
+                );
+            }
+        }
         if id == self.view {
             self.print_user(text, display)?;
         }
         if let Command::Start { task } = command {
             let ui = self.ui.entry(id).or_default();
             ui.busy = Some(Busy::new());
-            ui.last_task.clone_from(&task);
+            ui.last_task = text.into();
             self.agents.run(&task);
         } else {
             // (A flow runs in the main agent's place, whatever view it was typed in: shown as working until it ends.)
             if matches!(command, Command::Flow { .. }) {
+                self.ui.entry(self.main).or_default().last_task = text.into();
                 self.ui.entry(self.main).or_default().busy = Some(Busy::new());
             }
             self.agents.send(command);
@@ -1916,13 +2239,13 @@ impl App {
 
     fn agent_list(&self) -> Vec<Line> {
         let infos = self.agents.list();
-        let listed = tray::listed(&infos, self.main);
+        let listed = tray::listed(infos, self.main);
         if listed.is_empty() {
             return vec![Line::styled("  No agents. Start one with /bg <task>.", style::dim()), Line::default()];
         }
         let mut lines = vec![Line::styled("Agents", style::bold())];
         let columns = terminal::size().map_or(80, |(w, _)| usize::from(w)).saturating_sub(3);
-        lines.extend(tray::rows(&infos, self.main, self.view, None, self.tick, columns));
+        lines.extend(tray::rows(infos, self.main, self.view, None, self.tick, columns));
         lines.push(Line::default());
         lines
     }
@@ -2107,6 +2430,7 @@ fn rule(title: &str) -> Line {
 fn track(ui: &mut AgentUi, e: &Event) {
     match e {
         Event::TurnStarted { .. } => {
+            ui.failed = false;
             ui.tasks.clear();
             ui.progress = None;
             ui.thought_shown = false;
@@ -2185,7 +2509,8 @@ fn track(ui: &mut AgentUi, e: &Event) {
             }
             ui.person = Some((*id, question.clone()));
         }
-        Event::TurnFinished { .. } => {
+        Event::TurnFinished { result } => {
+            ui.failed = result.status == kleene_core::events::Status::Failed;
             ui.effort = None;
             ui.model = None;
             ui.busy = None;
@@ -2253,6 +2578,204 @@ fn option_as_alt(key: KeyEvent) -> KeyEvent {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn retry_is_editable_and_does_not_submit_until_enter() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut a = app(tmp.path());
+        a.here().last_task = "/review backend".into();
+        a.editor.insert("/retry");
+        a.on_enter().unwrap();
+        assert_eq!(a.editor.text(), "/review backend");
+        assert!(a.here().busy.is_none());
+    }
+
+    #[test]
+    fn parallel_clarification_only_goes_to_the_named_agent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut a = app(tmp.path());
+        for agent in [3, 8] {
+            a.on_core(
+                a.main,
+                &Event::FlowStep { run: "audit".into(), flow: "check".into(), state: "test".into(), agent },
+            )
+            .unwrap();
+        }
+        a.editor.set("also test the UI");
+        a.on_enter().unwrap();
+        assert_eq!(a.editor.text(), "also test the UI");
+        a.editor.set("#8 also test the UI");
+        a.on_enter().unwrap();
+        assert_eq!(a.ui[&8].unread[0].text, "also test the UI");
+        a.on_core(a.main, &Event::AgentFinished { agent: 8 }).unwrap();
+        a.editor.set("#8 late");
+        a.on_enter().unwrap();
+        assert_eq!(a.editor.text(), "#8 late");
+        assert!(a.ui.get(&3).is_none_or(|ui| ui.unread.is_empty()));
+    }
+
+    #[test]
+    fn a_reply_to_a_background_question_does_not_answer_the_main_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut a = app(tmp.path());
+        a.here().person = Some((5, "main".into()));
+        a.ui.entry(3).or_default().person = Some((7, "other".into()));
+        a.editor.set("#3 details");
+        a.on_enter().unwrap();
+        assert!(a.ui[&3].person.is_none());
+        assert_eq!(a.here().person.as_ref().unwrap().0, 5);
+    }
+
+    #[test]
+    fn a_flow_question_and_follow_up_reach_the_running_agent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut a = app(tmp.path());
+        a.on_core(
+            a.main,
+            &Event::FlowStep { run: "test".into(), flow: "audit".into(), state: "check".into(), agent: 9 },
+        )
+        .unwrap();
+        a.on_core(9, &Event::QuestionAsked { id: 17, title: "choice".into(), question: "Which file?".into() }).unwrap();
+        a.editor.insert("main.rs");
+        a.on_enter().unwrap();
+        assert!(a.ui[&9].person.is_none());
+        a.editor.insert("also check input.rs");
+        a.on_enter().unwrap();
+        assert_eq!(a.ui[&9].unread[0].text, "also check input.rs");
+        assert!(a.here().unread.is_empty());
+    }
+
+    #[test]
+    fn equal_messages_are_acknowledged_by_receipt() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut a = app(tmp.path());
+        a.here().unread = (1..=2).map(|id| Queued { message: Some(id), ..typed("same", "same") }).collect();
+        a.on_core(a.main, &Event::Heard { message: Some(2), text: "same".into() }).unwrap();
+        assert_eq!(a.here().unread[0].message, Some(1));
+        for _ in 0..2 {
+            a.on_core(a.main, &Event::Unsent { message: Some(1), text: "same".into() }).unwrap();
+        }
+        assert_eq!(a.editor.text(), "same");
+    }
+
+    #[test]
+    fn flow_resumes_from_an_ordinary_reply_after_restart() {
+        fn settle(a: &mut App) {
+            let start = Instant::now();
+            loop {
+                for (id, e) in a.agents.poll() {
+                    a.on_core(id, &e).unwrap();
+                }
+                if a.here().busy.is_none() {
+                    break;
+                }
+                assert!(start.elapsed() < Duration::from_secs(5));
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join(".kleene/flows");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("audit.toml"),
+            r#"
+start="clarify"
+[states.clarify]
+on={continue="confirm"}
+[states.confirm]
+on={approve="done",cancel="done"}
+"#,
+        )
+        .unwrap();
+        let mut a = app(tmp.path());
+        a.editor.insert("/flow audit backend");
+        a.on_enter().unwrap();
+        settle(&mut a);
+        assert_eq!(a.waits[0].state, "clarify");
+        a.agents.shutdown();
+        drop(a);
+        let mut b = app(tmp.path());
+        settle(&mut b);
+        assert_eq!(b.waits.len(), 1);
+        b.editor.insert("1 файл и токены тоже");
+        b.on_enter().unwrap();
+        settle(&mut b);
+        let saved = kleene_core::flows::waiting(&tmp.path().join("sessions/flows"));
+        assert_eq!(saved[0].reports["clarify"], "1 файл и токены тоже");
+        assert_eq!(b.waits[0].state, "confirm");
+        b.editor.insert("what?");
+        b.on_enter().unwrap();
+        assert_eq!(b.editor.text(), "what?");
+        b.editor.set("1");
+        b.on_enter().unwrap();
+        settle(&mut b);
+        assert!(b.waits.is_empty());
+        assert!(kleene_core::flows::waiting(&tmp.path().join("sessions/flows")).is_empty());
+    }
+
+    #[test]
+    fn paused_flows_switch_with_tab_and_escape_returns_to_chat() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut a = app(tmp.path());
+        for run in ["a", "b"] {
+            a.on_core(
+                a.main,
+                &Event::FlowWaits {
+                    run: run.into(),
+                    revision: 0,
+                    input: run.into(),
+                    flow: "audit".into(),
+                    state: "check".into(),
+                    words: vec!["approve".into()],
+                },
+            )
+            .unwrap();
+        }
+        assert_eq!(a.flow_focus, Some(1));
+        a.on_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE)).unwrap();
+        assert_eq!(a.flow_focus, Some(0));
+        assert!(a.waits[0].reply("maybe").is_none());
+        assert_eq!(a.waits[0].reply("approve with tests").unwrap(), "resume a@0 approve with tests");
+        a.on_esc().unwrap();
+        assert!(a.flow_focus.is_none());
+        assert_eq!(a.waits.len(), 2);
+    }
+
+    #[test]
+    fn rejection_restores_only_the_rejected_message() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut a = app(tmp.path());
+        a.view = 7;
+        a.here().unread = vec![typed("A", "A"), typed("B", "B")];
+        a.on_core(7, &Event::Unsent { message: None, text: "B".into() }).unwrap();
+        assert_eq!(a.editor.text(), "B");
+    }
+
+    #[test]
+    fn cancellation_restores_unread_input() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut a = app(tmp.path());
+        a.view = 7;
+        a.here().unread.push(typed("A", "A"));
+        let mut r = result();
+        r.stop = Some(kleene_core::events::Stop::Cancelled);
+        a.on_core(7, &Event::TurnFinished { result: r }).unwrap();
+        assert_eq!(a.editor.text(), "A");
+        assert!(a.here().unread.is_empty());
+    }
+
+    #[test]
+    fn rejection_after_switch_preserves_both_drafts() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut a = app(tmp.path());
+        a.editor.insert("main draft");
+        a.ui.entry(7).or_default().unread.push(typed("private", "private"));
+        a.on_core(7, &Event::Unsent { message: None, text: "private".into() }).unwrap();
+        assert_eq!(a.editor.text(), "main draft");
+        a.switch(7).unwrap();
+        assert_eq!(a.editor.text(), "private");
+        a.on_esc().unwrap();
+        assert_eq!(a.editor.text(), "main draft");
+    }
+    #[test]
     fn with_no_server_the_agents_on_this_computer_are_offered_by_their_commands() {
         assert_eq!(
             super::agents_hint(&["claude", "codex"]).unwrap(),
@@ -2276,7 +2799,7 @@ mod tests {
             budget: kleene_core::budget::Budget::default(),
             settings_files: Vec::new(),
             instructions: Vec::new(),
-            sessions_dir: None,
+            sessions_dir: Some(root.join("sessions")),
             sandbox: None,
             search: None,
             servers: Vec::new(),
@@ -2284,7 +2807,7 @@ mod tests {
             alone: false,
             skill_dirs: Vec::new(),
             agent_dirs: Vec::new(),
-            flow_dirs: Vec::new(),
+            flow_dirs: vec![root.join(".kleene/flows")],
             fallback: Vec::new(),
             max_turns: None,
             max_budget_usd: None,
@@ -2293,7 +2816,7 @@ mod tests {
     }
 
     fn typed(text: &str, display: &str) -> Queued {
-        Queued { text: text.into(), display: display.into(), dictated: false }
+        Queued { message: None, text: text.into(), display: display.into(), dictated: false }
     }
 
     fn result() -> kleene_core::events::TurnResult {
@@ -2451,15 +2974,15 @@ mod tests {
         app.editor.insert("and the tests");
         app.on_enter().unwrap();
         assert_eq!(app.view().unread, ["and the tests"]);
-        app.on_core(app.main, &Event::Heard { text: "something else".into() }).unwrap();
+        app.on_core(app.main, &Event::Heard { message: None, text: "something else".into() }).unwrap();
         assert_eq!(app.view().unread, ["and the tests"]);
-        app.on_core(app.main, &Event::Heard { text: "and the tests".into() }).unwrap();
+        app.on_core(app.main, &Event::Heard { message: Some(app.receipt), text: "and the tests".into() }).unwrap();
         assert!(app.view().unread.is_empty());
         // (Stopped before it was read: it is the person's again, as they typed it.)
         app.voice_prompt("", "and the docs").unwrap();
         let sent = app.here().unread[0].text.clone();
         assert_ne!(sent, "and the docs", "the voice's note goes with it");
-        app.on_core(app.main, &Event::Unsent { text: sent }).unwrap();
+        app.on_core(app.main, &Event::Unsent { message: Some(app.receipt), text: sent }).unwrap();
         assert!(app.view().unread.is_empty());
         assert_eq!(app.editor.text(), "and the docs");
         assert!(app.flash.as_ref().is_some_and(|(f, _)| f.starts_with("Stopped.")));
@@ -2473,21 +2996,21 @@ mod tests {
         app.editor.insert("and the tests");
         app.on_enter().unwrap();
         app.on_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE)).unwrap();
-        app.on_core(app.main, &Event::Unsent { text: "and the tests".into() }).unwrap();
+        app.on_core(app.main, &Event::Unsent { message: Some(app.receipt), text: "and the tests".into() }).unwrap();
         assert_eq!(app.editor.text(), "and the tests");
         assert!(app.here().busy.is_some(), "the turn works on");
         assert!(app.flash.as_ref().is_some_and(|(f, _)| !f.starts_with("Stopped")), "{:?}", app.flash);
         // (The next one comes back because the turn was stopped: said so.)
         app.on_enter().unwrap();
-        app.on_core(app.main, &Event::Unsent { text: "and the tests".into() }).unwrap();
+        app.on_core(app.main, &Event::Unsent { message: Some(app.receipt), text: "and the tests".into() }).unwrap();
         assert!(app.flash.as_ref().is_some_and(|(f, _)| f.starts_with("Stopped.")));
         // (Read before ↑ reached it: the ↑ is forgotten, and a stop after it is a stop.)
         app.on_enter().unwrap();
         app.on_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE)).unwrap();
-        app.on_core(app.main, &Event::Heard { text: "and the tests".into() }).unwrap();
+        app.on_core(app.main, &Event::Heard { message: Some(app.receipt), text: "and the tests".into() }).unwrap();
         app.editor.insert("one more");
         app.on_enter().unwrap();
-        app.on_core(app.main, &Event::Unsent { text: "one more".into() }).unwrap();
+        app.on_core(app.main, &Event::Unsent { message: Some(app.receipt), text: "one more".into() }).unwrap();
         assert!(app.flash.as_ref().is_some_and(|(f, _)| f.starts_with("Stopped.")));
     }
 

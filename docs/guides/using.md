@@ -16,6 +16,8 @@ a feature, a question, a Git operation or an artist's work are all requests to t
 | `/fix [task]` | Run the project's check and fix what fails (or fix what is named) |
 | `/review [description \| PR \| --base ref]` | Review the changes, a pull request or named code |
 | `/bg <task>` | Start an agent in the background (or just ask: "run an agent to …") |
+| `/agent <id>` | Open an agent's output and draft, including after it finishes. Use 0 for main. |
+| `/retry` | Bring the previous task back for editing. Enter sends it. |
 | `/agents` | List the agents |
 | `/flow [name input]` | List your [flows](#flows-of-your-own), or run one |
 | `/clear` | Start a new conversation |
@@ -82,12 +84,13 @@ session goes on, but after it there is no history to go back to.
   and the turn goes on without it (↓ to see it). It does so for the agent in view, a background agent too. A command
   there has no time limit and ends with kleene, or with the agent that sent it; an MCP call keeps its server's time
   limit. A call that runs long says so on its line. In tmux press it twice.
-- A message typed while the agent works goes to it, and is answered at its next step: a command or an MCP call the
-  turn waits on moves to the background by itself, and the turn goes back to it after the answer. Until the model reads
-  it, it waits above the input, marked "Queued". With a background agent in view, the message is that agent's, and
-  comes first for it the same way.
+- **Enter** during generation interrupts that reply so the agent can take your clarification in the same turn.
+  A command or MCP call that can continue in the background moves there. Pending messages appear above the input.
+  Each agent has a separate draft. **Esc** in an agent's view returns to main. **Ctrl+C** stops the agent.
 - `/clear` and `/resume` stop the background agents and commands of the conversation before: their reports would
   come into one that knows nothing of them.
+  Both interrupt the active turn and discard buffered `!` output. Messages sent during the switch wait until the new
+  chat is ready. If the requested session cannot be opened, those messages return to the input.
 - **Ctrl+X Ctrl+S** or **Ctrl+Enter** sends a waiting message now: the command or the agent waited for moves to the
   background; a reply being written, or other work, is stopped.
 - **↑** on an empty input takes a waiting message back, to change it and send it again. One the model has read stays.
@@ -106,6 +109,12 @@ wheel or a drag beside it gives the mouse back to the terminal, to scroll and se
 The agent can start agents of its own for parts of the work that do not depend on each other (four run at
 once), each on the model and effort you chose, each with its own connections to the MCP servers. A question one
 of them asks you is shown as that agent's.
+
+For a text question from agent 3, type `#3 your answer` in main. Open the agent to review a permission request.
+**Alt+↓** opens the agent list even with a draft in the editor. The digits 0–9 select the displayed agent ID.
+When a task you started with `/bg` finishes, the terminal shows a notification. Use `/agent 3` to read the full
+result. This notification costs no extra model call. The main agent can process several ready reports from
+its own agents in one turn. Stopping the main turn dismisses pending automatic reports.
 
 The agent manages those at work: it lists them, tells one more while it works, and stops one or all, so you can
 just ask ("stop all the agents"). Stopping its turn does not stop them.
@@ -143,6 +152,13 @@ its `sh`, as Git's does not start with the rights left to them. `scoop install b
 A Git worktree the agent makes for a piece of work goes in the project's `.kleene/worktrees/<name>`, named for
 the work, on a new branch `worktree-<name>` (as Claude Code's `.claude/worktrees/`). Its files are changed with the
 agent's own tools, as the project's are.
+
+At the root of a Git repository with a commit, sequential flow agents share one checkout per run.
+It starts from HEAD with a copy of tracked changes, including staged changes. Untracked and ignored files
+are excluded. Subsequent command steps run in that checkout too. Hooks still run in the project directory.
+The checkout survives pauses. Keep its branch in place until the run ends. Inspect the reported checkout
+before bringing changes back to your project. Kleene leaves merging to you.
+Parallel agents have separate worktrees based on the project HEAD. They exchange reports, not working files.
 
 ## Going back
 
@@ -286,6 +302,33 @@ this kleene or another one in the project (`kleene run "/flow resume <run> appro
 the word is that state's report, for the tasks after it. `on` at the top of the file holds words every waiting state
 takes, and a waiting state's word may lead `back`, to the state it came from. `/flow` lists the runs that wait.
 
+In the terminal, answer a paused flow with a displayed word or its number followed by optional details.
+For a single transition named `continue`, `reply`, `answer` or `next`, type the clarification directly.
+The following task can read it with `{last}`. Tab on an empty line switches between paused runs. Esc returns
+to chat and `/flow` brings the choices back. Saved runs are available after restarting in the same project.
+If a report lacks a valid `NEXT`, choose the transition yourself. During a single active step, Enter sends
+clarifications to that step's agent. With several active agents, type `#3 your clarification` to address
+agent 3 directly. A reply from an outdated terminal is rejected if another terminal advanced the flow.
+
+Use `parallel` for independent tasks. They share the state's agent and model settings. Each counts towards
+`most_steps`. The next state runs after all succeed. A failed group stops outstanding siblings.
+
+```toml
+start = "check"
+
+[states.check]
+parallel = { api = "Review the API for {input}", ui = "Review the UI for {input}" }
+next = "summarize"
+
+[states.summarize]
+task = "Compare {check.api} with {check.ui}"
+next = "done"
+```
+
+`{check}` gives the whole JSON object. The same field syntax works for a step returning a JSON object.
+For flow reports over 8,000 characters, Kleene saves the full text under the project's `sessions/reports`
+directory and keeps the beginning, end and file path in chat context. If saving fails, the full text stays in context.
+
 ```toml
 start = "fix"
 on = { closed = "done" }        # any waiting state: the ticket was closed
@@ -342,6 +385,10 @@ every state's that names none.
 A flow's [hooks](configuration.md) are `flow_start`, `step_start` (what it prints is added to the step's task; when
 it fails, the step does not run), `step_end`, `flow_waits` and `flow_end`. With `kleene run --json` the flow's
 events are `flow_started`, `flow_step` (a state and its agent; agent `0`: the state's own command), `flow_waits` (its words) and `flow_ended`.
+For automation, use `/flow resume <run>@<revision> <word>` with the revision in `flow_waits` to avoid applying
+a stale reply. The older form without a revision targets the current step. A waiting flow can return exit
+code 0. Check `flow_ended.ok` for final success. In command mode, `agent_finished` marks the end of an
+agent's work across all turns.
 
 ## The project's instructions
 

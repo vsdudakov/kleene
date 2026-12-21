@@ -172,10 +172,10 @@ pub fn talk(mut setup: Setup, messages: &[String]) -> io::Result<TurnResult> {
                         }
                         last = Some(result.clone());
                     }
-                    Event::AgentStarted { agent, .. } => {
+                    Event::AgentStarted { agent, .. } | Event::SentToBackground { agent, .. } => {
                         agents.insert(*agent);
                     }
-                    Event::Agent { agent, event } if matches!(**event, Event::TurnFinished { .. }) => {
+                    Event::AgentFinished { agent } => {
                         agents.remove(agent);
                     }
                     _ => {}

@@ -13,7 +13,7 @@
 
 use crate::chat::{Chat, Setup};
 use crate::events::{Answer, Command, Event, Mode, Tone};
-use crate::frontend::{Frontend, Question};
+use crate::frontend::{Frontend, Pending, Question};
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -35,6 +35,8 @@ pub fn spawn(setup: Setup) -> Handle {
         next_id: AtomicU64::new(0),
         mode: Mutex::new(setup.mode),
         said: Mutex::new(Vec::new()),
+        switching: Mutex::default(),
+        pending: Arc::default(),
         sent_now: AtomicBool::new(false),
         kinds: crate::subagents::load(&setup.agent_dirs),
         busy: AtomicBool::new(false),
@@ -55,20 +57,43 @@ pub fn spawn(setup: Setup) -> Handle {
     std::thread::spawn(move || run(chat, &worker, &queue));
     std::thread::spawn(move || {
         for command in inbox {
+            let (command, message) = match command {
+                Command::Submit { agent: 0, message, text } => (Command::Say { text }, Some(message)),
+                Command::Submit { agent, message, text } => (Command::TellAgent { agent, text }, Some(message)),
+                other => (other, None),
+            };
             match command {
                 Command::Answer { id, answer } => channel.answered(id, answer),
-                Command::Cancel => {
+                Command::Cancel | Command::Clear | Command::Resume { .. } => {
+                    let switching = !matches!(command, Command::Cancel);
+                    if switching {
+                        let mut slot = channel.switching.lock().unwrap_or_else(PoisonError::into_inner);
+                        if slot.is_some() {
+                            channel.note("A conversation change is already in progress.");
+                            continue;
+                        }
+                        *slot = Some(Vec::new());
+                    } else if let Some(pending) =
+                        channel.switching.lock().unwrap_or_else(PoisonError::into_inner).as_mut()
+                    {
+                        channel.return_pending(std::mem::take(pending));
+                    }
                     // (Only a turn at work, or one on its way to the worker: an idle stop would stop the next one.)
                     let mut said = channel.said.lock().unwrap_or_else(PoisonError::into_inner);
                     if channel.busy.load(Ordering::SeqCst) {
                         interrupt.raise();
+                        // Explicit stop also retires pending automatic summaries. Results remain inspectable.
+                        agents.drop_reports();
                     }
                     // (Started as the next turn, what waited would look as if the stop stopped nothing.)
                     if !said.is_empty() {
-                        channel.emit(Event::Unsent { text: channel.emptied(&mut said).join("\n\n") });
+                        channel.return_pending(channel.emptied(&mut said));
                     }
                     drop(said);
                     channel.answer_agent(0, &Answer::No { say: None });
+                    if switching {
+                        let _ = work.send(command);
+                    }
                 }
                 Command::Flow { args } => {
                     let said = channel.said.lock().unwrap_or_else(PoisonError::into_inner);
@@ -77,7 +102,7 @@ pub fn spawn(setup: Setup) -> Handle {
                     let _ = work.send(Command::Flow { args });
                 }
                 Command::Background { task } => {
-                    agents.start(&task, None);
+                    agents.standalone(&task, None);
                 }
                 Command::SendToBackground { agent: None } => {
                     background.send(false);
@@ -88,14 +113,17 @@ pub fn spawn(setup: Setup) -> Handle {
                 Command::TakeBack => {
                     // (Under the lock the turn reads it with: what it has read is not taken back.)
                     let mut said = channel.said.lock().unwrap_or_else(PoisonError::into_inner);
-                    if !said.is_empty() {
-                        channel.emit(Event::Unsent { text: channel.emptied(&mut said).join("\n\n") });
+                    if let Some(item) = said.pop() {
+                        if said.is_empty() {
+                            channel.emptied(&mut said);
+                        }
+                        channel.emit(Event::Unsent { message: item.message, text: item.text });
                     }
                 }
                 Command::SendNow => channel.send_now(&background, &interrupt),
                 Command::TellAgent { agent, text } => {
-                    if let Err(why) = agents.tell(agent, &text) {
-                        channel.emit(Event::Agent { agent, event: Box::new(Event::Unsent { text }) });
+                    if let Err(why) = agents.submit(agent, &text, message) {
+                        channel.emit(Event::Agent { agent, event: Box::new(Event::Unsent { message, text }) });
                         channel.emit(Event::Note { tone: Tone::Warning, text: why });
                     }
                 }
@@ -107,11 +135,18 @@ pub fn spawn(setup: Setup) -> Handle {
                     let _ = work.send(Command::SetMode { mode });
                 }
                 Command::Say { text } => {
+                    if let Some(pending) = channel.switching.lock().unwrap_or_else(PoisonError::into_inner).as_mut() {
+                        pending.push(Pending { message, text });
+                        continue;
+                    }
                     // (Under the lock the worker drains it with: a message is either read by the turn at work, or
                     // starts the next turn, never left between the two.)
                     let mut said = channel.said.lock().unwrap_or_else(PoisonError::into_inner);
                     if channel.busy.load(Ordering::SeqCst) {
-                        said.push(text);
+                        said.push(Pending { message, text });
+                        if message.is_some() {
+                            channel.pending.store(true, Ordering::Release);
+                        }
                         // (Read first, as in Claude Code: a command the turn waits on runs on in the background, and
                         // the person has their answer at once, not when the command ends. Then it is on its way to
                         // be read, as if sent now: Ctrl+X Ctrl+S after it finds no call, and would stop the turn.)
@@ -121,7 +156,7 @@ pub fn spawn(setup: Setup) -> Handle {
                     } else {
                         channel.busy.store(true, Ordering::SeqCst);
                         // (Sent as the turn before it ended: the frontend may hold it for one that waits.)
-                        channel.emit(Event::Heard { text: text.clone() });
+                        channel.emit(Event::Heard { message, text: text.clone() });
                         let _ = work.send(Command::Say { text });
                     }
                 }
@@ -187,7 +222,7 @@ fn run(mut chat: Chat, channel: &Channel, queue: &Receiver<Command>) {
                     continue;
                 }
                 // (Taken by the turn that waited for it, meanwhile: nothing to tell.)
-                let Some(report) = chat.agents().unreported(agent) else { continue };
+                let Some(report) = chat.agents().ready_reports(agent) else { continue };
                 channel.busy.store(true, Ordering::SeqCst);
                 drop(said);
                 chat.say_ended(&report);
@@ -205,10 +240,13 @@ fn run(mut chat: Chat, channel: &Channel, queue: &Receiver<Command>) {
             Command::Clear => {
                 let left = leave_behind(&chat, &mut later);
                 chat.clear();
+                channel.switched(true, &mut next);
                 channel.note(&format!("A new conversation.{left}"));
             }
             Command::Resume { id } => {
-                if chat.resume(id.as_deref()) {
+                let resumed = chat.resume(id.as_deref());
+                channel.switched(resumed, &mut next);
+                if resumed {
                     let left = leave_behind(&chat, &mut later);
                     channel.note(&format!("The conversation goes on.{left}"));
                 } else {
@@ -250,6 +288,7 @@ fn run(mut chat: Chat, channel: &Channel, queue: &Receiver<Command>) {
             | Command::SendToBackground { .. }
             | Command::SendNow
             | Command::TakeBack
+            | Command::Submit { .. }
             | Command::TellAgent { .. }
             | Command::StopAgent { .. } => {}
         }
@@ -276,7 +315,9 @@ struct Channel {
     waiting: Mutex<BTreeMap<u64, (u32, Sender<Answer>)>>,
     next_id: AtomicU64,
     mode: Mutex<Mode>,
-    said: Mutex<Vec<String>>,
+    said: Mutex<Vec<Pending>>,
+    switching: Mutex<Option<Vec<Pending>>>,
+    pending: Arc<AtomicBool>,
     /// What is in `said` was sent now (Ctrl+X Ctrl+S): it is on its way to be read. Changed under `said`'s lock, and
     /// cleared whenever `said` is emptied.
     sent_now: AtomicBool,
@@ -290,6 +331,28 @@ struct Channel {
 }
 
 impl Channel {
+    fn return_pending(&self, items: Vec<Pending>) {
+        for item in items.into_iter().rev() {
+            self.emit(Event::Unsent { message: item.message, text: item.text });
+        }
+    }
+
+    fn switched(&self, ok: bool, next: &mut VecDeque<String>) {
+        let mut slot = self.switching.lock().unwrap_or_else(PoisonError::into_inner);
+        let pending = slot.take().unwrap_or_default();
+        if !ok {
+            self.return_pending(pending);
+            return;
+        }
+        if !pending.is_empty() {
+            self.busy.store(true, Ordering::SeqCst);
+        }
+        for item in pending {
+            self.emit(Event::Heard { message: item.message, text: item.text.clone() });
+            next.push_back(item.text);
+        }
+    }
+
     fn answered(&self, id: u64, answer: Answer) {
         if let Some((_, waiter)) = self.waiting.lock().unwrap_or_else(PoisonError::into_inner).remove(&id) {
             let _ = waiter.send(answer);
@@ -332,7 +395,8 @@ impl Channel {
     }
 
     /// What `said` (held under its lock) had: nothing is sent now any more.
-    fn emptied(&self, said: &mut Vec<String>) -> Vec<String> {
+    fn emptied(&self, said: &mut Vec<Pending>) -> Vec<Pending> {
+        self.pending.store(false, Ordering::Release);
         self.sent_now.store(false, Ordering::SeqCst);
         if let Some(background) = self.background.get() {
             background.no_message();
@@ -343,10 +407,10 @@ impl Channel {
     /// The messages typed while a turn worked and not read yet, read now.
     fn unread(&self) -> Vec<String> {
         let said = self.emptied(&mut self.said.lock().unwrap_or_else(PoisonError::into_inner));
-        for text in &said {
-            self.emit(Event::Heard { text: text.clone() });
+        for item in &said {
+            self.emit(Event::Heard { message: item.message, text: item.text.clone() });
         }
-        said
+        said.into_iter().map(|m| m.text).collect()
     }
 
     /// The turn at work ended: what was typed meanwhile and no model read is a turn of its own, the next.
@@ -354,15 +418,16 @@ impl Channel {
         // (Under the lock `Say` takes: a message is read here, or starts a turn itself.)
         let mut said = self.said.lock().unwrap_or_else(PoisonError::into_inner);
         let unheard = self.emptied(&mut said);
-        if !unheard.is_empty() {
-            for text in &unheard {
-                self.emit(Event::Heard { text: text.clone() });
+        let has_unheard = !unheard.is_empty();
+        if has_unheard {
+            for item in &unheard {
+                self.emit(Event::Heard { message: item.message, text: item.text.clone() });
             }
-            next.push_back(unheard.join("\n\n"));
+            next.push_back(unheard.into_iter().map(|m| m.text).collect::<Vec<_>>().join("\n\n"));
         }
         // (Nothing more to do: a stop that came as the turn ended is not the next message's. Nor is the stop that made
         // way for what was typed, which a person's own stop would have taken away.)
-        if next.is_empty() || !unheard.is_empty() {
+        if next.is_empty() || has_unheard {
             chat.ready();
         }
         self.busy.store(!next.is_empty(), Ordering::SeqCst);
@@ -374,6 +439,9 @@ impl Channel {
 }
 
 impl Frontend for Channel {
+    fn follow_up(&self) -> Option<Arc<AtomicBool>> {
+        Some(self.pending.clone())
+    }
     fn emit(&self, event: Event) {
         let _ = self.events.send(event);
     }
@@ -428,6 +496,8 @@ mod tests {
             next_id: AtomicU64::new(0),
             mode: Mutex::new(Mode::Manual),
             said: Mutex::new(Vec::new()),
+            switching: Mutex::default(),
+            pending: Arc::default(),
             sent_now: AtomicBool::new(false),
             kinds: Vec::new(),
             busy: AtomicBool::new(false),
@@ -480,7 +550,7 @@ mod tests {
         channel.said.lock().unwrap().push("and the tests".into());
         assert!(events.try_recv().is_err(), "it waits, and the person sees that it does");
         assert_eq!(channel.said(), ["and the tests"]);
-        assert_eq!(events.try_recv().unwrap(), Event::Heard { text: "and the tests".into() });
+        assert_eq!(events.try_recv().unwrap(), Event::Heard { message: None, text: "and the tests".into() });
         assert!(channel.said().is_empty() && events.try_recv().is_err());
     }
 
@@ -520,6 +590,68 @@ mod tests {
     }
 
     #[test]
+    fn queued_clarifications_cross_a_successful_switch_only() {
+        let (channel, events) = channel();
+        let mut next = VecDeque::new();
+        for ok in [false, true] {
+            *channel.switching.lock().unwrap() =
+                Some(vec![Pending { message: Some(41), text: "new conversation".into() }]);
+            channel.switched(ok, &mut next);
+            if ok {
+                assert_eq!(next.pop_front().unwrap(), "new conversation");
+                assert!(matches!(events.try_recv().unwrap(), Event::Heard { message: Some(41), .. }));
+            } else {
+                assert!(next.is_empty());
+                assert!(matches!(events.try_recv().unwrap(), Event::Unsent { message: Some(41), .. }));
+            }
+        }
+    }
+
+    #[test]
+    fn interactive_input_preempts_a_silent_model_in_the_same_turn() {
+        let tmp = tempfile::tempdir().unwrap();
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let session =
+            spawn(crate::chat::setup_for_tests(tmp.path(), &format!("http://{}/v1", silent.local_addr().unwrap())));
+        session.commands.send(Command::Say { text: "start".into() }).unwrap();
+        let mut receipts = 0;
+        let mut started: Option<std::time::Instant> = None;
+        loop {
+            let e = session.events.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+            match e {
+                Event::ModelStarted { .. } => {
+                    if let Some(at) = started {
+                        eprintln!("follow-up latency {:?}", at.elapsed());
+                        break;
+                    }
+                    started = Some(std::time::Instant::now());
+                    session
+                        .commands
+                        .send(Command::Submit { agent: 0, message: 42, text: "clarification".into() })
+                        .unwrap();
+                }
+                Event::Heard { message: Some(42), .. } => receipts += 1,
+                Event::Unsent { .. } | Event::TurnFinished { .. } => panic!("unexpected {e:?}"),
+                _ => {}
+            }
+        }
+        assert_eq!(receipts, 1);
+        session.commands.send(Command::Shutdown).unwrap();
+    }
+
+    #[test]
+    fn ready_reports_are_joined_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (channel, _events) = channel();
+        let (chat, _listener) = silent_chat(tmp.path(), &channel);
+        let a = ended_command(&chat);
+        let b = ended_command(&chat);
+        let joined = chat.agents().ready_reports(a).unwrap();
+        assert!(joined.contains(&format!("Command {a}")) && joined.contains(&format!("Command {b}")));
+        assert_eq!(chat.agents().ready_reports(b), None);
+    }
+
+    #[test]
     fn a_waiting_message_sent_at_once_interrupts_the_reply_and_is_the_next_turn() {
         let tmp = tempfile::tempdir().unwrap();
         // (A server that takes the connection and never answers: a reply being written, which cannot move.)
@@ -551,7 +683,7 @@ mod tests {
             _ => None,
         });
         assert_eq!(stops.collect::<Vec<_>>(), [Some(crate::events::Stop::Cancelled)]);
-        assert!(seen.contains(&Event::Heard { text: "and this".into() }), "{seen:?}");
+        assert!(seen.contains(&Event::Heard { message: None, text: "and this".into() }), "{seen:?}");
         assert!(!seen.iter().any(|e| matches!(e, Event::Unsent { .. })), "{seen:?}");
         // (The model is told it waited: its reply begins with a word to the person, not with the work alone. It is
         // told as it is asked, just after it started.)
@@ -649,7 +781,7 @@ mod tests {
         loop {
             let event = session.events.recv_timeout(std::time::Duration::from_secs(20)).expect("the event");
             assert!(!matches!(event, Event::TurnFinished { .. }), "{event:?}");
-            if event == (Event::Unsent { text: "and this".into() }) {
+            if event == (Event::Unsent { message: None, text: "and this".into() }) {
                 break;
             }
         }
@@ -686,7 +818,7 @@ mod tests {
         while let Ok(event) = session.events.recv_timeout(std::time::Duration::from_millis(700)) {
             seen.push(event);
         }
-        assert!(seen.contains(&Event::Unsent { text: "and this".into() }), "{seen:?}");
+        assert!(seen.contains(&Event::Unsent { message: None, text: "and this".into() }), "{seen:?}");
         assert_eq!(seen.iter().filter(|e| matches!(e, Event::TurnFinished { .. })).count(), 1);
         assert!(!seen.iter().any(|e| matches!(e, Event::TurnStarted { .. })), "{seen:?}");
         send(Command::Shutdown);

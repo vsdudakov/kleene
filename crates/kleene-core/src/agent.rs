@@ -215,7 +215,13 @@ impl Agent {
                 None => None,
             };
             self.tools.recall(conversation.messages());
-            let mut reply = match self.ask(conversation, frontend, turn, left_usd) {
+            let generation = interrupt.yielding_to(frontend.follow_up());
+            let answer = self.ask(conversation, frontend, turn, left_usd, &generation);
+            if !interrupt.is_raised() && generation.is_raised() {
+                // No tool from the superseded response may be executed.
+                continue;
+            }
+            let mut reply = match answer {
                 Ok(reply) => reply,
                 Err(e) if interrupt.is_raised() => {
                     return (Status::Stopped, Some(Stop::Cancelled), Some(format!("The person stopped it ({e}).")));
@@ -371,7 +377,7 @@ impl Agent {
             schema: None,
             left_usd,
         };
-        let reply = self.complete(&request, frontend, turn, false);
+        let reply = self.complete(&request, frontend, turn, false, &self.place.interrupt);
         turn.stats.model_calls += u32::from(reply.is_err());
         if let Ok(reply) = reply
             && !reply.interrupted
@@ -402,6 +408,7 @@ impl Agent {
         frontend: &dyn Frontend,
         turn: &mut Turn,
         left_usd: Option<f64>,
+        generation: &Interrupt,
     ) -> Result<Reply, ModelError> {
         let tools = self.tools.schemas();
         // (`auto`: the turn's first step and the one after a failed call are thought through, the rest quickly.
@@ -419,7 +426,10 @@ impl Agent {
             schema: None,
             left_usd,
         };
-        let reply = self.complete(&request, frontend, turn, true)?;
+        let reply = self.complete(&request, frontend, turn, true, generation)?;
+        if generation.is_raised() && !self.place.interrupt.is_raised() {
+            return Ok(reply);
+        }
         turn.wrote_call = turn.written < MOST_WRITTEN && turn.unfinished.is_empty() && self.wrote_call(&reply);
         turn.written = if turn.wrote_call { turn.written + 1 } else { 0 };
         if turn.wrote_call {
@@ -440,6 +450,7 @@ impl Agent {
         frontend: &dyn Frontend,
         turn: &mut Turn,
         retry: bool,
+        generation: &Interrupt,
     ) -> Result<Reply, ModelError> {
         frontend.emit(Event::ModelStarted {
             effort: request.effort,
@@ -449,7 +460,7 @@ impl Agent {
         let mut attempt = 0;
         let (reply, first_token) = loop {
             let (mut tokens, mut phase, mut first_token) = (0u64, Phase::Thinking, None);
-            let reply = turn.model.complete(request, &self.place.interrupt, &mut |delta| {
+            let reply = turn.model.complete(request, generation, &mut |delta| {
                 tokens += 1;
                 first_token.get_or_insert_with(Instant::now);
                 let now = match delta {
@@ -463,7 +474,7 @@ impl Agent {
                 }
             });
             let dropped = matches!(&reply, Err(ModelError::Stream(_) | ModelError::Unreachable(_)));
-            if !retry || !dropped || attempt == RETRIES.len() || self.place.interrupt.is_raised() {
+            if !retry || !dropped || attempt == RETRIES.len() || generation.is_raised() {
                 break (reply?, first_token);
             }
             let wait = RETRIES[attempt];
@@ -472,7 +483,7 @@ impl Agent {
                 tone: Tone::Warning,
                 text: format!("The connection to the model dropped: asking again in {}s.", wait.as_secs()),
             });
-            self.place.interrupt.sleep(wait);
+            generation.sleep(wait);
         };
         let ms = started.elapsed().as_millis() as u64;
         turn.stats.model_calls += 1;

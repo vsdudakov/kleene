@@ -4,7 +4,7 @@
 
 use crate::events::{Answer, Event, Mode};
 use crate::tools::{Effect, View};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 /// A question for the person: whether a call may run.
@@ -28,7 +28,22 @@ pub struct Question {
     pub kind: Option<String>,
 }
 
+pub(crate) struct Pending {
+    pub message: Option<u64>,
+    pub text: String,
+}
+
+impl From<&str> for Pending {
+    fn from(text: &str) -> Self {
+        Self { message: None, text: text.into() }
+    }
+}
+
 pub trait Frontend: Send + Sync {
+    /// Only model generation may yield to interactive input. Tools keep their own cancellation rules.
+    fn follow_up(&self) -> Option<Arc<AtomicBool>> {
+        None
+    }
     /// Shows an event.
     fn emit(&self, event: Event);
     /// Asks the person, and waits for the answer.
@@ -48,14 +63,21 @@ pub struct Tagged {
     agent: AtomicU32,
     inner: Arc<dyn Frontend>,
     /// What a background agent was told and has not read yet.
-    told: Mutex<Vec<String>>,
+    told: Mutex<Vec<Pending>>,
+    pending: Arc<AtomicBool>,
     /// What sends the call it waits on to the background when it is told something ([`Tagged::listen`]).
     lever: std::sync::OnceLock<crate::background::Lever>,
 }
 
 impl Tagged {
     pub fn new(agent: u32, inner: Arc<dyn Frontend>) -> Tagged {
-        Tagged { agent: AtomicU32::new(agent), inner, told: Mutex::new(Vec::new()), lever: std::sync::OnceLock::new() }
+        Tagged {
+            agent: AtomicU32::new(agent),
+            inner,
+            pending: Arc::default(),
+            told: Mutex::new(Vec::new()),
+            lever: std::sync::OnceLock::new(),
+        }
     }
 
     /// From now on, what a background agent is told comes first: what its call at work waits on goes to the
@@ -66,9 +88,16 @@ impl Tagged {
 
     /// Something more for a background agent: it reads it at its next step.
     pub fn tell(&self, text: &str) {
+        self.submit(text, None);
+    }
+
+    pub(crate) fn submit(&self, text: &str, message: Option<u64>) {
         // (Under the lock it is read with: a call makes way for what is not read yet, never for what was.)
         let mut told = self.told.lock().unwrap_or_else(PoisonError::into_inner);
-        told.push(text.to_string());
+        told.push(Pending { message, text: text.into() });
+        if message.is_some() {
+            self.pending.store(true, Ordering::Release);
+        }
         if let Some(lever) = self.lever.get() {
             lever.message();
         }
@@ -85,6 +114,9 @@ impl Tagged {
 }
 
 impl Frontend for Tagged {
+    fn follow_up(&self) -> Option<Arc<AtomicBool>> {
+        if self.agent() == 0 { self.inner.follow_up() } else { Some(self.pending.clone()) }
+    }
     fn emit(&self, event: Event) {
         match self.agent() {
             0 => self.inner.emit(event),
@@ -108,14 +140,15 @@ impl Frontend for Tagged {
         }
         let mut held = self.told.lock().unwrap_or_else(PoisonError::into_inner);
         let told = std::mem::take(&mut *held);
+        self.pending.store(false, Ordering::Release);
         if let Some(lever) = self.lever.get() {
             lever.no_message();
         }
         drop(held);
-        for text in &told {
-            self.emit(Event::Heard { text: text.clone() });
+        for item in &told {
+            self.emit(Event::Heard { message: item.message, text: item.text.clone() });
         }
-        told
+        told.into_iter().map(|m| m.text).collect()
     }
     fn withdraw(&self, agent: u32) {
         self.inner.withdraw(agent);

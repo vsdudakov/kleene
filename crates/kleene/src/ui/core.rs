@@ -105,11 +105,8 @@ pub enum Command {
         task: String,
     },
     /// A message typed while the agent works: it takes it at its next step.
-    Add {
-        text: String,
-    },
-    /// The same, for a background agent.
-    Tell {
+    Submit {
+        message: u64,
         agent: AgentId,
         text: String,
     },
@@ -182,6 +179,17 @@ pub struct Agents {
 impl Agents {
     pub fn new(setup: Setup) -> Agents {
         let root = setup.root.clone();
+        let mut pending = Vec::new();
+        if let Some(dir) = &setup.sessions_dir {
+            let flows = kleene_core::flows::load(&setup.flow_dirs).0;
+            for run in kleene_core::flows::waiting(&dir.join("flows")) {
+                if let Some(flow) = flows.iter().find(|f| f.name == run.flow)
+                    && let Some(state) = flow.states.get(&run.at)
+                {
+                    pending.push(run.prompt(flow, state));
+                }
+            }
+        }
         let main = AgentInfo::new(MAIN_ID, "main".into(), None);
         Agents {
             handle: session::spawn(setup),
@@ -189,15 +197,15 @@ impl Agents {
             transcripts: HashMap::new(),
             root,
             shell: Vec::new(),
-            pending: Vec::new(),
+            pending,
             shell_done: mpsc::channel(),
             shell_stop: kleene_core::Interrupt::default(),
             shell_running: 0,
         }
     }
 
-    pub fn list(&self) -> Vec<AgentInfo> {
-        self.infos.clone()
+    pub fn list(&self) -> &[AgentInfo] {
+        &self.infos
     }
 
     pub fn info(&self, id: AgentId) -> Option<&AgentInfo> {
@@ -243,10 +251,15 @@ impl Agents {
 
     /// A command; what kleene answers itself comes back as events of the main agent, at the next poll.
     pub fn send(&mut self, command: Command) {
+        if matches!(command, Command::Clear | Command::Resume { .. }) {
+            self.shell_stop.raise();
+            self.shell.clear();
+            self.shell_done = mpsc::channel();
+            self.shell_running = 0;
+        }
         let core = match command {
             Command::Start { task } => return self.run(&task),
-            Command::Add { text } => events::Command::Say { text },
-            Command::Tell { agent, text } => events::Command::TellAgent { agent, text },
+            Command::Submit { agent, message, text } => events::Command::Submit { agent, message, text },
             Command::Answer { id, answer } => events::Command::Answer { id, answer: answer.core() },
             Command::SetModel { model, endpoint } => events::Command::SetModel { model, endpoint },
             Command::SetEffort { effort } => events::Command::SetEffort { effort },
@@ -290,7 +303,7 @@ impl Agents {
             };
             self.track(id, &event);
             // (The news of a running command is for now only: its whole output comes when it ends.)
-            if !matches!(event, Event::ToolProgress { .. }) {
+            if !matches!(event, Event::ToolProgress { .. } | Event::ModelProgress { .. }) {
                 self.transcripts.entry(id).or_default().push(event.clone());
             }
             out.push((id, event));

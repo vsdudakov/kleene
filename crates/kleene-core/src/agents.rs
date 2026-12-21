@@ -34,6 +34,7 @@ pub type Maker = dyn Fn(&dyn Frontend, Option<&Subagent>) -> (Agent, String) + S
 #[derive(Clone)]
 pub struct Agents {
     shared: Arc<(Mutex<Registry>, Condvar)>,
+    flow_tree: Option<Arc<Worktree>>,
     make: Arc<Maker>,
     frontend: Arc<dyn Frontend>,
     /// The agents of one's own there are.
@@ -97,7 +98,7 @@ impl Entry {
 
     /// Its result in words, once: none when it still works or the main agent has it.
     fn take_report(&mut self, id: u32) -> Option<String> {
-        let result = self.result.clone().filter(|_| !self.reported)?;
+        let result = self.result.as_ref().filter(|_| !self.reported)?;
         self.reported = true;
         Some(if self.command {
             format!("Command {id} ended.\n{}", result.answer)
@@ -121,7 +122,7 @@ impl Entry {
 impl Agents {
     pub fn new(make: Arc<Maker>, frontend: Arc<dyn Frontend>, kinds: Vec<Subagent>) -> Agents {
         let shared = Arc::new((Mutex::new(Registry::default()), Condvar::new()));
-        Agents { shared, make, frontend, kinds: Arc::new(kinds), only: None }
+        Agents { shared, flow_tree: None, make, frontend, kinds: Arc::new(kinds), only: None }
     }
 
     pub fn frontend(&self) -> Arc<dyn Frontend> {
@@ -148,12 +149,28 @@ impl Agents {
         self.shared.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    pub(crate) fn in_tree(&self, tree: &Arc<Worktree>) -> Self {
+        Self { flow_tree: Some(tree.clone()), ..self.clone() }
+    }
+
     /// Starts an agent on `task`, as the agent of one's own `kind` if one is given: its number.
     pub fn start(&self, task: &str, kind: Option<&Subagent>) -> u32 {
+        self.launch(task, kind, false)
+    }
+
+    /// Flows and explicit /bg tasks already have a reader. Never schedule a second model turn.
+    pub(crate) fn standalone(&self, task: &str, kind: Option<&Subagent>) -> u32 {
+        self.launch(task, kind, true)
+    }
+
+    fn launch(&self, task: &str, kind: Option<&Subagent>, standalone: bool) -> u32 {
         let stop = crate::Interrupt::default();
         let listed = kind.map_or_else(|| task.to_string(), |kind| format!("({}) {task}", kind.name));
         let frontend = Arc::new(Tagged::new(0, Arc::clone(&self.frontend)));
         let id = self.adopt(&listed, stop.clone(), Arc::clone(&frontend), None);
+        if standalone && let Some(entry) = self.registry().agents.get_mut(&id) {
+            entry.reported = true;
+        }
         self.frontend.emit(crate::events::Event::AgentStarted { agent: id, title: listed.clone() });
         // (A place there is, is its own from here on: it works, as the list says, before its thread has begun.)
         let placed = self.place(id);
@@ -211,8 +228,11 @@ impl Agents {
         // (Each agent works in a worktree of its own, so that agents at work together never write the same files;
         // the main agent merges the branches when they have finished.)
         let root = agent.place.root.clone();
-        let tree = worktree(&root, id);
-        if let Some(tree) = &tree {
+        let tree = if self.flow_tree.is_none() { worktree(&root, id) } else { None };
+        if let Some(shared) = &self.flow_tree {
+            system.push_str(&format!("\n\nYour working directory is {} on branch {}. Sequential steps of this flow share it. Inspect the current diff. Preserve existing changes. Do not commit or merge unless explicitly requested.",shared.path.display(),shared.branch));
+            agent.place.root.clone_from(&shared.path);
+        } else if let Some(tree) = &tree {
             system.push_str(&format!(
                 "\n\nYou work in a Git worktree of your own, {}, on the branch `{}`: the project's other \
                  files are not yours to change. Commit your work there before you report, and name the branch in \
@@ -282,6 +302,7 @@ impl Agents {
 
     /// Tells [`Agents::on_end`]'s listener that agent `id` ended, unless it was stopped or its result was taken.
     fn announce(&self, id: u32) {
+        self.frontend.emit(Event::AgentFinished { agent: id });
         let registry = self.registry();
         let listener = registry.on_end.clone();
         let wanted = registry.agents.get(&id).is_some_and(|entry| {
@@ -311,6 +332,21 @@ impl Agents {
     pub fn unreported(&self, id: u32) -> Option<String> {
         let mut registry = self.registry();
         registry.agents.get_mut(&id).and_then(|entry| entry.take_report(id))
+    }
+
+    /// Coalesce already finished dependencies without delaying the first one.
+    pub(crate) fn ready_reports(&self, id: u32) -> Option<String> {
+        let mut registry = self.registry();
+        let mut reports = vec![registry.agents.get_mut(&id)?.take_report(id)?];
+        for (&other, entry) in &mut registry.agents {
+            if !entry.interrupt.is_raised()
+                && entry.result.as_ref().is_some_and(|r| r.stop != Some(Stop::Cancelled))
+                && let Some(report) = entry.take_report(other)
+            {
+                reports.push(report);
+            }
+        }
+        Some(reports.join("\n\n"))
     }
 
     /// The report of the first agent that ended and whose report was not taken; waits while some still work, for
@@ -407,12 +443,16 @@ impl Agents {
 
     /// Tells agent `id` something more while it works: it reads it at its next step.
     pub fn tell(&self, id: u32, text: &str) -> Result<(), String> {
+        self.submit(id, text, None)
+    }
+
+    pub(crate) fn submit(&self, id: u32, text: &str, message: Option<u64>) -> Result<(), String> {
         let registry = self.registry();
         let entry = registry.agents.get(&id).ok_or_else(|| format!("There is no agent {id}."))?;
         match entry.state() {
             _ if entry.command => Err(format!("{id} is a command, not an agent: it reads no messages.")),
             "working" | QUEUED => {
-                entry.frontend.tell(text);
+                entry.frontend.submit(text, message);
                 Ok(())
             }
             "stopping" => Err(format!("Agent {id} was stopped: start another for more work.")),
@@ -448,6 +488,33 @@ impl Agents {
             }
             registry = changed
                 .wait_timeout(registry, left.min(Duration::from_millis(100)))
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+    }
+
+    /// Wait for every member to succeed or any one to fail, regardless of launch order.
+    pub(crate) fn join_group(&self, ids: &[u32], limit: Duration, stop: &crate::Interrupt) -> Result<(), u32> {
+        let deadline = std::time::Instant::now() + limit;
+        let (lock, changed) = &*self.shared;
+        let mut registry = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        loop {
+            let mut outstanding = None;
+            for &id in ids {
+                let Some(entry) = registry.agents.get(&id) else { return Err(id) };
+                match &entry.result {
+                    Some(result) if result.status == Status::Done => {}
+                    Some(_) => return Err(id),
+                    None => outstanding = Some(id),
+                }
+            }
+            let Some(id) = outstanding else { return Ok(()) };
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            if stop.is_raised() || left.is_zero() {
+                return Err(id);
+            }
+            registry = changed
+                .wait_timeout(registry, left.min(crate::interrupt::POLL))
                 .unwrap_or_else(PoisonError::into_inner)
                 .0;
         }
@@ -530,10 +597,10 @@ fn turn_of(id: u32) -> String {
 }
 
 /// An agent's Git worktree: its folder, its branch, and the commit it began at.
-struct Worktree {
-    path: std::path::PathBuf,
-    branch: String,
-    base: String,
+pub(crate) struct Worktree {
+    pub(crate) path: std::path::PathBuf,
+    pub(crate) branch: String,
+    pub(crate) base: String,
 }
 
 /// `git -C <at> <args>`, when it succeeds.
@@ -566,9 +633,57 @@ fn worktree(root: &std::path::Path, id: u32) -> Option<Worktree> {
 }
 
 impl Worktree {
+    /// One isolated checkout per sequential flow, retained across waits. A missing checkout on resume
+    /// must never silently turn a review into a review of the original HEAD.
+    pub(crate) fn flow(root: &std::path::Path, run: &str, base: Option<&str>) -> Result<Option<Self>, String> {
+        if !run.chars().all(|c| c.is_alphanumeric() || c == '-') {
+            return Err("Invalid run name".into());
+        }
+        let name = format!("flow-{run}");
+        let path = root.join(".kleene/worktrees").join(&name);
+        let branch = format!("worktree-{name}");
+        if let Some(base) = base {
+            let current = git(&path, &["symbolic-ref", "--short", "HEAD"]);
+            if current.is_none_or(|out| String::from_utf8_lossy(&out.stdout).trim() != branch) {
+                return Err(format!("Restore the flow checkout {} on {branch} before resuming.", path.display()));
+            }
+            return Ok(Some(Self { path, branch, base: base.into() }));
+        }
+        let Some(head) = git(root, &["rev-parse", "--verify", "HEAD"]) else { return Ok(None) };
+        if !git(root, &["rev-parse", "--show-toplevel"]).is_some_and(|out| {
+            std::path::Path::new(String::from_utf8_lossy(&out.stdout).trim()).canonicalize().ok()
+                == root.canonicalize().ok()
+        }) {
+            return Ok(None);
+        }
+        let base = String::from_utf8_lossy(&head.stdout).trim().to_owned();
+        let tree = Self { path, branch, base };
+        let at = tree.path.to_str().ok_or("Invalid flow checkout path")?;
+        git(root, &["worktree", "add", "-b", &tree.branch, at, &tree.base])
+            .ok_or_else(|| format!("Cannot create flow checkout {at}"))?;
+        // Stream the patch through a file so large binary changes stay out of the model and process heap.
+        let snapshot = || -> Option<()> {
+            let patch = tempfile::NamedTempFile::new().ok()?;
+            let file = patch.path().to_str()?;
+            git(
+                root,
+                &["diff", "--no-ext-diff", "--no-textconv", "--binary", "--output", file, &tree.base, "--", "."],
+            )?;
+            if patch.as_file().metadata().ok()?.len() > 0 {
+                git(&tree.path, &["apply", "--whitespace=nowarn", file])?;
+            }
+            Some(())
+        };
+        if snapshot().is_none() {
+            tree.remove_if_unused(root);
+            return Err("Could not copy tracked changes into the flow checkout".into());
+        }
+        Ok(Some(tree))
+    }
+
     /// Removes it and its branch, of the repository at `root`, when the agent left nothing there: no commit over
     /// the one it began at, no file changed or new.
-    fn remove_if_unused(&self, root: &std::path::Path) {
+    pub(crate) fn remove_if_unused(&self, root: &std::path::Path) {
         // (Both where it is and its branch: an agent may have committed there, then gone back to look at the base.)
         let at = |rev: &str| git(&self.path, &["rev-parse", rev]);
         let unchanged = [at("HEAD"), at(&format!("refs/heads/{}", self.branch))]
@@ -868,6 +983,17 @@ pub(crate) mod tests {
         git(&["init", "-q"]);
         assert!(worktree(root, 1).is_none());
         git(&["commit", "-q", "--allow-empty", "-m", "first"]);
+        std::fs::write(root.join("tracked.txt"), "base").unwrap();
+        git(&["add", "tracked.txt"]);
+        git(&["commit", "-qm", "base"]);
+        std::fs::write(root.join("tracked.txt"), "local edit").unwrap();
+        let flow = Worktree::flow(root, "test-run", None).unwrap().unwrap();
+        assert_eq!(std::fs::read_to_string(flow.path.join("tracked.txt")).unwrap(), "local edit");
+        std::fs::write(flow.path.join("tracked.txt"), "agent fix").unwrap();
+        let resumed = Worktree::flow(root, "test-run", Some(&flow.base)).unwrap().unwrap();
+        assert_eq!(std::fs::read_to_string(resumed.path.join("tracked.txt")).unwrap(), "agent fix");
+        assert_eq!(std::fs::read_to_string(root.join("tracked.txt")).unwrap(), "local edit");
+        assert!(Worktree::flow(root, "missing", Some(&flow.base)).is_err());
         let one = worktree(root, 1).unwrap();
         let two = worktree(root, 2).unwrap();
         let three = worktree(root, 3).unwrap();
@@ -906,6 +1032,17 @@ pub(crate) mod tests {
             let task = request.messages.last().and_then(|m| m["content"].as_str()).unwrap_or_default();
             Ok(Reply { content: format!("did {task}"), ..Reply::default() })
         }
+    }
+
+    #[test]
+    fn group_reports_the_failed_sibling_even_if_the_first_is_still_running() {
+        let agents = agents_with(Arc::new(Echo), Arc::new(Nobody));
+        let adopt =
+            || agents.adopt_command("job", crate::Interrupt::default(), Arc::new(Tagged::new(0, agents.frontend())), 0);
+        let (first, second) = (adopt(), adopt());
+        agents.finish(second, broke("2".into(), &"failure"));
+        assert_eq!(agents.join_group(&[first, second], Duration::ZERO, &crate::Interrupt::default()), Err(second));
+        assert!(agents.stop(first));
     }
 
     #[test]

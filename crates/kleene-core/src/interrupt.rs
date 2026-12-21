@@ -8,21 +8,47 @@ use std::time::{Duration, Instant};
 pub const POLL: Duration = Duration::from_millis(50);
 
 #[derive(Clone, Default, Debug)]
-pub struct Interrupt(Arc<AtomicBool>, Option<Instant>);
+pub struct Interrupt(Arc<AtomicBool>, Option<Instant>, Option<Arc<FollowUp>>);
+
+/// A generation that already observed a follow-up stays interrupted even if ↑ takes it back.
+#[derive(Debug)]
+struct FollowUp {
+    pending: Arc<AtomicBool>,
+    observed: AtomicBool,
+}
+
+impl FollowUp {
+    fn observed(&self) -> bool {
+        if self.pending.load(Ordering::Acquire) {
+            self.observed.store(true, Ordering::Release);
+        }
+        self.observed.load(Ordering::Acquire)
+    }
+}
 
 impl Interrupt {
     pub fn raise(&self) {
         self.0.store(true, Ordering::Relaxed);
     }
 
+    pub(crate) fn yielding_to(&self, pending: Option<Arc<AtomicBool>>) -> Self {
+        Self(
+            self.0.clone(),
+            self.1,
+            pending.map(|pending| Arc::new(FollowUp { pending, observed: AtomicBool::new(false) })),
+        )
+    }
+
     pub fn is_raised(&self) -> bool {
-        self.0.load(Ordering::Relaxed) || self.1.is_some_and(|deadline| Instant::now() >= deadline)
+        self.0.load(Ordering::Relaxed)
+            || self.2.as_ref().is_some_and(|p| p.observed())
+            || self.1.is_some_and(|deadline| Instant::now() >= deadline)
     }
 
     /// A child deadline shares cancellation but cannot extend its parent's deadline.
     pub fn with_timeout(&self, timeout: Duration) -> Self {
         let deadline = Instant::now() + timeout;
-        Self(Arc::clone(&self.0), Some(self.1.map_or(deadline, |parent| parent.min(deadline))))
+        Self(Arc::clone(&self.0), Some(self.1.map_or(deadline, |parent| parent.min(deadline))), self.2.clone())
     }
 
     pub fn remaining(&self) -> Option<Duration> {
@@ -59,6 +85,18 @@ impl Interrupt {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn taking_back_input_does_not_revive_an_interrupted_generation() {
+        let parent = Interrupt::default();
+        let pending = Arc::new(AtomicBool::new(true));
+        let generation = parent.yielding_to(Some(pending.clone()));
+        assert!(generation.with_timeout(Duration::from_secs(5)).is_raised());
+        pending.store(false, Ordering::Release);
+        assert!(generation.is_raised());
+        assert!(!parent.is_raised());
+        assert!(!parent.yielding_to(Some(pending)).is_raised());
+    }
 
     #[test]
     fn what_waits_ends_as_soon_as_it_is_raised() {

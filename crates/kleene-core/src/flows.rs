@@ -24,7 +24,7 @@
 //!
 //! A task's `{input}` is what the flow was given, `{<state>}` the last report of that state and `{last}` the last
 //! report of all. `done` ends the flow; a flow ends too after its `most_steps` steps of agents ([`MOST_STEPS`] where
-//! it names none), or when a state's agent names no next state it has.
+//! it names none). An unrecognized transition pauses for a choice.
 //!
 //! A state with no `task` waits for a word from outside: a person's answer, something that happened elsewhere
 //! (a pull request merged, a ticket closed). The run is kept in a file of its own and the flow returns; `/flow resume
@@ -113,6 +113,9 @@ pub struct State {
     /// What its agent is to do; none, and no `run`: the state waits for a word from outside.
     #[serde(default)]
     pub task: String,
+    /// Independent named tasks, joined as a JSON object before going to next.
+    #[serde(default)]
+    pub parallel: BTreeMap<String, String>,
     /// The person's command that works in it in place of an agent: what it prints is the state's report.
     #[serde(default)]
     pub run: String,
@@ -144,7 +147,7 @@ impl State {
     }
 
     fn waits(&self) -> bool {
-        self.task.trim().is_empty() && !self.commands()
+        self.parallel.is_empty() && self.task.trim().is_empty() && !self.commands()
     }
 
     /// Whether `again` runs it once more: a command, or an agent that may be tried again.
@@ -176,6 +179,17 @@ impl Flow {
             }
             if state.next.is_some() != state.on.is_empty() {
                 return Err(format!("its state `{name}` needs one of `next` and `on`"));
+            }
+            if !state.parallel.is_empty()
+                && (state.commands()
+                    || !state.task.trim().is_empty()
+                    || state.next.is_none()
+                    || state
+                        .parallel
+                        .iter()
+                        .any(|(k, v)| k.is_empty() || k.contains(['.', '{', '}']) || v.trim().is_empty()))
+            {
+                return Err(format!("parallel state {name} needs named tasks and next, without task or run"));
             }
             let agents_own = state.agent.is_some()
                 || state.model.is_some()
@@ -228,8 +242,13 @@ impl Flow {
 
     /// The words a run waiting in `state` takes: the state's own, the flow's, and `again` for a command or an agent
     /// that may be tried again.
-    fn words(&self, state: &State) -> Vec<String> {
-        let mut words: Vec<String> = state.on.keys().chain(self.on.keys()).cloned().collect();
+    pub fn words(&self, state: &State) -> Vec<String> {
+        let mut words: Vec<String> = Vec::new();
+        for key in state.on.keys().chain(self.on.keys()) {
+            if !words.iter().any(|w| w.to_lowercase() == key.to_lowercase()) {
+                words.push(key.clone());
+            }
+        }
         if state.again() && !words.iter().any(|w| w.to_lowercase() == AGAIN) {
             words.push(AGAIN.to_string());
         }
@@ -241,6 +260,11 @@ impl Flow {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Run {
     pub id: String,
+    /// Each accepted reply advances this even when the flow waits in the same state again.
+    #[serde(default)]
+    pub revision: u64,
+    #[serde(default)]
+    pub base: Option<String>,
     pub flow: String,
     pub input: String,
     /// The state it is in.
@@ -261,6 +285,19 @@ pub struct Run {
     /// How many times in a row each state's agent did not finish.
     #[serde(default)]
     pub failures: BTreeMap<String, usize>,
+}
+
+impl Run {
+    pub fn prompt(&self, flow: &Flow, state: &State) -> Event {
+        Event::FlowWaits {
+            run: self.id.clone(),
+            revision: self.revision,
+            input: self.input.lines().next().unwrap_or_default().chars().take(80).collect(),
+            flow: self.flow.clone(),
+            state: self.at.clone(),
+            words: flow.words(state),
+        }
+    }
 }
 
 /// What a flow runs with: the background agents and the turn's stop, who is shown its work, its hooks, and the
@@ -337,6 +374,7 @@ fn task_of(state: &State, input: &str, reports: &BTreeMap<String, String>, last:
     };
     // (One pass over the task as written: what is put in is never read again for placeholders, so an input or a
     // report that holds `{find}` stays as it was.)
+    let mut quoted_any = false;
     let (mut task, mut rest) = (String::new(), state.task.as_str());
     while let Some(open) = rest.find('{') {
         task.push_str(&rest[..open]);
@@ -345,8 +383,18 @@ fn task_of(state: &State, input: &str, reports: &BTreeMap<String, String>, last:
         let step = name.and_then(|n| if n == "last" { last } else { Some(n) });
         let put = match (name, step.and_then(|s| reports.get_key_value(s))) {
             (Some("input"), _) => Some(input.to_string()),
-            (_, Some((step, report))) => Some(quoted(step, report)),
-            _ => None,
+            (_, Some((step, report))) => {
+                quoted_any = true;
+                Some(quoted(step, report))
+            }
+            _ => step.and_then(|s| {
+                let (key, field) = s.split_once('.')?;
+                let key = if key == "last" { last? } else { key };
+                let json: serde_json::Value = serde_json::from_str(reports.get(key)?).ok()?;
+                let value = json.get(field)?;
+                quoted_any = true;
+                Some(quoted(s, &value.as_str().map_or_else(|| value.to_string(), str::to_owned)))
+            }),
         };
         if let (Some(put), Some(name)) = (put, name) {
             task.push_str(&put);
@@ -357,7 +405,7 @@ fn task_of(state: &State, input: &str, reports: &BTreeMap<String, String>, last:
         }
     }
     task.push_str(rest);
-    if !reports.is_empty() {
+    if quoted_any {
         task.push_str(
             "\n\nA report above is what another agent of this flow found or did: use what it found; what it says it \
              does or does not do is of that agent, not of you. Your task is the one given here.",
@@ -444,6 +492,10 @@ pub fn resume(flows: &[Flow], args: &str, around: &Around) -> Result<String, Str
     let mut words = args.trim().splitn(3, char::is_whitespace);
     let (id, word) = (words.next().unwrap_or_default(), words.next().unwrap_or_default());
     let added = words.next().unwrap_or_default().trim();
+    let (id, expected) = match id.rsplit_once('@') {
+        Some((id, v)) => (id, Some(v.parse::<u64>().map_err(|_| "Invalid flow revision.")?)),
+        None => (id, None),
+    };
     let Some(dir) = around.runs else { return Err("No run of a flow is kept here, so none waits.".into()) };
     if id.is_empty() || word.is_empty() || id.contains(['/', '\\', '.']) {
         return Err("Say which run goes on, and with which word: `/flow resume <run> <word> [what to add]`.".into());
@@ -456,6 +508,15 @@ pub fn resume(flows: &[Flow], args: &str, around: &Around) -> Result<String, Str
         let flow = flows.iter().find(|f| f.name == run.flow)?;
         Some((flow, run))
     });
+    if let Some((flow, run)) = &found
+        && expected.is_some_and(|v| v != run.revision)
+    {
+        fs::rename(&taken, &file).map_err(|e| format!("Could not restore the current run: {e}"))?;
+        if let Some(state) = flow.states.get(&run.at) {
+            around.frontend.emit(run.prompt(flow, state));
+        }
+        return Err("Another session advanced this flow. Your answer was not applied. Review the current step.".into());
+    }
     let to = found.as_ref().and_then(|(flow, run)| {
         let state = flow.states.get(&run.at)?;
         // (A command's `again` runs it once more, where the flow gives the word no way of its own.)
@@ -478,6 +539,13 @@ pub fn resume(flows: &[Flow], args: &str, around: &Around) -> Result<String, Str
         let _ = fs::rename(&taken, &file);
         return Err(format!("The flow `{}` cannot run: {why}.", flow.name));
     }
+    if run.base.is_some()
+        && let Err(why) = crate::agents::Worktree::flow(around.root, &run.id, run.base.as_deref())
+    {
+        fs::rename(&taken, &file).map_err(|e| e.to_string())?;
+        return Err(why);
+    }
+    run.revision += 1;
     let _ = fs::remove_file(&taken);
     around.frontend.emit(Event::FlowStarted {
         run: run.id.clone(),
@@ -527,6 +595,11 @@ fn go(flow: &Flow, mut run: Run, around: &Around, word: &str) -> Result<String, 
     let most_steps = flow.most_steps.unwrap_or(MOST_STEPS);
     let mut trail: Vec<String> = Vec::new();
     let mut moves = 0;
+    let mut tree = if run.base.is_some() {
+        crate::agents::Worktree::flow(around.root, &run.id, run.base.as_deref())?.map(std::sync::Arc::new)
+    } else {
+        None
+    };
     loop {
         if run.at == DONE {
             return Ok(ended(around, &run, true, format!("The flow `{name}` is done.\n\n{}", trail.join("\n\n"))));
@@ -563,7 +636,13 @@ fn go(flow: &Flow, mut run: Run, around: &Around, word: &str) -> Result<String, 
             let before = run.last.as_ref().and_then(|s| run.reports.get(s)).cloned().unwrap_or_default();
             // (What it prints is its report; a failure, or no word the state has, leaves the run waiting here.)
             // (Asked once more by `again`, it is told so: `KLEENE_WORD` is empty the first time in the state.)
-            let said = around.hook(std::slice::from_ref(&state.run), &run, std::mem::take(&mut word), &before);
+            let cwd = tree.as_ref().map_or(around.root, |t| t.path.as_path());
+            let said = hooks::run(
+                std::slice::from_ref(&state.run),
+                cwd,
+                &env_of(&run, std::mem::take(&mut word), &before),
+                around.stop,
+            );
             let next = said.as_ref().map_err(Clone::clone).and_then(|said| next_of(state, said));
             if let Ok(said) = &said {
                 trail.push(format!("Step `{}` (command):\n{said}", run.at));
@@ -587,36 +666,32 @@ fn go(flow: &Flow, mut run: Run, around: &Around, word: &str) -> Result<String, 
                 }
             }
         }
-        if run.steps >= most_steps {
+        let count = state.parallel.len().max(1);
+        if run.steps.saturating_add(count) > most_steps {
             let why = format!("The flow `{name}` went past {most_steps} steps.\n\n{}", trail.join("\n\n"));
             return Err(ended(around, &run, false, why));
         }
-        run.steps += 1;
+        run.steps += count;
         *run.times.entry(run.at.clone()).or_default() += 1;
-        let mut task = task_of(state, &run.input, &run.reports, run.last.as_deref());
+
         // (A `step_start` hook says what the step's agent needs to know now, or refuses the step.)
-        match around.hook(&around.hooks.step_start, &run, "", "") {
-            Ok(more) if !more.is_empty() => task.push_str(&format!("\n\n{more}")),
-            Ok(_) => {}
+        let extra = match around.hook(&around.hooks.step_start, &run, "", "") {
+            Ok(more) => more,
             Err(why) => {
                 trail.push(format!("Step `{}` was refused by a hook: {why}", run.at));
                 let why = format!("The flow `{name}` stopped at `{}`.\n\n{}", run.at, trail.join("\n\n"));
                 return Err(ended(around, &run, false, why));
             }
+        };
+        if state.parallel.is_empty() && tree.is_none() {
+            tree = crate::agents::Worktree::flow(around.root, &run.id, None)
+                .map_err(|why| ended(around, &run, false, why))?
+                .map(std::sync::Arc::new);
+            run.base = tree.as_ref().map(|t| t.base.clone());
         }
-        let id = around.agents.start(&task, kind_of(flow, state, around.agents).as_ref());
-        around.frontend.emit(Event::FlowStep {
-            run: run.id.clone(),
-            flow: name.clone(),
-            state: run.at.clone(),
-            agent: id,
-        });
-        // (A step waits until its agent ends; the person's stop stops the step's agent too.)
-        let stop = around.stop;
-        let result = around.agents.result(id, true, Duration::from_hours(24), &|| stop.is_raised());
-        let Some(Ok(result)) = result.filter(|r| r.as_ref().is_ok_and(|r| r.status == Status::Done)) else {
-            around.agents.stop(id);
-            trail.push(format!("Step `{}` (agent {id}) did not finish.", run.at));
+        let scoped = tree.as_ref().filter(|_| state.parallel.is_empty()).map(|tree| around.agents.in_tree(tree));
+        let step = Around { agents: scoped.as_ref().unwrap_or(around.agents), ..*around };
+        let Ok(answer) = run_tasks(flow, state, &run, &step, &extra, &mut trail) else {
             // (A state with `tries` is tried again by `again`; after its last try in a row the run goes to `failed`.
             // A stop is the person's, and no try.)
             if let (Some(tries), Some(failed), false) = (state.tries, &state.failed, around.stop.is_raised()) {
@@ -634,19 +709,93 @@ fn go(flow: &Flow, mut run: Run, around: &Around, word: &str) -> Result<String, 
             return Err(ended(around, &run, false, why));
         };
         run.failures.remove(&run.at);
-        trail.push(format!("Step `{}` (agent {id}):\n{}", run.at, result.answer));
-        run.reports.insert(run.at.clone(), result.answer.clone());
+        run.reports.insert(run.at.clone(), answer.clone());
         run.last = Some(run.at.clone());
-        let next = match next_of(state, &result.answer) {
+        let next = match next_of(state, &answer) {
             Ok(next) => next,
             Err(why) => {
-                let why = format!("The flow `{name}` stopped after `{}`: {why}.\n\n{}", run.at, trail.join("\n\n"));
-                return Err(ended(around, &run, false, why));
+                trail.push(format!("Choose the next step: {why}."));
+                return wait(flow, &run, around, &trail);
             }
         };
-        around.follow(&around.hooks.step_end, &run, &next, &result.answer);
+        around.follow(&around.hooks.step_end, &run, &next, &answer);
         run.came_from = Some(std::mem::replace(&mut run.at, next));
     }
+}
+
+/// Start all independent tasks before joining. The agent pool bounds actual concurrency.
+fn run_tasks(
+    flow: &Flow,
+    state: &State,
+    run: &Run,
+    around: &Around,
+    extra: &str,
+    trail: &mut Vec<String>,
+) -> Result<String, ()> {
+    let mut jobs = Vec::new();
+    let kind = kind_of(flow, state, around.agents);
+    let mut start = |name: &str, template: &State| {
+        let mut task = task_of(template, &run.input, &run.reports, run.last.as_deref());
+        if !extra.is_empty() {
+            task.push_str(&format!("\n\n{extra}"));
+        }
+        let id = around.agents.standalone(&task, kind.as_ref());
+        let label = if name.is_empty() { run.at.clone() } else { format!("{}.{name}", run.at) };
+        around.frontend.emit(Event::FlowStep {
+            run: run.id.clone(),
+            flow: flow.name.clone(),
+            state: label.clone(),
+            agent: id,
+        });
+        jobs.push((id, name.to_string(), label));
+    };
+    if state.parallel.is_empty() {
+        start("", state);
+    } else {
+        for (name, task) in &state.parallel {
+            if around.stop.is_raised() {
+                break;
+            }
+            start(name, &State { task: task.clone(), ..State::default() });
+        }
+    }
+    let ids: Vec<_> = jobs.iter().map(|job| job.0).collect();
+    if let Err(failed) = around.agents.join_group(&ids, Duration::from_hours(24), around.stop) {
+        for id in ids {
+            around.agents.stop(id);
+        }
+        let why = around
+            .agents
+            .result(failed, false, Duration::ZERO, &|| false)
+            .and_then(Result::ok)
+            .and_then(|r| r.reason)
+            .unwrap_or_else(|| "interrupted or timed out".into());
+        let label = jobs.iter().find(|j| j.0 == failed).map_or(run.at.as_str(), |j| j.2.as_str());
+        trail.push(format!("Step {label} (agent {failed}) did not finish: {why}"));
+        return Err(());
+    }
+    let mut reports = BTreeMap::new();
+    for (id, key, label) in &jobs {
+        let result = around.agents.result(*id, false, Duration::ZERO, &|| false);
+        let Some(Ok(result)) =
+            result.filter(|r| r.as_ref().is_ok_and(|r| r.status == Status::Done) && !around.stop.is_raised())
+        else {
+            for (other, _, _) in &jobs {
+                around.agents.stop(*other);
+            }
+            trail.push(format!("Step {label} (agent {id}) did not finish."));
+            return Err(());
+        };
+        trail.push(format!("Step {label} (agent {id}):\n{}", result.answer));
+        if key.is_empty() {
+            return Ok(result.answer);
+        }
+        reports.insert(key, result.answer);
+    }
+    if around.stop.is_raised() {
+        return Err(());
+    }
+    serde_json::to_string(&reports).map_err(|_| ())
 }
 
 /// The agent that works in `state`: its agent of one's own, or the general one, with the model, the effort and the
@@ -682,8 +831,7 @@ fn wait(flow: &Flow, run: &Run, around: &Around, trail: &[String]) -> Result<Str
         let why = format!("The flow `{name}` cannot wait at `{at}`: {why}.\n\n{}", trail.join("\n\n"));
         return Err(ended(around, run, false, why));
     }
-    let words = flow.words(&flow.states[at]);
-    around.frontend.emit(Event::FlowWaits { run: run.id.clone(), flow: name.clone(), state: at.clone(), words });
+    around.frontend.emit(run.prompt(flow, &flow.states[at]));
     around.follow(&around.hooks.flow_waits, run, "", "");
     let how = format!(
         "The flow `{name}` waits at `{at}` for {}. It goes on with `/flow resume {} <word> [what to add]`.",
@@ -697,6 +845,16 @@ fn wait(flow: &Flow, run: &Run, around: &Around, trail: &[String]) -> Result<Str
 fn ended(around: &Around, run: &Run, ok: bool, report: String) -> String {
     around.frontend.emit(Event::FlowEnded { run: run.id.clone(), flow: run.flow.clone(), state: run.at.clone(), ok });
     around.follow(&around.hooks.flow_end, run, if ok { DONE } else { "" }, &report);
+    if run.base.is_some()
+        && let Ok(Some(tree)) = crate::agents::Worktree::flow(around.root, &run.id, run.base.as_deref())
+    {
+        if ok {
+            tree.remove_if_unused(around.root);
+        }
+        if tree.path.exists() {
+            return format!("{report}\n\nFlow checkout: {} ({})", tree.path.display(), tree.branch);
+        }
+    }
     report
 }
 
@@ -834,7 +992,14 @@ next = "done"
             [
                 Event::FlowStarted { run: id.clone(), flow: "asks".into(), word: None },
                 Event::FlowStep { run: id.clone(), flow: "asks".into(), state: "fix".into(), agent: 1 },
-                Event::FlowWaits { run: id.clone(), flow: "asks".into(), state: "ask".into(), words },
+                Event::FlowWaits {
+                    run: id.clone(),
+                    revision: 0,
+                    input: "the login".into(),
+                    flow: "asks".into(),
+                    state: "ask".into(),
+                    words
+                },
             ]
         );
 
@@ -845,6 +1010,9 @@ next = "done"
         resume(std::slice::from_ref(&flow), &format!("{id} Again"), &around).unwrap();
         assert_eq!((waiting(&runs)[0].at.as_str(), waiting(&runs)[0].steps), ("ask", 2), "back to `fix`, and again");
 
+        let stale = resume(std::slice::from_ref(&flow), &format!("{id}@0 approved"), &around).unwrap_err();
+        assert!(stale.contains("Another session"));
+        assert_eq!(waiting(&runs)[0].revision, 1);
         let done = resume(std::slice::from_ref(&flow), &format!("{id} approved ship it on Monday"), &around).unwrap();
         assert!(done.starts_with("The flow `asks` is done.") && done.contains("ship it on Monday"), "{done}");
         assert!(waiting(&runs).is_empty());
@@ -933,6 +1101,45 @@ on = { approved = "work" }
 "#;
 
     #[test]
+    fn parallel_reports_are_selected_by_field_and_unknown_transitions_wait() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut flow: Flow = toml::from_str(
+            r#"
+start="inspect"
+[states.inspect]
+parallel={ api="API {input}", ui="UI {input}" }
+next="review"
+[states.review]
+task="Review {inspect.api}"
+on={ accept="done", retry="inspect" }
+"#,
+        )
+        .unwrap();
+        flow.name = "parallel".into();
+        let agents = crate::agents::tests::agents_with(
+            std::sync::Arc::new(crate::agents::tests::Echo),
+            std::sync::Arc::new(crate::frontend::Nobody),
+        );
+        let seen = Seen::default();
+        let around = Around {
+            agents: &agents,
+            stop: &Interrupt::default(),
+            frontend: &seen,
+            hooks: &Hooks::default(),
+            root: tmp.path(),
+            runs: Some(tmp.path()),
+        };
+        run(&flow, "audit", &around).unwrap();
+        let runs = waiting(tmp.path());
+        let kept = &runs[0];
+        assert_eq!(kept.steps, 3);
+        assert!(kept.reports["review"].contains("API audit"));
+        assert!(!kept.reports["review"].contains("UI audit"));
+        assert!(agents.unreported(1).is_none());
+        assert!(resume(&[flow], &format!("{} accept", kept.id), &around).unwrap().contains("is done"));
+    }
+
+    #[test]
     fn an_agent_that_does_not_finish_is_tried_again_and_then_the_run_goes_where_failed_says() {
         let tmp = tempfile::tempdir().unwrap();
         let mut flow: Flow = toml::from_str(TRIED).unwrap();
@@ -1015,7 +1222,14 @@ on = { approved = "work" }
             [
                 Event::FlowStarted { run: id.clone(), flow: "checks".into(), word: None },
                 Event::FlowStep { run: id.clone(), flow: "checks".into(), state: "checks".into(), agent: 0 },
-                Event::FlowWaits { run: id.clone(), flow: "checks".into(), state: "checks".into(), words },
+                Event::FlowWaits {
+                    run: id.clone(),
+                    revision: 0,
+                    input: "the login".into(),
+                    flow: "checks".into(),
+                    state: "checks".into(),
+                    words
+                },
             ]
         );
 

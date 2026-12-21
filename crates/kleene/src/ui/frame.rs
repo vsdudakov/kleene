@@ -165,6 +165,7 @@ pub struct View<'a> {
     /// How far the item at work is, in percent, as the model says.
     pub progress: Option<u8>,
     /// Messages given to the run at work that its model has not read yet.
+    pub context: Vec<String>,
     pub unread: Vec<String>,
     /// Messages typed while the agent in view works, in the order they go.
     pub queued: Vec<String>,
@@ -251,7 +252,7 @@ pub fn frame(v: &View<'_>) -> super::live::Frame {
     // (Each as the conversation will show it once it is read, and under it what it waits for. Together they take
     // their share of the screen and no more: the rest are counted.)
     let mut room = share(v.height);
-    for (waiting, until) in [(&v.unread, "read at the next step"), (&v.queued, "starts when this turn ends")] {
+    for (waiting, until) in [(&v.unread, "awaiting delivery"), (&v.queued, "starts when this turn ends")] {
         let mut shown = 0;
         for text in waiting.iter().take(MOST_QUEUED) {
             let needs = text.lines().count().clamp(1, MOST_LINES) + 2;
@@ -274,6 +275,9 @@ pub fn frame(v: &View<'_>) -> super::live::Frame {
         if waiting.len() > shown {
             rows.push(Line::styled(format!("  +{} more queued", waiting.len() - shown), style::dim()));
         }
+    }
+    for line in &v.context {
+        rows.push(Line::styled(format!("  {line}"), style::fg(style::accent_soft())).truncated(width));
     }
     let cursor;
     let mut input_rows = Vec::new();
@@ -298,14 +302,14 @@ pub fn frame(v: &View<'_>) -> super::live::Frame {
         }
         cursor = (top + r, c);
     }
-    // (The line that says how many more there are is none of theirs.)
-    let agents = 0..v.tray.len().min(super::tray::MOST_ROWS);
-    targets.extend(agents.map(|i| (rows.len() + i, Target::Agent(v.tray_first + i))));
     if let Some(version) = v.update {
         let how = if v.clickable { "click here or /update" } else { "/update" };
         targets.push((rows.len(), Target::Update));
         rows.push(Line::styled(format!("  ⬆ kleene {version} is out · {how}"), style::fg(style::success())));
     }
+    // (The line that says how many more there are is none of theirs.)
+    let agents = 0..v.tray.len().min(super::tray::MOST_ROWS);
+    targets.extend(agents.map(|i| (rows.len() + i, Target::Agent(v.tray_first + i))));
     rows.extend(v.tray.iter().cloned());
     rows.extend(footer(v, width));
     let height = usize::from(v.height.max(1));
@@ -607,7 +611,7 @@ pub const SHORTCUTS: &[&str] = &[
     "\\⏎ or shift+⏎ for a new line",
     "↑ for history",
     "ctrl+r to search history",
-    "⏎ while it works: read next",
+    "⏎ to send a clarification",
     "esc to interrupt",
     "esc esc to clear or rewind",
     "click or ctrl+o opens a result",
@@ -675,6 +679,7 @@ mod tests {
             agents: 0,
             suggestions: Vec::new(),
             tasks: Vec::new(),
+            context: Vec::new(),
             unread: Vec::new(),
             queued: Vec::new(),
             tasks_open: false,
@@ -892,14 +897,14 @@ mod tests {
         assert!(texts[0].starts_with("> a message") && texts[0].ends_with('…'), "{texts:?}");
         assert!(frame(&v).rows.iter().all(|row| row.width() <= 40), "{texts:?}");
         assert_eq!(texts[1], "  with ", "{texts:?}");
-        assert!(texts[2].starts_with("  └ Queued · read at the next step"), "{texts:?}");
+        assert!(texts[2].starts_with("  └ Queued · awaiting delivery"), "{texts:?}");
         assert_eq!(texts[4], "> first thing ", "{texts:?}");
         assert!(texts[5].starts_with("  └ Queued · starts when this turn"), "{texts:?}");
         assert_eq!(texts[7], "  +1 more queued", "{texts:?}");
         assert!(texts[8].starts_with("╭─"), "{texts:?}");
         let wide = View { width: 100, height: 60, ..v };
         let texts: Vec<String> = frame(&wide).rows.iter().map(Line::text).collect();
-        assert_eq!(texts[2], "  └ Queued · read at the next step · 3 more lines", "{texts:?}");
+        assert_eq!(texts[2], "  └ Queued · awaiting delivery · 3 more lines", "{texts:?}");
         assert_eq!(texts[8], "  └ Queued · starts when this turn ends", "{texts:?}");
     }
 
@@ -952,6 +957,18 @@ mod tests {
         assert!(said(&busy));
         busy.wait();
         assert!(!said(&busy), "it waits for the person");
+    }
+
+    #[test]
+    fn the_update_row_does_not_steal_or_shift_a_tray_click() {
+        let editor = Editor::default();
+        let f = frame(&View {
+            update: Some("2.0"),
+            tray: vec![Line::plain("main"), Line::plain("worker")],
+            ..view(&editor)
+        });
+        let row = f.rows.iter().position(|l| l.text() == "main").unwrap();
+        assert_eq!(f.targets, [(row - 1, Target::Update), (row, Target::Agent(0)), (row + 1, Target::Agent(1))]);
     }
 
     #[test]

@@ -12,6 +12,7 @@ const KEEP_RECENT: usize = 4;
 #[derive(Clone, Debug)]
 pub struct Conversation {
     messages: Vec<Value>,
+    sizes: Vec<usize>,
     pub(crate) summary: Option<Summary>,
 }
 
@@ -24,19 +25,24 @@ pub(crate) struct Summary {
 
 impl Conversation {
     pub fn new(system: &str) -> Conversation {
-        Conversation { messages: vec![json!({"role": "system", "content": system})], summary: None }
+        let mut chat = Conversation { messages: Vec::new(), sizes: Vec::new(), summary: None };
+        chat.push(json!({"role":"system","content":system}));
+        chat
     }
 
     /// A kept conversation, under a system prompt built afresh.
     pub fn resumed(system: &str, messages: Vec<Value>) -> Conversation {
         let mut conversation = Conversation::new(system);
-        conversation.messages.extend(messages.into_iter().filter(|m| m["role"] != "system"));
+        for m in messages.into_iter().filter(|m| m["role"] != "system") {
+            conversation.push(m);
+        }
         conversation
     }
 
     /// Back to its first `count` messages (the system prompt is always kept).
     pub fn truncate(&mut self, count: usize) {
         self.messages.truncate(count.max(1));
+        self.sizes.truncate(self.messages.len());
         if self.summary.as_ref().is_some_and(|summary| summary.end > self.messages.len()) {
             self.summary = None;
         }
@@ -46,8 +52,13 @@ impl Conversation {
         &self.messages
     }
 
+    fn push(&mut self, message: Value) {
+        self.sizes.push(tokens(&message));
+        self.messages.push(message);
+    }
+
     pub fn push_user(&mut self, text: &str) {
-        self.messages.push(json!({"role": "user", "content": text}));
+        self.push(json!({"role": "user", "content": text}));
     }
 
     /// The model's reply; with its reasoning when the model continues from it (`replay_reasoning`).
@@ -56,11 +67,11 @@ impl Conversation {
         if with_reasoning && !reply.reasoning.is_empty() {
             message["reasoning_content"] = Value::String(reply.reasoning.clone());
         }
-        self.messages.push(message);
+        self.push(message);
     }
 
     pub fn push_tool(&mut self, call_id: &str, content: &str) {
-        self.messages.push(json!({"role": "tool", "tool_call_id": call_id, "content": content}));
+        self.push(json!({"role": "tool", "tool_call_id": call_id, "content": content}));
     }
 
     /// Selects the older messages, aiming to leave about a quarter of the threshold.
@@ -70,8 +81,8 @@ impl Conversation {
             return None;
         }
         let start = self.summary.as_ref().map_or(1, |summary| summary.end);
-        let fixed = tokens(&self.messages[0]) + self.summary.as_ref().map_or(0, |s| estimate_tokens(&s.text));
-        let sizes: Vec<_> = self.messages[start..].iter().map(tokens).collect();
+        let fixed = self.sizes[0] + self.summary.as_ref().map_or(0, |s| estimate_tokens(&s.text));
+        let sizes = &self.sizes[start..];
         let user = user.min(self.messages.len());
         let user_cost = self
             .messages
@@ -152,6 +163,7 @@ impl Conversation {
     }
 
     pub(crate) fn prompt(&self, budget: Budget, user: usize) -> Cow<'_, [Value]> {
+        let mut total;
         let mut messages = if let Some(summary) = self.summary.as_ref().filter(|_| budget.compact_after_tokens > 0) {
             let mut prompt = vec![
                 self.messages[0].clone(),
@@ -160,13 +172,14 @@ impl Conversation {
             if let Some(current) = self.messages.get(user..summary.end) {
                 prompt.extend(current.iter().filter(|message| message["role"] == "user").cloned());
             }
+            total = prompt.iter().map(tokens).sum::<usize>() + self.sizes[summary.end..].iter().sum::<usize>();
             prompt.extend_from_slice(&self.messages[summary.end..]);
             Cow::Owned(prompt)
         } else {
+            total = self.sizes.iter().sum::<usize>();
             Cow::Borrowed(self.messages())
         };
         let limit = budget.prompt_tokens();
-        let mut total = messages.iter().map(tokens).sum::<usize>();
         if total.saturating_mul(5) > limit.saturating_mul(4) {
             let results: Vec<_> = messages
                 .iter()
@@ -201,6 +214,38 @@ fn is_stub(message: &Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cached_sizes_survive_rewind_and_resume() {
+        let mut chat = Conversation::new("system");
+        chat.push_user("проверка");
+        chat.push_tool("id", "discard");
+        chat.truncate(2);
+        chat.push_reply(&Reply { content: "result".into(), ..Reply::default() }, false);
+        let resumed = Conversation::resumed("new system", chat.messages.clone());
+        for c in [chat, resumed] {
+            assert_eq!(c.sizes, c.messages.iter().map(tokens).collect::<Vec<_>>());
+        }
+    }
+
+    #[test]
+    #[ignore = "local timing comparison"]
+    fn prompt_accounting_benchmark() {
+        let mut chat = Conversation::new("system");
+        for i in 0..100 {
+            chat.push_tool(&i.to_string(), &"x".repeat(2000));
+        }
+        let at = std::time::Instant::now();
+        for _ in 0..100 {
+            std::hint::black_box(chat.messages.iter().map(tokens).sum::<usize>());
+        }
+        let before = at.elapsed();
+        let at = std::time::Instant::now();
+        for _ in 0..100 {
+            std::hint::black_box(chat.prompt(Budget::default(), 1));
+        }
+        eprintln!("100 prompt sizes, serialized {before:?}, cached prompt {:?}", at.elapsed());
+    }
 
     #[test]
     fn a_compacted_prompt_keeps_mid_turn_user_messages_verbatim() {

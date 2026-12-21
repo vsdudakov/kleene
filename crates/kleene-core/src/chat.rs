@@ -472,7 +472,13 @@ impl Chat {
         let (root, frontend) = (self.setup.root.clone(), Tagged::new(0, Arc::clone(&self.frontend)));
         let (frontend, hooks, root, runs) = (&frontend, &hooks, &root, runs.as_deref());
         let said = format!("/flow {name} {}", input.trim());
-        if name == "resume" && !flows.iter().any(|f| f.name == name) {
+        if name == "resume"
+            && (input.split_whitespace().next().is_some_and(|s| s.contains('@'))
+                || !flows.iter().any(|f| f.name == name)
+                || waiting
+                    .iter()
+                    .any(|r| Some(r.id.as_str()) == input.split_whitespace().next().and_then(|v| v.split('@').next())))
+        {
             let heading = "(I went on with a run of my flow that waited. What it did:)";
             return self.run_for_person(&said, "Flow(resume)", heading, |agents, stop| {
                 let around = crate::flows::Around { agents, stop, frontend, hooks, root, runs };
@@ -518,7 +524,8 @@ impl Chat {
         // files its agents changed are theirs, as a background agent's are.)
         let messages = self.conversation.messages().len();
         self.past.push(Past { said: said.to_string(), messages, touched: Arc::default() });
-        self.conversation.push_user(&format!("{said}\n\n{heading}\n\n{report}"));
+        let context = self.flow_context(&turn, &report);
+        self.conversation.push_user(&format!("{said}\n\n{heading}\n\n{context}"));
         if self.kept.title.is_empty() {
             self.kept.title = sessions::title_of(said);
         }
@@ -529,6 +536,24 @@ impl Chat {
         // (Its agents stopped at the run's limit: that is why it did not end, whatever the flow made of it.)
         let limit = self.limits.as_ref().and_then(|limits| limits.over()).filter(|_| !ok);
         Self::finish_alone(&frontend, turn, ok, report, started, limit)
+    }
+
+    /// Preserve the full report for inspection while bounding what every subsequent turn pays for.
+    fn flow_context(&self, turn: &str, report: &str) -> String {
+        const MAX: usize = 8000;
+        if report.chars().count() <= MAX {
+            return report.into();
+        }
+        let Some(dir) = self.setup.sessions_dir.as_ref() else { return report.into() };
+        let archive = dir.join("reports");
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
+        let path = archive.join(format!("{turn}-{}-{stamp}.txt", std::process::id()));
+        if std::fs::create_dir_all(&archive).and_then(|()| std::fs::write(&path, report)).is_err() {
+            return report.into();
+        }
+        let head: String = report.chars().take(MAX / 4).collect();
+        let tail = &report[report.char_indices().rev().nth(MAX * 3 / 4 - 1).map_or(0, |(i, _)| i)..];
+        format!("{head}\n… Full flow report saved at {} …\n{tail}", path.display())
     }
 
     /// An answer kleene gives itself, with no model (a list, a usage), shown as a turn.
@@ -790,8 +815,10 @@ fn now() -> u64 {
 }
 
 fn new_session() -> SessionInfo {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let started = now();
-    let id = format!("{started}-{}", std::process::id());
+    let serial = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let id = format!("{started}-{}-{serial}", std::process::id());
     SessionInfo { id, started, updated: started, title: String::new(), model_calls: 0, messages: 0, summary: None }
 }
 
@@ -970,6 +997,20 @@ mod tests {
     }
 
     #[test]
+    fn quick_clears_keep_distinct_sessions() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut setup = setup_for_tests(tmp.path(), "http://127.0.0.1:9/v1");
+        setup.sessions_dir = Some(tmp.path().into());
+        let mut chat = Chat::new(setup, Arc::new(Person));
+        for i in 0..3 {
+            chat.clear();
+            chat.conversation.push_user(&format!("session {i}"));
+            chat.save();
+        }
+        assert_eq!(chat.sessions().len(), 3);
+    }
+
+    #[test]
     fn a_kept_conversation_tells_its_id_and_goes_on_under_it() {
         let tmp = tempfile::tempdir().unwrap();
         let chat = |told: &Arc<Kept>| {
@@ -998,6 +1039,24 @@ mod tests {
     fn edit(path: &str, old: &str, new: &str) -> Reply {
         let arguments = json!({"path": path, "old": old, "new": new}).to_string();
         Reply { tool_calls: vec![ToolCall { id: "1".into(), name: "edit".into(), arguments }], ..Reply::default() }
+    }
+
+    #[test]
+    fn long_flow_reports_are_recoverable_in_full() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut setup = setup_for_tests(tmp.path(), "http://127.0.0.1:9/v1");
+        setup.sessions_dir = Some(tmp.path().into());
+        let chat = Chat::new(setup, Arc::new(Person));
+        let full = format!("first {} last", "ж".repeat(32000));
+        let short = chat.flow_context("run", &full);
+        assert!(short.starts_with("first") && short.ends_with("last") && short.chars().count() < 8500);
+        let path = std::fs::read_dir(tmp.path().join("reports")).unwrap().next().unwrap().unwrap().path();
+        assert_eq!(std::fs::read_to_string(path).unwrap(), full);
+        eprintln!(
+            "flow context estimated tokens {} -> {}",
+            crate::budget::estimate_tokens(&full),
+            crate::budget::estimate_tokens(&short)
+        );
     }
 
     #[test]
