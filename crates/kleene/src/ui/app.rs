@@ -1194,6 +1194,10 @@ impl App {
             let done = mine.len() - at_work;
             voice.progress((!mine.is_empty()).then(|| voice::talk::agents_progress(done, mine.len(), language)));
         }
+        if id == self.main && matches!(e, Event::Kept { id: None }) {
+            self.switch(self.main)?;
+            self.live.clear_history(&mut self.out)?;
+        }
         if let Event::Kept { id } = e {
             // (Another conversation, or a new one: the list of the one before is not its own.)
             if id.is_none() || (self.kept.is_some() && self.kept != *id) {

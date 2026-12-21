@@ -301,6 +301,10 @@ impl Agents {
                 Event::Agent { agent, event } => (agent, *event),
                 event => (MAIN_ID, event),
             };
+            if id == MAIN_ID && matches!(event, Event::Kept { id: None }) {
+                self.transcripts.clear();
+                self.infos.retain(|a| a.id == MAIN_ID);
+            }
             self.track(id, &event);
             // (The news of a running command is for now only: its whole output comes when it ends.)
             if !matches!(event, Event::ToolProgress { .. } | Event::ModelProgress { .. }) {

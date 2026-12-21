@@ -1027,7 +1027,10 @@ mod tests {
         let told = Arc::new(Kept::default());
         let mut chat = chat(&told);
         assert!(chat.resume(Some(&id)));
+        assert!(chat.conversation.messages().len() > 1);
         chat.clear();
+        assert_eq!(chat.conversation.messages().len(), 1);
+        assert_eq!(chat.conversation.messages()[0]["role"], "system");
         assert_eq!(*told.0.lock().unwrap(), [Some(id), None], "a new conversation is not the one before it");
     }
 

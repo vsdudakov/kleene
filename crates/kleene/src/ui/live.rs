@@ -238,14 +238,31 @@ impl Live {
         s.others.insert(from, shown);
         let had = s.others.contains_key(&to);
         s.history = s.others.remove(&to).unwrap_or_default();
-        s.rows.clear();
-        s.row_line.clear();
-        s.wrapped_at = 0;
-        s.scroll = 0;
-        s.selection = None;
-        s.selecting = false;
-        s.repaint = true;
+        self.reset_view();
         had
+    }
+
+    fn reset_view(&mut self) {
+        if let Some(s) = &mut self.screen {
+            s.rows.clear();
+            s.row_line.clear();
+            s.wrapped_at = 0;
+            s.repaint = true;
+        }
+        self.follow();
+        self.deselect();
+    }
+
+    pub fn clear_history(&mut self, out: &mut impl Write) -> io::Result<()> {
+        if let Some(s) = &mut self.screen {
+            s.history = History::default();
+            s.others.clear();
+            self.reset_view();
+        } else {
+            out.queue(crossterm::cursor::MoveTo(0, 0))?.queue(Clear(ClearType::FromCursorDown))?;
+            self.cursor_row = 0;
+        }
+        Ok(())
     }
 
     /// The left button went down at this cell: a selection of the history begins when it is on the history.
