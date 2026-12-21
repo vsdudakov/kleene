@@ -437,6 +437,9 @@ impl Chat {
         self.kept = info;
         self.past.clear();
         self.frontend.emit(Event::Kept { id: Some(self.kept.id.clone()) });
+        for (user, text) in earlier_words(self.conversation.messages()) {
+            self.frontend.emit(Event::Earlier { user, text });
+        }
         true
     }
 
@@ -757,6 +760,31 @@ impl Stopper {
     }
 }
 
+/// What a kept conversation said, to be shown again when it goes on: the person's words (`true`) and the model's,
+/// the last `LAST_EARLIER` of them. What kleene added to a message in `( … )` notes is left out, and so are tool calls.
+fn earlier_words(messages: &[serde_json::Value]) -> Vec<(bool, String)> {
+    const LAST_EARLIER: usize = 40;
+    let mut words: Vec<(bool, String)> = messages
+        .iter()
+        .filter_map(|m| {
+            let user = match m["role"].as_str()? {
+                "user" => true,
+                "assistant" => false,
+                _ => return None,
+            };
+            let text = m["content"].as_str()?;
+            let text = match text.rfind("\n\n(") {
+                Some(at) if user && text.trim_end().ends_with(')') => &text[..at],
+                _ => text,
+            };
+            let note = user && text.starts_with('(') && text.trim_end().ends_with(')');
+            (!note && !text.trim().is_empty()).then(|| (user, text.trim().to_string()))
+        })
+        .collect();
+    words.drain(..words.len().saturating_sub(LAST_EARLIER));
+    words
+}
+
 fn now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
@@ -802,6 +830,18 @@ mod tests {
     use crate::model::{Delta, ModelError, Reply, Request, ToolCall};
     use serde_json::json;
     use std::time::Duration;
+
+    #[test]
+    fn a_kept_conversation_shows_what_was_said_without_the_notes_kleene_added() {
+        let messages = [
+            json!({"role": "user", "content": "fix it\n\n(This came while you worked. Answer first.)"}),
+            json!({"role": "assistant", "content": "", "tool_calls": [{"id": "1"}]}),
+            json!({"role": "tool", "tool_call_id": "1", "content": "ok"}),
+            json!({"role": "user", "content": "(The person stopped this request here.)"}),
+            json!({"role": "assistant", "content": "Fixed."}),
+        ];
+        assert_eq!(earlier_words(&messages), [(true, "fix it".to_string()), (false, "Fixed.".to_string())]);
+    }
 
     /// A model that gives these replies in order; with `gate`, each call first waits for the gate to open.
     struct Script {

@@ -2,6 +2,11 @@
 
 What changed for someone who uses kleene. Versions follow [semantic versioning](https://semver.org/).
 
+## 1.0.37
+
+- **A resumed conversation shows what was said**: the last 40 messages of the person and of the model come back to the screen, without tool calls and kleene's own notes.
+- **A long pasted text stays folded in the conversation** as `[Pasted text · N lines]` after it is sent; a click opens it in full.
+
 ## 1.0.36
 
 - **Long conversations are summarized automatically** at an estimated 60,000 tokens by default. Recent exchanges and the current request stay in context, and the full history stays on disk. Set `compact_after_tokens` to change the threshold or to `0` to disable summaries.

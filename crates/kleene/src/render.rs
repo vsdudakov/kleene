@@ -38,7 +38,8 @@ pub fn event(event: &Event, options: Options) -> Vec<Line> {
         Event::ToolFinished { title, ok, view } => tool(title, *ok, view, shown_lines(options)),
         Event::Note { tone, text } => note(*tone, text),
         // (What a background agent was told. The person's own messages the interface prints as they were typed.)
-        Event::Heard { text } => user(text),
+        Event::Heard { text } | Event::Earlier { user: true, text } => user(text),
+        Event::Earlier { text, .. } => answer(&shown(text)),
         Event::QuestionAsked { question, .. } => answer(question),
         Event::PlanAsked { plan, .. } => answer(plan),
         Event::TurnFinished { result } => finished(result, options),

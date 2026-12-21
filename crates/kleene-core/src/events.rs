@@ -155,6 +155,12 @@ pub enum Event {
         tone: Tone,
         text: String,
     },
+    /// A message of the conversation that goes on (`--resume`, `/resume`), said before: the person's when `user`,
+    /// else the model's.
+    Earlier {
+        user: bool,
+        text: String,
+    },
     /// A message sent while the agent worked goes to the model now: until this, it waited.
     Heard {
         text: String,

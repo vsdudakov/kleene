@@ -1102,11 +1102,24 @@ impl App {
         Ok(())
     }
 
+    /// The person's message as it was shown in the input; a click on it opens the pasted text in full.
+    fn print_user(&mut self, text: &str, display: &str) -> Result<()> {
+        let lines = render::user(display.trim());
+        self.print(&lines)?;
+        if display.trim() != text.trim() {
+            self.live.fold(None, lines.len(), lines.len(), render::user(text.trim()));
+        }
+        Ok(())
+    }
+
     /// Agent `id`'s model reads `text` now: it is in the conversation from here.
     fn heard(&mut self, id: AgentId, text: &str) -> Result<()> {
         let unread = &mut self.ui.entry(id).or_default().unread;
         let shown = match unread.iter().position(|q| q.text == text) {
-            Some(at) => unread.remove(at).display,
+            Some(at) => {
+                let display = unread.remove(at).display;
+                return if self.view == id { self.print_user(text, &display) } else { Ok(()) };
+            }
             // (One that did not wait was printed as it was sent.)
             None if id == self.main => return Ok(()),
             // (The main agent told it.)
@@ -1884,7 +1897,7 @@ impl App {
             }
         };
         if id == self.view {
-            self.print(&render::user(display.trim()))?;
+            self.print_user(text, display)?;
         }
         if let Command::Start { task } = command {
             let ui = self.ui.entry(id).or_default();
