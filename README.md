@@ -83,7 +83,8 @@ On the first start it asks two things, each on one card:
   - **Claude**: Claude Code, signed in (`npm i -g @anthropic-ai/claude-code`), then Auto (the model each
     request needs), Claude Code's default, or Fable, Opus, Sonnet or Haiku.
   - **Codex**: Codex, signed in (`npm i -g @openai/codex`), then Auto or Codex's default.
-  - **OpenAI API**: the endpoint (OpenAI's is filled in), your API key, then a model from the endpoint's list.
+  - **Cursor** uses your signed-in Cursor agent. Choose Auto, Default or a specific model.
+  - **Local / API** lets you enter a server URL, an optional key and a model. The default URL points to OpenAI.
 
 The answers are kept. The API key stays on your computer (`~/.config/kleene/keys.json`, readable only by you) and
 is sent only to the endpoint it was entered for. `/model` changes the model at any time.
@@ -114,8 +115,9 @@ is `/help`, `!пше ыефегы` is `!git status`. The system's layout is not 
 | --- | --- |
 | Claude Code | `/model` → Claude, or `kleene --model claude`: the model each request needs (or one by name: `claude:fable`, `claude:opus`, `claude:sonnet`, `claude:haiku`, `claude:default`) |
 | Codex | `/model` → Codex, or `kleene --model codex`: likewise (`codex:default`, `codex:<model>`) |
-| OpenAI API | `/model` → OpenAI API: endpoint, key, model |
-| Your own server | `/model` → OpenAI API with its URL, or `KLEENE_BASE_URL=http://127.0.0.1:8000/v1 KLEENE_MODEL=<name>` |
+| Cursor | `/model` → Cursor, or `kleene --model cursor` |
+| OpenAI API | `/model` → Local / API with the OpenAI endpoint and your key |
+| Your own server | `/model` → Local / API with its URL, or `KLEENE_BASE_URL=http://127.0.0.1:8000/v1 KLEENE_MODEL=<name>` |
 
 ### One memory, whichever works
 
@@ -260,7 +262,7 @@ You need Blender, and Unity for `unity_run`.
 | [Installation](https://vsdudakov.github.io/kleene/getting-started/installation/) | Every system, and setting everything up |
 | [Quick start](https://vsdudakov.github.io/kleene/getting-started/quickstart/) | Commands and keys |
 | [Working with kleene](https://vsdudakov.github.io/kleene/guides/using/) | Trusted folders, worktrees, skills, agents and flows |
-| [Models](https://vsdudakov.github.io/kleene/guides/models/) | Claude, Codex, OpenAI API, your own server |
+| [Models](https://vsdudakov.github.io/kleene/guides/models/) | Claude, Codex, Cursor, Local / API |
 | [Your browser](https://vsdudakov.github.io/kleene/guides/browser/) | The Chrome extension and its tools |
 | [Configuration](https://vsdudakov.github.io/kleene/guides/configuration/) | Rules, hooks, modes, settings |
 | [MCP](https://vsdudakov.github.io/kleene/guides/mcp/) · [Voice](https://vsdudakov.github.io/kleene/guides/voice/) · [3D](https://vsdudakov.github.io/kleene/guides/artist/) | Services, talking, Blender and Unity |

@@ -401,6 +401,21 @@ pub struct Known {
     pub installed: Vec<&'static str>,
 }
 
+impl Known {
+    fn provider(&self) -> usize {
+        use kleene_core::model::cli::{Cli, parse};
+        match parse(&self.model) {
+            Some((Cli::Claude, _)) => 0,
+            Some((Cli::Codex, _)) => 1,
+            Some((Cli::Cursor, _)) => 2,
+            None if self.model.is_empty() => {
+                ["claude", "codex", "cursor-agent"].iter().position(|agent| self.installed.contains(agent)).unwrap_or(3)
+            }
+            None => 3,
+        }
+    }
+}
+
 enum Step {
     Provider,
     /// Which of an agent's models: the agent's name, and the models.
@@ -412,7 +427,7 @@ enum Step {
     Models(Vec<String>),
 }
 
-/// Which model kleene works with: Claude, Codex, or a model of an API (`OpenAI`'s, or any server that speaks its API),
+/// Which model kleene works with: Claude, Codex, Cursor, or a model of an API (`OpenAI`'s, or any server that speaks its API),
 /// for which it asks the endpoint and the key and lists the endpoint's models.
 pub struct ModelPicker {
     known: Known,
@@ -427,7 +442,7 @@ pub struct ModelPicker {
     problem: Option<String>,
 }
 
-const PROVIDERS: [&str; 4] = ["claude", "codex", "api", "cursor"];
+const PROVIDERS: [&str; 4] = ["claude", "codex", "cursor", "api"];
 /// The models of an agent: the name, its label, and what it is.
 type Models = &'static [(&'static str, &'static str, &'static str)];
 const CLAUDE_MODELS: Models = &[
@@ -453,16 +468,7 @@ const CURSOR_MODELS: Models = &[
 
 impl ModelPicker {
     pub fn new(known: Known, first: bool) -> ModelPicker {
-        let provider = match kleene_core::model::cli::parse(&known.model) {
-            Some((kleene_core::model::cli::Cli::Claude, _)) => 0,
-            Some((kleene_core::model::cli::Cli::Codex, _)) => 1,
-            Some((kleene_core::model::cli::Cli::Cursor, _)) => 3,
-            // (Nothing chosen yet: the first agent installed here, else an API.)
-            None if known.model.is_empty() => {
-                ["claude", "codex"].iter().position(|a| known.installed.contains(a)).unwrap_or(2)
-            }
-            None => 2,
-        };
+        let provider = known.provider();
         let endpoint = known.base_url.clone();
         ModelPicker {
             known,
@@ -548,16 +554,11 @@ impl Ask for ModelPicker {
                 card.choices = vec![
                     Choice::new("Claude", missing("claude", "Claude Code, with your Claude plan")),
                     Choice::new("Codex", missing("codex", "Codex, with your ChatGPT plan")),
-                    Choice::new("OpenAI API", "OpenAI, or any server with its API · an API key"),
                     Choice::new("Cursor", missing("cursor-agent", "Cursor's agent, with your Cursor plan")),
+                    Choice::new("Local / API", "Ollama, LM Studio, OpenAI or a compatible server"),
                 ];
                 if !self.known.model.is_empty() {
-                    let current = match kleene_core::model::cli::parse(&self.known.model) {
-                        Some((kleene_core::model::cli::Cli::Claude, _)) => 0,
-                        Some((kleene_core::model::cli::Cli::Codex, _)) => 1,
-                        Some((kleene_core::model::cli::Cli::Cursor, _)) => 3,
-                        None => 2,
-                    };
+                    let current = self.known.provider();
                     card.choices[current].about =
                         format!("{} · now: {}", card.choices[current].about, self.known.model);
                 }
@@ -573,7 +574,7 @@ impl Ask for ModelPicker {
                 card.keys = "↑↓ choose · ⏎ confirm · esc back".into();
             }
             Step::Endpoint => {
-                card.title = "OpenAI API".into();
+                card.title = "Local / API".into();
                 card.subtitle = "Where the model is served".into();
                 card.body = vec![Line::styled(
                     "OpenAI's own API, or any server that speaks it: vLLM, Ollama, LM Studio, OpenRouter.",
@@ -608,7 +609,7 @@ impl Ask for ModelPicker {
                 card.keys = "⏎ next · esc back".into();
             }
             Step::Connecting(_) => {
-                card.title = "OpenAI API".into();
+                card.title = "Local / API".into();
                 card.subtitle = self.host().to_string();
                 card.body = vec![Line::styled(format!("Asking {} for its models…", self.host()), style::dim())];
                 card.keys = "esc back".into();
@@ -710,7 +711,7 @@ impl Ask for ModelPicker {
                 let text = if on_key { &mut self.key } else { &mut self.endpoint };
                 match key.code {
                     KeyCode::Esc if on_key => self.go(Step::Endpoint, 0),
-                    KeyCode::Esc => self.go(Step::Provider, 2),
+                    KeyCode::Esc => self.go(Step::Provider, 3),
                     KeyCode::Backspace => {
                         text.pop();
                     }
@@ -897,7 +898,7 @@ mod tests {
             assert!(rows.iter().all(|r| r.width() == width), "{width}");
             assert!(row < rows.len());
         }
-        picker.key(press(KeyCode::Char('3')));
+        picker.key(press(KeyCode::Char('4')));
         picker.key(press(KeyCode::Enter));
         type_in(&mut picker, "sk-secret-typed");
         let (rows, _) = picker.card().rows(80, 40);
@@ -905,6 +906,27 @@ mod tests {
         assert!(!all.contains("sk-secret") && all.contains("•••"), "{all}");
         let (rows, _) = Trust::new("/work/repo".into()).card().rows(60, 40);
         assert!(rows.iter().any(|r| r.text().contains("/work/repo")));
+    }
+
+    #[test]
+    fn provider_rows_match_the_current_model_and_the_first_installed_agent() {
+        let picker = ModelPicker::new(known(vec!["cursor-agent"]), true);
+        assert_eq!(picker.card().selected, 2);
+        let rows = picker.card().choices;
+        assert_eq!(
+            rows.iter().map(|c| c.label.as_str()).collect::<Vec<_>>(),
+            ["Claude", "Codex", "Cursor", "Local / API"]
+        );
+        for (model, index) in [("cursor:auto", 2), ("qwen", 3)] {
+            let mut info = known(vec!["claude", "cursor-agent"]);
+            info.model = model.into();
+            let mut picker = ModelPicker::new(info, false);
+            assert_eq!(picker.card().selected, index);
+            assert!(picker.card().choices[index].about.contains(model));
+            picker.key(press(KeyCode::Enter));
+            picker.key(press(KeyCode::Esc));
+            assert_eq!(picker.card().selected, index);
+        }
     }
 
     #[test]
@@ -931,12 +953,12 @@ mod tests {
         assert!(picker.card().problem.unwrap().contains("npm install -g @openai/codex"));
         assert_eq!(picker.key(press(KeyCode::Esc)), Outcome::Cancel);
         let mut picker = ModelPicker::new(known(vec![]), false);
-        assert_eq!(picker.key(press(KeyCode::Char('4'))), Outcome::Stay);
+        assert_eq!(picker.key(press(KeyCode::Char('3'))), Outcome::Stay);
         assert!(picker.card().problem.unwrap().contains("cursor.com/install"));
         let mut picker = ModelPicker::new(known(vec!["cursor-agent"]), false);
-        assert_eq!(picker.key(press(KeyCode::Char('4'))), Outcome::Stay, "Cursor asks which of its models");
+        assert_eq!(picker.key(press(KeyCode::Char('3'))), Outcome::Stay, "Cursor asks which of its models");
         assert_eq!(picker.key(press(KeyCode::Esc)), Outcome::Stay);
-        assert_eq!(picker.card().selected, 3, "back on Cursor");
+        assert_eq!(picker.card().selected, 2, "back on Cursor");
         picker.key(press(KeyCode::Enter));
         assert_eq!(
             picker.key(press(KeyCode::Enter)),
@@ -947,7 +969,7 @@ mod tests {
     #[test]
     fn a_model_of_an_api_is_found_among_the_endpoints_models_and_takes_the_kept_key() {
         let mut picker = ModelPicker::new(known(vec![]), false);
-        picker.key(press(KeyCode::Char('3')));
+        picker.key(press(KeyCode::Char('4')));
         assert!(matches!(picker.step, Step::Endpoint));
         picker.key(press(KeyCode::Enter));
         assert!(matches!(picker.step, Step::Key));
@@ -976,7 +998,7 @@ mod tests {
     #[test]
     fn a_model_the_endpoint_does_not_list_is_taken_by_its_name_and_a_key_is_kept_for_its_endpoint_alone() {
         let mut picker = ModelPicker::new(known(vec![]), false);
-        picker.key(press(KeyCode::Char('3')));
+        picker.key(press(KeyCode::Char('4')));
         picker.key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
         picker.paste("http://127.0.0.1:8000/v1/");
         picker.key(press(KeyCode::Enter));
@@ -1008,7 +1030,7 @@ mod tests {
     #[test]
     fn a_refused_key_is_asked_again() {
         let mut picker = ModelPicker::new(known(vec![]), false);
-        picker.key(press(KeyCode::Char('3')));
+        picker.key(press(KeyCode::Char('4')));
         picker.key(press(KeyCode::Enter));
         let (tx, rx) = mpsc::channel();
         picker.key = "sk-wrong".into();

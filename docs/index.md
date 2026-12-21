@@ -52,7 +52,7 @@ agents and flows, as files
 1. **Install**: `brew install vsdudakov/tap/kleene` (macOS, Linux), [apt, dnf or Scoop](getting-started/installation.md),
    or a download for [macOS, Windows or Linux](https://github.com/vsdudakov/kleene/releases/latest).
 2. **Start it in a project**: `cd your-project && kleene`. It asks whether you trust the folder, and which model
-   to work with: Claude, Codex or OpenAI API.
+   to work with: Claude, Codex, Cursor or Local / API.
 3. **Connect Chrome**: `kleene browser install`, then Load unpacked in `chrome://extensions`.
 
 [Installation and setup →](getting-started/installation.md) · [Quick start →](getting-started/quickstart.md)

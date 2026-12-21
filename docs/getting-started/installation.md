@@ -114,7 +114,8 @@ it). `kleene run` never asks.
 | --- | --- | --- |
 | **Claude** | [Claude Code](https://claude.com/claude-code) installed and signed in: `npm install -g @anthropic-ai/claude-code`, then `claude` once | Auto (the model each request needs), Default, Fable, Opus, Sonnet or Haiku |
 | **Codex** | [Codex](https://github.com/openai/codex) installed and signed in: `npm install -g @openai/codex`, then `codex` once | Auto or Default |
-| **OpenAI API** | An API key, or a server of your own (vLLM, Ollama, LM Studio, llama.cpp, OpenRouter) | The endpoint (OpenAI's is filled in), the key, and a model from the endpoint's list |
+| **Cursor** | Cursor Agent installed and signed in with `cursor-agent login` | Auto, Default or a specific model |
+| **Local / API** | An API key, or a server of your own (vLLM, Ollama, LM Studio, llama.cpp, OpenRouter) | The endpoint (OpenAI's is filled in), the key, and a model from the endpoint's list |
 
 The choice is kept for the next start in `~/.config/kleene/settings.json` (`model`, `base_url`). The key goes to
 `~/.config/kleene/keys.json`, readable only by you, and is sent only to the endpoint it was entered for.

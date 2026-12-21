@@ -11,7 +11,7 @@ one).
 
 ## Choosing
 
-`/model` (or Alt+P) opens a card: **Claude**, **Codex**, **OpenAI API** or **Cursor**. Claude asks which of its models; an
+`/model` (or Alt+P) opens a card: **Claude**, **Codex**, **Cursor** or **Local / API**. Claude asks which of its models; an
 API asks the endpoint (OpenAI's is offered), the API key, and then lists the endpoint's models to pick from
 (type to filter; a model it does not list is taken by its name). At the first start, with no model named
 anywhere, the same card comes up by itself; Esc there starts with Codex and asks again next time.
@@ -32,7 +32,7 @@ export KLEENE_BASE_URL=http://127.0.0.1:18000/v1
 export KLEENE_MODEL=<the name the server serves it under>
 ```
 
-The server must stream chat completions and call tools. `/model` → OpenAI API lists what it serves.
+The server must stream chat completions and call tools. `/model` → Local / API lists what it serves.
 
 ## Claude Code, Codex and Cursor
 

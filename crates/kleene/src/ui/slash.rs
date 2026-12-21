@@ -36,7 +36,7 @@ pub const COMMANDS: &[Slash] = &[
         about: "the effort, for the agent and every agent it starts",
     },
     Slash { name: "/plan", args: "[task]", about: "plan mode: look, change nothing, present a plan to approve" },
-    Slash { name: "/model", args: "[name]", about: "choose the model: Claude, Codex or an API's (alt+p)" },
+    Slash { name: "/model", args: "[name]", about: "choose Claude, Codex, Cursor or Local / API (alt+p)" },
     Slash {
         name: "/voice",
         args: "[human|system|off]",

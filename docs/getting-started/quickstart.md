@@ -84,7 +84,7 @@ The keys are Claude Code's.
 | `/settings permissions`, `/settings memory` | Show the saved allow and deny rules; show the memory |
 | `/remember [--me] <text>` | Keep a line for this project (`--me`: for you, in every project) |
 | `/effort max` | Set the effort, for the agent and every agent it starts |
-| `/model`, `/model <name>` | Choose the model on a card (Claude, Codex, OpenAI API), or switch by its name |
+| `/model`, `/model <name>` | Choose the model on a card (Claude, Codex, Cursor, Local / API), or switch by its name |
 | `/voice [human\|system\|off]` | Choose who speaks, or turn the voice off |
 | `/update` | Update kleene, the way it was installed |
 
