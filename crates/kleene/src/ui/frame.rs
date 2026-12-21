@@ -126,6 +126,7 @@ pub struct View<'a> {
     pub tick: usize,
     pub editor: &'a Editor,
     pub read_only: Option<String>,
+    pub welcome: bool,
     /// The microphone is on for a request: the voice's red circle blinks.
     pub listening: bool,
     /// The voice is on: the words that are waited for now, shown by a red circle at the input's bottom right
@@ -284,7 +285,7 @@ pub fn frame(v: &View<'_>) -> super::live::Frame {
     let mut input_rows = Vec::new();
     if let Some(card) = &v.card {
         // (The tray and the footer below it take a few rows.)
-        let below = v.tray.len() + footer(v, width).len().max(2);
+        let below = v.tray.len() + usize::from(v.agents > 0) + footer(v, width).len().max(2);
         let room = usize::from(v.height).saturating_sub(rows.len() + below);
         let (card, (r, c)) = card.rows(width, room);
         cursor = (rows.len() + r, c);
@@ -315,6 +316,12 @@ pub fn frame(v: &View<'_>) -> super::live::Frame {
     let agents = 0..v.tray.len().min(super::tray::MOST_ROWS);
     targets.extend(agents.map(|i| (rows.len() + i, Target::Agent(v.tray_first + i))));
     rows.extend(v.tray.iter().cloned());
+    if v.agents > 0 {
+        targets.push((rows.len(), Target::Agents));
+        let noun = if v.agents == 1 { "agent" } else { "agents" };
+        let key = if v.editor.is_empty() { "↓" } else { "Alt+↓" };
+        rows.push(Line::styled(format!("  {} {noun} · {key} to manage", v.agents), style::dim()));
+    }
     rows.extend(footer(v, width));
     let height = usize::from(v.height.max(1));
     // Keep the editing cursor or selected permission visible, even with a long
@@ -464,6 +471,7 @@ fn input_box(v: &View<'_>, width: usize) -> (Vec<Line>, (usize, usize), Vec<Inpu
     let mut rows = boxes::boxed(content, Some(width), style::fg(border));
     if !v.listening
         && v.voice.is_none()
+        && (v.welcome || v.help)
         && !v.model.is_empty()
         && width >= 24
         && let Some(last) = rows.last_mut()
@@ -560,11 +568,6 @@ fn footer(v: &View<'_>, width: usize) -> Vec<Line> {
         return lines;
     }
 
-    let agents = match v.agents {
-        0 => String::new(),
-        1 => "1 agent · ↓ to manage · ".into(),
-        n => format!("{n} agents · ↓ to manage · "),
-    };
     // (Said when it was chosen: `auto`, as it is unless the person says otherwise, is not news.)
     let effort = if v.effort == Effort::Auto { String::new() } else { format!("effort {} ", v.effort) };
     let right_row = |text: &str| {
@@ -593,12 +596,10 @@ fn footer(v: &View<'_>, width: usize) -> Vec<Line> {
         (false, true) => format!("model {name} "),
         (false, false) => format!("model {name} · "),
     };
-    // (One line when all of it fits: what the input is in on the left, the agents, the model and the effort on the
-    // right. Else the left keeps the first line, beside the model, and the agents and the effort go under it.)
-    let whole = format!("{agents}{model}{effort}");
+    let whole = format!("{model}{effort}");
     // (What is left of the plan: on that line where there is room for it too, else on one of its own.)
     if !v.plan.is_empty() {
-        let with_plan = format!("{agents}{model}{effort}· {} ", v.plan);
+        let with_plan = format!("{whole}· {} ", v.plan);
         if left_of(v, true).width() + crate::text::width(&with_plan) < width {
             return vec![beside(v, &with_plan, width)];
         }
@@ -609,8 +610,10 @@ fn footer(v: &View<'_>, width: usize) -> Vec<Line> {
         return std::iter::once(beside(v, &whole, width)).chain(plan).collect();
     }
     let model = format!("model {name} ");
-    let under = format!("{agents}{effort}").trim_end_matches(" · ").to_string();
-    [beside(v, &model, width), right_row(&under)].into_iter().chain(plan).collect()
+    std::iter::once(beside(v, &model, width))
+        .chain((!effort.is_empty()).then(|| right_row(&effort)))
+        .chain(plan)
+        .collect()
 }
 
 /// The left of the footer with `right` at the line's end: the left shortened to leave `right` its room.
@@ -702,6 +705,7 @@ mod tests {
             tick: 0,
             editor,
             read_only: None,
+            welcome: false,
             listening: false,
             voice: None,
             busy: None,
@@ -1055,6 +1059,10 @@ mod tests {
         assert!(lines.iter().any(|s| s.contains("Voice off · Ctrl+F")));
         assert!(lines.last().unwrap().contains("Esc close"));
         v.help = false;
+        assert!(!frame(&v).rows.iter().any(|line| line.text().contains("Voice off")));
+        v.welcome = true;
+        assert!(frame(&v).rows.iter().any(|line| line.text().contains("Voice off · Ctrl+F")));
+        v.welcome = false;
         v.suggestions = super::super::slash::suggestions("/");
         v.popup = 1;
         let lines = frame(&v).rows.iter().map(Line::text).collect::<Vec<_>>();

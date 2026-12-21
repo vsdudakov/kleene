@@ -278,11 +278,21 @@ fn finished(result: &TurnResult, options: Options) -> Vec<Line> {
         (Status::Stopped | Status::Failed, _) => {
             let word = if result.status == Status::Failed { "Failed: " } else { "Stopped: " };
             let mut l = Line::styled(word, style::fg(style::error()));
-            l.push(result.reason.clone().unwrap_or_default(), style::plain());
+            let mut reason = result.reason.as_deref().unwrap_or_default();
+            if options.interactive {
+                reason = reason.strip_prefix("the model server reported an error: ").unwrap_or(reason);
+            }
+            l.push(reason, style::plain());
             lines.push(l);
         }
     }
-    lines.push(stats_line(result, options));
+    if !options.interactive
+        || result.status != Status::Failed
+        || result.stats.elapsed_ms >= 1000
+        || !result.files_changed.is_empty()
+    {
+        lines.push(stats_line(result, options));
+    }
     lines.push(Line::default());
     lines
 }
@@ -329,6 +339,26 @@ mod tests {
 
     fn texts(lines: &[Line]) -> Vec<String> {
         lines.iter().map(Line::text).collect()
+    }
+
+    #[test]
+    fn a_quick_failure_keeps_the_action_and_any_changes() {
+        let mut result = TurnResult {
+            turn: "1".into(),
+            status: Status::Failed,
+            stop: None,
+            reason: Some("the model server reported an error: Run claude in another terminal".into()),
+            answer: String::new(),
+            files_changed: Vec::new(),
+            stats: kleene_core::events::Stats::default(),
+        };
+        let screen = Options { interactive: true, ..Options::default() };
+        assert_eq!(texts(&finished(&result, screen)), ["Failed: Run claude in another terminal", ""]);
+        let log = texts(&finished(&result, Options::default()));
+        assert!(log[0].contains("the model server reported an error"));
+        assert!(log[1].contains("0 model calls"));
+        result.files_changed.push("a.rs".into());
+        assert!(texts(&finished(&result, screen))[1].contains("1 file changed"));
     }
 
     #[test]

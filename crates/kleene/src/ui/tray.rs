@@ -26,7 +26,9 @@ pub fn listed(infos: &[AgentInfo], main: AgentId) -> Vec<&AgentInfo> {
     // person did not ask for it there. Left running when the turn has ended, it is theirs to see and to stop.)
     let at_work = infos.iter().any(|a| a.id == main && a.status.is_active());
     let stays = |a: &AgentInfo| {
-        !(a.quiet && at_work) && (!gone(a.status) || infos.iter().any(|c| c.parent == Some(a.id) && !gone(c.status)))
+        !(a.quiet && at_work)
+            && ((a.next.is_none() && !gone(a.status))
+                || infos.iter().any(|c| c.parent == Some(a.id) && !gone(c.status)))
     };
     let infos: Vec<&AgentInfo> = infos.iter().filter(|a| a.id == main || stays(a)).collect();
     let top: Vec<&AgentInfo> =
@@ -45,7 +47,7 @@ pub fn listed(infos: &[AgentInfo], main: AgentId) -> Vec<&AgentInfo> {
 /// Keep finished tasks available in the picker without crowding the live tray.
 pub fn choices(infos: &[AgentInfo], main: AgentId) -> Vec<&AgentInfo> {
     let mut tasks = listed(infos, main);
-    for a in infos.iter().filter(|a| a.id != main && !a.quiet && gone(a.status)) {
+    for a in infos.iter().filter(|a| a.id != main && a.next.is_none() && !a.quiet && gone(a.status)) {
         if tasks.is_empty() {
             tasks.extend(infos.iter().find(|a| a.id == main));
         }
@@ -102,7 +104,12 @@ fn row(a: &AgentInfo, selected: bool, viewed: bool, is_main: bool, tick: usize, 
         (false, true) => style::bold(),
         (false, false) => style::plain(),
     };
-    let name = if is_main { "main conversation".to_string() } else { a.name.clone() };
+    let name = if is_main {
+        "main conversation".to_string()
+    } else {
+        let title = a.name.split_whitespace().collect::<Vec<_>>().join(" ");
+        if a.attempt > 1 { format!("{} attempts · {title}", a.attempt) } else { title }
+    };
     let mut line = Line::new(vec![
         span(pointer, style::fg(style::accent())),
         span(format!("{indent}{glyph} "), style::fg(color)),
@@ -178,7 +185,13 @@ fn detail(a: &AgentInfo) -> String {
 
 fn clock(d: Duration) -> String {
     let s = d.as_secs();
-    if s < 60 { format!("{s}s") } else { format!("{}m {:02}s", s / 60, s % 60) }
+    if s == 0 {
+        "<1s".into()
+    } else if s < 60 {
+        format!("{s}s")
+    } else {
+        format!("{}m {:02}s", s / 60, s % 60)
+    }
 }
 
 #[cfg(test)]
@@ -193,6 +206,9 @@ mod tests {
             parent,
             command: false,
             retryable: false,
+            attempt: 1,
+            previous: None,
+            next: None,
             quiet: false,
             started: None,
             elapsed: Some(Duration::from_secs(75)),

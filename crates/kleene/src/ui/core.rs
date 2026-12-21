@@ -9,7 +9,7 @@
 use kleene_core::chat::Setup;
 use kleene_core::events::{self, Event, Status, Stop, Tone};
 use kleene_core::session::{self, Handle};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::mpsc;
 
 pub type AgentId = u32;
@@ -46,6 +46,9 @@ pub struct AgentInfo {
     /// A command sent to the background, not an agent.
     pub command: bool,
     pub retryable: bool,
+    pub attempt: usize,
+    pub previous: Option<AgentId>,
+    pub next: Option<AgentId>,
     /// A command that went there to make way for the person's message, not by their key.
     pub quiet: bool,
     /// When its turn began, while it works; how long it took, once it is done.
@@ -61,6 +64,7 @@ pub struct AgentInfo {
 impl AgentInfo {
     pub fn can_retry(&self) -> bool {
         self.retryable
+            && self.next.is_none()
             && matches!(
                 self.status,
                 AgentStatus::Failed | AgentStatus::Stuck | AgentStatus::Cancelled | AgentStatus::Done
@@ -75,6 +79,9 @@ impl AgentInfo {
             parent,
             command: false,
             retryable: false,
+            attempt: 1,
+            previous: None,
+            next: None,
             quiet: false,
             started: None,
             elapsed: None,
@@ -173,6 +180,8 @@ pub enum Command {
 pub struct Agents {
     handle: Handle,
     infos: Vec<AgentInfo>,
+    /// The dispatcher emits one retryable `AgentStarted` per `Background` command, in order.
+    starts: VecDeque<Option<AgentId>>,
     transcripts: HashMap<AgentId, Vec<Event>>,
     root: std::path::PathBuf,
     /// The output of `!` commands, given to the next message.
@@ -204,6 +213,7 @@ impl Agents {
         Agents {
             handle: session::spawn(setup),
             infos: vec![main],
+            starts: VecDeque::new(),
             transcripts: HashMap::new(),
             root,
             shell: Vec::new(),
@@ -227,8 +237,10 @@ impl Agents {
     }
 
     /// Starts a background agent on `task`; it appears when it begins.
-    pub fn start(&mut self, task: &str) {
-        let _ = self.handle.commands.send(events::Command::Background { task: task.into() });
+    pub fn start(&mut self, task: String, previous: Option<AgentId>) {
+        if self.handle.commands.send(events::Command::Background { task }).is_ok() {
+            self.starts.push_back(previous);
+        }
     }
 
     /// A message for the main agent.
@@ -335,6 +347,14 @@ impl Agents {
         {
             let mut info = AgentInfo::new(*agent, title.clone(), Some(MAIN_ID));
             info.retryable = *retryable;
+            if *retryable
+                && let Some(previous) = self.starts.pop_front().flatten()
+                && let Some(prior) = self.infos.iter_mut().find(|a| a.id == previous)
+            {
+                prior.next = Some(*agent);
+                info.previous = Some(previous);
+                info.attempt = prior.attempt + 1;
+            }
             self.infos.push(info);
         }
         if let Event::SentToBackground { agent, title, quiet } = event

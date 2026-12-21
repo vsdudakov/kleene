@@ -116,6 +116,8 @@ pub enum Target {
     Log,
     /// The task list: all of it is shown, or how far it is alone.
     Tasks,
+    /// Open the agent list from its summary.
+    Agents,
     /// An agent of the tray, by its place in the tray's list: it is shown.
     Agent(usize),
     /// The notice of a newer kleene: it is installed.

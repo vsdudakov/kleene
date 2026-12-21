@@ -115,7 +115,7 @@ fn ask_before<A: picker::Ask>(mut card: A) -> Result<Option<A::Answer>> {
             if changed {
                 let (width, height) = terminal::size().unwrap_or((80, 24));
                 let height = usize::from(height.max(1));
-                let (rows, (row, column)) = card.card().rows(usize::from(width.saturating_sub(1)).max(24), height);
+                let (rows, (row, column)) = card.rows(usize::from(width.saturating_sub(1)).max(24), height);
                 let first = row.saturating_sub(height / 2).min(rows.len().saturating_sub(height));
                 let rows: Vec<Line> = rows.into_iter().skip(first).take(height).collect();
                 let cursor = (u16::try_from(row - first).unwrap_or(0), u16::try_from(column).unwrap_or(0));

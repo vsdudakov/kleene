@@ -129,6 +129,8 @@ pub struct App {
     out: Stdout,
     live: Live,
     editor: Editor,
+    /// The task's draft while a separate editor holds the next attempt.
+    retry_draft: Option<Editor>,
     mode: Mode,
     effort: Effort,
     reasoning: bool,
@@ -255,6 +257,7 @@ impl App {
             out: io::stdout(),
             live,
             editor: Editor::default(),
+            retry_draft: None,
             mode,
             effort,
             reasoning: true,
@@ -773,6 +776,7 @@ impl App {
             Target::Log => self.toggle_log(),
             Target::Tasks => self.tasks_open = !self.tasks_open,
             Target::Update => self.update()?,
+            Target::Agents => self.tray_focus = Some(1),
             Target::Agent(index) => {
                 if let Some(id) = self.tray_id(index) {
                     self.switch(id)?;
@@ -789,7 +793,10 @@ impl App {
         let wanted = self.live.is_screen()
             || !resting
                 && self.live.top().is_some()
-                && (!self.editor.is_empty() || self.has_log() || self.tray_len() > 0);
+                && (!self.editor.is_empty()
+                    || self.has_log()
+                    || self.tray_focus.is_some()
+                    || (self.view == self.main && !tray::listed(self.agents.list(), self.main).is_empty()));
         if wanted != self.clicks {
             self.clicks = wanted;
             super::clicks(&mut self.out, wanted)?;
@@ -903,7 +910,7 @@ impl App {
     /// Pasted text; a picture where its file was dropped on the terminal, or where the terminal had no text to paste
     /// (Cmd+V with a picture in the clipboard, in some of them).
     fn on_paste(&mut self, text: &str) {
-        if self.read_only_task().is_some() {
+        if self.retry_draft.is_none() && self.read_only_task().is_some() {
             self.flash("Read only · Esc back to chat");
             return;
         }
@@ -936,7 +943,7 @@ impl App {
             Err(_) => Err("The clipboard does not answer: nothing is pasted".into()),
         };
         self.pasting = None;
-        if self.read_only_task().is_some() {
+        if self.retry_draft.is_none() && self.read_only_task().is_some() {
             self.flash("Read only · Esc back to chat");
             return true;
         }
@@ -989,10 +996,21 @@ impl App {
     fn context(&self) -> Vec<String> {
         let mut lines = Vec::new();
         if self.view != self.main {
-            if self.read_only_task().is_none() {
+            if self.retry_draft.is_some() {
+                lines.push("Edit task · Enter retry · Esc cancel".into());
+            } else if self.read_only_task().is_none() {
                 lines.push(if self.at_work() { "Esc back · Ctrl+C stop" } else { "Esc back" }.into());
-            } else if !self.editor.is_empty() {
-                lines.push("Unsent draft".into());
+            } else {
+                if let Some(task) = self.read_only_task()
+                    && (task.previous.is_some() || task.next.is_some())
+                {
+                    let back = if task.previous.is_some() { " · ← previous" } else { "" };
+                    let forward = if task.next.is_some() { " · → next" } else { "" };
+                    lines.push(format!("Attempt {}{back}{forward}", task.attempt));
+                }
+                if !self.editor.is_empty() {
+                    lines.push("Unsent draft".into());
+                }
             }
             return lines;
         }
@@ -1005,8 +1023,11 @@ impl App {
                     lines.push(format!("{names} · #id message · Alt+↓ select"));
                 }
             }
-        } else if self.ui.get(&self.main).is_some_and(|ui| ui.failed && !ui.last_task.is_empty()) {
-            lines.push("/retry · edit the last task before sending".into());
+        } else if self.editor.is_empty()
+            && let Some(ui) = self.ui.get(&self.main).filter(|ui| ui.failed && !ui.last_task.is_empty())
+        {
+            let title = ui.last_task.split_whitespace().collect::<Vec<_>>().join(" ");
+            lines.push(format!("/retry · edit main · {title}"));
         }
         let mut questions: Vec<_> = self
             .ui
@@ -1047,15 +1068,15 @@ impl App {
         let (width, height) = terminal::size().unwrap_or((80, 24));
         let here = self.ui.get(&self.view);
         let infos = self.agents.list();
-        let others = tray::listed(infos, self.main).len().saturating_sub(1);
-        let tray =
-            tray::rows(infos, self.main, self.view, self.tray_focus, self.tick, usize::from(width).saturating_sub(1));
+        let tray = self.tray_focus.map_or_else(Vec::new, |_| {
+            tray::rows(infos, self.main, self.view, self.tray_focus, self.tick, usize::from(width).saturating_sub(1))
+        });
         frame::View {
             width,
             height,
             tick: self.tick,
             editor: &self.editor,
-            read_only: self.read_only_task().map(|a| {
+            read_only: self.read_only_task().filter(|_| self.retry_draft.is_none()).map(|a| {
                 let state = match a.status {
                     AgentStatus::Done => "Finished",
                     AgentStatus::Failed => "Failed",
@@ -1065,7 +1086,7 @@ impl App {
                     _ => "Command",
                 };
                 let action = if a.can_retry() {
-                    "Enter retry · "
+                    "R retry · E edit · "
                 } else if self.at_work() {
                     "Ctrl+C stop · "
                 } else {
@@ -1073,6 +1094,10 @@ impl App {
                 };
                 format!("{state} · {action}Esc back")
             }),
+            welcome: self.view == self.main
+                && infos.len() <= 1
+                && here.is_none_or(|u| u.last_task.is_empty() && u.busy.is_none())
+                && self.editor.is_empty(),
             listening: self.listening,
             voice: match (&self.voice, &self.voice_words) {
                 (Some(_), Some((begins, ends))) => Some(if self.listening { ends } else { begins }),
@@ -1100,10 +1125,14 @@ impl App {
                 self.flash.as_ref().map(|(f, _)| f.as_str()).or(self.voice_status.as_deref())
             },
             flash_warning: self.tray_focus.is_none() && self.flash.is_some() && self.flash_warns,
-            tray: if self.view == self.main || self.tray_focus.is_some() { tray } else { Vec::new() },
+            tray,
             tray_first: tray::first(self.tray_focus),
             clickable: self.live.top().is_some(),
-            agents: if self.tray_focus.is_some() || self.view != self.main { 0 } else { others },
+            agents: if self.tray_focus.is_none() && self.view == self.main {
+                tray::listed(infos, self.main).len().saturating_sub(1)
+            } else {
+                0
+            },
             suggestions: self.suggestions(),
             // (While the turn works; and after it, for as long as something of it is left to do.)
             tasks: here
@@ -1389,18 +1418,18 @@ impl App {
                 self.warn(&format!("{} needs you · ↓ to answer", self.task_title(id, 28)));
             }
             Event::TurnFinished { result } => {
-                // (One that is done leaves the tray: there is nothing below to open.)
-                let hint = if id == self.main { String::new() } else { format!(" · /agent {id}") };
-                let suffix =
-                    format!(" {} · {:.1}s{hint}", status_word(result), result.stats.elapsed_ms as f64 / 1000.0);
-                let text = format!("{}{suffix}", self.task_title(id, crate::text::width(&suffix) + 4));
-                self.print(&render::event(
-                    &Event::Note { tone: kleene_core::events::Tone::Info, text: text.clone() },
-                    self.options(),
-                ))?;
+                let mut suffix = format!(" {}", status_word(result));
                 if id != self.main {
-                    self.flash(&text);
+                    suffix.push_str(&format!(" · /agent {id}"));
+                    if result.status == kleene_core::events::Status::Failed
+                        && self.agents.info(id).is_some_and(super::core::AgentInfo::can_retry)
+                    {
+                        suffix.push_str(" → R retry");
+                    }
                 }
+                // Leave five columns for the note marker and two for the right margin.
+                let text = format!("{}{suffix}", self.task_title(id, crate::text::width(&suffix) + 7));
+                self.print(&render::event(&Event::Note { tone: Tone::Info, text }, self.options()))?;
             }
             _ => {}
         }
@@ -1476,15 +1505,40 @@ impl App {
             self.exit_armed = None;
         }
         let alt = key.modifiers.contains(KeyModifiers::ALT);
-        if let Some(task) = self.read_only_task()
+        if self.retry_draft.is_some() {
+            match key.code {
+                KeyCode::Esc | KeyCode::Char('c') if ctrl || key.code == KeyCode::Esc => {
+                    self.cancel_retry_edit();
+                    return Ok(());
+                }
+                KeyCode::Enter if !key.modifiers.intersects(KeyModifiers::SHIFT | KeyModifiers::ALT) => {
+                    if key.modifiers.is_empty()
+                        && !self.editor.continues_line()
+                        && !self.editor.text().trim().is_empty()
+                    {
+                        self.retry_task(self.editor.text().to_owned())?;
+                    }
+                    return Ok(());
+                }
+                KeyCode::Char('s') if ctrl && chord => return Ok(()),
+                _ => {}
+            }
+        } else if let Some(task) = self.read_only_task()
             && !(ctrl && matches!(key.code, KeyCode::Char('o' | 'l')))
         {
             match key.code {
-                KeyCode::Enter if key.modifiers.is_empty() && task.can_retry() => {
-                    let task = task.name.clone();
-                    self.switch(self.main)?;
-                    self.agents.start(&task);
-                    self.flash("Retry started · ↓ to manage");
+                KeyCode::Left | KeyCode::Right => {
+                    let to = if key.code == KeyCode::Left { task.previous } else { task.next };
+                    if let Some(id) = to {
+                        self.switch(id)?;
+                    }
+                }
+                KeyCode::Char('r' | 'R') if plain && task.can_retry() => self.retry_task(task.name.clone())?,
+                KeyCode::Char('e' | 'E') if plain && task.can_retry() => {
+                    let text = task.name.clone();
+                    self.retry_draft = Some(std::mem::take(&mut self.editor));
+                    self.editor.set(&text);
+                    self.flash = None;
                 }
                 KeyCode::Esc => self.switch(self.main)?,
                 KeyCode::Down => self.open_tasks()?,
@@ -1614,7 +1668,9 @@ impl App {
                     self.editor.fix_layout(self.typed);
                 }
                 // (A command's name is in English whatever the layout is: `/рудз` is `/help`, `!пше` is `!git`.)
-                self.fix_command(false);
+                if self.retry_draft.is_none() {
+                    self.fix_command(false);
+                }
             }
             KeyCode::Enter if key.modifiers.intersects(KeyModifiers::SHIFT | KeyModifiers::ALT) => {
                 self.editor.insert("\n");
@@ -1649,10 +1705,10 @@ impl App {
                     self.popup.unwrap_or_default().checked_sub(1).unwrap_or(self.suggestions().len().saturating_sub(1)),
                 );
             }
-            KeyCode::Down if self.popup_open() => self.popup = Some(self.popup.unwrap_or_default() + 1),
-            KeyCode::Down if (alt || self.editor.is_empty()) && self.tray_len() > 0 => {
+            KeyCode::Down if self.retry_draft.is_none() && (alt || self.editor.is_empty()) && self.tray_len() > 0 => {
                 self.tray_focus = Some(usize::from(self.view == self.main));
             }
+            KeyCode::Down if self.popup_open() => self.popup = Some(self.popup.unwrap_or_default() + 1),
             // The last queued message comes back to the input while it waits.
             KeyCode::Up if self.editor.is_empty() && self.ui.get(&self.view).is_some_and(|u| !u.queued.is_empty()) => {
                 if let Some(last) = self.here().queued.pop() {
@@ -1696,14 +1752,11 @@ impl App {
     }
 
     fn tray_len(&self) -> usize {
-        tray::listed(self.agents.list(), self.main).len()
+        tray::choices(self.agents.list(), self.main).len()
     }
 
     fn tray_id(&self, index: usize) -> Option<AgentId> {
-        let infos = self.agents.list();
-        let tasks =
-            if self.tray_focus.is_some() { tray::choices(infos, self.main) } else { tray::listed(infos, self.main) };
-        tasks.get(index).map(|a| a.id)
+        tray::choices(self.agents.list(), self.main).get(index).map(|a| a.id)
     }
 
     fn on_tray_key(&mut self, key: KeyEvent) -> Result<()> {
@@ -1730,12 +1783,29 @@ impl App {
             }
             KeyCode::Char(c @ '0'..='9') => {
                 let id = u32::from(c) - u32::from('0');
-                if tray::listed(self.agents.list(), self.main).iter().any(|a| a.id == id) {
+                if tray::choices(self.agents.list(), self.main).iter().any(|a| a.id == id) {
                     self.switch(id)?;
                 }
             }
             _ => {}
         }
+        Ok(())
+    }
+
+    fn cancel_retry_edit(&mut self) {
+        if let Some(draft) = self.retry_draft.take() {
+            self.editor = draft;
+            self.pasting = None;
+            self.search = None;
+            self.popup = None;
+            self.typed = 0;
+        }
+    }
+
+    fn retry_task(&mut self, text: String) -> Result<()> {
+        let previous = self.view;
+        self.switch(self.main)?;
+        self.agents.start(text, Some(previous));
         Ok(())
     }
 
@@ -1746,6 +1816,7 @@ impl App {
             return Ok(());
         }
         self.flash = None;
+        self.cancel_retry_edit();
         let from = std::mem::replace(&mut self.view, id);
         self.ui.entry(from).or_default().draft = std::mem::take(&mut self.editor);
         self.editor = std::mem::take(&mut self.ui.entry(id).or_default().draft);
@@ -1795,7 +1866,11 @@ impl App {
 
     /// What the input could be completed to: commands after `/`, paths after `@`.
     fn suggestions(&self) -> Vec<(String, String)> {
-        if self.read_only_task().is_some() || self.popup.is_none() || self.editor.has_pastes() {
+        if self.tray_focus.is_some()
+            || self.read_only_task().is_some()
+            || self.popup.is_none()
+            || self.editor.has_pastes()
+        {
             return Vec::new();
         }
         let text = self.editor.text();
@@ -2244,8 +2319,8 @@ impl App {
             Some(Parsed::Usage(why)) => return self.say(&why),
             Some(Parsed::Settings) => return self.say(&self.settings_now()),
             Some(Parsed::Background(task)) => {
-                self.agents.start(&task);
-                return self.say("Started an agent in the background — ↓ to see it");
+                self.agents.start(task, None);
+                return Ok(());
             }
         };
         if matches!(command, Command::Clear | Command::Resume { .. }) {
@@ -2622,9 +2697,12 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let mut a = app(tmp.path());
         a.here().last_task = "/review backend".into();
+        a.here().failed = true;
+        assert_eq!(a.context(), ["/retry · edit main · /review backend"]);
         a.editor.insert("/retry");
         a.on_enter().unwrap();
         assert_eq!(a.editor.text(), "/review backend");
+        assert!(a.context().is_empty());
         assert!(a.here().busy.is_none());
     }
 
@@ -2897,12 +2975,31 @@ on={approve="done",cancel="done"}
         app.agents.track(app.main, &Event::AgentStarted { agent: id, title: task.into(), retryable: true });
         let mut failed = result();
         failed.status = kleene_core::events::Status::Failed;
-        app.agents.track(id, &Event::TurnFinished { result: failed });
+        let finished = Event::TurnFinished { result: failed };
+        app.agents.track(id, &finished);
+        app.notify(id, &finished).unwrap();
+        assert!(app.flash.is_none());
         assert_eq!(app.agents.info(id).unwrap().status, AgentStatus::Failed);
-        app.editor.insert("main draft");
+        assert_eq!(app.view().agents, 1);
+        assert!(app.view().tray.is_empty());
+        assert!(frame::frame(&app.view()).targets.iter().any(|(_, target)| *target == Target::Agents));
+        app.click_target(Target::Agents).unwrap();
+        assert_eq!(app.view().tray.len(), 2);
+        assert_eq!(app.view().agents, 0);
+        app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)).unwrap();
+        app.editor.set("/re");
+        app.popup = Some(0);
+        assert!(app.popup_open());
+        app.on_key(KeyEvent::new(KeyCode::Down, KeyModifiers::ALT)).unwrap();
+        assert!(!app.popup_open());
+        assert_eq!(app.view().tray.len(), 2);
+        app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)).unwrap();
+        assert!(app.popup_open());
+        assert_eq!(app.editor.text(), "/re");
+        app.editor.set("main draft");
         app.switch(id).unwrap();
         assert_eq!(app.task_title(id, 5), "check the parser");
-        assert_eq!(app.view().read_only.as_deref(), Some("Failed · Enter retry · Esc back"));
+        assert_eq!(app.view().read_only.as_deref(), Some("Failed · R retry · E edit · Esc back"));
         assert!(app.view().tray.is_empty());
         assert_eq!(app.view().agents, 0);
         app.editor.insert("task draft");
@@ -2911,14 +3008,53 @@ on={approve="done",cancel="done"}
         assert!(app.words_in_input("", "ignored".into()).is_none());
         assert_eq!(app.editor.text(), "task draft");
         app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)).unwrap();
+        assert_eq!(app.view, id);
+        app.on_key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE)).unwrap();
+        assert_eq!(app.editor.text(), task);
+        assert!(app.view().read_only.is_none());
+        app.on_paste(" now");
+        assert_eq!(app.editor.text(), "check\nthe parser now");
+        assert!(app.words_in_input("", "ignored".into()).is_none());
+        app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)).unwrap();
+        assert_eq!(app.editor.text(), "task draft");
+        app.on_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE)).unwrap();
         assert_eq!(app.view, app.main);
         assert_eq!(app.editor.text(), "main draft");
         assert_eq!(app.ui[&id].draft.text(), "task draft");
+        let second = wait_for_retry(&mut app, id);
+        assert_eq!(app.agents.info(second).unwrap().name, task);
+        app.agents.track(second, &Event::TurnFinished { result: result() });
+        app.on_key(KeyEvent::new(KeyCode::Down, KeyModifiers::ALT)).unwrap();
+        assert_eq!(app.view().tray.len(), 2);
+        assert!(app.view().tray[1].text().contains("2 attempts · check the parser"));
+        app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)).unwrap();
+        assert_eq!(app.view, second);
+        assert!(app.context()[0].contains("← previous"));
+        app.on_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE)).unwrap();
+        assert_eq!(app.view, id);
+        assert_eq!(app.editor.text(), "task draft");
+        assert!(!app.agents.info(id).unwrap().can_retry());
+        app.on_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE)).unwrap();
+        assert_eq!(app.view, second);
+        app.on_key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE)).unwrap();
+        app.on_paste(" now");
+        app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)).unwrap();
+        assert_eq!(app.view, app.main);
+        assert_eq!(app.editor.text(), "main draft");
+        let third = wait_for_retry(&mut app, second);
+        assert_eq!(app.agents.info(third).unwrap().name, "check\nthe parser now");
+        assert_eq!(app.agents.info(third).unwrap().attempt, 3);
+        app.agents.track(app.main, &Event::AgentStarted { agent: 8, title: task.into(), retryable: true });
+        assert_eq!(tray::choices(app.agents.list(), app.main).len(), 3);
+    }
+
+    fn wait_for_retry(app: &mut App, id: AgentId) -> AgentId {
         let start = Instant::now();
         loop {
             app.agents.poll();
-            if app.agents.list().iter().any(|a| a.id != id && a.name == task && a.retryable) {
-                break;
+            if let Some(next) = app.agents.info(id).unwrap().next {
+                assert!(app.agents.info(next).unwrap().retryable);
+                return next;
             }
             assert!(start.elapsed() < Duration::from_secs(5));
             std::thread::sleep(Duration::from_millis(5));

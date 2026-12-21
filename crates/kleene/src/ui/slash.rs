@@ -14,7 +14,7 @@ pub const COMMANDS: &[Slash] = &[
     Slash { name: "/fix", args: "[task]", about: "run the check and fix what fails" },
     Slash { name: "/review", args: "[description | PR | --base ref]", about: "review changes, a PR or code" },
     Slash { name: "/bg", args: "<task>", about: "start a background task" },
-    Slash { name: "/retry", args: "", about: "edit and retry the last task" },
+    Slash { name: "/retry", args: "", about: "edit the last task in this chat" },
     Slash { name: "/agents", args: "", about: "choose a task to open" },
     Slash { name: "/agent", args: "[id]", about: "open a task · 0 for main" },
     Slash { name: "/flow", args: "[name input]", about: "list or run your flows" },

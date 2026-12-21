@@ -17,7 +17,7 @@ a feature, a question, a Git operation or an artist's work are all requests to t
 | `/review [description \| PR \| --base ref]` | Review the changes, a pull request or named code |
 | `/bg <task>` | Start an agent in the background (or just ask: "run an agent to …") |
 | `/agent <id>` | Open an agent's output and draft, including after it finishes. Use 0 for main. |
-| `/retry` | Bring the previous task back for editing. Enter sends it. |
+| `/retry` | Edit the last task in this chat. Enter sends it. |
 | `/agents` | List the agents |
 | `/flow [name input]` | List your [flows](#flows-of-your-own), or run one |
 | `/clear` | Start a new conversation |
@@ -112,9 +112,13 @@ of them asks you is shown as that agent's.
 
 For a text question from agent 3, type `#3 your answer` in main. Open the agent to review a permission request.
 **Alt+↓** opens the agent list even with a draft in the editor. The digits 0–9 select the displayed agent ID.
-When a task you started with `/bg` finishes, the terminal shows a notification. Use `/agent 3` to read the full
-result. This notification costs no extra model call. The main agent can process several ready reports from
-its own agents in one turn. Stopping the main turn dismisses pending automatic reports.
+When a task you started with `/bg` finishes, open its notification's ID with `/agent 3` or choose it from the list.
+Press **R** to run it again or **E** to edit the request first. **Enter** submits the edit and **Esc** cancels it.
+Your chat draft stays in place. The list shows one row per task. Use **←** and **→** in a finished task to read
+earlier and later attempts. You can retry from the latest attempt.
+
+The notification costs no extra model call. The main agent can process several ready reports from its own agents
+in one turn. Stopping the main turn dismisses pending automatic reports.
 
 The agent manages those at work: it lists them, tells one more while it works, and stops one or all, so you can
 just ask ("stop all the agents"). Stopping its turn does not stop them.

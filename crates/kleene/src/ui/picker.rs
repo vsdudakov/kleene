@@ -175,6 +175,9 @@ pub enum Outcome<T> {
 pub trait Ask {
     type Answer;
     fn card(&self) -> Card;
+    fn rows(&mut self, width: usize, height: usize) -> (Vec<Line>, (usize, usize)) {
+        self.card().rows(width, height)
+    }
     fn key(&mut self, key: KeyEvent) -> Outcome<Self::Answer>;
     /// Text pasted into it.
     fn paste(&mut self, _text: &str) {}
@@ -216,16 +219,42 @@ fn arrows(key: &KeyEvent, selected: &mut usize, count: usize) -> bool {
 pub struct Trust {
     pub folder: String,
     selected: usize,
+    needs_space: bool,
 }
 
 impl Trust {
     pub fn new(folder: String) -> Trust {
-        Trust { folder, selected: 0 }
+        Trust { folder, selected: 0, needs_space: false }
     }
 }
 
 impl Ask for Trust {
     type Answer = bool;
+
+    fn rows(&mut self, width: usize, height: usize) -> (Vec<Line>, (usize, usize)) {
+        self.needs_space = false;
+        let mut card = self.card();
+        // Measure both choices together. Neither the folder nor the exit may scroll away.
+        let inner = width.saturating_sub(4);
+        let logo = crate::text::width(&crate::theme::LOGO[2].concat()) + 2;
+        if inner >= logo + crate::text::width(&self.folder).max(crate::text::width(&card.title)) {
+            let full = card.rows(width, usize::MAX);
+            if full.0.len() <= height {
+                return full;
+            }
+        }
+        card.logo = false;
+        card.subtitle.clear();
+        card.body = Line::plain(self.folder.clone()).wrapped(inner.max(1));
+        card.body.push(Line::styled("Project hooks can run commands.", style::dim()));
+        card.keys = "↑↓ choose · Enter confirm · Esc exit".into();
+        let compact = card.rows(width, usize::MAX);
+        if compact.0.len() <= height && inner >= crate::text::width(&card.choices[0].label) + 2 {
+            return compact;
+        }
+        self.needs_space = true;
+        (vec![Line::plain("Resize to see folder · Esc exit").truncated(width)], (0, 0))
+    }
 
     fn card(&self) -> Card {
         Card {
@@ -251,6 +280,10 @@ impl Ask for Trust {
     }
 
     fn key(&mut self, key: KeyEvent) -> Outcome<bool> {
+        if self.needs_space && (key.code == KeyCode::Enter || matches!(typed(&key), Some('y' | 'Y' | 'д' | 'Д' | '1')))
+        {
+            return Outcome::Stay;
+        }
         if arrows(&key, &mut self.selected, 2) {
             return Outcome::Stay;
         }
@@ -801,6 +834,21 @@ mod tests {
         assert_eq!(no.key(press(KeyCode::Down)), Outcome::Stay);
         assert_eq!(no.key(press(KeyCode::Enter)), Outcome::Done(false));
         assert_eq!(size(500_000), "1 MB");
+    }
+
+    #[test]
+    fn trust_keeps_the_folder_and_both_choices_visible() {
+        let mut trust = Trust::new("/Users/sevad/Projects/kleene".into());
+        let (rows, _) = trust.rows(45, 14);
+        assert!(rows.len() <= 14);
+        for label in ["Do you trust this folder?", &trust.folder, "Yes, I trust", "No, exit"] {
+            assert!(rows.iter().any(|r| r.text().contains(label)));
+        }
+        trust.rows(45, 5);
+        assert_eq!(trust.key(press(KeyCode::Enter)), Outcome::Stay);
+        assert_eq!(trust.key(press(KeyCode::Char('y'))), Outcome::Stay);
+        trust.rows(79, 24);
+        assert_eq!(trust.key(press(KeyCode::Enter)), Outcome::Done(true));
     }
 
     #[test]
