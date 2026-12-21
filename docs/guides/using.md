@@ -27,7 +27,7 @@ a feature, a question, a Git operation or an artist's work are all requests to t
 | `/plan [task]` | Plan mode: look, change nothing, present a plan to approve |
 | `/effort <level>` | How hard the model thinks, for the agent and every agent it starts |
 | `/model [name]` | Show the models, or switch |
-| `/voice [human\|system\|off]` | Talk instead of typing: choose who speaks, or turn it off |
+| `/voice [on\|off]`, Ctrl+F | Toggle voice or turn it on or off explicitly |
 | `/settings layout [on\|off]` | Fix words typed in the wrong keyboard layout as you type (Ctrl+T: the word before the cursor) |
 | `/settings permissions`, `/settings memory` | Show the saved allow and deny rules; show the memory |
 | `/remember [--me] <text>` | Keep a line for this project (`--me`: for you, everywhere) |

@@ -23,8 +23,7 @@ listened to.
 **The three words are learnt in your voice.** The recognition writes a short word as it likes: «старт» may come as
 «стар», "kleene" as "clean". Each time one of the words is written right and was said alone, kleene keeps how it
 sounded; from the third time on, a word said alone that sounds as those do is that word, whatever was written (the
-log says "by its sound"). How near is near is taken from your own sayings. It needs kleene's own recognition
-(`/voice human`), and knows a word said alone, after a pause: inside a sentence the words are read as written. What
+log says "by its sound"). How near is near is taken from your own sayings. This works for an isolated word after a pause. What
 is kept lies in `~/.cache/kleene/voice/words-<language>.bin`; delete it to begin anew. Measured on recordings of
 twenty English voices, each word learnt from four other voices: of 60 words said alone the writing gave 23 and the
 sound 50, and of 360 other pieces of speech none was taken for a word.
@@ -45,8 +44,7 @@ The short commands go right after the word and need no "send":
 | "cancel", while it speaks | It falls silent. Nothing else is listened for while it speaks: say "cancel", then "kleene" |
 
 A request dictated while kleene works goes to the run at work, as a typed one does. The first word with nothing after
-it is forgotten in half a minute. Where macOS does the hearing (`/voice system`), wait for the tone after the first word:
-said in one breath with the rest, a Russian «клини» is often written as another word.
+it is forgotten in half a minute.
 
 A permission is asked aloud and answered aloud: "yes", "yes, always", "no", or "read it all" for the whole
 command, with no first word; the keyboard answers it as well. The commands are understood in English and in Russian.
@@ -67,9 +65,7 @@ dictate, so you can see how your word is written down. Say a word of several wor
 
 The voice hears and speaks one language, English unless the settings say Russian: `"voice_language": "ru"` in
 `~/.config/kleene/settings.json` (`KLEENE_VOICE_LANGUAGE` sets it for one start), or your profile
-(`~/.kleene/memory/human.md`) names Russian. The language is never guessed: the recognition is told it, so your speech is written down in it, the
-agent is asked to answer aloud in it, and the voice reads its own words (“Done.”, “Allow it?”) and the answer
-in it. English terms in Russian speech are written as the project has them: «обнови ридми и запушь в мейн» reaches
+(`~/.kleene/memory/human.md`) names Russian. Parakeet detects the spoken language. The setting controls the voice commands, the agent’s reply and BlueTTS. English terms in Russian speech are written as the project has them: «обнови ридми и запушь в мейн» reaches
 the agent as «обнови README и запушь в main» ([your own terms](#your-own-terms)).
 
 ## Whose speech it is
@@ -88,34 +84,22 @@ A microphone hears the room too. Four things keep the room out:
 
 ## What it needs
 
-`/voice` asks who should speak, and keeps the answer for the next start; `/voice human`, `/voice system` and
-`/voice off` say it at once.
+**Ctrl+F** or `/voice` toggles voice. Use `/voice on` or `/voice off` to set it explicitly.
+Kleene ignores the old `voice` setting. All platforms use Parakeet TDT 0.6B v3 (NVIDIA, CC BY 4.0)
+for transcription and BlueTTS (BlueV3, MIT) for replies. Both run locally.
 
-| | Who speaks | Who hears | To download, once |
-| --- | --- | --- | --- |
-| **Human** | kleene's own voice | Parakeet | 890 MB |
-| **System** | The system's voice | macOS 26 and later: macOS itself. Elsewhere Parakeet | Nothing on macOS 26 and later, else 670 MB |
-| **Off** | Nobody | Nobody | |
+The first time you turn voice on, kleene asks before downloading missing files from
+`https://superseva.pro/media/kleene/voice/`. Kleene sends a shared client key automatically. Anyone with the source or executable can recover this key.
+Parakeet takes about 671 MB and BlueTTS about 220 MB.
+Kleene verifies the file sizes and SHA-256 checksums and reuses the files in `~/.cache/kleene/voice/`.
+If a download fails, turn voice on again to retry. Completed files stay in the cache.
 
-What is not on your computer yet is asked about first, with its size, and comes to `~/.cache/kleene/voice/` while the
-status line shows how much is there. Besides that, macOS needs Xcode's command line tools, and the system's voice on
-Linux `espeak-ng`.
-
-[Parakeet TDT 0.6B v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) (NVIDIA, CC BY 4.0, in its
-[ONNX form](https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx)) hears English best. In Russian speech it
-writes English terms in Russian letters (“пул реквест”): kleene puts back those it knows, and the agent is told to
-expect the rest. macOS's own recognition
-guesses at such terms, and at the names Claude and Codex said in Russian, more often: with many of them in your speech,
-choose Human.
-
-Kleene's own voice is [BlueTTS](https://huggingface.co/notmax123/BlueV3-onnx) (MIT), Russian and English, run on your
-computer's processor.
 Two files say how. kleene carries both; `kleene voice reset` writes them out to `~/.config/kleene/`, where a
 file you change is yours and one you leave as written stays kleene's own (each version speaks with its own):
 
 | File | What it is |
 | --- | --- |
-| `voice.json` | The voice: a print made from a recording of someone speaking. Put another voice's file there to change it; remove it and the system's voice speaks (the table below). `KLEENE_VOICE` names another file. |
+| `voice.json` | The voice: a print made from a recording of someone speaking. Put another voice's file there to change it; remove it to use the bundled voice. `KLEENE_VOICE` names another file. |
 | `speech.toml` | How words are said that would be said wrong: which vowel a Russian word is stressed on, two words written as one, names written as they are said (`nginx` is "engine X"), numbers in their grammatical case. Read at each start: nothing is built. |
 
 `KLEENE_VOICE_SPEED` (0.5 to 2; 1.1 unless said) is how fast it speaks, `KLEENE_VOICE_LIVE` (0 to 1) how lively.
@@ -138,11 +122,11 @@ sound heard wrong. A name of four letters or fewer takes only the endings you wr
 
 ## On each system
 
-| System | The microphone and the speakers | The system's voice |
-| --- | --- | --- |
-| macOS | A small app of kleene's own, built at the first start (Xcode's command line tools); macOS asks permission for it once. What it plays is taken out of what it hears, so you can speak over the voice | `say` |
-| Linux | The default devices (ALSA, or PulseAudio and PipeWire through it) | `espeak-ng` |
-| Windows | The default devices (WASAPI) | Windows's own synthesizer |
+| System | The microphone and the speakers |
+| --- | --- |
+| macOS | A small app of kleene's own, built at the first start (Xcode's command line tools); macOS asks permission for it once. What it plays is taken out of what it hears, so you can speak over the voice |
+| Linux | The default devices (ALSA, or PulseAudio and PipeWire through it) |
+| Windows | The default devices (WASAPI) |
 
 On Linux and Windows nothing takes the voice out of what the microphone hears,
 so the microphone is given silence while the voice speaks: wait for it to
@@ -151,7 +135,7 @@ finish, or stop it from the keyboard.
 While the voice is on, a red circle sits at the input's bottom right with the word it waits for: still, with
 «kleene», while it waits; blinking, with «start» · «cancel», while a request is said.
 
-**Ctrl+F** (Alt+M too) turns the voice on and off, as `/voice human` and `/voice off` do.
+**Ctrl+F** (Alt+M too) turns the voice on and off, as `/voice on` and `/voice off` do.
 
 One kleene has the voice at a time: turned on in a second kleene, it goes off in the first (two would both take
 what you say and answer together).

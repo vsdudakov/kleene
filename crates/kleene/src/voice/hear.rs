@@ -1,81 +1,51 @@
-//! Speech to words, on this computer alone. Two can hear it:
-//!
-//! - Parakeet TDT 0.6B v3 (NVIDIA, CC BY 4.0), run here with ONNX Runtime as the voice that speaks is: Russian,
-//!   English and 23 languages more, told apart by itself;
-//! - what macOS hears itself (its dictation, from macOS 26 on), through a small program of kleene's own
-//!   (`words.swift`, built once): nothing to fetch, and English terms in Russian speech heard worse.
+//! Local speech recognition with Parakeet TDT 0.6B v3 (NVIDIA, CC BY 4.0).
 
+use super::Setup;
 use super::blue::{self, File, environment, model, session};
-use super::{Setup, Who};
 use ort::session::Session;
 use ort::value::Tensor;
 use std::path::{Path, PathBuf};
 
-/// A file of the model at Hugging Face.
-macro_rules! published {
-    ($name:literal, $size:literal, $sum:literal) => {
-        model(
-            $name,
-            concat!(
-                "https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx/resolve/",
-                "36f28a2de19134f6ff12d6fe9da639041b92ae7f/",
-                $name
-            ),
-            $size,
-            $sum,
-        )
-    };
-}
-
 /// Parakeet's files, at the revision this was made with: the sound's features, the two graphs and the pieces of words.
 const FILES: &[File] = &[
-    published!("nemo128.onnx", 139_764, "a9fde1486ebfcc08f328d75ad4610c67835fea58c73ba57e3209a6f6cf019e9f"),
-    published!(
+    model(
+        "nemo128.onnx",
+        "parakeet/nemo128.onnx",
+        139_764,
+        "a9fde1486ebfcc08f328d75ad4610c67835fea58c73ba57e3209a6f6cf019e9f",
+    ),
+    model(
         "encoder-model.int8.onnx",
+        "parakeet/encoder-model.int8.onnx",
         652_183_999,
-        "6139d2fa7e1b086097b277c7149725edbab89cc7c7ae64b23c741be4055aff09"
+        "6139d2fa7e1b086097b277c7149725edbab89cc7c7ae64b23c741be4055aff09",
     ),
-    published!(
+    model(
         "decoder_joint-model.int8.onnx",
+        "parakeet/decoder_joint-model.int8.onnx",
         18_202_004,
-        "eea7483ee3d1a30375daedc8ed83e3960c91b098812127a0d99d1c8977667a70"
+        "eea7483ee3d1a30375daedc8ed83e3960c91b098812127a0d99d1c8977667a70",
     ),
-    published!("vocab.txt", 93_939, "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d"),
+    model(
+        "vocab.txt",
+        "parakeet/vocab.txt",
+        93_939,
+        "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d",
+    ),
 ];
 
 fn folder(setup: &Setup) -> PathBuf {
     setup.dir.join("parakeet")
 }
 
-/// Whether the system hears for `setup`: its voice was chosen, and it can.
-fn by_the_system(setup: &Setup) -> bool {
-    setup.who == Who::System && system_hears()
-}
-
-/// Whether this system makes words of speech itself: macOS from 26 on. (Linux has nothing of the kind; Windows's
-/// is not tried.)
-pub fn system_hears() -> bool {
-    #[cfg(target_os = "macos")]
-    {
-        static HEARS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        *HEARS.get_or_init(|| {
-            let version = std::process::Command::new("sw_vers").arg("-productVersion").output();
-            let version = version.map(|out| String::from_utf8_lossy(&out.stdout).into_owned()).unwrap_or_default();
-            version.split('.').next().and_then(|major| major.trim().parse::<u32>().ok()).is_some_and(|v| v >= 26)
-        })
-    }
-    #[cfg(not(target_os = "macos"))]
-    false
-}
-
 /// What of the recognition is still to be fetched, in bytes.
 pub fn missing(setup: &Setup) -> u64 {
-    if by_the_system(setup) { 0 } else { blue::missing_of(FILES, &folder(setup)) }
+    blue::missing_of(FILES, &folder(setup))
 }
 
 /// [`missing`] by the files' sizes alone (quick: their checksums are taken when the voice starts).
 pub fn absent(setup: &Setup) -> u64 {
-    if by_the_system(setup) { 0 } else { blue::absent_of(FILES, &folder(setup)) }
+    blue::absent_of(FILES, &folder(setup))
 }
 
 /// Fetches what is [`missing`]; `progress` is told how much has come (0 to 1), and the fetch stops when it answers
@@ -84,48 +54,22 @@ pub fn absent(setup: &Setup) -> u64 {
 /// # Errors
 /// It could not be fetched, or it is not the one expected.
 pub fn fetch(setup: &Setup, progress: &mut dyn FnMut(f32) -> bool) -> Result<(), String> {
-    if by_the_system(setup) { Ok(()) } else { blue::ensure_all(FILES, &folder(setup), progress) }
+    blue::ensure_all(FILES, &folder(setup), progress)
 }
 
-pub enum Hearing {
-    Parakeet(Box<Parakeet>),
-    #[cfg(target_os = "macos")]
-    System(system::Words),
-}
+pub struct Hearing(Box<Parakeet>);
 
 impl Hearing {
-    /// Loads what hears for `setup`.
-    ///
-    /// # Errors
-    /// It could not be loaded, or the system cannot hear the language.
-    pub fn start(setup: &Setup) -> Result<Hearing, String> {
-        #[cfg(target_os = "macos")]
-        if by_the_system(setup) {
-            return system::Words::start(&setup.dir, setup.language, &setup.word().0).map(Hearing::System);
-        }
-        Ok(Hearing::Parakeet(Box::new(Parakeet::load(&folder(setup))?)))
+    pub fn start(setup: &Setup) -> Result<Self, String> {
+        Parakeet::load(&folder(setup)).map(Box::new).map(Self)
     }
 
-    /// Mono 16 kHz to the text said ("" when nothing was).
-    ///
-    /// # Errors
-    /// What hears stopped.
     pub fn words(&mut self, samples: &[f32]) -> Result<String, String> {
-        match self {
-            Hearing::Parakeet(parakeet) => parakeet.words(samples),
-            #[cfg(target_os = "macos")]
-            Hearing::System(words) => words.words(samples),
-        }
+        self.0.words(samples)
     }
 
-    /// The sound of the piece last made words of, as the recognition holds it: none where the system hears, or the
-    /// piece was longer than a word.
     pub fn sound(&self) -> Option<&Vec<Vec<f32>>> {
-        match self {
-            Hearing::Parakeet(parakeet) => Some(&parakeet.sound).filter(|sound| !sound.is_empty()),
-            #[cfg(target_os = "macos")]
-            Hearing::System(_) => None,
-        }
+        (!self.0.sound.is_empty()).then_some(&self.0.sound)
     }
 }
 
@@ -261,105 +205,6 @@ impl Parakeet {
     }
 }
 
-/// What macOS hears itself.
-#[cfg(target_os = "macos")]
-mod system {
-    use crate::voice::{ear, talk};
-    use std::io::{BufRead, BufReader, Write};
-    use std::path::{Path, PathBuf};
-    use std::process::{Child, ChildStdin, Command, Stdio};
-    use std::sync::mpsc::{self, Receiver};
-    use std::time::Duration;
-
-    const SOURCE: &str = include_str!("words.swift");
-
-    /// The program in `dir`, built when it is not there or its source has changed.
-    fn built(dir: &Path) -> Result<PathBuf, String> {
-        let (program, stamp) = (dir.join("words"), dir.join("words.built.swift"));
-        if program.is_file() && std::fs::read_to_string(&stamp).is_ok_and(|kept| kept == SOURCE) {
-            return Ok(program);
-        }
-        let io = |e: std::io::Error| format!("cannot build what asks macOS for the words: {e}");
-        // (In a folder of its own and then put in place: another kleene may be building it, or using the one there.)
-        let work = dir.join(format!(".words-{}", std::process::id()));
-        std::fs::create_dir_all(&work).map_err(io)?;
-        let (source, made) = (work.join("words.swift"), work.join("words"));
-        std::fs::write(&source, SOURCE).map_err(io)?;
-        let mut swiftc = Command::new("swiftc");
-        swiftc.args(["-O", "-suppress-warnings"]).arg(&source).arg("-o").arg(&made);
-        ear::run(&mut swiftc, "swiftc (xcode-select --install)")?;
-        let _ = std::fs::remove_file(&stamp);
-        std::fs::rename(&made, &program).map_err(io)?;
-        let _ = std::fs::remove_dir_all(&work);
-        // (Written last: a build cut short is built again.)
-        std::fs::write(&stamp, SOURCE).map_err(io)?;
-        Ok(program)
-    }
-
-    pub struct Words {
-        child: Child,
-        input: Option<ChildStdin>,
-        lines: Receiver<String>,
-    }
-
-    impl Words {
-        pub fn start(dir: &Path, language: &str, word: &super::super::keywords::Keyword) -> Result<Words, String> {
-            let (send, dont) =
-                if language == "ru" { ("отправь", "не отправляй") } else { ("send", "don't send") };
-            let mut child = Command::new(built(dir)?)
-                .arg(if language == "ru" { "ru-RU" } else { "en-US" })
-                .args(talk::terms(language))
-                .args([word.written(language), send, dont])
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .spawn()
-                .map_err(|e| format!("what asks macOS for the words: {e}"))?;
-            let (said, lines) = mpsc::channel();
-            let output = child.stdout.take();
-            std::thread::spawn(move || {
-                for line in output.into_iter().flat_map(|out| BufReader::new(out).lines()).map_while(Result::ok) {
-                    if said.send(line).is_err() {
-                        return;
-                    }
-                }
-            });
-            let mut words = Words { input: child.stdin.take(), child, lines };
-            // (macOS may be fetching the language's own files.)
-            words.answer(Duration::from_secs(300))?;
-            Ok(words)
-        }
-
-        fn answer(&mut self, within: Duration) -> Result<String, String> {
-            let line = self.lines.recv_timeout(within).map_err(|_| "macOS's speech recognition stopped".to_string())?;
-            match line.split_once(' ').unwrap_or((&line, "")) {
-                ("E", why) => Err(format!("macOS's speech recognition: {why}")),
-                (_, text) => Ok(text.trim().to_string()),
-            }
-        }
-
-        pub fn words(&mut self, samples: &[f32]) -> Result<String, String> {
-            let count = u32::try_from(samples.len()).map_err(|_| "too long a piece of speech".to_string())?;
-            let mut piece = count.to_le_bytes().to_vec();
-            piece.extend(samples.iter().flat_map(|x| x.to_le_bytes()));
-            let sent = self.input.as_mut().map(|input| input.write_all(&piece).and_then(|()| input.flush()));
-            if !matches!(sent, Some(Ok(()))) {
-                return Err("macOS's speech recognition stopped".into());
-            }
-            self.answer(Duration::from_secs(60))
-        }
-    }
-
-    impl Drop for Words {
-        fn drop(&mut self) {
-            // (Its input closed, it ends; stopped all the same where it is at work.)
-            self.input.take();
-            let _ = self.child.kill();
-            let _ = self.child.wait();
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -376,13 +221,14 @@ mod tests {
     }
 
     #[test]
-    fn the_system_s_voice_needs_nothing_fetched_where_the_system_hears() {
+    fn a_fresh_cache_needs_parakeet() {
         let tmp = tempfile::tempdir().unwrap();
         let mut setup = crate::settings::voice(&[]);
         setup.dir = tmp.path().to_path_buf();
-        setup.who = Who::Human;
+
         assert!(absent(&setup) > 600_000_000 && missing(&setup) == absent(&setup));
-        setup.who = Who::System;
-        assert_eq!(absent(&setup) == 0, system_hears());
+        assert!(
+            FILES.iter().all(|file| { file.url().starts_with("https://superseva.pro/media/kleene/voice/parakeet/") })
+        );
     }
 }

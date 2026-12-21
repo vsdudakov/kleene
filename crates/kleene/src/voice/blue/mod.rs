@@ -60,7 +60,7 @@ impl Voice {
         speed: f64,
         live: f64,
         lang: &'static str,
-        progress: &mut dyn FnMut(f32),
+        progress: &mut dyn FnMut(f32) -> bool,
     ) -> Result<Self, String> {
         let print = graphs::Print::parse(print).map_err(|e| format!("the voice: {e}"))?;
         files::ensure(dir, progress)?;
@@ -154,7 +154,7 @@ mod twice {
             let handle = std::thread::spawn({
                 let dir = dir.clone();
                 move || {
-                    let mut voice = super::Voice::load(&dir, print, 1.1, 0.0, "ru", &mut |_| {})
+                    let mut voice = super::Voice::load(&dir, print, 1.1, 0.0, "ru", &mut |_| true)
                         .unwrap_or_else(|why| panic!("round {round}: {why}"));
                     let (samples, _) = voice.say("Привет.").unwrap_or_else(|why| panic!("round {round}: {why}"));
                     assert!(samples.len() > 1000, "round {round}");

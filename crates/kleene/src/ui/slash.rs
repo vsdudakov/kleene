@@ -2,7 +2,6 @@
 //! in so many words; the rest change the chat itself.
 
 use super::core::Command;
-use crate::voice::Who;
 use kleene_core::model::Effort;
 
 pub struct Slash {
@@ -37,11 +36,7 @@ pub const COMMANDS: &[Slash] = &[
     },
     Slash { name: "/plan", args: "[task]", about: "plan mode: look, change nothing, present a plan to approve" },
     Slash { name: "/model", args: "[name]", about: "choose Claude, Codex, Cursor or Local / API (alt+p)" },
-    Slash {
-        name: "/voice",
-        args: "[human|system|off]",
-        about: "talk instead of typing: choose who speaks, or turn it off (ctrl+f)",
-    },
+    Slash { name: "/voice", args: "[on|off]", about: "toggle voice input and replies (ctrl+f)" },
     Slash { name: "/update", args: "", about: "update kleene, the way it was installed" },
     Slash {
         name: "/remember",
@@ -82,10 +77,8 @@ pub enum Parsed {
     LayoutSwitch(Option<bool>),
     /// What is set now.
     Settings,
-    /// Opens the card that chooses who speaks.
-    PickVoice,
-    /// Turns the voice on as this one, or off (`None`).
-    Voice(Option<Who>),
+    /// Toggle with no argument, otherwise set the requested state.
+    Voice(Option<bool>),
 }
 
 /// The commands as suggestions: (name, args and about).
@@ -139,12 +132,10 @@ pub fn parse(text: &str) -> Option<Parsed> {
         "/model" if rest.is_empty() => Parsed::PickModel,
         "/model" => Parsed::Core(Command::SetModel { model: rest.into(), endpoint: None }),
         "/voice" => match rest.to_lowercase().as_str() {
-            "" => Parsed::PickVoice,
-            "off" => Parsed::Voice(None),
-            who => who.parse().map_or_else(
-                |()| Parsed::Usage("Usage: /voice [human|system|off]".into()),
-                |who| Parsed::Voice(Some(who)),
-            ),
+            "" => Parsed::Voice(None),
+            "on" => Parsed::Voice(Some(true)),
+            "off" => Parsed::Voice(Some(false)),
+            _ => Parsed::Usage("Usage: /voice [on|off]".into()),
         },
         "/import" => start(
             "Import the memory of the person's other agents into kleene's memory. Read what they keep, in the \
@@ -221,12 +212,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_voice_is_human_system_or_off_and_asked_about_with_no_word() {
-        assert_eq!(parse("/voice"), Some(Parsed::PickVoice));
-        assert_eq!(parse("/voice human"), Some(Parsed::Voice(Some(Who::Human))));
-        assert_eq!(parse("/voice System"), Some(Parsed::Voice(Some(Who::System))));
-        assert_eq!(parse("/voice off"), Some(Parsed::Voice(None)));
-        assert!(matches!(parse("/voice on"), Some(Parsed::Usage(_))));
+    fn voice_toggles_or_accepts_on_and_off() {
+        assert_eq!(parse("/voice"), Some(Parsed::Voice(None)));
+        assert_eq!(parse("/voice ON"), Some(Parsed::Voice(Some(true))));
+        assert_eq!(parse("/voice off"), Some(Parsed::Voice(Some(false))));
+        for old in ["/voice human", "/voice system"] {
+            assert!(matches!(parse(old), Some(Parsed::Usage(_))));
+        }
     }
 
     #[test]

@@ -22,7 +22,6 @@ Checked against the code on 2026-12-15.
 - [ ] The tune of a Russian question for a yes or a no: it goes up in 10 of 16. A print made from asking speech did not
   help (17 of 48 on a first try, 18 with the usual one); next, the pitch of the last stressed syllable raised in the
   sound itself.
-- [ ] Windows's own recognition for `/voice system`: Parakeet hears there now.
 - [ ] 1.0.18's macOS build is made on a Mac (`packaging/macos/release.sh`): GitHub's Apple-silicon runner never took
   the release's own job (queued, then "not acquired" twice); the job was cancelled. The shortcuts panel's "? or esc
   to close" is in main, not in 1.0.18.

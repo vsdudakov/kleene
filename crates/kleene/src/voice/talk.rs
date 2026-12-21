@@ -65,24 +65,11 @@ pub fn without_aside(answer: &str) -> String {
     }
 }
 
-/// Words the system's recognition is told to expect, in the voice's language.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub fn terms(lang: &str) -> impl Iterator<Item = &'static str> {
-    const TRADE: &str = "Blender, Unity, git, commit, push, main, pull request, README, changelog, JavaScript, TypeScript, \
-                         Python, Rust, cargo, React, Node, npm, Docker, backend, deploy";
-    let own = tr(
-        lang,
-        "Клод, Кодекс, код-ревью, проревьюй, закоммить, запушь, задеплой, отрефактори, сделай ревью, запусти тесты",
-        "Claude, Codex, code review, refactor, review the last commit, run the tests",
-    );
-    TRADE.split(", ").chain(own.split(", "))
-}
-
 /// What a model is told about being talked to by voice, in `lang`: the dictated message's note, as the bench
 /// gives it too. What is said aloud is in that language: the speech says no other.
 pub fn spoken(lang: &str) -> String {
     let language = tr(lang, "Russian", "English");
-    // (Russian has the speaker's gender in its past tense, and the system's voice may be a woman's.)
+    // (Russian has the speaker's gender in its past tense, and the voice may be a woman's.)
     let gender = tr(
         lang,
         " In the <say> blocks no verb in the past tense about yourself, it would have a gender: say what became of the thing. Not «удалил тесты, но не выложил», «ошибку не исправлял», «проверила», but «тесты удалены, на сервер ничего не выложено», «ошибка пока не исправлена», «проверка закончена». Only where it cannot be said so, the masculine, never the feminine.",
@@ -370,7 +357,7 @@ pub fn name(text: &str) -> Option<(bool, usize)> {
     let stem = |stems: &[&str], more: usize| {
         stems.iter().any(|s| token.strip_prefix(s).is_some_and(|rest| rest.chars().count() <= more))
     };
-    // («Плод» and «флот»: «Клод» right after «Клини», as Parakeet and macOS were seen to write it.)
+    // («Плод» and «флот»: «Клод» right after «Клини», as Parakeet was seen to write it.)
     let claude = stem(&["клод", "клоуд", "клауд"], 2)
         || ["клот", "плод", "флот", "claude", "cloud", "claud", "clot", "klod"].contains(&token.as_str())
         || (token.starts_with("clod") && token[3..].chars().all(|c| c == 'd'));
@@ -673,6 +660,19 @@ impl Talk {
 
     /// A piece of speech as words: what they are for now.
     pub fn piece(&mut self, out: &mut dyn Out, text: &str, db: f32, audio: Vec<f32>, now: Instant) {
+        // Parakeet can move the first consonant of «Клод» onto «Клини» when said in one breath.
+        // Only repair the pair: «клиник» by itself must never wake the microphone.
+        let fixed;
+        let text = if self.word.shown == "kleene"
+            && let Some(prefix) = text.get(.."Клиник Лот".len())
+            && prefix.to_lowercase() == "клиник лот"
+            && !text[prefix.len()..].starts_with(char::is_alphabetic)
+        {
+            fixed = format!("Клини Клод{}", &text[prefix.len()..]);
+            &fixed
+        } else {
+            text
+        };
         let p = plain(text);
         if p.is_empty() || made_up(text) {
             return;
@@ -1235,7 +1235,6 @@ mod tests {
         assert_eq!(agents_progress(2, 3, "en"), "Agents at work: 2 of 3 done.");
         assert!(spoken("ru").contains("in Russian") && spoken("en").contains("in English"));
         assert!(spoken("ru").contains("never the feminine") && !spoken("en").contains("feminine"));
-        assert!(terms("en").any(|w| w == "refactor") && terms("ru").any(|w| w == "закоммить"));
     }
 
     #[test]

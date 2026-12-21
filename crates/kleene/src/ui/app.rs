@@ -13,7 +13,7 @@ use super::slash::{self, Parsed};
 use super::tray;
 use crate::render::{self, Options};
 use crate::text::{Line, style};
-use crate::voice::{self, Allow, Heard, Voice, Who};
+use crate::voice::{self, Allow, Heard, Voice};
 use anyhow::Result;
 use crossterm::event::{
     self, Event as TermEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
@@ -111,8 +111,6 @@ impl WaitingFlow {
     }
 }
 
-const VOICE_AT_WORK: &str = "The voice is at work on your request: choose another once it is done.";
-
 #[allow(clippy::struct_excessive_bools)]
 pub struct App {
     waits: Vec<WaitingFlow>,
@@ -181,8 +179,6 @@ pub struct App {
     api_key: Option<kleene_core::model::Key>,
     /// The card that chooses the model, while it is open.
     picker: Option<ModelPicker>,
-    /// The card that chooses who speaks, while it is open.
-    voice_pick: Option<picker::Speaker>,
     /// The card that asks to fetch the voice's models, while it is open.
     voice_ask: Option<picker::Download>,
     /// Whether a word typed in the wrong keyboard layout is turned as it is finished (`"layout_switch": true`).
@@ -290,7 +286,6 @@ impl App {
             base_url: String::new(),
             api_key: None,
             picker: None,
-            voice_pick: None,
             voice_ask: None,
             layout_switch: false,
             typed: 0,
@@ -314,20 +309,10 @@ impl App {
         self.model = model.to_string();
     }
 
-    /// `/voice`: the card that chooses who speaks.
-    fn pick_voice(&mut self) {
-        let Some(setup) = &self.voice_setup else { return };
-        let fetch = [Who::Human, Who::System].map(|who| {
-            let setup = voice::Setup { who, ..setup.clone() };
-            voice::to_fetch(&setup).iter().map(|(_, size)| size).sum()
-        });
-        self.voice_pick = Some(picker::Speaker::new(fetch, self.voice.is_some().then_some(setup.who), setup.who));
-    }
-
-    /// Turns the voice on as `who`, or off (`None`). What it needs and is not here is asked about first: until then
-    /// nothing changes.
-    pub fn set_voice_on(&mut self, who: Option<Who>) -> Result<()> {
-        let Some(who) = who else {
+    /// Toggle voice immediately unless the models need downloading.
+    pub fn set_voice_on(&mut self, on: bool) -> Result<()> {
+        if !on {
+            self.voice_ask = None;
             let was_on = self.voice.take().is_some();
             self.voice_words = None;
             self.voice_turn = false;
@@ -335,20 +320,17 @@ impl App {
             self.listening = false;
             self.editor.forget_heard();
             return self.say(if was_on { "Voice off." } else { "The voice is off." });
-        };
+        }
         let Some(setup) = &self.voice_setup else { return Ok(()) };
-        if self.voice.is_some() && setup.who == who {
-            return self.say(&format!("The voice is on already ({}).", who.name()));
+        if self.voice.is_some() {
+            return self.say("Voice is already on.");
         }
-        if self.voice_at_work() {
-            return self.say(VOICE_AT_WORK);
-        }
-        let setup = voice::Setup { who, ..setup.clone() };
-        let what = voice::to_fetch(&setup);
+        let what = voice::to_fetch(setup);
         if what.is_empty() {
-            return self.speak_as(who);
+            self.start_voice();
+        } else {
+            self.voice_ask = Some(picker::Download::new(what, setup.dir.display().to_string()));
         }
-        self.voice_ask = Some(picker::Download::new(what, setup.dir.display().to_string(), who));
         Ok(())
     }
 
@@ -361,7 +343,7 @@ impl App {
                 let word = setup.word().0;
                 format!(
                     "{} · {lang} · \"{}\" begins, \"{}\" sends, \"{}\" clears",
-                    setup.who.name(),
+                    "Parakeet + BlueTTS",
                     word.written(lang),
                     word.stop(lang),
                     word.cancel(lang)
@@ -395,31 +377,6 @@ impl App {
         let file = crate::settings::config_dir().join("settings.json");
         let _ = std::fmt::Write::write_fmt(&mut text, format_args!("\nThe file: {}", file.display()));
         text
-    }
-
-    /// A dictated request is at work: it is answered by the voice it was asked in.
-    fn voice_at_work(&self) -> bool {
-        self.voice.is_some() && self.voice_turn
-    }
-
-    /// The voice starts as `who`, in place of the one that is on, and is kept for the next start.
-    fn speak_as(&mut self, who: Who) -> Result<()> {
-        // (Asked here too: a request can be dictated while the card about the download is open.)
-        if self.voice_at_work() {
-            return self.say(VOICE_AT_WORK);
-        }
-        self.voice = None;
-        if let Some(setup) = &mut self.voice_setup {
-            setup.who = who;
-        }
-        let kept = crate::settings::keep_voice(who);
-        self.start_voice();
-        kept.or_else(|why| self.say(&format!("(The voice chosen is not kept for the next start: {why})")))
-    }
-
-    /// Who speaks as the settings have it: the one `--voice` starts with.
-    pub fn voice_kept(&self) -> Who {
-        self.voice_setup.as_ref().map_or(Who::Human, |setup| setup.who)
     }
 
     /// The voice's language (`en`, `ru`): what it hears and says. The one it was started in while it is on (a new
@@ -490,11 +447,8 @@ impl App {
                     "rest" => {
                         self.voice_status = None;
                         // (A request dropped takes its words from the input; one sent keeps them for `Prompt`.)
-                        if std::mem::take(&mut self.listening)
-                            && text != "sent"
-                            && (!self.editor.forget_heard().is_empty() || text == "the request was dropped")
-                        {
-                            self.editor.take();
+                        if std::mem::take(&mut self.listening) && text != "sent" {
+                            self.editor.cancel_dictation();
                         }
                         self.flash(&format!("voice: {text}"));
                     }
@@ -529,6 +483,8 @@ impl App {
                 }
                 Heard::Gone(why) => {
                     self.voice = None;
+                    self.listening = false;
+                    self.editor.forget_heard();
                     self.voice_words = None;
                     self.voice_status = None;
                     self.voice_turn = false;
@@ -560,6 +516,71 @@ impl App {
         Some(typed[from..].to_string())
     }
 
+    /// Spoken and typed replies use the same focused flow and its current step.
+    fn route_flow_reply(&mut self, text: &str, display: &str, dictated: bool) -> Result<bool> {
+        if let Some(wait) = self.flow_focus.and_then(|i| self.waits.get(i)) {
+            if self.ui.get(&self.main).is_some_and(|u| u.busy.is_some()) {
+                self.keep_flow_draft(text, dictated);
+                self.warn("Wait for the current step to finish");
+                return Ok(true);
+            }
+            let Some(args) = wait.reply(text) else {
+                self.keep_flow_draft(text, dictated);
+                self.warn("Choose a word or number before your answer · Esc for chat");
+                return Ok(true);
+            };
+            if dictated {
+                self.voice_turn = true;
+                self.voice_agent = Some(self.main);
+            }
+            self.flow_focus = None;
+            self.print_user(text, display)?;
+            self.here().busy = Some(Busy::new());
+            self.agents.send(Command::Flow { args });
+            return Ok(true);
+        }
+        if self.step.is_some() {
+            let [agent] = self.step_agents.as_slice() else {
+                self.keep_flow_draft(text, dictated);
+                self.warn(if self.step_agents.is_empty() {
+                    "Command running · draft kept"
+                } else {
+                    "Add #id before your message or use Alt+↓"
+                });
+                return Ok(true);
+            };
+            let agent = *agent;
+            if self.ui.get(&agent).is_some_and(|ui| ui.permission.is_some()) {
+                self.keep_flow_draft(text, dictated);
+                self.warn("Alt+↓ to review the permission request");
+                return Ok(true);
+            }
+            if dictated {
+                self.voice_turn = true;
+                self.voice_agent = Some(self.main);
+            }
+            let ui = self.ui.entry(agent).or_default();
+            if let Some((id, _)) = ui.person.take() {
+                if let Some(b) = &mut ui.busy {
+                    b.answered();
+                }
+                self.agents.send(Command::Answer { id, answer: Answer::Text { text: text.to_owned() } });
+                self.print_user(text, display)?;
+                return Ok(true);
+            }
+            self.submit_message(agent, text.to_owned(), display.to_owned());
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    fn keep_flow_draft(&mut self, text: &str, dictated: bool) {
+        self.editor.set(text);
+        if dictated && let Some(voice) = &self.voice {
+            voice.aside();
+        }
+    }
+
     /// A dictated prompt: an answer to what the model asked, else a message
     /// for the main conversation, to the model whose name was said.
     fn voice_prompt(&mut self, agent: &str, text: &str) -> Result<()> {
@@ -572,6 +593,9 @@ impl App {
                 b.answered();
             }
             self.agents.send(Command::Answer { id, answer: Answer::Text { text: text.to_string() } });
+            return Ok(());
+        }
+        if self.view == main && self.route_flow_reply(text, text, true)? {
             return Ok(());
         }
         if let Some(model) = voice::model_for(agent, &self.model) {
@@ -1016,12 +1040,7 @@ impl App {
             },
             busy: here.and_then(|u| u.busy.as_ref()),
             permission: here.and_then(|u| u.permission.as_ref()),
-            card: self
-                .picker
-                .as_ref()
-                .map(Ask::card)
-                .or_else(|| self.voice_pick.as_ref().map(Ask::card))
-                .or_else(|| self.voice_ask.as_ref().map(Ask::card)),
+            card: self.picker.as_ref().map(Ask::card).or_else(|| self.voice_ask.as_ref().map(Ask::card)),
             person: here.and_then(|u| u.person.as_ref()).map(|(_, q)| q.as_str()),
             mode: self.mode,
             effort: here.and_then(|u| u.effort).unwrap_or(self.effort),
@@ -1363,24 +1382,20 @@ impl App {
         if self.picker.is_some() {
             return self.on_picker_key(key);
         }
-        if let Some(card) = &mut self.voice_pick {
-            match card.key(key) {
-                Outcome::Stay => {}
-                Outcome::Done(who) => {
-                    self.voice_pick = None;
-                    return self.set_voice_on(who);
-                }
-                Outcome::Cancel => self.voice_pick = None,
+        if ctrl && matches!(key.code, KeyCode::Char('f' | 'F' | 'а' | 'А')) {
+            if self.voice_ask.take().is_some() {
+                return Ok(());
             }
-            return Ok(());
+            return self.set_voice_on(self.voice.is_none());
         }
         if let Some(card) = &mut self.voice_ask {
-            let who = card.who;
             match card.key(key) {
                 Outcome::Stay => {}
                 Outcome::Done(true) => {
                     self.voice_ask = None;
-                    return self.speak_as(who);
+                    if self.voice.is_none() {
+                        self.start_voice();
+                    }
                 }
                 Outcome::Done(false) | Outcome::Cancel => {
                     self.voice_ask = None;
@@ -1475,14 +1490,9 @@ impl App {
             KeyCode::Char('p') if alt => self.open_picker(),
             KeyCode::Char('q') if ctrl => self.tasks_open = !self.tasks_open,
             KeyCode::Char('t') if alt => self.tasks_open = !self.tasks_open,
-            // (The voice on and off, as `/voice human` and `/voice off`: a key of this window, not of the system.)
-            KeyCode::Char('f') if ctrl => {
-                let who = if self.voice.is_some() { None } else { Some(voice::Who::Human) };
-                self.set_voice_on(who)?;
-            }
+            // (The voice on and off, as `/voice on` and `/voice off`: a key of this window, not of the system.)
             KeyCode::Char('m') if alt => {
-                let who = if self.voice.is_some() { None } else { Some(voice::Who::Human) };
-                self.set_voice_on(who)?;
+                self.set_voice_on(self.voice.is_none())?;
             }
             // (Ctrl+O opens what is shown in short: first the pasted text in the input, which is nearest.)
             KeyCode::Char('o') if ctrl && self.editor.has_pastes() => self.editor.expand_pastes(),
@@ -2076,53 +2086,9 @@ impl App {
         if self.view == self.main && text.trim() == "/flow" && !self.waits.is_empty() {
             self.flow_focus = Some(self.waits.len() - 1);
         }
-        if self.view == self.main
-            && !text.trim().starts_with('/')
-            && let Some(wait) = self.flow_focus.and_then(|i| self.waits.get(i))
-        {
-            if self.ui.get(&self.main).is_some_and(|u| u.busy.is_some()) {
-                self.editor.set(&text);
-                self.warn("Wait for the current step to finish");
-                return Ok(());
-            }
-            let Some(args) = wait.reply(&text) else {
-                self.editor.set(&text);
-                self.warn("Choose a word or number before your answer · Esc for chat");
-                return Ok(());
-            };
-            self.flow_focus = None;
-            self.print_user(&text, &display)?;
-            self.here().busy = Some(Busy::new());
-            self.agents.send(Command::Flow { args });
-            return Ok(());
-        }
         let parsed = self.custom_command(&text).map(Parsed::Core).or_else(|| slash::parse(&text));
         let plain = parsed.is_none();
-        if plain && self.view == self.main && self.step.is_some() {
-            let [agent] = self.step_agents.as_slice() else {
-                self.editor.set(&text);
-                self.warn(if self.step_agents.is_empty() {
-                    "Command running · draft kept"
-                } else {
-                    "Add #id before your message or use Alt+↓"
-                });
-                return Ok(());
-            };
-            let agent = *agent;
-            let ui = self.ui.entry(agent).or_default();
-            if let Some((id, _)) = ui.person.take() {
-                if let Some(b) = &mut ui.busy {
-                    b.answered();
-                }
-                self.agents.send(Command::Answer { id, answer: Answer::Text { text: text.clone() } });
-                return self.print_user(&text, &display);
-            }
-            if ui.permission.is_some() {
-                self.editor.set(&text);
-                self.warn("Alt+↓ to review the permission request");
-                return Ok(());
-            }
-            self.submit_message(agent, text, display);
+        if plain && self.view == self.main && self.route_flow_reply(&text, &display, false)? {
             return Ok(());
         }
         if plain
@@ -2190,11 +2156,7 @@ impl App {
                 }
                 Command::Start { task }
             }
-            Some(Parsed::PickVoice) => {
-                self.pick_voice();
-                return Ok(());
-            }
-            Some(Parsed::Voice(who)) => return self.set_voice_on(who),
+            Some(Parsed::Voice(on)) => return self.set_voice_on(on.unwrap_or(self.voice.is_none())),
             Some(Parsed::Exit) => {
                 self.quit = true;
                 return Ok(());
@@ -2644,6 +2606,23 @@ mod tests {
     }
 
     #[test]
+    fn dictated_flow_replies_reach_the_step_and_ambiguous_replies_stay_in_the_editor() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut a = app(tmp.path());
+        a.step = Some("audit".into());
+        a.step_agents = vec![9];
+        a.ui.entry(9).or_default().person = Some((17, "Which file?".into()));
+        a.voice_prompt("", "main.rs").unwrap();
+        assert!(a.ui[&9].person.is_none());
+        a.voice_prompt("", "check tests too").unwrap();
+        assert_eq!(a.ui[&9].unread[0].text, "check tests too");
+        a.step_agents.push(10);
+        a.voice_prompt("", "follow up").unwrap();
+        assert_eq!(a.editor.text(), "follow up");
+        assert!(a.here().unread.is_empty());
+    }
+
+    #[test]
     fn equal_messages_are_acknowledged_by_receipt() {
         let tmp = tempfile::tempdir().unwrap();
         let mut a = app(tmp.path());
@@ -3047,11 +3026,30 @@ on={approve="done",cancel="done"}
     }
 
     #[test]
+    fn ctrl_f_toggles_voice_and_can_dismiss_the_download_without_touching_input() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut a = app(tmp.path());
+        let mut setup = crate::settings::voice(&[]);
+        setup.dir = tmp.path().to_owned();
+        a.set_voice(setup, "test");
+        a.editor.insert("draft");
+        let key = KeyEvent::new(KeyCode::Char('f'), KeyModifiers::CONTROL);
+        a.on_key(key).unwrap();
+        assert_eq!(a.voice_ask.as_ref().unwrap().what.len(), 2);
+        a.on_key(key).unwrap();
+        assert!(a.voice_ask.is_none() && a.voice.is_none());
+        a.voice = Some(voice::Voice::mute());
+        a.on_key(key).unwrap();
+        assert!(a.voice.is_none());
+        assert_eq!(a.editor.text(), "draft");
+    }
+
+    #[test]
     fn a_request_dictated_while_the_download_is_asked_about_keeps_its_voice() {
         let tmp = tempfile::tempdir().unwrap();
         let mut app = app(tmp.path());
         app.voice = Some(voice::Voice::mute());
-        app.voice_ask = Some(picker::Download::new(vec![("speech", 1)], String::new(), Who::Human));
+        app.voice_ask = Some(picker::Download::new(vec![("speech", 1)], String::new()));
         app.voice_turn = true;
         app.on_key(KeyEvent::from(KeyCode::Char('y'))).unwrap();
         assert!(app.voice_ask.is_none(), "the card was answered");

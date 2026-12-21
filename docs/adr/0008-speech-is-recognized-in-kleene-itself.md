@@ -1,6 +1,6 @@
 # 0008: Speech is recognized in kleene itself, or by macOS
 
-Status: accepted
+Status: superseded. [Voice](../guides/voice.md) now uses Parakeet and BlueTTS on every platform.
 Date: 2026-12-15
 
 ## Context

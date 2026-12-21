@@ -146,7 +146,7 @@ struct Cli {
     /// Continue a kept chat: the one with this id, or one picked from a list
     #[arg(short = 'r', long, value_name = "ID", num_args = 0..=1, default_missing_value = "", help_heading = "Session")]
     resume: Option<String>,
-    /// Start with the voice on (/voice chooses who speaks, or turns it off)
+    /// Start with the voice on (Ctrl+F or /voice toggles it)
     #[arg(long, help_heading = "Display")]
     voice: bool,
     /// Keep the input right after the output, not on the bottom rows

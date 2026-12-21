@@ -85,7 +85,7 @@ The keys are Claude Code's.
 | `/remember [--me] <text>` | Keep a line for this project (`--me`: for you, in every project) |
 | `/effort max` | Set the effort, for the agent and every agent it starts |
 | `/model`, `/model <name>` | Choose the model on a card (Claude, Codex, Cursor, Local / API), or switch by its name |
-| `/voice [human\|system\|off]` | Choose who speaks, or turn the voice off |
+| `/voice [on\|off]`, Ctrl+F | Toggle voice or turn it on or off explicitly |
 | `/update` | Update kleene, the way it was installed |
 
 A large paste appears as `[Pasted text · N lines]`; the model receives the full text.

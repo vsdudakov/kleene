@@ -69,7 +69,7 @@ pub fn run(
         app.check_update();
     }
     if voice.1 {
-        app.set_voice_on(Some(app.voice_kept()))?;
+        app.set_voice_on(true)?;
     }
     if let Some(resume) = resume {
         let id = match resume {

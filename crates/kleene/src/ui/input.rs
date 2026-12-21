@@ -23,6 +23,8 @@ pub struct Editor {
     stash: Option<(String, usize, Vec<std::ops::Range<usize>>)>,
     /// The words the voice has put into the text so far.
     heard: String,
+    /// Start of an unchanged dictated suffix, including its leading space.
+    heard_start: Option<usize>,
 }
 
 /// The most edits Ctrl+_ goes back through.
@@ -48,6 +50,11 @@ impl Editor {
         let before = std::mem::replace(&mut self.heard, words.to_string());
         let end = self.text.len();
         let cursor = self.cursor;
+        if before.is_empty() {
+            self.heard_start = Some(end);
+        } else if !self.text.ends_with(&before) {
+            self.heard_start = None;
+        }
         let (start, mut added) = if !before.is_empty() && self.text.ends_with(&before) {
             (end - before.len(), words)
         } else if !before.is_empty() && words.starts_with(&before) {
@@ -72,7 +79,23 @@ impl Editor {
 
     /// The words the voice has put in the text, which it no longer changes.
     pub fn forget_heard(&mut self) -> String {
+        self.heard_start = None;
         std::mem::take(&mut self.heard)
+    }
+
+    /// Keep the original draft. When the user has edited the dictation, leave the edit intact.
+    pub fn cancel_dictation(&mut self) {
+        let start = self.heard_start;
+        let heard = self.forget_heard();
+        if let Some(start) = start
+            && let Some(tail) = self.text.get(start..)
+            && !tail.is_empty()
+            && (tail == heard || tail.strip_prefix(' ') == Some(&heard))
+        {
+            let cursor = self.cursor;
+            self.replace(start..self.text.len(), "");
+            self.cursor = cursor.min(start);
+        }
     }
 
     pub fn paste(&mut self, text: &str) {
@@ -643,6 +666,23 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cancelling_dictation_preserves_typed_drafts() {
+        let mut e = Editor::default();
+        for draft in ["", "черновик", "draft  "] {
+            e.set(draft);
+            e.hear("");
+            e.hear("hello");
+            e.hear("hello world");
+            e.cancel_dictation();
+            assert_eq!(e.text(), draft);
+        }
+        e.hear("hello");
+        e.insert("!");
+        e.cancel_dictation();
+        assert_eq!(e.text(), "draft  hello!");
+    }
 
     #[test]
     fn heard_words_grow_in_the_input_beside_what_is_typed() {

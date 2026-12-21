@@ -4,7 +4,6 @@
 
 use super::boxes;
 use crate::text::{Line, span, style};
-use crate::voice::Who;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use kleene_core::model::{Key, ModelError};
 use std::sync::mpsc::{self, Receiver};
@@ -265,73 +264,17 @@ impl Ask for Trust {
     }
 }
 
-/// Who speaks: kleene's own voice, the system's, or nobody.
-pub struct Speaker {
-    /// What each would fetch first, in bytes: kleene's own, the system's.
-    fetch: [u64; 2],
-    selected: usize,
-}
-
-impl Speaker {
-    const ANSWERS: [Option<Who>; 3] = [Some(Who::Human), Some(Who::System), None];
-
-    /// `on`: who speaks now, where the voice is on; `last`: who spoke last, chosen at first where it is off.
-    pub fn new(fetch: [u64; 2], on: Option<Who>, last: Who) -> Speaker {
-        let at = Self::ANSWERS.iter().position(|a| *a == Some(on.unwrap_or(last))).unwrap_or(0);
-        Speaker { fetch, selected: at }
-    }
-}
-
-impl Ask for Speaker {
-    type Answer = Option<Who>;
-
-    fn card(&self) -> Card {
-        let about = |what: &str, fetch: u64| {
-            if fetch == 0 { what.to_string() } else { format!("{what} · {} to download once", size(fetch)) }
-        };
-        Card {
-            title: "Who should speak?".into(),
-            subtitle: "Talk instead of typing: what you say stays on this computer".into(),
-            choices: vec![
-                Choice::new("Human", about("kleene's own voice, and the better ear", self.fetch[0])),
-                Choice::new("System", about("this computer's voice", self.fetch[1])),
-                Choice::new("Off", "no voice"),
-            ],
-            selected: self.selected,
-            keys: "↑↓ choose · ⏎ confirm · esc leave as it is".into(),
-            ..Card::default()
-        }
-    }
-
-    fn key(&mut self, key: KeyEvent) -> Outcome<Option<Who>> {
-        if arrows(&key, &mut self.selected, Self::ANSWERS.len()) {
-            return Outcome::Stay;
-        }
-        match (key.code, typed(&key)) {
-            (KeyCode::Enter, _) => Outcome::Done(Self::ANSWERS[self.selected]),
-            (_, Some('1')) => Outcome::Done(Self::ANSWERS[0]),
-            (_, Some('2')) => Outcome::Done(Self::ANSWERS[1]),
-            (_, Some('3')) => Outcome::Done(Self::ANSWERS[2]),
-            (KeyCode::Esc, _) => Outcome::Cancel,
-            _ if ctrl(&key, 'c') => Outcome::Cancel,
-            _ => Outcome::Stay,
-        }
-    }
-}
-
 /// The voice's models, not on this computer yet: whether to fetch them (once) and turn the voice on.
 pub struct Download {
     /// What is to be fetched, and its size in bytes.
     pub what: Vec<(&'static str, u64)>,
     pub folder: String,
-    /// Who speaks once it has come.
-    pub who: Who,
     selected: usize,
 }
 
 impl Download {
-    pub fn new(what: Vec<(&'static str, u64)>, folder: String, who: Who) -> Download {
-        Download { what, folder, who, selected: 0 }
+    pub fn new(what: Vec<(&'static str, u64)>, folder: String) -> Download {
+        Download { what, folder, selected: 0 }
     }
 }
 
@@ -351,7 +294,7 @@ impl Ask for Download {
             self.what.iter().map(|(what, n)| Line::plain(format!("•  {what} — {}", size(*n)))).collect();
         body.extend([
             Line::default(),
-            Line::styled("They run on this computer: what you say is heard here and does not leave it.", style::dim()),
+            Line::styled("From superseva.pro · Speech stays on this computer.", style::dim()),
         ]);
         Card {
             logo: true,
@@ -845,13 +788,8 @@ mod tests {
 
     #[test]
     fn the_voice_is_fetched_only_when_said_and_its_size_is_told() {
-        let card = || {
-            Download::new(
-                vec![("speech recognition", 1_624_555_275), ("the voice", 219_869_499)],
-                "/c".into(),
-                Who::Human,
-            )
-        };
+        let card =
+            || Download::new(vec![("speech recognition", 1_624_555_275), ("the voice", 219_869_499)], "/c".into());
         let shown = card().card();
         assert!(shown.subtitle.starts_with("1.8 GB once"), "{}", shown.subtitle);
         assert!(shown.body.iter().any(|l| l.text().contains("speech recognition — 1.6 GB")));
@@ -863,20 +801,6 @@ mod tests {
         assert_eq!(no.key(press(KeyCode::Down)), Outcome::Stay);
         assert_eq!(no.key(press(KeyCode::Enter)), Outcome::Done(false));
         assert_eq!(size(500_000), "1 MB");
-    }
-
-    #[test]
-    fn who_speaks_is_chosen_from_three_and_the_one_speaking_comes_first() {
-        let shown = Speaker::new([890_000_000, 0], None, Who::Human).card();
-        assert_eq!(shown.choices.iter().map(|c| c.label.as_str()).collect::<Vec<_>>(), ["Human", "System", "Off"]);
-        assert!(shown.choices[0].about.ends_with("890 MB to download once"), "{}", shown.choices[0].about);
-        assert!(!shown.choices[1].about.contains("download"));
-        let enter = |mut card: Speaker| card.key(press(KeyCode::Enter));
-        assert_eq!(enter(Speaker::new([0, 0], None, Who::Human)), Outcome::Done(Some(Who::Human)));
-        assert_eq!(enter(Speaker::new([0, 0], Some(Who::System), Who::Human)), Outcome::Done(Some(Who::System)));
-        let mut card = Speaker::new([0, 0], None, Who::Human);
-        assert_eq!(card.key(press(KeyCode::Char('3'))), Outcome::Done(None));
-        assert_eq!(card.key(press(KeyCode::Esc)), Outcome::Cancel);
     }
 
     #[test]

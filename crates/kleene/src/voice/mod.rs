@@ -32,34 +32,6 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use talk::{Out, Sound, Talk};
 
-/// Who speaks, and with it who hears: kleene's own voice and recognition, or the system's where it has them.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Who {
-    Human,
-    System,
-}
-
-impl Who {
-    pub fn name(self) -> &'static str {
-        match self {
-            Who::Human => "human",
-            Who::System => "system",
-        }
-    }
-}
-
-impl std::str::FromStr for Who {
-    type Err = ();
-
-    fn from_str(name: &str) -> Result<Who, ()> {
-        match name.trim().to_lowercase().as_str() {
-            "human" => Ok(Who::Human),
-            "system" => Ok(Who::System),
-            _ => Err(()),
-        }
-    }
-}
-
 /// What the voice still needs fetched before it can start: each part and its size, in bytes.
 pub fn to_fetch(setup: &Setup) -> Vec<(&'static str, u64)> {
     let mut what = Vec::new();
@@ -68,11 +40,9 @@ pub fn to_fetch(setup: &Setup) -> Vec<(&'static str, u64)> {
     if recognition > 0 {
         what.push(("speech recognition (Parakeet v3)", recognition));
     }
-    if setup.own_voice().is_some() {
-        let speaking = blue::absent(&setup.dir.join("blue"));
-        if speaking > 0 {
-            what.push(("the voice that answers", speaking));
-        }
+    let speaking = blue::absent(&setup.dir.join("blue"));
+    if speaking > 0 {
+        what.push(("speech synthesis (BlueTTS)", speaking));
     }
     what
 }
@@ -80,14 +50,12 @@ pub fn to_fetch(setup: &Setup) -> Vec<(&'static str, u64)> {
 /// Where the voice keeps what it needs.
 #[derive(Clone, Debug)]
 pub struct Setup {
-    /// Who speaks and hears.
-    pub who: Who,
     /// Where the models are kept and the microphone's app is built.
     pub dir: PathBuf,
     /// Speech quieter than this (dB) is the room's; `None` learns the line from its user.
     pub level: Option<f32>,
-    /// The voice that speaks (its JSON): the person's own, else the one this program carries; none, the system's.
-    pub print: Option<String>,
+    /// The `BlueTTS` voice print, or why the configured file could not be read.
+    pub print: Result<String, String>,
     /// Their rules of how words are said (`speech.toml`), where they have their own: else this program's.
     pub speech: Option<PathBuf>,
     /// The person's own terms (`terms.toml`, its text), known besides this program's when a request is heard.
@@ -106,11 +74,6 @@ pub struct Setup {
 }
 
 impl Setup {
-    /// The voice's file to speak with; none where the system speaks.
-    pub fn own_voice(&self) -> Option<&String> {
-        self.print.as_ref().filter(|_| self.who == Who::Human)
-    }
-
     /// The word a request begins with, with those that send and drop it, and what is wrong with the person's own.
     pub fn word(&self) -> (Keyword, Option<String>) {
         let (word, wrong) = Keyword::new(self.start.as_deref());
@@ -416,6 +379,13 @@ fn work(
     }
     // (Without it loudness alone tells speech, as it does where it stops.)
     let mut detector = speech::Detector::load().map_err(|why| log(&why)).ok();
+    log("loading BlueTTS…");
+    let mut mouth = speak::Mouth::new(setup, || !closed.load(Ordering::SeqCst), &mut |kind, text| {
+        let _ = say.send(Heard::Log { kind, text });
+    })?;
+    if closed.load(Ordering::SeqCst) {
+        return Ok(());
+    }
     log("opening the microphone…");
     let shared = Arc::new(Shared::default());
     shared.line.store(NO_LINE, Ordering::Relaxed);
@@ -454,21 +424,16 @@ fn work(
     // The speaker: makes each sentence into sound while the one before it is heard.
     let (speaker, to_say) = mpsc::channel::<(u64, String)>();
     // (It does not hold the ear: the microphone and the speakers are let go when the voice ends, not when it does.)
-    let (mouth_ear, mouth_shared, mouth_own, dir) =
-        (Arc::downgrade(&ear), Arc::clone(&shared), own.clone(), setup.dir.clone());
-    let (mouth_setup, mouth_say) = (setup.clone(), say.clone());
+    let (mouth_ear, mouth_shared, mouth_own) = (Arc::downgrade(&ear), Arc::clone(&shared), own.clone());
+    let mouth_say = say.clone();
     std::thread::spawn(move || {
-        // (Loaded here, while the first words are still being thought of: a few seconds.)
-        let mut mouth = speak::Mouth::new(&mouth_setup, &mut |kind, text| {
-            let _ = mouth_say.send(Heard::Log { kind, text });
-        });
         for (utterance, text) in to_say {
             let current = || mouth_shared.saying() == utterance;
             let sentences = mouth.sentences(&text);
             let failed = utter(
                 &sentences,
                 current,
-                |sentence| mouth.speak(sentence, &dir),
+                |sentence| mouth.speak(sentence),
                 |samples| {
                     // (Under the lock a cut takes: an utterance cut short while this sentence was made is not given.)
                     mouth_shared.give(utterance, || {
@@ -556,14 +521,6 @@ fn work(
                         .store(if line.is_finite() { (line * 100.0) as i32 } else { NO_LINE }, Ordering::Relaxed);
                 }
                 Err(why) => {
-                    speak::last_words(
-                        talk::tr(
-                            setup.language,
-                            "Распознавание речи остановилось. Включи голос снова.",
-                            "The speech recognition stopped. Turn the voice on again.",
-                        ),
-                        setup.language,
-                    );
                     break Err(why);
                 }
             },
@@ -589,14 +546,6 @@ fn work(
             Ok(Msg::Aside) => talk.aside(&mut out),
             Ok(Msg::Drop) => talk.drop_request(&mut out, now),
             Ok(Msg::EarGone(why)) => {
-                speak::last_words(
-                    talk::tr(
-                        setup.language,
-                        "Голос остановился: микрофон закрылся. Включи его снова.",
-                        "The voice stopped: the microphone closed. Turn it on again.",
-                    ),
-                    setup.language,
-                );
                 break Err(why);
             }
             Ok(Msg::Close) | Err(RecvTimeoutError::Disconnected) => break Ok(()),
@@ -646,11 +595,11 @@ fn utter(
 /// # Errors
 /// The sentence could not be said or the file written.
 pub fn say_to(setup: &Setup, text: &str, file: &std::path::Path, log: &mut dyn FnMut(String)) -> Result<(), String> {
-    let mut mouth = speak::Mouth::new(setup, &mut |_, said| log(said));
+    let mut mouth = speak::Mouth::new(setup, || true, &mut |_, said| log(said))?;
     let mut samples = Vec::new();
     for sentence in mouth.sentences(text) {
         log(format!("says: {sentence}"));
-        samples.extend(mouth.speak(&sentence, &setup.dir)?);
+        samples.extend(mouth.speak(&sentence)?);
     }
     let bytes = u32::try_from(samples.len() * 2).map_err(|_| "too long a sound for a file")?;
     let mut wav = Vec::with_capacity(44 + samples.len() * 2);
@@ -804,11 +753,23 @@ mod tests {
         }
     }
 
-    /// The whole way from sound to a prompt, without the microphone: the
-    /// system's speech says a prompt, the pieces are cut, each recognition
-    /// makes words of them, and the voice takes them. Needs macOS and the
-    /// model in `~/.cache/kleene/voice/parakeet`:
-    /// `cargo test -p kleene voice -- --ignored`.
+    #[test]
+    #[ignore = "downloads both voice models from superseva.pro into a temporary cache"]
+    fn voice_mirror_cold_start() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut setup = crate::settings::voice(&[]);
+        setup.dir = tmp.path().to_path_buf();
+        setup.print = Ok(include_str!("../../voices/default.json").into());
+        assert_eq!(to_fetch(&setup).len(), 2);
+        hear::fetch(&setup, &mut |_| true).unwrap();
+        let _hearing = hear::Hearing::start(&setup).unwrap();
+        let mut mouth = speak::Mouth::new(&setup, || true, &mut |_, line| eprintln!("{line}")).unwrap();
+        assert!(mouth.speak("Hello").unwrap().len() > 1000);
+        assert!(to_fetch(&setup).is_empty());
+    }
+
+    /// `BlueTTS` says a prompt, Parakeet transcribes it, and the voice routes it.
+    /// Needs both models in the local cache.
     #[test]
     #[ignore = "speaks and listens on this computer"]
     fn speech_becomes_a_prompt_for_the_model_named() {
@@ -827,27 +788,21 @@ mod tests {
         }
         let mut setup = crate::settings::voice(&[]);
         setup.language = "ru";
-        for who in [Who::Human, Who::System] {
-            setup.who = who;
+        {
             let mut hearing = hear::Hearing::start(&setup).expect("the recognition");
-            let tmp = tempfile::tempdir().unwrap();
+            let mut mouth = speak::Mouth::new(&setup, || true, &mut |_, _| {}).unwrap();
             let mut heard_as = |phrase: &str| {
-                // (macOS's recognition knows the Russian first word alone, and not in one breath with the rest.)
-                let parts = match who {
-                    Who::System => vec!["Клини.".to_string(), phrase.to_string()],
-                    Who::Human => vec![format!("Клини, {phrase}")],
-                };
+                let first = format!("Клини, {phrase}");
+                let parts = [first.as_str(), "Клини, отправь."];
                 let mut mic = vec![0.0005f32; 16_000];
-                let say = |mic: &mut Vec<f32>, text: &str| {
-                    let spoken = speak::speak(text, tmp.path(), "ru").expect("the system's speech");
+                let mut say = |mic: &mut Vec<f32>, text: &str| {
+                    let spoken = mouth.speak(text).expect("BlueTTS");
                     assert!(spoken.len() > speak::RATE / 4, "{} samples", spoken.len());
                     mic.extend(spoken.chunks(3).map(|c| c.iter().sum::<f32>() / 3.0));
                 };
-                for (i, part) in parts.iter().enumerate() {
+                for part in parts {
                     say(&mut mic, part);
-                    if i + 1 == parts.len() {
-                        say(&mut mic, "Клини, отправь.");
-                    }
+
                     mic.extend(vec![0.0005f32; 16_000]);
                 }
                 let mut seg = vad::Segmenter::default();
@@ -858,6 +813,7 @@ mod tests {
                 for (audio, db) in pieces {
                     assert!(detector.speaks(&audio).expect("an answer"), "a piece of speech");
                     let text = hearing.words(&audio).expect("words");
+                    eprintln!("Parakeet: {text}");
                     talk.piece(&mut out, &text, db, audio, now);
                 }
                 let mut again = |all: &[f32]| hearing.words(all).ok();
@@ -894,7 +850,7 @@ mod tests {
             });
         })
         .expect("the microphone");
-        let words = speak::speak("Проверка голоса.", &setup.dir, "ru").expect("the system's speech");
+        let words = speak::Mouth::new(&setup, || true, &mut |_, _| {}).unwrap().speak("Проверка голоса.").unwrap();
         let seconds = words.len() as f32 / speak::RATE as f32;
         let started = Instant::now();
         ear.play(&speak::sound(Sound::Ready));

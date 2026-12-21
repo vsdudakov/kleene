@@ -438,8 +438,8 @@ fn rewrite(
     std::fs::rename(&new, file).map_err(failed)
 }
 
-/// Where the voice keeps its models and its microphone's app: `~/.cache/kleene/voice`. Who speaks and hears is
-/// kleene itself unless `"voice": "system"` in the settings. `KLEENE_VOICE_LEVEL` is the
+/// Where the voice keeps its models and its microphone's app: `~/.cache/kleene/voice`.
+/// `KLEENE_VOICE_LEVEL` is the
 /// loudness (dB) below which speech is the room's. The person's own voice speaks if its file is there
 /// (`~/.config/kleene/voice.json`, or the one `KLEENE_VOICE` names), at `KLEENE_VOICE_SPEED` (0.5 to 2,
 /// 1.1 unless said) and as lively as `KLEENE_VOICE_LIVE` (0 to 1). The language spoken and said, `en` unless
@@ -453,13 +453,10 @@ pub fn voice(files: &[PathBuf]) -> crate::voice::Setup {
         variable(name).or_else(|| setting(files, key).and_then(|v| v.as_str().map(str::to_string)))
     };
     crate::voice::Setup {
-        who: setting(files, "voice").and_then(|v| v.as_str()?.parse().ok()).unwrap_or(crate::voice::Who::Human),
         level: variable("VOICE_LEVEL").and_then(|l| l.trim().parse().ok()),
         print: match variable("VOICE") {
-            Some(file) => std::fs::read_to_string(file).ok(),
-            // (Written out and then removed: the system's voice speaks.)
-            None if removed(&config_dir(), "voice.json") => None,
-            None => Some(persons(&config_dir(), "voice.json").unwrap_or_else(|| template("voice.json").into())),
+            Some(file) => std::fs::read_to_string(&file).map_err(|e| format!("KLEENE_VOICE {file}: {e}")),
+            None => Ok(persons(&config_dir(), "voice.json").unwrap_or_else(|| template("voice.json").into())),
         },
         speech: persons(&config_dir(), "speech.toml").map(|_| speech_file()),
         terms: std::fs::read_to_string(config_dir().join("terms.toml")).ok(),
@@ -485,13 +482,6 @@ pub fn language(given: Option<&str>) -> &'static str {
 fn profile_language() -> Option<String> {
     let profile = std::fs::read_to_string(memory_base().join("memory/human.md")).ok()?.to_lowercase();
     (profile.contains("russian") || profile.contains("русск")).then(|| "ru".to_string())
-}
-
-/// Keeps who speaks in the person's settings, for the next start.
-pub fn keep_voice(who: crate::voice::Who) -> Result<(), String> {
-    rewrite(&config_dir().join("settings.json"), false, |all| {
-        all.insert("voice".into(), who.name().into());
-    })
 }
 
 /// `KLEENE_<name>`, else the name it had before the rename (`SLM_<name>`).
@@ -728,11 +718,6 @@ fn template(name: &str) -> &'static str {
 fn persons(dir: &Path, name: &str) -> Option<String> {
     let text = std::fs::read_to_string(dir.join(name)).ok()?;
     (marks(dir).get(name) != Some(&sum(text.as_bytes()))).then_some(text)
-}
-
-/// A template that was written out to `dir` and that the person removed.
-fn removed(dir: &Path, name: &str) -> bool {
-    marks(dir).contains_key(name) && !dir.join(name).exists()
 }
 
 /// What `kleene voice reset` wrote, file by file.
@@ -973,9 +958,9 @@ mod tests {
         std::fs::write(dir.join("speech.toml"), "# mine\n").unwrap();
         assert_eq!(persons(&dir, "speech.toml").as_deref(), Some("# mine\n"));
         std::fs::remove_file(dir.join("voice.json")).unwrap();
-        assert!(removed(&dir, "voice.json") && !removed(&dir, "speech.toml"));
+        assert_eq!(persons(&dir, "voice.json"), None);
         install_voice_in(&dir).unwrap();
         assert_eq!(std::fs::read_to_string(dir.join("speech.toml")).unwrap(), template("speech.toml"));
-        assert!(!removed(&dir, "voice.json"));
+        assert!(dir.join("voice.json").is_file());
     }
 }
