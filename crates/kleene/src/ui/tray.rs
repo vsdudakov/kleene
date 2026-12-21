@@ -42,6 +42,20 @@ pub fn listed(infos: &[AgentInfo], main: AgentId) -> Vec<&AgentInfo> {
     out
 }
 
+/// Keep finished tasks available in the picker without crowding the live tray.
+pub fn choices(infos: &[AgentInfo], main: AgentId) -> Vec<&AgentInfo> {
+    let mut tasks = listed(infos, main);
+    for a in infos.iter().filter(|a| a.id != main && !a.quiet && gone(a.status)) {
+        if tasks.is_empty() {
+            tasks.extend(infos.iter().find(|a| a.id == main));
+        }
+        if !tasks.iter().any(|task| task.id == a.id) {
+            tasks.push(a);
+        }
+    }
+    tasks
+}
+
 /// Which agent of [`listed`] the tray's first row shows.
 pub fn first(focus: Option<usize>) -> usize {
     focus.map_or(0, |f| f.saturating_sub(MOST_ROWS - 1))
@@ -56,7 +70,7 @@ pub fn rows(
     tick: usize,
     width: usize,
 ) -> Vec<Line> {
-    let listed = listed(infos, main);
+    let listed = if focus.is_some() { choices(infos, main) } else { listed(infos, main) };
     let first = self::first(focus);
     let mut lines: Vec<Line> = listed
         .iter()
@@ -281,5 +295,7 @@ mod tests {
         assert_eq!(names(&over), [1, 5]);
         over[4].status = AgentStatus::Done;
         assert!(names(&over).is_empty(), "nothing at work: no tray");
+        assert_eq!(choices(&over, 1).iter().map(|a| a.id).collect::<Vec<_>>(), [1, 2, 3, 4, 5, 6]);
+        assert!(rows(&over, 1, 1, Some(2), 0, 80)[2].text().starts_with("❯ "));
     }
 }

@@ -135,7 +135,7 @@ pub struct App {
     help: bool,
     /// Selected completion, or `None` after Escape dismisses the popup.
     popup: Option<usize>,
-    connection: Option<std::sync::mpsc::Receiver<Event>>,
+    connection: Option<std::sync::mpsc::Receiver<Option<Event>>>,
     /// The latest release's version, on its way from the check at the start.
     update_check: Option<std::sync::mpsc::Receiver<Option<String>>>,
     /// A newer kleene that is out, once known.
@@ -676,8 +676,12 @@ impl App {
             let mut changed = false;
             if let Some(event) = self.connection.as_ref().and_then(|rx| rx.try_recv().ok()) {
                 self.connection = None;
-                self.flash = None;
-                self.print(&render::event(&event, self.options()))?;
+                if self.flash.as_ref().is_some_and(|(text, _)| text == "Checking model connection…") {
+                    self.flash = None;
+                }
+                if let Some(event) = event {
+                    self.print(&render::event(&event, self.options()))?;
+                }
                 changed = true;
             }
             if let Some(latest) = self.update_check.as_ref().and_then(|rx| rx.try_recv().ok()) {
@@ -694,7 +698,7 @@ impl App {
             let selected = self.tray_focus.and_then(|i| self.tray_id(i));
             let events = self.agents.poll();
             if let Some(agent) = selected {
-                self.tray_focus = tray::listed(self.agents.list(), self.main).iter().position(|a| a.id == agent);
+                self.tray_focus = tray::choices(self.agents.list(), self.main).iter().position(|a| a.id == agent);
             }
             for (id, e) in events {
                 self.on_core(id, &e)?;
@@ -945,19 +949,17 @@ impl App {
         self.flash("Checking model connection…");
         std::thread::spawn(move || {
             let event = match kleene_core::model::served(&base_url, key.as_ref(), &model) {
-                Ok((place, models)) if models.contains(&model) => {
-                    Event::Note { tone: Tone::Info, text: format!("Connected to {place} · {model}") }
-                }
-                Ok((place, models)) => Event::Note {
+                Ok((_, models)) if models.contains(&model) => None,
+                Ok((place, models)) => Some(Event::Note {
                     tone: Tone::Warning,
                     text: format!(
                         "Connected to {place}, but model {model} is not listed. Served: {}. /model chooses another.",
                         models.join(", ")
                     ),
-                },
+                }),
                 Err(error) => {
                     let text = format!("{error}{}", agents_hint(&on_this_computer()).unwrap_or_default());
-                    Event::Note { tone: Tone::Error, text }
+                    Some(Event::Note { tone: Tone::Error, text })
                 }
             };
             let _ = tx.send(event);
@@ -1036,6 +1038,7 @@ impl App {
             listening: self.listening,
             voice: match (&self.voice, &self.voice_words) {
                 (Some(_), Some((begins, ends))) => Some(if self.listening { ends } else { begins }),
+                (Some(_), None) => Some("Voice on"),
                 _ => None,
             },
             busy: here.and_then(|u| u.busy.as_ref()),
@@ -1049,12 +1052,20 @@ impl App {
             plan: &self.plan.text,
             help: self.help,
             popup: self.popup.unwrap_or_default(),
-            flash: self.flash.as_ref().map(|(f, _)| f.as_str()).or(self.voice_status.as_deref()),
-            flash_warning: self.flash.is_some() && self.flash_warns,
+            flash: if let Some(index) = self.tray_focus {
+                if self.tray_id(index).and_then(|id| self.agents.info(id)).is_some_and(|a| a.status.is_active()) {
+                    Some("↑↓ move · Enter open · Esc close · x stop")
+                } else {
+                    Some("↑↓ move · Enter open · Esc close")
+                }
+            } else {
+                self.flash.as_ref().map(|(f, _)| f.as_str()).or(self.voice_status.as_deref())
+            },
+            flash_warning: self.tray_focus.is_none() && self.flash.is_some() && self.flash_warns,
             tray,
             tray_first: tray::first(self.tray_focus),
             clickable: self.live.top().is_some(),
-            agents: others,
+            agents: if self.tray_focus.is_some() { 0 } else { others },
             suggestions: self.suggestions(),
             // (While the turn works; and after it, for as long as something of it is left to do.)
             tasks: here
@@ -1598,6 +1609,12 @@ impl App {
 
     fn cycle_mode(&mut self) {
         self.set_mode(self.mode.cycled());
+        self.flash(match self.mode {
+            Mode::Manual => "Manual · ask before changes",
+            Mode::AcceptEdits => "Edit · allow file changes",
+            Mode::Plan => "Plan · read only",
+            Mode::Auto => "Auto · allow edits and commands",
+        });
     }
 
     fn set_mode(&mut self, mode: Mode) {
@@ -1619,12 +1636,15 @@ impl App {
     }
 
     fn tray_id(&self, index: usize) -> Option<AgentId> {
-        tray::listed(self.agents.list(), self.main).get(index).map(|a| a.id)
+        let infos = self.agents.list();
+        let tasks =
+            if self.tray_focus.is_some() { tray::choices(infos, self.main) } else { tray::listed(infos, self.main) };
+        tasks.get(index).map(|a| a.id)
     }
 
     fn on_tray_key(&mut self, key: KeyEvent) -> Result<()> {
         let Some(focus) = self.tray_focus else { return Ok(()) };
-        let len = self.tray_len();
+        let len = tray::choices(self.agents.list(), self.main).len();
         match key.code {
             KeyCode::Up if focus == 0 => self.tray_focus = None,
             KeyCode::Up => self.tray_focus = Some(focus - 1),
@@ -1636,8 +1656,11 @@ impl App {
                 }
             }
             KeyCode::Char('x') => {
-                if let Some(id) = self.tray_id(focus) {
+                if let Some(id) = self.tray_id(focus)
+                    && self.agents.info(id).is_some_and(|a| a.status.is_active())
+                {
                     self.agents.cancel(id);
+                    self.tray_focus = None;
                     self.flash(&format!("cancelled agent {}", self.name(id)));
                 }
             }
@@ -1737,7 +1760,7 @@ impl App {
                     self.flows
                         .iter()
                         .filter(|(name, _)| format!("/{name}").starts_with(word))
-                        .map(|(name, about)| (format!("/{name}"), format!("{:<26}flow: {about}", "<input>"))),
+                        .map(|(name, about)| (format!("/{name}"), format!("flow: {about}"))),
                 );
             } else if let Some(partial) = text.strip_prefix("/flow ").filter(|p| !p.contains(' ')) {
                 // (`/flow <Tab>` names the flows of one's own, as `/flow <name> <input>` takes them.)
@@ -1745,7 +1768,7 @@ impl App {
                     self.flows
                         .iter()
                         .filter(|(name, _)| name.starts_with(partial))
-                        .map(|(name, about)| (format!("/flow {name}"), format!("{:<26}flow: {about}", "<input>"))),
+                        .map(|(name, about)| (format!("/flow {name}"), format!("flow: {about}"))),
                 );
             }
             return all;
@@ -2014,7 +2037,7 @@ impl App {
         let typed = self.editor.text().trim().to_string();
         let exact = slash::COMMANDS.iter().any(|c| c.name == typed)
             || self.flows.iter().any(|(name, _)| typed.strip_prefix('/') == Some(name.as_str()));
-        if self.popup_open() && !exact {
+        if self.popup_open() && (!exact || self.popup.unwrap_or_default() != 0) {
             self.complete();
             return Ok(());
         }
@@ -2084,7 +2107,7 @@ impl App {
             if id == self.main || self.agents.info(id).is_some() {
                 return self.switch(id);
             }
-            self.warn("Unknown agent");
+            self.warn("Unknown agent · use /agents");
             return Ok(());
         }
         if self.view == self.main && text.trim() == "/flow" && !self.waits.is_empty() {
@@ -2133,7 +2156,7 @@ impl App {
             None => Command::Start { task: text.trim().to_string() },
             Some(Parsed::Core(c)) => c,
             Some(Parsed::Help) => return self.print(&super::help_lines()),
-            Some(Parsed::Agents) => return self.print(&self.agent_list()),
+            Some(Parsed::Agents) => return self.open_tasks(),
             Some(Parsed::Update) => return self.update(),
             Some(Parsed::LayoutSwitch(on)) => {
                 let on = on.unwrap_or(!self.layout_switch);
@@ -2203,17 +2226,15 @@ impl App {
         Ok(())
     }
 
-    fn agent_list(&self) -> Vec<Line> {
-        let infos = self.agents.list();
-        let listed = tray::listed(infos, self.main);
-        if listed.is_empty() {
-            return vec![Line::styled("  No agents. Start one with /bg <task>.", style::dim()), Line::default()];
+    fn open_tasks(&mut self) -> Result<()> {
+        let tasks = tray::choices(self.agents.list(), self.main);
+        if tasks.is_empty() {
+            return self
+                .print(&[Line::styled("  No agents. Start one with /bg <task>.", style::dim()), Line::default()]);
         }
-        let mut lines = vec![Line::styled("Agents", style::bold())];
-        let columns = terminal::size().map_or(80, |(w, _)| usize::from(w)).saturating_sub(3);
-        lines.extend(tray::rows(infos, self.main, self.view, None, self.tick, columns));
-        lines.push(Line::default());
-        lines
+        self.help = false;
+        self.tray_focus = Some(usize::from(self.view == self.main && tasks.len() > 1));
+        Ok(())
     }
 
     /// Asks, on a thread of its own, whether a newer kleene is out: said when it is.

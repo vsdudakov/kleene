@@ -458,7 +458,20 @@ fn input_box(v: &View<'_>, width: usize) -> (Vec<Line>, (usize, usize), Vec<Inpu
     }
     let border = if shell { style::warning() } else { style::accent() };
     let mut rows = boxes::boxed(content, Some(width), style::fg(border));
-    if (v.listening || v.voice.is_some())
+    if !v.listening
+        && v.voice.is_none()
+        && !v.model.is_empty()
+        && width >= 24
+        && let Some(last) = rows.last_mut()
+    {
+        let label = " Voice off · Ctrl+F ";
+        let dash = last.width().saturating_sub(crate::text::width(label) + 3);
+        *last = Line::new(vec![
+            span(format!("╰{}", "─".repeat(dash)), style::fg(border)),
+            span(label, style::dim()),
+            span("─╯", style::fg(border)),
+        ]);
+    } else if (v.listening || v.voice.is_some())
         && let Some(last) = rows.last_mut()
     {
         // (The circle sits in the bottom border, at the right: still while the voice waits for its word, blinking
@@ -510,26 +523,39 @@ fn footer(v: &View<'_>, width: usize) -> Vec<Line> {
         let selected = v.popup % v.suggestions.len();
         let count = usize::from(v.height.saturating_sub(6)).clamp(1, 8);
         let first = selected.saturating_sub(count - 1);
-        let width = v.suggestions.iter().map(|(s, _)| crate::text::width(s)).max().unwrap_or(0).min(40) + 2;
-        return v
-            .suggestions
-            .iter()
-            .enumerate()
-            .skip(first)
-            .take(count)
+        let visible = v.suggestions.iter().enumerate().skip(first).take(count);
+        let column = visible.clone().map(|(_, (s, _))| crate::text::width(s)).max().unwrap_or(0).min(width / 3);
+        let mut rows: Vec<_> = visible
             .map(|(i, (insert, about))| {
-                let chosen = i == v.popup % v.suggestions.len();
-                let tone = if chosen { style::fg(style::accent_soft()) } else { style::dim() };
-                let pad = width.saturating_sub(crate::text::width(insert));
-                Line::new(vec![span(format!("  {insert}{}", " ".repeat(pad)), tone), span(about.clone(), style::dim())])
+                let (pointer, tone) =
+                    if i == selected { ("❯ ", style::fg(style::accent_soft())) } else { ("  ", style::dim()) };
+                let pad = column.saturating_sub(crate::text::width(insert)) + 2;
+                Line::new(vec![
+                    span(format!("{pointer}{insert}{}", " ".repeat(pad)), tone),
+                    span(about.clone(), style::dim()),
+                ])
+                .truncated(width)
             })
             .collect();
+        let name = &v.suggestions[selected].0;
+        if name.starts_with('/') {
+            let args = super::slash::COMMANDS.iter().find(|c| c.name == name).map_or("", |c| c.args);
+            let hint = if args.is_empty() {
+                "  ↑↓ select · Tab complete · Esc close".to_string()
+            } else {
+                format!("  {name} {args}")
+            };
+            rows.push(Line::styled(hint, style::dim()).truncated(width));
+        }
+        return rows;
     }
     if v.help {
-        let mut lines = columns(SHORTCUTS, width);
-        lines.push(Line::styled("  /help for all of them · ? or esc to close", style::dim()).truncated(width));
+        let mut lines = columns(&SHORTCUTS[..5], width);
+        lines.truncate(usize::from(v.height.saturating_sub(4)));
+        lines.push(Line::styled("  Esc close · /help for all shortcuts", style::dim()).truncated(width));
         return lines;
     }
+
     let agents = match v.agents {
         0 => String::new(),
         1 => "1 agent · ↓ to manage · ".into(),
@@ -546,6 +572,9 @@ fn footer(v: &View<'_>, width: usize) -> Vec<Line> {
         Some(chosen) => format!("{} → {}", v.model, chosen.split_once(':').map_or(chosen, |(_, m)| m)),
         None => v.model.to_string(),
     };
+    if v.flash.is_some() && left_of(v, false).width() + crate::text::width(&name) + 8 >= width {
+        return vec![left_of(v, false).truncated(width)];
+    }
     let model = match (name.is_empty(), effort.is_empty()) {
         (true, _) => String::new(),
         (false, true) => format!("model {name} "),
@@ -562,12 +591,12 @@ fn footer(v: &View<'_>, width: usize) -> Vec<Line> {
         }
     }
     let plan = (!v.plan.is_empty()).then(|| right_row(&format!("{} ", v.plan)));
-    // (The short left, `⏵⏵ auto mode on`, keeps it one line where the long one would not: `beside` takes it.)
+    // (The short left, `▶ auto mode on`, keeps it one line where the long one would not: `beside` takes it.)
     if left_of(v, true).width() + crate::text::width(&whole) < width || v.model.is_empty() {
         return std::iter::once(beside(v, &whole, width)).chain(plan).collect();
     }
     let model = format!("model {name} ");
-    let under = format!("{agents}{effort}");
+    let under = format!("{agents}{effort}").trim_end_matches(" · ").to_string();
     [beside(v, &model, width), right_row(&under)].into_iter().chain(plan).collect()
 }
 
@@ -591,11 +620,11 @@ fn left_of(v: &View<'_>, short: bool) -> Line {
     match (v.flash, v.mode) {
         (Some(f), _) if v.flash_warning => Line::styled(format!("  {f}"), style::fg(style::warning())),
         (Some(f), _) => Line::styled(format!("  {f}"), style::plain()),
-        (None, Mode::Manual) => line("⏸ manual mode on", style::fg(style::accent_soft())),
+        (None, Mode::Manual) => line("? manual mode on", style::fg(style::accent_soft())),
         (None, Mode::AcceptEdits) => line("⏵⏵ accept edits on", style::fg(style::accent_soft())),
-        (None, Mode::Plan) => line("⏸ plan mode on", style::fg(style::success())),
+        (None, Mode::Plan) => line("≡ plan mode on", style::fg(style::success())),
         // (The mode kleene is in unless the person says otherwise: nothing to warn of.)
-        (None, Mode::Auto) => line("⏵⏵ auto mode on", style::dim()),
+        (None, Mode::Auto) => line("▶ auto mode on", style::dim()),
     }
 }
 
@@ -606,19 +635,19 @@ fn mode_line(text: &str, tone: crossterm::style::ContentStyle) -> Line {
 /// What is needed every day: shown for `?`, in as many columns as the width has room for.
 pub const SHORTCUTS: &[&str] = &[
     "/ for commands",
-    "! for a shell command",
     "shift+tab to cycle modes",
+    "↓ for the agents",
+    "ctrl+f: voice on or off",
+    "esc to interrupt",
+    "! for a shell command",
     "\\⏎ or shift+⏎ for a new line",
     "↑ for history",
     "ctrl+r to search history",
     "⏎ to send a clarification",
-    "esc to interrupt",
     "esc esc to clear or rewind",
     "click or ctrl+o opens a result",
     "ctrl+q for the task list",
-    "ctrl+f: voice on or off",
     "alt+p to choose the model",
-    "↓ for the agents",
     "ctrl+b: command to background",
     "ctrl+c to interrupt or exit",
     "ctrl+d to exit",
@@ -918,8 +947,8 @@ mod tests {
         // (Each column begins where the one above it does.)
         let texts: Vec<String> = columns(SHORTCUTS, 110).iter().map(Line::text).collect();
         let before = |text: &str, item: &str| crate::text::width(&text[..text.find(item).unwrap()]);
-        assert_eq!(before(&texts[0], "! for"), before(&texts[1], "↑ for"), "{texts:?}");
-        assert_eq!(before(&texts[0], "shift+tab"), before(&texts[4], "ctrl+b"), "{texts:?}");
+        assert_eq!(before(&texts[0], "shift+tab"), before(&texts[1], "esc to"), "{texts:?}");
+        assert_eq!(before(&texts[0], "↓ for"), before(&texts[4], "ctrl+b"), "{texts:?}");
     }
 
     #[test]
@@ -1005,12 +1034,27 @@ mod tests {
     }
 
     #[test]
+    fn compact_help_and_selected_usage_fit_a_split_terminal() {
+        let editor = Editor::default();
+        let mut v = View { width: 46, height: 14, help: true, model: "claude", ..view(&editor) };
+        let lines = frame(&v).rows.iter().map(Line::text).collect::<Vec<_>>();
+        assert!(lines.iter().any(|s| s.contains("Voice off · Ctrl+F")));
+        assert!(lines.last().unwrap().contains("Esc close"));
+        v.help = false;
+        v.suggestions = super::super::slash::suggestions("/");
+        v.popup = 1;
+        let lines = frame(&v).rows.iter().map(Line::text).collect::<Vec<_>>();
+        assert!(lines.iter().any(|s| s.starts_with("❯ /review") && s.contains("review changes")));
+        assert!(lines.last().unwrap().contains("/review [description | PR | --base ref]"));
+    }
+
+    #[test]
     fn typing_a_slash_lists_the_commands() {
         let mut editor = Editor::default();
         editor.insert("/e");
         let v = View { suggestions: super::super::slash::suggestions("/e"), ..view(&editor) };
         let texts: Vec<String> = frame(&v).rows.iter().map(Line::text).collect();
-        assert!(texts[3].trim_start().starts_with("/effort"));
+        assert!(texts[3].starts_with("❯ /effort"));
         assert!(texts[4].trim_start().starts_with("/exit"));
     }
 }

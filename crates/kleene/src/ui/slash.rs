@@ -12,20 +12,12 @@ pub struct Slash {
 
 pub const COMMANDS: &[Slash] = &[
     Slash { name: "/fix", args: "[task]", about: "run the check and fix what fails" },
-    Slash {
-        name: "/review",
-        args: "[description | PR | --base ref]",
-        about: "review the changes, a pull request or code",
-    },
-    Slash {
-        name: "/bg",
-        args: "<task>",
-        about: "start an agent in the background (or just ask: \"run an agent to …\")",
-    },
-    Slash { name: "/retry", args: "", about: "edit the previous task before retrying" },
-    Slash { name: "/agent", args: "<id>", about: "open a task or its saved draft · 0 for main" },
-    Slash { name: "/agents", args: "", about: "list the agents" },
-    Slash { name: "/flow", args: "[name input]", about: "list your flows, or run one (only you run a flow)" },
+    Slash { name: "/review", args: "[description | PR | --base ref]", about: "review changes, a PR or code" },
+    Slash { name: "/bg", args: "<task>", about: "start a background task" },
+    Slash { name: "/retry", args: "", about: "edit and retry the last task" },
+    Slash { name: "/agents", args: "", about: "choose a task to open" },
+    Slash { name: "/agent", args: "[id]", about: "open a task · 0 for main" },
+    Slash { name: "/flow", args: "[name input]", about: "list or run your flows" },
     Slash { name: "/clear", args: "", about: "start a new conversation" },
     Slash { name: "/resume", args: "[id]", about: "list kept conversations, or continue one" },
     Slash { name: "/rewind", args: "[n] [code|chat]", about: "go back to before a turn (esc esc lists them)" },
@@ -81,9 +73,9 @@ pub enum Parsed {
     Voice(Option<bool>),
 }
 
-/// The commands as suggestions: (name, args and about).
+/// The commands as suggestions: name and description.
 pub fn suggestions(typed: &str) -> Vec<(String, String)> {
-    matching(typed).iter().map(|c| (c.name.to_string(), format!("{:<26}{}", c.args, c.about))).collect()
+    matching(typed).iter().map(|c| (c.name.to_string(), c.about.to_string())).collect()
 }
 
 /// The commands whose name starts with what is typed so far.
@@ -92,7 +84,9 @@ pub fn matching(typed: &str) -> Vec<&'static Slash> {
     if !word.starts_with('/') || typed.contains(' ') {
         return Vec::new();
     }
-    COMMANDS.iter().filter(|c| c.name.starts_with(word)).collect()
+    let mut matches: Vec<_> = COMMANDS.iter().filter(|c| c.name.starts_with(word)).collect();
+    matches.sort_by_key(|c| c.name != word);
+    matches
 }
 
 /// A typed line as a command; `None` when it is a message.
@@ -118,7 +112,8 @@ pub fn parse(text: &str) -> Option<Parsed> {
         "/review" => start(format!("Review this: {rest}")),
         "/bg" if rest.is_empty() => Parsed::Usage("Usage: /bg <task>".into()),
         "/bg" => Parsed::Background(rest.into()),
-        "/agent" => Parsed::Usage("Usage: /agent <id>".into()),
+        "/agent" if rest.is_empty() => Parsed::Agents,
+        "/agent" => Parsed::Usage("Use /agents to choose a task.".into()),
         "/agents" => Parsed::Agents,
         "/flow" => Parsed::Core(Command::Flow { args: rest.into() }),
         "/resume" if rest.is_empty() => Parsed::Core(Command::ListSessions),

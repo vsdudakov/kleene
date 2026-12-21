@@ -261,7 +261,7 @@ fn header(config: &Setup, inline: bool, tip: bool) -> Vec<Line> {
     let mut lines = if inline || columns < 40 { title_box(config, columns) } else { icon_box(config, columns) };
     lines.extend([
         Line::default(),
-        Line::styled("  /help for commands · ? for shortcuts · shift+tab to change mode", style::dim()),
+        Line::styled("  Type a task · / commands · ? shortcuts", style::dim()),
         Line::default(),
     ]);
     if tip {
@@ -337,10 +337,11 @@ fn title_box(config: &Setup, columns: usize) -> Vec<Line> {
 /// The logo with the name and the directory beside it. (No model: the header stays in the scrollback as it was
 /// printed, and a model changed by `/model` is the footer's.)
 fn icon_box(config: &Setup, columns: usize) -> Vec<Line> {
-    let room = columns.saturating_sub(21).max(10);
+    let project = config.root.file_name().map_or(config.root.as_path(), Path::new);
+    let room = columns.saturating_sub(21).clamp(10, 22);
     let texts = [
         (format!("kleene {}", crate::update::current()), style::bold()),
-        (short_path(&config.root, room), style::dim()),
+        (short_path(project, room), style::dim()),
         (String::new(), style::dim()),
     ];
     let rows = crate::theme::LOGO
