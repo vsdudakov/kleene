@@ -30,8 +30,14 @@ pub const PROTOCOL: &str = "2025-06-18";
 /// The tools of `servers`; a server that cannot be started is named in the errors, and its tools are left out.
 pub fn connect(servers: &[Server], root: &Path) -> (Vec<McpTool>, Vec<String>) {
     let (mut tools, mut errors) = (Vec::new(), Vec::new());
-    for server in servers {
-        match tools_of(server, root) {
+    // (Each server is started on a thread of its own: the wait is the slowest server's, not the sum. The order of
+    // the tools is the servers' order.)
+    let found: Vec<_> = std::thread::scope(|scope| {
+        let started: Vec<_> = servers.iter().map(|server| scope.spawn(move || tools_of(server, root))).collect();
+        started.into_iter().map(|thread| thread.join().unwrap_or_else(|_| Err("its thread panicked".into()))).collect()
+    });
+    for (server, found) in servers.iter().zip(found) {
+        match found {
             Ok(found) => tools.extend(found),
             Err(e) => errors.push(format!("{}: {e}", server.name)),
         }
@@ -590,6 +596,32 @@ for line in sys.stdin:
         assert_eq!(effect(json!({"name": "dm", "_meta": {"kleene/publication": true}})), Effect::Publish);
         assert_eq!(effect(json!({"name": "fetch", "annotations": {"openWorldHint": true}})), Effect::Execute);
         assert_eq!(effect(json!({"name": "read", "annotations": {"readOnlyHint": true}})), Effect::Observe);
+    }
+
+    #[test]
+    fn servers_start_together_and_tools_keep_configuration_order() {
+        let tmp = tempfile::tempdir().unwrap();
+        let server = |name: &str, setup: &str| Server {
+            name: name.into(),
+            command: "python3".into(),
+            args: vec!["-c".into(), format!("import os, sys, time\n{setup}\n{STUB}")],
+            ..Server::default()
+        };
+        let first = server(
+            "first",
+            r#"
+deadline = time.monotonic() + 5
+while not os.path.exists("ready"):
+    if time.monotonic() >= deadline: sys.exit(1)
+    time.sleep(0.01)"#,
+        );
+        let second = server("second", "open('ready', 'w').close()");
+        let (tools, errors) = connect(&[first, second], tmp.path());
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(
+            tools.iter().map(|t| t.spec().name.clone()).collect::<Vec<_>>(),
+            ["first__ticket", "second__ticket"]
+        );
     }
 
     #[test]

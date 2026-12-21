@@ -215,17 +215,27 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(agents: Agents, live: Live, mode: Mode, effort: Effort, root: std::path::PathBuf) -> App {
+    pub fn new(setup: kleene_core::chat::Setup, live: Live) -> App {
         let main = MAIN_ID;
+        let (mode, effort, root) = (setup.mode, setup.effort, setup.root.clone());
         let named_agents = kleene_core::subagents::load(&crate::settings::agent_dirs(&root))
             .into_iter()
             .map(|a| (a.name, a.description))
             .collect();
-        let flows = kleene_core::flows::load(&crate::settings::flow_dirs(&root))
-            .0
-            .into_iter()
-            .map(|f| (f.name, f.description))
-            .collect();
+        let flows = kleene_core::flows::load(&setup.flow_dirs).0;
+        // Only a new FlowWaits event may focus the input. Saved runs wait for /flow.
+        let mut waits = Vec::new();
+        if let Some(dir) = &setup.sessions_dir {
+            for run in kleene_core::flows::waiting(&dir.join("flows")) {
+                if let Some(flow) = flows.iter().find(|f| f.name == run.flow)
+                    && let Some(state) = flow.states.get(&run.at)
+                    && let Event::FlowWaits { run, revision, input, flow, state, words } = run.prompt(flow, state)
+                {
+                    waits.push(WaitingFlow { run, revision, input, flow, state, words });
+                }
+            }
+        }
+        let flows = flows.into_iter().map(|f| (f.name, f.description)).collect();
         // (A skill the person may type is a command, and wins over a command of the same name, as in Claude Code.)
         let mut custom: Vec<crate::commands::CustomCommand> =
             kleene_core::skills::load(&crate::settings::skill_dirs(&root))
@@ -244,12 +254,12 @@ impl App {
             }
         }
         App {
-            waits: Vec::new(),
+            waits,
             flow_focus: None,
             step: None,
             step_agents: Vec::new(),
             receipt: 0,
-            agents,
+            agents: Agents::new(setup),
             ui: HashMap::new(),
             main,
             view: main,
@@ -2882,7 +2892,7 @@ mod tests {
     }
 
     #[test]
-    fn flow_resumes_from_an_ordinary_reply_after_restart() {
+    fn chat_starts_unfocused_and_flow_resumes_after_explicit_selection() {
         fn settle(a: &mut App) {
             let start = Instant::now();
             loop {
@@ -2920,6 +2930,19 @@ on={approve="done",cancel="done"}
         let mut b = app(tmp.path());
         settle(&mut b);
         assert_eq!(b.waits.len(), 1);
+        assert!(b.flow_focus.is_none());
+        b.editor.insert("ordinary chat message");
+        b.on_enter().unwrap();
+        assert!(b.editor.is_empty());
+        assert!(b.here().busy.is_some());
+        b.agents.shutdown();
+        drop(b);
+        let mut b = app(tmp.path());
+        assert_eq!(b.waits[0].state, "clarify");
+        b.editor.insert("/flow");
+        b.on_enter().unwrap();
+        settle(&mut b);
+        assert_eq!(b.flow_focus, Some(0));
         b.editor.insert("1 файл и токены тоже");
         b.on_enter().unwrap();
         settle(&mut b);
@@ -3037,7 +3060,7 @@ on={approve="done",cancel="done"}
             max_turns: None,
             max_budget_usd: None,
         };
-        App::new(Agents::new(setup), Live::inline(), Mode::Manual, Effort::Medium, root.into())
+        App::new(setup, Live::inline())
     }
 
     fn typed(text: &str, display: &str) -> Queued {

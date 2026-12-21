@@ -26,6 +26,7 @@ const DONT_SEND: [&str; 4] = ["don t send", "dont send", "не отправля�
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ending {
+    Start,
     Send,
     Drop,
 }
@@ -128,7 +129,7 @@ impl Keyword {
     /// What `said`, the whole of it, asks of the request: the word that sends it, or the one that drops it.
     pub fn alone(&self, said: &str) -> Option<Ending> {
         if known(&self.stop, said) {
-            return Some(Ending::Send);
+            return Some(Ending::Start);
         }
         known(&self.cancel, said).then_some(Ending::Drop)
     }
@@ -314,12 +315,12 @@ mod tests {
     fn a_request_is_sent_by_start_and_dropped_by_cancel_said_as_a_sentence_of_their_own() {
         let word = Keyword::new(None).0;
         for (said, at, asks) in [
-            ("Поправь футер. Старт.", "Поправь футер.".len(), Ending::Send),
-            ("Fix the footer. Start", "Fix the footer.".len(), Ending::Send),
-            ("Run the tests! start.", "Run the tests!".len(), Ending::Send),
+            ("Поправь футер. Старт.", "Поправь футер.".len(), Ending::Start),
+            ("Fix the footer. Start", "Fix the footer.".len(), Ending::Start),
+            ("Run the tests! start.", "Run the tests!".len(), Ending::Start),
             ("Поправь футер. Отмена.", "Поправь футер.".len(), Ending::Drop),
             ("Fix the footer. Cancel!", "Fix the footer.".len(), Ending::Drop),
-            ("Поправь футер, клини, старт", "Поправь футер, ".len(), Ending::Send),
+            ("Поправь футер, клини, старт", "Поправь футер, ".len(), Ending::Start),
         ] {
             assert_eq!(word.ending(said), Some((at, asks)), "{said}");
         }
@@ -329,7 +330,7 @@ mod tests {
             assert_eq!(word.ending(other), None, "{other}");
         }
         for (alone, asks) in
-            [("Старт.", Ending::Send), ("start", Ending::Send), ("Отмена", Ending::Drop), ("Cancel.", Ending::Drop)]
+            [("Старт.", Ending::Start), ("start", Ending::Start), ("Отмена", Ending::Drop), ("Cancel.", Ending::Drop)]
         {
             assert_eq!(word.alone(alone), Some(asks), "{alone}");
         }
@@ -344,12 +345,12 @@ mod tests {
     fn the_person_s_own_words_send_and_drop_a_request() {
         let (word, wrong) = Keyword::new(None).0.ended_by(Some("поехали, go"), Some("забудь"));
         assert_eq!(wrong, None);
-        assert_eq!(word.alone("Поехали!"), Some(Ending::Send));
+        assert_eq!(word.alone("Поехали!"), Some(Ending::Start));
         assert_eq!(word.alone("забудь"), Some(Ending::Drop));
         assert_eq!(word.alone("старт"), None);
         let (word, wrong) = Keyword::new(None).0.ended_by(Some("клини"), None);
         assert!(wrong.unwrap().contains("not the first word"));
-        assert_eq!(word.alone("старт"), Some(Ending::Send));
+        assert_eq!(word.alone("старт"), Some(Ending::Start));
         let (word, wrong) = Keyword::new(None).0.ended_by(Some("всё"), Some("всё"));
         assert!(wrong.unwrap().contains("one word"));
         assert_eq!(word.alone("отмена"), Some(Ending::Drop));

@@ -198,17 +198,6 @@ pub struct Agents {
 impl Agents {
     pub fn new(setup: Setup) -> Agents {
         let root = setup.root.clone();
-        let mut pending = Vec::new();
-        if let Some(dir) = &setup.sessions_dir {
-            let flows = kleene_core::flows::load(&setup.flow_dirs).0;
-            for run in kleene_core::flows::waiting(&dir.join("flows")) {
-                if let Some(flow) = flows.iter().find(|f| f.name == run.flow)
-                    && let Some(state) = flow.states.get(&run.at)
-                {
-                    pending.push(run.prompt(flow, state));
-                }
-            }
-        }
         let main = AgentInfo::new(MAIN_ID, "main".into(), None);
         Agents {
             handle: session::spawn(setup),
@@ -217,7 +206,7 @@ impl Agents {
             transcripts: HashMap::new(),
             root,
             shell: Vec::new(),
-            pending,
+            pending: Vec::new(),
             shell_done: mpsc::channel(),
             shell_stop: kleene_core::Interrupt::default(),
             shell_running: 0,

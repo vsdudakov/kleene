@@ -20,11 +20,13 @@ static SPLIT: std::sync::LazyLock<Re> = std::sync::LazyLock::new(|| {
 
 /// `stressOf`: the number of the vowel a known word is stressed on (the person's rules: [`Rules`]). A rule with a
 /// space in it is of two words, the one `before` (empty: none, or a mark between them) and this one («на ходу»).
-fn stress_of(before: &str, word: &str) -> Option<usize> {
-    let low = |s: &str| s.to_lowercase().replace('ё', "е");
-    let one = low(word);
-    let two = format!("{} {one}", low(before));
-    rules().stress.iter().find(|rule| rule.word.test(if rule.two { &two } else { &one })).map(|rule| rule.vowel)
+impl Rules {
+    fn stress_of(&self, before: &str, word: &str) -> Option<usize> {
+        let low = |s: &str| s.to_lowercase().replace('ё', "е");
+        let one = low(word);
+        let two = format!("{} {one}", low(before));
+        self.stress.iter().find(|rule| rule.word.test(if rule.two { &two } else { &one })).map(|rule| rule.vowel)
+    }
 }
 
 /// `compound`: the two words of a compound («бэкофис», «вебразработка»: each is said as itself, and no gap
@@ -132,7 +134,7 @@ fn in_place(text: &str, said: &str) -> Option<String> {
         let Some(m) = WORD_IN_MARKS.find(w) else { continue };
         let word = m.group(1);
         let before = n.checked_sub(1).and_then(|n| LAST_WORD.find(words[n]));
-        let Some(vowel) = stress_of(before.as_ref().map_or("", Caps::whole), word) else { continue };
+        let Some(vowel) = rules().stress_of(before.as_ref().map_or("", Caps::whole), word) else { continue };
         let Some(sounds) = SOUNDS.find(&parts[i]) else { continue };
         let right = restress(word, sounds.whole(), vowel);
         let (from, to) = (sounds.start(), sounds.end());
@@ -233,7 +235,7 @@ pub fn russian(text: &str, say: &mut dyn Say) -> String {
 /// The vowel a word found in a text is stressed on, the word before it known.
 fn stress_at(m: &Caps) -> Option<usize> {
     let before = WORD_BEFORE.find(m.before());
-    stress_of(before.as_ref().map_or("", |b| b.group(1)), m.whole())
+    rules().stress_of(before.as_ref().map_or("", |b| b.group(1)), m.whole())
 }
 
 /// A phrase with `hits` of it said apart; what is between them has its stresses put right where `mend` is.
@@ -446,6 +448,14 @@ impl Rules {
 
 /// The rules as this program carries them (`voices/speech.toml`).
 pub const TEMPLATE: &str = include_str!("../../../../voices/speech.toml");
+
+#[test]
+fn template_stress_depends_on_the_preceding_word() {
+    let rules = Rules::template();
+    assert_eq!(rules.stress_of("", "края"), Some(1));
+    assert_eq!(rules.stress_of("до", "края"), Some(0));
+    assert_eq!(rules.stress_of("", "переразмечу"), Some(3));
+}
 
 static RULES: std::sync::RwLock<Option<std::sync::Arc<Rules>>> = std::sync::RwLock::new(None);
 

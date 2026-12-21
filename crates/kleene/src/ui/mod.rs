@@ -17,7 +17,6 @@ mod plan;
 mod slash;
 mod tray;
 
-use self::core::Agents;
 use crate::text::{Line, style};
 use anyhow::Result;
 use app::App;
@@ -49,13 +48,12 @@ pub fn run(
     for said in moved.iter().rev() {
         header.insert(at, Line::styled(format!("  {said}"), style::dim()));
     }
-    let (mode, effort, root) = (setup.mode, setup.effort, setup.root.clone());
+    let root = setup.root.clone();
     let (model, base_url, key) = (setup.model.clone(), setup.base_url.clone(), setup.api_key.clone());
     let settings_files = setup.settings_files.clone();
-    let agents = Agents::new(setup);
     let _terminal = Terminal::enter(!inline)?;
     let live = if inline { Live::inline() } else { Live::screen()? };
-    let mut app = App::new(agents, live, mode, effort, root.clone());
+    let mut app = App::new(setup, live);
     app.print(&header)?;
     app.header = header;
     if tip {

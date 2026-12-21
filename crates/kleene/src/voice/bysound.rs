@@ -186,7 +186,10 @@ impl Sounds {
         let written = if word.begins(text) == Some(text.len()) {
             Some(Which::Start)
         } else {
-            word.alone(text).map(|ending| if ending == Ending::Send { Which::Stop } else { Which::Cancel })
+            word.alone(text).map(|ending| match ending {
+                Ending::Start | Ending::Send => Which::Stop,
+                Ending::Drop => Which::Cancel,
+            })
         };
         if let Some(which) = written {
             if learn {
