@@ -2,6 +2,10 @@
 
 What changed for someone who uses kleene. Versions follow [semantic versioning](https://semver.org/).
 
+## 1.0.41
+
+- **Start and stop voice dictation.** Say “start” to begin, “stop” to send, or “cancel” to discard. The Russian commands are «старт», «стоп» and «отмена».
+
 ## 1.0.40
 
 - **Voice confirms “Start”.** Hear a short acknowledgement in Russian or English when a request is sent. Updated Russian stress for «края́» and «переразме́чу».

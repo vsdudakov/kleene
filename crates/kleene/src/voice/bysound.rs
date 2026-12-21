@@ -289,7 +289,7 @@ mod tests {
 
     #[test]
     fn what_is_written_right_is_learnt_and_what_only_sounds_right_is_given_as_the_word() {
-        let word = Keyword::new(None).0;
+        let word = super::super::keywords::legacy_test_keywords();
         let mut sounds = Sounds::new();
         for off in [0.05, 0.10, 0.15] {
             assert_eq!(sounds.settle(&word, "ru", "Старт.", &saying(0, 6, off), true), ("Старт.".to_string(), None));
@@ -367,7 +367,7 @@ mod tests {
             "cancel" => Some(Which::Cancel),
             _ => None,
         };
-        let word = Keyword::new(None).0;
+        let word = super::super::keywords::legacy_test_keywords();
         for lang in ["en", "ru"] {
             let words = [word.written(lang), word.stop(lang), word.cancel(lang)];
             let of_lang: Vec<usize> = (0..items.len()).filter(|at| items[*at]["lang"] == lang).collect();

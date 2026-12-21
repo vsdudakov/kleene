@@ -1165,7 +1165,7 @@ mod tests {
     }
 
     fn talk(lang: &'static str) -> Talk {
-        Talk::new(None, lang, Keyword::new(None).0)
+        Talk::new(None, lang, super::super::keywords::legacy_test_keywords())
     }
 
     /// Says `text` between the two words.

@@ -1,8 +1,5 @@
-//! The three words of a dictation: the one it begins with ("kleene"), the one that sends it ("start") and the one
-//! that drops it ("cancel"). Nothing is listened to before the first, and nothing is sent before the second, however
-//! long the speaker thinks. The second and the third count where they are a sentence of their own at the end of what
-//! is said, or said alone after a pause: "press start" inside a request is the request's. (The first word said again
-//! with "send" or "don't send" right after it does the same, as before.)
+//! Say "start" to begin dictation, "stop" to send it and "cancel" to drop it.
+//! A single-word command also works as the final word of the dictation.
 //!
 //! The recognition writes a word as it likes («Kleene» is «Клини», «Клине» or "Clean"), so each is known in several
 //! spellings, and a longer one by its sounds too.
@@ -10,13 +7,10 @@
 use super::talk::{plain, reserved};
 use super::terms::{apart, small, sounds};
 
-/// "kleene" and «клини», and how the recognition writes them.
-const START: &str = "kleene, клини, клине, клин, клиня, клині, клін, клейни, клейн, клинни, клени, клинь, клиний, \
-                     клинэ, кляйн, кляйни, клайн, глини, clean, kleen, klini, kleeny, kleenie, cleanie, cleany, \
-                     cleen, clini, klene, kleine, klein, kline, cleene, kleen e, clee nee";
+const START: &str = "start, старт";
+const KLEENE: &str = "kleene, клини, клине, клин, клиня, клині, клін, клейни, клейн, клинни, клени, клинь, клиний, клинэ, кляйн, кляйни, клайн, глини, clean, kleen, klini, kleeny, kleenie, cleanie, cleany, cleen, clini, klene, kleine, klein, kline, cleene, kleen e, clee nee";
 /// What sends the request and what drops it, said as a sentence of their own, and how the recognition writes them.
-const STOP: &str = "start, старт, стартуй, стард, старт давай, startt, star, starts, стар, старть, с тарт, штарт, \
-                    эстарт, стартс";
+const STOP: &str = "stop, стоп";
 const CANCEL: &str = "cancel, отмена, отмени, отменить, отмена запроса, отбой, кансел, кэнсел, кенсел, cancell, \
                       cansel, cancel it, cancel that, cadle, cadzel, cabsol, padsel, cansol, отменя, атмена, от мена, \
                       отменна, отмен";
@@ -170,6 +164,7 @@ impl Keyword {
     pub fn new(given: Option<&str>) -> (Keyword, Option<String>) {
         let kleenes = || Keyword::of(START).expect("kleene's own word has letters");
         // (kleene's own word, given by its name, is known in all its spellings.)
+        let given = given.map(|g| if KLEENE.split(", ").any(|own| own == small(g.trim())) { KLEENE } else { g });
         let given = given.filter(|g| !START.split(", ").any(|own| own == small(g.trim())));
         match given.map(Keyword::of) {
             None => (kleenes(), None),
@@ -194,7 +189,12 @@ impl Keyword {
             let ending = self.asked(&plain(&rest[self.begins(rest)?..]))?;
             Some((word.start, ending))
         });
-        with_the_word.or_else(|| self.last_sentence(text))
+        with_the_word.or_else(|| self.last_sentence(text)).or_else(|| {
+            let last = ranges(text).pop()?;
+            let word = small(&text[last.clone()]);
+            (STOP.split(", ").any(|stop| stop == word) && self.alone(&word) == Some(Ending::Start))
+                .then_some((last.start, Ending::Start))
+        })
     }
 
     fn is(&self, heard: &str) -> bool {
@@ -236,12 +236,17 @@ fn ranges(text: &str) -> Vec<std::ops::Range<usize>> {
 }
 
 #[cfg(test)]
+pub(super) fn legacy_test_keywords() -> Keyword {
+    Keyword::new(Some("kleene")).0.ended_by(Some("start, старт, стард, с тарт"), None).0
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn the_first_word_is_known_as_the_recognition_writes_it_and_only_first() {
-        let word = Keyword::new(None).0;
+        let word = legacy_test_keywords();
         for said in ["Клини, запусти тесты.", "Kleene, Запусти тесты.", "Эй, клини, запусти тесты."]
         {
             let at = word.begins(said).unwrap_or_else(|| panic!("{said}"));
@@ -268,7 +273,7 @@ mod tests {
 
     #[test]
     fn the_word_with_send_right_after_it_ends_what_is_said() {
-        let word = Keyword::new(None).0;
+        let word = legacy_test_keywords();
         for (end, asks) in [
             ("Kleene send.", Ending::Send),
             ("клини, отправь", Ending::Send),
@@ -293,7 +298,7 @@ mod tests {
 
     #[test]
     fn the_word_is_told_to_the_recognition_as_its_language_is_written() {
-        assert_eq!((Keyword::new(None).0.written("ru"), Keyword::new(None).0.written("en")), ("клини", "kleene"));
+        assert_eq!((Keyword::new(None).0.written("ru"), Keyword::new(None).0.written("en")), ("старт", "start"));
         assert_eq!(Keyword::new(Some("jarvis")).0.written("ru"), "jarvis");
     }
 
@@ -304,16 +309,16 @@ mod tests {
         assert!(word.begins("Jarvis, привет").is_some() && word.begins("Клини, привет").is_none());
         assert_eq!(word.ending("Запусти. Джарвис, отправь."), Some(("Запусти. ".len(), Ending::Send)));
         assert!(Keyword::new(Some("Kleene")).0.begins("Клини, привет").is_some(), "kleene's own, named");
-        for given in ["!", "123", "cancel", "да", "send", "отправь", "start", "старт"] {
+        for given in ["!", "123", "cancel", "да", "send", "отправь", "stop", "стоп"] {
             let (word, wrong) = Keyword::new(Some(given));
             assert!(wrong.is_some(), "{given}");
-            assert_eq!(word.shown, "kleene");
+            assert_eq!(word.shown, "start");
         }
     }
 
     #[test]
     fn a_request_is_sent_by_start_and_dropped_by_cancel_said_as_a_sentence_of_their_own() {
-        let word = Keyword::new(None).0;
+        let word = legacy_test_keywords();
         for (said, at, asks) in [
             ("Поправь футер. Старт.", "Поправь футер.".len(), Ending::Start),
             ("Fix the footer. Start", "Fix the footer.".len(), Ending::Start),
@@ -342,15 +347,28 @@ mod tests {
     }
 
     #[test]
+    fn stop_at_the_end_of_fast_dictation_sends_it() {
+        let word = Keyword::new(None).0;
+        for (said, request) in
+            [("Start fix the footer stop", "fix the footer "), ("Старт поправь футер стоп!", "поправь футер ")]
+        {
+            let body = &said[word.begins(said).unwrap()..];
+            assert_eq!(word.ending(body), Some((request.len(), Ending::Start)));
+        }
+        assert_eq!(word.ending("add a stop button"), None);
+        assert_eq!(word.alone("cancel"), Some(Ending::Drop));
+    }
+
+    #[test]
     fn the_person_s_own_words_send_and_drop_a_request() {
         let (word, wrong) = Keyword::new(None).0.ended_by(Some("поехали, go"), Some("забудь"));
         assert_eq!(wrong, None);
         assert_eq!(word.alone("Поехали!"), Some(Ending::Start));
         assert_eq!(word.alone("забудь"), Some(Ending::Drop));
         assert_eq!(word.alone("старт"), None);
-        let (word, wrong) = Keyword::new(None).0.ended_by(Some("клини"), None);
+        let (word, wrong) = Keyword::new(None).0.ended_by(Some("старт"), None);
         assert!(wrong.unwrap().contains("not the first word"));
-        assert_eq!(word.alone("старт"), Some(Ending::Start));
+        assert_eq!(word.alone("стоп"), Some(Ending::Start));
         let (word, wrong) = Keyword::new(None).0.ended_by(Some("всё"), Some("всё"));
         assert!(wrong.unwrap().contains("one word"));
         assert_eq!(word.alone("отмена"), Some(Ending::Drop));
