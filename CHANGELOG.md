@@ -2,6 +2,10 @@
 
 What changed for someone who uses kleene. Versions follow [semantic versioning](https://semver.org/).
 
+## 1.0.42
+
+- **Paused flows belong to their chat.** Reopen the original chat to see and continue its flows, or use `kleene run --resume <session>` in automation. Older project-wide runs can still be continued by run ID.
+
 ## 1.0.41
 
 - **Start and stop voice dictation.** Say “start” to begin, “stop” to send, or “cancel” to discard. The Russian commands are «старт», «стоп» and «отмена».

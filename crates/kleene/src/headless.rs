@@ -69,11 +69,14 @@ fn ends(result: &TurnResult) -> bool {
 
 /// Runs `messages` as turns of one chat, each after the one before ends; the last turn's result. A turn that
 /// failed, was stopped by the person or reached a limit of the run ends the run: nobody would go on after it.
-pub fn run(mut setup: Setup, messages: &[String], json: bool) -> io::Result<TurnResult> {
+pub fn run(mut setup: Setup, messages: &[String], json: bool, resume: Option<&str>) -> io::Result<TurnResult> {
     // (A run with nobody at it: what it asks in its answer is never answered.)
     setup.alone = true;
     let printer = Arc::new(Printer::new(setup.mode, json));
     let mut chat = Chat::new(setup, Arc::clone(&printer) as Arc<dyn Frontend>);
+    if let Some(id) = resume {
+        chat.resume_for_run(id)?;
+    }
     let mut last = None;
     for message in messages {
         // (`/flow …` is the person's: run as they typed it, as in the terminal.)
@@ -108,9 +111,9 @@ pub fn run(mut setup: Setup, messages: &[String], json: bool) -> io::Result<Turn
 /// `{"type":"flow","args":"resume <run> approved"}`, `{"type":"shutdown"}`), so the questions are the program's to
 /// answer. Once its input is closed, what is asked is answered "nobody is here", and the run ends when no turn and
 /// no agent works.
-pub fn talk(mut setup: Setup, messages: &[String]) -> io::Result<TurnResult> {
+pub fn talk(mut setup: Setup, messages: &[String], resume: Option<&str>) -> io::Result<TurnResult> {
     setup.alone = false;
-    let handle = kleene_core::session::spawn(setup);
+    let handle = kleene_core::session::spawn_resuming(setup, resume)?;
     let (commands, (closed, input_closed)) = (handle.commands.clone(), std::sync::mpsc::channel::<()>());
     let out = Arc::new(Mutex::new(()));
     let print = {

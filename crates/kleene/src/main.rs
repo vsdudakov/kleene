@@ -166,6 +166,9 @@ struct Cli {
 enum Action {
     /// One task with no one at the screen: each message a turn, in order
     Run {
+        /// Continue a kept chat by its ID
+        #[arg(long = "resume", value_name = "ID")]
+        resume: Option<String>,
         /// Print every event as a JSON line
         #[arg(long)]
         json: bool,
@@ -371,7 +374,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             }
             Ok(ExitCode::SUCCESS)
         }
-        Some(Action::Run { json, commands, then, max_turns, max_budget_usd, message }) => {
+        Some(Action::Run { json, commands, then, max_turns, max_budget_usd, message, resume }) => {
             if !settings::trusted(&root) {
                 moved.push(format!(
                     "kleene: {} is not a folder you trusted (kleene in it, once, asks); `kleene run` applies its \
@@ -389,9 +392,12 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let (turns, usd) = settings::limits(&root).map_err(anyhow::Error::msg)?;
             (setup.max_turns, setup.max_budget_usd) = (max_turns.or(turns), max_budget_usd.or(usd));
             // (What it did is printed as it goes, its end included.)
-            let result =
-                if commands { headless::talk(setup, &messages) } else { headless::run(setup, &messages, json) }
-                    .context("the run's output could not be written")?;
+            let result = if commands {
+                headless::talk(setup, &messages, resume.as_deref())
+            } else {
+                headless::run(setup, &messages, json, resume.as_deref())
+            }
+            .context("could not complete the run")?;
             Ok(if result.status == Status::Done { ExitCode::SUCCESS } else { ExitCode::FAILURE })
         }
         Some(Action::Art { what, program }) => art_command(&what, &program, &choices),

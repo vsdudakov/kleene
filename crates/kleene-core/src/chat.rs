@@ -331,7 +331,7 @@ impl Chat {
         self.conversation = Conversation::new(&system_prompt(&self.setup, self.memory.as_ref()));
         self.kept = new_session();
         self.past.clear();
-        self.frontend.emit(Event::Kept { id: None });
+        self.frontend.emit(Event::Kept { id: None, resumed: false });
     }
 
     /// The person's messages of this conversation's turns, the first first: what `/rewind` goes back to.
@@ -419,6 +419,19 @@ impl Chat {
 
     /// Continues a kept conversation (`None`: the most recent); false when there is none.
     pub fn resume(&mut self, id: Option<&str>) -> bool {
+        self.restore(id, true)
+    }
+
+    /// Resumes without replaying the conversation to the output of a headless run.
+    pub fn resume_for_run(&mut self, id: &str) -> std::io::Result<()> {
+        if self.restore(Some(id), false) {
+            Ok(())
+        } else {
+            Err(std::io::Error::new(std::io::ErrorKind::NotFound, format!("No conversation is kept here under {id}.")))
+        }
+    }
+
+    fn restore(&mut self, id: Option<&str>, replay: bool) -> bool {
         let Some(dir) = &self.setup.sessions_dir else { return false };
         let id = match id {
             Some(id) => id.to_string(),
@@ -436,9 +449,11 @@ impl Chat {
         });
         self.kept = info;
         self.past.clear();
-        self.frontend.emit(Event::Kept { id: Some(self.kept.id.clone()) });
-        for (user, text) in earlier_words(self.conversation.messages()) {
-            self.frontend.emit(Event::Earlier { user, text });
+        self.frontend.emit(Event::Kept { id: Some(self.kept.id.clone()), resumed: true });
+        if replay {
+            for (user, text) in earlier_words(self.conversation.messages()) {
+                self.frontend.emit(Event::Earlier { user, text });
+            }
         }
         true
     }
@@ -461,8 +476,7 @@ impl Chat {
     pub fn flow(&mut self, args: &str) -> TurnResult {
         let (name, input) = args.trim().split_once(char::is_whitespace).unwrap_or((args.trim(), ""));
         let (flows, wrong) = crate::flows::load(&self.setup.flow_dirs);
-        // (Runs that wait are kept beside the conversations, so that another kleene in the project goes on with them.)
-        let runs = self.setup.sessions_dir.as_ref().map(|dir| dir.join("flows"));
+        let runs = self.setup.sessions_dir.as_ref().map(|dir| sessions::flow_runs(dir, &self.kept.id));
         let waiting = runs.as_deref().map(crate::flows::waiting).unwrap_or_default();
         if name.is_empty() {
             return self.answer_alone(&crate::flows::listing(&flows, &wrong, &waiting), true);
@@ -470,15 +484,21 @@ impl Chat {
         self.new_message();
         let hooks = self.permissions.lock().unwrap_or_else(PoisonError::into_inner).hooks.clone();
         let (root, frontend) = (self.setup.root.clone(), Tagged::new(0, Arc::clone(&self.frontend)));
-        let (frontend, hooks, root, runs) = (&frontend, &hooks, &root, runs.as_deref());
+        let (frontend, hooks, root) = (&frontend, &hooks, &root);
+        let runs = runs.as_deref();
         let said = format!("/flow {name} {}", input.trim());
+        let target = input.split_whitespace().next().unwrap_or_default();
+        let run_id = target.split('@').next().unwrap_or_default();
+        let in_session = waiting.iter().any(|run| run.id == run_id);
+        // Older runs have no session ID. Keep them reachable by their explicit run ID.
+        let legacy = (name == "resume" && !in_session && !run_id.is_empty() && !run_id.contains(['/', '\\', '.']))
+            .then(|| self.setup.sessions_dir.as_ref().map(|dir| dir.join("flows")))
+            .flatten()
+            .filter(|dir| dir.join(format!("{run_id}.json")).is_file());
         if name == "resume"
-            && (input.split_whitespace().next().is_some_and(|s| s.contains('@'))
-                || !flows.iter().any(|f| f.name == name)
-                || waiting
-                    .iter()
-                    .any(|r| Some(r.id.as_str()) == input.split_whitespace().next().and_then(|v| v.split('@').next())))
+            && (target.contains('@') || !flows.iter().any(|f| f.name == name) || in_session || legacy.is_some())
         {
+            let runs = legacy.as_deref().or(runs);
             let heading = "(I went on with a run of my flow that waited. What it did:)";
             return self.run_for_person(&said, "Flow(resume)", heading, |agents, stop| {
                 let around = crate::flows::Around { agents, stop, frontend, hooks, root, runs };
@@ -611,7 +631,7 @@ impl Chat {
         self.kept.messages = self.conversation.messages().len();
         self.kept.summary.clone_from(&self.conversation.summary);
         let said = match sessions::save(dir, &self.kept, self.conversation.messages()) {
-            Ok(()) => Event::Kept { id: Some(self.kept.id.clone()) },
+            Ok(()) => Event::Kept { id: Some(self.kept.id.clone()), resumed: false },
             Err(e) => Event::Note { tone: Tone::Warning, text: format!("The conversation was not kept: {e}") },
         };
         self.frontend.emit(said);
@@ -981,7 +1001,7 @@ mod tests {
 
     impl Frontend for Kept {
         fn emit(&self, event: Event) {
-            if let Event::Kept { id } = event {
+            if let Event::Kept { id, .. } = event {
                 self.0.lock().unwrap().push(id);
             }
         }

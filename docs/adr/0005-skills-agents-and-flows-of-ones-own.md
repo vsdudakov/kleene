@@ -48,10 +48,10 @@ it.
 A program that keeps a team's work can write its process as kleene's flows. Such work waits for days on things
 outside a run: a person's yes, a pull request merged, a ticket closed.
 
-- **A state with no task waits** for a word. The run is kept in `<sessions>/flows/<run>.json` and the flow returns;
-  `/flow resume <run> <word> [what to add]` goes on with it, in any kleene of the project, the person's or a
-  program's (`kleene run`). What is added is the waiting state's report. Going on takes the file by renaming it, so
-  of two at once one goes on.
+- **A state with no task waits** for a word. The run is kept in `<sessions>/flows/<session>/<run>.json` and the
+  flow returns. `/flow resume <run> <word> [what to add]` continues it in the same session, which can be reopened
+  interactively or with `kleene run --resume <session>`. What is added is the waiting state's report. Going on takes
+  the file by renaming it, so of two at once one goes on.
 - `on` at a flow's top holds words every waiting state takes (`closed = "done"`); a waiting state's word may lead
   `back`. The 20 steps count over all of a run's legs.
 - A flow tells its frontend each state (`flow_started`, `flow_step`, `flow_waits`, `flow_ended`), and runs the

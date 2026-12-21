@@ -113,6 +113,8 @@ impl WaitingFlow {
 
 #[allow(clippy::struct_excessive_bools)]
 pub struct App {
+    sessions_dir: Option<std::path::PathBuf>,
+    flow_dirs: Vec<std::path::PathBuf>,
     waits: Vec<WaitingFlow>,
     flow_focus: Option<usize>,
     step: Option<String>,
@@ -223,18 +225,7 @@ impl App {
             .map(|a| (a.name, a.description))
             .collect();
         let flows = kleene_core::flows::load(&setup.flow_dirs).0;
-        // Only a new FlowWaits event may focus the input. Saved runs wait for /flow.
-        let mut waits = Vec::new();
-        if let Some(dir) = &setup.sessions_dir {
-            for run in kleene_core::flows::waiting(&dir.join("flows")) {
-                if let Some(flow) = flows.iter().find(|f| f.name == run.flow)
-                    && let Some(state) = flow.states.get(&run.at)
-                    && let Event::FlowWaits { run, revision, input, flow, state, words } = run.prompt(flow, state)
-                {
-                    waits.push(WaitingFlow { run, revision, input, flow, state, words });
-                }
-            }
-        }
+        let flow_dirs = setup.flow_dirs.clone();
         let flows = flows.into_iter().map(|f| (f.name, f.description)).collect();
         // (A skill the person may type is a command, and wins over a command of the same name, as in Claude Code.)
         let mut custom: Vec<crate::commands::CustomCommand> =
@@ -254,7 +245,9 @@ impl App {
             }
         }
         App {
-            waits,
+            sessions_dir: setup.sessions_dir.clone(),
+            flow_dirs,
+            waits: Vec::new(),
             flow_focus: None,
             step: None,
             step_agents: Vec::new(),
@@ -1287,14 +1280,31 @@ impl App {
             let done = mine.len() - at_work;
             voice.progress((!mine.is_empty()).then(|| voice::talk::agents_progress(done, mine.len(), language)));
         }
-        if id == self.main && matches!(e, Event::Kept { id: None }) {
+        if id == self.main && matches!(e, Event::Kept { id: None, .. }) {
             self.switch(self.main)?;
             self.live.clear_history(&mut self.out)?;
         }
-        if let Event::Kept { id } = e {
+        if id == self.main
+            && let Event::Kept { id, resumed } = e
+        {
+            if *resumed || id.is_none() {
+                self.flow_focus = None;
+                self.waits.clear();
+                if let (Some(dir), Some(id)) = (&self.sessions_dir, id) {
+                    let flows = kleene_core::flows::load(&self.flow_dirs).0;
+                    for run in kleene_core::flows::waiting(&kleene_core::sessions::flow_runs(dir, id)) {
+                        if let Some(flow) = flows.iter().find(|f| f.name == run.flow)
+                            && let Some(state) = flow.states.get(&run.at)
+                            && let Event::FlowWaits { run, revision, input, flow, state, words } =
+                                run.prompt(flow, state)
+                        {
+                            self.waits.push(WaitingFlow { run, revision, input, flow, state, words });
+                        }
+                    }
+                }
+            }
             // (Another conversation, or a new one: the list of the one before is not its own.)
             if id.is_none() || (self.kept.is_some() && self.kept != *id) {
-                self.flow_focus = None;
                 self.ui.entry(self.main).or_default().last_task.clear();
                 self.ui.entry(self.main).or_default().tasks.clear();
                 self.ui.entry(self.main).or_default().progress = None;
@@ -2892,14 +2902,25 @@ mod tests {
     }
 
     #[test]
-    fn chat_starts_unfocused_and_flow_resumes_after_explicit_selection() {
+    fn flow_belongs_to_its_session_and_resumes_after_explicit_selection() {
         fn settle(a: &mut App) {
+            wait_for(a, None);
+        }
+
+        fn wait_for(a: &mut App, note: Option<&str>) {
             let start = Instant::now();
+            let mut switched = note.is_none();
             loop {
                 for (id, e) in a.agents.poll() {
+                    if id == a.main
+                        && let Event::Note { text, .. } = &e
+                        && note.is_some_and(|note| text.starts_with(note))
+                    {
+                        switched = true;
+                    }
                     a.on_core(id, &e).unwrap();
                 }
-                if a.here().busy.is_none() {
+                if switched && a.ui.get(&a.main).is_none_or(|ui| ui.busy.is_none()) {
                     break;
                 }
                 assert!(start.elapsed() < Duration::from_secs(5));
@@ -2925,12 +2946,34 @@ on={approve="done",cancel="done"}
         a.on_enter().unwrap();
         settle(&mut a);
         assert_eq!(a.waits[0].state, "clarify");
+        let session = a.kept.clone().unwrap();
+        let run = a.waits[0].run.clone();
+        let runs_dir = kleene_core::sessions::flow_runs(&tmp.path().join("sessions"), &session);
         a.agents.shutdown();
         drop(a);
         let mut b = app(tmp.path());
         settle(&mut b);
-        assert_eq!(b.waits.len(), 1);
+        assert!(b.waits.is_empty());
         assert!(b.flow_focus.is_none());
+        b.editor.insert(&format!("/flow resume {run} continue"));
+        b.on_enter().unwrap();
+        settle(&mut b);
+        assert!(b.waits.is_empty());
+        assert_eq!(kleene_core::flows::waiting(&runs_dir)[0].at, "clarify");
+
+        b.send_main(Command::Resume { id: Some(session.clone()) });
+        wait_for(&mut b, Some("The conversation goes on."));
+        assert_eq!(b.kept.as_ref(), Some(&session));
+        assert_eq!(b.waits.len(), 1);
+        assert_eq!(b.waits[0].state, "clarify");
+        assert!(b.flow_focus.is_none());
+        b.send_main(Command::Clear);
+        wait_for(&mut b, Some("A new conversation."));
+        assert!(b.kept.is_none());
+        assert!(b.waits.is_empty());
+        b.send_main(Command::Resume { id: Some(session.clone()) });
+        wait_for(&mut b, Some("The conversation goes on."));
+        assert_eq!(b.kept.as_ref(), Some(&session));
         b.editor.insert("ordinary chat message");
         b.on_enter().unwrap();
         assert!(b.editor.is_empty());
@@ -2938,7 +2981,9 @@ on={approve="done",cancel="done"}
         b.agents.shutdown();
         drop(b);
         let mut b = app(tmp.path());
-        assert_eq!(b.waits[0].state, "clarify");
+        b.send_main(Command::Resume { id: Some(session.clone()) });
+        wait_for(&mut b, Some("The conversation goes on."));
+        assert_eq!(b.kept.as_ref(), Some(&session));
         b.editor.insert("/flow");
         b.on_enter().unwrap();
         settle(&mut b);
@@ -2946,7 +2991,7 @@ on={approve="done",cancel="done"}
         b.editor.insert("1 файл и токены тоже");
         b.on_enter().unwrap();
         settle(&mut b);
-        let saved = kleene_core::flows::waiting(&tmp.path().join("sessions/flows"));
+        let saved = kleene_core::flows::waiting(&runs_dir);
         assert_eq!(saved[0].reports["clarify"], "1 файл и токены тоже");
         assert_eq!(b.waits[0].state, "confirm");
         b.editor.insert("what?");
@@ -2956,7 +3001,7 @@ on={approve="done",cancel="done"}
         b.on_enter().unwrap();
         settle(&mut b);
         assert!(b.waits.is_empty());
-        assert!(kleene_core::flows::waiting(&tmp.path().join("sessions/flows")).is_empty());
+        assert!(kleene_core::flows::waiting(&runs_dir).is_empty());
     }
 
     #[test]

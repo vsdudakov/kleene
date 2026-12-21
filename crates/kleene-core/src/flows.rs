@@ -28,8 +28,8 @@
 //!
 //! A state with no `task` waits for a word from outside: a person's answer, something that happened elsewhere
 //! (a pull request merged, a ticket closed). The run is kept in a file of its own and the flow returns; `/flow resume
-//! <run> <word> [what to add]` goes on from there, in this kleene or another. `on` at the flow's top holds words every
-//! waiting state takes; a waiting state's word may lead `back`, to the state it came from.
+//! <run> <word> [what to add]` goes on from there in the conversation that started the run. `on` at the flow's top
+//! holds words every waiting state takes; a waiting state's word may lead `back`, to the state it came from.
 //!
 //! ```toml
 //! on = { closed = "done" }

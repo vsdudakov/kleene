@@ -27,6 +27,11 @@ pub struct Handle {
 
 /// Starts a chat on its own thread.
 pub fn spawn(setup: Setup) -> Handle {
+    spawn_resuming(setup, None).expect("starting a new chat cannot fail")
+}
+
+/// Starts a chat, optionally continuing the given kept conversation before taking commands.
+pub fn spawn_resuming(setup: Setup, id: Option<&str>) -> std::io::Result<Handle> {
     let (commands, inbox) = mpsc::channel::<Command>();
     let (sink, events) = mpsc::channel::<Event>();
     let channel = Arc::new(Channel {
@@ -44,7 +49,10 @@ pub fn spawn(setup: Setup) -> Handle {
     });
     let (work, queue) = mpsc::channel::<Command>();
     let frontend: Arc<dyn Frontend> = Arc::clone(&channel) as Arc<dyn Frontend>;
-    let chat = Chat::new(setup, frontend);
+    let mut chat = Chat::new(setup, frontend);
+    if let Some(id) = id {
+        chat.resume_for_run(id)?;
+    }
     let interrupt = chat.interrupt();
     let (agents, background) = (chat.agents().clone(), chat.background());
     let _ = channel.background.set(chat.background());
@@ -173,7 +181,7 @@ pub fn spawn(setup: Setup) -> Handle {
             }
         }
     });
-    Handle { commands, events }
+    Ok(Handle { commands, events })
 }
 
 /// The worker: one command at a time, a turn for each message.

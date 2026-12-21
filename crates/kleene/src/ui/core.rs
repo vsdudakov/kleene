@@ -312,7 +312,7 @@ impl Agents {
                 Event::Agent { agent, event } => (agent, *event),
                 event => (MAIN_ID, event),
             };
-            if id == MAIN_ID && matches!(event, Event::Kept { id: None }) {
+            if id == MAIN_ID && matches!(event, Event::Kept { id: None, .. }) {
                 self.transcripts.clear();
                 self.infos.retain(|a| a.id == MAIN_ID);
             }

@@ -303,15 +303,16 @@ the flow, and so does a 20th step of its agents (`most_steps` at the top of the 
 
 A state with no `task` waits for a word from outside: your answer, or something that happened elsewhere (a pull
 request merged, a ticket closed), told by you or by a program. The flow keeps its run in
-`~/.kleene/projects/<project>/sessions/flows/<run>.json` and stops there; `/flow resume <run> <word> [what to add]` goes on with it, in
-this kleene or another one in the project (`kleene run "/flow resume <run> approved ship it"`). What you add after
-the word is that state's report, for the tasks after it. `on` at the top of the file holds words every waiting state
-takes, and a waiting state's word may lead `back`, to the state it came from. `/flow` lists the runs that wait.
+`~/.kleene/projects/<project>/sessions/flows/<session>/<run>.json` and stops there. In the session that started it,
+`/flow resume <run> <word> [what to add]` continues the run. Use `/resume <session>` to reopen that session.
+What you add after the word is that state's report, for the tasks after it. `on` at the top of the file holds words
+every waiting state takes, and a waiting state's word may lead `back`, to the state it came from. `/flow` lists the
+runs waiting in the current session. Older project-wide runs can still be resumed by their explicit run ID.
 
 In the terminal, answer a paused flow with a displayed word or its number followed by optional details.
 For a single transition named `continue`, `reply`, `answer` or `next`, type the clarification directly.
 The following task can read it with `{last}`. Tab on an empty line switches between paused runs. Esc returns
-to chat and `/flow` brings the choices back. Saved runs are available after restarting in the same project.
+to chat and `/flow` brings the choices back. Saved runs are available after reopening their session.
 If a report lacks a valid `NEXT`, choose the transition yourself. During a single active step, Enter sends
 clarifications to that step's agent. With several active agents, type `#3 your clarification` to address
 agent 3 directly. A reply from an outdated terminal is rejected if another terminal advanced the flow.
@@ -391,8 +392,9 @@ every state's that names none.
 A flow's [hooks](configuration.md) are `flow_start`, `step_start` (what it prints is added to the step's task; when
 it fails, the step does not run), `step_end`, `flow_waits` and `flow_end`. With `kleene run --json` the flow's
 events are `flow_started`, `flow_step` (a state and its agent; agent `0`: the state's own command), `flow_waits` (its words) and `flow_ended`.
-For automation, use `/flow resume <run>@<revision> <word>` with the revision in `flow_waits` to avoid applying
-a stale reply. The older form without a revision targets the current step. A waiting flow can return exit
+For automation, take the session ID from the `kept` event and resume with
+`kleene run --resume <session> "/flow resume <run>@<revision> <word>"`. Use the revision from `flow_waits` to avoid
+applying a stale reply. The form without a revision targets the current step. A waiting flow can return exit
 code 0. Check `flow_ended.ok` for final success. In command mode, `agent_finished` marks the end of an
 agent's work across all turns.
 

@@ -8,7 +8,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fs;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+/// Where a conversation keeps its paused flow runs.
+pub fn flow_runs(dir: &Path, id: &str) -> PathBuf {
+    dir.join("flows").join(id)
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionInfo {
@@ -36,12 +41,15 @@ pub fn save(dir: &Path, info: &SessionInfo, messages: &[Value]) -> std::io::Resu
 }
 
 pub fn load(dir: &Path, id: &str) -> Option<(SessionInfo, Vec<Value>)> {
-    if id.contains('/') || id.contains("..") {
+    if id.is_empty() || id == "." || id.contains(['/', '\\', ':']) || id.contains("..") {
         return None;
     }
     let text = fs::read_to_string(dir.join(format!("{id}.jsonl"))).ok()?;
     let mut lines = text.lines();
     let info: SessionInfo = serde_json::from_str(lines.next()?).ok()?;
+    if info.id != id {
+        return None;
+    }
     let messages = lines.filter_map(|l| serde_json::from_str(l).ok()).collect();
     Some((info, messages))
 }
