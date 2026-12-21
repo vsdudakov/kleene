@@ -156,8 +156,8 @@ pub struct View<'a> {
     pub tray_first: usize,
     /// A click reaches the interface: where it cannot, the keys alone are named.
     pub clickable: bool,
-    /// How many agents there are besides the main conversation.
-    pub agents: usize,
+    /// Background task states and the current action.
+    pub agents: String,
     /// What the input could be completed to: (insert, about).
     pub suggestions: Vec<(String, String)>,
     /// The running agent's task list, shown above the input: in one line, how far it is and what is being done; with
@@ -285,7 +285,7 @@ pub fn frame(v: &View<'_>) -> super::live::Frame {
     let mut input_rows = Vec::new();
     if let Some(card) = &v.card {
         // (The tray and the footer below it take a few rows.)
-        let below = v.tray.len() + usize::from(v.agents > 0) + footer(v, width).len().max(2);
+        let below = v.tray.len() + usize::from(!v.agents.is_empty()) + footer(v, width).len().max(2);
         let room = usize::from(v.height).saturating_sub(rows.len() + below);
         let (card, (r, c)) = card.rows(width, room);
         cursor = (rows.len() + r, c);
@@ -316,11 +316,9 @@ pub fn frame(v: &View<'_>) -> super::live::Frame {
     let agents = 0..v.tray.len().min(super::tray::MOST_ROWS);
     targets.extend(agents.map(|i| (rows.len() + i, Target::Agent(v.tray_first + i))));
     rows.extend(v.tray.iter().cloned());
-    if v.agents > 0 {
+    if !v.agents.is_empty() {
         targets.push((rows.len(), Target::Agents));
-        let noun = if v.agents == 1 { "agent" } else { "agents" };
-        let key = if v.editor.is_empty() { "↓" } else { "Alt+↓" };
-        rows.push(Line::styled(format!("  {} {noun} · {key} to manage", v.agents), style::dim()));
+        rows.push(Line::styled(format!("  {}", v.agents), style::dim()).truncated(width));
     }
     rows.extend(footer(v, width));
     let height = usize::from(v.height.max(1));
@@ -562,7 +560,11 @@ fn footer(v: &View<'_>, width: usize) -> Vec<Line> {
         return rows;
     }
     if v.help {
-        let mut lines = columns(&SHORTCUTS[..5], width);
+        let mut shortcuts = SHORTCUTS[..2].to_vec();
+        if v.voice.is_some() {
+            shortcuts.push("ctrl+f: turn voice off");
+        }
+        let mut lines = columns(&shortcuts, width);
         lines.truncate(usize::from(v.height.saturating_sub(4)));
         lines.push(Line::styled("  Esc close · /help for all shortcuts", style::dim()).truncated(width));
         return lines;
@@ -652,7 +654,7 @@ fn mode_line(text: &str, tone: crossterm::style::ContentStyle) -> Line {
 pub const SHORTCUTS: &[&str] = &[
     "/ for commands",
     "shift+tab to cycle modes",
-    "↓ for the agents",
+    "↓ answer or open task list",
     "ctrl+f: voice on or off",
     "esc to interrupt",
     "! for a shell command",
@@ -723,7 +725,7 @@ mod tests {
             tray: Vec::new(),
             tray_first: 0,
             clickable: true,
-            agents: 0,
+            agents: String::new(),
             suggestions: Vec::new(),
             tasks: Vec::new(),
             context: Vec::new(),
@@ -966,7 +968,7 @@ mod tests {
         let texts: Vec<String> = columns(SHORTCUTS, 110).iter().map(Line::text).collect();
         let before = |text: &str, item: &str| crate::text::width(&text[..text.find(item).unwrap()]);
         assert_eq!(before(&texts[0], "shift+tab"), before(&texts[1], "esc to"), "{texts:?}");
-        assert_eq!(before(&texts[0], "↓ for"), before(&texts[4], "ctrl+b"), "{texts:?}");
+        assert_eq!(before(&texts[0], "↓ answer"), before(&texts[4], "ctrl+b"), "{texts:?}");
     }
 
     #[test]
@@ -1058,6 +1060,9 @@ mod tests {
         let lines = frame(&v).rows.iter().map(Line::text).collect::<Vec<_>>();
         assert!(lines.iter().any(|s| s.contains("Voice off · Ctrl+F")));
         assert!(lines.last().unwrap().contains("Esc close"));
+        assert!(
+            !lines.iter().any(|s| s.contains("agents") || s.contains("interrupt") || s.contains("voice on or off"))
+        );
         v.help = false;
         assert!(!frame(&v).rows.iter().any(|line| line.text().contains("Voice off")));
         v.welcome = true;

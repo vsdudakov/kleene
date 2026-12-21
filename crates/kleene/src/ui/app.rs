@@ -776,7 +776,7 @@ impl App {
             Target::Log => self.toggle_log(),
             Target::Tasks => self.tasks_open = !self.tasks_open,
             Target::Update => self.update()?,
-            Target::Agents => self.tray_focus = Some(1),
+            Target::Agents => self.manage_agents()?,
             Target::Agent(index) => {
                 if let Some(id) = self.tray_id(index) {
                     self.switch(id)?;
@@ -1128,11 +1128,7 @@ impl App {
             tray,
             tray_first: tray::first(self.tray_focus),
             clickable: self.live.top().is_some(),
-            agents: if self.tray_focus.is_none() && self.view == self.main {
-                tray::listed(infos, self.main).len().saturating_sub(1)
-            } else {
-                0
-            },
+            agents: self.agent_summary(),
             suggestions: self.suggestions(),
             // (While the turn works; and after it, for as long as something of it is left to do.)
             tasks: here
@@ -1415,20 +1411,26 @@ impl App {
     fn notify(&mut self, id: AgentId, e: &Event) -> Result<()> {
         match e {
             Event::PermissionAsked { .. } | Event::PlanAsked { .. } | Event::QuestionAsked { .. } => {
-                self.warn(&format!("{} needs you · ↓ to answer", self.task_title(id, 28)));
+                self.warn(&format!("{} needs you", self.task_title(id, 14)));
             }
             Event::TurnFinished { result } => {
-                let mut suffix = format!(" {}", status_word(result));
-                if id != self.main {
-                    suffix.push_str(&format!(" · /agent {id}"));
-                    if result.status == kleene_core::events::Status::Failed
-                        && self.agents.info(id).is_some_and(super::core::AgentInfo::can_retry)
-                    {
-                        suffix.push_str(" → R retry");
-                    }
+                let attempt = self.agents.info(id).map_or(1, |a| a.attempt);
+                let retry = if attempt > 1 { format!(" · ×{attempt}") } else { String::new() };
+                let status = match status_word(result) {
+                    "failed" => "✗",
+                    "done" => "✓",
+                    other => other,
+                };
+                // Reserve the note marker and margins before fitting the title.
+                let title = self.task_title(id, 8 + crate::text::width(status) + crate::text::width(&retry));
+                let mut text = format!("{status} {title}{retry}");
+                let open = format!(" · /agent {id}");
+                if id != self.main
+                    && crate::text::width(&text) + crate::text::width(&open) + 7
+                        <= terminal::size().map_or(80, |(w, _)| usize::from(w))
+                {
+                    text.push_str(&open);
                 }
-                // Leave five columns for the note marker and two for the right margin.
-                let text = format!("{}{suffix}", self.task_title(id, crate::text::width(&suffix) + 7));
                 self.print(&render::event(&Event::Note { tone: Tone::Info, text }, self.options()))?;
             }
             _ => {}
@@ -1541,7 +1543,7 @@ impl App {
                     self.flash = None;
                 }
                 KeyCode::Esc => self.switch(self.main)?,
-                KeyCode::Down => self.open_tasks()?,
+                KeyCode::Down => self.manage_agents()?,
                 KeyCode::Char('c') if ctrl && self.at_work() => self.interrupt(),
                 KeyCode::Char('c') if ctrl => self.switch(self.main)?,
                 _ => self.flash("Read only · Esc back to chat"),
@@ -1705,8 +1707,12 @@ impl App {
                     self.popup.unwrap_or_default().checked_sub(1).unwrap_or(self.suggestions().len().saturating_sub(1)),
                 );
             }
-            KeyCode::Down if self.retry_draft.is_none() && (alt || self.editor.is_empty()) && self.tray_len() > 0 => {
-                self.tray_focus = Some(usize::from(self.view == self.main));
+            KeyCode::Down
+                if self.retry_draft.is_none()
+                    && (alt || self.editor.is_empty())
+                    && (self.tray_len() > 0 || self.waiting().next().is_some()) =>
+            {
+                self.manage_agents()?;
             }
             KeyCode::Down if self.popup_open() => self.popup = Some(self.popup.unwrap_or_default() + 1),
             // The last queued message comes back to the input while it waits.
@@ -1749,6 +1755,53 @@ impl App {
             self.set_mode(mode);
         }
         self.agents.send(Command::Answer { id: asked.id, answer });
+    }
+
+    fn waiting(&self) -> impl Iterator<Item = AgentId> + '_ {
+        self.agents.list().iter().map(|a| a.id).filter(|id| {
+            *id != self.view && self.ui.get(id).is_some_and(|u| u.permission.is_some() || u.person.is_some())
+        })
+    }
+
+    fn manage_agents(&mut self) -> Result<()> {
+        self.help = false;
+        let waiting = self.waiting().next();
+        if let Some(id) = waiting { self.switch(id) } else { self.open_tasks() }
+    }
+
+    fn agent_summary(&self) -> String {
+        if self.tray_focus.is_some() || self.view != self.main {
+            return String::new();
+        }
+        let key = if self.editor.is_empty() { "↓" } else { "Alt+↓" };
+        let waiting = self.waiting().count();
+        if waiting > 0 {
+            let verb = if waiting == 1 { "needs" } else { "need" };
+            return format!("{waiting} {verb} you · {key} answer");
+        }
+        let (mut running, mut failed, mut stopped) = (0, 0, 0);
+        for a in tray::listed(self.agents.list(), self.main).into_iter().skip(1) {
+            match a.status {
+                AgentStatus::Failed => failed += 1,
+                AgentStatus::Stuck => stopped += 1,
+                AgentStatus::Done | AgentStatus::Cancelled => {}
+                _ => running += 1,
+            }
+        }
+        let mut states = Vec::new();
+        for (count, label) in [(running, "running"), (failed, "failed"), (stopped, "stopped")] {
+            if count > 0 {
+                states.push(format!("{count} {label}"));
+            }
+        }
+        let action = match states.len() {
+            0 if self.help && self.tray_len() > 0 => return format!("{key} task history"),
+            0 => return String::new(),
+            1 if running > 0 => " manage",
+            1 => " review",
+            _ => "",
+        };
+        format!("{} · {key}{action}", states.join(" · "))
     }
 
     fn tray_len(&self) -> usize {
@@ -2016,6 +2069,9 @@ impl App {
     }
 
     fn on_esc(&mut self) -> Result<()> {
+        if std::mem::take(&mut self.help) {
+            return Ok(());
+        }
         if self.view != self.main {
             return self.switch(self.main);
         }
@@ -2024,8 +2080,6 @@ impl App {
         }
         if self.at_work() {
             self.interrupt();
-        } else if self.help {
-            self.help = false;
         } else if self.popup_open() {
             self.popup = None;
         } else if self.last_esc.is_some_and(|at| at.elapsed() < Duration::from_millis(800)) {
@@ -2743,6 +2797,42 @@ mod tests {
     }
 
     #[test]
+    fn escape_closes_help_before_interrupting_work() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut a = app(tmp.path());
+        a.here().busy = Some(Busy::new());
+        a.on_key(KeyEvent::new(KeyCode::Char('?'), KeyModifiers::NONE)).unwrap();
+        assert!(a.help);
+        a.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)).unwrap();
+        assert!(!a.help);
+        assert!(a.at_work());
+    }
+
+    #[test]
+    fn answer_opens_the_waiting_task_and_preserves_the_main_draft() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut a = app(tmp.path());
+        for agent in [7, 8] {
+            a.agents.track(a.main, &Event::AgentStarted { agent, title: format!("task {agent}"), retryable: true });
+        }
+        assert_eq!(a.agent_summary(), "2 running · ↓ manage");
+        a.editor.set("draft");
+        let question = Event::QuestionAsked { id: 17, title: "choice".into(), question: "Which file?".into() };
+        a.agents.track(8, &question);
+        a.on_core(8, &question).unwrap();
+        assert_eq!(a.agent_summary(), "1 needs you · Alt+↓ answer");
+        a.on_key(KeyEvent::new(KeyCode::Down, KeyModifiers::ALT)).unwrap();
+        assert_eq!(a.view, 8);
+        assert!(a.view().read_only.is_none());
+        assert_eq!(a.view().person, Some("Which file?"));
+        a.switch(a.main).unwrap();
+        assert_eq!(a.editor.text(), "draft");
+        a.editor.set("");
+        a.on_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE)).unwrap();
+        assert_eq!(a.view, 8);
+    }
+
+    #[test]
     fn a_flow_question_and_follow_up_reach_the_running_agent() {
         let tmp = tempfile::tempdir().unwrap();
         let mut a = app(tmp.path());
@@ -2980,12 +3070,12 @@ on={approve="done",cancel="done"}
         app.notify(id, &finished).unwrap();
         assert!(app.flash.is_none());
         assert_eq!(app.agents.info(id).unwrap().status, AgentStatus::Failed);
-        assert_eq!(app.view().agents, 1);
+        assert_eq!(app.view().agents, "1 failed · ↓ review");
         assert!(app.view().tray.is_empty());
         assert!(frame::frame(&app.view()).targets.iter().any(|(_, target)| *target == Target::Agents));
         app.click_target(Target::Agents).unwrap();
         assert_eq!(app.view().tray.len(), 2);
-        assert_eq!(app.view().agents, 0);
+        assert!(app.view().agents.is_empty());
         app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)).unwrap();
         app.editor.set("/re");
         app.popup = Some(0);
@@ -3001,7 +3091,7 @@ on={approve="done",cancel="done"}
         assert_eq!(app.task_title(id, 5), "check the parser");
         assert_eq!(app.view().read_only.as_deref(), Some("Failed · R retry · E edit · Esc back"));
         assert!(app.view().tray.is_empty());
-        assert_eq!(app.view().agents, 0);
+        assert!(app.view().agents.is_empty());
         app.editor.insert("task draft");
         app.on_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE)).unwrap();
         app.on_paste("ignored");

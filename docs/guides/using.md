@@ -111,8 +111,10 @@ once), each on the model and effort you chose, each with its own connections to 
 of them asks you is shown as that agent's.
 
 For a text question from agent 3, type `#3 your answer` in main. Open the agent to review a permission request.
-**Alt+↓** opens the agent list even with a draft in the editor. The digits 0–9 select the displayed agent ID.
-When a task you started with `/bg` finishes, open its notification's ID with `/agent 3` or choose it from the list.
+Press **↓** with an empty input or **Alt+↓** with a draft to open the first agent waiting for you.
+If nobody is waiting, this opens the task list, including finished tasks. Use `/agents` to open the list directly.
+The digits 0–9 select the displayed agent ID.
+When a task you started with `/bg` finishes, open it with `/agent 3` (using its ID) or choose it from the list.
 Press **R** to run it again or **E** to edit the request first. **Enter** submits the edit and **Esc** cancels it.
 Your chat draft stays in place. The list shows one row per task. Use **←** and **→** in a finished task to read
 earlier and later attempts. You can retry from the latest attempt.
