@@ -2,6 +2,13 @@
 
 What changed for someone who uses kleene. Versions follow [semantic versioning](https://semver.org/).
 
+## 1.0.39
+
+- **See which background tasks need attention.** Press ↓ with an empty input or Alt+↓ with a draft to open the first pending question or permission request. Use `/agents` for the full list.
+- **Retry a background task** from its latest attempt with R, or press E to edit the request first. Browse attempts with ← and →. Your chat draft stays in place.
+- **Shortcuts and notifications fit small terminals.** Press ? for contextual shortcuts. Esc closes help without interrupting work.
+- **`/clear` clears terminal scrollback** along with the chat.
+
 ## 1.0.38
 
 - **Resume a paused flow in chat.** Type or dictate your reply. Use Tab to switch between waiting flows and Esc to return to chat.
