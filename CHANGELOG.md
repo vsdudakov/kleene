@@ -2,6 +2,14 @@
 
 What changed for someone who uses kleene. Versions follow [semantic versioning](https://semver.org/).
 
+## 1.0.38
+
+- **Resume a paused flow in chat.** Type or dictate your reply. Use Tab to switch between waiting flows and Esc to return to chat.
+- **Follow up with the agent doing the work.** During a parallel step, prefix your message with `#id` to choose the recipient. Kleene keeps the draft when the recipient is unclear.
+- **Ctrl+F or `/voice` toggles voice.** Use `/voice on` and `/voice off` for explicit control. Cancelling dictation preserves the draft you typed.
+- **Voice now uses Parakeet and BlueTTS on every platform.** The system speech option and the `human` and `system` commands have been removed. The first start asks before downloading missing files from superseva.pro (about 890 MB for both models). Existing models stay in the local cache.
+- **The model picker** now lists Claude, Codex, Cursor and Local / API in that order.
+
 ## 1.0.37
 
 - **A resumed conversation shows what was said**: the last 40 messages of the person and of the model come back to the screen, without tool calls and kleene's own notes.
