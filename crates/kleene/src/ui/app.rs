@@ -443,7 +443,7 @@ impl App {
                         self.listening = true;
                         self.voice_status = Some(text);
                     }
-                    "typing" if self.listening => self.editor.hear(&text),
+                    "typing" if self.listening && self.read_only_task().is_none() => self.editor.hear(&text),
                     "rest" => {
                         self.voice_status = None;
                         // (A request dropped takes its words from the input; one sent keeps them for `Prompt`.)
@@ -499,6 +499,10 @@ impl App {
     /// heard. `said` is what the voice itself made of them, kept where the input is just those words; none when the
     /// input was emptied.
     fn words_in_input(&mut self, agent: &str, said: String) -> Option<String> {
+        if self.read_only_task().is_some() {
+            self.flash("Read only · Esc back to chat");
+            return None;
+        }
         let heard = self.editor.forget_heard();
         if heard.is_empty() {
             return Some(said);
@@ -899,6 +903,10 @@ impl App {
     /// Pasted text; a picture where its file was dropped on the terminal, or where the terminal had no text to paste
     /// (Cmd+V with a picture in the clipboard, in some of them).
     fn on_paste(&mut self, text: &str) {
+        if self.read_only_task().is_some() {
+            self.flash("Read only · Esc back to chat");
+            return;
+        }
         if text.is_empty() {
             self.paste_clipboard();
             return;
@@ -928,6 +936,10 @@ impl App {
             Err(_) => Err("The clipboard does not answer: nothing is pasted".into()),
         };
         self.pasting = None;
+        if self.read_only_task().is_some() {
+            self.flash("Read only · Esc back to chat");
+            return true;
+        }
         match content {
             Ok(clipboard::Content::Picture(marker)) => self.editor.insert(&format!("{marker} ")),
             Ok(clipboard::Content::Text(text)) => self.editor.paste(&text),
@@ -970,10 +982,18 @@ impl App {
         self.ui.entry(self.view).or_default()
     }
 
+    fn read_only_task(&self) -> Option<&super::core::AgentInfo> {
+        self.agents.info(self.view).filter(|a| self.view != self.main && (a.command || !a.status.is_active()))
+    }
+
     fn context(&self) -> Vec<String> {
         let mut lines = Vec::new();
         if self.view != self.main {
-            lines.push(format!("Agent {} · Esc main · Ctrl+C stop", self.view));
+            if self.read_only_task().is_none() {
+                lines.push(if self.at_work() { "Esc back · Ctrl+C stop" } else { "Esc back" }.into());
+            } else if !self.editor.is_empty() {
+                lines.push("Unsent draft".into());
+            }
             return lines;
         }
         if let Some(step) = &self.step {
@@ -1035,6 +1055,24 @@ impl App {
             height,
             tick: self.tick,
             editor: &self.editor,
+            read_only: self.read_only_task().map(|a| {
+                let state = match a.status {
+                    AgentStatus::Done => "Finished",
+                    AgentStatus::Failed => "Failed",
+                    AgentStatus::Cancelled => "Cancelled",
+                    AgentStatus::Stuck => "Stopped",
+                    AgentStatus::Idle => "Starting",
+                    _ => "Command",
+                };
+                let action = if a.can_retry() {
+                    "Enter retry · "
+                } else if self.at_work() {
+                    "Ctrl+C stop · "
+                } else {
+                    ""
+                };
+                format!("{state} · {action}Esc back")
+            }),
             listening: self.listening,
             voice: match (&self.voice, &self.voice_words) {
                 (Some(_), Some((begins, ends))) => Some(if self.listening { ends } else { begins }),
@@ -1062,10 +1100,10 @@ impl App {
                 self.flash.as_ref().map(|(f, _)| f.as_str()).or(self.voice_status.as_deref())
             },
             flash_warning: self.tray_focus.is_none() && self.flash.is_some() && self.flash_warns,
-            tray,
+            tray: if self.view == self.main || self.tray_focus.is_some() { tray } else { Vec::new() },
             tray_first: tray::first(self.tray_focus),
             clickable: self.live.top().is_some(),
-            agents: if self.tray_focus.is_some() { 0 } else { others },
+            agents: if self.tray_focus.is_some() || self.view != self.main { 0 } else { others },
             suggestions: self.suggestions(),
             // (While the turn works; and after it, for as long as something of it is left to do.)
             tasks: here
@@ -1123,6 +1161,15 @@ impl App {
     fn warn(&mut self, text: &str) {
         self.flash(text);
         self.flash_warns = true;
+    }
+
+    fn task_title(&self, id: AgentId, reserved: usize) -> String {
+        if id == self.main {
+            return MAIN.to_string();
+        }
+        let columns = terminal::size().map_or(80, |(w, _)| usize::from(w));
+        let name = self.name(id).split_whitespace().collect::<Vec<_>>().join(" ");
+        Line::plain(name).truncated(columns.saturating_sub(reserved)).text()
     }
 
     fn name(&self, id: AgentId) -> String {
@@ -1339,15 +1386,14 @@ impl App {
     fn notify(&mut self, id: AgentId, e: &Event) -> Result<()> {
         match e {
             Event::PermissionAsked { .. } | Event::PlanAsked { .. } | Event::QuestionAsked { .. } => {
-                self.warn(&format!("Agent {id} needs you · ↓ to answer"));
+                self.warn(&format!("{} needs you · ↓ to answer", self.task_title(id, 28)));
             }
             Event::TurnFinished { result } => {
                 // (One that is done leaves the tray: there is nothing below to open.)
                 let hint = if id == self.main { String::new() } else { format!(" · /agent {id}") };
-                let what = if self.agents.info(id).is_some_and(|a| a.command) { "Command" } else { "Agent" };
-                let who = if id == self.main { "Main conversation".to_string() } else { format!("{what} {id}") };
-                let text =
-                    format!("{who} {} · {:.1}s{hint}", status_word(result), result.stats.elapsed_ms as f64 / 1000.0);
+                let suffix =
+                    format!(" {} · {:.1}s{hint}", status_word(result), result.stats.elapsed_ms as f64 / 1000.0);
+                let text = format!("{}{suffix}", self.task_title(id, crate::text::width(&suffix) + 4));
                 self.print(&render::event(
                     &Event::Note { tone: kleene_core::events::Tone::Info, text: text.clone() },
                     self.options(),
@@ -1430,6 +1476,24 @@ impl App {
             self.exit_armed = None;
         }
         let alt = key.modifiers.contains(KeyModifiers::ALT);
+        if let Some(task) = self.read_only_task()
+            && !(ctrl && matches!(key.code, KeyCode::Char('o' | 'l')))
+        {
+            match key.code {
+                KeyCode::Enter if key.modifiers.is_empty() && task.can_retry() => {
+                    let task = task.name.clone();
+                    self.switch(self.main)?;
+                    self.agents.start(&task);
+                    self.flash("Retry started · ↓ to manage");
+                }
+                KeyCode::Esc => self.switch(self.main)?,
+                KeyCode::Down => self.open_tasks()?,
+                KeyCode::Char('c') if ctrl && self.at_work() => self.interrupt(),
+                KeyCode::Char('c') if ctrl => self.switch(self.main)?,
+                _ => self.flash("Read only · Esc back to chat"),
+            }
+            return Ok(());
+        }
         if let Some((query, _)) = self.search.clone() {
             match key.code {
                 KeyCode::Char('r') if ctrl => {}
@@ -1681,6 +1745,7 @@ impl App {
         if id == self.view {
             return Ok(());
         }
+        self.flash = None;
         let from = std::mem::replace(&mut self.view, id);
         self.ui.entry(from).or_default().draft = std::mem::take(&mut self.editor);
         self.editor = std::mem::take(&mut self.ui.entry(id).or_default().draft);
@@ -1691,21 +1756,12 @@ impl App {
         if self.live.is_screen() && self.live.show(from, id) {
             return self.draw();
         }
-        let title = if id == self.main {
-            MAIN.to_string()
+        let mut lines = if self.live.is_screen() && id == self.main { self.header.clone() } else { Vec::new() };
+        lines.push(if id == self.main {
+            rule(MAIN)
         } else {
-            let parent = self.agents.info(id).and_then(|a| a.parent).map_or_else(|| MAIN.to_string(), |p| self.name(p));
-            format!("agent {id} · started by {parent}")
-        };
-        let mut lines = if self.live.is_screen() { self.header.clone() } else { Vec::new() };
-        lines.push(rule(&title));
-        if id != self.main {
-            let columns = terminal::size().map_or(80, |(w, _)| usize::from(w));
-            let task = self.name(id);
-            let task = task.lines().next().unwrap_or_default();
-            lines.push(Line::styled(format!("  {task}"), style::dim()).truncated(columns.saturating_sub(2)));
-            lines.push(Line::default());
-        }
+            Line::styled(format!("── {}", self.task_title(id, 5)), style::fg(style::accent()))
+        });
         let main = id == self.main;
         let mut folds = Vec::new();
         let mut thought_shown = false;
@@ -1729,10 +1785,7 @@ impl App {
             }
             lines.extend(shown);
         }
-        if id != self.main {
-            lines.push(Line::styled("  esc or ↓ main to go back to the main conversation", style::dim()));
-            lines.push(Line::default());
-        }
+
         self.print(&lines)?;
         for (at, len, full) in folds {
             self.live.fold(None, lines.len() - at, len, full);
@@ -1742,7 +1795,7 @@ impl App {
 
     /// What the input could be completed to: commands after `/`, paths after `@`.
     fn suggestions(&self) -> Vec<(String, String)> {
-        if self.popup.is_none() || self.editor.has_pastes() {
+        if self.read_only_task().is_some() || self.popup.is_none() || self.editor.has_pastes() {
             return Vec::new();
         }
         let text = self.editor.text();
@@ -2832,6 +2885,43 @@ on={approve="done",cancel="done"}
             answer: String::new(),
             files_changed: Vec::new(),
             stats: kleene_core::events::Stats::default(),
+        }
+    }
+
+    #[test]
+    fn failed_background_task_protects_drafts_and_retries_the_original_request() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = app(tmp.path());
+        let task = "check\nthe parser";
+        let id = 7;
+        app.agents.track(app.main, &Event::AgentStarted { agent: id, title: task.into(), retryable: true });
+        let mut failed = result();
+        failed.status = kleene_core::events::Status::Failed;
+        app.agents.track(id, &Event::TurnFinished { result: failed });
+        assert_eq!(app.agents.info(id).unwrap().status, AgentStatus::Failed);
+        app.editor.insert("main draft");
+        app.switch(id).unwrap();
+        assert_eq!(app.task_title(id, 5), "check the parser");
+        assert_eq!(app.view().read_only.as_deref(), Some("Failed · Enter retry · Esc back"));
+        assert!(app.view().tray.is_empty());
+        assert_eq!(app.view().agents, 0);
+        app.editor.insert("task draft");
+        app.on_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE)).unwrap();
+        app.on_paste("ignored");
+        assert!(app.words_in_input("", "ignored".into()).is_none());
+        assert_eq!(app.editor.text(), "task draft");
+        app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)).unwrap();
+        assert_eq!(app.view, app.main);
+        assert_eq!(app.editor.text(), "main draft");
+        assert_eq!(app.ui[&id].draft.text(), "task draft");
+        let start = Instant::now();
+        loop {
+            app.agents.poll();
+            if app.agents.list().iter().any(|a| a.id != id && a.name == task && a.retryable) {
+                break;
+            }
+            assert!(start.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(5));
         }
     }
 

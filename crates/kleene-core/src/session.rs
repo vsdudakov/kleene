@@ -102,7 +102,7 @@ pub fn spawn(setup: Setup) -> Handle {
                     let _ = work.send(Command::Flow { args });
                 }
                 Command::Background { task } => {
-                    agents.standalone(&task, None);
+                    agents.background_task(&task);
                 }
                 Command::SendToBackground { agent: None } => {
                     background.send(false);

@@ -792,8 +792,7 @@ impl Turn for ClaudeTurn {
                     return Ok(true);
                 }
                 if m["is_error"] == true || m["subtype"].as_str().is_some_and(|s| s != "success") {
-                    let why = m["result"].as_str().map_or_else(|| m["subtype"].to_string(), String::from);
-                    return Err(ModelError::Server(why));
+                    return Err(super::claude_error(m));
                 }
                 if self.content.is_empty() {
                     self.content = m["result"].as_str().unwrap_or_default().to_string();

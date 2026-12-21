@@ -238,6 +238,8 @@ fn a_refusal_of_the_agent_s_is_an_error_and_an_end_without_an_answer_says_why() 
     let none = json!([]);
     let error = ask(&model, &request(&messages, &none)).0.unwrap_err();
     assert!(matches!(&error, ModelError::Server(why) if why.contains("Not logged in")), "{error}");
+    assert!(error.to_string().contains("another terminal"));
+    assert!(!error.to_string().contains("/login"));
 
     let tmp = tempfile::tempdir().unwrap();
     let model = CliModel::new("codex").unwrap().with_program(recorded(

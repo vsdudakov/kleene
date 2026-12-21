@@ -125,6 +125,7 @@ pub struct View<'a> {
     pub height: u16,
     pub tick: usize,
     pub editor: &'a Editor,
+    pub read_only: Option<String>,
     /// The microphone is on for a request: the voice's red circle blinks.
     pub listening: bool,
     /// The voice is on: the words that are waited for now, shown by a red circle at the input's bottom right
@@ -292,6 +293,9 @@ pub fn frame(v: &View<'_>) -> super::live::Frame {
         let permission = permission_box(p, width);
         cursor = (rows.len() + permission.len().saturating_sub(p.choices().len() + 1) + p.selected, 2);
         rows.extend(permission);
+    } else if let Some(actions) = &v.read_only {
+        cursor = (rows.len(), 0);
+        rows.push(Line::styled(format!("  {actions}"), style::fg(style::accent_soft())).truncated(width));
     } else {
         let top = rows.len();
         let (input, (r, c), shown) = input_box(v, width);
@@ -575,6 +579,15 @@ fn footer(v: &View<'_>, width: usize) -> Vec<Line> {
     if v.flash.is_some() && left_of(v, false).width() + crate::text::width(&name) + 8 >= width {
         return vec![left_of(v, false).truncated(width)];
     }
+    if width < 60 && v.read_only.is_some() && v.flash.is_none() && v.plan.is_empty() {
+        let mode = match v.mode {
+            Mode::Manual => "manual",
+            Mode::AcceptEdits => "accept edits",
+            Mode::Plan => "plan",
+            Mode::Auto => "auto",
+        };
+        return vec![Line::styled(format!("  {mode} · {name} {effort}"), style::dim()).truncated(width)];
+    }
     let model = match (name.is_empty(), effort.is_empty()) {
         (true, _) => String::new(),
         (false, true) => format!("model {name} "),
@@ -613,7 +626,7 @@ fn beside(v: &View<'_>, right: &str, width: usize) -> Line {
 }
 
 fn left_of(v: &View<'_>, short: bool) -> Line {
-    if v.editor.has_pastes() && v.flash.is_none() {
+    if v.read_only.is_none() && v.editor.has_pastes() && v.flash.is_none() {
         return Line::styled("  ctrl+o to expand pasted text", style::dim());
     }
     let line = |text: &str, tone| if short { Line::styled(format!("  {text}"), tone) } else { mode_line(text, tone) };
@@ -688,6 +701,7 @@ mod tests {
             height: 24,
             tick: 0,
             editor,
+            read_only: None,
             listening: false,
             voice: None,
             busy: None,

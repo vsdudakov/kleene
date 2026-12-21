@@ -45,6 +45,7 @@ pub struct AgentInfo {
     pub parent: Option<AgentId>,
     /// A command sent to the background, not an agent.
     pub command: bool,
+    pub retryable: bool,
     /// A command that went there to make way for the person's message, not by their key.
     pub quiet: bool,
     /// When its turn began, while it works; how long it took, once it is done.
@@ -58,6 +59,14 @@ pub struct AgentInfo {
 }
 
 impl AgentInfo {
+    pub fn can_retry(&self) -> bool {
+        self.retryable
+            && matches!(
+                self.status,
+                AgentStatus::Failed | AgentStatus::Stuck | AgentStatus::Cancelled | AgentStatus::Done
+            )
+    }
+
     fn new(id: AgentId, name: String, parent: Option<AgentId>) -> AgentInfo {
         AgentInfo {
             id,
@@ -65,6 +74,7 @@ impl AgentInfo {
             status: AgentStatus::Idle,
             parent,
             command: false,
+            retryable: false,
             quiet: false,
             started: None,
             elapsed: None,
@@ -315,15 +325,17 @@ impl Agents {
         out
     }
 
-    fn track(&mut self, id: AgentId, event: &Event) {
+    pub(super) fn track(&mut self, id: AgentId, event: &Event) {
         if self.info(id).is_none() {
             self.infos.push(AgentInfo::new(id, id.to_string(), Some(MAIN_ID)));
         }
         // (The command runs on under the number `agent`: listed at once, by what it runs, to be seen and stopped.)
-        if let Event::AgentStarted { agent, title } = event
+        if let Event::AgentStarted { agent, title, retryable } = event
             && self.info(*agent).is_none()
         {
-            self.infos.push(AgentInfo::new(*agent, title.clone(), Some(MAIN_ID)));
+            let mut info = AgentInfo::new(*agent, title.clone(), Some(MAIN_ID));
+            info.retryable = *retryable;
+            self.infos.push(info);
         }
         if let Event::SentToBackground { agent, title, quiet } = event
             && self.info(*agent).is_none()

@@ -134,6 +134,9 @@ pub enum Event {
     AgentStarted {
         agent: u32,
         title: String,
+        /// Only an explicit /bg request can be replayed from its title.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        retryable: bool,
     },
     /// The agent has no more turns. A `TurnFinished` alone may be followed by a pending clarification.
     AgentFinished {

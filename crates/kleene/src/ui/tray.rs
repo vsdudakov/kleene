@@ -165,16 +165,15 @@ fn detail(a: &AgentInfo) -> String {
         }
         _ => String::new(),
     };
-    if a.command {
-        return format!("{doing}{} ", clock(elapsed));
+    let mut text = format!("{state}{doing}{}", clock(elapsed));
+    if !a.command && a.model_calls > 0 {
+        text.push_str(&format!(" · {} call{}", a.model_calls, if a.model_calls == 1 { "" } else { "s" }));
     }
-    format!(
-        "{state}{doing}{} · {} call{} · ↓ {} ",
-        clock(elapsed),
-        a.model_calls,
-        if a.model_calls == 1 { "" } else { "s" },
-        thousands(a.tokens_received).to_lowercase()
-    )
+    if !a.command && a.tokens_received > 0 {
+        text.push_str(&format!(" · ↓ {}", thousands(a.tokens_received).to_lowercase()));
+    }
+    text.push(' ');
+    text
 }
 
 fn clock(d: Duration) -> String {
@@ -193,6 +192,7 @@ mod tests {
             status,
             parent,
             command: false,
+            retryable: false,
             quiet: false,
             started: None,
             elapsed: Some(Duration::from_secs(75)),
@@ -200,6 +200,19 @@ mod tests {
             tokens_received: 1200,
             doing: String::new(),
         }
+    }
+
+    #[test]
+    fn only_finished_user_tasks_can_be_replayed() {
+        let mut task = agent(1, "check", AgentStatus::Failed, None);
+        task.model_calls = 0;
+        task.tokens_received = 0;
+        assert_eq!(detail(&task), "1m 15s ");
+        assert!(!task.can_retry());
+        task.retryable = true;
+        assert!(task.can_retry());
+        task.status = AgentStatus::Running;
+        assert!(!task.can_retry());
     }
 
     #[test]

@@ -119,6 +119,13 @@ impl Entry {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Origin {
+    Agent,
+    Flow,
+    User,
+}
+
 impl Agents {
     pub fn new(make: Arc<Maker>, frontend: Arc<dyn Frontend>, kinds: Vec<Subagent>) -> Agents {
         let shared = Arc::new((Mutex::new(Registry::default()), Condvar::new()));
@@ -155,23 +162,33 @@ impl Agents {
 
     /// Starts an agent on `task`, as the agent of one's own `kind` if one is given: its number.
     pub fn start(&self, task: &str, kind: Option<&Subagent>) -> u32 {
-        self.launch(task, kind, false)
+        self.launch(task, kind, Origin::Agent)
     }
 
     /// Flows and explicit /bg tasks already have a reader. Never schedule a second model turn.
     pub(crate) fn standalone(&self, task: &str, kind: Option<&Subagent>) -> u32 {
-        self.launch(task, kind, true)
+        self.launch(task, kind, Origin::Flow)
     }
 
-    fn launch(&self, task: &str, kind: Option<&Subagent>, standalone: bool) -> u32 {
+    pub(crate) fn background_task(&self, task: &str) {
+        self.launch(task, None, Origin::User);
+    }
+
+    fn launch(&self, task: &str, kind: Option<&Subagent>, origin: Origin) -> u32 {
         let stop = crate::Interrupt::default();
         let listed = kind.map_or_else(|| task.to_string(), |kind| format!("({}) {task}", kind.name));
         let frontend = Arc::new(Tagged::new(0, Arc::clone(&self.frontend)));
         let id = self.adopt(&listed, stop.clone(), Arc::clone(&frontend), None);
-        if standalone && let Some(entry) = self.registry().agents.get_mut(&id) {
+        if !matches!(origin, Origin::Agent)
+            && let Some(entry) = self.registry().agents.get_mut(&id)
+        {
             entry.reported = true;
         }
-        self.frontend.emit(crate::events::Event::AgentStarted { agent: id, title: listed.clone() });
+        self.frontend.emit(crate::events::Event::AgentStarted {
+            agent: id,
+            title: listed.clone(),
+            retryable: matches!(origin, Origin::User),
+        });
         // (A place there is, is its own from here on: it works, as the list says, before its thread has begun.)
         let placed = self.place(id);
         let (agents, task, kind) = (self.clone(), task.to_string(), kind.cloned());

@@ -989,6 +989,16 @@ fn snake(name: &str) -> String {
     out
 }
 
+fn claude_error(m: &Value) -> ModelError {
+    let why = m["result"].as_str().map_or_else(|| m["subtype"].to_string(), String::from);
+    if why.starts_with("Not logged in") {
+        return ModelError::Server(
+            "Not logged in to Claude. Run `claude` in another terminal and sign in, then retry.".into(),
+        );
+    }
+    ModelError::Server(why)
+}
+
 /// `claude -p --output-format stream-json --include-partial-messages`.
 #[derive(Default)]
 struct Claude {
@@ -1024,8 +1034,7 @@ impl Claude {
                     return Ok(true);
                 }
                 if m["is_error"] == true || m["subtype"].as_str().is_some_and(|s| s != "success") {
-                    let why = m["result"].as_str().map_or_else(|| m["subtype"].to_string(), String::from);
-                    return Err(ModelError::Server(why));
+                    return Err(claude_error(m));
                 }
                 if self.reply.content.is_empty() {
                     self.reply.content = match &m["structured_output"] {
