@@ -3,7 +3,7 @@
 //! A change is written whole or not at all: beside the file first, then renamed over it. A new file never
 //! replaces one that took its name meanwhile.
 
-use super::edit::{apply_edit, apply_loosely, nearest_excerpt};
+use super::edit::{Applied, apply_edit, apply_loosely, nearest_excerpt};
 use super::{Diff, Effect, Outcome, Place, Spec, Tool, View, object, text};
 use crate::frontend::Frontend;
 use crate::model::images;
@@ -125,19 +125,18 @@ impl Tool for Edit {
             Ok(found) => found,
             Err(why) => return Outcome::refused(why),
         };
-        let Ok(before) = fs::read_to_string(&full) else { return Outcome::failed(format!("No file {path}.")) };
         let (old, new) = (text(args, "old"), text(args, "new"));
-        let applied = match apply_edit(&before, old, new) {
-            Ok(applied) => applied,
-            Err(0) => {
-                let Some(applied) = apply_loosely(&before, old, new) else {
-                    let near = nearest_excerpt(&before, old).map(|e| format!(" The closest lines:\n{e}"));
-                    return Outcome::failed(format!("`old` is not in {path}.{}", near.unwrap_or_default()));
-                };
-                applied
-            }
-            Err(n) => {
-                return Outcome::failed(format!("`old` occurs {n} times in {path}: give more of the text around it."));
+        let Ok(mut before) = fs::read_to_string(&full) else { return Outcome::failed(format!("No file {path}.")) };
+        let applied = loop {
+            let applied = match edited(&path, &before, old, new) {
+                Ok(applied) => applied,
+                Err(why) => return Outcome::failed(why),
+            };
+            // (Saved by an editor or another agent since it was read: the edit is made anew in what is there now,
+            // so that theirs is not written over.)
+            match fs::read_to_string(&full) {
+                Ok(now) if now != before => before = now,
+                _ => break applied,
             }
         };
         if let Err(e) = replace_whole(&full, &applied.text) {
@@ -145,6 +144,18 @@ impl Tool for Edit {
         }
         let diff = Diff { path: path.clone(), first_line: applied.line, removed: lines(old), added: lines(new) };
         Outcome::done(format!("Edited {path} at line {}.", applied.line), View::Diff(diff))
+    }
+}
+
+/// `before`, the text of `path`, with `old` replaced by `new`; else why it is not, for the model.
+fn edited(path: &str, before: &str, old: &str, new: &str) -> Result<Applied, String> {
+    match apply_edit(before, old, new) {
+        Ok(applied) => Ok(applied),
+        Err(0) => apply_loosely(before, old, new).ok_or_else(|| {
+            let near = nearest_excerpt(before, old).map(|e| format!(" The closest lines:\n{e}"));
+            format!("`old` is not in {path}.{}", near.unwrap_or_default())
+        }),
+        Err(n) => Err(format!("`old` occurs {n} times in {path}: give more of the text around it.")),
     }
 }
 

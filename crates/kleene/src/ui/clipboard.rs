@@ -127,8 +127,11 @@ const NONE: &str = "No picture in the clipboard";
 #[cfg(target_os = "linux")]
 const NONE: &str = "No picture in the clipboard (it is read by wl-paste or xclip: one of them must be installed)";
 
+/// A file for one reading of the clipboard: its own, as a second reading may begin before the first has ended.
 fn tempfile_in_scratch() -> Option<PathBuf> {
-    Some(process::scratch()?.join("clipboard.png"))
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let nth = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    Some(process::scratch()?.join(format!("clipboard-{nth}.png")))
 }
 
 /// What the program wrote, to the last line break.

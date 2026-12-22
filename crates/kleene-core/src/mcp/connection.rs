@@ -230,10 +230,21 @@ fn over_streams(
     Ok((child, at_work))
 }
 
-/// The message of a `data:` line of an event stream; `None` for any other line.
-fn event_data(line: &str) -> Option<Result<Value, String>> {
-    let data = line.strip_prefix("data:")?.trim();
-    (!data.is_empty()).then(|| serde_json::from_str(data).map_err(|e| format!("Not an MCP message: {e}")))
+/// The message of an event of an event stream, as its lines come: the `data:` lines of one event are one message,
+/// which the empty line after them ends. `None` until then.
+fn event_data(line: &str, data: &mut String) -> Option<Result<Value, String>> {
+    if let Some(more) = line.strip_prefix("data:") {
+        if !data.is_empty() {
+            data.push('\n');
+        }
+        data.push_str(more.strip_prefix(' ').unwrap_or(more));
+        return None;
+    }
+    if !line.is_empty() {
+        return None;
+    }
+    let whole = std::mem::take(data);
+    (!whole.trim().is_empty()).then(|| serde_json::from_str(&whole).map_err(|e| format!("Not an MCP message: {e}")))
 }
 
 /// A server running already: each message a POST to its address (MCP's streamable HTTP), its session kept.
@@ -264,13 +275,15 @@ fn over_http(
                 request = request.set("Mcp-Session-Id", id);
             }
             // (Only a request is answered: a notification or an answer of ours is taken with 202.)
-            let asks =
-                serde_json::from_str::<Value>(&line).is_ok_and(|m| m.get("id").is_some() && m.get("method").is_some());
+            let message = serde_json::from_str::<Value>(&line).unwrap_or_default();
+            let asks = message.get("id").is_some() && message.get("method").is_some();
             // (The first message, `initialize`, is posted and read before any other: it names the session, if the
-            // server keeps one.)
+            // server keeps one. So is the word that follows it, that the session is begun: a server may refuse
+            // what reaches it before that word.)
+            let begins = message["method"] == "notifications/initialized";
             let (session, replies) = (Arc::clone(&session), replies.clone());
             let post = move || post_one(request, &line, asks, &session, &replies);
-            if std::mem::take(&mut first) {
+            if std::mem::take(&mut first) || begins {
                 post();
             } else {
                 std::thread::spawn(post);
@@ -298,9 +311,12 @@ fn post_one(request: ureq::Request, line: &str, asks: bool, session: &Mutex<Opti
     }
     let mut sent = false;
     if answer.content_type() == "text/event-stream" {
-        for line in BufReader::new(answer.into_reader().take(LARGEST)).lines() {
+        let mut data = String::new();
+        // (A stream that ends without the empty line after its last event has still said that event.)
+        let lines = BufReader::new(answer.into_reader().take(LARGEST)).lines().chain([Ok(String::new())]);
+        for line in lines {
             let message = match line {
-                Ok(line) => event_data(&line),
+                Ok(line) => event_data(line.trim_end_matches('\r'), &mut data),
                 Err(e) => Some(Err(e.to_string())),
             };
             if let Some(message) = message {
@@ -333,8 +349,21 @@ mod tests {
 
     #[test]
     fn an_answer_in_events_is_read_from_its_data_lines() {
-        assert_eq!(event_data("data: {\"id\":1}"), Some(Ok(json!({"id": 1}))));
-        assert_eq!(event_data("event: message"), None);
-        assert_eq!(event_data("data:"), None);
+        let read = |lines: &[&str]| {
+            let mut data = String::new();
+            lines.iter().filter_map(|line| event_data(line, &mut data)).collect::<Vec<_>>()
+        };
+        assert_eq!(read(&["event: message", "data: {\"id\":1}", ""]), [Ok(json!({"id": 1}))]);
+        // (Nothing is said before the event ends, and an event with no data says nothing.)
+        assert_eq!(read(&["data: {\"id\":1}"]), []);
+        assert_eq!(read(&["data:", "", ": a comment", ""]), []);
+    }
+
+    #[test]
+    fn the_data_lines_of_one_event_are_one_message_and_each_event_its_own() {
+        let mut data = String::new();
+        let lines = ["data: {\"jsonrpc\":\"2.0\",", "data: \"id\":1,\"result\":{}}", "", "data: {\"id\":2}", ""];
+        let read: Vec<_> = lines.iter().filter_map(|line| event_data(line, &mut data)).collect();
+        assert_eq!(read, [Ok(json!({"jsonrpc": "2.0", "id": 1, "result": {}})), Ok(json!({"id": 2}))]);
     }
 }

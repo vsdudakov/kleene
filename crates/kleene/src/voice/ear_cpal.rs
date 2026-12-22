@@ -71,7 +71,8 @@ fn resampled(samples: &[f32], from: u32, to: u32) -> Vec<f32> {
         .collect()
 }
 
-/// The microphone's sound made mono at [`HEARD`]: every sample the mean of those it stands for.
+/// The microphone's sound made mono at [`HEARD`]: every sample the mean of those it stands for, or, of a
+/// microphone slower than that, the one it falls in.
 struct Down {
     rate: u32,
     phase: u32,
@@ -85,10 +86,15 @@ impl Down {
         self.sum += sample;
         self.count += 1;
         self.phase += HEARD;
-        if self.phase >= self.rate {
+        if self.phase < self.rate {
+            return;
+        }
+        let mean = self.sum / self.count as f32;
+        (self.sum, self.count) = (0.0, 0);
+        // (A microphone slower than `HEARD` gives each of its samples more than once: the sound keeps its length.)
+        while self.phase >= self.rate {
             self.phase -= self.rate;
-            self.piece.push(self.sum / self.count as f32);
-            (self.sum, self.count) = (0.0, 0);
+            self.piece.push(mean);
             if self.piece.len() == PIECE {
                 full(std::mem::replace(&mut self.piece, Vec::with_capacity(PIECE)));
             }
@@ -111,7 +117,7 @@ fn devices(playing: Arc<Mutex<Playing>>, on: On) -> Result<(cpal::Stream, cpal::
         }
     };
 
-    let mut down = Down { rate: hears.sample_rate().0.max(HEARD), phase: 0, sum: 0.0, count: 0, piece: Vec::new() };
+    let mut down = Down { rate: hears.sample_rate().0.max(1), phase: 0, sum: 0.0, count: 0, piece: Vec::new() };
     let (heard_by, quiet) = (on.clone(), playing.clone());
     let mut heard = move |frames: &mut dyn Iterator<Item = f32>| {
         // (While the voice sounds the microphone hears the voice: it is given silence.)
@@ -268,5 +274,13 @@ mod tests {
         }
         assert_eq!(pieces.len(), 150);
         assert!(pieces.iter().all(|p| p.len() == PIECE && p.iter().all(|s| (*s - 1.0).abs() < 1e-6)));
+        // One second of an 8 kHz microphone is one second at 16 kHz too: 50 pieces, each sample given twice.
+        let mut down = Down { rate: 8_000, phase: 0, sum: 0.0, count: 0, piece: Vec::new() };
+        let mut pieces = Vec::new();
+        for i in 0..8_000 {
+            down.take((i % 2) as f32, |piece| pieces.push(piece));
+        }
+        assert_eq!(pieces.len(), 50);
+        assert_eq!(pieces[0][..4], [0.0, 0.0, 1.0, 1.0]);
     }
 }
