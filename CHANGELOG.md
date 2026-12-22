@@ -2,6 +2,11 @@
 
 What changed for someone who uses kleene. Versions follow [semantic versioning](https://semver.org/).
 
+## 1.0.43
+
+- **Tables in chat are drawn as tables.** Columns line up inside a frame, and long cells wrap to fit the terminal.
+- **Better Russian stress in voice** for «полотни́щам», «на́ручи» and «ширины́».
+
 ## 1.0.42
 
 - **Paused flows belong to their chat.** Reopen the original chat to see and continue its flows, or use `kleene run --resume <session>` in automation. Older project-wide runs can still be continued by run ID.

@@ -76,6 +76,18 @@ vowel = 1
 word = '^дэбаг'
 vowel = 1
 
+[[stress]]
+word = '^полотнищам$'
+vowel = 2
+
+[[stress]]
+word = '^наручи$'
+vowel = 0
+
+[[stress]]
+word = '^ширины$'
+vowel = 2
+
 # A lock, not a castle: that is what a program has.
 [[stress]]
 word = '^замок$'

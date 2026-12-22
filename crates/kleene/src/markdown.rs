@@ -56,6 +56,57 @@ struct Renderer {
     pending_marker: Option<String>,
     /// One entry per open link: where it points, and its text so far.
     links: Vec<(String, String)>,
+    /// The table being read: its rows, each a row of cells, the row in hand, and whether a cell is open.
+    table: Vec<Vec<Line>>,
+    row: Vec<Line>,
+    in_cell: bool,
+}
+
+/// A table drawn in columns as wide as its widest cell, a rule under the head. Its width is kept within `room`:
+/// the widest column is narrowed and its cells wrap onto more lines.
+fn table_lines(rows: &[Vec<Line>], room: usize) -> Vec<Line> {
+    let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
+    let mut widths: Vec<usize> =
+        (0..columns).map(|c| rows.iter().filter_map(|row| row.get(c)).map(Line::width).max().unwrap_or(0)).collect();
+    // A border at each side and between the columns, a space either side of each cell.
+    while widths.iter().sum::<usize>() + 3 * columns + 1 > room
+        && let Some(widest) = widths.iter_mut().max().filter(|w| **w > 1)
+    {
+        *widest -= 1;
+    }
+    let rule = |left: &str, middle: &str, right: &str| {
+        let parts: Vec<String> = widths.iter().map(|w| "─".repeat(w + 2)).collect();
+        Line::styled(format!("{left}{}{right}", parts.join(middle)), style::dim())
+    };
+    let mut lines = vec![rule("┌", "┬", "┐")];
+    for (i, row) in rows.iter().enumerate() {
+        let cells: Vec<Vec<Line>> = widths
+            .iter()
+            .enumerate()
+            .map(|(c, width)| {
+                row.get(c).map_or_else(|| vec![Line::default()], |cell| cell.word_wrapped((*width).max(1)))
+            })
+            .collect();
+        let height = cells.iter().map(Vec::len).max().unwrap_or(1);
+        for k in 0..height {
+            let mut line = Line::default();
+            line.push("│", style::dim());
+            for (cell, width) in cells.iter().zip(&widths) {
+                let text = cell.get(k).cloned().unwrap_or_default();
+                line.push(" ", style::plain());
+                let pad = width - text.width();
+                line.spans.extend(text.spans);
+                line.push(" ".repeat(pad + 1), style::plain());
+                line.push("│", style::dim());
+            }
+            lines.push(line);
+        }
+        if i == 0 {
+            lines.push(rule("├", "┼", "┤"));
+        }
+    }
+    lines.push(rule("└", "┴", "┘"));
+    lines
 }
 
 impl Renderer {
@@ -73,16 +124,23 @@ impl Renderer {
         format!("{}{}", "  ".repeat(self.quote), " ".repeat(list))
     }
 
+    /// What a line starts with inside a quote or a list: the quote's bar, else the indent.
+    fn prefix(&self) -> Line {
+        let indent = self.indent();
+        let mut prefix = Line::default();
+        if self.quote > 0 {
+            prefix.push(format!("{}│ ", " ".repeat(indent.len().saturating_sub(2))), style::dim());
+        } else if !indent.is_empty() {
+            prefix.push(indent, style::plain());
+        }
+        prefix
+    }
+
     fn start_line(&mut self) {
-        if !self.current.spans.is_empty() {
+        if !self.current.spans.is_empty() || self.in_cell {
             return;
         }
-        let indent = self.indent();
-        if self.quote > 0 {
-            self.current.push(format!("{}│ ", " ".repeat(indent.len().saturating_sub(2))), style::dim());
-        } else if !indent.is_empty() {
-            self.current.push(indent, style::plain());
-        }
+        self.current.spans.extend(self.prefix().spans);
         if let Some(marker) = self.pending_marker.take() {
             self.current.push(marker, style::plain());
         } else if !self.lists.is_empty() {
@@ -192,7 +250,7 @@ impl Renderer {
                 self.links.push((dest_url.to_string(), String::new()));
                 self.push_style(|s| style::with(s, Attribute::Underlined));
             }
-            Tag::TableCell => self.text("│ "),
+            Tag::TableCell => self.in_cell = true,
             _ => {}
         }
     }
@@ -220,7 +278,21 @@ impl Renderer {
                     self.blank();
                 }
             }
-            TagEnd::Item | TagEnd::TableRow | TagEnd::TableHead => self.flush(),
+            TagEnd::Item => self.flush(),
+            TagEnd::TableHead | TagEnd::TableRow => self.table.push(std::mem::take(&mut self.row)),
+            TagEnd::Table => {
+                // The terminal's width less the answer's marker and the right margin, and the quote's or list's prefix.
+                let prefix = self.prefix();
+                let columns = crossterm::terminal::size().map_or(80, |(w, _)| usize::from(w));
+                let room = columns.saturating_sub(4 + prefix.width());
+                let rows = std::mem::take(&mut self.table);
+                for line in table_lines(&rows, room) {
+                    let mut out = prefix.clone();
+                    out.spans.extend(line.spans);
+                    self.lines.push(out);
+                }
+                self.blank();
+            }
             TagEnd::Emphasis | TagEnd::Strong | TagEnd::Strikethrough => {
                 self.styles.pop();
             }
@@ -234,7 +306,10 @@ impl Renderer {
                     }
                 }
             }
-            TagEnd::TableCell => self.text(" "),
+            TagEnd::TableCell => {
+                self.in_cell = false;
+                self.row.push(std::mem::take(&mut self.current));
+            }
             _ => {}
         }
     }
@@ -298,5 +373,44 @@ mod tests {
     #[test]
     fn quotes_and_rules() {
         assert_eq!(texts("> said\n\n---\n\nend"), ["│ said", "", "────────────────────────────────────────", "end"]);
+    }
+
+    #[test]
+    fn tables_are_drawn_in_columns() {
+        assert_eq!(
+            texts("| a | bb |\n|---|---|\n| ccc | d |"),
+            ["┌─────┬────┐", "│ a   │ bb │", "├─────┼────┤", "│ ccc │ d  │", "└─────┴────┘"]
+        );
+    }
+
+    #[test]
+    fn a_table_in_a_quote_keeps_its_bar_out_of_the_cells() {
+        assert_eq!(texts("> | a |\n> |---|\n> | b |"), ["│ ┌───┐", "│ │ a │", "│ ├───┤", "│ │ b │", "│ └───┘"]);
+    }
+
+    #[test]
+    fn a_link_in_a_cell_shows_its_target_in_the_cell() {
+        assert_eq!(
+            texts("| [x](https://a.example) |\n|---|\n| y |"),
+            [
+                "┌───────────────────────┐",
+                "│ x (https://a.example) │",
+                "├───────────────────────┤",
+                "│ y                     │",
+                "└───────────────────────┘",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_wide_table_is_narrowed_and_its_cells_wrap() {
+        let rows = vec![
+            vec![Line::plain("name"), Line::plain("value text")],
+            vec![Line::plain("a"), Line::plain("one two three four")],
+        ];
+        let lines = table_lines(&rows, 20);
+        let texts: Vec<String> = lines.iter().map(Line::text).collect();
+        assert!(lines.iter().all(|l| l.width() <= 20), "{texts:?}");
+        assert!(lines.len() > 5, "{texts:?}");
     }
 }
