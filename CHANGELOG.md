@@ -2,6 +2,14 @@
 
 What changed for someone who uses kleene. Versions follow [semantic versioning](https://semver.org/).
 
+## 1.0.44
+
+- **A stuck Claude Code, Codex or Cursor no longer holds a turn for ever.** When the model's program says nothing for 15 minutes, kleene stops it and asks again; a background agent stuck this way gives its place back.
+- **Stopping a request frees a local model at once.** On an `http://` endpoint the connection closes the moment you press Esc or write a follow-up, so the server drops the old prompt and takes the next one.
+- **MCP servers hold up less.** A server has 30 seconds to start and 10 to connect before the chat begins without it, and the time you take to answer a server's question no longer counts against its call.
+- **A background agent says when it has no branch of its own.** In a Git repository where no worktree could be made, it works carefully in the project's folder and tells you so in its report.
+- **Shell commands return a little sooner.** A short command is seen as soon as it ends, and less of Git runs around each command and edit.
+
 ## 1.0.43
 
 - **Tables in chat are drawn as tables.** Columns line up inside a frame, and long cells wrap to fit the terminal.
