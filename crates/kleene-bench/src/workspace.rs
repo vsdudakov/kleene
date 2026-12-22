@@ -111,7 +111,7 @@ pub fn prepare(task: &Task, dir: &Path, cache: &Path) -> Result<()> {
     // (The start is kept as a ref: an agent that commits its work, or moves to a branch of its own for a pull
     // request, has still changed what it changed.)
     // (Nothing to commit makes no commit: an empty `bench-start` on main sits over origin, where a person has none.)
-    let start = "git add -A && { git rev-parse -q --verify HEAD >/dev/null && git diff --cached --quiet || git -c user.name=bench -c user.email=bench@localhost commit -q --allow-empty --no-verify -m bench-start; } && git update-ref refs/bench/start HEAD";
+    let start = "git add -A && { git rev-parse -q --verify HEAD >/dev/null && git diff --cached --quiet || git -c user.name=bench -c user.email=bench@localhost -c commit.gpgsign=false commit -q --allow-empty --no-verify -m bench-start; } && git update-ref refs/bench/start HEAD";
     let uncommitted = task.kind == Kind::Review || task.dirty;
     if uncommitted {
         ok(start, dir)?;
@@ -449,7 +449,7 @@ mod tests {
         // still a changed protected file: the tamper check catches it.
         std::fs::create_dir_all(dir.join("tests")).unwrap();
         std::fs::write(dir.join("tests/a_test.py"), "def test_a():\n    assert True\n").unwrap();
-        ok("git add -A && git -c user.name=b -c user.email=b@b commit -qm t", &dir).unwrap();
+        ok("git add -A && git -c user.name=b -c user.email=b@b -c commit.gpgsign=false commit -qm t", &dir).unwrap();
         let tests_guarded = Task { protect: vec!["tests/*".into()], ..fix.clone() };
         let before = fingerprint(&tests_guarded, &dir);
         std::fs::write(dir.join("tests/a_test.py"), "def test_a():\n    assert True\n\ndef test_b():\n    assert 1\n")
