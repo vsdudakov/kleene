@@ -287,6 +287,8 @@ pub(super) struct Session {
     /// The dollars it said its process has cost so far, where it says (Claude Code, as each of its turns ends).
     cost: f64,
     used: Instant,
+    /// How long it may say nothing while its reply is waited for.
+    silence: Duration,
     /// Among the processes stopped when kleene ends: a session kept between two calls, or left by a turn that was
     /// stopped, is in a group of its own and would go on without kleene.
     _at_work: crate::process::AtWork,
@@ -566,6 +568,7 @@ impl CliModel {
             counted: Usage::default(),
             cost: 0.0,
             used: Instant::now(),
+            silence: self.silence,
             _at_work: crate::process::AtWork::new(group),
         })
     }
@@ -575,12 +578,13 @@ impl CliModel {
         let mut turn = session.agent.turn();
         let mut calls: Vec<ToolCall> = Vec::new();
         let mut last_call = Instant::now();
+        let mut heard = Instant::now();
         let ended = loop {
             if interrupt.is_raised() {
                 return Ok(Reply { interrupted: true, ..Reply::default() });
             }
             while let Ok(held) = session.calls.try_recv() {
-                last_call = Instant::now();
+                (last_call, heard) = (Instant::now(), Instant::now());
                 session.made += 1;
                 let id = format!("codex-{}-{}", session.group, session.made);
                 on(&Delta::Tool(held.name.clone()));
@@ -603,6 +607,7 @@ impl CliModel {
             let wait = if ready { left.min(POLL) } else { POLL };
             match session.lines.recv_timeout(wait) {
                 Ok(line) => {
+                    heard = Instant::now();
                     let Ok(event) = serde_json::from_str::<Value>(&line) else { continue };
                     match turn.event(&event, on) {
                         Ok(true) => break true,
@@ -611,6 +616,10 @@ impl CliModel {
                     }
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) if ready && left <= POLL => break false,
+                // (Dropped by whoever asked, its process is stopped: the call is asked again of a new one.)
+                Err(mpsc::RecvTimeoutError::Timeout) if heard.elapsed() >= session.silence => {
+                    return Err(super::fell_silent(session.silence));
+                }
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
                     let _ = session.child.wait();

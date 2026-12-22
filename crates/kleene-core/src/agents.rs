@@ -73,6 +73,13 @@ struct Entry {
     lever: Option<Lever>,
 }
 
+/// What an agent in a Git repository is told when no worktree could be made for it (the project is a folder inside
+/// the repository, or Git refused).
+const SHARED_FOLDER: &str = "\n\nYou work in the project's own folder, not in a worktree of your own: Git gave you \
+    none. The main agent and other agents work in the same files at the same time. Change only the files your task is \
+    about, do not commit, switch branches, stash or reset, and begin your report by saying that you worked in the \
+    project's folder and that there is no branch of yours to merge.";
+
 /// How an agent that waits its turn is doing, in words.
 const QUEUED: &str = "waiting its turn";
 
@@ -246,6 +253,14 @@ impl Agents {
         // the main agent merges the branches when they have finished.)
         let root = agent.place.root.clone();
         let tree = if self.flow_tree.is_none() { worktree(&root, id) } else { None };
+        if self.flow_tree.is_none() && tree.is_none() && git(&root, &["rev-parse", "--is-inside-work-tree"]).is_some() {
+            // (The main agent was told each agent has a branch of its own to merge: this one has none, and says so.)
+            frontend.emit(Event::Note {
+                tone: crate::events::Tone::Warning,
+                text: format!("Agent {id} works in the project's own folder: Git gave it no worktree of its own."),
+            });
+            system.push_str(SHARED_FOLDER);
+        }
         if let Some(shared) = &self.flow_tree {
             system.push_str(&format!("\n\nYour working directory is {} on branch {}. Sequential steps of this flow share it. Inspect the current diff. Preserve existing changes. Do not commit or merge unless explicitly requested.",shared.path.display(),shared.branch));
             agent.place.root.clone_from(&shared.path);
@@ -445,10 +460,14 @@ impl Agents {
                 Some(earlier) => earlier.followed_by(result),
                 None => result,
             };
-            let unread = if entry.interrupt.is_raised() { Vec::new() } else { entry.frontend.said() };
+            let unread = if entry.interrupt.is_raised() { Vec::new() } else { entry.frontend.take_told() };
             if !unread.is_empty() {
                 entry.earlier = Some(result);
-                return Some(unread.join("\n\n"));
+                // (Shown as read with the lock let go: a frontend slow to take an event, a pipe nobody reads,
+                // would hold every agent's list with it.)
+                let frontend = Arc::clone(&entry.frontend);
+                drop(registry);
+                return Some(frontend.heard(unread).join("\n\n"));
             }
             entry.result = Some(result);
         }

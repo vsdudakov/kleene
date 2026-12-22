@@ -513,6 +513,24 @@ fn cursor_s_answer_in_words_ends_with_its_result_and_a_failed_one_is_an_error() 
 }
 
 #[test]
+fn an_agent_that_says_nothing_is_stopped_and_the_call_fails_as_a_dropped_connection() {
+    // (Before, a program that hung held the turn until the person stopped it; a background agent's, for ever.)
+    for with_tools in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let model = CliModel::new("claude")
+            .unwrap()
+            .with_program(recorded(tmp.path(), &[], "sleep 30"))
+            .with_silence(Duration::from_millis(300));
+        let messages = [json!({"role": "user", "content": "hi"})];
+        let offered = if with_tools { tools() } else { json!([]) };
+        let started = Instant::now();
+        let reply = model.complete(&request(&messages, &offered), &Interrupt::default(), &mut |_| {});
+        assert!(matches!(&reply, Err(ModelError::Stream(why)) if why.contains("said nothing")), "{reply:?}");
+        assert!(started.elapsed() < Duration::from_secs(10), "took {:?}", started.elapsed());
+    }
+}
+
+#[test]
 fn an_interrupt_ends_the_agent_and_the_reply_says_so() {
     let tmp = tempfile::tempdir().unwrap();
     let model = CliModel::new("claude").unwrap().with_program(recorded(tmp.path(), &[], "sleep 30"));

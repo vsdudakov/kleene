@@ -55,6 +55,15 @@ const CODEX_OFF: [&str; 12] = [
 /// this long with no further call after one, and its answer was that batch.
 const BATCH_QUIET: Duration = Duration::from_millis(400);
 const POLL: Duration = Duration::from_millis(25);
+/// How long an agent's program may say nothing while its answer is waited for. (Its own stream says something at
+/// every step of its work: one that hangs, on its network or its sign-in, held its turn for ever, and a background
+/// agent's place among those at work with it.)
+const SILENT: Duration = Duration::from_mins(15);
+
+/// How a call ends whose program said nothing for `silence`: as a dropped connection, to be asked again.
+fn fell_silent(silence: Duration) -> ModelError {
+    ModelError::Stream(format!("the agent's program said nothing for {}s and was stopped", silence.as_secs()))
+}
 
 const PROTOCOL: &str = "\n\n# How you are called\n\
 You are the model inside the Kleene harness, called once for each step of its work. \
@@ -111,6 +120,8 @@ pub struct CliModel {
     sessions: live::Sessions,
     /// Every call its own process, as before sessions (`KLEENE_CODEX_ONE_SHOT=1`; a recorded agent's test).
     one_shot: bool,
+    /// How long its program may say nothing ([`SILENT`]).
+    silence: Duration,
 }
 
 impl CliModel {
@@ -125,7 +136,15 @@ impl CliModel {
             overhead: std::sync::Mutex::new(None),
             sessions: live::Sessions::default(),
             one_shot: std::env::var("KLEENE_CODEX_ONE_SHOT").is_ok_and(|v| v == "1"),
+            silence: SILENT,
         })
+    }
+
+    /// Another time its program may say nothing (a test's).
+    #[cfg(test)]
+    pub(crate) fn with_silence(mut self, silence: Duration) -> CliModel {
+        self.silence = silence;
+        self
     }
 
     /// Another program in the agent's place (a recorded one, in a test).
@@ -675,12 +694,14 @@ impl Model for CliModel {
             Cli::Codex => Reading::Codex(Codex::default()),
             Cli::Cursor => Reading::Cursor(Cursor::default()),
         };
+        let mut heard = Instant::now();
         let outcome = loop {
             if interrupt.is_raised() {
                 break Ok(true);
             }
             match lines.recv_timeout(POLL) {
                 Ok(line) => {
+                    heard = Instant::now();
                     let Ok(event) = serde_json::from_str::<Value>(&line) else { continue };
                     match reading.event(&event, on) {
                         Ok(true) => break Ok(false),
@@ -691,6 +712,9 @@ impl Model for CliModel {
                 Err(mpsc::RecvTimeoutError::Timeout) => {
                     if reading.batch_over() {
                         break Ok(false);
+                    }
+                    if heard.elapsed() >= self.silence {
+                        break Err(fell_silent(self.silence));
                     }
                 }
                 Err(mpsc::RecvTimeoutError::Disconnected) if reading.whole() => break Ok(false),

@@ -41,6 +41,9 @@ impl ProgramCommand {
 /// Output kept from one process; the rest is dropped.
 const KEPT_BYTES: usize = 4 << 20;
 const POLL: Duration = Duration::from_millis(25);
+/// The first look at a process that still runs comes this soon, and each next one twice as late, up to [`POLL`]: a
+/// command of a few milliseconds is not waited for a whole one.
+const FIRST_POLL: Duration = Duration::from_millis(1);
 /// What a running command printed last, for whoever watches it: so many lines, out of so many of its last bytes,
 /// told at most so often.
 const NEWS_LINES: usize = 15;
@@ -288,6 +291,7 @@ impl Running {
                 None
             }
         };
+        let mut nap = FIRST_POLL;
         let mut ended = loop {
             if let Some(status) = self.child.try_wait()? {
                 break status.code().map_or(Ended::Signalled, Ended::Exited);
@@ -299,7 +303,8 @@ impl Running {
             if let_go() {
                 return Ok(None);
             }
-            thread::sleep(POLL);
+            thread::sleep(nap);
+            nap = (nap * 2).min(POLL);
         };
         self.ended = true;
         // Drain: the output closes when nothing holds it any more.
@@ -391,14 +396,20 @@ pub(crate) fn own_group(cmd: &mut Command) {
     }
 }
 
-/// Asks a process group to end (`TERM`) or ends it (`KILL`).
+/// Asks a process group to end (`TERM`) or ends it (`KILL`). (By the system's own call: a `kill` program started for
+/// each signal was a process more at the end of every command.)
 #[cfg(unix)]
 pub(crate) fn signal_group(group: u32, signal: &str) {
-    let _ = Command::new("kill")
-        .args([&format!("-{signal}"), "--", &format!("-{group}")])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
+    let signal = if signal == "KILL" { libc::SIGKILL } else { libc::SIGTERM };
+    // (Group 0 is this program's own, and 1 every process there is: never signalled.)
+    if let Ok(group) = libc::pid_t::try_from(group)
+        && group > 1
+    {
+        // SAFETY: `killpg` takes two numbers and touches no memory; a group that is gone is an error it returns.
+        unsafe {
+            libc::killpg(group, signal);
+        }
+    }
 }
 
 /// Asks a process and all it started to end (`TERM`) or ends them (`KILL`): Windows has

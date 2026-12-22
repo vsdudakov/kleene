@@ -19,6 +19,11 @@ use std::time::{Duration, Instant};
 const LARGEST: u64 = 8 * 1024 * 1024;
 /// How long a call may take when the server's settings name no time.
 pub const USUAL_TIMEOUT: Duration = Duration::from_secs(120);
+/// How long a server has to introduce itself and to list its tools, whatever its calls may take: a chat does not
+/// begin until each server did, or is given up.
+pub const STARTING: Duration = Duration::from_secs(30);
+/// How long a server at an address has to take the connection.
+const REACHING: Duration = Duration::from_secs(10);
 
 /// What the caller does with the messages a server sends while it works.
 pub trait Handler {
@@ -72,7 +77,7 @@ impl Connection {
             "capabilities": {"elicitation": {}},
             "clientInfo": {"name": "kleene", "version": env!("CARGO_PKG_VERSION")}
         });
-        let starting = Interrupt::default().with_timeout(USUAL_TIMEOUT);
+        let starting = Interrupt::default().with_timeout(STARTING);
         connection.request("initialize", &hello, &starting, &mut Ignore)?;
         connection
             .input
@@ -99,7 +104,7 @@ impl Connection {
         self.next_id += 1;
         let id = self.next_id;
         self.send(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}))?;
-        let started = Instant::now();
+        let mut started = Instant::now();
         loop {
             if interrupt.is_raised() || started.elapsed() >= self.timeout {
                 self.close();
@@ -125,10 +130,14 @@ impl Connection {
                 let params = message.get("params").cloned().unwrap_or(Value::Null);
                 match message.get("id") {
                     Some(their) => {
+                        let asked_at = Instant::now();
                         let answer = match handler.request(asked, &params) {
                             Ok(result) => json!({"jsonrpc": "2.0", "id": their, "result": result}),
                             Err(e) => json!({"jsonrpc": "2.0", "id": their, "error": {"code": -32601, "message": e}}),
                         };
+                        // (The person's time to answer is not the server's time to work: a call whose question
+                        // waited longer than its limit was ended, and its server stopped, as soon as it was answered.)
+                        started += asked_at.elapsed();
                         self.send(&answer)?;
                     }
                     None => handler.notify(asked, &params),
@@ -237,7 +246,8 @@ fn over_http(
     writes: Receiver<String>,
     replies: Replies,
 ) {
-    let agent = ureq::AgentBuilder::new().timeout(timeout.max(Duration::from_secs(30))).build();
+    let agent =
+        ureq::AgentBuilder::new().timeout_connect(REACHING).timeout(timeout.max(Duration::from_secs(30))).build();
     let session: Arc<Mutex<Option<String>>> = Arc::default();
     std::thread::spawn(move || {
         let mut first = true;

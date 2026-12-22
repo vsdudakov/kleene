@@ -47,7 +47,7 @@ pub fn connect(servers: &[Server], root: &Path) -> (Vec<McpTool>, Vec<String>) {
 
 fn tools_of(server: &Server, root: &Path) -> Result<Vec<McpTool>, String> {
     let mut connection = Connection::open(server, root)?;
-    let listing = crate::Interrupt::default().with_timeout(connection::USUAL_TIMEOUT);
+    let listing = crate::Interrupt::default().with_timeout(connection::STARTING);
     let (mut listed, mut cursor) = (Vec::new(), None::<String>);
     loop {
         let params = cursor.as_ref().map_or_else(|| json!({}), |c| json!({"cursor": c}));
@@ -558,6 +558,49 @@ for line in sys.stdin:
             outcome.for_model
         };
         assert!(ended.starts_with("Ticket PROJ-1 (yes, auto)"), "{ended}");
+    }
+
+    /// A person who takes this long to say yes.
+    struct Thinks(std::time::Duration);
+    impl Frontend for Thinks {
+        fn emit(&self, _: Event) {}
+        fn ask(&self, _: Question) -> Answer {
+            std::thread::sleep(self.0);
+            Answer::Yes
+        }
+        fn mode(&self) -> Mode {
+            Mode::Auto
+        }
+        fn said(&self) -> Vec<String> {
+            Vec::new()
+        }
+    }
+
+    #[test]
+    fn the_time_the_person_takes_to_answer_a_server_s_question_is_not_the_call_s() {
+        let tmp = tempfile::tempdir().unwrap();
+        let server = Server {
+            name: "tracker".into(),
+            command: "python3".into(),
+            args: vec!["-c".into(), STUB.into()],
+            timeout: Some(2),
+            ..Server::default()
+        };
+        let (mut tools, errors) = connect(&[server], tmp.path());
+        assert!(errors.is_empty(), "{errors:?}");
+        let place = Place {
+            root: tmp.path().into(),
+            interrupt: Interrupt::default(),
+            budget: Budget::default(),
+            model: String::new(),
+            effort: crate::model::Effort::Medium,
+            request: String::new(),
+            background: None,
+        };
+        // (Before, the call was ended as out of time, and its server stopped, the moment the person answered.)
+        let person = Thinks(std::time::Duration::from_millis(2500));
+        let outcome = tools[0].call(&json!({"key": "PROJ-1"}), &place, &person);
+        assert_eq!(outcome.for_model, "Ticket PROJ-1 (yes, auto)");
     }
 
     #[test]

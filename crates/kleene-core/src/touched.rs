@@ -471,10 +471,15 @@ impl Project {
             return None;
         }
         let (at, began) = (Instant::now(), SystemTime::now());
-        let listed = match self.git.files() {
-            Some(files) => (files.len() <= MOST_IN_GIT).then_some((true, files)),
-            None => walk(&self.git.root).map(|files| (false, files.into_iter().map(|path| (path, None)).collect())),
-        };
+        // (Git's settings are asked for beside its files: one after the other, each command waited a Git more.)
+        let (listed, filters) = std::thread::scope(|scope| {
+            let filters = scope.spawn(|| self.git.filters());
+            let listed = match self.git.files() {
+                Some(files) => (files.len() <= MOST_IN_GIT).then_some((true, files)),
+                None => walk(&self.git.root).map(|files| (false, files.into_iter().map(|path| (path, None)).collect())),
+            };
+            (listed, filters.join().ok().flatten())
+        });
         let Some((git, listed)) = listed else {
             self.copies.too_many.store(true, Ordering::Relaxed);
             return None;
@@ -519,14 +524,16 @@ impl Project {
             };
             files.insert(path, (stat, source));
         }
-        let filters = git.then(|| self.git.filters()).flatten();
+        let filters = filters.filter(|_| git);
         Some(Look { command: command.to_string(), at, began, git, filters, files })
     }
 
     /// Each file that is not as `look` saw it, with what it was then.
     fn changed_since(&self, look: &Look) -> Vec<(PathBuf, Before)> {
         let before: Vec<_> = look.files.iter().collect();
-        let (listed, now) = std::thread::scope(|scope| {
+        let (listed, now, filters) = std::thread::scope(|scope| {
+            // (Asked beside the look, as before the command: needed once a file Git has was changed.)
+            let filters = scope.spawn(|| look.git.then(|| self.git.filters()).flatten());
             let listed = scope.spawn(|| {
                 if look.git {
                     self.git
@@ -537,7 +544,7 @@ impl Project {
                 }
             });
             let now = in_parallel(&before, |(path, _)| Stat::of(&self.base.join(path)));
-            (listed.join().unwrap_or_default(), now)
+            (listed.join().unwrap_or_default(), now, filters.join().ok().flatten())
         });
         let mut found = Vec::new();
         let mut add = |path: &Path, was| found.push((self.base.join(path), self.before(look.at, was)));
@@ -574,7 +581,7 @@ impl Project {
         let refiltered = !from_git.is_empty()
             && (attributes_changed
                 || listed.iter().flatten().any(|path| says_how(path) && !look.files.contains_key(path))
-                || self.git.filters() != look.filters);
+                || filters != look.filters);
         let wanted: Vec<_> = from_git.iter().map(|(path, stat, _, object)| (*path, *object, stat.len)).collect();
         self.git.objects(&wanted, |i, bytes| {
             let (path, stat, now, _) = &from_git[i];

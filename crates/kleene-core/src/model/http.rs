@@ -1,5 +1,6 @@
 //! The OpenAI-compatible endpoint: `POST /chat/completions` streamed, `GET /models`.
 
+use super::relay::Relay;
 use super::stream::{Accumulator, Sse, SseItem};
 use super::{Delta, Model, ModelError, Reply, Request};
 use crate::interrupt::{Interrupt, POLL};
@@ -40,16 +41,17 @@ fn with_pictures(messages: &[Value]) -> Vec<Value> {
     out
 }
 
+/// What sends the requests: how long a server has to take the connection, and how long it may say nothing.
+fn agent() -> ureq::Agent {
+    ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(10)).timeout_read(Duration::from_secs(600)).build()
+}
+
 impl HttpModel {
     pub fn new(base_url: &str, model: &str) -> HttpModel {
-        let agent = ureq::AgentBuilder::new()
-            .timeout_connect(Duration::from_secs(10))
-            .timeout_read(Duration::from_secs(600))
-            .build();
         HttpModel {
             base_url: base_url.trim_end_matches('/').to_string(),
             model: model.to_string(),
-            agent,
+            agent: agent(),
             profile: super::profile::Profile::default(),
             key: None,
         }
@@ -145,14 +147,30 @@ impl Model for HttpModel {
         if interrupt.is_raised() {
             return Ok(Reply { interrupted: true, ..Reply::default() });
         }
-        let mut call = self.authorized(self.agent.post(&format!("{}/chat/completions", self.base_url)));
-        if let Some(remaining) = interrupt.remaining() {
-            call = call.timeout(remaining);
-        }
+        let url = format!("{}/chat/completions", self.base_url);
+        let (pooled, key, remaining) = (self.agent.clone(), self.key.clone(), interrupt.remaining());
         // (Read on a thread of its own: a server may say nothing until the first token, and the person's stop does
-        // not wait for it. The thread ends with the first line nobody takes.)
+        // not wait for it. Its connection is cut when the answer is whole or not wanted ([`Relay`]), where it can
+        // be; else the thread ends with the first line nobody takes.)
+        let relay = Relay::default();
+        let through = relay.clone();
         let (line, lines) = mpsc::channel();
         std::thread::spawn(move || {
+            // (Through a connection of its own, the request is one of an agent of its own: none is kept for the next.)
+            let mut call = match through.to(&url) {
+                Ok(Some((local, host))) => agent().post(&local).set("Host", &host),
+                Ok(None) => pooled.post(&url),
+                Err(e) => {
+                    let _ = line.send(Err(ModelError::Unreachable(format!("{url}: Connection Failed: {e}"))));
+                    return;
+                }
+            };
+            if let Some(key) = &key {
+                call = call.set("Authorization", &format!("Bearer {}", key.0));
+            }
+            if let Some(remaining) = remaining {
+                call = call.timeout(remaining);
+            }
             let mut reader = match call.send_json(&body) {
                 Ok(response) => BufReader::new(response.into_reader()),
                 Err(e) => {
@@ -173,7 +191,9 @@ impl Model for HttpModel {
                 }
             }
         });
-        read_stream(&lines, interrupt, on)
+        let reply = read_stream(&lines, interrupt, on);
+        relay.cut();
+        reply
     }
 }
 
@@ -280,6 +300,93 @@ mod tests {
         let started = std::time::Instant::now();
         assert!(model.complete(&request, &interrupt, &mut |_| {}).unwrap().interrupted);
         assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    fn asked(messages: &[Value]) -> Request<'_> {
+        Request {
+            messages,
+            tools: &Value::Null,
+            effort: super::super::Effort::Low,
+            max_tokens: 10,
+            session_prefix: None,
+            prompt_tokens: crate::budget::Budget::default().prompt_tokens(),
+            require_tool: false,
+            schema: None,
+            left_usd: None,
+        }
+    }
+
+    /// Reads a request to its end: its first line, and the `Host` it names.
+    fn request_of(reader: &mut BufReader<std::net::TcpStream>) -> (String, String) {
+        use std::io::Read;
+        let (mut first, mut host, mut length) = (String::new(), String::new(), 0);
+        reader.read_line(&mut first).unwrap();
+        loop {
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            let lower = line.to_ascii_lowercase();
+            if let Some(value) = lower.strip_prefix("host:") {
+                host = value.trim().to_string();
+            } else if let Some(value) = lower.strip_prefix("content-length:") {
+                length = value.trim().parse().unwrap();
+            } else if line == "\r\n" {
+                break;
+            }
+        }
+        reader.read_exact(&mut vec![0; length]).unwrap();
+        (first, host)
+    }
+
+    #[test]
+    fn a_stop_closes_the_connection_to_a_server_that_says_nothing() {
+        use std::io::Read;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let model = HttpModel::new(&format!("http://{}/v1", listener.local_addr().unwrap()), "silent");
+        // (Before, the server saw nothing of the stop: it went on with the prompt, and the next request waited.)
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+            let mut reader = BufReader::new(stream);
+            request_of(&mut reader);
+            let asked = std::time::Instant::now();
+            // (Closed: the end of what it reads.)
+            assert_eq!(reader.read(&mut [0; 16]).unwrap_or(usize::MAX), 0);
+            asked.elapsed()
+        });
+        let interrupt = Interrupt::default();
+        let raiser = interrupt.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            raiser.raise();
+        });
+        let messages = [json!({"role": "user", "content": "hi"})];
+        assert!(model.complete(&asked(&messages), &interrupt, &mut |_| {}).unwrap().interrupted);
+        assert!(server.join().unwrap() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn an_answer_comes_whole_from_a_plain_endpoint_which_is_asked_under_its_own_name() {
+        use std::io::Write;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        let model =
+            HttpModel::new(&format!("http://{address}/v1"), "plain").with_key(Some(super::super::Key("k".into())));
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+            let asked = request_of(&mut BufReader::new(stream.try_clone().unwrap()));
+            let events = "data: {\"choices\":[{\"delta\":{\"content\":\"hello\"},\"finish_reason\":\"stop\"}]}\n\n\
+                          data: [DONE]\n\n";
+            write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n{events}")
+                .unwrap();
+            asked
+        });
+        let messages = [json!({"role": "user", "content": "hi"})];
+        let reply = model.complete(&asked(&messages), &Interrupt::default(), &mut |_| {}).unwrap();
+        assert_eq!((reply.content.as_str(), reply.finish.as_deref()), ("hello", Some("stop")));
+        let (first, host) = server.join().unwrap();
+        assert!(first.starts_with("POST /v1/chat/completions "), "{first}");
+        assert_eq!(host, address);
     }
 
     #[test]

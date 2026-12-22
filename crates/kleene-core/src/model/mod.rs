@@ -10,6 +10,7 @@ pub mod fallback;
 pub mod http;
 pub mod images;
 pub mod profile;
+mod relay;
 pub mod repair;
 pub mod stream;
 

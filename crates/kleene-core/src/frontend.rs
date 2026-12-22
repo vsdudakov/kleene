@@ -111,6 +111,25 @@ impl Tagged {
     fn agent(&self) -> u32 {
         self.agent.load(Ordering::SeqCst)
     }
+
+    /// What a background agent was told and has not read, taken: read from now on. [`Tagged::heard`] shows it so.
+    pub(crate) fn take_told(&self) -> Vec<Pending> {
+        let mut held = self.told.lock().unwrap_or_else(PoisonError::into_inner);
+        let told = std::mem::take(&mut *held);
+        self.pending.store(false, Ordering::Release);
+        if let Some(lever) = self.lever.get() {
+            lever.no_message();
+        }
+        told
+    }
+
+    /// Shows what was taken with [`Tagged::take_told`] as read: its words.
+    pub(crate) fn heard(&self, told: Vec<Pending>) -> Vec<String> {
+        for item in &told {
+            self.emit(Event::Heard { message: item.message, text: item.text.clone() });
+        }
+        told.into_iter().map(|m| m.text).collect()
+    }
 }
 
 impl Frontend for Tagged {
@@ -138,17 +157,8 @@ impl Frontend for Tagged {
         if self.agent() == 0 {
             return self.inner.said();
         }
-        let mut held = self.told.lock().unwrap_or_else(PoisonError::into_inner);
-        let told = std::mem::take(&mut *held);
-        self.pending.store(false, Ordering::Release);
-        if let Some(lever) = self.lever.get() {
-            lever.no_message();
-        }
-        drop(held);
-        for item in &told {
-            self.emit(Event::Heard { message: item.message, text: item.text.clone() });
-        }
-        told.into_iter().map(|m| m.text).collect()
+        let told = self.take_told();
+        self.heard(told)
     }
     fn withdraw(&self, agent: u32) {
         self.inner.withdraw(agent);

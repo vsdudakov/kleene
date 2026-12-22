@@ -24,6 +24,9 @@ ureq = { version = "2", features = ["json"] }
 tempfile = "3.27.0"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
