@@ -2,6 +2,20 @@
 
 What changed for someone who uses kleene. Versions follow [semantic versioning](https://semver.org/).
 
+## 1.0.46
+
+- **A command is asked about when the shell would change it.** A word with `*`, `$` or `{` in a command such as `find` or `rg` could turn into an option that writes; it no longer passes as read-only. `rg --pre`, `git -c` and `sort --compress-program` ask too.
+- **An allow rule covers only the command it names.** A rule no longer says yes to what a command runs inside itself (`$(…)`, a pipe, `;`), and a deny rule is checked against each part of a command.
+- **Large files are read in parts.** A file over 2 MiB is read with `start` and `count` instead of being refused, and the read stops at once when you stop it.
+- **Search stays in the project.** A link that leads outside the project is not followed by grep.
+- **The Linux sandbox hides more of the machine.** The Docker, containerd and Podman sockets and the services under `/run/user` and `/run/dbus` are out of a command's reach; name lookup still works with the network on.
+- **Background agents' MCP servers start in the agent's own folder**, and an art server there keeps the project's settings.
+- **A chat that is closed lets go of everything.** Without a terminal, kleene waits for a background agent that is still working instead of stopping after half an hour.
+- **Ctrl+C at a permission prompt stops the turn.** The layout fix leaves quoted words and everything after `--` as typed.
+- **Voice says numbers as written.** `1,234` in English, dates and versions keep their marks; «потом» and «позже» are heard as “not now”.
+- **The browser extension lets go of a tab you take out of kleene's group**, does not use a password as a label, and keeps `Shift+Enter` a new line.
+- **A broken settings file is told at the start**, before anything runs by it.
+
 ## 1.0.45
 
 - **An edit no longer writes over what you saved meanwhile.** kleene reads the file again just before writing and makes its change on the fresh text.
