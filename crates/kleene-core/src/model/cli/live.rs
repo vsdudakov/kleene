@@ -27,6 +27,8 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 const POLL: Duration = Duration::from_millis(25);
+/// How long a program has to take what is written to its input.
+const TOLD_IN: Duration = Duration::from_secs(30);
 /// Sessions kept at once (a request's agents, a background agent's own): the oldest is let go.
 const MOST: usize = 4;
 /// How long a session whose turn has ended is kept for the turn after.
@@ -400,9 +402,19 @@ impl Session {
     }
 
     /// Writes to its input; false when it takes no more.
+    /// (Written on a thread of its own: a program that reads its input no more would hold the turn for ever, and
+    /// a stop could not end it. One that has not taken it in [`TOLD_IN`] takes no more; its process is then stopped
+    /// by whoever asked, which ends the writing.)
     fn tell(&self, text: &str) -> bool {
-        let Ok(mut stdin) = self.stdin.lock() else { return false };
-        stdin.as_mut().is_some_and(|pipe| pipe.write_all(text.as_bytes()).and_then(|()| pipe.flush()).is_ok())
+        let (pipe, text) = (Arc::clone(&self.stdin), text.to_string());
+        let (done, taken) = mpsc::channel();
+        std::thread::spawn(move || {
+            let Ok(mut stdin) = pipe.lock() else { return };
+            let wrote =
+                stdin.as_mut().is_some_and(|pipe| pipe.write_all(text.as_bytes()).and_then(|()| pipe.flush()).is_ok());
+            let _ = done.send(wrote);
+        });
+        taken.recv_timeout(TOLD_IN).unwrap_or(false)
     }
 }
 
@@ -770,7 +782,8 @@ impl Turn for ClaudeTurn {
                         let usage = if e["type"] == "message_start" { &e["message"]["usage"] } else { &e["usage"] };
                         let n = |key: &str| usage[key].as_u64().unwrap_or(0);
                         let cached = n("cache_read_input_tokens");
-                        let input = n("input_tokens") + cached + n("cache_creation_input_tokens");
+                        let input =
+                            n("input_tokens").saturating_add(cached).saturating_add(n("cache_creation_input_tokens"));
                         self.current = (
                             self.current.0.max(input),
                             self.current.1.max(cached),

@@ -29,8 +29,16 @@ pub fn asked(spec: &str) -> Result<Asked<'_>, String> {
         }
         return Ok(Asked::Value(value));
     }
-    let mut parts = spec.split(':');
-    let file = parts.next().filter(|f| !f.is_empty()).ok_or("a channel wants a picture or a number")?;
+    // (The colon after a Windows drive's letter, `C:\\…`, is the path's own.)
+    let bytes = spec.as_bytes();
+    let drive =
+        bytes.len() > 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && matches!(bytes[2], b'\\' | b'/');
+    let path_end = spec[if drive { 2 } else { 0 }..].find(':').map_or(spec.len(), |at| at + if drive { 2 } else { 0 });
+    let (file, rest) = spec.split_at(path_end);
+    if file.is_empty() {
+        return Err("a channel wants a picture or a number".into());
+    }
+    let parts = rest.split(':').skip(1);
     let (mut channel, mut inverted) = (None, false);
     for part in parts {
         match part.to_ascii_lowercase().as_str() {
@@ -187,6 +195,10 @@ mod tests {
         assert_eq!(asked("0.25"), Ok(Asked::Value(0.25)));
         assert_eq!(asked("rough.png"), Ok(Asked::Picture { file: "rough.png", channel: None, inverted: false }));
         assert!(asked("2").is_err() && asked("a.png:x").is_err());
+        // (A Windows path keeps its drive's colon.)
+        let rough = Asked::Picture { file: r"C:\art\rough.png", channel: Some(0), inverted: false };
+        assert_eq!(asked(r"C:\art\rough.png:r"), Ok(rough));
+        assert_eq!(asked("D:/a.png"), Ok(Asked::Picture { file: "D:/a.png", channel: None, inverted: false }));
     }
 
     #[test]

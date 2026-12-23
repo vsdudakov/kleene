@@ -159,7 +159,7 @@ fn bench(specs: &[String], how: &How) -> Result<ExitCode> {
             bail!("no task of {} has an id that contains {only:?}", suite.name);
         }
     }
-    let binary = repo().join("target/release/kleene");
+    let binary = repo().join(format!("target/release/kleene{}", std::env::consts::EXE_SUFFIX));
     let agents = specs.iter().map(|spec| runners::parse(spec, &binary)).collect::<Result<Vec<_>>>()?;
     let names: Vec<String> = agents.iter().map(|a| a.name()).collect();
     if names.len() == 2 && names[0] == names[1] {

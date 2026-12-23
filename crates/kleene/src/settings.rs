@@ -618,6 +618,11 @@ pub fn memory_base() -> PathBuf {
 /// `<project>/.kleene/memory`) and the conversations with the flows' runs (`<project>/.kleene/sessions`); says what
 /// it moved and what it could not.
 pub fn migrate_kept(root: &Path) -> Vec<String> {
+    // (A kleene whose folder is named for it, as the bench's, is to leave the person's memory where it is: moved
+    // into that folder, it would be removed with it.)
+    if variable("CONFIG_DIR").is_some_and(|dir| !dir.trim().is_empty()) {
+        return Vec::new();
+    }
     let dirs = kleene_core::memory::MemoryDirs::new(&memory_base(), root);
     let sessions = kleene_core::memory::project_dir(&memory_base(), root).join("sessions");
     let mut old = vec![(root.join(".kleene/memory"), dirs.project), (root.join(".kleene/sessions"), sessions)];

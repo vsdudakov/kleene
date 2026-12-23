@@ -1007,7 +1007,7 @@ impl Cursor {
                 let cached = n("cacheReadTokens");
                 self.reply.usage = Some(Usage {
                     estimated: false,
-                    prompt: n("inputTokens") + cached + n("cacheWriteTokens"),
+                    prompt: n("inputTokens").saturating_add(cached).saturating_add(n("cacheWriteTokens")),
                     completion: n("outputTokens"),
                     cached: Some(cached),
                     cost_usd: None,
@@ -1147,7 +1147,10 @@ impl Claude {
                     let before = self.reply.usage.unwrap_or_default();
                     self.reply.usage = Some(Usage {
                         estimated: false,
-                        prompt: (n("input_tokens") + cached + n("cache_creation_input_tokens")).max(before.prompt),
+                        prompt: n("input_tokens")
+                            .saturating_add(cached)
+                            .saturating_add(n("cache_creation_input_tokens"))
+                            .max(before.prompt),
                         completion: n("output_tokens").max(before.completion),
                         // (A later count that says nothing of the cache does not take it back.)
                         cached: Some(cached.max(before.cached.unwrap_or(0))),

@@ -693,3 +693,14 @@ fn a_request_dictated_while_the_download_is_asked_about_keeps_its_voice() {
     assert!(app.voice_ask.is_none(), "the card was answered");
     assert!(app.voice.is_some() && app.voice_turn, "the voice that was asked still answers");
 }
+
+#[test]
+fn the_editor_s_command_is_read_in_words_and_quotes_keep_a_path_with_spaces_whole() {
+    assert_eq!(command_words("code -w"), ["code", "-w"]);
+    assert_eq!(
+        command_words(r#""C:\Program Files\N++\n.exe"  -multiInst"#),
+        [r"C:\Program Files\N++\n.exe", "-multiInst"]
+    );
+    assert_eq!(command_words("'my editor' ''"), ["my editor", ""]);
+    assert!(command_words("  ").is_empty());
+}

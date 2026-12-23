@@ -124,10 +124,11 @@ impl Art {
         let Some((_, copy)) = kept.iter().rev().nth(back - 1) else {
             return Err(format!("{path} has {} earlier version(s) kept; none {back} step(s) back.", kept.len()));
         };
-        let copy = copy.clone();
+        // (Read before what is there now is kept: keeping it may drop the oldest version, the very one asked for.)
+        let earlier = std::fs::read(copy).map_err(|e| format!("cannot read the earlier version of {path}: {e}"))?;
         // (What is there now is kept too: a restore can itself be undone.)
         self.back_up(&path);
-        std::fs::copy(&copy, &full).map_err(|e| format!("cannot put {path} back: {e}"))?;
+        std::fs::write(&full, earlier).map_err(|e| format!("cannot put {path} back: {e}"))?;
         Ok(Outcome::done(
             format!(
                 "{path} is as it was {back} change(s) ago. What it was just now is kept as its latest earlier version."

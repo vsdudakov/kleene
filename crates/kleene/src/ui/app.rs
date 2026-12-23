@@ -815,7 +815,10 @@ impl App {
 
     /// Ctrl+G: the prompt in `$VISUAL` or `$EDITOR` (else `vi`), pasted text in full; what is saved comes back.
     fn edit_outside(&mut self) -> Result<()> {
-        let dir = std::env::temp_dir().join(format!("kleene-prompt-{}", std::process::id()));
+        // (A folder for this editing alone: what an earlier one left, saved as what could not be read, stays.)
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let nth = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("kleene-prompt-{}-{nth}", std::process::id()));
         std::fs::create_dir_all(&dir)?;
         let file = dir.join("prompt.md");
         std::fs::write(&file, self.editor.text())?;
@@ -828,19 +831,29 @@ impl App {
         self.out.flush()?;
         self.clicks = false;
         let ran = super::outside(self.live.is_screen(), || {
-            let mut words = editor.split_whitespace();
-            let program = words.next().unwrap_or("vi");
-            std::process::Command::new(program).args(words).arg(&file).status()
+            let words = command_words(&editor);
+            let program = words.first().map_or("vi", String::as_str);
+            std::process::Command::new(program).args(words.iter().skip(1)).arg(&file).status()
         });
+        let mut kept = false;
         match ran {
-            Ok(status) if status.success() => {
-                let text = std::fs::read_to_string(&file).unwrap_or_default();
-                self.editor.set(text.trim_end_matches('\n'));
-            }
+            Ok(status) if status.success() => match std::fs::read_to_string(&file) {
+                Ok(text) => self.editor.set(text.trim_end_matches('\n')),
+                // (Saved as what is no UTF-8: what was written is not thrown away with the prompt.)
+                Err(e) => {
+                    kept = true;
+                    self.warn(&format!(
+                        "{} could not be read ({e}): the prompt is as it was, and what was saved is still there",
+                        file.display()
+                    ));
+                }
+            },
             Ok(status) => self.flash(&format!("{editor} ended with {status}: the prompt is as it was")),
             Err(e) => self.warn(&format!("{editor} did not start: {e}")),
         }
-        let _ = std::fs::remove_dir_all(&dir);
+        if !kept {
+            let _ = std::fs::remove_dir_all(&dir);
+        }
         self.draw()
     }
 
@@ -1005,6 +1018,33 @@ pub(super) fn known(model: &str, base_url: &str) -> picker::Known {
         key_of: Box::new(crate::settings::api_key),
         installed: on_this_computer(),
     }
+}
+
+/// The words of `$EDITOR`: a program and its arguments, between spaces; what is in quotes is one word, as a path
+/// with spaces in it (`"C:\\Program Files\\…\\editor.exe" -w`).
+fn command_words(command: &str) -> Vec<String> {
+    let (mut words, mut word, mut quote, mut begun) = (Vec::new(), String::new(), None, false);
+    for c in command.chars() {
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some(_) => word.push(c),
+            None if c == '"' || c == '\'' => (quote, begun) = (Some(c), true),
+            None if c.is_whitespace() => {
+                if begun {
+                    words.push(std::mem::take(&mut word));
+                }
+                begun = false;
+            }
+            None => {
+                word.push(c);
+                begun = true;
+            }
+        }
+    }
+    if begun {
+        words.push(word);
+    }
+    words
 }
 
 /// What to do when the model's server cannot be reached and an agent is installed: the command that

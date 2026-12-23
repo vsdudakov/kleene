@@ -192,7 +192,12 @@ pub(super) fn accept(listener: &TcpListener, link: &Link, answers: &Sender<Value
                 Err(refused)
             }
         };
+        // (A client that never ends its request is not waited for: the others connect meanwhile.)
+        let _ = stream.set_read_timeout(Some(HANDSHAKE));
+        let _ = stream.set_write_timeout(Some(HANDSHAKE));
         let Ok(socket) = tungstenite::accept_hdr(stream, check) else { continue };
+        // (An extension that reads no more does not hold a call, and the reader with it, for ever.)
+        let _ = socket.get_ref().set_write_timeout(Some(WRITTEN_IN));
         let _ = socket.get_ref().set_read_timeout(Some(Duration::from_millis(50)));
         let socket: Socket = Arc::new(Mutex::new(socket));
         let Ok(nonce) = random(16) else { continue };
@@ -211,6 +216,12 @@ pub(super) fn accept(listener: &TcpListener, link: &Link, answers: &Sender<Value
         });
     }
 }
+
+/// How long the extension has to take what is written to it.
+const WRITTEN_IN: Duration = Duration::from_secs(10);
+
+/// How long a connection has to say its whole request, and to take the answer.
+const HANDSHAKE: Duration = Duration::from_secs(2);
 
 /// Whether a new connection asks for a WebSocket (else it is the extension looking whether kleene is here).
 fn upgrade(stream: &TcpStream) -> bool {

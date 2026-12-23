@@ -70,9 +70,13 @@ pub fn prepare(task: &Task, dir: &Path, cache: &Path) -> Result<()> {
     let _once = SHARED.lock();
     match &task.source {
         Source::Archive { archive, folder } => {
+            // (Named by the whole path too: two archives of one name in two folders are two projects.)
+            let mut hasher = std::hash::DefaultHasher::new();
+            std::hash::Hash::hash(archive, &mut hasher);
             let unpacked = cache.join(format!(
-                "archive-{}",
-                archive.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
+                "archive-{}-{:016x}",
+                archive.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(),
+                std::hash::Hasher::finish(&hasher)
             ));
             if !unpacked.join(folder).is_dir() {
                 std::fs::create_dir_all(&unpacked)?;
