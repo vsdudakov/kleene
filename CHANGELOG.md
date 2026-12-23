@@ -2,6 +2,19 @@
 
 What changed for someone who uses kleene. Versions follow [semantic versioning](https://semver.org/).
 
+## 1.0.45
+
+- **An edit no longer writes over what you saved meanwhile.** kleene reads the file again just before writing and makes its change on the fresh text.
+- **Two kleenes remember without losing a line.** Notes saved at the same moment from two chats both stay in memory.
+- **`sort -o` asks first.** Written as `sort -oout` or `sort -uo out`, it passed as a read-only command and replaced the file without a question.
+- **Fewer ways to hang.** A model's program that closed its output but kept running, one that stopped reading its input, a browser extension that stopped reading, and a half-made browser connection are each given seconds, not for ever. A question asked as the chat closes is answered “no” at once.
+- **Ctrl+G keeps your prompt.** When the editor saves text kleene cannot read, the prompt stays and the saved file is kept; an `$EDITOR` path in quotes, with spaces, works.
+- **MCP servers over HTTP are read whole.** An event sent in several `data:` lines is joined, and the server hears that kleene is ready before the first request.
+- **Slow microphones are heard right.** A microphone below 16 kHz no longer gives sped-up speech.
+- **Pasted pictures keep apart.** Each picture from the clipboard gets a file of its own.
+- **Art tools.** Restoring an asset's oldest version works, and a texture's path with a Windows drive letter is read as a path.
+- **A settings file with a broken `permissions` entry** gives an error in words when a rule is saved, and is left as it was.
+
 ## 1.0.44
 
 - **A stuck Claude Code, Codex or Cursor no longer holds a turn for ever.** When the model's program says nothing for 15 minutes, kleene stops it and asks again; a background agent stuck this way gives its place back.
