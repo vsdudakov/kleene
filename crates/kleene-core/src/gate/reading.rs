@@ -227,6 +227,8 @@ pub(super) fn reads_only(words: &[String]) -> bool {
         return false;
     }
     match program {
+        // (`-o out`, `-oout` and `-uo out` all write `out`.)
+        "sort" => !args.iter().any(|a| a.starts_with('-') && !a.starts_with("--") && a.contains('o')),
         "git" => git_reads_only(args),
         "sed" => sed_reads_only(args),
         "cargo" => args.first().is_some_and(|a| CARGO_READERS.contains(&a.as_str())),
@@ -406,6 +408,8 @@ mod tests {
             "cat a && rm b",
             "git log | tee out",
             "sort -o out a",
+            "sort -oout a",
+            "sort -uo out a",
             "git commit -m x",
             "git branch -D old",
             "cargo test -q",

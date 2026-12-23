@@ -99,6 +99,13 @@ impl Memory {
     /// Changes the blocks as they are on disk now.
     pub fn change<T>(&self, change: impl FnOnce(&mut MemoryStore) -> T) -> T {
         let _one_at_a_time = self.writing.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        // (And one kleene at a time: two that remember at once would each write the block without the other's line.
+        // Where the file cannot be locked the change is still made.)
+        let _one_kleene = fs::create_dir_all(&self.dirs.global)
+            .and_then(|()| {
+                fs::OpenOptions::new().create(true).truncate(false).write(true).open(self.dirs.global.join(".lock"))
+            })
+            .and_then(|file| file.lock().map(|()| file));
         change(&mut MemoryStore::open(&self.dirs))
     }
 }

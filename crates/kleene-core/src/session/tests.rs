@@ -12,6 +12,7 @@ fn channel() -> (Arc<Channel>, Receiver<Event>) {
         switching: Mutex::default(),
         pending: Arc::default(),
         sent_now: AtomicBool::new(false),
+        shut: AtomicBool::new(false),
         kinds: Vec::new(),
         busy: AtomicBool::new(false),
         background: std::sync::OnceLock::new(),
@@ -331,4 +332,13 @@ fn a_stop_right_after_the_message_stops_its_turn_and_no_other() {
     assert_eq!(seen.iter().filter(|e| matches!(e, Event::TurnFinished { .. })).count(), 1);
     assert!(!seen.iter().any(|e| matches!(e, Event::TurnStarted { .. })), "{seen:?}");
     send(Command::Shutdown);
+}
+
+#[test]
+fn a_question_asked_once_the_chat_is_shut_is_answered_no_and_does_not_wait() {
+    let (channel, _events) = channel();
+    channel.shut.store(true, Ordering::SeqCst);
+    channel.answer_all(&Answer::No { say: None });
+    assert_eq!(ask(&channel, 0).join().unwrap(), Answer::No { say: None });
+    assert!(channel.waiting.lock().unwrap().is_empty());
 }

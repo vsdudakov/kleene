@@ -622,7 +622,7 @@ impl CliModel {
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    let _ = session.child.wait();
+                    super::leave(&mut session.child, session.group);
                     std::thread::sleep(POLL);
                     let said = session.said.lock().map(|s| s.clone()).unwrap_or_default();
                     let last: String = said

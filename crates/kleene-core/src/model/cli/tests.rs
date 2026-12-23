@@ -549,8 +549,10 @@ fn an_interrupt_ends_the_agent_and_the_reply_says_so() {
 
 #[test]
 fn an_answer_that_is_no_json_or_an_object_of_its_own_is_left_alone() {
-    assert_eq!(codex_answer("not JSON at all"), "not JSON at all");
-    assert_eq!(codex_answer(r#"{"answer": 1, "other": 2}"#), r#"{"answer":1,"other":2}"#);
+    assert_eq!(codex_answer("not JSON at all", true), "not JSON at all");
+    // (An object the step itself asked for, whose one member happens to be named as the wrapper's, stays whole.)
+    assert_eq!(codex_answer(r#"{"answer": "text"}"#, false), r#"{"answer":"text"}"#);
+    assert_eq!(codex_answer(r#"{"answer": 1, "other": 2}"#, true), r#"{"answer":1,"other":2}"#);
 }
 
 /// Codex itself takes the forms as they are sent to it (it refused a list and a choice at the root, a
@@ -887,7 +889,7 @@ fn a_list_given_as_the_form_of_an_answer_is_put_in_an_object_for_codex_and_taken
     assert_eq!(schema["type"], "object");
     assert_eq!(schema["required"], json!(["answer"]));
     assert_eq!(schema["additionalProperties"], false);
-    assert_eq!(codex_answer(r#"{"answer": ["src/a.rs", "src/b.rs"]}"#), r#"["src/a.rs","src/b.rs"]"#);
+    assert_eq!(codex_answer(r#"{"answer": ["src/a.rs", "src/b.rs"]}"#, true), r#"["src/a.rs","src/b.rs"]"#);
 }
 
 #[test]

@@ -720,7 +720,7 @@ impl Model for CliModel {
                 Err(mpsc::RecvTimeoutError::Disconnected) if reading.whole() => break Ok(false),
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
                     // (What it wrote on its way out says why.)
-                    let _ = child.wait();
+                    leave(&mut child, group);
                     std::thread::sleep(POLL);
                     let why = said.lock().map(|s| s.clone()).unwrap_or_default();
                     break Err(reading.ended(why.trim()));
@@ -735,7 +735,9 @@ impl Model for CliModel {
         let interrupted = outcome?;
         let mut reply = reading.reply();
         match (self.cli, request.schema) {
-            (Cli::Codex, Some(_)) => reply.content = codex_answer(&reply.content),
+            (Cli::Codex, Some((_, schema))) => {
+                reply.content = codex_answer(&reply.content, schema["type"] != "object");
+            }
             (Cli::Claude, Some((_, schema))) if schema["type"] != "object" => {
                 reply.content = unwrapped(&reply.content).to_string();
             }
@@ -760,6 +762,8 @@ impl Model for CliModel {
 
 /// The member an answer is put in when its form is not an object.
 const ANSWER: &str = "answer";
+/// How long a program that closed its output has to end by itself.
+const LEAVING: Duration = Duration::from_secs(5);
 
 /// `schema` as Codex takes one: an object at its root (a list or a choice of forms is put in a member
 /// of one), every member of an object required (one that may be absent may be null instead), and no
@@ -841,6 +845,19 @@ fn claude_schema(schema: &Value) -> Value {
     json!({"type": "object", "additionalProperties": false, "required": [ANSWER], "properties": {ANSWER: schema}})
 }
 
+/// Waits for a program that closed its output to end, as one on its way out does at once; one that lives on
+/// (its output closed, itself hung) is stopped, with all it started.
+fn leave(child: &mut std::process::Child, group: u32) {
+    let until = Instant::now() + LEAVING;
+    while !matches!(child.try_wait(), Ok(Some(_)) | Err(_)) {
+        if Instant::now() >= until {
+            crate::process::kill_group(group, child);
+            return;
+        }
+        std::thread::sleep(POLL);
+    }
+}
+
 /// An answer out of the member it was put in to be an object.
 fn unwrapped(text: &str) -> Value {
     match serde_json::from_str::<Value>(text.trim()) {
@@ -852,9 +869,9 @@ fn unwrapped(text: &str) -> Value {
     }
 }
 
-/// The answer as the step reads it: out of the member [`codex_schema`] put it in, and without the
+/// The answer as the step reads it: out of the member [`codex_schema`] put it in (`wrapped`), and without the
 /// members that were null for absent.
-fn codex_answer(text: &str) -> String {
+fn codex_answer(text: &str, wrapped: bool) -> String {
     fn bare(value: Value) -> Value {
         match value {
             Value::Object(map) => {
@@ -866,7 +883,9 @@ fn codex_answer(text: &str) -> String {
     }
     let Ok(value) = serde_json::from_str::<Value>(text.trim()) else { return text.to_string() };
     let value = match value {
-        Value::Object(mut map) if map.len() == 1 && map.contains_key(ANSWER) => map.remove(ANSWER).unwrap_or_default(),
+        Value::Object(mut map) if wrapped && map.len() == 1 && map.contains_key(ANSWER) => {
+            map.remove(ANSWER).unwrap_or_default()
+        }
         other => other,
     };
     bare(value).to_string()

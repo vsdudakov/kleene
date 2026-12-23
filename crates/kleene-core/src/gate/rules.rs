@@ -308,6 +308,10 @@ pub fn save_allow(file: &Path, rule: &Rule) -> std::io::Result<()> {
     if !value.is_object() {
         value = json!({});
     }
+    if !value["permissions"].is_null() && !value["permissions"].is_object() {
+        let why = format!("{}: \"permissions\" is not an object, so no rule can be added to it", file.display());
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, why));
+    }
     let allow = value["permissions"]["allow"].as_array().cloned().unwrap_or_default();
     let text = rule.to_string();
     if !allow.iter().any(|r| r.as_str() == Some(text.as_str())) {
@@ -422,6 +426,11 @@ mod tests {
         assert_eq!(loaded.deny.len(), 1);
         assert!(loaded.describe().starts_with("Allow: Shell(cargo test -q)\nDeny: Shell(rm:*)"));
         assert!(fs::read_to_string(&user).unwrap().contains("other"));
+        // (Settings whose "permissions" is no object are left as they are, and the rule is said not to be kept.)
+        let odd = tmp.path().join("odd.json");
+        fs::write(&odd, r#"{"permissions": false}"#).unwrap();
+        assert!(save_allow(&odd, &Rule::parse("Shell(ls)").unwrap()).is_err());
+        assert_eq!(fs::read_to_string(&odd).unwrap(), r#"{"permissions": false}"#);
         assert_eq!(Rule::parse("Shell("), None);
     }
 }

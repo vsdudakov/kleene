@@ -43,6 +43,7 @@ pub fn spawn_resuming(setup: Setup, id: Option<&str>) -> std::io::Result<Handle>
         switching: Mutex::default(),
         pending: Arc::default(),
         sent_now: AtomicBool::new(false),
+        shut: AtomicBool::new(false),
         kinds: crate::subagents::load(&setup.agent_dirs),
         busy: AtomicBool::new(false),
         background: std::sync::OnceLock::new(),
@@ -171,6 +172,7 @@ pub fn spawn_resuming(setup: Setup, id: Option<&str>) -> std::io::Result<Handle>
                 Command::Shutdown => {
                     interrupt.raise();
                     agents.close();
+                    channel.shut.store(true, Ordering::SeqCst);
                     channel.answer_all(&Answer::No { say: None });
                     let _ = work.send(Command::Shutdown);
                     break;
@@ -329,6 +331,8 @@ struct Channel {
     /// What is in `said` was sent now (Ctrl+X Ctrl+S): it is on its way to be read. Changed under `said`'s lock, and
     /// cleared whenever `said` is emptied.
     sent_now: AtomicBool,
+    /// The chat is shut: nobody is left to answer, so a question asked from now on is answered no at once.
+    shut: AtomicBool,
     /// The person's own agents, whom a message may name.
     kinds: Vec<crate::subagents::Subagent>,
     /// A turn works, or is about to.
@@ -459,6 +463,11 @@ impl Frontend for Channel {
         let (answer, wait) = mpsc::channel();
         let Question { title, question, effect, preview, publication, agent, open, plan, kind } = question;
         self.waiting.lock().unwrap_or_else(PoisonError::into_inner).insert(id, (agent, answer));
+        // (Asked as the chat was shut, after those who waited were answered: this one would wait for ever.)
+        if self.shut.load(Ordering::SeqCst) {
+            self.waiting.lock().unwrap_or_else(PoisonError::into_inner).remove(&id);
+            return Answer::No { say: None };
+        }
         let asked = if let Some(plan) = plan {
             Event::PlanAsked { id, plan }
         } else if open {
