@@ -10,7 +10,16 @@ tag=$1
 shift
 there=$(gh release view "$tag" --repo vsdudakov/kleene --json assets \
   --jq '.assets[] | select(.state == "uploaded") | .name')
+# (What an upload cut short left under a name, with nothing in it: no upload takes that name until it is removed.)
 has() { printf '%s\n' "$there" | grep -qxF "$1"; }
+# (Looked at now, not at the start: another build may have put the whole download there since.)
+clear() {
+  cut=$(gh release view "$tag" --repo vsdudakov/kleene --json assets \
+    --jq '.assets[] | select(.state != "uploaded") | .name')
+  if printf '%s\n' "$cut" | grep -qxF "$1"; then
+    gh release delete-asset "$tag" "$1" --repo vsdudakov/kleene --yes || true
+  fi
+}
 sum() { if command -v sha256sum > /dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi; }
 for file in "$@"; do
   case "$file" in *.sha256) continue ;; esac
@@ -18,6 +27,7 @@ for file in "$@"; do
   dir=$(dirname "$file")
   if ! has "$name"; then
     # (The download, then its checksum: a .sha256 left by an upload that failed is replaced, with this one's.)
+    clear "$name"
     gh release upload "$tag" "$file" --repo vsdudakov/kleene
     gh release upload "$tag" "$file.sha256" --repo vsdudakov/kleene --clobber
     echo "$name added to $tag"

@@ -191,7 +191,12 @@ impl MemoryStore {
     /// A block as its file is now: another kleene may have changed it since this one read it.
     fn fresh(&mut self, name: &str) -> Result<String, MemoryError> {
         let block = self.find_mut(name)?;
-        block.text = fs::read_to_string(&block.path).unwrap_or_default();
+        // (One that is there and cannot be read is not an empty one: written anew, what it holds would be lost.)
+        block.text = match fs::read_to_string(&block.path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
+            Err(e) => return Err(MemoryError::Write(format!("its file cannot be read: {e}"))),
+        };
         Ok(block.text.clone())
     }
 

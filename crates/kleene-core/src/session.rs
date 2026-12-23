@@ -46,7 +46,8 @@ pub fn spawn_resuming(setup: Setup, id: Option<&str>) -> std::io::Result<Handle>
         shut: AtomicBool::new(false),
         kinds: crate::subagents::load(&setup.agent_dirs),
         busy: AtomicBool::new(false),
-        background: std::sync::OnceLock::new(),
+        background: Mutex::default(),
+        stopper: Mutex::default(),
     });
     let (work, queue) = mpsc::channel::<Command>();
     let frontend: Arc<dyn Frontend> = Arc::clone(&channel) as Arc<dyn Frontend>;
@@ -56,7 +57,8 @@ pub fn spawn_resuming(setup: Setup, id: Option<&str>) -> std::io::Result<Handle>
     }
     let interrupt = chat.interrupt();
     let (agents, background) = (chat.agents().clone(), chat.background());
-    let _ = channel.background.set(chat.background());
+    *channel.background.lock().unwrap_or_else(PoisonError::into_inner) = Some(chat.background());
+    *channel.stopper.lock().unwrap_or_else(PoisonError::into_inner) = Some(interrupt.clone());
     // (An agent or a command that ends with no one waiting for it is a message to the worker: a turn when it is idle.)
     let wake = work.clone();
     agents.on_end(Arc::new(move |agent| {
@@ -174,6 +176,9 @@ pub fn spawn_resuming(setup: Setup, id: Option<&str>) -> std::io::Result<Handle>
                     agents.close();
                     channel.shut.store(true, Ordering::SeqCst);
                     channel.answer_all(&Answer::No { say: None });
+                    // (It keeps the agents, which keep this channel: let go, so that the chat's servers and
+                    // threads end with it.)
+                    channel.background.lock().unwrap_or_else(PoisonError::into_inner).take();
                     let _ = work.send(Command::Shutdown);
                     break;
                 }
@@ -193,6 +198,10 @@ fn run(mut chat: Chat, channel: &Channel, queue: &Receiver<Command>) {
     // (The background agents that ended while a message of the person's was on its way: told after it.)
     let mut later: VecDeque<u32> = VecDeque::new();
     loop {
+        // (Shut while a turn worked: what was typed meanwhile is no turn to begin.)
+        if channel.shut.load(Ordering::SeqCst) {
+            return;
+        }
         // (What was typed while the turn before worked, and not read by it: the next turn, answered first.)
         if let Some(text) = next.pop_front() {
             channel.busy.store(true, Ordering::SeqCst);
@@ -339,7 +348,9 @@ struct Channel {
     busy: AtomicBool,
     /// Where a call of the turn's waits: told of a message typed meanwhile, and that none waits to be read any more.
     /// Both under `said`'s lock, as the message itself is kept and read.
-    background: std::sync::OnceLock<crate::background::Background>,
+    background: Mutex<Option<crate::background::Background>>,
+    /// The main agent's turn is stopped: a question of its asked from then on has nobody waiting to hear it.
+    stopper: Mutex<Option<crate::chat::Stopper>>,
 }
 
 impl Channel {
@@ -410,7 +421,7 @@ impl Channel {
     fn emptied(&self, said: &mut Vec<Pending>) -> Vec<Pending> {
         self.pending.store(false, Ordering::Release);
         self.sent_now.store(false, Ordering::SeqCst);
-        if let Some(background) = self.background.get() {
+        if let Some(background) = self.background.lock().unwrap_or_else(PoisonError::into_inner).as_ref() {
             background.no_message();
         }
         std::mem::take(said)
@@ -466,6 +477,17 @@ impl Frontend for Channel {
         // (Asked as the chat was shut, after those who waited were answered: this one would wait for ever.)
         if self.shut.load(Ordering::SeqCst) {
             self.waiting.lock().unwrap_or_else(PoisonError::into_inner).remove(&id);
+            return Answer::No { say: None };
+        }
+        // (Stopped between the gate's look and here: the stop answered those who waited then, and this one came
+        // after. Raised before they are answered, so one of the two sees the other.)
+        let stopped = self
+            .stopper
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .is_some_and(crate::chat::Stopper::is_raised);
+        if agent == 0 && stopped && self.waiting.lock().unwrap_or_else(PoisonError::into_inner).remove(&id).is_some() {
             return Answer::No { say: None };
         }
         let asked = if let Some(plan) = plan {

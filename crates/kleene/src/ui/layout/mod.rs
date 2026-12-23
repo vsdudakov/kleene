@@ -66,10 +66,23 @@ pub fn command(text: &str, whole: bool, known: &dyn Fn(&str) -> bool) -> Option<
         // (The first word, and each one that begins with a dash, to its `=`.)
         let mut out = String::from("!");
         let mut first = true;
+        // (What stands in quotes, and what follows `--`, is the person's own text, a file's name: kept as typed.)
+        let (mut quote, mut operands) = (None::<char>, false);
         for part in shell.split_inclusive(char::is_whitespace) {
             let word = part.trim_end();
             let option = word.starts_with('-');
-            if !word.is_empty() && (first || option) {
+            let own = quote.is_some() || operands || word.contains(['\'', '"']);
+            for c in part.chars().filter(|c| matches!(c, '\'' | '"')) {
+                quote = match quote {
+                    None => Some(c),
+                    Some(open) if open == c => None,
+                    open => open,
+                };
+            }
+            operands |= word == "--";
+            if own {
+                out.push_str(part);
+            } else if !word.is_empty() && (first || option) {
                 let (name, value) = word.split_once('=').map_or((word, ""), |(name, _)| (name, &word[name.len()..]));
                 out.push_str(&in_english(name));
                 out.push_str(value);
@@ -550,6 +563,8 @@ mod tests {
         assert_eq!(meant("!echo привет --тфьу=имя"), Some("!echo привет --name=имя".to_string()));
         assert_eq!(meant("!A=1 ды").as_deref(), Some("!A=1 ls"), "after what it sets, the program");
         assert_eq!((meant("!ls -la"), meant("!")), (None, None));
+        assert_eq!(meant("!rm -- 'x -ф x' "), None, "a file's name in quotes is the person's");
+        assert_eq!(meant("!rm -- -ф "), None, "and what follows `--`");
     }
 
     #[test]

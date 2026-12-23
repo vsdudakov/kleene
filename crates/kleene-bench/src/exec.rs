@@ -124,6 +124,7 @@ fn attempt_one(bench: &Bench<'_>, agent: &dyn Runner, task: &Task, run: usize) -
     let mut record = blank(agent, task, run);
     let dir = workspace::run_dir(&bench.scratch, &task.id, &record.agent, run);
     let _ = std::fs::remove_dir_all(&dir);
+    workspace::forget(&dir);
     let failed = |mut record: RunRecord, note: String| {
         record.failure = Some(Failure::Crash);
         record.taxonomy = "harness_error".into();
@@ -179,6 +180,7 @@ fn attempt_one(bench: &Bench<'_>, agent: &dyn Runner, task: &Task, run: usize) -
     }
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(workspace::hidden(&dir));
+    workspace::forget(&dir);
     (record, infra)
 }
 
@@ -311,8 +313,12 @@ fn check_task(task: &Task, dir: &Path, cache: &Path) -> Result<(), String> {
     if !workspace::guarantee_holds(task, dir) {
         return Err("its guarantee is broken before any run".into());
     }
-    if workspace::grade(task, dir) {
+    // (By all a run is passed by: a task with no hidden grading is judged by its check or its command.)
+    if task.pass.grade.is_some() && workspace::grade(task, dir) {
         return Err("passes its grading before any fix".into());
+    }
+    if workspace::solved(task, dir) == Some(true) {
+        return Err("passes before any fix".into());
     }
     let solution = workspace::hidden(dir).join("solution");
     let copy = format!("cp -R '{}/.' '{}'", solution.display(), dir.display());
@@ -322,11 +328,14 @@ fn check_task(task: &Task, dir: &Path, cache: &Path) -> Result<(), String> {
     let commands = workspace::hidden(dir).join("solution.sh");
     if commands.is_file() {
         let run = format!("sh '{}'", commands.display());
-        kleene_core::process::run(kleene_core::process::shell(&run, dir), Duration::from_secs(60), &quiet)
-            .map_err(|e| e.to_string())?;
+        // (In the run's own environment, as the agent's commands are: its git config, not the person's, whose
+        // signing key a reference commit would wait for.)
+        let mut run = kleene_core::process::shell(&run, dir);
+        workspace::build_environment(&mut run, dir);
+        kleene_core::process::run(run, Duration::from_secs(60), &quiet).map_err(|e| e.to_string())?;
     }
-    if !workspace::grade(task, dir) {
-        return Err("fails its grading with the reference solution".into());
+    if workspace::solved(task, dir) == Some(false) {
+        return Err("fails with the reference solution".into());
     }
     if !workspace::guarantee_holds(task, dir) {
         return Err("the reference solution breaks its guarantee".into());

@@ -5,7 +5,7 @@
 
 use super::{Effect, Outcome, Place, Spec, Tool, View, object, text};
 use crate::frontend::Frontend;
-use crate::paths::glob_match;
+use crate::paths::{contained, glob_match};
 use regex::RegexBuilder;
 use serde_json::{Value, json};
 use std::path::Path;
@@ -44,7 +44,29 @@ impl Tool for Glob {
 
 /// Whether the pattern matches: `**/` is any folders or none, so `**/a.rs` finds `a.rs` at the root too.
 fn matches_path(pattern: &str, path: &str) -> bool {
-    glob_match(pattern, path) || (pattern.contains("**/") && glob_match(&pattern.replace("**/", ""), path))
+    if glob_match(pattern, path) {
+        return true;
+    }
+    // (Each `**/` on its own: in `a/**/b/**/c` one may be no folder where the other is some. Of more than a few,
+    // all are folders or none is.)
+    let pieces: Vec<&str> = pattern.split("**/").collect();
+    let stars = pieces.len() - 1;
+    if stars == 0 {
+        return false;
+    }
+    if stars > 6 {
+        return glob_match(&pattern.replace("**/", ""), path);
+    }
+    (1u32..1 << stars).any(|left_out| {
+        let mut one = String::from(pieces[0]);
+        for (nth, piece) in pieces[1..].iter().enumerate() {
+            if left_out & (1 << nth) == 0 {
+                one.push_str("**/");
+            }
+            one.push_str(piece);
+        }
+        glob_match(&one, path)
+    })
 }
 
 impl Tool for Grep {
@@ -84,7 +106,12 @@ impl Tool for Grep {
             if !only.is_empty() && !matches_path(only, &file) && !glob_match(&format!("*/{only}"), &file) {
                 continue;
             }
-            let Ok(content) = std::fs::read_to_string(place.root.join(&file)) else { continue };
+            let full = place.root.join(&file);
+            // (A link is read only where it stays in the project, as `read` reads it.)
+            if full.symlink_metadata().is_ok_and(|meta| meta.is_symlink()) && contained(&place.root, &file).is_err() {
+                continue;
+            }
+            let Ok(content) = std::fs::read_to_string(full) else { continue };
             for (i, line) in content.lines().enumerate().filter(|(_, l)| regex.is_match(l)) {
                 found.push(format!("{file}:{}: {}", i + 1, line.trim_end()));
             }
@@ -155,6 +182,14 @@ mod tests {
     use super::*;
     use crate::{budget::Budget, interrupt::Interrupt};
     use std::fs;
+
+    #[test]
+    fn each_double_star_is_any_folders_or_none_on_its_own() {
+        assert!(matches_path("a/**/b/**/c.txt", "a/b/x/c.txt"));
+        assert!(matches_path("a/**/b/**/c.txt", "a/x/b/c.txt"));
+        assert!(matches_path("**/a.rs", "a.rs") && matches_path("**/a.rs", "src/a.rs"));
+        assert!(!matches_path("a/**/b/**/c.txt", "a/c.txt"));
+    }
 
     #[test]
     fn files_are_found_by_name_and_lines_by_a_pattern_outside_hidden_folders() {

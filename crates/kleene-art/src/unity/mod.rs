@@ -153,6 +153,14 @@ const NAMING: &[&str] = &[
 ];
 
 fn walk(dir: &Path, found: &mut Vec<PathBuf>) {
+    walk_once(dir, found, &mut std::collections::BTreeSet::new());
+}
+
+/// (Each folder once, by where its links lead: a link to a folder above it would be walked without end.)
+fn walk_once(dir: &Path, found: &mut Vec<PathBuf>, seen: &mut std::collections::BTreeSet<PathBuf>) {
+    if !dir.canonicalize().is_ok_and(|real| seen.insert(real)) {
+        return;
+    }
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     for entry in entries.flatten() {
         let (path, name) = (entry.path(), entry.file_name().to_string_lossy().into_owned());
@@ -162,7 +170,7 @@ fn walk(dir: &Path, found: &mut Vec<PathBuf>) {
         }
         found.push(path.clone());
         if path.is_dir() {
-            walk(&path, found);
+            walk_once(&path, found, seen);
         }
     }
 }

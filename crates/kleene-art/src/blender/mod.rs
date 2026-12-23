@@ -52,8 +52,11 @@ pub fn program() -> Result<PathBuf, String> {
     if let Some(named) = NAMED.read().ok().and_then(|named| named.clone()) {
         return Ok(named);
     }
-    let on_path = std::env::var_os("PATH")
-        .and_then(|paths| std::env::split_paths(&paths).map(|dir| dir.join("blender")).find(|p| p.is_file()));
+    let on_path = std::env::var_os("PATH").and_then(|paths| {
+        std::env::split_paths(&paths)
+            .map(|dir| dir.join(format!("blender{}", std::env::consts::EXE_SUFFIX)))
+            .find(|p| p.is_file())
+    });
     on_path.or_else(|| newest(Path::new("/Applications"))).ok_or_else(|| {
         "Blender was not found: install it (blender.org), or name its program in settings.json (`tools.blender`) or KLEENE_BLENDER.".to_string()
     })

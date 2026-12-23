@@ -430,8 +430,10 @@ impl Art {
         // the size written: a draft made smaller than asked was taken for a fault, and rendered again by a script.)
         let (mut width, mut height) =
             if draft { (side("width", 960), side("height", 540)) } else { (side("width", 1920), side("height", 1080)) };
-        // (A video's sides are even numbers.)
-        (width, height) = (width / 2 * 2, height / 2 * 2);
+        // (A video's sides are even numbers; a still is the size asked.)
+        if is_video {
+            (width, height) = (width / 2 * 2, height / 2 * 2);
+        }
         let samples = match (engine, draft) {
             ("cycles", true) => 24,
             ("cycles", false) => 192,

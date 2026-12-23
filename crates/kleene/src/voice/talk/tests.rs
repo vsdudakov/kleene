@@ -501,6 +501,8 @@ fn a_permission_is_asked_aloud_one_at_a_time_and_a_yes_is_a_few_words() {
     talk.spoken(&mut out, t);
     talk.piece(&mut out, "давай потом поговорим об этом", -20.0, vec![], t);
     assert_eq!(out.heard.len(), 1, "said to someone else");
+    talk.piece(&mut out, "давай потом поговорим", -20.0, vec![], t);
+    assert_eq!(out.heard.len(), 1, "and in three words too");
     talk.piece(&mut out, "прочитай целиком", -20.0, vec![], t);
     assert_eq!(out.said.last().unwrap(), "Хочу выполнить команду: git push --force origin main. Разрешить?");
     talk.spoken(&mut out, t);

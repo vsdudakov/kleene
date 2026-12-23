@@ -3,6 +3,9 @@
 use super::{Delta, Reply, ToolCall, Usage};
 use serde_json::Value;
 
+/// How far past the calls there are a streamed call's index may be.
+const MOST_CALLS_AHEAD: usize = 64;
+
 /// Server-sent events: `data:` lines, an event ending at a blank line.
 #[derive(Default)]
 pub struct Sse {
@@ -74,6 +77,10 @@ impl Accumulator {
         if let Some(calls) = delta["tool_calls"].as_array() {
             for call in calls {
                 let index = call["index"].as_u64().unwrap_or(self.reply.tool_calls.len() as u64) as usize;
+                // (An index far past the calls there are is no call: a slot for each one before it would be made.)
+                if index > self.reply.tool_calls.len() + MOST_CALLS_AHEAD {
+                    continue;
+                }
                 while self.reply.tool_calls.len() <= index {
                     self.reply.tool_calls.push(ToolCall::default());
                 }

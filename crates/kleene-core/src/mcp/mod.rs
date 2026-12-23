@@ -22,7 +22,7 @@ use crate::tools::{Effect, Outcome, Place, Spec, Tool, View};
 use connection::{Connection, Handler};
 use serde_json::{Value, json};
 use servers::Server;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
 pub const PROTOCOL: &str = "2025-06-18";
@@ -58,7 +58,7 @@ fn tools_of(server: &Server, root: &Path) -> Result<Vec<McpTool>, String> {
             _ => break,
         }
     }
-    let shared = Arc::new(Slot { server: server.clone(), root: root.into(), connection: Mutex::new(Some(connection)) });
+    let shared = Arc::new(Slot { server: server.clone(), connection: Mutex::new(Some(connection)) });
     Ok(listed
         .iter()
         .filter(|t| t["name"].as_str().is_some_and(|n| !n.is_empty()))
@@ -97,18 +97,18 @@ fn spec_of(server: &Server, tool: &Value) -> Spec {
 /// A server and the connection to it: none until a tool of it is called, and after one that broke.
 struct Slot {
     server: Server,
-    root: PathBuf,
     /// Held for the whole of a call: the calls of one agent to one server take their turns.
     connection: Mutex<Option<Connection>>,
 }
 
 impl Slot {
-    /// The connection in `held`, opened where there is none to use.
-    fn connection<'a>(&self, held: &'a mut Option<Connection>) -> Result<&'a mut Connection, String> {
+    /// The connection in `held`, opened where there is none to use, with its server started in `root`: the folder
+    /// of the agent that calls, which for a background agent is its own worktree, not the project's.
+    fn connection<'a>(&self, held: &'a mut Option<Connection>, root: &Path) -> Result<&'a mut Connection, String> {
         if held.as_ref().is_none_or(Connection::is_closed) {
             // (The one before is dropped first: its server is stopped before another is started.)
             *held = None;
-            let opened = Connection::open(&self.server, &self.root)
+            let opened = Connection::open(&self.server, root)
                 .map_err(|e| format!("The MCP server {} could not be started: {e}", self.server.name))?;
             *held = Some(opened);
         }
@@ -128,7 +128,7 @@ pub fn afresh(tools: &[McpTool]) -> Vec<McpTool> {
             return Arc::clone(new);
         }
         // (Nothing of the other agent's is waited for: it may be in a call of minutes.)
-        let new = Arc::new(Slot { server: of.server.clone(), root: of.root.clone(), connection: Mutex::new(None) });
+        let new = Arc::new(Slot { server: of.server.clone(), connection: Mutex::new(None) });
         made.push((Arc::clone(of), Arc::clone(&new)));
         new
     };
@@ -155,7 +155,7 @@ impl Tool for McpTool {
                           "kleene/request": place.request});
         let params = json!({"name": self.tool, "arguments": args, "_meta": meta});
         let Some(background) = &place.background else {
-            return call_on(&self.connection, &params, &place.interrupt, frontend, &Mutex::default());
+            return call_on(&self.connection, &place.root, &params, &place.interrupt, frontend, &Mutex::default());
         };
         // (On a thread of its own, so that it can go on in the background: sent there by the person, or making way
         // for their message. A bake or a render takes minutes.)
@@ -164,8 +164,9 @@ impl Tool for McpTool {
         let (done, outcome) = std::sync::mpsc::channel();
         let (slot, on, stopped, asking) =
             (Arc::clone(&self.connection), Arc::clone(&shown), stop.clone(), Arc::clone(&asks));
+        let root = place.root.clone();
         std::thread::spawn(move || {
-            let _ = done.send(call_on(&slot, &params, &stopped, on.as_ref(), &asking));
+            let _ = done.send(call_on(&slot, &root, &params, &stopped, on.as_ref(), &asking));
         });
         let broke = || Outcome::failed("The MCP call broke off: kleene failed while it waited.");
         loop {
@@ -210,6 +211,7 @@ impl Tool for McpTool {
 /// meanwhile goes to `frontend`; `asking` is true while its question waits for the person.
 fn call_on(
     slot: &Slot,
+    root: &Path,
     params: &Value,
     stop: &crate::Interrupt,
     frontend: &dyn Frontend,
@@ -230,10 +232,14 @@ fn call_on(
     if stop.is_raised() {
         return Outcome::failed("Stopped before it was sent: it did nothing.");
     }
-    let connection = match slot.connection(&mut held) {
+    let connection = match slot.connection(&mut held, root) {
         Ok(connection) => connection,
         Err(why) => return Outcome::failed(why),
     };
+    // (Stopped while its server started: the call is not sent after all.)
+    if stop.is_raised() {
+        return Outcome::failed("Stopped before it was sent: it did nothing.");
+    }
     let mut person = Person { frontend, server: connection.name.clone(), asking };
     match connection.request("tools/call", params, stop, &mut person) {
         Ok(result) => outcome_of(&result),

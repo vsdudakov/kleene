@@ -508,7 +508,8 @@ impl App {
             KeyCode::Enter => Some(p.selected),
             KeyCode::Esc => Some(last),
             KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                self.agents.cancel(view);
+                // (As a stop anywhere else: what waited for its turn is back in the input, not the next turn.)
+                self.interrupt();
                 Some(last)
             }
             _ => None,

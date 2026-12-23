@@ -34,6 +34,16 @@ export async function attach(tabId, kleene) {
   return state;
 }
 
+// Whose tab it is, of those attached to.
+export const owner = (tabId) => attached.get(tabId)?.kleene;
+
+// Lets go of one tab: it is kleene's no more (the person took it out of the group), and what its pages ask from
+// now on is the person's to answer.
+export function leave(tabId) {
+  if (!attached.delete(tabId)) return;
+  api.debugger.detach({ tabId }).catch(() => {});
+}
+
 // Lets go of the tabs of a kleene that is gone: the browser's bar goes with the last of them.
 export function release(kleene) {
   for (const [tabId, state] of attached) {

@@ -210,7 +210,16 @@ fn task_rows(v: &View<'_>, width: usize) -> Vec<Line> {
     // (What is left to do is what there is room for first: the items done are the ones counted.)
     let more = v.tasks.len().saturating_sub(room);
     let hidden = v.tasks.iter().filter(|(_, done)| *done).count().min(more);
-    let listed: Vec<(String, bool)> = v.tasks.iter().skip(hidden).take(room).cloned().collect();
+    // (The first of those done, wherever they stand: none still to do is passed over for them.)
+    let mut pass = hidden;
+    let mut listed: Vec<(String, bool)> = Vec::new();
+    for task in &v.tasks {
+        if task.1 && pass > 0 {
+            pass -= 1;
+        } else if listed.len() < room {
+            listed.push(task.clone());
+        }
+    }
     let mut items = crate::render::checklist(&listed);
     // (The item at work turns: its box is the spinner.)
     if let Some(at) = listed.iter().position(|(_, done)| !done) {
@@ -512,7 +521,14 @@ fn permission_box(p: &Permission, width: usize) -> Vec<Line> {
     if p.plan {
         content.pop();
     } else if let Some(view) = &p.preview {
-        content.extend(render::view_lines(view, true).into_iter().skip(1).take(12));
+        // (What is left out is said: twelve rows of a change are not all of it.)
+        const ROWS: usize = 12;
+        let rows: Vec<Line> = render::view_lines(view, true).into_iter().skip(1).collect();
+        let more = rows.len().saturating_sub(ROWS);
+        content.extend(rows.into_iter().take(ROWS));
+        if more > 0 {
+            content.push(Line::styled(format!("  … {more} more rows are not shown here"), style::dim()));
+        }
     } else {
         let subject = p.title.split_once('(').map_or(p.title.as_str(), |(_, s)| s.strip_suffix(')').unwrap_or(s));
         content.push(Line::plain(format!("  {subject}")));

@@ -207,9 +207,17 @@ impl Bridge {
             return match base64::engine::general_purpose::STANDARD.decode(data) {
                 Ok(bytes) => {
                     let _ = std::fs::create_dir_all(&self.shots);
-                    let path = self.shots.join(format!("shot-{}-{}.png", std::process::id(), self.next));
-                    match std::fs::write(&path, bytes) {
-                        Ok(()) => format!("The screenshot is {} (read it to see it).", path.display()),
+                    // (A new file under a name nobody could have guessed: in a folder all may write to, a link
+                    // put there under a name known beforehand would be written through.)
+                    let prefix = format!("shot-{}-{}-", std::process::id(), self.next);
+                    let saved = tempfile::Builder::new()
+                        .prefix(&prefix)
+                        .suffix(".png")
+                        .tempfile_in(&self.shots)
+                        .and_then(|mut file| std::io::Write::write_all(&mut file, &bytes).map(|()| file))
+                        .and_then(|file| file.keep().map_err(|e| e.error));
+                    match saved {
+                        Ok((_, path)) => format!("The screenshot is {} (read it to see it).", path.display()),
                         Err(e) => format!("The screenshot could not be saved: {e}"),
                     }
                 }

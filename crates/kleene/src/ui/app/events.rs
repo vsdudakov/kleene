@@ -218,7 +218,12 @@ impl App {
             // (The main agent told it.)
             None => text.to_string(),
         };
-        if self.view == id { self.print(&render::user(&shown)) } else { Ok(()) }
+        if self.view == id {
+            return self.print(&render::user(&shown));
+        }
+        // (Kept for when the agent is opened again: its transcript is not read anew.)
+        self.live.keep(id, &render::user(&shown));
+        Ok(())
     }
 
     /// Starts for agent `id` what waited in its queue; a dictated request's run is the voice's from here.

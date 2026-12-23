@@ -303,7 +303,8 @@ fn a_call_stopped_while_another_holds_its_server_ends_at_once_and_sends_nothing(
     let stop = Interrupt::default();
     let (slot, stopped) = (Arc::clone(&tools[0].connection), stop.clone());
     let call = std::thread::spawn(move || {
-        call_on(&slot, &json!({}), &stopped, &crate::frontend::Nobody, &Mutex::default()).for_model
+        call_on(&slot, std::path::Path::new("."), &json!({}), &stopped, &crate::frontend::Nobody, &Mutex::default())
+            .for_model
     });
     std::thread::sleep(std::time::Duration::from_millis(200));
     stop.raise();

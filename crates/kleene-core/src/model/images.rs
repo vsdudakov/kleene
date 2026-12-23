@@ -83,6 +83,18 @@ pub fn kind(bytes: &[u8]) -> Option<(&'static str, u32, u32)> {
 
 /// `from` as a PNG or JPEG no longer than [`LONG_SIDE`]: by the system's own converter (macOS), else by kleene where
 /// it reads the kind (PNG, JPEG, WebP).
+/// Makes the file at `to` with `make`, which writes where it is told: under another name first, so that whoever
+/// finds `to` there (another agent keeping the same picture) finds all of it.
+fn whole(to: &Path, make: impl FnOnce(&Path) -> bool) -> bool {
+    // (A new file of a name nobody could have guessed: a link put there beforehand would be written through.)
+    let ext = to.extension().and_then(|e| e.to_str()).unwrap_or_default();
+    let dir = to.parent().unwrap_or(Path::new("."));
+    let Ok(part) = tempfile::Builder::new().prefix(".part-").suffix(&format!(".{ext}")).tempfile_in(dir) else {
+        return false;
+    };
+    make(part.path()) && part.persist(to).is_ok()
+}
+
 fn converted(from: &Path, to: &Path, format: &str) -> bool {
     by_sips(from, to, format) || by_kleene(from, to, format).is_some()
 }
@@ -126,14 +138,16 @@ pub fn keep(root: &Path, full: &Path) -> Result<Picture, String> {
     if as_it_is {
         let kept = dir.join(format!("{}.{}", &name[..24], if format == "png" { "png" } else { "jpg" }));
         if !kept.exists() {
-            std::fs::write(&kept, &bytes).map_err(|e| format!("cannot keep the picture: {e}"))?;
+            whole(&kept, |part| std::fs::write(part, &bytes).is_ok())
+                .then_some(())
+                .ok_or("cannot keep the picture: its copy could not be written")?;
         }
         return Ok(Picture { kept, width, height, format });
     }
     // (A photograph stays a JPEG: as a PNG it is several times the bytes.)
     let (to, ext) = if format == "jpeg" { ("jpeg", "jpg") } else { ("png", "png") };
     let kept = dir.join(format!("{}.{ext}", &name[..24]));
-    if !kept.exists() && !converted(full, &kept, to) {
+    if !kept.exists() && !whole(&kept, |part| converted(full, part, to)) {
         return Err(match found {
             Some(_) => "the picture could not be made smaller to show it.".into(),
             None => {
@@ -192,7 +206,9 @@ pub fn readable(text: &str) -> String {
 
 /// The kept pictures a tool's result names, in order.
 pub fn shown(result: &str) -> Vec<PathBuf> {
-    markers(result).into_iter().map(|(_, path)| path).filter(|path| path.is_file()).collect()
+    // (A file of its own, not a link: a link so named in a project would send whatever it leads to.)
+    let kept = |path: &PathBuf| path.symlink_metadata().is_ok_and(|file| file.is_file());
+    markers(result).into_iter().map(|(_, path)| path).filter(kept).collect()
 }
 
 /// For each message, the pictures to send with it: those the tools' results

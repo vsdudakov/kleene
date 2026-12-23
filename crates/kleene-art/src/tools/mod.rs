@@ -96,7 +96,13 @@ impl Art {
     }
 
     fn backups(&self, path: &str) -> PathBuf {
-        self.root.join(".kleene/art/backups").join(path)
+        // (A file of a worktree beside the project is named by its whole path: kept under that path, not at it.)
+        let under: PathBuf = std::path::Path::new(path)
+            .components()
+            .filter(|part| matches!(part, std::path::Component::Normal(_)))
+            .collect();
+        let outside = if std::path::Path::new(path).is_absolute() { "outside" } else { "" };
+        self.root.join(".kleene/art/backups").join(outside).join(under)
     }
 
     /// The copies kept in `dir`, the oldest first.

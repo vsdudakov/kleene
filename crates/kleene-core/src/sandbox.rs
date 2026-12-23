@@ -84,6 +84,13 @@ pub struct Sandbox {
 
 /// What a closed sandbox reads of the system on Linux: programs, libraries and `/etc`.
 const LINUX_SYSTEM: [&str; 8] = ["/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32", "/etc"];
+/// Where a system keeps the resolver's settings `/etc/resolv.conf` is a link to.
+const LINUX_RESOLVERS: [&str; 3] = ["/run/systemd/resolve", "/run/NetworkManager", "/run/resolvconf"];
+/// Folders of sockets through which a program asks a service of the system to act for it, outside any sandbox:
+/// each person's session (its D-Bus, its systemd), and the system's D-Bus.
+const LINUX_SERVICES: [&str; 2] = ["/run/user", "/run/dbus"];
+/// Sockets of services that run what they are asked as root.
+const LINUX_SOCKETS: [&str; 3] = ["/run/docker.sock", "/run/containerd/containerd.sock", "/run/podman/podman.sock"];
 /// What a closed sandbox reads of the system on macOS: programs, libraries, the developer tools and `/etc`.
 const MACOS_SYSTEM: [&str; 11] = [
     "/System",
@@ -138,9 +145,24 @@ impl Sandbox {
                 args.extend(["--ro-bind-try".into(), place.clone().into(), place.into()]);
             }
             args.extend(["--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--tmpfs", "/var/tmp"].map(Into::into));
+            // (Where `/etc/resolv.conf` leads on many systems: without it no name is found on the network allowed.)
+            if self.network {
+                for place in LINUX_RESOLVERS {
+                    args.extend(["--ro-bind-try", place, place].map(Into::into));
+                }
+            }
             crate::process::scratch().into_iter().collect()
         } else {
             args.extend(["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"].map(Into::into));
+            // (A socket is answered though the disk is read-only: through the person's session bus a command
+            // asks systemd to start a program outside the sandbox, through Docker's a container with the disk in
+            // it. The folders are emptied and the sockets covered, where they are there.)
+            for folder in LINUX_SERVICES.iter().filter(|folder| Path::new(folder).is_dir()) {
+                args.extend(["--tmpfs", folder].map(Into::into));
+            }
+            for socket in LINUX_SOCKETS.iter().filter(|socket| Path::new(socket).exists()) {
+                args.extend(["--ro-bind", "/dev/null", socket].map(Into::into));
+            }
             vec![PathBuf::from("/tmp"), PathBuf::from("/var/tmp"), std::env::temp_dir()]
         };
         for place in temp.iter().chain(&self.writable) {

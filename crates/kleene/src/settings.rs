@@ -74,6 +74,36 @@ pub fn files(root: &Path) -> Vec<PathBuf> {
     .collect()
 }
 
+/// The project `root` is of: itself, or, for a worktree kleene made (`<project>/.kleene/worktrees/<name>`), the
+/// project it was made in.
+pub fn project_of(root: &Path) -> PathBuf {
+    let named = |dir: &Path, name: &str| dir.file_name().is_some_and(|n| n == name);
+    let project = root
+        .parent()
+        .filter(|worktrees| named(worktrees, "worktrees"))
+        .and_then(Path::parent)
+        .filter(|kleene| named(kleene, ".kleene"))
+        .and_then(Path::parent);
+    project.unwrap_or(root).to_path_buf()
+}
+
+/// Whether every settings file there is can be read as settings; else which cannot, and why. One that cannot is
+/// not taken for none: the mode and the sandbox it names would not hold, and nothing would say so.
+pub fn sound(root: &Path) -> Result<(), String> {
+    for file in files(root) {
+        let Ok(text) = std::fs::read_to_string(&file) else { continue };
+        if text.trim().is_empty() {
+            continue;
+        }
+        match serde_json::from_str::<serde_json::Value>(&text) {
+            Ok(serde_json::Value::Object(_)) => {}
+            Ok(_) => return Err(format!("{} is not a JSON object of settings: fix it or remove it.", file.display())),
+            Err(e) => return Err(format!("{} cannot be read as JSON ({e}): fix it or remove it.", file.display())),
+        }
+    }
+    Ok(())
+}
+
 /// The permission mode the person set: `KLEENE_MODE=plan`, or `"mode": "plan"` in a settings file. A name that is
 /// none is an error: taken for the default, it would let go ahead what the person meant to be asked about.
 pub fn mode(root: &Path) -> Result<Option<Mode>, String> {

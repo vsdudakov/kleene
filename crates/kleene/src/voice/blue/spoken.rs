@@ -7,6 +7,8 @@ use regress::Regex;
 
 /// Kept between the digits of 99,6 and 2.8 while commas and stops are put in order.
 const HELD: char = '\u{2063}';
+/// A comma between two digits, held as [`HELD`] holds a full stop.
+const HELD_COMMA: char = '\u{2064}';
 
 fn replace(source: &str, text: &str, to: impl FnMut(&[Option<&str>]) -> String) -> String {
     replace_as("u", source, text, to)
@@ -73,7 +75,13 @@ pub fn sentences(text: &str, lang: &str) -> Vec<String> {
     });
     // Brackets: breaths around the aside.
     clean = replace(r"\s*[()]\s*", &clean, |_| ", ".into());
-    clean = replace(r"(\d)[,.](\d)", &clean, |g| format!("{}{HELD}{}", all(g, 1), all(g, 2)));
+    // (Twice: in `1.2.3` the digit between two marks is of both.)
+    for _ in 0..2 {
+        clean = replace(r"(\d)([,.])(\d)", &clean, |g| {
+            let held = if g[2] == Some(",") { HELD_COMMA } else { HELD };
+            format!("{}{held}{}", all(g, 1), all(g, 3))
+        });
+    }
     clean = replace(r"(\s*,\s*)+", &clean, |_| ", ".into());
     clean = replace(r",\s*([.!?])", &clean, |g| all(g, 1));
     clean = replace(r"([.!?])\s*,\s*", &clean, |g| all(g, 1) + " ");
@@ -89,7 +97,13 @@ pub fn sentences(text: &str, lang: &str) -> Vec<String> {
         .find_iter(&clean)
         .map(|m| clean[m.range()].trim().trim_start_matches([',', ' ']).to_string())
         .filter(|s| said.find(s).is_some())
-        .map(|s| s.replace(HELD, if en { "." } else { "," }));
+        .map(|s| {
+            // A number keeps its marks where they say what it is: the comma of `1,234` in English, the full stops
+            // of a date or a version, `15.11.2026`. A Russian fraction is said with a comma, `1.5` as `1,5`.
+            let several = format!(r"\d+(?:{HELD}\d+){{2,}}");
+            let s = replace(&several, &s, |g| g[0].unwrap_or_default().replace(HELD, "."));
+            s.replace(HELD, if en { "." } else { "," }).replace(HELD_COMMA, ",")
+        });
     // A sentence of a word or two («Да.», "Senior.") goes with the one after it (the last, with the one before):
     // said alone, the voice adds a sound that is no word.
     let (mut out, mut held) = (Vec::<String>::new(), String::new());
@@ -120,6 +134,14 @@ mod tests {
     use super::sentences;
 
     /// What the site's own `spoken.js` gives for the same texts (but for a space before a mark, taken away here).
+    #[test]
+    fn a_number_keeps_the_marks_that_say_what_it_is() {
+        assert_eq!(sentences("Processed 1,234 records today.", "en"), ["Processed 1,234 records today."]);
+        assert_eq!(sentences("Встреча будет 15.11.2026 утром.", "ru"), ["Встреча будет 15.11.2026 утром."]);
+        assert_eq!(sentences("Рост в 2.5 раза за год.", "ru"), ["Рост в 2,5 раза за год."]);
+        assert_eq!(sentences("It grew 2.5 times this year.", "en"), ["It grew 2.5 times this year."]);
+    }
+
     #[test]
     fn a_text_is_cut_as_the_site_cuts_it() {
         for (lang, text, want) in include!("spoken_cases.in") {

@@ -545,6 +545,12 @@ pub fn resume(flows: &[Flow], args: &str, around: &Around) -> Result<String, Str
         fs::rename(&taken, &file).map_err(|e| e.to_string())?;
         return Err(why);
     }
+    // (The state it came from, when the word leads back: gone from a flow changed since, there is no way back.)
+    let back = run.came_from.clone().unwrap_or_else(|| flow.start.clone());
+    if to == BACK && back != DONE && !flow.states.contains_key(&back) {
+        let _ = fs::rename(&taken, &file);
+        return Err(format!("The run `{id}` cannot go back: the flow `{}` has no state `{back}` now.", flow.name));
+    }
     run.revision += 1;
     let _ = fs::remove_file(&taken);
     around.frontend.emit(Event::FlowStarted {
@@ -557,7 +563,6 @@ pub fn resume(flows: &[Flow], args: &str, around: &Around) -> Result<String, Str
         run.reports.insert(run.at.clone(), added.to_string());
         run.last = Some(run.at.clone());
     }
-    let back = run.came_from.clone().unwrap_or_else(|| flow.start.clone());
     // (A word told from outside is someone's say that the run goes on: each state's `most` is counted anew. A
     // command's `again` is no such word.)
     if to != run.at {

@@ -125,6 +125,8 @@ pub fn glob_match(pattern: &str, text: &str) -> bool {
 /// agent made, `.kleene/worktrees/<name>/`, is a checkout to work in: its files are written as the project's (its
 /// own `.git` and `.kleene` are still not).
 pub fn control_path(path: &str) -> bool {
+    // (`.git\config` is `.git/config` on Windows.)
+    let path = &path.replace('\\', "/");
     let inside = path.strip_prefix(".kleene/worktrees/").and_then(|rest| rest.split_once('/')).map(|(_, rest)| rest);
     // (In any case: `.GIT` is `.git` on a Mac's disk.)
     inside.unwrap_or(path).split('/').any(|part| [".git", ".kleene"].iter().any(|c| part.eq_ignore_ascii_case(c)))
@@ -186,6 +188,7 @@ mod tests {
     fn the_agent_s_own_control_folders_are_known() {
         assert!(control_path(".git/config") && control_path("a/.kleene/x"));
         assert!(control_path(".GIT/config"));
+        assert!(control_path(".kleene\\settings.json") && control_path("a\\.git\\config"));
         assert!(!control_path("src/git.rs"));
         // (A worktree's files are the work; its `.git` file and the folder of worktrees itself are not.)
         assert!(!control_path(".kleene/worktrees/fix-login/src/app.rs"));

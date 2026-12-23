@@ -136,7 +136,11 @@ pub fn rules(file: &Path) -> Vec<String> {
             text::set_rules(rules);
             wrong.into_iter().map(|w| format!("{}: {w}; that rule is left out.", file.display())).collect()
         }
-        Err(e) => vec![format!("{}: {e}; the rules this program came with are used.", file.display())],
+        Err(e) => {
+            // (Not those of the file as it was before: the voice turned off and on again says what this says.)
+            text::set_rules(text::Rules::template());
+            vec![format!("{}: {e}; the rules this program came with are used.", file.display())]
+        }
     }
 }
 
@@ -161,6 +165,58 @@ mod twice {
                 }
             });
             handle.join().unwrap();
+        }
+    }
+
+    /// A stress the person's rules name is the one said, whatever the reader itself would say: twenty words, each
+    /// stressed on a vowel the reader does not choose, in a sentence. Needs the voice's files:
+    /// `cargo test -p kleene the_stress_a_rule_names -- --ignored`.
+    #[test]
+    #[ignore = "needs the voice's model"]
+    fn the_stress_a_rule_names_is_the_one_said() {
+        const WORDS: &[(&str, usize)] = &[
+            ("рогоза", 1),
+            ("омутах", 0),
+            ("проперченных", 1),
+            ("табелями", 2),
+            ("погибу", 1),
+            ("тропам", 1),
+            ("кучеров", 2),
+            ("бангор", 0),
+            ("хаята", 1),
+            ("запаривший", 1),
+            ("обегаем", 1),
+            ("посыпаем", 1),
+            ("отжили", 0),
+            ("приказной", 1),
+            ("кореннику", 2),
+            ("молоко", 0),
+            ("деревня", 0),
+            ("машина", 0),
+            ("работа", 0),
+            ("погода", 2),
+        ];
+        let home = std::path::PathBuf::from(std::env::var("HOME").unwrap());
+        let dir = home.join(".cache/kleene/voice/blue");
+        let named = |names: &[&str]| names.iter().map(|n| ((*n).to_string(), dir.join(n))).collect::<Vec<_>>();
+        let inner = super::g2p::Reader::load(
+            &dir.join("polyg2p_bg.wasm"),
+            &[("ru", named(super::files::RUSSIAN)), ("en", named(super::files::ENGLISH))],
+        )
+        .unwrap();
+        let mut reader = super::Reader { inner, failed: None };
+        let rule = |(word, vowel): &(&str, usize)| format!("[[stress]]\nword = '^{word}$'\nvowel = {vowel}\n");
+        let toml = WORDS.iter().map(rule).collect::<Vec<_>>().concat();
+        let (rules, wrong) = super::text::Rules::parse(&toml).unwrap();
+        assert!(wrong.is_empty(), "{wrong:?}");
+        super::text::set_rules(rules);
+        let vowels = "aɐəeɛiɪɨoɵuʊʉæɑʌɔ";
+        for (word, vowel) in WORDS {
+            let said = super::text::phonemes(&format!("Здесь {word} было."), "ru", &mut reader);
+            let it = said.split(' ').nth(1).unwrap();
+            let before = it.split('ˈ').next().unwrap().chars().filter(|c| vowels.contains(*c)).count();
+            println!("{word} {vowel}: {said}");
+            assert!(it.contains('ˈ') && before == *vowel, "{word}: {said}");
         }
     }
 }

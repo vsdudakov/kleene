@@ -211,8 +211,14 @@ impl Drop for Running {
 pub fn start(mut cmd: Command) -> std::io::Result<Running> {
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     own_group(&mut cmd);
+    // (Started and written among those at work as one: the program told to end between the two would stop every
+    // process but this one, which goes on in a group of its own.)
+    let mut at_work = AT_WORK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut child = cmd.spawn()?;
     let group = child.id();
+    at_work.insert(group);
+    drop(at_work);
+    let registered = AtWork(group);
     let sink = Arc::new(Mutex::new(Vec::new()));
     let newest = Arc::new(Mutex::new(Newest::default()));
     let (done, finished) = mpsc::channel();
@@ -227,7 +233,7 @@ pub fn start(mut cmd: Command) -> std::io::Result<Running> {
         collect(stream, Arc::clone(&sink), Arc::clone(&newest), done.clone());
         open += 1;
     }
-    Ok(Running { child, group, sink, newest, finished, open, ended: false, _at_work: AtWork::new(group) })
+    Ok(Running { child, group, sink, newest, finished, open, ended: false, _at_work: registered })
 }
 
 /// The groups of the processes at work.

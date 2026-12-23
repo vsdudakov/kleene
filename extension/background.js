@@ -177,6 +177,28 @@ async function ownTabs(kleene) {
   return chrome.tabs.query({ groupId: id });
 }
 
+// A tab the person took out of kleene's group is theirs again: the debugging protocol lets go of it, and a dialog
+// its pages open is answered by nobody but them.
+chrome.tabs.onUpdated.addListener(async (tabId, change) => {
+  if (change.groupId === undefined) return;
+  const kleene = debug.owner(tabId);
+  if (kleene === undefined) return;
+  if ((await groupId(kleene)) !== change.groupId) debug.leave(tabId);
+});
+
+// One tab does one thing at a time: of two agents that type into it at once, each focuses its field and types
+// there before the other begins.
+const turns = new Map(); // tabId -> the last thing asked of it
+function inTurn(tabId, work) {
+  const next = (turns.get(tabId) ?? Promise.resolve()).then(work, work);
+  const settled = next.catch(() => {});
+  turns.set(tabId, settled);
+  settled.then(() => {
+    if (turns.get(tabId) === settled) turns.delete(tabId);
+  });
+  return next;
+}
+
 async function ownTab(id, kleene) {
   const tabId = Number(id);
   if (!Number.isInteger(tabId)) throw new Error("`tab` is a tab's id, from tabs or open");
@@ -437,7 +459,9 @@ async function act(tool, args, kleene) {
     case "scroll":
     case "wait": {
       const tab = await ownTab(args.tab, kleene);
-      const said = await input(tab, tool, args, kleene);
+      // (Whose tab it is, looked at again when its turn comes: taken out of the group while it waited, it is the
+      // person's, and nothing is done in it.)
+      const said = await inTurn(tab.id, async () => input(await ownTab(args.tab, kleene), tool, args, kleene));
       if (tool === "click" || (tool === "type" && args.submit) || (tool === "press" && /enter$/i.test(String(args.key)))) {
         await new Promise((r) => setTimeout(r, 500));
         await loaded(tab.id, 10000);
@@ -450,10 +474,11 @@ async function act(tool, args, kleene) {
       const [frame] = await chrome.scripting.executeScript({
         target: { tabId: tab.id },
         world: "MAIN",
-        func: (code) => {
+        func: async (code) => {
           try {
+            // (A promise is waited for: what it comes to is the value, and what it fails with the error.)
             // eslint-disable-next-line no-eval
-            const value = (0, eval)(code);
+            const value = await (0, eval)(code);
             return { value: JSON.stringify(value === undefined ? null : value) };
           } catch (e) {
             return { error: String(e) };
@@ -474,7 +499,13 @@ async function act(tool, args, kleene) {
       await chrome.tabs.update(tab.id, { active: true });
       await chrome.windows.update(tab.windowId, { focused: true });
       await new Promise((r) => setTimeout(r, 300));
-      return { image: await chrome.tabs.captureVisibleTab(tab.windowId, { format: "png" }) };
+      // (What is in front is what is taken: a tab of the person's they went to meanwhile is not kleene's to see.)
+      const [front] = await chrome.tabs.query({ active: true, windowId: tab.windowId });
+      if (front?.id !== tab.id) throw new Error(`Tab ${tab.id} is not in front any more: nothing was taken, try again`);
+      const image = await chrome.tabs.captureVisibleTab(tab.windowId, { format: "png" });
+      const [still] = await chrome.tabs.query({ active: true, windowId: tab.windowId });
+      if (still?.id !== tab.id) throw new Error(`Tab ${tab.id} is not in front any more: nothing was taken, try again`);
+      return { image };
     }
     case "close": {
       const tab = await ownTab(args.tab, kleene);

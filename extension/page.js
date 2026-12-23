@@ -32,7 +32,7 @@ export async function page(name, args, extensionVersion) {
         el.getAttribute("title") ||
         el.getAttribute("alt") ||
         el.innerText ||
-        el.value ||
+        (el.type !== "password" && el.value) ||
         el.getAttribute("name") ||
         ""
     ).slice(0, 120);
@@ -287,11 +287,23 @@ export async function page(name, args, extensionVersion) {
       if (showCursor(el, true)) await new Promise((resolve) => setTimeout(resolve, 160));
       if (!el.isConnected) return { error: `Element for ${named(args)} disappeared before the click` };
       const r = el.getBoundingClientRect();
-      const at = { bubbles: true, cancelable: true, view: window, clientX: r.x + r.width / 2, clientY: r.y + r.height / 2 };
-      for (const type of ["pointerdown", "mousedown", "pointerup", "mouseup"]) {
-        el.dispatchEvent(new (type.startsWith("pointer") ? PointerEvent : MouseEvent)(type, at));
+      const button = { middle: 1, right: 2 }[args.button] ?? 0;
+      const at = { bubbles: true, cancelable: true, view: window, clientX: r.x + r.width / 2, clientY: r.y + r.height / 2, button };
+      const fire = (type, more = {}) =>
+        el.dispatchEvent(new (type.startsWith("pointer") ? PointerEvent : MouseEvent)(type, { ...at, ...more }));
+      const once = (detail) => {
+        for (const type of ["pointerdown", "mousedown", "pointerup", "mouseup"]) fire(type, { detail });
+      };
+      once(1);
+      // (The right button opens a menu and the middle one a tab: neither is the click a link follows.)
+      if (button === 2) fire("contextmenu");
+      else if (button === 1) fire("auxclick", { detail: 1 });
+      else el.click();
+      if (args.double && button === 0) {
+        once(2);
+        el.click();
+        fire("dblclick", { detail: 2 });
       }
-      el.click();
       return `Clicked ${line(el)}`;
     }
     case "type": {
@@ -328,26 +340,38 @@ export async function page(name, args, extensionVersion) {
     }
     case "press": {
       const el = document.activeElement || document.body;
-      const key = String(args.key || "");
+      // (A chord, `ctrl+shift+k`: its last word is the key, the others are held.)
+      const words = String(args.key || "").split("+");
+      const key = words.pop() || (words.length ? "+" : "");
+      const held = words.map((w) => w.toLowerCase());
+      const holds = (...names) => names.some((n) => held.includes(n));
+      const mods = {
+        ctrlKey: holds("ctrl", "control"),
+        shiftKey: holds("shift"),
+        altKey: holds("alt", "option"),
+        metaKey: holds("cmd", "command", "meta"),
+      };
       if (el !== document.body && key !== "Tab" && showCursor(el) && key === "Enter") {
         await new Promise((resolve) => setTimeout(resolve, 160));
         if (!el.isConnected) return { error: "Focused element disappeared before pressing Enter" };
       }
       const codes = { Enter: 13, Escape: 27, Tab: 9, Backspace: 8, ArrowDown: 40, ArrowUp: 38, ArrowLeft: 37, ArrowRight: 39, Space: 32 };
-      const event = { key: key === "Space" ? " " : key, code: key, keyCode: codes[key] || 0, which: codes[key] || 0, bubbles: true, cancelable: true };
+      const event = { key: key === "Space" ? " " : key, code: key, keyCode: codes[key] || 0, which: codes[key] || 0, bubbles: true, cancelable: true, ...mods };
       const proceed = el.dispatchEvent(new KeyboardEvent("keydown", event));
       el.dispatchEvent(new KeyboardEvent("keyup", event));
-      if (proceed && key === "Enter" && el.form) el.form.requestSubmit ? el.form.requestSubmit() : el.form.submit();
-      if (proceed && key === "Tab") {
+      // (A held key makes it another: shift+Enter is a new line, not the form sent; shift+Tab goes back.)
+      const alone = !mods.ctrlKey && !mods.altKey && !mods.metaKey;
+      if (proceed && key === "Enter" && alone && !mods.shiftKey && el.form) el.form.requestSubmit ? el.form.requestSubmit() : el.form.submit();
+      if (proceed && key === "Tab" && alone) {
         const all = elements();
         const at = all.indexOf(el);
         if (all.length) {
-          const next = all[(at + 1) % all.length];
+          const next = all[(at + (mods.shiftKey ? all.length - 1 : 1)) % all.length];
           next.focus();
           showCursor(next);
         }
       }
-      return `Pressed ${key} in ${el === document.body ? "the page" : line(el)}`;
+      return `Pressed ${args.key} in ${el === document.body ? "the page" : line(el)}`;
     }
     case "scroll": {
       if (args.ref != null || args.selector || args.text) {

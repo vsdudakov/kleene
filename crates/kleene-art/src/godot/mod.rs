@@ -32,8 +32,9 @@ pub fn program() -> Result<PathBuf, String> {
         std::env::var_os("PATH").into_iter().flat_map(|path| std::env::split_paths(&path).collect::<Vec<_>>());
     for dir in on_path {
         for name in ["godot", "godot4"] {
-            if dir.join(name).is_file() {
-                return Ok(dir.join(name));
+            let program = dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+            if program.is_file() {
+                return Ok(program);
             }
         }
     }

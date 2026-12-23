@@ -98,6 +98,11 @@ pub(super) trait Turn {
         None
     }
 
+    /// The failure its process ended with, `why` being its last words.
+    fn ended(&self, why: &str) -> ModelError {
+        super::stream_error(why)
+    }
+
     /// What it said: its words, the tokens it told, and `length` as the finish of a reply cut at the limit.
     fn reply(self: Box<Self>) -> Reply;
 }
@@ -233,6 +238,15 @@ impl Turn for CursorTurn {
         let done = self.0.event(event, on);
         self.0.reply.tool_calls.clear();
         done.map(|_| event["type"] == "result")
+    }
+
+    /// (A model the plan has not is refused in its last words, before any answer: a refusal another model may not
+    /// meet, as the reader of one call tells it. Asked again, the same model refuses again.)
+    fn ended(&self, why: &str) -> ModelError {
+        if self.0.reply.content.is_empty() && why.contains("Cannot use this model") {
+            return ModelError::Server(why.chars().take(800).collect());
+        }
+        super::stream_error(why)
     }
 
     fn reply(self: Box<Self>) -> Reply {
@@ -652,7 +666,7 @@ impl CliModel {
                     } else {
                         last
                     });
-                    return Err(super::stream_error(&why));
+                    return Err(turn.ended(&why));
                 }
             }
         };

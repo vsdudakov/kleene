@@ -56,7 +56,12 @@ pub fn base_url() -> String {
 
 /// Whether `KLEENE_BASE_URL` serves `KLEENE_MODEL`; why not, otherwise.
 pub fn endpoint_ready() -> Result<(), String> {
-    let (base_url, model) = (base_url(), model());
+    serves(&model())
+}
+
+/// Whether `KLEENE_BASE_URL` serves `model`; why not, otherwise.
+pub fn serves(model: &str) -> Result<(), String> {
+    let (base_url, model) = (base_url(), model.to_string());
     let key = std::env::var("KLEENE_API_KEY").ok().and_then(|k| kleene_core::model::Key::of(&k));
     match kleene_core::model::served(&base_url, key.as_ref(), &model) {
         Ok((_, models)) if models.contains(&model) => Ok(()),

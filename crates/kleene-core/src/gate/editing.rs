@@ -15,14 +15,14 @@ const EDITORS: &[&str] = &["mkdir", "touch", "rm", "rmdir", "mv", "cp"];
 const JOINS_NOTHING: &str = "pvrRfidnauPLHT";
 
 pub fn edits_files(command: &str, root: &Path) -> bool {
-    let Some(parts) = reading::parts(command) else { return false };
+    let Some(parts) = reading::marked(command) else { return false };
     !parts.is_empty()
-        && parts.iter().all(|words| match words[0].as_str() {
+        && parts.iter().all(|(words, wild)| match words[0].as_str() {
             "cd" => false,
             "sed" if words.iter().any(|w| in_place(w)) => sed_edits(&words[1..], root),
             "cp" | "mv" => edits(&words[1..], root) && lands_inside(&words[1..], root),
             program if EDITORS.contains(&program) => edits(&words[1..], root),
-            _ => reading::reads_only(words),
+            _ => !wild && reading::reads_only(words),
         })
 }
 
@@ -53,6 +53,10 @@ fn edits(args: &[String], root: &Path) -> bool {
 /// Whether what `cp` and `mv` put into a folder that is there lands on no link out of the project or into an agent's
 /// control: each file's place in the folder is looked at; a folder laid over another is not, and asks.
 fn lands_inside(args: &[String], root: &Path) -> bool {
+    // (`--target-directory <dir>`, however cut short, names the folder first: it asks.)
+    if args.iter().any(|a| a.starts_with("--t")) {
+        return false;
+    }
     let mut paths: Vec<&str> = args.iter().map(String::as_str).filter(|a| !a.starts_with('-')).collect();
     let Some(to) = paths.pop() else { return false };
     if !root.join(to).is_dir() {
@@ -97,7 +101,8 @@ fn sed_edits(args: &[String], root: &Path) -> bool {
 
 /// Whether `path`, as written, is a plain one inside the project, not the project itself, nor of an agent's control.
 fn inside(path: &str, root: &Path) -> bool {
-    if path.contains(['$', '~', '*', '?', '[', '{', '\\']) {
+    // (A name with a space at its end is another file than the one `contained` looks at.)
+    if path.contains(['$', '~', '*', '?', '[', '{', '\\']) || path != path.trim() {
         return false;
     }
     // (`.`, `a/..` and the like may be the whole project: they ask.)
@@ -143,6 +148,10 @@ mod tests {
             "cp -t.git config",
             "mv -ft.git config",
             "cp --target-directory=.git config",
+            "cp --target-directory dest src/config",
+            "cp --target dest src/config",
+            "cp a.txt ' config'",
+            "rm 'a.txt '",
             "cd /tmp && rm a.txt",
             "mkdir a && cargo build",
             "touch $(whoami)",

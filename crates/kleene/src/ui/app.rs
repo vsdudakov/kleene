@@ -815,11 +815,10 @@ impl App {
 
     /// Ctrl+G: the prompt in `$VISUAL` or `$EDITOR` (else `vi`), pasted text in full; what is saved comes back.
     fn edit_outside(&mut self) -> Result<()> {
-        // (A folder for this editing alone: what an earlier one left, saved as what could not be read, stays.)
-        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-        let nth = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!("kleene-prompt-{}-{nth}", std::process::id()));
-        std::fs::create_dir_all(&dir)?;
+        // (A folder for this editing alone, made now, under a name nobody could have guessed and open to nobody
+        // else: a command of the model's cannot have put a link there for the prompt to be written through. What an
+        // earlier editing left, saved as what could not be read, stays.)
+        let dir = tempfile::Builder::new().prefix("kleene-prompt-").tempdir()?.keep();
         let file = dir.join("prompt.md");
         std::fs::write(&file, self.editor.text())?;
         let editor = std::env::var("VISUAL")

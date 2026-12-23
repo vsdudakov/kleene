@@ -87,6 +87,14 @@ fn settings_file(options: &BTreeMap<String, String>, protect: &[String], dir: &P
 }
 
 impl Runner for Process {
+    /// (The model it runs with, `model=`, not the bench's own.)
+    fn ready(&self) -> Result<(), String> {
+        match self.options.get("model") {
+            Some(named) => super::serves(named),
+            None => super::endpoint_ready(),
+        }
+    }
+
     fn name(&self) -> String {
         if self.options.is_empty() {
             return "kleene".into();

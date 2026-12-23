@@ -15,7 +15,8 @@ fn channel() -> (Arc<Channel>, Receiver<Event>) {
         shut: AtomicBool::new(false),
         kinds: Vec::new(),
         busy: AtomicBool::new(false),
-        background: std::sync::OnceLock::new(),
+        background: Mutex::default(),
+        stopper: Mutex::default(),
     };
     (Arc::new(channel), events)
 }
@@ -341,4 +342,27 @@ fn a_question_asked_once_the_chat_is_shut_is_answered_no_and_does_not_wait() {
     channel.answer_all(&Answer::No { say: None });
     assert_eq!(ask(&channel, 0).join().unwrap(), Answer::No { say: None });
     assert!(channel.waiting.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_chat_that_is_shut_lets_go_of_all_it_held() {
+    let tmp = tempfile::tempdir().unwrap();
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let session =
+        spawn(crate::chat::setup_for_tests(tmp.path(), &format!("http://{}/v1", silent.local_addr().unwrap())));
+    session.commands.send(Command::Say { text: "work".into() }).unwrap();
+    session.commands.send(Command::Say { text: "and then this".into() }).unwrap();
+    session.commands.send(Command::Shutdown).unwrap();
+    // (Its events end: nothing keeps the channel, and the message that waited began no turn after the shutdown.)
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let mut started = 0;
+    loop {
+        match session.events.recv_timeout(until.saturating_duration_since(std::time::Instant::now())) {
+            Ok(Event::TurnStarted { .. }) => started += 1,
+            Ok(_) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => panic!("the shut chat still holds its channel"),
+        }
+    }
+    assert!(started <= 1, "{started} turns");
 }

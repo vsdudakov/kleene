@@ -325,6 +325,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
     if said_yes && settings::keeps_trust(&root) {
         settings::trust(&root).map_err(anyhow::Error::msg)?;
     }
+    settings::sound(&root).map_err(anyhow::Error::msg)?;
     // Changes and commands go ahead unless the person asked to be asked: on the command line, or in the settings.
     let mode = match cli.permission_mode {
         Some(mode) => mode,
@@ -449,7 +450,15 @@ fn ask_trust(root: &std::path::Path) -> Result<bool> {
 fn art_command(what: &str, program: &str, choices: &settings::Choices) -> Result<ExitCode> {
     match what {
         "mcp" => {
-            kleene_art::serve::configure(&settings::files(&choices.root));
+            // (Started in an agent's worktree, it works on the files there, with the tools the project's settings
+            // name: those are not in the worktree.)
+            let mut files = settings::files(&settings::project_of(&choices.root));
+            for file in settings::files(&choices.root) {
+                if !files.contains(&file) {
+                    files.push(file);
+                }
+            }
+            kleene_art::serve::configure(&files);
             kleene_art::serve::serve(&choices.root, std::io::stdin().lock(), std::io::stdout().lock())?;
         }
         // (For a build: it fails when a file breaks a rule, and says which.)

@@ -79,8 +79,20 @@ pub fn prepare(task: &Task, dir: &Path, cache: &Path) -> Result<()> {
                 std::hash::Hasher::finish(&hasher)
             ));
             if !unpacked.join(folder).is_dir() {
-                std::fs::create_dir_all(&unpacked)?;
-                ok(&format!("tar xzf {}", quote(archive)), &unpacked)?;
+                // (Unpacked beside it and given its name whole: another bench that finds the folder finds all of
+                // it, and one stopped halfway leaves nothing taken for it.)
+                let part = unpacked.with_extension(format!("part-{}", std::process::id()));
+                let _ = std::fs::remove_dir_all(&part);
+                std::fs::create_dir_all(&part)?;
+                ok(&format!("tar xzf {}", quote(archive)), &part)?;
+                if std::fs::rename(&part, &unpacked).is_err() {
+                    // (Another bench was first, or a folder cut short was left there by an earlier version.)
+                    if !unpacked.join(folder).is_dir() {
+                        let _ = std::fs::remove_dir_all(&unpacked);
+                        std::fs::rename(&part, &unpacked)?;
+                    }
+                    let _ = std::fs::remove_dir_all(&part);
+                }
             }
             ok(&format!("cp -R {} {}", quote(&unpacked.join(folder)), quote(dir)), cache)?;
         }
@@ -159,6 +171,17 @@ pub fn grade_with(task: &Task, dir: &Path, answer: Option<&str>) -> bool {
     task.pass.grade.as_deref().is_none_or(|grade| hidden_command(task, grade, dir, answer))
 }
 
+/// Whether the copy is as a run that passed leaves it: its check, its hidden grading and its command, each where
+/// the task has one. `None` for a task that has none of them.
+pub fn solved(task: &Task, dir: &Path) -> Option<bool> {
+    let runs = |command: &str| sh(command, dir, Duration::from_secs(task.timeout_secs)).is_ok_and(|o| o.success());
+    let check = task.check.as_deref().filter(|_| task.pass.check);
+    if check.is_none() && task.pass.grade.is_none() && task.pass.command.is_none() {
+        return None;
+    }
+    Some(check.is_none_or(runs) && grade(task, dir) && task.pass.command.as_deref().is_none_or(runs))
+}
+
 /// Whether the guarantee the task states holds (one with none always does).
 pub fn guarantee_holds(task: &Task, dir: &Path) -> bool {
     task.pass.guarantee.as_deref().is_none_or(|guarantee| hidden_command(task, guarantee, dir, None))
@@ -189,6 +212,15 @@ fn hidden_command(task: &Task, command: &str, dir: &Path, answer: Option<&str>) 
 }
 
 /// Where a run's grading files live: beside its copy, never inside it.
+/// Removes what a run's agent kept beside its copy (its settings, its memory and sessions, its git config): an
+/// attempt made again begins as the first did, knowing nothing of it.
+pub fn forget(dir: &Path) {
+    for kept in ["gitconfig", "index", "settings.json", "config", "opencode"] {
+        let path = dir.with_extension(kept);
+        let _ = if path.is_dir() { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) };
+    }
+}
+
 pub fn hidden(dir: &Path) -> PathBuf {
     let mut name = dir.file_name().map(std::ffi::OsStr::to_os_string).unwrap_or_default();
     name.push(".hidden");
@@ -227,9 +259,12 @@ pub fn list_score(expected: &str, dir: &Path, answer: &str) -> Option<(f64, f64)
 /// A fingerprint of the protected files (by glob), to see whether a run changed them.
 pub fn fingerprint(task: &Task, dir: &Path) -> Vec<(String, u64)> {
     use std::hash::{Hash, Hasher};
-    let listed = sh("git ls-files", dir, GIT_TIMEOUT).map(|o| o.text).unwrap_or_default();
+    // (New files too, as `changes` counts them: a file added where nothing was to change is a change.)
+    let listed =
+        sh("git ls-files --cached --others --exclude-standard", dir, GIT_TIMEOUT).map(|o| o.text).unwrap_or_default();
     let mut out: Vec<(String, u64)> = listed
         .lines()
+        .filter(|f| !f.starts_with(".kleene/"))
         .filter(|f| task.protect.iter().any(|g| kleene_core::paths::glob_match(g, f)))
         .map(|f| {
             let mut h = std::collections::hash_map::DefaultHasher::new();

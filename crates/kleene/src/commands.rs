@@ -56,7 +56,8 @@ pub fn load(dirs: &[PathBuf]) -> Vec<CustomCommand> {
 
 fn parse(file: &Path) -> Option<CustomCommand> {
     let name = file.file_stem()?.to_string_lossy().into_owned();
-    let text = fs::read_to_string(file).ok()?;
+    // (A file checked out on Windows ends its lines with `\r\n`.)
+    let text = fs::read_to_string(file).ok()?.replace("\r\n", "\n");
     let (head, body) = match text.strip_prefix("---\n").and_then(|rest| rest.split_once("\n---")) {
         Some((head, body)) => (head, body.trim_start_matches('\n')),
         None => ("", text.as_str()),

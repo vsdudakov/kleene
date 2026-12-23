@@ -196,7 +196,7 @@ impl CliModel {
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
                     // (What it wrote on its way out says why.)
-                    let _ = child.wait();
+                    super::leave(&mut child, group);
                     std::thread::sleep(POLL);
                     let why = said.lock().map(|s| s.clone()).unwrap_or_default();
                     let last: Vec<&str> = why.trim().lines().rev().take(6).collect();

@@ -174,4 +174,8 @@ for view in views:
         camera_data.lens = 50
         camera.location = middle + direction * radius * 3.4
     scene.render.filepath = os.path.join(out, view + ".png")
+    # (Only the picture asked for is written: a file's own compositor may have an output of its own, to a file
+    # anywhere, and looking at a model writes nothing else.)
+    scene.render.use_compositing = False
+    scene.render.use_sequencer = False
     bpy.ops.render.render(write_still=True)

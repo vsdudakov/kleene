@@ -357,6 +357,10 @@ impl Touched {
         };
         // (A change through a link is one of the file it leads to.)
         let path = resolve_existing(full)?;
+        // (A pipe or a device is no file to keep: reading one waits for whoever writes it, for ever.)
+        if fs::metadata(&path).is_ok_and(|meta| !meta.is_file()) {
+            return None;
+        }
         let was = match fs::read(&path) {
             Ok(bytes) => match project.copies.add(&bytes) {
                 Ok(copy) => Was::File { copy, mode: fs::metadata(&path).map_or(0o644, |m| mode(&m)) },
@@ -839,6 +843,15 @@ impl Before {
     }
 
     fn restore(&self, path: &Path) -> io::Result<()> {
+        // (Kept with its links resolved: a folder of it that is a link now leads elsewhere, out of the project
+        // maybe, and what is there is not the file that was changed.)
+        if let Some(dir) = path.parent()
+            && let Ok(real) = dir.canonicalize()
+            && path.is_absolute()
+            && real != dir
+        {
+            return Err(io::Error::other("its folder is a link to another place now"));
+        }
         let gone = |done: io::Result<()>| match done {
             Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => Ok(()),
             done => done,

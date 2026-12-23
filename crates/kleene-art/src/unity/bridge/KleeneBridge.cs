@@ -153,7 +153,8 @@ namespace Kleene
                 var gone = false;
                 try
                 {
-                    while (client.Socket.Available > 0)
+                    // (No more is taken in than may be kept: one that sends on and on is dropped below, not read for ever.)
+                    while (client.Socket.Available > 0 && client.Buffer.Count <= (client.Nonce.Length > 0 ? 8 << 20 : 1024))
                     {
                         var got = client.Socket.Receive(chunk);
                         if (got <= 0) { gone = true; break; }

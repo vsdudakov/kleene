@@ -496,8 +496,11 @@ impl Talk {
     /// nothing is said of it.
     pub fn aside(&mut self, out: &mut dyn Out) {
         self.own.pop();
-        self.mode = Mode::Idle;
-        self.begun = None;
+        // (Not a dictation begun since: that one goes on to its last word.)
+        if self.mode != Mode::Dictating {
+            self.mode = Mode::Idle;
+            self.begun = None;
+        }
         out.emit(Heard::Log { kind: "state", text: "an aside: ignored".into() });
     }
 

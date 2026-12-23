@@ -130,7 +130,11 @@ impl<'a> TurnGate<'a> {
         }
         // 2. A deny rule.
         let rule = permissions.rules.decide(&spec.label, subject.trim());
-        if rule == Some(false) || (publication && permissions.rules.denies_effect(&spec.label, &classes)) {
+        // (A rule that denies one part of a command denies the command: `rm:*` is a no to `echo ok && rm a`.)
+        if rule == Some(false)
+            || permissions.rules.denies_part(&spec.label, &command)
+            || (publication && permissions.rules.denies_effect(&spec.label, &classes))
+        {
             let parts = permissions.rules.denied_parts(&spec.label, &command);
             // (Of `git push && gh pr create` with only pull requests denied, the push is still allowed: only what
             // the rule denies is refused for the rest of the turn.)

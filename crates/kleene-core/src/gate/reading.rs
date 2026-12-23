@@ -56,42 +56,67 @@ const WRITING_FLAGS: &[&str] = &[
     "--in-place",
     "-o",
     "--output",
+    // (`rg --pre <program>` runs the program on every file, `--hostname-bin` to name the machine.)
+    "--pre",
+    "--hostname-bin",
+];
+/// Readers none of whose flags writes or runs anything: a pattern the shell expands (`*`, `$x`) into an option
+/// changes nothing they do. Of the others, `find . -name a -*` is `find . -name a -delete` beside a file so named.
+const NO_FLAG_WRITES: &[&str] = &[
+    "grep", "egrep", "fgrep", "cat", "head", "tail", "wc", "ls", "stat", "du", "echo", "basename", "dirname",
+    "realpath", "nl", "cut", "tr", "comm", "which", "pwd", "cd",
 ];
 /// `git branch` flags that only list.
 const BRANCH_LISTING: &[&str] =
     &["-a", "-r", "-v", "-vv", "--list", "--all", "--remotes", "--show-current", "--no-color"];
 
 pub fn is_read_only(command: &str) -> bool {
-    let Some(parts) = parts(command) else { return false };
-    !parts.is_empty() && parts.iter().all(|words| reads_only(words))
+    let Some(parts) = marked(command) else { return false };
+    !parts.is_empty() && parts.iter().all(|(words, wild)| !wild && reads_only(words))
 }
 
 /// What keeps `command` from being read-only, for the one who wrote it: the
 /// part that is no known reader, or that the command redirects or substitutes.
 pub fn obstacle(command: &str) -> Option<String> {
-    let Some(parts) = parts(command) else {
+    let Some(parts) = marked(command) else {
         return Some("it redirects into a file, substitutes a command, or has an unclosed quote".into());
     };
-    let part = parts.iter().find(|words| !reads_only(words))?;
-    Some(format!("`{}` is not a read-only command", part.join(" ")))
+    let (part, wild) = parts.iter().find(|(words, wild)| *wild || !reads_only(words))?;
+    Some(if *wild && reads_only(part) {
+        format!(
+            "`{}` leaves the shell a pattern or a variable that may become an option of it: quote it",
+            part.join(" ")
+        )
+    } else {
+        format!("`{}` is not a read-only command", part.join(" "))
+    })
 }
 
 /// The command's parts as words, or `None` when it redirects, substitutes,
 /// or cannot be read (an unclosed quote).
 pub(crate) fn parts(command: &str) -> Option<Vec<Vec<String>>> {
+    Some(split(command, false)?.into_iter().map(|(words, _)| words).collect())
+}
+
+/// [`parts`], each with whether a word of it is one the shell may turn into an option (`-*`, `*`, `$x`, `{a,b}`)
+/// of a program that has options that write: `find . -name a -*` is `find . -name a -delete` beside a file so
+/// named. Such a part is not known to only read.
+pub(super) fn marked(command: &str) -> Option<Vec<(Vec<String>, bool)>> {
     split(command, false)
 }
 
 /// [`parts`], reading through output sent to a file too, which is no word of the command: for telling what a
 /// command runs, not whether it writes.
 pub(super) fn parts_past_redirects(command: &str) -> Option<Vec<Vec<String>>> {
-    split(command, true)
+    Some(split(command, true)?.into_iter().map(|(words, _)| words).collect())
 }
 
-fn split(command: &str, files: bool) -> Option<Vec<Vec<String>>> {
+fn split(command: &str, files: bool) -> Option<Vec<(Vec<String>, bool)>> {
     // (The next word is where output goes.)
     let mut target = false;
-    let mut parts = vec![Vec::new()];
+    // (The word may become an option once the shell expands it.)
+    let mut wild = false;
+    let mut parts = vec![(Vec::new(), false)];
     let mut word = String::new();
     let mut quote: Option<char> = None;
     let mut chars = command.chars().peekable();
@@ -118,7 +143,10 @@ fn split(command: &str, files: bool) -> Option<Vec<Vec<String>>> {
                 }
                 '`' => return None,
                 '$' if matches!(chars.peek(), Some('(' | '{')) => return None,
-                c => word.push(c),
+                c => {
+                    wild |= c == '$' && opens_option(&word);
+                    word.push(c);
+                }
             }
             continue;
         }
@@ -127,7 +155,7 @@ fn split(command: &str, files: bool) -> Option<Vec<Vec<String>>> {
             '\'' | '"' if word.is_empty() && chars.peek() == Some(&c) => {
                 chars.next();
                 if chars.peek().is_none_or(|next| next.is_whitespace() || ";|&".contains(*next))
-                    && let Some(last) = parts.last_mut()
+                    && let Some((last, _)) = parts.last_mut()
                 {
                     last.push(String::new());
                 }
@@ -139,7 +167,7 @@ fn split(command: &str, files: bool) -> Option<Vec<Vec<String>>> {
                 if word.chars().all(|c| c.is_ascii_digit()) {
                     word.clear();
                 }
-                end_word(&mut word, &mut parts, &mut target);
+                end_word(&mut word, &mut parts, &mut target, &mut wild);
                 while chars.next_if(|c| ">&|".contains(*c)).is_some() {}
                 while chars.next_if_eq(&' ').is_some() {}
                 // (`> >(…)` runs what is in it.)
@@ -149,7 +177,9 @@ fn split(command: &str, files: bool) -> Option<Vec<Vec<String>>> {
                 target = true;
             }
             // (`&>` is one redirect, not the end of a command.)
-            '&' if files && chars.peek() == Some(&'>') => end_word(&mut word, &mut parts, &mut target),
+            '&' if files && chars.peek() == Some(&'>') => {
+                end_word(&mut word, &mut parts, &mut target, &mut wild);
+            }
             '>' => {
                 if !harmless_redirect(&word, &mut chars) {
                     return None;
@@ -165,32 +195,44 @@ fn split(command: &str, files: bool) -> Option<Vec<Vec<String>>> {
                 } else if c == '&' {
                     return None;
                 }
-                end_word(&mut word, &mut parts, &mut target);
-                parts.push(Vec::new());
+                end_word(&mut word, &mut parts, &mut target, &mut wild);
+                parts.push((Vec::new(), false));
             }
             // A line break outside quotes ends a command, like `;`.
             '\n' | '\r' => {
-                end_word(&mut word, &mut parts, &mut target);
-                parts.push(Vec::new());
+                end_word(&mut word, &mut parts, &mut target, &mut wild);
+                parts.push((Vec::new(), false));
             }
-            c if c.is_whitespace() => end_word(&mut word, &mut parts, &mut target),
-            c => word.push(c),
+            c if c.is_whitespace() => end_word(&mut word, &mut parts, &mut target, &mut wild),
+            c => {
+                wild |= "*?[{$".contains(c) && opens_option(&word);
+                word.push(c);
+            }
         }
     }
     if quote.is_some() {
         return None;
     }
-    end_word(&mut word, &mut parts, &mut target);
-    Some(parts.into_iter().filter(|p| !p.is_empty()).collect())
+    end_word(&mut word, &mut parts, &mut target, &mut wild);
+    Some(parts.into_iter().filter(|(words, _)| !words.is_empty()).collect())
 }
 
-/// Ends the word, if there is one; where output goes (`target`) is not kept.
-fn end_word(word: &mut String, parts: &mut [Vec<String>], target: &mut bool) {
+/// Whether what the shell puts in place of a pattern or a variable written here may begin with `-`: at the start
+/// of a word, or after a `-` of its own.
+fn opens_option(word: &str) -> bool {
+    word.is_empty() || word.starts_with('-')
+}
+
+/// Ends the word, if there is one; where output goes (`target`) is not kept. A `wild` word given to a program
+/// that has options that write marks the part.
+fn end_word(word: &mut String, parts: &mut [(Vec<String>, bool)], target: &mut bool, wild: &mut bool) {
+    let wild = std::mem::take(wild);
     if !word.is_empty()
-        && let Some(last) = parts.last_mut()
+        && let Some((last, marked)) = parts.last_mut()
     {
         let word = std::mem::take(word);
         if !std::mem::take(target) {
+            *marked |= wild && last.first().is_some_and(|program| !NO_FLAG_WRITES.contains(&program.as_str()));
             last.push(word);
         }
     }
@@ -223,12 +265,23 @@ fn harmless_redirect(before: &str, chars: &mut std::iter::Peekable<std::str::Cha
 pub(super) fn reads_only(words: &[String]) -> bool {
     let Some(program) = words.first().map(String::as_str) else { return false };
     let args = &words[1..];
-    if args.iter().any(|a| WRITING_FLAGS.contains(&a.as_str()) || a.starts_with("--output=")) {
+    // (A long option may be cut short, `--outp=x`, and take its value joined, `--pre=sh`.)
+    let writes = |a: &String| {
+        WRITING_FLAGS.contains(&a.split_once('=').map_or(a.as_str(), |(name, _)| name)) || a.starts_with("--ou")
+    };
+    if args.iter().any(writes) {
         return false;
     }
     match program {
         // (`-o out`, `-oout` and `-uo out` all write `out`.)
-        "sort" => !args.iter().any(|a| a.starts_with('-') && !a.starts_with("--") && a.contains('o')),
+        // (`--compress-program` runs one.)
+        "sort" => {
+            !args.iter().any(|a| a.starts_with("--co") || a.starts_with('-') && !a.starts_with("--") && a.contains('o'))
+        }
+        // (`-C` writes a compiled magic file.)
+        "file" => !args
+            .iter()
+            .any(|a| a.starts_with("--comp") || a.starts_with('-') && !a.starts_with("--") && a.contains('C')),
         "git" => git_reads_only(args),
         "sed" => sed_reads_only(args),
         "cargo" => args.first().is_some_and(|a| CARGO_READERS.contains(&a.as_str())),
@@ -350,13 +403,22 @@ pub(super) fn sed_script_reads_only(script: &str) -> bool {
 }
 
 fn git_reads_only(args: &[String]) -> bool {
-    let Some(sub) = args.iter().find(|a| !a.starts_with('-')) else { return false };
-    if !GIT_READERS.contains(&sub.as_str()) {
+    // Git's own options before the subcommand: `-C` takes the folder after it, which is no subcommand
+    // (`git -C log reset --hard`); `-c` sets what git runs (`core.fsmonitor`, a pager), and asks, as any other.
+    let mut rest = args.iter();
+    let sub = loop {
+        match rest.next().map(String::as_str) {
+            Some("-C") if rest.next().is_some() => {}
+            Some("--no-pager" | "-P" | "--no-optional-locks") => {}
+            Some(sub) if !sub.starts_with('-') => break sub,
+            _ => return false,
+        }
+    };
+    if !GIT_READERS.contains(&sub) {
         return false;
     }
-    let rest = args.iter().skip_while(|a| *a != sub).skip(1);
     if sub == "branch" {
-        return rest.into_iter().all(|a| BRANCH_LISTING.contains(&a.as_str()));
+        return rest.all(|a| BRANCH_LISTING.contains(&a.as_str()));
     }
     true
 }
@@ -388,6 +450,12 @@ mod tests {
             "grep x a\ncat b",
             "grep -rhoP 't!\\(\"[^\"]+\"\\)' app/src/ui | sed 's/t!(\"//; s/\")$//' | sort | uniq -c | sort -rn",
             "comm -23 keys.txt known.txt",
+            "git -C app --no-pager log -3",
+            "cat *.txt | grep -c x *",
+            "find . -name '*.rs' -name \"*.toml\" | head",
+            "find src/*.rs -newer a",
+            "rg -n x src/*",
+            "rg --pretty needle src",
             "cd app/src/ui && grep -rn 'literal' --include='*.rs' . | grep -v 't!' | head -80",
         ] {
             assert!(is_read_only(c), "{c}");
@@ -410,6 +478,19 @@ mod tests {
             "sort -o out a",
             "sort -oout a",
             "sort -uo out a",
+            "sort --compress-program=sh a",
+            "rg --pre rm x victim.txt",
+            "rg --pre=rm x victim.txt",
+            "git log --outp=x",
+            "git -C log reset --hard",
+            "git -c core.fsmonitor=x status",
+            "find . -name victim.txt -*",
+            "find . -name a *",
+            "find . {-delete,}",
+            "find . $X",
+            "find . \"$X\"",
+            "sort *",
+            "file -C -m x",
             "git commit -m x",
             "git branch -D old",
             "cargo test -q",

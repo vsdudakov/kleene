@@ -58,28 +58,82 @@ impl Tool for Read {
         if images::named(&path) {
             return look(&place.root, &path, &full);
         }
-        if meta.len() > LARGEST {
-            return Outcome::failed(format!("{path} is {} bytes: read it with `grep`, or in parts.", meta.len()));
-        }
-        let content = match fs::read(&full) {
-            Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
-            Err(e) => return Outcome::failed(format!("{path}: {e}")),
-        };
-        let lines: Vec<&str> = content.lines().collect();
         let number = |key: &str| args.get(key).and_then(Value::as_u64).map(|n| n as usize);
+        let part = number("start").is_some() || number("count").is_some();
+        if meta.len() > LARGEST && !part {
+            return Outcome::failed(format!(
+                "{path} is {} bytes: read it with `grep`, or in parts with `start` and `count`.",
+                meta.len()
+            ));
+        }
         let start = number("start").unwrap_or(1).max(1);
         let count = number("count").unwrap_or(MOST_LINES).min(MOST_LINES);
-        if start > lines.len().max(1) {
-            return Outcome::failed(format!("{path} has {} lines.", lines.len()));
+        // (Line by line, only the part asked for kept: a large file is read in parts.)
+        let (mut wanted, mut all, mut kept, mut uncounted) = (Vec::new(), 0usize, 0u64, false);
+        let file = match fs::File::open(&full) {
+            Ok(file) => file,
+            Err(e) => return Outcome::failed(format!("{path}: {e}")),
+        };
+        let mut file = io::BufReader::new(file);
+        let mut line = Vec::new();
+        loop {
+            // (No more of a line is held than may be shown: one of a gigabyte is passed over piece by piece.)
+            line.clear();
+            match io::BufRead::read_until(&mut io::Read::take(&mut file, LARGEST + 1), b'\n', &mut line) {
+                Ok(0) => break,
+                Ok(_) => {}
+                Err(e) => return Outcome::failed(format!("{path}: {e}")),
+            }
+            let mut ended = line.last() == Some(&b'\n');
+            if ended {
+                line.pop();
+            }
+            all += 1;
+            if all % 4096 == 0 && place.interrupt.is_raised() {
+                return Outcome::failed("Stopped.");
+            }
+            // (Of a large file the lines after those asked for are not counted: it is read no further.)
+            if all >= start.saturating_add(count) && meta.len() > LARGEST {
+                uncounted = true;
+                all -= 1;
+                break;
+            }
+            let asked = all >= start && all < start.saturating_add(count);
+            kept += if asked { line.len() as u64 } else { 0 };
+            if asked && kept > LARGEST {
+                return Outcome::failed(format!("{path}: these lines are over {LARGEST} bytes: read fewer."));
+            }
+            if asked {
+                let line = String::from_utf8_lossy(&line);
+                wanted.push(line.strip_suffix('\r').unwrap_or(&line).to_string());
+            }
+            // (The rest of a line longer than that, to its end.)
+            ended |= (line.len() as u64) <= LARGEST;
+            while !ended {
+                if place.interrupt.is_raised() {
+                    return Outcome::failed("Stopped.");
+                }
+                line.clear();
+                match io::BufRead::read_until(&mut io::Read::take(&mut file, LARGEST), b'\n', &mut line) {
+                    Ok(0) => break,
+                    Ok(_) => ended = line.last() == Some(&b'\n'),
+                    Err(e) => return Outcome::failed(format!("{path}: {e}")),
+                }
+            }
         }
-        let end = (start - 1 + count).min(lines.len());
+        if start > all.max(1) {
+            return Outcome::failed(format!("{path} has {all} lines."));
+        }
+        let end = (start - 1 + count).min(all);
         let width = end.to_string().len();
         let mut shown = String::new();
-        for (i, line) in lines.iter().enumerate().take(end).skip(start - 1) {
-            let _ = writeln!(shown, "{:>width$} | {line}", i + 1);
+        for (i, line) in wanted.iter().enumerate() {
+            let _ = writeln!(shown, "{:>width$} | {line}", start + i);
         }
-        if end < lines.len() {
-            shown.push_str(&format!("… {} more lines: read on with start={}\n", lines.len() - end, end + 1));
+        if uncounted {
+            shown.push_str(&format!("… more lines: read on with start={}\n", end + 1));
+        } else if end < all {
+            shown.push_str(&format!("… {} more lines: read on with start={}\n", all - end, end + 1));
         }
         let summary = format!("Read {} lines", end + 1 - start);
         Outcome::done(if shown.is_empty() { "(empty file)".into() } else { shown }, View::Summary(summary))
@@ -126,6 +180,10 @@ impl Tool for Edit {
             Err(why) => return Outcome::refused(why),
         };
         let (old, new) = (text(args, "old"), text(args, "new"));
+        // (A pipe or a device is no file: reading one waits for whoever writes it, for ever.)
+        if fs::metadata(&full).is_ok_and(|meta| !meta.is_file()) {
+            return Outcome::failed(format!("{path} is not a file."));
+        }
         let Ok(mut before) = fs::read_to_string(&full) else { return Outcome::failed(format!("No file {path}.")) };
         let applied = loop {
             let applied = match edited(&path, &before, old, new) {
@@ -279,6 +337,18 @@ mod tests {
             Read.call(&json!({"path": "a.txt", "start": 2, "count": 1}), &place(tmp.path()), &crate::frontend::Nobody);
         assert_eq!(part.for_model, "2 | two\n… 1 more lines: read on with start=3\n");
         assert!(!Read.call(&json!({"path": "../x"}), &place(tmp.path()), &crate::frontend::Nobody).ok);
+    }
+
+    #[test]
+    fn a_large_file_is_read_in_parts() {
+        let tmp = tempfile::tempdir().unwrap();
+        let line = "x".repeat(99);
+        let text = format!("{line}\n").repeat(30_000);
+        fs::write(tmp.path().join("big.log"), text).unwrap();
+        let at = place(tmp.path());
+        assert!(!Read.call(&json!({"path": "big.log"}), &at, &crate::frontend::Nobody).ok);
+        let part = Read.call(&json!({"path": "big.log", "start": 29_999, "count": 1}), &at, &crate::frontend::Nobody);
+        assert_eq!(part.for_model, format!("29999 | {line}\n… more lines: read on with start=30000\n"));
     }
 
     #[test]

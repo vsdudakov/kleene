@@ -24,6 +24,8 @@ pub const USUAL_TIMEOUT: Duration = Duration::from_secs(120);
 pub const STARTING: Duration = Duration::from_secs(30);
 /// How long a server at an address has to take the connection.
 const REACHING: Duration = Duration::from_secs(10);
+/// The longest a person may take over the questions a server asks in one call, over HTTP.
+const ASKED: Duration = Duration::from_hours(1);
 
 /// What the caller does with the messages a server sends while it works.
 pub trait Handler {
@@ -258,7 +260,9 @@ fn over_http(
     replies: Replies,
 ) {
     let agent =
-        ureq::AgentBuilder::new().timeout_connect(REACHING).timeout(timeout.max(Duration::from_secs(30))).build();
+        // (The time a call may take is counted where it is waited for, without the time the person takes to answer
+        // a server's question: here only what ends a stream nobody waits for any more.)
+        ureq::AgentBuilder::new().timeout_connect(REACHING).timeout(timeout.max(Duration::from_secs(30)) + ASKED).build();
     let session: Arc<Mutex<Option<String>>> = Arc::default();
     std::thread::spawn(move || {
         let mut first = true;

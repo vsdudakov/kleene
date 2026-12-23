@@ -81,7 +81,7 @@ pub fn suggestions(typed: &str) -> Vec<(String, String)> {
 /// The commands whose name starts with what is typed so far.
 pub fn matching(typed: &str) -> Vec<&'static Slash> {
     let word = typed.split_whitespace().next().unwrap_or(typed);
-    if !word.starts_with('/') || typed.contains(' ') {
+    if !word.starts_with('/') || typed.contains(char::is_whitespace) {
         return Vec::new();
     }
     let mut matches: Vec<_> = COMMANDS.iter().filter(|c| c.name.starts_with(word)).collect();

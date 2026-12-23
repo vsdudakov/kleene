@@ -117,7 +117,7 @@ Thread.detachNewThread {
     if n > 0 { readAll(&body, n) }
     switch Character(UnicodeScalar(head[0])) {
     case "P":
-      body.withUnsafeBytes { b in let f = b.bindMemory(to: Float.self); lock.lock(); waiting.append(contentsOf: f); lock.unlock() }
+      body.withUnsafeBytes { b in let f = b.bindMemory(to: Float.self); lock.lock(); waiting.append(contentsOf: f); played = false; lock.unlock() }
     case "S":
       lock.lock(); waiting.removeAll(keepingCapacity: true); at = 0; played = false; lock.unlock()
     default: break

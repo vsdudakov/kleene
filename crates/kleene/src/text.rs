@@ -141,6 +141,10 @@ impl Line {
             if space {
                 if !rows.fresh() && rows.used + w <= columns {
                     rows.push(token, w);
+                } else if !rows.fresh() {
+                    // (Spaces that do not fit end the row: left out with nothing in their place, the words on
+                    // either side of them would be one.)
+                    rows.next_row();
                 }
             } else if rows.used + w <= columns {
                 rows.push(token, w);
@@ -393,6 +397,12 @@ mod tests {
         let line = Line::plain("  ⎿  see crates/app-core/src/engine/harness/imports.rs now");
         let rows: Vec<String> = line.word_wrapped(24).iter().map(Line::text).collect();
         assert_eq!(rows, ["  ⎿  see", "     crates/app-core/src", "     /engine/harness/imp", "     orts.rs now"]);
+    }
+
+    #[test]
+    fn spaces_that_do_not_fit_still_part_the_words() {
+        let rows: Vec<String> = Line::plain("abcdefg    xy").word_wrapped(10).iter().map(Line::text).collect();
+        assert_eq!(rows, ["abcdefg", "xy"]);
     }
 
     #[test]

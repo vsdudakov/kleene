@@ -92,8 +92,19 @@ fn kind(part: &str) -> Option<String> {
 
 /// The parts of `command` that do something, each as its words and as one line; `None` when it cannot be read.
 fn doing(command: &str) -> Option<Vec<(Vec<String>, String)>> {
-    let parts = super::reading::parts(command)?;
-    Some(parts.into_iter().filter(|words| !words.is_empty()).map(|words| (words.clone(), words.join(" "))).collect())
+    let parts = super::reading::marked(command)?;
+    // (A part with a word the shell may turn into an option that writes is not known to only read: it is given
+    // without its words, which are looked at for nothing else, and so is a rule's to allow.)
+    let unless = |wild: bool, words: Vec<String>| if wild { Vec::new() } else { words };
+    Some(parts.into_iter().map(|(words, wild)| (words.join(" "), unless(wild, words))).map(|(p, w)| (w, p)).collect())
+}
+
+/// [`doing`], read through output sent to a file too.
+fn parts_of(command: &str) -> Option<Vec<(Vec<String>, String)>> {
+    doing(command).or_else(|| {
+        let parts = super::reading::parts_past_redirects(command)?;
+        Some(parts.into_iter().map(|words| (words.join(" "), words)).map(|(part, words)| (words, part)).collect())
+    })
 }
 
 /// A git command without git's own options before its subcommand (`-C <dir>`, `-c <key=value>`, `--git-dir`,
@@ -193,7 +204,7 @@ impl Rules {
     /// The parts of `command` a deny rule refuses, when it has others no rule does: `git push` of
     /// `git commit -m x && git push`. `None` when it is refused whole, or cannot be read as parts.
     pub fn denied_parts(&self, label: &str, command: &str) -> Option<Vec<String>> {
-        let parts = doing(command)?;
+        let parts = parts_of(command)?;
         let all = parts.len();
         let denied: Vec<String> = parts
             .into_iter()
@@ -204,6 +215,11 @@ impl Rules {
             })
             .collect();
         (!denied.is_empty() && denied.len() < all).then_some(denied)
+    }
+
+    /// Whether a deny rule refuses a part of `command`: `rm:*` is a no to `echo ok && rm a`.
+    pub fn denies_part(&self, label: &str, command: &str) -> bool {
+        parts_of(command).is_some_and(|parts| parts.iter().any(|(_, part)| self.decide(label, part) == Some(false)))
     }
 
     /// Whether a rule names the tool whole, or this very command.
@@ -221,10 +237,27 @@ impl Rules {
     /// `cargo test &&`. One that cannot be read as parts is judged whole.
     pub fn allows_command(&self, label: &str, command: &str) -> bool {
         let whole = || self.allow.iter().any(|rule| rule.matches(label, command));
+        // (A rule for the very command, `echo ok`, is none for `echo ok > file`: only one that takes arguments is.)
+        let by_rule = |part: &[String]| {
+            let open = |rule: &&Rule| rule.pattern.as_deref().is_none_or(|p| p.contains('*'));
+            self.allow.iter().filter(open).any(|rule| rule.matches(label, &part.join(" ")))
+        };
         match doing(command) {
             _ if self.allows_exactly(label, command) => true,
             Some(parts) if parts.len() > 1 => parts.iter().all(|(words, part)| self.allows_part(label, words, part)),
-            _ => whole(),
+            Some(_) => whole(),
+            // Output sent to a file: each part is a rule's (its reading is no yes to what it writes).
+            None => match super::reading::parts_past_redirects(command) {
+                Some(parts) if parts.len() > 1 => parts.iter().all(|part| by_rule(part)),
+                Some(_) => whole(),
+                // What cannot be read as parts is a rule's whole only when nothing in it can run another
+                // command: `echo *` is no yes to `echo "$(rm -f x)"`.
+                None => {
+                    !["$(", "`", "<(", ">("].iter().any(|runs| command.contains(runs))
+                        && !command.contains([';', '|', '&', '\n', '\r'])
+                        && whole()
+                }
+            },
         }
     }
 
@@ -346,6 +379,25 @@ mod tests {
         for other in ["cargo test && rm -rf build", "git push; make", "git pushx", "git push-all origin"] {
             assert!(!rules.allows_command("Shell", other), "{other}");
         }
+    }
+
+    #[test]
+    fn a_rule_is_no_yes_to_what_a_command_runs_inside_itself() {
+        let rules = rules(&["Shell(echo *)", "Shell(cargo test:*)"], &["Shell(rm:*)"]);
+        for covered in ["echo a\\.b", "cargo test > log.txt", "cargo test < in.txt", "echo ${HOME}"] {
+            assert!(rules.allows_command("Shell", covered), "{covered}");
+        }
+        let exact = Rules { allow: vec![Rule::parse("Shell(echo ok)").unwrap()], ..Rules::default() };
+        assert!(
+            !exact.allows_command("Shell", "echo ok > out.txt")
+                && !exact.allows_command("Shell", "echo ok > out.txt; echo ok")
+        );
+        for other in ["echo \"$(rm -f victim.txt)\"", "echo `id`", "echo a > x; make", "cargo test > log && make"] {
+            assert!(!rules.allows_command("Shell", other), "{other}");
+        }
+        assert!(rules.denies_part("Shell", "echo ok && rm victim.txt"));
+        assert!(rules.denies_part("Shell", "echo ok > log; rm victim.txt"));
+        assert!(!rules.denies_part("Shell", "echo rm"));
     }
 
     #[test]

@@ -10,6 +10,9 @@ use kleene_core::frontend::{Frontend, Question};
 use std::io::{self, IsTerminal, Write};
 use std::sync::{Arc, Mutex, PoisonError};
 
+/// How long a chat told to shut is waited for, to keep its last turn.
+const LEAVING: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// Prints what a chat does.
 pub struct Printer {
     mode: Mode,
@@ -94,7 +97,14 @@ pub fn run(mut setup: Setup, messages: &[String], json: bool, resume: Option<&st
     // (As in the terminal, what a background agent made of its work is read by the main agent, a turn of its own,
     // though it ended after the main agent's last answer.)
     let mut done = last.as_ref().is_some_and(ends);
-    while !done && let Some(report) = chat.agents().next_report(std::time::Duration::from_mins(30), &|| false) {
+    while !done {
+        let Some(report) = chat.agents().next_report(std::time::Duration::from_mins(30), &|| false) else {
+            // (No report yet from one still at work, a render of an hour: waited for on, not stopped as if done.)
+            if chat.agents().list().iter().any(|(_, _, done)| !*done) {
+                continue;
+            }
+            break;
+        };
         let result = chat.say_ended(&report);
         done = ends(&result);
         last = Some(result);
@@ -198,6 +208,14 @@ pub fn talk(mut setup: Setup, messages: &[String], resume: Option<&str>) -> io::
             // (After a quiet second: a background agent that just ended would have started a turn by now.)
             if quiet && turns == 0 && agents.is_empty() && queue.len() == 0 {
                 let _ = handle.commands.send(Command::Shutdown);
+                // (Until the chat is let go of: its last turn is kept before that, and this program ends after
+                // it. What the chat still says is printed.)
+                let until = std::time::Instant::now() + LEAVING;
+                while let Ok(event) =
+                    handle.events.recv_timeout(until.saturating_duration_since(std::time::Instant::now()))
+                {
+                    print(&event)?;
+                }
                 break;
             }
         }

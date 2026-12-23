@@ -94,7 +94,7 @@ fn table_lines(rows: &[Vec<Line>], room: usize) -> Vec<Line> {
             for (cell, width) in cells.iter().zip(&widths) {
                 let text = cell.get(k).cloned().unwrap_or_default();
                 line.push(" ", style::plain());
-                let pad = width - text.width();
+                let pad = width.saturating_sub(text.width());
                 line.spans.extend(text.spans);
                 line.push(" ".repeat(pad + 1), style::plain());
                 line.push("│", style::dim());

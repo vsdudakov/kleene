@@ -89,10 +89,13 @@ impl Metrics {
     /// Metrics from kleene's events.
     pub fn from_events<'a>(events: impl IntoIterator<Item = &'a Event>) -> Metrics {
         let mut m = Metrics::default();
+        // (The calls of the turn at work that told their usage.)
+        let mut told = 0;
         for e in events {
             match e {
                 Event::ModelUsage { ttft_ms, ms, prompt, cached, completion, .. } => {
                     m.model_calls += 1;
+                    told += 1;
                     m.prompt_tokens += prompt;
                     m.completion_tokens += completion;
                     m.cached_tokens += cached.unwrap_or(0);
@@ -103,9 +106,10 @@ impl Metrics {
                     let name = title.split('(').next().unwrap_or(title).to_string();
                     *m.tool_calls.entry(name).or_default() += 1;
                 }
-                Event::TurnFinished { result } if m.model_calls < result.stats.model_calls => {
-                    // Model calls a turn counted without a usage event.
-                    m.model_calls = result.stats.model_calls;
+                Event::TurnFinished { result } => {
+                    // Model calls the turn counted without a usage event: of this turn, added to those before.
+                    m.model_calls += result.stats.model_calls.saturating_sub(told);
+                    told = 0;
                 }
                 _ => {}
             }
