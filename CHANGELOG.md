@@ -2,6 +2,10 @@
 
 What changed for someone who uses kleene. Versions follow [semantic versioning](https://semver.org/).
 
+## 1.0.47
+
+- **The task list is kept up sooner.** A model that works on without marking what is done is reminded after 5 calls instead of 15, so the list on screen no longer lags far behind the work.
+
 ## 1.0.46
 
 - **A command is asked about when the shell would change it.** A word with `*`, `$` or `{` in a command such as `find` or `rg` could turn into an option that writes; it no longer passes as read-only. `rg --pre`, `git -c` and `sort --compress-program` ask too.

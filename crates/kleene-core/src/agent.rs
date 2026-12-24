@@ -64,7 +64,7 @@ const MEANWHILE: &str = "(This came while you worked. Your next reply begins wit
 const UNANSWERED: &str = "(The person's message before these calls has no answer yet. Begin your next reply with it: say \
                           in words what you will do about it, then go on.)";
 /// The calls made with items of the task list still open and the list not touched, after which the model is reminded.
-const LIST_STALE: u32 = 15;
+const LIST_STALE: u32 = 5;
 /// What it is told then: the person watches the list, and saw nothing marked done through a whole request.
 const STALE_LIST: &str = "(Your task list has not changed for a while, and the person reads your progress from it. Mark \
                           what is done with `todo`, then go on.)";
