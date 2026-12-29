@@ -180,6 +180,7 @@ pub enum Command {
 pub struct Agents {
     handle: Handle,
     infos: Vec<AgentInfo>,
+    main_turns: usize,
     /// The dispatcher emits one retryable `AgentStarted` per `Background` command, in order.
     starts: VecDeque<Option<AgentId>>,
     transcripts: HashMap<AgentId, Vec<Event>>,
@@ -202,6 +203,7 @@ impl Agents {
         Agents {
             handle: session::spawn(setup),
             infos: vec![main],
+            main_turns: 0,
             starts: VecDeque::new(),
             transcripts: HashMap::new(),
             root,
@@ -327,6 +329,19 @@ impl Agents {
     }
 
     pub(super) fn track(&mut self, id: AgentId, event: &Event) {
+        if id == MAIN_ID {
+            match event {
+                Event::TurnStarted { .. } => self.main_turns += 1,
+                Event::TurnFinished { .. } => {
+                    self.main_turns = self.main_turns.saturating_sub(1);
+                    if self.main_turns > 0 {
+                        self.set(id, AgentStatus::Running);
+                        return;
+                    }
+                }
+                _ => {}
+            }
+        }
         if self.info(id).is_none() {
             self.infos.push(AgentInfo::new(id, id.to_string(), Some(MAIN_ID)));
         }

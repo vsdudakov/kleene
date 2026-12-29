@@ -229,7 +229,7 @@ fn run(mut chat: Chat, channel: &Channel, queue: &Receiver<Command>) {
             }
             Command::Flow { args } => {
                 channel.busy.store(true, Ordering::SeqCst);
-                chat.flow(&args);
+                chat.flow_with(&args, Some(&|| channel.unread()));
                 channel.turn_over(&mut next, &chat);
             }
             Command::AgentEnded { agent } => {

@@ -158,6 +158,8 @@ pub struct View<'a> {
     pub clickable: bool,
     /// Background task states and the current action.
     pub agents: String,
+    /// A background agent is in view: Esc leaves it, so only Ctrl+C stops it.
+    pub aside: bool,
     /// What the input could be completed to: (insert, about).
     pub suggestions: Vec<(String, String)>,
     /// The running agent's task list, shown above the input: in one line, how far it is and what is being done; with
@@ -386,7 +388,8 @@ fn busy_rows(b: &Busy, v: &View<'_>, width: usize) -> (Vec<Line>, std::ops::Rang
     let secs = b.working().as_secs();
     let mut line = Line::styled(format!("{} ", SPINNER[tick % SPINNER.len()]), style::fg(style::accent()));
     line.push(verb, style::fg(style::accent()));
-    line.push(format!(" ({secs}s · esc to interrupt)"), style::dim());
+    let stop = if v.aside { "ctrl+c to stop" } else { "esc to interrupt" };
+    line.push(format!(" ({secs}s · {stop})"), style::dim());
     rows.push(line.truncated(width));
     (rows, log)
 }

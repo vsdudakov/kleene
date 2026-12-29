@@ -32,7 +32,10 @@ impl App {
             self.agents.send(Command::Flow { args });
             return Ok(true);
         }
-        if self.step.is_some() {
+        if self.step.is_some()
+            && (dictated
+                || matches!(self.step_agents.as_slice(), [id] if self.ui.get(id).is_some_and(|ui| ui.person.is_some())))
+        {
             let [agent] = self.step_agents.as_slice() else {
                 self.keep_flow_draft(text, dictated);
                 self.warn(if self.step_agents.is_empty() {

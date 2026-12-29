@@ -112,7 +112,8 @@ of them asks you is shown as that agent's.
 
 For a text question from agent 3, type `#3 your answer` in main. Open the agent to review a permission request.
 Press **↓** with an empty input or **Alt+↓** with a draft to open the first agent waiting for you.
-If nobody is waiting, this opens the task list, including finished tasks. Use `/agents` to open the list directly.
+If nobody is waiting and one task is running, this opens that task: **Esc** returns to main and **Ctrl+C** stops
+the task. Otherwise it opens the task list, including finished tasks. Use `/agents` to open the list directly.
 The digits 0–9 select the displayed agent ID.
 When a task you started with `/bg` finishes, open it with `/agent 3` (using its ID) or choose it from the list.
 Press **R** to run it again or **E** to edit the request first. **Enter** submits the edit and **Esc** cancels it.
@@ -313,9 +314,12 @@ In the terminal, answer a paused flow with a displayed word or its number follow
 For a single transition named `continue`, `reply`, `answer` or `next`, type the clarification directly.
 The following task can read it with `{last}`. Tab on an empty line switches between paused runs. Esc returns
 to chat and `/flow` brings the choices back. Saved runs are available after reopening their session.
-If a report lacks a valid `NEXT`, choose the transition yourself. During a single active step, Enter sends
-clarifications to that step's agent. With several active agents, type `#3 your clarification` to address
-agent 3 directly. A reply from an outdated terminal is rejected if another terminal advanced the flow.
+If a report lacks a valid `NEXT`, choose the transition yourself. A reply from an outdated terminal is rejected
+if another terminal advanced the flow.
+
+While a flow runs, press Enter to chat with the main model. Type `#3 your clarification` to address agent 3
+directly. When the only active step agent asks a question, Enter answers it. The prompt shows who will
+receive your message. Dictation still goes to the single active agent.
 
 Use `parallel` for independent tasks. They share the state's agent and model settings. Each counts towards
 `most_steps`. The next state runs after all succeed. A failed group stops outstanding siblings.

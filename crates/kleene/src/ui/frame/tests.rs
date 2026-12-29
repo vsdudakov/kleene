@@ -27,6 +27,7 @@ fn view(editor: &Editor) -> View<'_> {
         tray_first: 0,
         clickable: true,
         agents: String::new(),
+        aside: false,
         suggestions: Vec::new(),
         tasks: Vec::new(),
         context: Vec::new(),

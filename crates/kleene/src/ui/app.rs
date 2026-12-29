@@ -112,6 +112,7 @@ pub struct App {
     flow_dirs: Vec<std::path::PathBuf>,
     waits: Vec<WaitingFlow>,
     flow_focus: Option<usize>,
+    main_turns: Vec<Option<Busy>>,
     step: Option<String>,
     step_agents: Vec<u32>,
     receipt: u64,
@@ -244,6 +245,7 @@ impl App {
             flow_dirs,
             waits: Vec::new(),
             flow_focus: None,
+            main_turns: Vec::new(),
             step: None,
             step_agents: Vec::new(),
             receipt: 0,
@@ -471,7 +473,8 @@ impl App {
             if self.retry_draft.is_some() {
                 lines.push("Edit task · Enter retry · Esc cancel".into());
             } else if self.read_only_task().is_none() {
-                lines.push(if self.at_work() { "Esc back · Ctrl+C stop" } else { "Esc back" }.into());
+                let stop = if self.at_work() { " · Ctrl+C stop" } else { "" };
+                lines.push(format!("Agent {} · Esc back to main{stop}", self.view));
             } else {
                 if let Some(task) = self.read_only_task()
                     && (task.previous.is_some() || task.next.is_some())
@@ -488,11 +491,14 @@ impl App {
         }
         if let Some(step) = &self.step {
             match self.step_agents.as_slice() {
-                [id] => lines.push(format!("{step} · Enter to clarify with agent {id}")),
+                [id] if self.ui.get(id).is_some_and(|ui| ui.person.is_some()) => {
+                    lines.push(format!("{step} · Enter to answer agent {id}"));
+                }
+                [id] => lines.push(format!("{step} · Enter for chat · #{id} message")),
                 [] => lines.push(step.clone()),
                 ids => {
                     let names = ids.iter().take(4).map(|id| format!("#{id}")).collect::<Vec<_>>().join(" ");
-                    lines.push(format!("{names} · #id message · Alt+↓ select"));
+                    lines.push(format!("{names} · Enter for chat · #id message · Alt+↓ select"));
                 }
             }
         } else if self.editor.is_empty()
@@ -601,6 +607,7 @@ impl App {
             tray_first: tray::first(self.tray_focus),
             clickable: self.live.top().is_some(),
             agents: self.agent_summary(),
+            aside: self.view != self.main,
             suggestions: self.suggestions(),
             // (While the turn works; and after it, for as long as something of it is left to do.)
             tasks: here
@@ -686,7 +693,20 @@ impl App {
     fn manage_agents(&mut self) -> Result<()> {
         self.help = false;
         let waiting = self.waiting().next();
-        if let Some(id) = waiting { self.switch(id) } else { self.open_tasks() }
+        match waiting.or_else(|| self.only_running()) {
+            Some(id) => self.switch(id),
+            None => self.open_tasks(),
+        }
+    }
+
+    /// From main, the one background task when it still works: opened without the list.
+    fn only_running(&self) -> Option<AgentId> {
+        match tray::choices(self.agents.list(), self.main).as_slice() {
+            [_, one] if self.view == self.main && (one.status == AgentStatus::Idle || one.status.is_active()) => {
+                Some(one.id)
+            }
+            _ => None,
+        }
     }
 
     fn agent_summary(&self) -> String {
@@ -717,7 +737,8 @@ impl App {
         let action = match states.len() {
             0 if self.help && self.tray_len() > 0 => return format!("{key} task history"),
             0 => return String::new(),
-            1 if running > 0 => " manage",
+            1 if self.only_running().is_some() => " open",
+            1 if running > 0 => " list",
             1 => " review",
             _ => "",
         };

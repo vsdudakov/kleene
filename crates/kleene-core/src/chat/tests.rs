@@ -189,6 +189,34 @@ fn edit(path: &str, old: &str, new: &str) -> Reply {
 }
 
 #[test]
+fn a_flow_can_wait_for_a_main_chat_reply() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut chat = Chat::new(setup_for_tests(tmp.path(), "http://127.0.0.1:9/v1"), Arc::new(Person));
+    let model = Arc::new(Script {
+        replies: Mutex::new(vec![Reply { content: "Hello!".into(), ..Reply::default() }]),
+        gate: None,
+    });
+    chat.agent.model = model.clone();
+    let (send, receive) = std::sync::mpsc::channel();
+    let messages = || {
+        if model.replies.lock().unwrap().is_empty() {
+            let _ = send.send(());
+            Vec::new()
+        } else {
+            vec!["hi".to_string()]
+        }
+    };
+    let result = chat.run_for_person("/flow test", "Flow(test)", "report", Some(&messages), move |_, _| {
+        receive.recv_timeout(Duration::from_secs(5)).expect("chat blocked by flow");
+        Ok("finished".into())
+    });
+    assert_eq!(result.answer, "finished");
+    assert_eq!(chat.past[0].said, "hi");
+    assert_eq!(chat.past[1].said, "/flow test");
+    assert!(earlier_words(chat.conversation.messages()).contains(&(false, "Hello!".into())));
+}
+
+#[test]
 fn long_flow_reports_are_recoverable_in_full() {
     let tmp = tempfile::tempdir().unwrap();
     let mut setup = setup_for_tests(tmp.path(), "http://127.0.0.1:9/v1");

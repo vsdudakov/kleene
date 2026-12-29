@@ -262,6 +262,13 @@ impl Chat {
     }
 
     fn turn_on(&mut self, text: &str, note: Option<&str>) -> TurnResult {
+        let result = self.run_turn(text, note);
+        self.ready();
+        result
+    }
+
+    // A chat reply during a flow leaves Esc connected to the running flow.
+    fn run_turn(&mut self, text: &str, note: Option<&str>) -> TurnResult {
         // (The stop made ready when the last turn ended: the person may have raised it already, before this one began.)
         self.agent.place.interrupt = self.stop.lock().unwrap_or_else(PoisonError::into_inner).clone();
         let messages = self.conversation.messages().len();
@@ -271,7 +278,6 @@ impl Chat {
             words.push_str(&format!("\n\n{note}"));
         }
         let result = self.agent.turn(&mut self.conversation, &words, self.frontend.as_ref());
-        self.ready();
         let touched = self.agent.tools.touched.take();
         self.past.push(Past { said: text.into(), messages, touched });
         self.keep(text, &result);
@@ -477,6 +483,10 @@ impl Chat {
     /// `/flow` as the person typed it: with no name, the flows listed; with a name and an input, that flow run to
     /// its end, each step's agent in the background, one after another. Only the person runs a flow.
     pub fn flow(&mut self, args: &str) -> TurnResult {
+        self.flow_with(args, None)
+    }
+
+    pub(crate) fn flow_with(&mut self, args: &str, messages: Option<&dyn Fn() -> Vec<String>>) -> TurnResult {
         let (name, input) = args.trim().split_once(char::is_whitespace).unwrap_or((args.trim(), ""));
         let (flows, wrong) = crate::flows::load(&self.setup.flow_dirs);
         let runs = self.setup.sessions_dir.as_ref().map(|dir| sessions::flow_runs(dir, &self.kept.id));
@@ -503,7 +513,7 @@ impl Chat {
         {
             let runs = legacy.as_deref().or(runs);
             let heading = "(I went on with a run of my flow that waited. What it did:)";
-            return self.run_for_person(&said, "Flow(resume)", heading, |agents, stop| {
+            return self.run_for_person(&said, "Flow(resume)", heading, messages, |agents, stop| {
                 let around = crate::flows::Around { agents, stop, frontend, hooks, root, runs };
                 crate::flows::resume(&flows, input, &around)
             });
@@ -514,7 +524,7 @@ impl Chat {
         };
         let input = input.trim().to_string();
         let heading = format!("(I ran my flow `{name}`. What it did:)");
-        self.run_for_person(&said, &format!("Flow({name})"), &heading, |agents, stop| {
+        self.run_for_person(&said, &format!("Flow({name})"), &heading, messages, |agents, stop| {
             crate::flows::run(flow, &input, &crate::flows::Around { agents, stop, frontend, hooks, root, runs })
         })
     }
@@ -527,7 +537,8 @@ impl Chat {
         said: &str,
         title: &str,
         heading: &str,
-        work: impl FnOnce(&Agents, &Interrupt) -> Result<String, String>,
+        messages: Option<&dyn Fn() -> Vec<String>>,
+        work: impl FnOnce(&Agents, &Interrupt) -> Result<String, String> + Send,
     ) -> TurnResult {
         let interrupt = self.stop.lock().unwrap_or_else(PoisonError::into_inner).clone();
         let frontend = Tagged::new(0, Arc::clone(&self.frontend));
@@ -535,7 +546,31 @@ impl Chat {
         let turn = format!("run-{}", now());
         frontend.emit(Event::TurnStarted { turn: turn.clone() });
         frontend.emit(Event::ToolStarted { title: title.to_string(), waits: false });
-        let ran = work(&self.agents, &interrupt);
+        let ran = if let Some(messages) = messages {
+            let agents = self.agents.clone();
+            std::thread::scope(|scope| {
+                let (send, done) = std::sync::mpsc::channel();
+                let stop = &interrupt;
+                scope.spawn(move || {
+                    let _ = send.send(work(&agents, stop));
+                });
+                loop {
+                    match done.recv_timeout(crate::interrupt::POLL) {
+                        Ok(report) => break report,
+                        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break Err("Flow stopped".into()),
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                    }
+                    if !interrupt.is_raised() {
+                        let pending = messages();
+                        if !pending.is_empty() {
+                            self.run_turn(&pending.join("\n\n"), None);
+                        }
+                    }
+                }
+            })
+        } else {
+            work(&self.agents, &interrupt)
+        };
         self.ready();
         let view = tools::View::Summary(if ran.is_ok() { "Done".into() } else { "Stopped".into() });
         frontend.emit(Event::ToolFinished { title: title.to_string(), ok: ran.is_ok(), view });

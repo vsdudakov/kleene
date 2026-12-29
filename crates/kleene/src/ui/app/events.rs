@@ -59,11 +59,20 @@ impl App {
                 _ => {}
             }
         }
-        if id == self.main && matches!(e, Event::TurnFinished { .. }) {
-            self.step = None;
-            self.step_agents.clear();
+        let ui = self.ui.entry(id).or_default();
+        if id == self.main && matches!(e, Event::TurnStarted { .. }) {
+            // A chat turn temporarily replaces the running flow's timer and tool display.
+            let outer = if self.main_turns.is_empty() { None } else { ui.busy.take() };
+            self.main_turns.push(outer);
         }
-        track(self.ui.entry(id).or_default(), e);
+        track(ui, e);
+        if id == self.main && matches!(e, Event::TurnFinished { .. }) {
+            ui.busy = self.main_turns.pop().flatten();
+            if self.main_turns.is_empty() {
+                self.step = None;
+                self.step_agents.clear();
+            }
+        }
         if matches!(e, Event::TurnFinished { .. }) {
             self.plan.spent();
         }

@@ -25,9 +25,10 @@ fn parallel_clarification_only_goes_to_the_named_agent() {
         a.on_core(a.main, &Event::FlowStep { run: "audit".into(), flow: "check".into(), state: "test".into(), agent })
             .unwrap();
     }
+    a.here().busy = Some(Busy::new());
     a.editor.set("also test the UI");
     a.on_enter().unwrap();
-    assert_eq!(a.editor.text(), "also test the UI");
+    assert_eq!(a.here().unread[0].text, "also test the UI");
     a.editor.set("#8 also test the UI");
     a.on_enter().unwrap();
     assert_eq!(a.ui[&8].unread[0].text, "also test the UI");
@@ -63,13 +64,31 @@ fn escape_closes_help_before_interrupting_work() {
 }
 
 #[test]
+fn down_opens_the_only_running_task_and_escape_returns_to_main() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut a = app(tmp.path());
+    a.agents.track(a.main, &Event::AgentStarted { agent: 7, title: "task 7".into(), retryable: true });
+    a.agents.track(7, &Event::TurnStarted { turn: "1".into() });
+    assert_eq!(a.agent_summary(), "1 running · ↓ open");
+    a.on_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE)).unwrap();
+    assert_eq!(a.view, 7);
+    assert!(a.view().aside);
+    assert_eq!(a.context(), ["Agent 7 · Esc back to main"]);
+    a.here().busy = Some(Busy::new());
+    assert_eq!(a.context(), ["Agent 7 · Esc back to main · Ctrl+C stop"]);
+    a.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)).unwrap();
+    assert_eq!(a.view, a.main);
+    assert!(a.ui[&7].busy.is_some());
+}
+
+#[test]
 fn answer_opens_the_waiting_task_and_preserves_the_main_draft() {
     let tmp = tempfile::tempdir().unwrap();
     let mut a = app(tmp.path());
     for agent in [7, 8] {
         a.agents.track(a.main, &Event::AgentStarted { agent, title: format!("task {agent}"), retryable: true });
     }
-    assert_eq!(a.agent_summary(), "2 running · ↓ manage");
+    assert_eq!(a.agent_summary(), "2 running · ↓ list");
     a.editor.set("draft");
     let question = Event::QuestionAsked { id: 17, title: "choice".into(), question: "Which file?".into() };
     a.agents.track(8, &question);
@@ -87,6 +106,34 @@ fn answer_opens_the_waiting_task_and_preserves_the_main_draft() {
 }
 
 #[test]
+fn chat_during_a_flow_keeps_the_step_available_for_clarifications() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut a = app(tmp.path());
+    let main_event = |a: &mut App, event: Event| {
+        a.agents.track(a.main, &event);
+        a.on_core(a.main, &event).unwrap();
+    };
+    main_event(&mut a, Event::TurnStarted { turn: "flow".into() });
+    a.on_core(a.main, &Event::FlowStep { run: "test".into(), flow: "audit".into(), state: "check".into(), agent: 4 })
+        .unwrap();
+    a.editor.insert("hi");
+    a.on_enter().unwrap();
+    assert_eq!(a.here().unread[0].text, "hi");
+    assert!(a.ui.get(&4).is_none_or(|ui| ui.unread.is_empty()));
+    main_event(&mut a, Event::TurnStarted { turn: "1".into() });
+    main_event(&mut a, Event::TurnFinished { result: result() });
+    assert_eq!(a.agents.info(a.main).unwrap().status, AgentStatus::Running);
+    assert!(a.here().busy.is_some());
+    a.editor.insert("#4 check tests");
+    a.on_enter().unwrap();
+    assert_eq!(a.ui[&4].unread[0].text, "check tests");
+    main_event(&mut a, Event::TurnFinished { result: result() });
+    assert_eq!(a.agents.info(a.main).unwrap().status, AgentStatus::Idle);
+    assert!(a.here().busy.is_none());
+    assert!(a.step.is_none());
+}
+
+#[test]
 fn a_flow_question_and_follow_up_reach_the_running_agent() {
     let tmp = tempfile::tempdir().unwrap();
     let mut a = app(tmp.path());
@@ -96,7 +143,7 @@ fn a_flow_question_and_follow_up_reach_the_running_agent() {
     a.editor.insert("main.rs");
     a.on_enter().unwrap();
     assert!(a.ui[&9].person.is_none());
-    a.editor.insert("also check input.rs");
+    a.editor.insert("#9 also check input.rs");
     a.on_enter().unwrap();
     assert_eq!(a.ui[&9].unread[0].text, "also check input.rs");
     assert!(a.here().unread.is_empty());
