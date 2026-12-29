@@ -82,6 +82,7 @@ struct Down {
 }
 
 impl Down {
+    /// Takes one sample at the microphone's rate; `full` gets each piece of `PIECE` samples at `HEARD`.
     fn take(&mut self, sample: f32, mut full: impl FnMut(Vec<f32>)) {
         self.sum += sample;
         self.count += 1;

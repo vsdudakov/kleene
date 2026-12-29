@@ -87,10 +87,12 @@ fn word(table: [&'static str; 2], lang: Lang) -> &'static str {
     }
 }
 
+/// Marks `inner` to be said slowly.
 fn mark_slow(inner: &str) -> String {
     format!("{SLOW_OPEN}{inner}{SLOW_CLOSE}")
 }
 
+/// Marks `inner` slow, unless it is inside an English span already.
 fn maybe_slow(inner: String, inside_en: bool) -> String {
     if inside_en { inner } else { mark_slow(&inner) }
 }
@@ -131,6 +133,7 @@ fn map_en_spans(text: &str, lang: Lang, f: impl Fn(&str, Lang, bool) -> String) 
         .collect()
 }
 
+/// Dashes and colons that stand between words, not inside Latin words or numbers, become spaces.
 fn strip_silent_separator_tokens(text: &str) -> String {
     re!(HE_THEN_LATIN, "(?<=[\u{590}-\u{5ff}])[-–—‑]+(?=[A-Za-z0-9])", "g");
     re!(LATIN_THEN_HE, "(?<=[A-Za-z0-9])[-–—‑]+(?=[\u{590}-\u{5ff}])", "g");
@@ -143,6 +146,7 @@ fn strip_silent_separator_tokens(text: &str) -> String {
     js::collapse_trim(&text)
 }
 
+/// Repeated marks become one, an ellipsis a comma, and a mark beside a sentence's end is dropped.
 fn normalize_repeated_punctuation(text: &str) -> String {
     re!(DOTS, r"(?<!\d)\.{2,}(?!\d)", "g");
     re!(BANGS, r"!+", "g");
@@ -159,6 +163,7 @@ fn normalize_repeated_punctuation(text: &str) -> String {
     MARKS_AFTER_END.replace_all(&text, " ")
 }
 
+/// Takes headings off, turns brackets into commas, tidies repeated marks and says «anymore» as two words.
 fn normalize_common_text(text: &str) -> String {
     re!(HEADING, r"(^|\s)#{1,6}\s*", "g");
     re!(OPEN_BRACKET, r"\s*[(\[{]\s*", "g");
@@ -174,6 +179,7 @@ fn normalize_common_text(text: &str) -> String {
     })
 }
 
+/// Quotation marks as pauses: a comma, or a full stop for the one that ends the text.
 fn expand_dialogue_quotes(text: &str) -> String {
     re!(CLOSING, "(?<=\\S)\\s*[\"“„”]\\s*$", "");
     re!(OPENING, "\\s*:?\\s*[\"“„”]\\s*(?=\\S)", "g");
@@ -203,6 +209,7 @@ pub fn email_to_spoken_english(email: &str) -> String {
     js::collapse_trim(&format!("{local} at {}", parts.join(" dot ")))
 }
 
+/// E-mail addresses as spoken English, outside `<en>` spans.
 fn expand_emails(text: &str, lang: Lang) -> String {
     map_en_spans(text, lang, |seg, _, in_en| {
         if in_en {
@@ -213,6 +220,7 @@ fn expand_emails(text: &str, lang: Lang) -> String {
     })
 }
 
+/// Whether a token is a code to spell: letters and digits mixed, three or more, two of one kind.
 fn should_spell_alphanumeric_token(token: &str) -> bool {
     re!(SHAPE, r"^[A-Za-z0-9][A-Za-z0-9\-_/]*$", "");
     if token.is_empty() || token.contains('@') || !SHAPE.test(token) {
@@ -226,6 +234,7 @@ fn should_spell_alphanumeric_token(token: &str) -> bool {
     token.chars().filter(|c| !matches!(c, '-' | '_' | '/')).count() >= 3
 }
 
+/// A code said slowly: its letters in English, then its groups of digits.
 fn spell_alphanumeric_code(code: &str, lang: Lang) -> String {
     let mut letters: Vec<String> = Vec::new();
     let mut groups: Vec<String> = Vec::new();
@@ -250,6 +259,7 @@ fn spell_alphanumeric_code(code: &str, lang: Lang) -> String {
     mark_slow(&blocks.join(" "))
 }
 
+/// Spells the codes of letters and digits, outside `<en>` spans.
 fn expand_alphanumeric_codes(text: &str, lang: Lang) -> String {
     map_en_spans(text, lang, |seg, l, in_en| {
         if in_en {
@@ -266,6 +276,7 @@ fn expand_alphanumeric_codes(text: &str, lang: Lang) -> String {
     })
 }
 
+/// A list's number («1.») as a word with its stop, outside `<en>` spans.
 fn expand_list_markers(text: &str, lang: Lang) -> String {
     map_en_spans(text, lang, |seg, l, in_en| {
         if in_en {
@@ -278,6 +289,7 @@ fn expand_list_markers(text: &str, lang: Lang) -> String {
     })
 }
 
+/// A plus between spaces as the word, outside `<en>` spans.
 fn expand_plus_sign(text: &str, lang: Lang) -> String {
     re!(PLUS, r"\s+\+\s+", "g");
     map_en_spans(text, lang, |seg, l, in_en| {
@@ -290,6 +302,7 @@ fn expand_plus_sign(text: &str, lang: Lang) -> String {
     })
 }
 
+/// Times («14:30») as the hour and the minutes in words; a whole hour is the hour alone.
 fn expand_times(text: &str, lang: Lang) -> String {
     map_en_spans(text, lang, |seg, l, in_en| {
         TIME_RE.replace_all_with(seg, |m| {
@@ -307,6 +320,7 @@ fn expand_times(text: &str, lang: Lang) -> String {
     })
 }
 
+/// Numeric dates in words; a two-digit year below 70 is of the 2000s, else of the 1900s.
 fn expand_dates(text: &str, lang: Lang) -> String {
     map_en_spans(text, lang, |seg, l, in_en| {
         DATE_RE.replace_all_with(seg, |m| {
@@ -342,6 +356,7 @@ fn expand_dates(text: &str, lang: Lang) -> String {
     })
 }
 
+/// The percent sign as its word.
 fn expand_percent_symbols(text: &str, lang: Lang) -> String {
     re!(NUMBER_PERCENT, r"(\d+(?:[.,]\d+)?)\s*%", "g");
     map_en_spans(text, lang, |seg, l, _| {
@@ -351,6 +366,7 @@ fn expand_percent_symbols(text: &str, lang: Lang) -> String {
     })
 }
 
+/// Ratios («16:9») with the language's word for the colon.
 fn expand_ratios(text: &str, lang: Lang) -> String {
     re!(RATIO, r"(?<!\d)(\d+)\s*:\s*(\d+)(?!\d)", "g");
     map_en_spans(text, lang, |seg, l, _| {
@@ -359,6 +375,7 @@ fn expand_ratios(text: &str, lang: Lang) -> String {
     })
 }
 
+/// Numbers as words, outside protected spans; one with no words is left.
 fn expand_numbers(text: &str, lang: Lang) -> String {
     let grouped =
         |m: &js::Caps| digits_words(&m.whole().replace(',', ""), lang).unwrap_or_else(|| m.whole().to_owned());

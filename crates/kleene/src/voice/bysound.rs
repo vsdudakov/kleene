@@ -88,11 +88,13 @@ impl Sounds {
         Sounds { file: Some(file), kept }
     }
 
+    /// No sayings kept and no file to keep them in: for tests.
     #[cfg(test)]
     pub fn new() -> Sounds {
         Sounds { file: None, kept: Vec::new() }
     }
 
+    /// The sayings kept of `word` for `which`.
     fn of(&self, which: Which, word: &str) -> Vec<&Saying> {
         self.kept.iter().filter(|k| k.which == which && k.word == word).map(|k| &k.saying).collect()
     }
@@ -206,6 +208,7 @@ impl Sounds {
 
 const MARK: &[u8; 4] = b"KWS1";
 
+/// The kept sayings as the bytes of their file: the mark, then each word with its vectors.
 fn written(kept: &[Kept]) -> Vec<u8> {
     let mut bytes = MARK.to_vec();
     for k in kept {
@@ -222,6 +225,7 @@ fn written(kept: &[Kept]) -> Vec<u8> {
     bytes
 }
 
+/// The kept sayings of a file's bytes; none when it is not such a file or is cut short.
 fn read(bytes: &[u8]) -> Option<Vec<Kept>> {
     let mut rest = bytes.strip_prefix(MARK)?;
     let mut take = |n: usize| -> Option<&[u8]> {

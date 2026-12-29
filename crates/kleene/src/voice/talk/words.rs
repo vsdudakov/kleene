@@ -2,12 +2,14 @@
 
 use super::{tr, without_aside};
 
+/// Lowercase words with one space between, no marks, «ё» as «е»: how phrases are compared.
 pub fn plain(text: &str) -> String {
     let lower = text.to_lowercase().replace('ё', "е");
     let spaced: String = lower.chars().map(|c| if c.is_alphanumeric() { c } else { ' ' }).collect();
     spaced.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// Whether `p` is one of the phrases, whole.
 pub(super) fn is_one_of(p: &str, phrases: &[&str]) -> bool {
     phrases.contains(&p)
 }
@@ -103,6 +105,7 @@ pub(super) const NEGATIONS: &[&str] = &[
     "wait",
 ];
 
+/// Whether a plain phrase begins with a yes.
 pub(super) fn says_yes(p: &str) -> bool {
     let first = p.split(' ').next().unwrap_or_default();
     [
@@ -127,6 +130,7 @@ pub(super) fn says_yes(p: &str) -> bool {
         || first.starts_with("разреш")
 }
 
+/// Whether a plain phrase begins with a no.
 pub(super) fn says_no(p: &str) -> bool {
     let first = p.split(' ').next().unwrap_or_default();
     ["нет", "нельзя", "стоп", "отмена", "no", "nope", "deny", "don", "dont", "never", "stop", "cancel"].contains(&first)
@@ -195,6 +199,7 @@ pub fn name(text: &str) -> Option<(bool, usize)> {
     Some((codex, skip(end, &|c| c.is_whitespace() || ",.!?:;…-".contains(c))))
 }
 
+/// At most `most` characters of `text`, cut at a word, with «and so on» where it was cut.
 pub(super) fn short(text: &str, most: usize, lang: &str) -> String {
     if text.chars().count() <= most {
         return text.to_string();
@@ -213,6 +218,7 @@ fn without_code(answer: &str, with: &str) -> String {
     out
 }
 
+/// The `<say>` blocks of an answer, and the answer without them; one never closed stays in the rest.
 pub(super) fn say_blocks(answer: &str) -> (Vec<String>, String) {
     let (mut blocks, mut rest, mut left) = (Vec::new(), String::new(), answer);
     while let Some(start) = left.find("<say>") {

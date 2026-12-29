@@ -25,6 +25,7 @@ pub struct Reader {
     phonemize: TypedFunc<(i32, i32, i32, i32, i32), (i32, i32, i32, i32)>,
 }
 
+/// The text the module holds at `ptr` in its memory; empty when it is out of bounds.
 fn text_at(caller: &mut Caller<'_, ()>, ptr: i32, len: i32) -> String {
     let Some(memory) = caller.get_export("memory").and_then(wasmtime::Extern::into_memory) else {
         return String::new();
@@ -33,6 +34,7 @@ fn text_at(caller: &mut Caller<'_, ()>, ptr: i32, len: i32) -> String {
     memory.data(caller).get(from..from + len).map(|b| String::from_utf8_lossy(b).into_owned()).unwrap_or_default()
 }
 
+/// Names polyg2p in an error of its runtime.
 fn failed(e: impl std::fmt::Display) -> String {
     format!("polyg2p: {e}")
 }

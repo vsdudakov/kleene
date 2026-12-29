@@ -10,10 +10,12 @@ const HELD: char = '\u{2063}';
 /// A comma between two digits, held as [`HELD`] holds a full stop.
 const HELD_COMMA: char = '\u{2064}';
 
+/// Replaces each match of `source` in `text` by what `to` makes of its groups (Unicode).
 fn replace(source: &str, text: &str, to: impl FnMut(&[Option<&str>]) -> String) -> String {
     replace_as("u", source, text, to)
 }
 
+/// `replace` with the flags given; an empty match is left alone. `source` is a constant: it panics if not a regex.
 fn replace_as(flags: &str, source: &str, text: &str, mut to: impl FnMut(&[Option<&str>]) -> String) -> String {
     let re = Regex::with_flags(source, flags).expect("a rule of speech is a regular expression");
     let (mut out, mut at) = (String::with_capacity(text.len()), 0);
@@ -32,6 +34,7 @@ fn replace_as(flags: &str, source: &str, text: &str, mut to: impl FnMut(&[Option
     out
 }
 
+/// How many words (runs of letters and digits) `text` has.
 fn words(text: &str) -> usize {
     Regex::with_flags(r"[\p{L}\d]+", "u").expect("a regular expression").find_iter(text).count()
 }

@@ -200,6 +200,11 @@ impl Vocab {
         })
     }
 
+    /// The id of a language tag's symbol in the vocabulary.
+    ///
+    /// # Errors
+    ///
+    /// `vocab.json` has no such symbol.
     fn tag_id(&self, symbol: &str) -> Result<i64, String> {
         self.char_to_id.get(symbol).copied().ok_or_else(|| format!("vocab.json has no '{symbol}' for the language tag"))
     }

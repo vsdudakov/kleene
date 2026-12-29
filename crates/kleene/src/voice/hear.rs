@@ -34,6 +34,7 @@ const FILES: &[File] = &[
     ),
 ];
 
+/// Where the recognition's model is kept.
 fn folder(setup: &Setup) -> PathBuf {
     setup.dir.join("parakeet")
 }
@@ -60,14 +61,25 @@ pub fn fetch(setup: &Setup, progress: &mut dyn FnMut(f32) -> bool) -> Result<(),
 pub struct Hearing(Box<Parakeet>);
 
 impl Hearing {
+    /// Loads the recognition's model, fetched before.
+    ///
+    /// # Errors
+    ///
+    /// A file of the model is missing, or the runtime cannot load it.
     pub fn start(setup: &Setup) -> Result<Self, String> {
         Parakeet::load(&folder(setup)).map(Box::new).map(Self)
     }
 
+    /// What was said in `samples`, as text; empty for no sound.
+    ///
+    /// # Errors
+    ///
+    /// What the runtime says of a graph it could not run.
     pub fn words(&mut self, samples: &[f32]) -> Result<String, String> {
         self.0.words(samples)
     }
 
+    /// How the last thing heard sounded, a vector a step ([`super::bysound`]); none when it was too long.
     pub fn sound(&self) -> Option<&Vec<Vec<f32>>> {
         (!self.0.sound.is_empty()).then_some(&self.0.sound)
     }
@@ -93,6 +105,7 @@ pub struct Parakeet {
     sound: Vec<Vec<f32>>,
 }
 
+/// Names the speech recognition in an error of its runtime.
 fn failed(e: impl std::fmt::Display) -> String {
     format!("the speech recognition: {e}")
 }
@@ -110,11 +123,17 @@ fn pieces(vocab: &str) -> Option<Vec<String>> {
     pieces.last().is_some_and(|last| last == "<blk>").then_some(pieces)
 }
 
+/// The place of the largest score; 0 when there is none.
 fn largest(scores: &[f32]) -> usize {
     scores.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)).map_or(0, |(at, _)| at)
 }
 
 impl Parakeet {
+    /// Loads the three graphs and the vocabulary from `dir`.
+    ///
+    /// # Errors
+    ///
+    /// A file is missing or unreadable, or the runtime cannot load a graph.
     fn load(dir: &Path) -> Result<Parakeet, String> {
         let env = environment()?;
         let vocab = std::fs::read_to_string(dir.join("vocab.txt")).map_err(failed)?;
@@ -127,6 +146,12 @@ impl Parakeet {
         })
     }
 
+    /// Recognizes `samples`: features, the encoder, then the decoder a step at a time. The encoder's vectors stay in
+    /// `sound` when the sound is short enough.
+    ///
+    /// # Errors
+    ///
+    /// What the runtime says of a graph it could not run.
     #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap, clippy::cast_sign_loss)]
     fn words(&mut self, samples: &[f32]) -> Result<String, String> {
         if samples.is_empty() {

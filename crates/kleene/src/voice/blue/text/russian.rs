@@ -21,6 +21,7 @@ static SPLIT: std::sync::LazyLock<Re> = std::sync::LazyLock::new(|| {
 /// `stressOf`: the number of the vowel a known word is stressed on (the person's rules: [`Rules`]). A rule with a
 /// space in it is of two words, the one `before` (empty: none, or a mark between them) and this one («на ходу»).
 impl Rules {
+    /// The vowel a known word is stressed on by the person's rules; `before` is the word before it.
     fn stress_of(&self, before: &str, word: &str) -> Option<usize> {
         let low = |s: &str| s.to_lowercase().replace('ё', "е");
         let one = low(word);
@@ -45,10 +46,12 @@ fn compound(word: &str) -> Option<(&str, &str)> {
     Some(word.split_at(at))
 }
 
+/// Whether an IPA character is a vowel of Russian speech.
 fn is_ipa_vowel(c: char) -> bool {
     "aɐəeɛiɪɨoɵuʊʉæ".contains(c)
 }
 
+/// The IPA of a Russian vowel letter under stress.
 fn full(letter: char) -> &'static str {
     match letter {
         'а' | 'я' => "a",
@@ -62,6 +65,7 @@ fn full(letter: char) -> &'static str {
     }
 }
 
+/// The IPA of an unstressed vowel letter; none for those that weaken by their place («а», «о»).
 fn weak(letter: char) -> Option<&'static str> {
     Some(match letter {
         'ё' => "ɵ",
@@ -321,6 +325,7 @@ fn genitive(n: usize) -> Option<String> {
     Some(parts.iter().filter(|p| !p.is_empty()).cloned().collect::<Vec<_>>().join(" "))
 }
 
+/// A match's number in the genitive, in words; left as it is where it has none.
 fn genitive_number(m: &Caps) -> String {
     let digits: String = m.group(3).chars().filter(char::is_ascii_digit).collect();
     // (+digits: a number too long for usize is not below a million either)
