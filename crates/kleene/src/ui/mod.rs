@@ -77,7 +77,13 @@ pub fn run(
         app.send_main(self::core::Command::Resume { id });
     }
     app.main_loop()?;
-    Ok(app.kept.take())
+    let kept = app.kept.take();
+    if app.restart {
+        // (The updated kleene goes on in this conversation: nothing to say of how to continue it.)
+        crate::update::start_again_with(kept.as_deref());
+        return Ok(None);
+    }
+    Ok(kept)
 }
 
 pub use picker::Picked;

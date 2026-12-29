@@ -23,6 +23,10 @@ pub(super) struct Link {
     port: u16,
     /// Whether the last that connected left without proving itself: an extension with another secret.
     left: Arc<std::sync::atomic::AtomicBool>,
+    /// Where the extensions are written out ([`reloading`](Link::reloading)); none tells no extension to reload.
+    written: Option<Arc<std::path::Path>>,
+    /// The profiles told to load themselves again: each once, so one that comes back the same is left alone.
+    reloaded: Arc<Mutex<Vec<String>>>,
 }
 
 type Socket = Arc<Mutex<WebSocket<TcpStream>>>;
@@ -45,7 +49,40 @@ pub(super) struct Profile {
 
 impl Link {
     pub(super) fn new(secret: &str, session: &str, port: u16) -> Link {
-        Link { profiles: Arc::default(), secret: secret.into(), session: session.into(), port, left: Arc::default() }
+        Link {
+            profiles: Arc::default(),
+            secret: secret.into(),
+            session: session.into(),
+            port,
+            left: Arc::default(),
+            written: None,
+            reloaded: Arc::default(),
+        }
+    }
+
+    /// An extension running from an older build than the one written out under `config` is told to load itself
+    /// again.
+    pub(super) fn reloading(mut self, config: std::path::PathBuf) -> Link {
+        self.written = Some(config.into());
+        self
+    }
+
+    /// Whether the extension that says `said` of itself runs an older build than this kleene wrote out for its
+    /// browser. Not when the files are another kleene's: loaded again, it would be the same.
+    pub(super) fn stale(&self, said: &Value) -> bool {
+        let own = crate::update::current();
+        let Some(config) = &self.written else { return false };
+        let Some(id) = said["id"].as_str() else { return false };
+        let folder = if said["browser"] == "Firefox" { "extension-firefox" } else { "extension" };
+        if said["build"] == own || super::extension::build(&config.join(folder)).as_deref() != Some(own) {
+            return false;
+        }
+        let mut reloaded = self.reloaded.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if reloaded.iter().any(|told| told == id) {
+            return false;
+        }
+        reloaded.push(id.to_string());
+        true
     }
 
     pub(super) fn profiles(&self) -> std::sync::MutexGuard<'_, Vec<Profile>> {
@@ -90,7 +127,7 @@ impl Link {
                 };
                 drop(profiles);
                 self.named(socket, said);
-                None
+                self.stale(said).then(|| json!({"type": "reload"}))
             }
             "profile" if proved => {
                 drop(profiles);

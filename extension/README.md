@@ -10,7 +10,7 @@ kleene browser install   # writes the extension to ~/.config/kleene/extension an
 ```
 
 Then in Chrome: `chrome://extensions` → Developer mode → **Load unpacked** → that folder. After kleene is updated,
-`kleene browser install` again and ↻ on the extension's card. For Firefox (139 or later):
+it writes these files anew and the extension loads itself again. For Firefox (139 or later):
 `kleene browser install firefox`, then `about:debugging` → This Firefox → **Load Temporary Add-on** →
 `manifest.json` in `~/.config/kleene/extension-firefox`.
 

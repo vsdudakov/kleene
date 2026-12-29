@@ -73,9 +73,10 @@ fn down_opens_the_only_running_task_and_escape_returns_to_main() {
     a.on_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE)).unwrap();
     assert_eq!(a.view, 7);
     assert!(a.view().aside);
-    assert_eq!(a.context(), ["Agent 7 · Esc back to main"]);
+    assert!(a.context().is_empty());
+    assert_eq!(a.view().agents, "Agent 7 · Esc back to main");
     a.here().busy = Some(Busy::new());
-    assert_eq!(a.context(), ["Agent 7 · Esc back to main · Ctrl+C stop"]);
+    assert_eq!(a.view().agents, "Agent 7 · Esc back to main · Ctrl+C stop");
     a.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)).unwrap();
     assert_eq!(a.view, a.main);
     assert!(a.ui[&7].busy.is_some());

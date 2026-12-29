@@ -131,6 +131,46 @@ impl Installed {
     }
 }
 
+/// What the kleene just installed is started with, once this one has ended: set by `/update`.
+static AGAIN: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+
+/// The arguments this kleene was started with (`args`), to continue the conversation `chat` and no other.
+fn again(args: impl IntoIterator<Item = String>, chat: Option<&str>) -> Vec<String> {
+    let mut kept = Vec::new();
+    let mut args = args.into_iter().peekable();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "-c" | "--continue" => {}
+            // (Its id is optional: the word after it is one unless it is an option.)
+            "-r" | "--resume" => {
+                args.next_if(|next| !next.starts_with('-'));
+            }
+            // (The id joined to it: `--resume=9-1`, `-r9-1`.)
+            _ if arg.starts_with("--resume=") || (arg.starts_with("-r") && !arg.starts_with("--")) => {}
+            _ => kept.push(arg),
+        }
+    }
+    if let Some(id) = chat {
+        kept.extend(["--resume".to_string(), id.to_string()]);
+    }
+    kept
+}
+
+/// Has the updated kleene started in this one's place when it ends, in the conversation `chat`.
+pub fn start_again_with(chat: Option<&str>) {
+    let _ = AGAIN.set(again(std::env::args().skip(1), chat));
+}
+
+/// Starts the updated kleene in this one's place, when `/update` asked for it: the `kleene` the shell finds, as
+/// the update was checked. Returns when nothing was asked, or it could not start.
+pub fn start_again() {
+    #[cfg(unix)]
+    if let Some(args) = AGAIN.get() {
+        let failed = std::os::unix::process::CommandExt::exec(std::process::Command::new("kleene").args(args));
+        eprintln!("kleene: the updated kleene did not start ({failed}): run `kleene` again.");
+    }
+}
+
 /// Where to download it by hand.
 pub const RELEASES: &str = "https://github.com/vsdudakov/kleene/releases/latest";
 
@@ -194,6 +234,18 @@ mod tests {
         assert_eq!(of(r"C:\Program Files\kleene\kleene.exe", false, false), Installed::ByHand);
         assert_eq!(of("/usr/local/bin/kleene", false, false), Installed::ByHand);
         assert!(Installed::ByHand.command().is_none() && !Installed::ByHand.runs_here());
+    }
+
+    #[test]
+    fn the_updated_kleene_starts_as_this_one_did_in_the_same_chat() {
+        let started = |args: &[&str], chat| again(args.iter().map(ToString::to_string), chat).join(" ");
+        assert_eq!(started(&[], None), "");
+        assert_eq!(started(&["--model", "codex", "--voice"], Some("17-4")), "--model codex --voice --resume 17-4");
+        assert_eq!(started(&["-c", "--root=../a"], Some("17-4")), "--root=../a --resume 17-4");
+        assert_eq!(started(&["-r", "9-1", "--inline"], Some("17-4")), "--inline --resume 17-4");
+        assert_eq!(started(&["--resume=9-1", "-r", "--auto"], Some("17-4")), "--auto --resume 17-4");
+        assert_eq!(started(&["-r9-1", "--root", "a"], Some("17-4")), "--root a --resume 17-4");
+        assert_eq!(started(&["--continue"], None), "", "a chat that was cleared is not continued");
     }
 
     #[test]

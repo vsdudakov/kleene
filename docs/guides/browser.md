@@ -26,7 +26,8 @@ This writes the extension bundled with your kleene to `~/.config/kleene/extensio
 3. Click **Load unpacked** and choose that folder.
 
 Chrome does not let any program install an extension by itself, so this one click is yours. After kleene is
-updated, run `kleene browser install` again and press ↻ on the extension's card. Edge, Brave, Arc and other
+updated, it writes the extension anew the first time it uses the browser, and the extension loads itself again:
+nothing for you to do. (An extension from before kleene 1.0.49 cannot yet: press ↻ on its card once.) Edge, Brave, Arc and other
 Chromium browsers load it the same way.
 
 The extension's id is `jabbdhnnjliklkdnbkiedhmdfpjhgpjd`.

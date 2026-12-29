@@ -241,7 +241,9 @@ impl Browser {
     pub fn start(usual: Option<String>, secret: &str, session: &str) -> Browser {
         let listening = listen();
         let port = listening.as_ref().map(|(_, port)| *port);
-        let link = Link::new(secret, session, port.unwrap_or_default());
+        let config = crate::settings::config_dir();
+        extension::refresh(&config, secret);
+        let link = Link::new(secret, session, port.unwrap_or_default()).reloading(config);
         let (send, answers) = mpsc::channel();
         if let Some((listener, _)) = listening {
             let (link, extension) = (link.clone(), EXTENSION_ID.to_string());

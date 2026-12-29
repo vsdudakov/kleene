@@ -96,8 +96,8 @@ kleene browser install
 ```
 
 It writes the extension to `~/.config/kleene/extension`. In Chrome, open `chrome://extensions`, turn on
-**Developer mode**, click **Load unpacked** and choose that folder. You do this once; after an update, run
-`kleene browser install` again and press ↻ on the extension. (Edge, Brave and Arc load it the same way;
+**Developer mode**, click **Load unpacked** and choose that folder. You do this once: an updated kleene
+writes the extension anew and has it load itself again. (Edge, Brave and Arc load it the same way;
 `kleene browser install firefox` is for Firefox.)
 
 **Optional:** [voice](https://vsdudakov.github.io/kleene/guides/voice/) (`kleene --voice`) ·

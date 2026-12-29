@@ -301,6 +301,7 @@ fn main() -> ExitCode {
     };
     kleene_core::process::stop_all();
     kleene_core::process::remove_scratch();
+    update::start_again();
     code
 }
 

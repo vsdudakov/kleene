@@ -1,4 +1,4 @@
-use super::extension::{EXTENSION, write_extension};
+use super::extension::{EXTENSION, build, refresh, write_extension};
 use super::link::trusted;
 use super::*;
 use kleene_core::proof::{mac, same};
@@ -512,6 +512,35 @@ fn an_extension_older_than_kleene_is_said_to_be_reloaded() {
     let mut bridge = Bridge { link, answers, port: Some(port), next: 0, shots, looked_for, usual: None };
     let why = bridge.call("tabs", &json!({})).unwrap_err();
     assert!(why.contains("older than this kleene") && why.contains("kleene browser install"), "{why}");
+}
+
+#[test]
+fn an_updated_kleene_writes_its_extension_anew_and_tells_the_running_one_to_reload() {
+    let config = tempfile::tempdir().unwrap();
+    let dir = config.path().join("extension");
+    refresh(config.path(), SECRET);
+    assert!(!dir.exists(), "one never installed is not");
+    write_extension(&dir, Kind::Chrome, SECRET).unwrap();
+    let own = crate::update::current();
+    assert_eq!(build(&dir).as_deref(), Some(own));
+    let written_by = |version: &str, page: &str| {
+        std::fs::write(dir.join("build.js"), format!("export const BUILD = \"{version}\";\n")).unwrap();
+        std::fs::write(dir.join("page.js"), page).unwrap();
+    };
+    written_by("999.0.0", "newer");
+    refresh(config.path(), SECRET);
+    assert_eq!(std::fs::read_to_string(dir.join("page.js")).unwrap(), "newer", "a newer kleene's is left");
+    let link = Link::new(SECRET, "one", 18760).reloading(config.path().into());
+    assert!(!link.stale(&json!({"id": "1", "build": "0.0.1"})), "loaded again it would be the same");
+    written_by("0.0.1", "older");
+    refresh(config.path(), SECRET);
+    assert_eq!(build(&dir).as_deref(), Some(own));
+    assert_ne!(std::fs::read_to_string(dir.join("page.js")).unwrap(), "older");
+    assert!(link.stale(&json!({"id": "1"})), "one written before builds were told");
+    assert!(!link.stale(&json!({"id": "1"})), "told once");
+    assert!(!link.stale(&json!({"id": "2", "build": own})));
+    assert!(!link.stale(&json!({"id": "3", "browser": "Firefox"})), "Firefox's was not written out");
+    assert!(!Link::new(SECRET, "one", 18760).stale(&json!({"id": "4"})));
 }
 
 #[test]

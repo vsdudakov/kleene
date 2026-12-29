@@ -152,6 +152,8 @@ pub struct App {
     chord: bool,
     tick: usize,
     quit: bool,
+    /// `/update` installed a newer kleene: it is started in this one's place on leaving.
+    pub restart: bool,
     /// The id the conversation is kept under, said on leaving.
     pub kept: Option<String>,
     /// When Esc was last pressed on an empty input: twice lists the turns to rewind to.
@@ -275,6 +277,7 @@ impl App {
             tick: 0,
             quit: false,
             kept: None,
+            restart: false,
             last_esc: None,
             search: None,
             root,
@@ -472,10 +475,7 @@ impl App {
         if self.view != self.main {
             if self.retry_draft.is_some() {
                 lines.push("Edit task · Enter retry · Esc cancel".into());
-            } else if self.read_only_task().is_none() {
-                let stop = if self.at_work() { " · Ctrl+C stop" } else { "" };
-                lines.push(format!("Agent {} · Esc back to main{stop}", self.view));
-            } else {
+            } else if self.read_only_task().is_some() {
                 if let Some(task) = self.read_only_task()
                     && (task.previous.is_some() || task.next.is_some())
                 {
@@ -710,8 +710,16 @@ impl App {
     }
 
     fn agent_summary(&self) -> String {
-        if self.tray_focus.is_some() || self.view != self.main {
+        if self.tray_focus.is_some() {
             return String::new();
+        }
+        // (Under the input, where main says `↓ open`: the way back is read where the way in was.)
+        if self.view != self.main {
+            if self.retry_draft.is_some() || self.read_only_task().is_some() {
+                return String::new();
+            }
+            let stop = if self.at_work() { " · Ctrl+C stop" } else { "" };
+            return format!("Agent {} · Esc back to main{stop}", self.view);
         }
         let key = if self.editor.is_empty() { "↓" } else { "Alt+↓" };
         let waiting = self.waiting().count();
@@ -958,7 +966,14 @@ impl App {
         let (tone, text) = match ran {
             Ok(status) if status.success() && installed_now.split_whitespace().any(|w| w == version) => {
                 self.newer = None;
-                (Tone::Info, format!("kleene {version} is installed: quit (/exit) and start kleene again to use it."))
+                // (What still works is not cut off: then the person starts it when they are ready.)
+                if self.agents.list().iter().any(|a| a.status.is_active()) {
+                    let text = format!("kleene {version} is installed: quit (/exit) and start kleene again to use it.");
+                    (Tone::Info, text)
+                } else {
+                    (self.restart, self.quit) = (true, true);
+                    (Tone::Info, format!("kleene {version} is installed: starting it in this chat…"))
+                }
             }
             Ok(status) if status.success() => (
                 Tone::Warning,

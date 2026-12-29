@@ -46,7 +46,8 @@ description: Install kleene from source or from a release, and what it needs on 
     [release](https://github.com/vsdudakov/kleene/releases/latest): kleene goes to `Program Files\kleene`, on the PATH.
 
 Updates come the same way: `brew upgrade`, `sudo apt upgrade`, `sudo dnf upgrade`, `scoop update kleene`; kleene says when a
-newer version is out, and `/update` updates it the way it was installed. The apt
+newer version is out, and `/update` updates it the way it was installed, then starts the new kleene in the same chat (when something
+is still at work it is left to finish: quit and start kleene again). The apt
 and dnf packages and their indexes are signed by [kleene's key](https://vsdudakov.github.io/packages/kleene.asc).
 
 ## From a release

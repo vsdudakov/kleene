@@ -1,6 +1,7 @@
 // kleene's hands in this browser. Every kleene whose task uses the browser listens on one of PORTS on
 // 127.0.0.1; this background script keeps a connection to each and does what they ask, each in its own
 // tab group only: the person's other tabs, and another kleene's, are never read or touched.
+import { BUILD } from "./build.js";
 import * as debug from "./debug.js";
 import { address, mac, nonce } from "./link.js";
 import { page } from "./page.js";
@@ -12,6 +13,8 @@ const BROWSER = chrome.runtime.getURL("").startsWith("moz-extension:") ? "Firefo
 const PORTS = Array.from({ length: 10 }, (_, i) => 18760 + i);
 const GROUP = "kleene";
 const sockets = new Map(); // port -> { socket, kleene } (null while the port is looked at)
+let running = 0; // (The calls being answered, of every kleene.)
+let reload = false; // (Asked to load itself again: done when nothing runs.)
 
 // ---- connections ----
 
@@ -75,18 +78,24 @@ async function connect(port) {
       const kept = await chrome.storage.local.get(["id", "profile"]);
       const proof = await mac(key, `extension:${port}:${call.nonce}`);
       link.kleene = kleene;
-      send({ type: "proof", proof, id: await ownId(kept.id), profile: kept.profile || "", browser: BROWSER });
+      send({ type: "proof", proof, id: await ownId(kept.id), profile: kept.profile || "", browser: BROWSER, build: BUILD });
       status();
       return;
     }
+    // (A newer kleene wrote the extension's files anew: they are what runs once no kleene waits for an answer.)
+    if (call.type === "reload") reload = true;
+    if (reload && !running) chrome.runtime.reload();
     if (call.type || call.id === undefined) return;
     let reply;
+    running += 1;
     try {
       reply = { id: call.id, result: await run(call.tool, call.args || {}, link.kleene) };
     } catch (error) {
       reply = { id: call.id, error: String(error && error.message ? error.message : error) };
     }
+    running -= 1;
     send(reply);
+    if (reload && !running) chrome.runtime.reload();
   };
   socket.onclose = () => {
     clearTimeout(unproved);

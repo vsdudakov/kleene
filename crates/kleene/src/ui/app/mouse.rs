@@ -34,6 +34,8 @@ impl App {
             Target::Log => self.toggle_log(),
             Target::Tasks => self.tasks_open = !self.tasks_open,
             Target::Update => self.update()?,
+            // (In an agent the row says the way back: a click takes it.)
+            Target::Agents if self.view != self.main => self.switch(self.main)?,
             Target::Agents => self.manage_agents()?,
             Target::Agent(index) => {
                 if let Some(id) = self.tray_id(index) {

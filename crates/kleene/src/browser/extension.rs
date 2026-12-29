@@ -48,7 +48,12 @@ pub fn write_extension(dir: &std::path::Path, kind: Kind, secret: &str) -> Resul
     std::fs::create_dir_all(dir).map_err(failed)?;
     let manifest = MANIFESTS.iter().find(|(of, _)| *of == kind).map_or(&[][..], |(_, text)| *text);
     let paired = json!({"token": secret}).to_string();
-    let files = EXTENSION.iter().copied().chain([("manifest.json", manifest), ("token.json", paired.as_bytes())]);
+    let build = format!("export const BUILD = \"{}\";\n", crate::update::current());
+    let files = EXTENSION.iter().copied().chain([
+        ("manifest.json", manifest),
+        ("build.js", build.as_bytes()),
+        ("token.json", paired.as_bytes()),
+    ]);
     let mut changed = false;
     for (name, text) in files {
         let file = dir.join(name);
@@ -69,6 +74,25 @@ pub fn write_extension(dir: &std::path::Path, kind: Kind, secret: &str) -> Resul
         changed = true;
     }
     Ok(changed)
+}
+
+/// The kleene that wrote the extension in `dir` out (`build.js`); none for one written before 1.0.49, or not at all.
+pub(super) fn build(dir: &std::path::Path) -> Option<String> {
+    let text = std::fs::read_to_string(dir.join("build.js")).ok()?;
+    Some(text.split('"').nth(1)?.to_string())
+}
+
+/// Brings each extension written out under `config` up to this kleene: after an update, the browser's copy is
+/// this version's without `kleene browser install`. One never installed is not, and one a newer kleene wrote is
+/// left as it is (two kleenes of different versions do not write over each other in turns).
+pub fn refresh(config: &std::path::Path, secret: &str) {
+    for (kind, name) in [(Kind::Chrome, "extension"), (Kind::Firefox, "extension-firefox")] {
+        let dir = config.join(name);
+        let older = build(&dir).is_none_or(|b| crate::update::newer(crate::update::current(), &b).is_some());
+        if older && dir.join("manifest.json").is_file() {
+            let _ = write_extension(&dir, kind, secret);
+        }
+    }
 }
 
 /// `kleene browser install`: writes the extension for `kind` out to `dir`, with `secret`, and says how to load it;
