@@ -144,7 +144,7 @@ impl Frontend for Kept {
 fn quick_clears_keep_distinct_sessions() {
     let tmp = tempfile::tempdir().unwrap();
     let mut setup = setup_for_tests(tmp.path(), "http://127.0.0.1:9/v1");
-    setup.sessions_dir = Some(tmp.path().into());
+    setup.sessions = Some(crate::sessions::Kept::new(tmp.path().into()));
     let mut chat = Chat::new(setup, Arc::new(Person));
     for i in 0..3 {
         chat.clear();
@@ -159,7 +159,7 @@ fn a_kept_conversation_tells_its_id_and_goes_on_under_it() {
     let tmp = tempfile::tempdir().unwrap();
     let chat = |told: &Arc<Kept>| {
         let mut setup = setup_for_tests(tmp.path(), "http://127.0.0.1:9/v1");
-        setup.sessions_dir = Some(tmp.path().join("sessions"));
+        setup.sessions = Some(crate::sessions::Kept::new(tmp.path().join("sessions")));
         let mut chat = Chat::new(setup, Arc::clone(told) as Arc<dyn Frontend>);
         chat.agent.model = Arc::new(Script { replies: Mutex::new(Vec::new()), gate: None });
         chat
@@ -220,7 +220,7 @@ fn a_flow_can_wait_for_a_main_chat_reply() {
 fn long_flow_reports_are_recoverable_in_full() {
     let tmp = tempfile::tempdir().unwrap();
     let mut setup = setup_for_tests(tmp.path(), "http://127.0.0.1:9/v1");
-    setup.sessions_dir = Some(tmp.path().into());
+    setup.sessions = Some(crate::sessions::Kept::new(tmp.path().into()));
     let chat = Chat::new(setup, Arc::new(Person));
     let full = format!("first {} last", "ж".repeat(32000));
     let short = chat.flow_context("run", &full);

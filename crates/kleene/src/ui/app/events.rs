@@ -43,6 +43,21 @@ impl App {
                         self.flow_focus = Some(self.waits.len() - 1);
                     }
                 }
+                // (Of a conversation that goes on: its `Kept` came just before, and cleared the list.)
+                Event::FlowsWaiting { runs } => {
+                    self.waits = runs
+                        .iter()
+                        .cloned()
+                        .map(|w| WaitingFlow {
+                            run: w.run,
+                            revision: w.revision,
+                            input: w.input,
+                            flow: w.flow,
+                            state: w.state,
+                            words: w.words,
+                        })
+                        .collect();
+                }
                 Event::FlowStarted { run, .. } | Event::FlowEnded { run, .. } => {
                     self.waits.retain(|w| w.run != *run);
                     self.flow_focus = None;
@@ -102,18 +117,6 @@ impl App {
             if *resumed || id.is_none() {
                 self.flow_focus = None;
                 self.waits.clear();
-                if let (Some(dir), Some(id)) = (&self.sessions_dir, id) {
-                    let flows = kleene_core::flows::load(&self.flow_dirs).0;
-                    for run in kleene_core::flows::waiting(&kleene_core::sessions::flow_runs(dir, id)) {
-                        if let Some(flow) = flows.iter().find(|f| f.name == run.flow)
-                            && let Some(state) = flow.states.get(&run.at)
-                            && let Event::FlowWaits { run, revision, input, flow, state, words } =
-                                run.prompt(flow, state)
-                        {
-                            self.waits.push(WaitingFlow { run, revision, input, flow, state, words });
-                        }
-                    }
-                }
             }
             // (Another conversation, or a new one: the list of the one before is not its own.)
             if id.is_none() || (self.kept.is_some() && self.kept != *id) {

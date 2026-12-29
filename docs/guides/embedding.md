@@ -32,7 +32,7 @@ fn review(root: PathBuf) -> TurnResult {
         mode: Mode::Auto,
         budget: Budget::default(),
         instructions: Vec::new(),
-        sessions_dir: None,
+        sessions: None,
         sandbox: None,
         servers: Vec::new(),
         memory: None,

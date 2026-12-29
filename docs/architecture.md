@@ -148,6 +148,11 @@ kleene's own servers are this same program:
 | Folders the person trusts | `~/.config/kleene/trusted.json` |
 | Settings | `~/.config/kleene/settings.json`, the file `KLEENE_SETTINGS` names, `<project>/.kleene/settings.json` |
 
+The layout of the conversations' folder (the conversations, the questions asked, the flows' waiting runs, a
+flow's long report) is known to `sessions.rs` alone (`sessions::Kept`, which a chat is given in its `Setup`); the
+files of the waiting runs are read and written by `flows/runs.rs`. A frontend reads none of them: the core tells
+it what is kept (`Event::Kept`, `Event::FlowsWaiting`).
+
 `KLEENE_CONFIG_DIR` names another folder in place of `~/.config/kleene`. Two kleene on one computer share
 nothing but what the person keeps.
 

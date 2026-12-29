@@ -226,7 +226,7 @@ on={approve="done",cancel="done"}
     assert_eq!(a.waits[0].state, "clarify");
     let session = a.kept.clone().unwrap();
     let run = a.waits[0].run.clone();
-    let runs_dir = kleene_core::sessions::flow_runs(&tmp.path().join("sessions"), &session);
+    let runs = kleene_core::sessions::Kept::new(tmp.path().join("sessions")).runs(&session);
     a.agents.shutdown();
     drop(a);
     let mut b = app(tmp.path());
@@ -237,7 +237,7 @@ on={approve="done",cancel="done"}
     b.on_enter().unwrap();
     settle(&mut b);
     assert!(b.waits.is_empty());
-    assert_eq!(kleene_core::flows::waiting(&runs_dir)[0].at, "clarify");
+    assert_eq!(runs.waiting()[0].at, "clarify");
 
     b.send_main(Command::Resume { id: Some(session.clone()) });
     wait_for(&mut b, Some("The conversation goes on."));
@@ -269,7 +269,7 @@ on={approve="done",cancel="done"}
     b.editor.insert("1 файл и токены тоже");
     b.on_enter().unwrap();
     settle(&mut b);
-    let saved = kleene_core::flows::waiting(&runs_dir);
+    let saved = runs.waiting();
     assert_eq!(saved[0].reports["clarify"], "1 файл и токены тоже");
     assert_eq!(b.waits[0].state, "confirm");
     b.editor.insert("what?");
@@ -279,7 +279,7 @@ on={approve="done",cancel="done"}
     b.on_enter().unwrap();
     settle(&mut b);
     assert!(b.waits.is_empty());
-    assert!(kleene_core::flows::waiting(&runs_dir).is_empty());
+    assert!(runs.waiting().is_empty());
 }
 
 #[test]
@@ -368,7 +368,7 @@ fn app(root: &std::path::Path) -> App {
         budget: kleene_core::budget::Budget::default(),
         settings_files: Vec::new(),
         instructions: Vec::new(),
-        sessions_dir: Some(root.join("sessions")),
+        sessions: Some(kleene_core::sessions::Kept::new(root.join("sessions"))),
         sandbox: None,
         search: None,
         servers: Vec::new(),

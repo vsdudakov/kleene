@@ -237,7 +237,7 @@ pub fn setup(choices: &Choices) -> kleene_core::chat::Setup {
             &root,
             Some(&config_dir().join("AGENTS.md")),
         ),
-        sessions_dir: Some(kleene_core::memory::project_dir(&memory_base(), &root).join("sessions")),
+        sessions: Some(kleene_core::sessions::Kept::of_project(&memory_base(), &root)),
         sandbox: sandbox(
             setting(&person_files(&root), "sandbox").as_ref(),
             choices,
@@ -654,7 +654,7 @@ pub fn migrate_kept(root: &Path) -> Vec<String> {
         return Vec::new();
     }
     let dirs = kleene_core::memory::MemoryDirs::new(&memory_base(), root);
-    let sessions = kleene_core::memory::project_dir(&memory_base(), root).join("sessions");
+    let sessions = kleene_core::sessions::Kept::of_project(&memory_base(), root).dir().to_path_buf();
     let mut old = vec![(root.join(".kleene/memory"), dirs.project), (root.join(".kleene/sessions"), sessions)];
     if let Some(home) = kleene_core::home() {
         old.push((PathBuf::from(home).join(".config/kleene/memory"), dirs.global));

@@ -108,8 +108,6 @@ impl WaitingFlow {
 
 #[allow(clippy::struct_excessive_bools)]
 pub struct App {
-    sessions_dir: Option<std::path::PathBuf>,
-    flow_dirs: Vec<std::path::PathBuf>,
     waits: Vec<WaitingFlow>,
     flow_focus: Option<usize>,
     main_turns: Vec<Option<Busy>>,
@@ -221,7 +219,6 @@ impl App {
             .map(|a| (a.name, a.description))
             .collect();
         let flows = kleene_core::flows::load(&setup.flow_dirs).0;
-        let flow_dirs = setup.flow_dirs.clone();
         let flows = flows.into_iter().map(|f| (f.name, f.description)).collect();
         // (A skill the person may type is a command, and wins over a command of the same name, as in Claude Code.)
         let mut custom: Vec<crate::commands::CustomCommand> =
@@ -241,8 +238,6 @@ impl App {
             }
         }
         App {
-            sessions_dir: setup.sessions_dir.clone(),
-            flow_dirs,
             waits: Vec::new(),
             flow_focus: None,
             main_turns: Vec::new(),
