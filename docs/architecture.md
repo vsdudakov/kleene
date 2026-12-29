@@ -153,6 +153,11 @@ flow's long report) is known to `sessions.rs` alone (`sessions::Kept`, which a c
 files of the waiting runs are read and written by `flows/runs.rs`. A frontend reads none of them: the core tells
 it what is kept (`Event::Kept`, `Event::FlowsWaiting`).
 
+The settings files are read in one place, `settings_files.rs` (each file's JSON, and a setting with a later
+file's over an earlier one's): the rules, the hooks, the MCP servers, the program's own settings
+(`crates/kleene/src/settings.rs`, with the person's trust, keys, voice files and old folders in `settings/`) and
+the artist's tools take theirs from it.
+
 `KLEENE_CONFIG_DIR` names another folder in place of `~/.config/kleene`. Two kleene on one computer share
 nothing but what the person keeps.
 

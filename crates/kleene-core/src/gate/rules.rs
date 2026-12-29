@@ -162,9 +162,7 @@ impl Rules {
     /// The rules of every settings file that exists, merged.
     pub fn load(files: &[PathBuf]) -> Rules {
         let mut rules = Rules { save_to: files.last().cloned(), ..Rules::default() };
-        for file in files {
-            let Ok(text) = fs::read_to_string(file) else { continue };
-            let Ok(value) = serde_json::from_str::<Value>(&text) else { continue };
+        for (file, value) in crate::settings_files::values(files) {
             let list = |key: &str| -> Vec<Rule> {
                 value["permissions"][key]
                     .as_array()
@@ -176,7 +174,7 @@ impl Rules {
             };
             rules.allow.extend(list("allow"));
             rules.deny.extend(list("deny"));
-            rules.files.push(file.clone());
+            rules.files.push(file);
         }
         rules
     }

@@ -17,7 +17,6 @@ use crate::frontend::Frontend;
 use crate::interrupt::Interrupt;
 use crate::process::{self, Output};
 use serde_json::Value;
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -38,10 +37,7 @@ pub struct Hooks {
 impl Hooks {
     pub fn load(files: &[PathBuf]) -> Hooks {
         let mut hooks = Hooks::default();
-        for file in files {
-            let Some(value) = fs::read_to_string(file).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()) else {
-                continue;
-            };
+        for (_, value) in crate::settings_files::values(files) {
             let list = |key: &str| -> Vec<String> {
                 value["hooks"][key]
                     .as_array()
@@ -117,7 +113,7 @@ mod tests {
     fn hooks_load_and_a_failing_one_blocks() {
         let tmp = tempfile::tempdir().unwrap();
         let file = tmp.path().join("settings.json");
-        fs::write(&file, r#"{"hooks": {"before_tool": ["test \"$KLEENE_TOOL\" != Shell || { echo no shell; exit 1; }"], "after_edit": ["echo formatted $KLEENE_FILE"]}}"#).unwrap();
+        std::fs::write(&file, r#"{"hooks": {"before_tool": ["test \"$KLEENE_TOOL\" != Shell || { echo no shell; exit 1; }"], "after_edit": ["echo formatted $KLEENE_FILE"]}}"#).unwrap();
         let hooks = Hooks::load(&[file]);
         assert_eq!(hooks.before_tool.len(), 1);
         let quiet = Interrupt::default();

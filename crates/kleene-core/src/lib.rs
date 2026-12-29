@@ -53,6 +53,7 @@ pub mod proof;
 pub mod sandbox;
 pub mod session;
 pub mod sessions;
+pub mod settings_files;
 pub mod skills;
 pub mod subagents;
 pub mod tools;
