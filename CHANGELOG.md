@@ -2,6 +2,20 @@
 
 What changed for someone who uses kleene. Versions follow [semantic versioning](https://semver.org/).
 
+## 1.0.50
+
+- **A long command is no longer cut off after five minutes with Claude Code as the model.** A build, a test suite or an agent waited for longer than 300 seconds came back to the model as a failed call, and it ran the work again or asked about it step by step. The call now waits as long as the work takes.
+- **Long conversations keep more with Claude Code, Codex and Cursor's agent.** Their context is 200,000 tokens and older messages are summarized at 150,000, where it was 120,000 and 60,000; a file is read up to 2,000 lines at once, not 120. A local model keeps the limits it had. `--context-tokens`, `compact_after_tokens` and `tool_output` still set your own.
+- **A command's output keeps its end.** A long output is shown by its beginning and its end, with how the command exited, and the whole is kept in a file the result names. Before, only the beginning was shown and the exit status was lost.
+- **The agent can start a command in the background itself**: a server, a watcher, a build of more than ten minutes. It has no time limit, and its end is waited for in one call. A command that timed out says how long it had and how to give it longer.
+- **A check asked again is run again.** The same call made a third time was refused; now only when it was quick and said the same each time, so watching a build or a pull request's checks is not stopped.
+- **The task list is reminded of less often**: after 12 replies with the list untouched, not after every 5 calls, and without a reply spent on the list alone.
+- **A flow's command state may run long**, up to a day: `run = "gh pr checks --watch"` waits for the checks by itself. It was stopped after a minute and the run waited for you to say `again`.
+- **A flow sees the files you have not added to Git yet.** A new file (a specification, a new source file) is copied into the flow's checkout with your other uncommitted changes; a checkout a run left unchanged is removed however the run ended.
+- **`sort --o=out` and `file --co` are asked about**: they write a file and no longer pass as read-only.
+- **An MCP server that stopped is started again before the next call**, not after one call that failed.
+- **What the model said before you stopped it stays in the conversation** with Claude Code, Codex and Cursor's agent as the model.
+
 ## 1.0.49
 
 - **`/update` starts the new kleene by itself**, in the same chat. Before, the new version was installed and the old one ran on until you quit. When something is still at work it is left to finish: quit and start kleene again.
