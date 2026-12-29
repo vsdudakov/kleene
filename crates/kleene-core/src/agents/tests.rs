@@ -29,8 +29,15 @@ fn each_agent_gets_a_worktree_of_its_own() {
     git(&["add", "tracked.txt"]);
     git(&["commit", "-qm", "base"]);
     std::fs::write(root.join("tracked.txt"), "local edit").unwrap();
+    std::fs::create_dir_all(root.join("docs")).unwrap();
+    std::fs::write(root.join("docs/spec.md"), "new, not added").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("spec.md", root.join("docs/latest.md")).unwrap();
     let flow = Worktree::flow(root, "test-run", None).unwrap().unwrap();
     assert_eq!(std::fs::read_to_string(flow.path.join("tracked.txt")).unwrap(), "local edit");
+    assert_eq!(std::fs::read_to_string(flow.path.join("docs/spec.md")).unwrap(), "new, not added");
+    #[cfg(unix)]
+    assert_eq!(std::fs::read_link(flow.path.join("docs/latest.md")).unwrap(), std::path::Path::new("spec.md"));
     std::fs::write(flow.path.join("tracked.txt"), "agent fix").unwrap();
     let resumed = Worktree::flow(root, "test-run", Some(&flow.base)).unwrap().unwrap();
     assert_eq!(std::fs::read_to_string(resumed.path.join("tracked.txt")).unwrap(), "agent fix");

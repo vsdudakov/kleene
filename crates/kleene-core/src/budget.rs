@@ -44,6 +44,21 @@ impl Default for Budget {
 }
 
 impl Budget {
+    /// The limits with a model of a large context, where the person set none: an agent's program (Claude Code, Codex,
+    /// Cursor's agent), whose model takes 200,000 tokens and more. (With the usual ones, made for a local model, such
+    /// a conversation was summarized at about 45,000 tokens of its model's 200,000, which also began the agent's
+    /// program anew; a file took a `read` for every 120 lines.)
+    pub fn roomy() -> Budget {
+        Budget {
+            context_tokens: 200_000,
+            compact_after_tokens: 150_000,
+            result_lines: 2_000,
+            result_chars: 60_000,
+            shell_chars: Some(30_000),
+            ..Budget::default()
+        }
+    }
+
     /// What the prompt of one request may hold.
     pub fn prompt_tokens(&self) -> usize {
         self.context_tokens.saturating_sub(self.answer_tokens)
@@ -55,8 +70,8 @@ impl Budget {
     }
 
     /// The result of `tool` as the model is shown it: an MCP server's tool's (`server__tool`) cut to
-    /// [`Budget::mcp_chars`]; the shell's, when [`Budget::shell_chars`] is set, as the shell bounded it; any other
-    /// cut to the result limits.
+    /// [`Budget::mcp_chars`]; the shell's as the shell bounded it, its beginning and its end; any other cut to the
+    /// result limits.
     pub fn result(&self, tool: &str, text: &str) -> String {
         match self.mcp_chars {
             Some(most) if tool.split_once("__").is_some_and(|(server, _)| !server.is_empty()) => {
@@ -70,7 +85,9 @@ impl Budget {
                      query, a page)"
                 )
             }
-            _ if tool == "shell" && self.shell_chars.is_some() => text.to_string(),
+            // (Cut as any result, to its beginning, a command's output lost its end: the failure, and how it exited.)
+            _ if tool == "shell" => text.to_string(),
+            _ if tool == "read" => self.clip(text, "`start` and `count`"),
             _ => self.clip(text, "a narrower call"),
         }
     }
@@ -124,11 +141,13 @@ mod tests {
         let long = (1..=300).map(|n| n.to_string()).collect::<Vec<_>>().join("\n");
         let usual = Budget::default();
         let clipped = usual.clip(&long, "a narrower call");
-        for tool in ["read", "shell", "tracker__search"] {
+        for tool in ["grep", "tracker__search"] {
             assert_eq!(usual.result(tool, &long), clipped, "unset: {tool} as before");
         }
+        assert!(usual.result("read", &long).ends_with("… 180 more lines, narrow with `start` and `count`"));
+        assert_eq!(usual.result("shell", &long), long, "the shell bounds its own output");
         let bounded = Budget { shell_chars: Some(50), mcp_chars: Some(100), ..Budget::default() };
-        assert_eq!(bounded.result("read", &long), clipped);
+        assert_eq!(bounded.result("grep", &long), clipped);
         assert_eq!(bounded.result("shell", &long), long, "the shell bounds its own output");
         let cut = bounded.result("tracker__search", &long);
         assert!(cut.starts_with(&long[..100]), "{cut}");

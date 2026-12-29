@@ -88,9 +88,11 @@ impl Connection {
         Ok(connection)
     }
 
-    /// Whether the connection was closed: the server stopped, or did not answer in time.
-    pub fn is_closed(&self) -> bool {
-        self.closed
+    /// Whether the connection is of no use any more: it was closed (the server did not answer in time, or broke
+    /// off), or the server's process has ended since its last call. (Seen only at the next request, a server that
+    /// died between two calls cost a call that failed before the one after started it anew.)
+    pub fn is_closed(&mut self) -> bool {
+        self.closed || self.child.as_mut().is_some_and(|(child, _)| !matches!(child.try_wait(), Ok(None)))
     }
 
     /// Sends a request and waits for its answer, handing what the server sends meanwhile to `handler`.

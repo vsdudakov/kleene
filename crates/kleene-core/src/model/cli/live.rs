@@ -364,8 +364,9 @@ impl CliModel {
         let mut last_call = Instant::now();
         let mut heard = Instant::now();
         let ended = loop {
+            // (Stopped while it answered: what it said so far is the person's, who saw it come; its calls are not run.)
             if interrupt.is_raised() {
-                return Ok(Reply { interrupted: true, ..Reply::default() });
+                return Ok(Reply { interrupted: true, tool_calls: Vec::new(), finish: None, ..turn.reply() });
             }
             while let Ok(held) = session.calls.try_recv() {
                 (last_call, heard) = (Instant::now(), Instant::now());

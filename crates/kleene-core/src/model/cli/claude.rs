@@ -59,6 +59,9 @@ impl Agent for ClaudeCode {
     fn prepare(&self, cmd: &mut Command, _: &Path, _: u16) -> std::io::Result<()> {
         cmd.args(["--allowedTools", &format!("mcp__{SERVER}")]);
         cmd.env("MCP_TOOL_TIMEOUT", "86400000");
+        // (Its own limit on a call that says nothing, 300 s where none is set: 0 is none. A command of six minutes
+        // came back to its model as a call that failed.)
+        cmd.env("CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT", "0");
         Ok(())
     }
 

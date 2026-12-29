@@ -57,6 +57,8 @@ pub struct Setup {
     pub effort: Effort,
     pub mode: Mode,
     pub budget: Budget,
+    /// The limits with a model of a large context (an agent's program), where they are others ([`Budget::roomy`]).
+    pub roomy: Option<Budget>,
     /// The person's settings files, theirs first, then the project's: permission rules, hooks, MCP servers, model
     /// profiles. "Always" writes to the last.
     pub settings_files: Vec<PathBuf>,
@@ -87,6 +89,13 @@ pub struct Setup {
     pub max_turns: Option<u32>,
     /// The most dollars the chat's model calls may cost, by what they say they cost; `None`: no budget.
     pub max_budget_usd: Option<f64>,
+}
+
+impl Setup {
+    /// The limits of a request to `model`: those of a large context for an agent's program, where there are such.
+    pub fn budget_of(&self, model: &str) -> Budget {
+        self.roomy.filter(|_| model::cli::parse(model).is_some()).unwrap_or(self.budget)
+    }
 }
 
 pub struct Chat {
@@ -323,6 +332,7 @@ impl Chat {
         }
         let (model, max_tokens, replay) = open_model(&self.setup, true);
         (self.agent.model, self.agent.max_tokens, self.agent.replay_reasoning) = (model, max_tokens, replay);
+        self.agent.place.budget = self.setup.budget_of(&self.setup.model);
         // (The search of a model's program is there with such a model, and gone with an endpoint's.)
         if self.setup.search == Some(tools::web::Search::Model) {
             let searches = model::cli::parse(&self.setup.model).is_some();
@@ -753,6 +763,7 @@ pub(crate) fn setup_for_tests(root: &std::path::Path, base_url: &str) -> Setup {
         effort: Effort::Medium,
         mode: Mode::Auto,
         budget: Budget::default(),
+        roomy: None,
         settings_files: Vec::new(),
         instructions: Vec::new(),
         sessions: None,

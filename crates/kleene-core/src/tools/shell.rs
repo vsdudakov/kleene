@@ -1,7 +1,7 @@
 //! `shell`: one command in the project's folder, with a timeout and the interrupt.
 
 use super::{Effect, Outcome, Place, Spec, Tool, View, object, text};
-use crate::background::{Background, Waiting};
+use crate::background::{Background, GO_ON, Waiting};
 use crate::events::Event;
 use crate::frontend::Frontend;
 use crate::process;
@@ -48,9 +48,18 @@ impl Tool for Shell {
             label: "Shell".into(),
             description:
                 "Run a shell command in the project's folder: git, a build, a test, a program. Not for files: \
-                          read one with `read`, change it with `edit`, create it with `write`. `timeout` is in seconds (at most 600)."
+                          read one with `read`, change it with `edit`, create it with `write`. `timeout` is in seconds (120 unless \
+                          given, at most 600): give what the command needs, a build or a test suite its minutes. A \
+                          process the command leaves running (`&`) is stopped when the command ends. With `background` \
+                          true the command is started and the call returns at once, with its number: for a server, a \
+                          watcher, or what takes more than ten minutes; it has no time limit, `agent_result` with the \
+                          number and `wait` true waits for its end and gives its output, `stop_agent` stops it."
                     .into(),
-            parameters: object(json!({"command": {"type": "string"}, "timeout": {"type": "integer"}}), &["command"]),
+            parameters: object(
+                json!({"command": {"type": "string"}, "timeout": {"type": "integer"},
+                       "background": {"type": "boolean"}}),
+                &["command"],
+            ),
             effect: Effect::Execute,
             subject: Some("command".into()),
         }
@@ -58,9 +67,9 @@ impl Tool for Shell {
 
     fn call(&mut self, args: &Value, place: &Place, frontend: &dyn Frontend) -> Outcome {
         let mut outcome = self.run(args, place, frontend);
-        if let Some(most) = place.budget.shell_chars {
-            outcome.for_model = kept(&outcome.for_model, most);
-        }
+        // (Where the person set no bound of its own, that of any result.)
+        let most = place.budget.shell_chars.unwrap_or(place.budget.result_chars);
+        outcome.for_model = kept(&outcome.for_model, most);
         outcome
     }
 
@@ -86,6 +95,25 @@ impl Shell {
         // (For `/rewind`: what the command changed is looked for when this is dropped, once the command has ended.)
         let watch = self.touched.before_command(command);
         let waiting = place.background.as_ref().map(Background::wait);
+        // (Asked for by the model: it goes there at once, as it goes when the person sends it.)
+        if args["background"].as_bool().unwrap_or(false) {
+            let Some(background) = &place.background else {
+                return Outcome::failed("Nothing runs in the background here: run it without `background`.");
+            };
+            return match process::start(cmd) {
+                Ok(running) => {
+                    let id = background.keep(&self.spec().title(args), running, watch, true);
+                    Outcome::done(
+                        format!(
+                            "It runs in the background, with no time limit, as number {id} (`stop_agent` stops it). \
+                             {GO_ON}"
+                        ),
+                        View::Summary(format!("Runs in the background as {id} — ↓ to see it")),
+                    )
+                }
+                Err(e) => Outcome::failed(format!("Could not run it: {e}")),
+            };
+        }
         let ran = process::start(cmd).and_then(|mut running| {
             // (Asked at every look at the process: what it has printed since is told on the way.)
             let news = running.news();
@@ -122,6 +150,14 @@ impl Shell {
             "exit code 141: a command wrote into a pipe whose reader had stopped, as `head` does; a command joined \
              to it with `&&` did not run"
                 .to_string()
+        } else if out.ended == process::Ended::TimedOut {
+            // (Told only "timed out", a model ran the same suite again at the same two minutes.)
+            format!(
+                "timed out: stopped after its {} s, with what it printed until then above. A command that needs longer \
+                 takes a larger `timeout` (at most {}), or `background` true",
+                timeout.as_secs(),
+                LONGEST.as_secs()
+            )
         } else {
             out.status()
         };
@@ -293,6 +329,52 @@ mod tests {
     }
 
     #[test]
+    fn a_command_the_model_sends_to_the_background_returns_at_once_and_its_end_is_taken_by_its_number() {
+        let tmp = tempfile::tempdir().unwrap();
+        let agents = crate::agents::tests::agents_with(
+            std::sync::Arc::new(crate::agents::tests::Echo),
+            std::sync::Arc::new(Told::default()),
+        );
+        let mut place = Place {
+            root: tmp.path().into(),
+            interrupt: Interrupt::default(),
+            budget: Budget::default(),
+            model: String::new(),
+            effort: crate::model::Effort::Medium,
+            request: String::new(),
+            background: None,
+        };
+        let args = json!({"command": "sleep 1; echo watched", "background": true});
+        let nowhere = Shell::default().call(&args, &place, &Told::default());
+        assert!(!nowhere.ok && nowhere.for_model.contains("without `background`"), "{}", nowhere.for_model);
+        place.background = Some(Background::new(agents.clone(), 0));
+        let started = std::time::Instant::now();
+        let sent = Shell::default().call(&args, &place, &Told::default());
+        assert!(started.elapsed() < Duration::from_millis(900), "{:?}", started.elapsed());
+        assert!(sent.ok && sent.for_model.contains("as number 1"), "{}", sent.for_model);
+        let ended = agents.result(1, true, Duration::from_secs(20), &|| false).unwrap().unwrap();
+        assert!(ended.answer.starts_with("watched\n(exit code 0)"), "{}", ended.answer);
+    }
+
+    #[test]
+    fn a_command_that_timed_out_says_how_long_it_had_and_how_to_give_it_longer() {
+        let tmp = tempfile::tempdir().unwrap();
+        let place = Place {
+            root: tmp.path().into(),
+            interrupt: Interrupt::default(),
+            budget: Budget::default(),
+            model: String::new(),
+            effort: crate::model::Effort::Medium,
+            request: String::new(),
+            background: None,
+        };
+        let out =
+            Shell::default().call(&json!({"command": "echo begun; sleep 20", "timeout": 1}), &place, &Told::default());
+        assert!(!out.ok && out.for_model.starts_with("begun\n(timed out: stopped after its 1 s"), "{}", out.for_model);
+        assert!(out.for_model.contains("larger `timeout` (at most 600), or `background` true"), "{}", out.for_model);
+    }
+
+    #[test]
     fn a_longer_output_than_the_bound_is_kept_whole_in_a_file_it_names() {
         let tmp = tempfile::tempdir().unwrap();
         let place = |shell_chars| Place {
@@ -307,8 +389,11 @@ mod tests {
         let run = |shell_chars| {
             Shell::default().call(&json!({"command": "seq 1 1000"}), &place(shell_chars), &Told::default()).for_model
         };
-        let whole = run(None);
-        assert!(whole.starts_with("1\n2\n") && whole.ends_with("1000\n(exit code 0)"), "unset: as it was");
+        let whole = run(Some(100_000));
+        assert!(whole.starts_with("1\n2\n") && whole.ends_with("1000\n(exit code 0)"));
+        let unset = Shell::default().call(&json!({"command": "seq 1 5000"}), &place(None), &Told::default()).for_model;
+        assert!(unset.starts_with("1\n2\n") && unset.ends_with("5000\n(exit code 0)"), "unset: any result's bound");
+        assert!(unset.contains("characters left out here") && unset.len() < 8_400, "{}", unset.len());
         let short = run(Some(200));
         assert!(short.starts_with("1\n2\n") && short.ends_with("1000\n(exit code 0)"), "{short}");
         assert!(short.contains("characters left out here"), "{short}");

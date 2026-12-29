@@ -18,7 +18,7 @@
 //! A reply cut off at the token limit ends nothing: the model is told so and goes on from where it stopped.
 //!
 //! Two safety limits only stop; they never send the work anywhere else:
-//! - the same call made again and again is not run again: the model is told so;
+//! - the same call made again and again, quickly and to the same result, is not run again: the model is told so;
 //! - after [`MOST_CUTS`] replies cut off one after another the turn says that the answer is not whole.
 
 use crate::background::Background;
@@ -38,8 +38,10 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-/// One call made this many times running is not run again.
+/// One call made this many times running, quickly and with the same result, is not run again.
 const SAME_CALL: usize = 3;
+/// A call that took this long waited for something: made again, it is no going round.
+const WAITED: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 10 });
 /// This many replies cut off at the token limit, one after another, and the model is not asked to go on again.
 const MOST_CUTS: u32 = 4;
 /// What the model is told of its reply that was cut off: in its words, before it said any, and inside a call.
@@ -63,11 +65,14 @@ const MEANWHILE: &str = "(This came while you worked. Your next reply begins wit
 /// What it is told, once, when it went on without a word to the person.
 const UNANSWERED: &str = "(The person's message before these calls has no answer yet. Begin your next reply with it: say \
                           in words what you will do about it, then go on.)";
-/// The calls made with items of the task list still open and the list not touched, after which the model is reminded.
-const LIST_STALE: u32 = 5;
+/// The replies of calls made with items of the task list still open and the list not touched, after which the model
+/// is reminded. (Counted in calls, five of them, a reply of five reads was reminded at once, and a long piece of
+/// work paid a reply for the list alone at every fifth call.)
+const LIST_STALE: u32 = 12;
 /// What it is told then: the person watches the list, and saw nothing marked done through a whole request.
 const STALE_LIST: &str = "(Your task list has not changed for a while, and the person reads your progress from it. Mark \
-                          what is done with `todo`, then go on.)";
+                          what is done with `todo` in your next reply, beside the call your work needs next: no reply \
+                          for the list alone.)";
 /// How long to wait before asking again after the connection to the model dropped.
 const RETRIES: [Duration; 3] = [Duration::from_secs(2), Duration::from_secs(10), Duration::from_secs(30)];
 /// A progress event every this many streamed tokens.
@@ -268,7 +273,7 @@ impl Agent {
                 continue;
             }
             turn.stumbled = false;
-            let mut message_first = false;
+            let (mut message_first, mut kept) = (false, false);
             let mut ready: std::collections::BTreeMap<usize, crate::tools::Outcome> = std::collections::BTreeMap::new();
             for (i, call) in reply.tool_calls.iter().enumerate() {
                 // (Written while the reply came, or while the call before this one ran: no call is begun before it
@@ -299,16 +304,16 @@ impl Agent {
                 } else {
                     self.call(&call.name, &call.args(), &mut gate, frontend, turn, ready.remove(&i))
                 };
-                turn.listed = match call.name.as_str() {
-                    "todo" => call.args()["items"]
-                        .as_array()
-                        .is_some_and(|i| i.iter().any(|i| i["done"] != true))
-                        .then_some(0),
-                    _ => turn.listed.map(|calls| calls + 1),
-                };
+                if call.name == "todo" {
+                    let open = call.args()["items"].as_array().is_some_and(|i| i.iter().any(|i| i["done"] != true));
+                    (turn.listed, kept) = (open.then_some(0), true);
+                }
                 conversation.push_tool(&call.id, &content);
             }
-            if turn.listed.is_some_and(|calls| calls >= LIST_STALE) {
+            if !kept {
+                turn.listed = turn.listed.map(|replies| replies + 1);
+            }
+            if turn.listed.is_some_and(|replies| replies >= LIST_STALE) {
                 turn.listed = Some(0);
                 conversation.push_user(STALE_LIST);
             }
@@ -534,25 +539,35 @@ impl Agent {
     ) -> String {
         let title = self.tools.title(name, args);
         let key = format!("{name} {args}");
-        turn.recent.push(key.clone());
-        if turn.recent.len() > SAME_CALL {
-            turn.recent.remove(0);
-        }
-        if turn.recent.len() == SAME_CALL && turn.recent.iter().all(|k| *k == key) {
+        // (Made again with the same result, quickly: the model goes round. A call that took its time waited for
+        // something, and one whose result changed saw it change: a build watched, a check asked again.)
+        let same = turn
+            .recent
+            .iter()
+            .rev()
+            .take_while(|(k, said, quick)| *k == key && *quick && *said == turn.recent.last().map_or(0, |l| l.1))
+            .count();
+        if same >= SAME_CALL - 1 {
             turn.trouble.refused_again(&title);
-            return "Not run: you made this very call several times running, and its result is above. \
-                    Do something else, or answer."
+            return "Not run: you made this very call several times running, quickly, and it said the same each \
+                    time: its result is above. Do something else, or answer; to wait for something, wait in the call \
+                    itself (`sleep`, a command that watches)."
                 .into();
         }
         let waits = self.place.background.is_some() && self.tools.waits(name, args);
         frontend.emit(Event::ToolStarted { title: title.clone(), waits });
         (self.place.model, self.place.effort) = (self.model.name().to_string(), self.effort_at(turn, true));
+        let began = Instant::now();
         let outcome = match ready {
             Some(outcome) => outcome,
             None => self.tools.call(name, args, gate, &self.place, frontend),
         };
         turn.stats.tool_calls += 1;
         turn.stumbled |= !outcome.ok;
+        turn.recent.push((key, said_of(&outcome.for_model), began.elapsed() < WAITED));
+        if turn.recent.len() > SAME_CALL {
+            turn.recent.remove(0);
+        }
         // (A command the person stopped did not fail.)
         if !self.place.interrupt.is_raised() {
             turn.trouble.saw(name, args, &outcome);
@@ -612,8 +627,8 @@ struct Turn {
     stats: Stats,
     /// Files changed by the file tools.
     changed: Vec<String>,
-    /// The last calls, to see one made again and again.
-    recent: Vec<String>,
+    /// The last calls, to see one made again and again: each with what it said, and whether it was quick.
+    recent: Vec<(String, u64, bool)>,
     /// A call of the last step failed: the next step is thought through (`auto`).
     stumbled: bool,
     /// Whether the model fails at the work, for the choice of the next turn's.
@@ -627,7 +642,7 @@ struct Turn {
     written: u32,
     /// Replies cut off one after another.
     cuts: u32,
-    /// The calls made since the task list, with items still open, was last kept; none without such a list.
+    /// The replies of calls since the task list, with items still open, was last kept; none without such a list.
     listed: Option<u32>,
 }
 
@@ -664,6 +679,13 @@ impl Turn {
             frontend.emit(Event::Answer { text: self.answer.clone() });
         }
     }
+}
+
+/// What a call said, as a number: to see the same said again.
+fn said_of(result: &str) -> u64 {
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    std::hash::Hash::hash(result, &mut hash);
+    std::hash::Hasher::finish(&hash)
 }
 
 /// How a turn ends whose model was cut off again and again.

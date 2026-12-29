@@ -15,6 +15,13 @@ use std::time::Duration;
 
 const TAKEN: &str = "Taken by the harness, which runs it and gives you its result in your next call. Stop now.";
 const MOST_BODY: usize = 8 << 20;
+/// How often the answer to a held call says that it is still to come. (An agent gives up on a call that says
+/// nothing for a while of its own, whatever time it gives a tool: Claude Code 2.1.358 after 300 s, "sent no response
+/// or progress for 300s; aborting", and a command of six minutes, or an agent waited for, came back to its model as
+/// a failed call, to be made again or asked about in steps.)
+const BEAT: Duration = if cfg!(test) { Duration::from_millis(50) } else { Duration::from_secs(20) };
+/// What is written between two events of a streamed answer, to say so: a comment, which its reader passes over.
+const STILL: &str = ": the harness is still at work on it\n\n";
 
 /// The address of the stub MCP server on `port`.
 pub fn url(port: u16) -> String {
@@ -123,7 +130,7 @@ fn connection(stream: TcpStream, tools: &[Value], closed: &AtomicBool, calls: Op
             break;
         }
         let method = line.split(' ').next().unwrap_or_default().to_string();
-        let mut length = 0usize;
+        let (mut length, mut streams) = (0usize, false);
         loop {
             line.clear();
             if reader.read_line(&mut line)? == 0 {
@@ -133,10 +140,11 @@ fn connection(stream: TcpStream, tools: &[Value], closed: &AtomicBool, calls: Op
             if header.is_empty() {
                 break;
             }
-            if let Some((name, value)) = header.split_once(':')
-                && name.eq_ignore_ascii_case("content-length")
-            {
+            let Some((name, value)) = header.split_once(':') else { continue };
+            if name.eq_ignore_ascii_case("content-length") {
                 length = value.trim().parse().unwrap_or(0);
+            } else if name.eq_ignore_ascii_case("accept") {
+                streams = value.to_ascii_lowercase().contains("text/event-stream");
             }
         }
         if length > MOST_BODY {
@@ -147,7 +155,30 @@ fn connection(stream: TcpStream, tools: &[Value], closed: &AtomicBool, calls: Op
         reader.read_exact(&mut body)?;
         match method.as_str() {
             "POST" => match serde_json::from_slice::<Value>(&body) {
-                Ok(message) => match answer(&message, tools, calls) {
+                // (A held call's answer may be minutes away: it is begun at once and kept alive until it comes.)
+                Ok(message) if streams && calls.is_some() && held(&message) => {
+                    write!(out, "HTTP/1.1 200 OK\r\n{STREAM}\r\n")?;
+                    out.flush()?;
+                    // (Progress, where the agent asked for it by a token: what it counts as the call being alive.)
+                    let token = &message["params"]["_meta"]["progressToken"];
+                    let mut beats = 0u64;
+                    let mut beat = || {
+                        beats += 1;
+                        let progress = json!({"jsonrpc": "2.0", "method": "notifications/progress",
+                            "params": {"progressToken": token, "progress": beats}});
+                        let said = if token.is_null() {
+                            STILL.into()
+                        } else {
+                            format!("event: message\ndata: {progress}\n\n")
+                        };
+                        chunk(&mut out, &said).is_ok()
+                    };
+                    let result = answer(&message, tools, calls, &mut beat).unwrap_or_default();
+                    chunk(&mut out, &format!("event: message\ndata: {result}\n\n"))?;
+                    out.write_all(b"0\r\n\r\n")?;
+                    out.flush()?;
+                }
+                Ok(message) => match answer(&message, tools, calls, &mut || true) {
                     Some(result) => respond(&mut out, "200 OK", Some(&result.to_string()))?,
                     None => respond(&mut out, "202 Accepted", None)?,
                 },
@@ -174,8 +205,27 @@ fn respond(out: &mut TcpStream, status: &str, body: Option<&str>) -> std::io::Re
     out.flush()
 }
 
-/// The answer to one JSON-RPC message; none to a notification.
-fn answer(message: &Value, tools: &[Value], calls: Option<&Calls>) -> Option<Value> {
+/// The headers of an answer that comes as a stream of events, in chunks, on a connection that is kept.
+const STREAM: &str = "Content-Type: text/event-stream\r\nCache-Control: no-cache\r\nTransfer-Encoding: chunked\r\n";
+
+/// Whether `message` is a call of a tool, whose answer a session holds until the harness gives it.
+fn held(message: &Value) -> bool {
+    message["method"] == "tools/call" && message.get("id").is_some()
+}
+
+/// Writes `text` as one chunk of a streamed answer.
+///
+/// # Errors
+///
+/// When the connection cannot be written: the agent reads it no more.
+fn chunk(out: &mut TcpStream, text: &str) -> std::io::Result<()> {
+    write!(out, "{:x}\r\n{text}\r\n", text.len())?;
+    out.flush()
+}
+
+/// The answer to one JSON-RPC message; none to a notification. While a held call's result is waited for, `beat`
+/// is asked every [`BEAT`] to say so to the agent: false when the agent reads it no more.
+fn answer(message: &Value, tools: &[Value], calls: Option<&Calls>, beat: &mut dyn FnMut() -> bool) -> Option<Value> {
     let id = message.get("id")?.clone();
     let result = match message["method"].as_str().unwrap_or_default() {
         "tools/call" if let Some((calls, patience, pictures)) = calls => {
@@ -189,17 +239,28 @@ fn answer(message: &Value, tools: &[Value], calls: Option<&Calls>) -> Option<Val
                 expired: Arc::clone(&expired),
             };
             // (A session the harness let go of answers nothing more: the call was not run.)
-            let text = match (calls.send(held).is_ok(), patience) {
-                (false, _) => Err("Not run: the harness ended the session."),
-                (true, None) => result.recv().map_err(|_| "Not run: the harness ended the session."),
-                (true, Some(patience)) => match result.recv_timeout(*patience) {
-                    Ok(text) => Ok(text),
-                    Err(mpsc::RecvTimeoutError::Timeout) => {
-                        expired.store(true, Ordering::Relaxed);
-                        Ok(LATER.into())
+            let gone = "Not run: the harness ended the session.";
+            let started = std::time::Instant::now();
+            let text = if calls.send(held).is_err() {
+                Err(gone)
+            } else {
+                loop {
+                    let left = patience.map(|patience| patience.saturating_sub(started.elapsed()));
+                    match result.recv_timeout(left.map_or(BEAT, |left| left.min(BEAT))) {
+                        Ok(text) => break Ok(text),
+                        Err(mpsc::RecvTimeoutError::Disconnected) => break Err(gone),
+                        Err(mpsc::RecvTimeoutError::Timeout) if left.is_some_and(|left| left <= BEAT) => {
+                            expired.store(true, Ordering::Relaxed);
+                            break Ok(LATER.into());
+                        }
+                        // (An agent that reads the answer no more waits for no result: its session is let go.)
+                        Err(mpsc::RecvTimeoutError::Timeout) if !beat() => {
+                            expired.store(true, Ordering::Relaxed);
+                            break Err(gone);
+                        }
+                        Err(mpsc::RecvTimeoutError::Timeout) => {}
                     }
-                    Err(mpsc::RecvTimeoutError::Disconnected) => Err("Not run: the harness ended the session."),
-                },
+                }
             };
             let failed = text.is_err();
             let text = text.unwrap_or_else(String::from);
@@ -285,6 +346,74 @@ mod tests {
         drop(calls);
         let gone = post(port, r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"read"}}"#);
         assert!(gone.contains("Not run") && gone.contains(r#""isError":true"#), "{gone}");
+    }
+
+    /// As an agent's client asks: it takes the answer as a stream of events too.
+    fn post_streaming(port: u16, body: &str) -> TcpStream {
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        write!(
+            stream,
+            "POST /mcp HTTP/1.1\r\nHost: x\r\nAccept: application/json, text/event-stream\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+        stream
+    }
+
+    #[test]
+    fn a_held_call_s_answer_begins_at_once_and_says_it_is_still_to_come_until_it_comes() {
+        let tools = vec![json!({"name": "shell", "inputSchema": {"type": "object"}})];
+        let (stub, calls) = serve_held(tools, None, false).unwrap();
+        let call = r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"shell"}}"#;
+        let mut stream = post_streaming(stub.port(), call);
+        stream.shutdown(Shutdown::Write).unwrap();
+        let held = calls.recv_timeout(Duration::from_secs(5)).unwrap();
+        std::thread::sleep(BEAT * 4);
+        held.answer("built".into());
+        let mut said = String::new();
+        stream.read_to_string(&mut said).unwrap();
+        assert!(said.starts_with("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream"), "{said}");
+        let (waited, answered) = said.split_once("event: message\ndata: ").expect(&said);
+        assert!(waited.matches(STILL).count() >= 2, "{said}");
+        let answer: Value = serde_json::from_str(answered.lines().next().unwrap()).unwrap();
+        assert_eq!((&answer["id"], &answer["result"]["content"][0]["text"]), (&json!(2), &json!("built")));
+        assert!(said.ends_with("\n\n\r\n0\r\n\r\n"), "{said:?}");
+        // (An agent that asked for progress is told it, under its token.)
+        let asked = r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"shell","_meta":{"progressToken":"t7"}}}"#;
+        let mut stream = post_streaming(stub.port(), asked);
+        stream.shutdown(Shutdown::Write).unwrap();
+        let held = calls.recv_timeout(Duration::from_secs(5)).unwrap();
+        std::thread::sleep(BEAT * 3);
+        held.answer("built".into());
+        said.clear();
+        stream.read_to_string(&mut said).unwrap();
+        assert!(
+            said.contains(r#""method":"notifications/progress","params":{"progress":1,"progressToken":"t7"}"#),
+            "{said}"
+        );
+        assert!(said.contains(r#""id":4"#) && !said.contains(STILL), "{said}");
+        // (What is not a held call is answered as before, whole.)
+        let mut listed = post_streaming(stub.port(), r#"{"jsonrpc":"2.0","id":3,"method":"tools/list"}"#);
+        listed.shutdown(Shutdown::Write).unwrap();
+        said.clear();
+        listed.read_to_string(&mut said).unwrap();
+        assert!(said.contains("Content-Type: application/json") && said.contains(r#""name":"shell""#), "{said}");
+    }
+
+    #[test]
+    fn a_held_call_whose_agent_went_away_is_expired() {
+        let tools = vec![json!({"name": "shell", "inputSchema": {"type": "object"}})];
+        let (stub, calls) = serve_held(tools, None, false).unwrap();
+        let call = r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"shell"}}"#;
+        let stream = post_streaming(stub.port(), call);
+        let held = calls.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(!held.expired());
+        drop(stream);
+        let started = std::time::Instant::now();
+        while !held.expired() && started.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(BEAT);
+        }
+        assert!(held.expired());
     }
 
     #[test]

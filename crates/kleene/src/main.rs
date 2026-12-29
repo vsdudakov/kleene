@@ -114,8 +114,10 @@ struct Cli {
     )]
     effort: Effort,
     /// Context per request, in tokens
-    #[arg(long, global = true, default_value_t = 120_000, value_name = "N", help_heading = "Model")]
-    context_tokens: usize,
+    ///
+    /// Unset: 120,000, and 200,000 with Claude Code, Codex or Cursor's agent as the model.
+    #[arg(long, global = true, value_name = "N", help_heading = "Model")]
+    context_tokens: Option<usize>,
     /// Changes and commands go ahead without asking (the default)
     #[arg(long, global = true, conflicts_with_all = ["ask", "permission_mode"], help_heading = "Permissions")]
     auto: bool,

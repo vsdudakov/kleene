@@ -31,6 +31,7 @@ fn review(root: PathBuf) -> TurnResult {
         effort: Effort::Medium,
         mode: Mode::Auto,
         budget: Budget::default(),
+        roomy: Some(Budget::roomy()),
         instructions: Vec::new(),
         sessions: None,
         sandbox: None,

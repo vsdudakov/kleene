@@ -66,15 +66,36 @@ impl Hooks {
     }
 }
 
-/// Runs `commands` one after another; the first that fails ends it, with its output.
+/// Runs `commands` one after another, each for at most [`HOOK_TIMEOUT`]; the first that fails ends it, with its
+/// output.
+///
+/// # Errors
+///
+/// When a command cannot be run, fails or takes too long: which, and what it printed.
 pub fn run(commands: &[String], root: &Path, env: &[(&str, &str)], interrupt: &Interrupt) -> Result<String, String> {
+    run_for(commands, root, env, interrupt, HOOK_TIMEOUT)
+}
+
+/// The same, each command for at most `longest`: a flow's own command, which may watch what takes long (a build
+/// elsewhere, a pull request's checks).
+///
+/// # Errors
+///
+/// When a command cannot be run, fails or takes too long: which, and what it printed.
+pub fn run_for(
+    commands: &[String],
+    root: &Path,
+    env: &[(&str, &str)],
+    interrupt: &Interrupt,
+    longest: Duration,
+) -> Result<String, String> {
     let mut said = String::new();
     for command in commands {
         let mut cmd = process::shell(command, root);
         for (k, v) in env {
             cmd.env(k, v);
         }
-        let out: Output = process::run(cmd, HOOK_TIMEOUT, interrupt).map_err(|e| format!("hook `{command}`: {e}"))?;
+        let out: Output = process::run(cmd, longest, interrupt).map_err(|e| format!("hook `{command}`: {e}"))?;
         let text = out.text.trim().to_string();
         if !out.success() {
             return Err(format!("hook `{command}` ({}): {text}", out.status()));

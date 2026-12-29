@@ -278,14 +278,16 @@ pub(super) fn reads_only(words: &[String]) -> bool {
     }
     match program {
         // (`-o out`, `-oout` and `-uo out` all write `out`.)
-        // (`--compress-program` runs one.)
-        "sort" => {
-            !args.iter().any(|a| a.starts_with("--co") || a.starts_with('-') && !a.starts_with("--") && a.contains('o'))
-        }
+        // (`--compress-program` runs one. `--o=out` is `--output` cut as short as `sort` takes it.)
+        "sort" => !args.iter().any(|a| {
+            a.starts_with("--co")
+                || a.starts_with("--o")
+                || a.starts_with('-') && !a.starts_with("--") && a.contains('o')
+        }),
         // (`-C` writes a compiled magic file.)
-        "file" => !args
-            .iter()
-            .any(|a| a.starts_with("--comp") || a.starts_with('-') && !a.starts_with("--") && a.contains('C')),
+        "file" => {
+            !args.iter().any(|a| a.starts_with("--co") || a.starts_with('-') && !a.starts_with("--") && a.contains('C'))
+        }
         "git" => git_reads_only(args),
         "sed" => sed_reads_only(args),
         "cargo" => args.first().is_some_and(|a| CARGO_READERS.contains(&a.as_str())),
@@ -484,6 +486,8 @@ mod tests {
             "sort -oout a",
             "sort -uo out a",
             "sort --compress-program=sh a",
+            "sort --o=out a",
+            "file --co magic",
             "rg --pre rm x victim.txt",
             "rg --pre=rm x victim.txt",
             "git log --outp=x",

@@ -110,7 +110,7 @@ impl Slot {
     /// The connection in `held`, opened where there is none to use, with its server started in `root`: the folder
     /// of the agent that calls, which for a background agent is its own worktree, not the project's.
     fn connection<'a>(&self, held: &'a mut Option<Connection>, root: &Path) -> Result<&'a mut Connection, String> {
-        if held.as_ref().is_none_or(Connection::is_closed) {
+        if held.as_mut().is_none_or(Connection::is_closed) {
             // (The one before is dropped first: its server is stopped before another is started.)
             *held = None;
             let opened = Connection::open(&self.server, root)

@@ -44,7 +44,8 @@
 //! fails, or names no word the state has, leaves the run waiting there: `again` runs it once more, and a word of
 //! the state's, told from outside, goes on as from any waiting state. So a program that keeps the facts (is the
 //! pull request green, is the ticket closed) decides the way without a model, and does what is to be done on the
-//! way (move the ticket, post the draft).
+//! way (move the ticket, post the draft). It may take long, as a command that watches a build does: only the
+//! person's stop ends it.
 //!
 //! ```toml
 //! most_steps = 60                     # the agents' steps of one run, all its legs together; 20 where none is named
@@ -82,6 +83,9 @@ pub const MOST_STEPS: usize = 20;
 /// The most states one leg of a run goes through, commands and states passed over included: a loop of states that
 /// ask no model ends there.
 const MOST_MOVES: usize = 200;
+/// How long a state's command may run. (A minute, as a hook's, ended a command that watched a pull request's
+/// checks, and the run waited for a person to say `again`: the flow could not wait for what takes long by itself.)
+const COMMAND_RUNS: Duration = Duration::from_hours(24);
 /// The word that runs a waiting command state's command once more.
 const AGAIN: &str = "again";
 /// The state that ends a flow.
@@ -639,11 +643,12 @@ fn go(flow: &Flow, mut run: Run, around: &Around, word: &str) -> Result<String, 
             // (What it prints is its report; a failure, or no word the state has, leaves the run waiting here.)
             // (Asked once more by `again`, it is told so: `KLEENE_WORD` is empty the first time in the state.)
             let cwd = tree.as_ref().map_or(around.root, |t| t.path.as_path());
-            let said = hooks::run(
+            let said = hooks::run_for(
                 std::slice::from_ref(&state.run),
                 cwd,
                 &env_of(&run, std::mem::take(&mut word), &before),
                 around.stop,
+                COMMAND_RUNS,
             );
             let next = said.as_ref().map_err(Clone::clone).and_then(|said| next_of(state, said));
             if let Ok(said) = &said {
@@ -845,9 +850,9 @@ fn ended(around: &Around, run: &Run, ok: bool, report: String) -> String {
     if run.base.is_some()
         && let Ok(Some(tree)) = crate::agents::Worktree::flow(around.root, &run.id, run.base.as_deref())
     {
-        if ok {
-            tree.remove_if_unused(around.root);
-        }
+        // (However it ended: one that changed nothing has nothing to keep, and stayed for ever after a run stopped
+        // at its first step.)
+        tree.remove_if_unused(around.root);
         if tree.path.exists() {
             return format!("{report}\n\nFlow checkout: {} ({})", tree.path.display(), tree.branch);
         }

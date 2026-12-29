@@ -89,7 +89,7 @@ pub(super) fn make_agent(
         place: Place {
             root: setup.root.clone(),
             interrupt: Interrupt::default(),
-            budget: setup.budget,
+            budget: setup.budget_of(&setup.model),
             model: String::new(),
             effort: Effort::Medium,
             request: String::new(),

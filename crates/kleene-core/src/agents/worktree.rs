@@ -78,11 +78,32 @@ impl Worktree {
             if patch.as_file().metadata().ok()?.len() > 0 {
                 git(&tree.path, &["apply", "--whitespace=nowarn", file])?;
             }
+            // (The files Git does not follow yet and does not ignore: a specification written a minute ago, a new
+            // source file. The flow's input named one, and its agent found no such file where it worked.)
+            let new = git(root, &["ls-files", "--others", "--exclude-standard", "-z"])?;
+            for name in new.stdout.split(|byte| *byte == 0).filter(|name| !name.is_empty()) {
+                let name = std::path::Path::new(std::str::from_utf8(name).ok()?);
+                let (from, to) = (root.join(name), tree.path.join(name));
+                // (What is under kleene's own folder is its runs and checkouts, this one among them.)
+                let Ok(kind) = from.symlink_metadata().map(|meta| meta.file_type()) else { continue };
+                if name.starts_with(".kleene") || !(kind.is_file() || kind.is_symlink()) {
+                    continue;
+                }
+                std::fs::create_dir_all(to.parent()?).ok()?;
+                // (A link stays a link, to a folder or to nothing too: copied as what it leads to, the checkout
+                // was not the project.)
+                #[cfg(unix)]
+                if kind.is_symlink() {
+                    std::os::unix::fs::symlink(std::fs::read_link(&from).ok()?, &to).ok()?;
+                    continue;
+                }
+                std::fs::copy(&from, &to).ok()?;
+            }
             Some(())
         };
         if snapshot().is_none() {
             tree.remove_if_unused(root);
-            return Err("Could not copy tracked changes into the flow checkout".into());
+            return Err("Could not copy the project's uncommitted changes into the flow checkout".into());
         }
         Ok(Some(tree))
     }

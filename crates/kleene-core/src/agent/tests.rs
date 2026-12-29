@@ -409,6 +409,24 @@ fn the_same_call_made_again_and_again_is_not_run_again() {
     assert_eq!(std::fs::read_to_string(tmp.path().join("log")).unwrap(), "x\nx\n");
 }
 
+#[test]
+fn a_call_made_again_is_run_again_when_it_says_something_new_or_took_its_time() {
+    let person = Person { mode: Mode::Auto, answer: Answer::Yes, events: M::new(Vec::new()) };
+    // (A check asked again: what it says changes, as a build's state does.)
+    let tmp = tempfile::tempdir().unwrap();
+    let asked = || calls(&[("shell", serde_json::json!({"command": "echo x >> log; wc -l < log"}))]);
+    let replies = vec![asked(), asked(), asked(), asked(), words("done")];
+    agent(tmp.path(), replies).turn(&mut Conversation::new("s"), "watch", &person);
+    assert_eq!(std::fs::read_to_string(tmp.path().join("log")).unwrap().lines().count(), 4);
+    // (A call that waited, and says the same: it waits again.)
+    let tmp = tempfile::tempdir().unwrap();
+    let wait = format!("sleep {}; echo x >> log", WAITED.as_secs_f32() + 0.1);
+    let waited = || calls(&[("shell", serde_json::json!({"command": wait}))]);
+    let replies = vec![waited(), waited(), waited(), words("done")];
+    agent(tmp.path(), replies).turn(&mut Conversation::new("s"), "wait", &person);
+    assert_eq!(std::fs::read_to_string(tmp.path().join("log")).unwrap().lines().count(), 3);
+}
+
 /// A model chosen for each turn, which keeps what it is told of how the turn went.
 struct Told(Arc<Script>, Arc<M<Vec<Option<String>>>>);
 

@@ -34,7 +34,8 @@ pub struct Choices {
     /// The endpoint of a model of an API chosen at this start (its URL and key), before the environment's.
     pub endpoint: Option<(String, Option<Key>)>,
     pub effort: Effort,
-    pub context_tokens: usize,
+    /// The model's context for one request; none: the usual one for the model.
+    pub context_tokens: Option<usize>,
     pub mode: Mode,
     pub sandbox: bool,
     pub web: bool,
@@ -236,7 +237,8 @@ pub fn setup(choices: &Choices) -> kleene_core::chat::Setup {
         base_url,
         effort: choices.effort,
         mode: choices.mode,
-        budget: budget(&settings_files, choices.context_tokens),
+        budget: budget(&settings_files, choices.context_tokens, kleene_core::budget::Budget::default()),
+        roomy: Some(budget(&settings_files, choices.context_tokens, kleene_core::budget::Budget::roomy())),
         instructions: kleene_core::instructions::candidates(
             &git_root(&root).unwrap_or_else(|| root.clone()),
             &root,
@@ -286,22 +288,25 @@ pub fn setup(choices: &Choices) -> kleene_core::chat::Setup {
 
 /// The limits of a request, with what one tool result shows the model as `"tool_output"` of the settings sets it:
 /// `lines` and `chars` of any result, `shell_chars` of a command's output, `mcp_chars` of an MCP tool's answer.
-/// Each unset, or not a number above 0, is the core's own.
-fn budget(files: &[PathBuf], context_tokens: usize) -> kleene_core::budget::Budget {
+/// Each unset, or not a number above 0, is `usual`'s: the core's own, or its own for a model of a large context.
+fn budget(
+    files: &[PathBuf],
+    context_tokens: Option<usize>,
+    usual: kleene_core::budget::Budget,
+) -> kleene_core::budget::Budget {
     let bounds = setting(files, "tool_output").unwrap_or_default();
     let number = |key: &str| {
         bounds.get(key).and_then(serde_json::Value::as_u64).and_then(|n| usize::try_from(n).ok()).filter(|&n| n > 0)
     };
-    let usual = kleene_core::budget::Budget::default();
     kleene_core::budget::Budget {
-        context_tokens,
+        context_tokens: context_tokens.unwrap_or(usual.context_tokens),
         compact_after_tokens: setting(files, "compact_after_tokens")
             .and_then(|value| value.as_u64())
             .and_then(|number| usize::try_from(number).ok())
             .unwrap_or(usual.compact_after_tokens),
         result_lines: number("lines").unwrap_or(usual.result_lines),
         result_chars: number("chars").unwrap_or(usual.result_chars),
-        shell_chars: number("shell_chars"),
+        shell_chars: number("shell_chars").or(usual.shell_chars),
         mcp_chars: number("mcp_chars"),
         ..usual
     }
@@ -492,7 +497,7 @@ mod tests {
             model: None,
             endpoint: None,
             effort: Effort::Medium,
-            context_tokens: 0,
+            context_tokens: None,
             mode: Mode::default(),
             sandbox,
             web,
@@ -535,6 +540,8 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let file = tmp.path().join("settings.json");
         let files = std::slice::from_ref(&file);
+        let usual = kleene_core::budget::Budget::default();
+        let budget = |files, context| budget(files, Some(context), usual);
         assert_eq!(budget(files, 120_000).compact_after_tokens, 60_000);
         for threshold in [45_000, 0] {
             std::fs::write(&file, serde_json::json!({"compact_after_tokens": threshold}).to_string()).unwrap();
@@ -547,6 +554,13 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let (person, project) = (tmp.path().join("person.json"), tmp.path().join("project.json"));
         let usual = kleene_core::budget::Budget::default();
+        let roomy = budget(std::slice::from_ref(&person), None, kleene_core::budget::Budget::roomy());
+        assert_eq!(
+            (roomy.context_tokens, roomy.compact_after_tokens, roomy.result_lines, roomy.shell_chars),
+            (200_000, 150_000, 2_000, Some(30_000)),
+            "a model of a large context, nothing set"
+        );
+        let budget = |files, context| budget(files, Some(context), usual);
         let none = budget(std::slice::from_ref(&person), 50_000);
         assert_eq!(
             (none.context_tokens, none.result_lines, none.result_chars, none.shell_chars, none.mcp_chars),
@@ -555,7 +569,7 @@ mod tests {
         );
         std::fs::write(&person, r#"{"tool_output": {"shell_chars": 30000, "mcp_chars": 100000, "lines": 0}}"#).unwrap();
         std::fs::write(&project, r#"{"tool_output": {"chars": 4000, "mcp_chars": "many"}}"#).unwrap();
-        let set = budget(&[person, project], 50_000);
+        let set = budget(&[person.clone(), project], 50_000);
         assert_eq!(
             (set.result_lines, set.result_chars, set.shell_chars, set.mcp_chars),
             (usual.result_lines, 4000, Some(30_000), None),

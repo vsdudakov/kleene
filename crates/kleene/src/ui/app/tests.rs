@@ -367,6 +367,7 @@ fn app(root: &std::path::Path) -> App {
         effort: Effort::Medium,
         mode: Mode::Manual,
         budget: kleene_core::budget::Budget::default(),
+        roomy: None,
         settings_files: Vec::new(),
         instructions: Vec::new(),
         sessions: Some(kleene_core::sessions::Kept::new(root.join("sessions"))),
