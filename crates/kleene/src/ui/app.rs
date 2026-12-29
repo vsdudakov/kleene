@@ -915,6 +915,7 @@ impl App {
     /// `/update`: kleene updated the way it was installed, the command run here at the terminal (where `sudo` can
     /// ask for the password); where that cannot be, what to do.
     fn update(&mut self) -> Result<()> {
+        use crate::update::Outcome;
         let current = crate::update::current();
         let newer = if let Some(version) = self.newer.clone() {
             Some(version)
@@ -945,18 +946,8 @@ impl App {
         self.live.clear(&mut self.out)?;
         self.out.flush()?;
         self.clicks = false;
-        let ran =
-            super::outside(self.live.is_screen(), || std::process::Command::new("sh").arg("-c").arg(command).status());
-        // (A package manager may end well and change nothing, its repository not having the version yet: what is
-        // installed now is asked of the program itself.)
-        let installed_now = std::process::Command::new("sh")
-            .args(["-c", "kleene --version"])
-            .output()
-            .ok()
-            .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
-            .unwrap_or_default();
-        let (tone, text) = match ran {
-            Ok(status) if status.success() && installed_now.split_whitespace().any(|w| w == version) => {
+        let (tone, text) = match super::outside(self.live.is_screen(), || crate::update::apply(command, &version)) {
+            Outcome::Installed => {
                 self.newer = None;
                 // (What still works is not cut off: then the person starts it when they are ready.)
                 if self.agents.list().iter().any(|a| a.status.is_active()) {
@@ -967,16 +958,17 @@ impl App {
                     (Tone::Info, format!("kleene {version} is installed: starting it in this chat…"))
                 }
             }
-            Ok(status) if status.success() => (
+            Outcome::NotYet(says) => (
                 Tone::Warning,
                 format!(
-                    "The update ran, but `kleene --version` says {}: its repository may not have {version} yet; try \
-                     /update again later.",
-                    if installed_now.is_empty() { "nothing".to_string() } else { installed_now.clone() }
+                    "The update ran, but `kleene --version` says {says}: its repository may not have {version} yet; \
+                     try /update again later."
                 ),
             ),
-            Ok(status) => (Tone::Warning, format!("The update ended with {status}: kleene is {current} still.")),
-            Err(e) => (Tone::Warning, format!("The update did not start: {e}")),
+            Outcome::Ended(status) => {
+                (Tone::Warning, format!("The update ended with {status}: kleene is {current} still."))
+            }
+            Outcome::NotStarted(why) => (Tone::Warning, format!("The update did not start: {why}")),
         };
         self.print(&render::event(&Event::Note { tone, text }, self.options()))?;
         self.redraw()

@@ -131,6 +131,40 @@ impl Installed {
     }
 }
 
+/// How an update's command ended.
+pub enum Outcome {
+    /// The `kleene` the shell finds is the version asked for.
+    Installed,
+    /// The command ended well, but `kleene --version` says this instead (`nothing` when it says none).
+    NotYet(String),
+    /// The command failed: how it ended.
+    Ended(String),
+    /// The command could not be run.
+    NotStarted(String),
+}
+
+/// Runs `command` at the terminal (where `sudo` can ask for the password), then asks the `kleene` the shell finds
+/// which version it is: a package manager may end well and change nothing, its repository not having `version`
+/// yet.
+pub fn apply(command: &str, version: &str) -> Outcome {
+    match std::process::Command::new("sh").arg("-c").arg(command).status() {
+        Ok(status) if status.success() => {
+            let says = std::process::Command::new("sh")
+                .args(["-c", "kleene --version"])
+                .output()
+                .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
+                .unwrap_or_default();
+            if says.split_whitespace().any(|word| word == version) {
+                Outcome::Installed
+            } else {
+                Outcome::NotYet(if says.is_empty() { "nothing".into() } else { says })
+            }
+        }
+        Ok(status) => Outcome::Ended(status.to_string()),
+        Err(e) => Outcome::NotStarted(e.to_string()),
+    }
+}
+
 /// What the kleene just installed is started with, once this one has ended: set by `/update`.
 static AGAIN: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
 

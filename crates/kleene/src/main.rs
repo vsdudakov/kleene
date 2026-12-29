@@ -364,6 +364,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
                     (choices.model, choices.endpoint) = (Some(model), endpoint);
                 }
             }
+            // (After an update: the bridges an older kleene installed are this one's, with nothing to run.)
+            moved.extend(kleene_art::refresh_bridges(&root));
             let setup = settings::setup(&choices);
             let resume = match cli.resume {
                 Some(id) if id.is_empty() => pick_session(&setup)?.map(ui::Resume::Chosen),
