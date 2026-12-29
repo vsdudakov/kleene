@@ -240,20 +240,8 @@ pub fn served(base_url: &str, key: Option<&Key>, name: &str) -> Result<(String, 
     };
     let version = agent.version()?;
     let mut models = vec![name.trim().to_string()];
-    let usual: &[&str] = match cli::parse(name) {
-        Some((cli::Cli::Claude, _)) => {
-            &["claude:auto", "claude:default", "claude:fable", "claude:opus", "claude:sonnet", "claude:haiku"]
-        }
-        Some((cli::Cli::Cursor, _)) => &["cursor:auto", "cursor:default"],
-        _ => &["codex:auto", "codex:default"],
-    };
-    models.extend(usual.iter().map(ToString::to_string).filter(|m| m != name.trim()));
-    let place = match cli::parse(name) {
-        Some((cli::Cli::Claude, _)) => format!("claude -p ({version})"),
-        Some((cli::Cli::Cursor, _)) => format!("cursor-agent -p ({version})"),
-        _ => format!("codex exec ({version})"),
-    };
-    Ok((place, models))
+    models.extend(agent.usual_models().iter().map(ToString::to_string).filter(|m| m != name.trim()));
+    Ok((agent.place(&version), models))
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

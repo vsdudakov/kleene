@@ -3,7 +3,8 @@
 //! Checked with Claude Code 2.1.348 (`get_usage`) and codex-cli 0.176.0 (`account/rateLimits/read`).
 
 use super::Cli;
-use serde_json::{Value, json};
+use super::agent::Agent;
+use serde_json::Value;
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -29,32 +30,12 @@ pub struct Limit {
 /// The limits of the plan `cli` is signed in with; none when it does not tell (not installed, signed out, paid by an
 /// API key, an older version).
 pub fn limits(cli: Cli) -> Option<Vec<Limit>> {
-    ask(cli, Path::new(cli.program()))
+    ask(cli.agent(), Path::new(cli.program()))
 }
 
-fn ask(cli: Cli, program: &Path) -> Option<Vec<Limit>> {
+fn ask(agent: &dyn Agent, program: &Path) -> Option<Vec<Limit>> {
     let mut cmd = Command::new(program);
-    let asked = match cli {
-        Cli::Claude => {
-            cmd.args(["-p", "--output-format", "stream-json", "--input-format", "stream-json", "--verbose"]);
-            cmd.args(["--no-session-persistence", "--setting-sources", "", "--tools", "", "--strict-mcp-config"]);
-            vec![
-                json!({"type": "control_request", "request_id": "1", "request": {"subtype": "initialize"}}),
-                json!({"type": "control_request", "request_id": "2", "request": {"subtype": "get_usage"}}),
-            ]
-        }
-        Cli::Codex => {
-            cmd.arg("app-server");
-            let client = json!({"name": "kleene", "version": env!("CARGO_PKG_VERSION")});
-            vec![
-                json!({"id": 1, "method": "initialize", "params": {"clientInfo": client}}),
-                json!({"method": "initialized"}),
-                json!({"id": 2, "method": "account/rateLimits/read"}),
-            ]
-        }
-        // (No way to ask it is known.)
-        Cli::Cursor => return None,
-    };
+    let asked = agent.limits_asked(&mut cmd)?;
     if let Some(dir) = crate::process::scratch() {
         cmd.current_dir(dir);
     }
@@ -83,12 +64,8 @@ fn ask(cli: Cli, program: &Path) -> Option<Vec<Limit>> {
     let answer = loop {
         let Ok(line) = lines.recv_timeout(until.saturating_duration_since(Instant::now())) else { break None };
         let Ok(said) = serde_json::from_str::<Value>(&line) else { continue };
-        match cli {
-            Cli::Claude if said["response"]["request_id"] == "2" => {
-                break claude(&said["response"]["response"]["rate_limits"]);
-            }
-            Cli::Codex if said["id"] == 2 => break codex(&said["result"]["rateLimits"]),
-            _ => {}
+        if agent.tells_limits(&said) {
+            break agent.limits(&said);
         }
     };
     crate::process::kill_group(group, &mut child);
@@ -96,52 +73,12 @@ fn ask(cli: Cli, program: &Path) -> Option<Vec<Limit>> {
 }
 
 /// What is left where `used` percent is spent: never more than there is (99.6% spent is 0% left).
-fn left(used: f64) -> u8 {
+pub(super) fn left(used: f64) -> u8 {
     (100.0 - used).clamp(0.0, 100.0).floor() as u8
 }
 
-fn claude(said: &Value) -> Option<Vec<Limit>> {
-    said.as_object()?;
-    let limit = |window: &str, model: Option<String>, said: &Value| {
-        Some(Limit {
-            window: window.into(),
-            model,
-            left: left(said["utilization"].as_f64()?),
-            resets_at: said["resets_at"].as_str().and_then(seconds),
-        })
-    };
-    let mut limits: Vec<Limit> = [limit("5h", None, &said["five_hour"]), limit("week", None, &said["seven_day"])]
-        .into_iter()
-        .flatten()
-        .collect();
-    for scoped in said["model_scoped"].as_array().into_iter().flatten() {
-        if let Some(model) = scoped["display_name"].as_str() {
-            limits.extend(limit("week", Some(model.to_lowercase()), scoped));
-        }
-    }
-    Some(limits)
-}
-
-fn codex(said: &Value) -> Option<Vec<Limit>> {
-    said.as_object()?;
-    let limit = |said: &Value| {
-        Some(Limit {
-            window: match said["windowDurationMins"].as_u64()? {
-                10_080 => "week".into(),
-                minutes if minutes % 1440 == 0 => format!("{}d", minutes / 1440),
-                minutes if minutes % 60 == 0 => format!("{}h", minutes / 60),
-                minutes => format!("{minutes}m"),
-            },
-            model: None,
-            left: left(said["usedPercent"].as_f64()?),
-            resets_at: said["resetsAt"].as_u64(),
-        })
-    };
-    Some([limit(&said["primary"]), limit(&said["secondary"])].into_iter().flatten().collect())
-}
-
 /// `2026-12-18T06:00:00.266056+00:00` in seconds since 1970; none for a time not given in UTC.
-fn seconds(time: &str) -> Option<u64> {
+pub(super) fn seconds(time: &str) -> Option<u64> {
     let (date, clock) = time.split_once('T')?;
     if !(clock.ends_with('Z') || clock.ends_with("+00:00")) {
         return None;
@@ -197,7 +134,7 @@ mod tests {
                 .as_str(),
         );
         assert_eq!(
-            ask(Cli::Claude, &claude).unwrap(),
+            ask(Cli::Claude.agent(), &claude).unwrap(),
             [
                 limit("5h", None, 87, 1_797_415_200),
                 limit("week", None, 19, 1_797_573_600),
@@ -207,9 +144,9 @@ mod tests {
         let codex = agent(
             r#"{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":80,"windowDurationMins":10080,"resetsAt":1797837543},"secondary":null}}}"#,
         );
-        assert_eq!(ask(Cli::Codex, &codex).unwrap(), [limit("week", None, 20, 1_797_837_543)]);
+        assert_eq!(ask(Cli::Codex.agent(), &codex).unwrap(), [limit("week", None, 20, 1_797_837_543)]);
         let signed_out = agent(r#"{"id":2,"error":{"code":-32600,"message":"authentication required"}}"#);
-        assert_eq!(ask(Cli::Codex, &signed_out), None);
-        assert_eq!(ask(Cli::Codex, &dir.path().join("absent")), None);
+        assert_eq!(ask(Cli::Codex.agent(), &signed_out), None);
+        assert_eq!(ask(Cli::Codex.agent(), &dir.path().join("absent")), None);
     }
 }
