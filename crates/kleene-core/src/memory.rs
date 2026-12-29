@@ -75,6 +75,7 @@ pub struct Memory {
 }
 
 impl Memory {
+    /// Memory in `dirs`, with nobody writing.
     pub fn new(dirs: MemoryDirs) -> Memory {
         Memory { dirs, writing: std::sync::Arc::default() }
     }
@@ -111,6 +112,7 @@ impl Memory {
 }
 
 impl MemoryStore {
+    /// The three blocks as their files hold them now; a file missing is an empty block.
     pub fn open(dirs: &MemoryDirs) -> MemoryStore {
         let block = |name, about, dir: &Path, limit| Block {
             name,
@@ -128,14 +130,25 @@ impl MemoryStore {
         }
     }
 
+    /// Every block, in the order the prompt shows them.
     pub fn blocks(&self) -> &[Block] {
         &self.blocks
     }
 
+    /// The text of block `name`.
+    ///
+    /// # Errors
+    ///
+    /// When there is no such block.
     pub fn get(&self, name: &str) -> Result<&str, MemoryError> {
         Ok(&self.find(name)?.text)
     }
 
+    /// Replaces block `name` with `text`, on disk first.
+    ///
+    /// # Errors
+    ///
+    /// When there is no such block, the text is over its limit, or the file cannot be written.
     pub fn set(&mut self, name: &str, text: &str) -> Result<(), MemoryError> {
         let block = self.find_mut(name)?;
         let size = text.chars().count();
@@ -147,6 +160,11 @@ impl MemoryStore {
         Ok(())
     }
 
+    /// Replaces `old` by `new` in block `name`, as its file holds it now.
+    ///
+    /// # Errors
+    ///
+    /// When `old` is not there exactly once, or the block cannot be read or written.
     pub fn replace(&mut self, name: &str, old: &str, new: &str) -> Result<(), MemoryError> {
         let current = self.fresh(name)?;
         let count = if old.is_empty() { 0 } else { current.matches(old).count() };
@@ -184,6 +202,11 @@ impl MemoryStore {
         out
     }
 
+    /// The block named `name`.
+    ///
+    /// # Errors
+    ///
+    /// When there is no such block.
     fn find(&self, name: &str) -> Result<&Block, MemoryError> {
         self.blocks.iter().find(|b| b.name == name).ok_or_else(|| MemoryError::Unknown(name.into()))
     }
@@ -200,11 +223,21 @@ impl MemoryStore {
         Ok(block.text.clone())
     }
 
+    /// The block named `name`, to change.
+    ///
+    /// # Errors
+    ///
+    /// When there is no such block.
     fn find_mut(&mut self, name: &str) -> Result<&mut Block, MemoryError> {
         self.blocks.iter_mut().find(|b| b.name == name).ok_or_else(|| MemoryError::Unknown(name.into()))
     }
 }
 
+/// Writes a block's file whole.
+///
+/// # Errors
+///
+/// When the file cannot be written.
 fn write(path: &Path, text: &str) -> io::Result<()> {
     crate::paths::write_whole(path, text)
 }

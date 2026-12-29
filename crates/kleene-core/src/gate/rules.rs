@@ -17,6 +17,7 @@ pub struct Rule {
 }
 
 impl Rule {
+    /// A rule from its text, `Tool` or `Tool(pattern)`; none when it is empty or not closed.
     pub fn parse(text: &str) -> Option<Rule> {
         let text = text.trim();
         match text.split_once('(') {
@@ -29,6 +30,7 @@ impl Rule {
         }
     }
 
+    /// Whether the rule is of this tool and its pattern takes `subject`, with or without Git's own options.
     fn matches(&self, label: &str, subject: &str) -> bool {
         if !same_tool(&self.tool, label) {
             return false;
@@ -227,6 +229,7 @@ impl Rules {
             .any(|rule| same_tool(&rule.tool, label) && rule.pattern.as_deref().is_none_or(|p| p == command))
     }
 
+    /// Whether one part of a command needs no asking: it only reads, or an allow rule takes it.
     fn allows_part(&self, label: &str, words: &[String], part: &str) -> bool {
         super::reading::reads_only(words) || self.allow.iter().any(|rule| rule.matches(label, part))
     }
@@ -314,6 +317,7 @@ impl Rules {
             })
     }
 
+    /// The allow and deny rules and the files they come from, as text for the person.
     pub fn describe(&self) -> String {
         let list = |rules: &[Rule]| {
             if rules.is_empty() {

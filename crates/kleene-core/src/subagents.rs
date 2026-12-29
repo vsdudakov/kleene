@@ -103,6 +103,7 @@ pub fn load(dirs: &[PathBuf]) -> Vec<Subagent> {
     own_files::load(dirs, |file| own_files::has_extension(file, "md"), parse, |agent| &agent.name)
 }
 
+/// Reads an agent of the person's own from its Markdown file; none when it cannot be read.
 fn parse(file: &Path) -> Option<Subagent> {
     let text = own_files::read(file)?;
     let (head, body) = own_files::front_matter(&text);

@@ -92,15 +92,18 @@ pub struct Outcome {
 }
 
 impl Outcome {
+    /// A call that did its work: `for_model` is what the model reads, `view` what the person sees.
     pub fn done(for_model: impl Into<String>, view: View) -> Outcome {
         Outcome { ok: true, refused: false, for_model: for_model.into(), view }
     }
 
+    /// A call that failed: the model and the person read the same message.
     pub fn failed(message: impl Into<String>) -> Outcome {
         let message = message.into();
         Outcome { ok: false, refused: false, view: View::Summary(message.clone()), for_model: message }
     }
 
+    /// A call that was not allowed to run.
     pub fn refused(message: impl Into<String>) -> Outcome {
         Outcome { refused: true, ..Outcome::failed(message) }
     }
@@ -153,7 +156,9 @@ pub struct Place {
 
 /// A tool. Each one is an object of its own; it may keep state between calls (`&mut self`).
 pub trait Tool: Send {
+    /// What the model is told of the tool, and what the gate asks about it.
     fn spec(&self) -> Spec;
+    /// Runs one call in `place`: the gate has let it through.
     fn call(&mut self, args: &Value, place: &Place, _: &dyn Frontend) -> Outcome;
     /// Whether what the call waits on can go on in the background.
     fn waits(&self, _args: &Value) -> bool {
@@ -174,6 +179,7 @@ pub enum Admission {
 
 /// What decides whether a call may run ([`crate::gate`]).
 pub trait Gate {
+    /// Whether the call may run: asked once for each call, before it.
     fn admit(&mut self, spec: &Spec, title: &str, args: &Value) -> Admission;
 }
 
@@ -197,6 +203,7 @@ pub struct Toolbox {
 }
 
 impl Toolbox {
+    /// A toolbox of `tools`, nothing loaded or touched yet.
     pub fn new(tools: Vec<Box<dyn Tool>>) -> Toolbox {
         Toolbox { tools, loaded: BTreeSet::new(), touched: Touched::default(), planning: false }
     }
@@ -256,14 +263,17 @@ impl Toolbox {
         self.tools.retain(|t| keep(&t.spec().name));
     }
 
+    /// Adds a tool, after those there are.
     pub fn add(&mut self, tool: Box<dyn Tool>) {
         self.tools.push(tool);
     }
 
+    /// Whether a tool of this name is there.
     pub fn has(&self, name: &str) -> bool {
         self.find(name).is_some()
     }
 
+    /// What each tool says of itself, in the toolbox's order.
     pub fn specs(&self) -> Vec<Spec> {
         self.tools.iter().map(|t| t.spec()).collect()
     }
@@ -401,6 +411,7 @@ impl Toolbox {
         self.find(name).is_some_and(|i| self.tools[i].waits(args))
     }
 
+    /// Where the tool of this name is.
     fn find(&self, name: &str) -> Option<usize> {
         self.tools.iter().position(|t| t.spec().name == name)
     }

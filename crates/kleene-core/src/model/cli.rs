@@ -74,6 +74,7 @@ impl Cli {
         }
     }
 
+    /// The program's name, as it is run.
     fn program(self) -> &'static str {
         self.agent().program()
     }
@@ -156,6 +157,7 @@ impl CliModel {
         Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
     }
 
+    /// The error for a CLI that cannot be run, with how to install it and sign in.
     fn missing(&self, error: &std::io::Error) -> ModelError {
         ModelError::Unreachable(format!(
             "cannot run `{}` ({error}): install it and sign in (`{} login`)",

@@ -115,6 +115,7 @@ impl std::fmt::Debug for Background {
 }
 
 impl Lever {
+    /// The call it moves, locked; a lock poisoned by a panic is taken all the same.
     fn call(&self) -> std::sync::MutexGuard<'_, Call> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }

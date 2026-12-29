@@ -33,6 +33,7 @@ struct Ends {
 }
 
 impl Relay {
+    /// Both ends, locked; a lock poisoned by a panic is taken all the same.
     fn ends(&self) -> std::sync::MutexGuard<'_, Ends> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }

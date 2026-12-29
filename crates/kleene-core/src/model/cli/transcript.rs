@@ -18,6 +18,7 @@ the harness runs them and calls you again with their results. A call that comes 
 cancelled was taken by the harness all the same; do not repeat it and do not comment on it.\n\
 You have no other tools: no shell, no files and no web of your own. Never write the transcript's tags yourself.";
 
+/// A message's content as text: a string as it is, the text parts of a list joined by lines.
 pub(super) fn text_of(content: &Value) -> String {
     match content {
         Value::String(s) => s.clone(),

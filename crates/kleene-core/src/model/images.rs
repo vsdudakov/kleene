@@ -33,6 +33,7 @@ pub struct Picture {
 }
 
 impl Picture {
+    /// The marker that stands for the picture in a message's text.
     pub fn marker(&self) -> String {
         format!("{OPEN}{}]]", self.kept.display())
     }
@@ -95,10 +96,12 @@ fn whole(to: &Path, make: impl FnOnce(&Path) -> bool) -> bool {
     make(part.path()) && part.persist(to).is_ok()
 }
 
+/// Converts a picture to `format` at `to`, by `sips` or else by kleene itself: whether it did.
 fn converted(from: &Path, to: &Path, format: &str) -> bool {
     by_sips(from, to, format) || by_kleene(from, to, format).is_some()
 }
 
+/// Converts a picture with the `image` crate, scaled down to `LONG_SIDE`.
 fn by_kleene(from: &Path, to: &Path, format: &str) -> Option<()> {
     let picture = image::ImageReader::open(from).ok()?.with_guessed_format().ok()?.decode().ok()?;
     let long = picture.width().max(picture.height());
@@ -110,6 +113,7 @@ fn by_kleene(from: &Path, to: &Path, format: &str) -> Option<()> {
     }
 }
 
+/// Converts a picture with macOS's `sips`, scaled down to `LONG_SIDE`: whether it did.
 fn by_sips(from: &Path, to: &Path, format: &str) -> bool {
     Command::new("sips")
         .args(["-Z", &LONG_SIDE.to_string(), "-s", "format", format])
@@ -233,10 +237,12 @@ pub fn of_messages(messages: &[serde_json::Value]) -> Vec<Vec<PathBuf>> {
     all
 }
 
+/// The media type of a kept picture: JPEG for `.jpg`, else PNG.
 pub fn media_type(path: &Path) -> &'static str {
     if path.extension().is_some_and(|e| e == "jpg") { "image/jpeg" } else { "image/png" }
 }
 
+/// Bytes as standard base64, padded.
 pub fn base64(bytes: &[u8]) -> String {
     const ABC: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);

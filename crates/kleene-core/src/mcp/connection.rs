@@ -88,6 +88,7 @@ impl Connection {
         Ok(connection)
     }
 
+    /// Whether the connection was closed: the server stopped, or did not answer in time.
     pub fn is_closed(&self) -> bool {
         self.closed
     }
@@ -156,6 +157,11 @@ impl Connection {
         }
     }
 
+    /// Sends the server one message, as a line.
+    ///
+    /// # Errors
+    ///
+    /// When the message is over 8 MiB, or the server reads no more.
     fn send(&mut self, message: &Value) -> Result<(), String> {
         let line = message.to_string();
         if line.len() as u64 > LARGEST {
@@ -164,6 +170,7 @@ impl Connection {
         self.input.send(line).map_err(|e| e.to_string())
     }
 
+    /// Stops the server's process and marks the connection closed.
     fn close(&mut self) {
         self.closed = true;
         // (Taken out once stopped: its number may be another process's later, which nothing here is to stop.)

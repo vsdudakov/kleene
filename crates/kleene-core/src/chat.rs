@@ -128,6 +128,7 @@ struct Past {
 }
 
 impl Chat {
+    /// A conversation that begins: its rules, memory, MCP servers and main agent, from `setup`.
     pub fn new(setup: Setup, frontend: Arc<dyn Frontend>) -> Chat {
         let rules = Rules::load(&setup.settings_files);
         let hooks = Hooks::load(&setup.settings_files);
@@ -261,6 +262,7 @@ impl Chat {
         self.turn_on(report, Some(ENDED))
     }
 
+    /// One turn on `text`, then a new stop made ready for the next.
     fn turn_on(&mut self, text: &str, note: Option<&str>) -> TurnResult {
         let result = self.run_turn(text, note);
         self.ready();
@@ -268,6 +270,7 @@ impl Chat {
     }
 
     // A chat reply during a flow leaves Esc connected to the running flow.
+    /// One turn of the main agent on `text` with `note` after it, kept for `/rewind` and in the session.
     fn run_turn(&mut self, text: &str, note: Option<&str>) -> TurnResult {
         // (The stop made ready when the last turn ended: the person may have raised it already, before this one began.)
         self.agent.place.interrupt = self.stop.lock().unwrap_or_else(PoisonError::into_inner).clone();
@@ -299,10 +302,12 @@ impl Chat {
         Stopper(Arc::clone(&self.stop))
     }
 
+    /// The mode, effort and model now in use, as an event for the frontend.
     pub fn settings(&self) -> Event {
         Event::Settings { mode: self.frontend.mode(), effort: self.agent.effort, model: self.setup.model.clone() }
     }
 
+    /// Changes the effort, for the main agent and the agents started from now on.
     pub fn set_effort(&mut self, effort: Effort) {
         self.setup.effort = effort;
         self.agent.effort = effort;
@@ -440,6 +445,7 @@ impl Chat {
         }
     }
 
+    /// Puts a kept conversation in place of this one, with `replay` shown again; false when there is none.
     fn restore(&mut self, id: Option<&str>, replay: bool) -> bool {
         let Some(sessions) = &self.setup.sessions else { return false };
         let id = match id {
@@ -477,10 +483,12 @@ impl Chat {
         self.setup.sessions.as_ref().map(sessions::Kept::list).unwrap_or_default()
     }
 
+    /// The allow and deny rules in force and the files they come from, for `/permissions`.
     pub fn describe_permissions(&self) -> String {
         self.permissions.lock().unwrap_or_else(std::sync::PoisonError::into_inner).rules.describe()
     }
 
+    /// The background agents of this conversation.
     pub fn agents(&self) -> &Agents {
         &self.agents
     }
@@ -491,6 +499,7 @@ impl Chat {
         self.flow_with(args, None)
     }
 
+    /// `/flow`, with `messages` giving what the person types while it runs.
     pub(crate) fn flow_with(&mut self, args: &str, messages: Option<&dyn Fn() -> Vec<String>>) -> TurnResult {
         let (name, input) = args.trim().split_once(char::is_whitespace).unwrap_or((args.trim(), ""));
         let (flows, wrong) = crate::flows::load(&self.setup.flow_dirs);
@@ -684,10 +693,12 @@ impl Chat {
 pub struct Stopper(Arc<Mutex<Interrupt>>);
 
 impl Stopper {
+    /// Stops the turn at work, or the next when none is.
     pub fn raise(&self) {
         self.0.lock().unwrap_or_else(PoisonError::into_inner).raise();
     }
 
+    /// Whether the stop was asked for.
     pub fn is_raised(&self) -> bool {
         self.0.lock().unwrap_or_else(PoisonError::into_inner).is_raised()
     }
@@ -718,10 +729,12 @@ fn earlier_words(messages: &[serde_json::Value]) -> Vec<(bool, String)> {
     words
 }
 
+/// The time now, in seconds since 1970; 0 when the clock is before it.
 fn now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
+/// A new conversation's record, under an id no other one or process has.
 fn new_session() -> SessionInfo {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let started = now();

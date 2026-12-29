@@ -47,6 +47,7 @@ fn agent() -> ureq::Agent {
 }
 
 impl HttpModel {
+    /// A model at an `OpenAI`-compatible endpoint, with no key and the default profile.
     pub fn new(base_url: &str, model: &str) -> HttpModel {
         HttpModel {
             base_url: base_url.trim_end_matches('/').to_string(),
@@ -90,6 +91,7 @@ impl HttpModel {
         Ok(ids.filter_map(|m| m["id"].as_str().map(String::from)).collect())
     }
 
+    /// The request's JSON body, without what the endpoint or the model's profile does not take.
     fn body(&self, request: &Request<'_>) -> Value {
         let p = &self.profile;
         let max_tokens = p.max_tokens.map_or(request.max_tokens, |cap| request.max_tokens.min(cap));
@@ -205,6 +207,11 @@ fn openai_reasons(model: &str) -> bool {
     o_series || (model.starts_with("gpt-5") && !model.contains("chat"))
 }
 
+/// Reads the streamed answer line by line into a reply, until it ends or `interrupt` is raised.
+///
+/// # Errors
+///
+/// When the connection drops or a line cannot be read.
 fn read_stream(
     lines: &mpsc::Receiver<Result<String, ModelError>>,
     interrupt: &Interrupt,
@@ -255,6 +262,7 @@ fn read_stream(
     Ok(reply)
 }
 
+/// An HTTP failure as a model error: a refusal with its status and the body's start, else unreachable.
 fn refusal(error: ureq::Error) -> ModelError {
     match error {
         ureq::Error::Status(status, response) => {

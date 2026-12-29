@@ -45,6 +45,11 @@ pub fn connect(servers: &[Server], root: &Path) -> (Vec<McpTool>, Vec<String>) {
     (tools, errors)
 }
 
+/// Starts a server and lists its tools, page after page, all on one connection.
+///
+/// # Errors
+///
+/// When the server cannot be started, or does not list its tools in time.
 fn tools_of(server: &Server, root: &Path) -> Result<Vec<McpTool>, String> {
     let mut connection = Connection::open(server, root)?;
     let listing = crate::Interrupt::default().with_timeout(connection::STARTING);

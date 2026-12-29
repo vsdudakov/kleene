@@ -35,6 +35,7 @@ fn from_environment(value: &str) -> String {
     .into_owned()
 }
 
+/// A JSON object's string members as pairs, `$NAME` in the values taken from the environment.
 fn pairs(value: &Value) -> Vec<(String, String)> {
     let pairs = value.as_object().into_iter().flatten();
     pairs.filter_map(|(name, v)| Some((name.clone(), from_environment(v.as_str()?)))).collect()

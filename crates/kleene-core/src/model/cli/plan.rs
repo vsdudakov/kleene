@@ -33,6 +33,7 @@ pub fn limits(cli: Cli) -> Option<Vec<Limit>> {
     ask(cli.agent(), Path::new(cli.program()))
 }
 
+/// Asks the CLI itself for the plan's limits; none when it does not say or does not answer in time.
 fn ask(agent: &dyn Agent, program: &Path) -> Option<Vec<Limit>> {
     let mut cmd = Command::new(program);
     let asked = agent.limits_asked(&mut cmd)?;

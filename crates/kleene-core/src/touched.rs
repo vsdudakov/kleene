@@ -51,6 +51,7 @@ const PATIENCE: Duration = Duration::from_secs(if cfg!(test) { 5 } else { 30 });
 /// The most files named in what is said.
 const MOST_NAMED: usize = 10;
 
+/// A lock taken even when a panic poisoned it.
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -77,6 +78,7 @@ enum Kept {
 pub struct Others(Arc<Mutex<HashMap<PathBuf, (Instant, State)>>>);
 
 impl Others {
+    /// Notes what an agent left `path` as, and when.
     fn left(&self, path: PathBuf) {
         let state = State::of(&path);
         lock(&self.0).insert(path, (Instant::now(), state));
@@ -155,6 +157,7 @@ pub enum State {
 }
 
 impl State {
+    /// What `path` holds now; a file over `LARGEST` is known by its size and time only.
     fn of(path: &Path) -> State {
         let Ok(meta) = fs::symlink_metadata(path) else { return State::NoFile };
         if meta.is_symlink() {
@@ -169,6 +172,7 @@ impl State {
         }
     }
 
+    /// A file's content, as its length and hash.
     fn bytes(bytes: &[u8]) -> State {
         let mut hasher = DefaultHasher::new();
         hasher.write(bytes);
@@ -199,6 +203,11 @@ struct Copies {
 }
 
 impl Copies {
+    /// Keeps a copy of `bytes` in the one temporary file.
+    ///
+    /// # Errors
+    ///
+    /// When the copies would take over `MOST_IN_ALL`, or the file cannot be written.
     fn add(&self, bytes: &[u8]) -> io::Result<Copy> {
         let mut kept = lock(&self.file);
         let (at, len) = (kept.1, bytes.len() as u64);
@@ -215,6 +224,11 @@ impl Copies {
         Ok(Copy { at, len })
     }
 
+    /// The bytes of a copy kept before.
+    ///
+    /// # Errors
+    ///
+    /// When the temporary file cannot be read.
     fn read(&self, copy: Copy) -> io::Result<Vec<u8>> {
         let mut bytes = vec![0; copy.len as usize];
         if let Some(file) = lock(&self.file).0.as_mut() {
@@ -330,6 +344,7 @@ impl Touched {
         }
     }
 
+    /// The project whose files are kept before each turn, when that is what is kept.
     fn project(&self) -> Option<Project> {
         match &*lock(&self.0) {
             Kept::Turns(project) => Some(project.clone()),
@@ -449,6 +464,7 @@ impl Drop for Watch {
 }
 
 impl Record {
+    /// Notes a file changed: what it was left as, and what it was before, the earliest look kept.
     fn add(&mut self, path: PathBuf, before: Before, left: (Instant, State)) {
         self.leave(path.clone(), left);
         if self.files.get(&path).is_none_or(|known| before.at < known.at) {
@@ -465,6 +481,7 @@ impl Record {
 }
 
 impl Project {
+    /// What a file was before a command changed it, seen at `at`.
     fn before(&self, at: Instant, was: Was) -> Before {
         Before { at, was, copies: Arc::clone(&self.copies), by_command: true }
     }
@@ -725,6 +742,7 @@ pub struct PutBack {
 }
 
 impl Turn {
+    /// Whether the turn changed no file.
     pub fn is_empty(&self) -> bool {
         lock(&self.0).files.is_empty()
     }
@@ -842,6 +860,11 @@ impl Before {
         }
     }
 
+    /// Puts `path` back as it was.
+    ///
+    /// # Errors
+    ///
+    /// When its folder is a link to another place now, or the file cannot be written or removed.
     fn restore(&self, path: &Path) -> io::Result<()> {
         // (Kept with its links resolved: a folder of it that is a link now leads elsewhere, out of the project
         // maybe, and what is there is not the file that was changed.)
@@ -911,6 +934,11 @@ fn make_way(path: &Path) -> io::Result<&Path> {
     Ok(dir)
 }
 
+/// Makes `path` a link to `target`.
+///
+/// # Errors
+///
+/// When the link cannot be made.
 fn link(target: &Path, path: &Path) -> io::Result<()> {
     #[cfg(unix)]
     return std::os::unix::fs::symlink(target, path);

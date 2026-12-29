@@ -104,6 +104,7 @@ impl Entry {
         if self.command { "Command" } else { "Agent" }
     }
 
+    /// Whether it has no result yet.
     fn works(&self) -> bool {
         self.result.is_none()
     }
@@ -139,11 +140,13 @@ enum Origin {
 }
 
 impl Agents {
+    /// No agents yet: `make` builds each one, `frontend` shows them, `kinds` are the person's own.
     pub fn new(make: Arc<Maker>, frontend: Arc<dyn Frontend>, kinds: Vec<Subagent>) -> Agents {
         let shared = Arc::new((Mutex::new(Registry::default()), Condvar::new()));
         Agents { shared, flow_tree: None, make, frontend, kinds: Arc::new(kinds), only: None }
     }
 
+    /// The frontend the agents' events go to.
     pub fn frontend(&self) -> Arc<dyn Frontend> {
         Arc::clone(&self.frontend)
     }
@@ -164,10 +167,12 @@ impl Agents {
         &self.kinds
     }
 
+    /// The list of agents, locked; a lock poisoned by a panic is taken all the same.
     fn registry(&self) -> std::sync::MutexGuard<'_, Registry> {
         self.shared.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// The same, for a flow's step: its agents work in `tree`.
     pub(crate) fn in_tree(&self, tree: &Arc<Worktree>) -> Self {
         Self { flow_tree: Some(tree.clone()), ..self.clone() }
     }
@@ -182,10 +187,12 @@ impl Agents {
         self.launch(task, kind, Origin::Flow)
     }
 
+    /// Starts an agent on a task the person sent to the background themselves: it may be tried again.
     pub(crate) fn background_task(&self, task: &str) {
         self.launch(task, None, Origin::User);
     }
 
+    /// Lists an agent and starts its thread; a panic in it ends it as failed, never left working for ever.
     fn launch(&self, task: &str, kind: Option<&Subagent>, origin: Origin) -> u32 {
         let stop = crate::Interrupt::default();
         let listed = kind.map_or_else(|| task.to_string(), |kind| format!("({}) {task}", kind.name));
@@ -487,6 +494,11 @@ impl Agents {
         self.submit(id, text, None)
     }
 
+    /// Gives agent `id` a text to read at its next step, `message` when it is a message of the person's.
+    ///
+    /// # Errors
+    ///
+    /// When there is no such agent, it is a command, or it does not work any more.
     pub(crate) fn submit(&self, id: u32, text: &str, message: Option<u64>) -> Result<(), String> {
         let registry = self.registry();
         let entry = registry.agents.get(&id).ok_or_else(|| format!("There is no agent {id}."))?;
@@ -582,6 +594,7 @@ impl Agents {
         self.stop_all();
     }
 
+    /// Stops the working agents `which` names, and the commands they sent to the background: their numbers.
     fn stop_those(&self, which: impl Fn(u32) -> bool) -> Vec<u32> {
         let registry = self.registry();
         let mut stopped: Vec<u32> =

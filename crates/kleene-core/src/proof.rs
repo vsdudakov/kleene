@@ -19,6 +19,7 @@ pub fn mac(secret: &str, text: &str) -> String {
     hex(&outer)
 }
 
+/// Bytes as lowercase hexadecimal.
 pub fn hex(bytes: &[u8]) -> String {
     use std::fmt::Write as _;
     bytes.iter().fold(String::new(), |mut all, b| {

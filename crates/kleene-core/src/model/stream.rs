@@ -19,6 +19,7 @@ pub enum SseItem {
 }
 
 impl Sse {
+    /// Takes one line of the stream: an event's data once its blank line comes, `[DONE]` the end.
     pub fn line(&mut self, line: &str) -> Option<SseItem> {
         let line = line.trim_end_matches(['\r', '\n']);
         if line.is_empty() {
@@ -47,6 +48,7 @@ pub struct Accumulator {
 }
 
 impl Accumulator {
+    /// Takes one chunk into the reply: the deltas it brought.
     pub fn chunk(&mut self, chunk: &Value) -> Vec<Delta> {
         let mut out = Vec::new();
         if let Some(usage) = chunk.get("usage").filter(|u| u.is_object()) {
@@ -100,6 +102,7 @@ impl Accumulator {
         out
     }
 
+    /// The reply whole: calls without an id get one, and those without a name are dropped.
     pub fn finish(mut self) -> Reply {
         for (i, call) in self.reply.tool_calls.iter_mut().enumerate() {
             if call.id.is_empty() {

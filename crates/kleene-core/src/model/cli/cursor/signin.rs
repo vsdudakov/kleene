@@ -23,6 +23,7 @@ pub(super) fn seed(dir: &Path) {
     }
 }
 
+/// Copies the kept sign-in into a call's own config folder, when there is one.
 fn seed_from(dir: &Path, known: &Path) {
     if let Ok(known) = std::fs::read(known) {
         let _ = std::fs::write(dir.join("cli-config.json"), known);
@@ -37,6 +38,7 @@ pub(super) fn keep(dir: &Path) {
     }
 }
 
+/// Keeps the sign-in a call's config folder holds, when it changed: only who is signed in, written whole.
 fn keep_in(dir: &Path, known: &Path) {
     let written = std::fs::read(dir.join("cli-config.json")).ok();
     let Some(config) = written.and_then(|text| serde_json::from_slice::<Value>(&text).ok()) else { return };

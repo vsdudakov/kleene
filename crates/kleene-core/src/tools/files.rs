@@ -265,6 +265,7 @@ pub(crate) fn writable(root: &Path, path: &str) -> Result<(String, std::path::Pa
     Ok((path, full))
 }
 
+/// A text as its lines.
 fn lines(text: &str) -> Vec<String> {
     text.lines().map(String::from).collect()
 }

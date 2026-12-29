@@ -54,6 +54,7 @@ pub struct Permissions {
 }
 
 impl Permissions {
+    /// Permissions with these rules and hooks, nothing answered yet.
     pub fn new(rules: Rules, hooks: Hooks) -> Permissions {
         Permissions { rules, hooks, ..Permissions::default() }
     }
@@ -84,6 +85,7 @@ pub struct TurnGate<'a> {
 }
 
 impl<'a> TurnGate<'a> {
+    /// A gate for one turn, with nothing refused yet.
     pub fn new(
         permissions: &'a Arc<Mutex<Permissions>>,
         frontend: &'a dyn Frontend,
@@ -107,6 +109,8 @@ impl<'a> TurnGate<'a> {
         Admission::Refuse(why)
     }
 
+    /// Decides one call, in order: refused earlier, a deny rule, plan mode, a publication, the mode, an allow rule, the
+    /// person.
     fn decide(&mut self, spec: &Spec, title: &str, args: &Value) -> Admission {
         if spec.name == plan::NAME {
             return self.approve(args);
@@ -379,6 +383,7 @@ impl Gate for TurnGate<'_> {
     }
 }
 
+/// The string argument `key`, trimmed; empty when it is not there.
 fn text(args: &Value, key: &str) -> String {
     args.get(key).and_then(Value::as_str).unwrap_or_default().trim().to_string()
 }

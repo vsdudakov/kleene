@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 /// of one), every member of an object required (one that may be absent may be null instead), and no
 /// bounds, which it does not take.
 pub(super) fn codex_schema(schema: &Value) -> Value {
+    /// The schema with every member required (one that may be absent may be null) and no bounds.
     fn strict(schema: &Value) -> Value {
         let Value::Object(map) = schema else { return schema.clone() };
         let mut out = serde_json::Map::new();
@@ -77,6 +78,7 @@ pub(super) fn codex_schema(schema: &Value) -> Value {
 /// The answer as the step reads it: out of the member [`codex_schema`] put it in (`wrapped`), and without the
 /// members that were null for absent.
 pub(super) fn codex_answer(text: &str, wrapped: bool) -> String {
+    /// The value without its null members, at every depth.
     fn bare(value: Value) -> Value {
         match value {
             Value::Object(map) => {

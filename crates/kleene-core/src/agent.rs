@@ -179,6 +179,7 @@ impl Agent {
         }
     }
 
+    /// The turn's loop: a model call, then the tools it asked for, until it answers, is stopped or reaches a limit.
     fn work(
         &mut self,
         conversation: &mut Conversation,
@@ -444,6 +445,11 @@ impl Agent {
         Ok(reply)
     }
 
+    /// One model call with its events and its cost counted; with `retry`, a dropped connection is asked again.
+    ///
+    /// # Errors
+    ///
+    /// When the model fails, or the connection still drops after the retries.
     fn complete(
         &self,
         request: &Request<'_>,
@@ -626,6 +632,7 @@ struct Turn {
 }
 
 impl Turn {
+    /// A turn that begins now with `model`, under an id no other turn or process has.
     fn new(model: Arc<dyn Model>, user: usize) -> Turn {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -665,6 +672,7 @@ fn cut_short() -> (Status, Option<Stop>, Option<String>) {
     (Status::Stopped, Some(Stop::CutOff), Some(why))
 }
 
+/// Why a turn stopped, in words for its report.
 fn stop_reason(stop: Stop) -> &'static str {
     match stop {
         Stop::CutOff => "the answer was cut off at the token limit",

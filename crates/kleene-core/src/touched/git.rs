@@ -24,6 +24,7 @@ pub(super) fn names(out: &[u8]) -> impl Iterator<Item = PathBuf> {
     out.split(|b| *b == 0).filter(|name| !name.is_empty()).map(path_of)
 }
 
+/// A path as Git printed it: its bytes as they are on Unix.
 fn path_of(name: &[u8]) -> PathBuf {
     #[cfg(unix)]
     let name: OsString = std::os::unix::ffi::OsStringExt::from_vec(name.to_vec());
@@ -57,6 +58,7 @@ pub(super) fn walk(root: &Path) -> Option<Vec<PathBuf>> {
 }
 
 impl Git {
+    /// A `git` command in the project that writes nothing, asks nobody and prints no errors.
     fn command(&self, args: &[&str]) -> Command {
         let mut command = match &self.sandbox {
             Some(sandbox) => sandbox.program("git", args, &self.root),

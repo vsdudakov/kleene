@@ -19,6 +19,7 @@ pub struct Limits {
 }
 
 impl Limits {
+    /// Limits with nothing used yet; `None` is no limit.
     pub fn new(max_turns: Option<u32>, max_budget_usd: Option<f64>) -> Limits {
         Limits { max_turns, max_budget_usd, used: Mutex::new((0, 0.0)) }
     }
@@ -65,11 +66,13 @@ impl Limits {
         (Stop::MaxBudget, self.budget_spent(spent))
     }
 
+    /// The words for a budget spent.
     fn budget_spent(&self, spent: f64) -> String {
         let most = self.max_budget_usd.unwrap_or(spent);
         format!("the run spent ${spent:.4} of its budget of ${most} (max_budget_usd)")
     }
 
+    /// The limit these counts reach, with the words for it; the budget before the model calls.
     fn reached(&self, (calls, spent): (u32, f64)) -> Option<(Stop, String)> {
         if self.max_budget_usd.is_some_and(|most| spent >= most) {
             return Some((Stop::MaxBudget, self.budget_spent(spent)));

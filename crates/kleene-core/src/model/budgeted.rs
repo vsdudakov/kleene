@@ -8,6 +8,7 @@ pub struct Budgeted {
     remaining: Mutex<usize>,
 }
 impl Budgeted {
+    /// `model` for at most `calls` calls.
     pub fn new(model: Arc<dyn Model>, calls: usize) -> Self {
         Self { model, remaining: Mutex::new(calls) }
     }

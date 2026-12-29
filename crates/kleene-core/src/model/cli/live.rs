@@ -124,6 +124,7 @@ fn seen(messages: &[Value]) -> u64 {
     std::hash::Hasher::finish(&hash)
 }
 
+/// A message's text.
 fn text_of(message: &Value) -> String {
     transcript::text_of(&message["content"])
 }
@@ -301,6 +302,11 @@ impl CliModel {
         reply
     }
 
+    /// Starts the CLI on the request with a stub that holds its tool calls, and sends it the transcript.
+    ///
+    /// # Errors
+    ///
+    /// When the call cannot be prepared, the transcript does not fit, or the CLI cannot be run.
     fn start(
         &self,
         request: &Request<'_>,

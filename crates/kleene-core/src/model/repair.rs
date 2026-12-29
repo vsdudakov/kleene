@@ -61,6 +61,7 @@ pub fn json(text: &str) -> Option<Value> {
     serde_json::from_str(&out).ok()
 }
 
+/// Drops the comma `out` ends with, if any, before a bracket closes.
 fn drop_trailing_comma(out: &mut String) {
     let kept = out.trim_end().len();
     if out[..kept].ends_with(',') {

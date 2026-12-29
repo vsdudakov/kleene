@@ -93,6 +93,7 @@ impl Skill {
         /// At most this many are named: a folder that holds more is not one to list.
         const MOST: usize = 200;
         // (A link is named, never followed: a link to a folder above would walk it again and again.)
+        /// Names the files under `dir`, relative to `root`, into `out`: at most `MOST`.
         fn walk(root: &Path, dir: &Path, out: &mut Vec<String>) {
             for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
                 if out.len() >= MOST {
@@ -121,6 +122,7 @@ pub fn load(dirs: &[PathBuf]) -> Vec<Skill> {
     crate::own_files::load(dirs, Path::is_dir, parse, |skill| &skill.name)
 }
 
+/// Reads a skill from its folder's `SKILL.md`; none when the file is missing or nothing names it.
 fn parse(folder: &Path) -> Option<Skill> {
     let text = own_files::read(&folder.join("SKILL.md"))?;
     let (head, body) = own_files::front_matter(&text);

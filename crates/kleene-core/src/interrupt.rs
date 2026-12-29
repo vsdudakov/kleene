@@ -18,6 +18,7 @@ struct FollowUp {
 }
 
 impl FollowUp {
+    /// Whether a message of the person's has been pending: once seen, it stays so.
     fn observed(&self) -> bool {
         if self.pending.load(Ordering::Acquire) {
             self.observed.store(true, Ordering::Release);
@@ -27,10 +28,12 @@ impl FollowUp {
 }
 
 impl Interrupt {
+    /// Asks for the stop, for every clone.
     pub fn raise(&self) {
         self.0.store(true, Ordering::Relaxed);
     }
 
+    /// The same stop, raised as well once `pending` shows a message of the person's.
     pub(crate) fn yielding_to(&self, pending: Option<Arc<AtomicBool>>) -> Self {
         Self(
             self.0.clone(),
@@ -39,6 +42,7 @@ impl Interrupt {
         )
     }
 
+    /// Whether to stop: asked for, a pending message seen, or the deadline passed.
     pub fn is_raised(&self) -> bool {
         self.0.load(Ordering::Relaxed)
             || self.2.as_ref().is_some_and(|p| p.observed())
@@ -51,6 +55,7 @@ impl Interrupt {
         Self(Arc::clone(&self.0), Some(self.1.map_or(deadline, |parent| parent.min(deadline))), self.2.clone())
     }
 
+    /// The time left to the deadline, if there is one.
     pub fn remaining(&self) -> Option<Duration> {
         self.1.map(|deadline| deadline.saturating_duration_since(Instant::now()))
     }
@@ -77,6 +82,7 @@ impl Interrupt {
         }
     }
 
+    /// Takes the stop back; a deadline passed stays passed.
     pub fn reset(&self) {
         self.0.store(false, Ordering::Relaxed);
     }

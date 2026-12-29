@@ -35,6 +35,7 @@ pub struct Hooks {
 }
 
 impl Hooks {
+    /// The hooks of every settings file, in the files' order.
     pub fn load(files: &[PathBuf]) -> Hooks {
         let mut hooks = Hooks::default();
         for (_, value) in crate::settings_files::values(files) {
@@ -59,6 +60,7 @@ impl Hooks {
         hooks
     }
 
+    /// Whether no hook is set.
     pub fn is_empty(&self) -> bool {
         *self == Hooks::default()
     }

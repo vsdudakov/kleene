@@ -14,6 +14,7 @@ const EDITORS: &[&str] = &["mkdir", "touch", "rm", "rmdir", "mv", "cp"];
 /// The short flags of [`EDITORS`] that take no value (`-t`, `-S`, `-m` do, joined to them or after them).
 const JOINS_NOTHING: &str = "pvrRfidnauPLHT";
 
+/// Whether a command only edits files inside the project, or reads: it needs no asking where edits do not.
 pub fn edits_files(command: &str, root: &Path) -> bool {
     let Some(parts) = reading::marked(command) else { return false };
     !parts.is_empty()
@@ -26,6 +27,7 @@ pub fn edits_files(command: &str, root: &Path) -> bool {
         })
 }
 
+/// Whether an editor's arguments are plain flags and paths inside the project, at least one path.
 fn edits(args: &[String], root: &Path) -> bool {
     let mut flags_over = false;
     let mut paths = 0;
@@ -70,6 +72,7 @@ fn lands_inside(args: &[String], root: &Path) -> bool {
     })
 }
 
+/// Whether a word is `sed`'s flag to edit in place.
 fn in_place(word: &str) -> bool {
     word.starts_with("-i") || word.starts_with("--in-place")
 }

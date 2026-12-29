@@ -24,6 +24,7 @@ pub(crate) struct Summary {
 }
 
 impl Conversation {
+    /// A conversation that holds only the system prompt.
     pub fn new(system: &str) -> Conversation {
         let mut chat = Conversation { messages: Vec::new(), sizes: Vec::new(), summary: None };
         chat.push(json!({"role":"system","content":system}));
@@ -48,15 +49,18 @@ impl Conversation {
         }
     }
 
+    /// Every message, the system prompt first.
     pub fn messages(&self) -> &[Value] {
         &self.messages
     }
 
+    /// Adds a message, its size counted once.
     fn push(&mut self, message: Value) {
         self.sizes.push(tokens(&message));
         self.messages.push(message);
     }
 
+    /// Adds a message of the person's.
     pub fn push_user(&mut self, text: &str) {
         self.push(json!({"role": "user", "content": text}));
     }
@@ -70,6 +74,7 @@ impl Conversation {
         self.push(message);
     }
 
+    /// Adds the result of the tool call `call_id`.
     pub fn push_tool(&mut self, call_id: &str, content: &str) {
         self.push(json!({"role": "tool", "tool_call_id": call_id, "content": content}));
     }
@@ -162,6 +167,8 @@ impl Conversation {
         (source, at)
     }
 
+    /// What a model call is sent: the summary in place of what it covers, and old tool results dropped when the budget
+    /// is near.
     pub(crate) fn prompt(&self, budget: Budget, user: usize) -> Cow<'_, [Value]> {
         let mut total;
         let mut messages = if let Some(summary) = self.summary.as_ref().filter(|_| budget.compact_after_tokens > 0) {
@@ -201,12 +208,14 @@ impl Conversation {
     }
 }
 
+/// About how many tokens a message takes.
 fn tokens(message: &Value) -> usize {
     estimate_tokens(&message.to_string())
 }
 
 const STUB: &str = "(an earlier result, dropped to save context: call the tool again if you need it)";
 
+/// Whether a tool result was already dropped to save context.
 fn is_stub(message: &Value) -> bool {
     message["content"].as_str() == Some(STUB)
 }

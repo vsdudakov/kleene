@@ -19,7 +19,9 @@ pub struct ProgramCommand {
     pub args: Vec<String>,
 }
 impl ProgramCommand {
+    /// The command as one shell line, each word quoted when it needs it.
     pub fn display(&self) -> String {
+        /// A word as the shell reads it back: in single quotes unless it is plain.
         fn quote(value: &str) -> String {
             if !value.is_empty() && value.chars().all(|c| c.is_ascii_alphanumeric() || "_./-".contains(c)) {
                 value.into()
@@ -29,6 +31,7 @@ impl ProgramCommand {
         }
         std::iter::once(&self.program).chain(&self.args).map(|s| quote(s)).collect::<Vec<_>>().join(" ")
     }
+    /// The command ready to start in `root`, inside `sandbox` when there is one.
     pub fn build(&self, root: &Path, sandbox: Option<&crate::sandbox::Sandbox>) -> Command {
         let args: Vec<_> = self.args.iter().map(String::as_str).collect();
         match sandbox {
@@ -58,6 +61,7 @@ struct Newest {
 }
 
 impl Newest {
+    /// Takes in what was printed, keeping only the last `NEWS_BYTES`.
     fn add(&mut self, chunk: &[u8]) {
         self.printed += chunk.len() as u64;
         self.bytes.extend_from_slice(chunk);
@@ -65,6 +69,7 @@ impl Newest {
         self.bytes.drain(..over);
     }
 
+    /// The last `NEWS_LINES` lines that are not blank.
     fn lines(&self) -> Vec<String> {
         let text = String::from_utf8_lossy(&self.bytes);
         let mut lines: Vec<String> =
@@ -81,6 +86,7 @@ pub struct News {
 }
 
 impl News {
+    /// The newest lines printed, at most once per `NEWS_EVERY` and only when something new came.
     pub fn lines(&self) -> Option<Vec<String>> {
         let (when, printed) = self.told.get();
         if when.elapsed() < NEWS_EVERY {
@@ -116,6 +122,7 @@ pub struct Output {
 }
 
 impl Output {
+    /// Whether it exited with code 0.
     pub fn success(&self) -> bool {
         self.ended == Ended::Exited(0)
     }
@@ -148,6 +155,7 @@ pub fn program(name: &str, args: &[&str], root: &Path) -> Command {
     cmd
 }
 
+/// Gives a command this session's scratch folder as its `TMPDIR`, when there is one.
 pub(crate) fn own_scratch(cmd: &mut Command) {
     if let Some(dir) = scratch() {
         cmd.env("TMPDIR", dir);
@@ -251,6 +259,7 @@ pub fn stop_all() {
 pub(crate) struct AtWork(u32);
 
 impl AtWork {
+    /// Counts the process group `group` among those at work.
     pub(crate) fn new(group: u32) -> AtWork {
         AT_WORK.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(group);
         AtWork(group)
@@ -344,6 +353,7 @@ impl Running {
     }
 }
 
+/// Reads a command's output on a thread of its own: the newest for the news, the first `KEPT_BYTES` kept.
 fn collect(
     mut stream: Box<dyn Read + Send>,
     sink: Arc<Mutex<Vec<u8>>>,

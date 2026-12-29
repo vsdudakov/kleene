@@ -51,6 +51,11 @@ pub(super) struct Heard {
 }
 
 impl CliModel {
+    /// The CLI's command for one web search, run in `dir`.
+    ///
+    /// # Errors
+    ///
+    /// When the agent's search flags cannot be prepared.
     fn search_command(&self, dir: &std::path::Path) -> std::io::Result<Command> {
         let mut cmd = Command::new(&self.program);
         self.agent.search_flags(&mut cmd, self.model.as_deref(), dir)?;

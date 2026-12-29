@@ -70,6 +70,7 @@ pub struct Tagged {
 }
 
 impl Tagged {
+    /// A frontend for agent `agent` over `inner`, with nothing told yet.
     pub fn new(agent: u32, inner: Arc<dyn Frontend>) -> Tagged {
         Tagged {
             agent: AtomicU32::new(agent),
@@ -91,6 +92,7 @@ impl Tagged {
         self.submit(text, None);
     }
 
+    /// Leaves the agent a text to read at its next step; a message of the person's (`message`) makes a call give way.
     pub(crate) fn submit(&self, text: &str, message: Option<u64>) {
         // (Under the lock it is read with: a call makes way for what is not read yet, never for what was.)
         let mut told = self.told.lock().unwrap_or_else(PoisonError::into_inner);
@@ -108,6 +110,7 @@ impl Tagged {
         self.agent.store(agent, Ordering::SeqCst);
     }
 
+    /// The agent whose events these are.
     fn agent(&self) -> u32 {
         self.agent.load(Ordering::SeqCst)
     }

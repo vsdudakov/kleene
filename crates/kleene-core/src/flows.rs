@@ -149,6 +149,7 @@ impl State {
         !self.run.trim().is_empty()
     }
 
+    /// Whether it waits for the person: no task, no parallel agents and no command work in it.
     fn waits(&self) -> bool {
         self.parallel.is_empty() && self.task.trim().is_empty() && !self.commands()
     }
@@ -291,6 +292,7 @@ pub struct Run {
 }
 
 impl Run {
+    /// The event that tells the frontend the run waits in `state`.
     pub fn prompt(&self, flow: &Flow, state: &State) -> Event {
         let Waiting { run, revision, input, flow, state, words } = self.waiting(flow, state);
         Event::FlowWaits { run, revision, input, flow, state, words }
@@ -334,6 +336,7 @@ impl Around<'_> {
     }
 }
 
+/// What a hook or a state's command is told of the run, as environment variables.
 fn env_of<'a>(run: &'a Run, word: &'a str, report: &'a str) -> [(&'static str, &'a str); 7] {
     [
         ("KLEENE_FLOW", run.flow.as_str()),
@@ -355,6 +358,11 @@ pub fn load(dirs: &[PathBuf]) -> (Vec<Flow>, Vec<String>) {
     (flows, wrong)
 }
 
+/// Reads one flow from its TOML file, named after the file.
+///
+/// # Errors
+///
+/// When the file cannot be read or is not a flow.
 fn parse(file: &Path) -> Result<Flow, String> {
     let text = fs::read_to_string(file).map_err(|e| e.to_string())?;
     let mut flow: Flow = toml::from_str(&text).map_err(|e| e.to_string())?;

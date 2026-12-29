@@ -16,6 +16,7 @@ use std::time::Duration;
 const TAKEN: &str = "Taken by the harness, which runs it and gives you its result in your next call. Stop now.";
 const MOST_BODY: usize = 8 << 20;
 
+/// The address of the stub MCP server on `port`.
 pub fn url(port: u16) -> String {
     format!("http://127.0.0.1:{port}/mcp")
 }
@@ -27,6 +28,7 @@ pub struct Stub {
 }
 
 impl Stub {
+    /// The local port the stub listens on.
     pub fn port(&self) -> u16 {
         self.port
     }
@@ -83,6 +85,12 @@ pub fn serve_held(
 
 type Calls = (mpsc::Sender<Held>, Option<Duration>, bool);
 
+/// Starts the stub on a free local port, a thread for each connection; with `calls`, tool calls are held for the
+/// harness.
+///
+/// # Errors
+///
+/// When no local port can be opened.
 fn start(tools: Vec<Value>, calls: Option<Calls>) -> std::io::Result<Stub> {
     let listener = TcpListener::bind(("127.0.0.1", 0))?;
     let port = listener.local_addr()?.port();
@@ -154,6 +162,11 @@ fn connection(stream: TcpStream, tools: &[Value], closed: &AtomicBool, calls: Op
     Ok(())
 }
 
+/// Writes one HTTP response, its body JSON when there is one.
+///
+/// # Errors
+///
+/// When the connection cannot be written.
 fn respond(out: &mut TcpStream, status: &str, body: Option<&str>) -> std::io::Result<()> {
     let body = body.unwrap_or_default();
     let kind = if body.is_empty() { "" } else { "Content-Type: application/json\r\n" };

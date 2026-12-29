@@ -70,6 +70,7 @@ const NO_FLAG_WRITES: &[&str] = &[
 const BRANCH_LISTING: &[&str] =
     &["-a", "-r", "-v", "-vv", "--list", "--all", "--remotes", "--show-current", "--no-color"];
 
+/// Whether a command only reads: every part of it, and nothing the shell would expand.
 pub fn is_read_only(command: &str) -> bool {
     let Some(parts) = marked(command) else { return false };
     !parts.is_empty() && parts.iter().all(|(words, wild)| !wild && reads_only(words))
@@ -111,6 +112,8 @@ pub(super) fn parts_past_redirects(command: &str) -> Option<Vec<Vec<String>>> {
     Some(split(command, true)?.into_iter().map(|(words, _)| words).collect())
 }
 
+/// Splits a command into its parts and their words, each marked when the shell may expand it; none when it cannot be
+/// read.
 fn split(command: &str, files: bool) -> Option<Vec<(Vec<String>, bool)>> {
     // (The next word is where output goes.)
     let mut target = false;
@@ -262,6 +265,7 @@ fn harmless_redirect(before: &str, chars: &mut std::iter::Peekable<std::str::Cha
         || (target.starts_with('&') && target[1..].chars().all(|c| c.is_ascii_digit()) && target.len() > 1)
 }
 
+/// Whether one program with its arguments only reads.
 pub(super) fn reads_only(words: &[String]) -> bool {
     let Some(program) = words.first().map(String::as_str) else { return false };
     let args = &words[1..];
@@ -402,6 +406,7 @@ pub(super) fn sed_script_reads_only(script: &str) -> bool {
     true
 }
 
+/// Whether a `git` command only reads; its options before the subcommand are read too.
 fn git_reads_only(args: &[String]) -> bool {
     // Git's own options before the subcommand: `-C` takes the folder after it, which is no subcommand
     // (`git -C log reset --hard`); `-c` sets what git runs (`core.fsmonitor`, a pager), and asks, as any other.

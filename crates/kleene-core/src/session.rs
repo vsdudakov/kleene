@@ -354,12 +354,14 @@ struct Channel {
 }
 
 impl Channel {
+    /// Gives back to the person's input the messages that were not sent, the latest first.
     fn return_pending(&self, items: Vec<Pending>) {
         for item in items.into_iter().rev() {
             self.emit(Event::Unsent { message: item.message, text: item.text });
         }
     }
 
+    /// The switch of conversation ended: what was typed meanwhile is heard and queued, or given back when it failed.
     fn switched(&self, ok: bool, next: &mut VecDeque<String>) {
         let mut slot = self.switching.lock().unwrap_or_else(PoisonError::into_inner);
         let pending = slot.take().unwrap_or_default();
@@ -376,12 +378,14 @@ impl Channel {
         }
     }
 
+    /// Gives the answer to whoever asked question `id`, if it still waits.
     fn answered(&self, id: u64, answer: Answer) {
         if let Some((_, waiter)) = self.waiting.lock().unwrap_or_else(PoisonError::into_inner).remove(&id) {
             let _ = waiter.send(answer);
         }
     }
 
+    /// Gives one answer to every question that waits.
     fn answer_all(&self, answer: &Answer) {
         for (_, (_, waiter)) in std::mem::take(&mut *self.waiting.lock().unwrap_or_else(PoisonError::into_inner)) {
             let _ = waiter.send(answer.clone());
@@ -456,6 +460,7 @@ impl Channel {
         self.busy.store(!next.is_empty(), Ordering::SeqCst);
     }
 
+    /// Tells the person something, as a plain note.
     fn note(&self, text: &str) {
         self.emit(Event::Note { tone: Tone::Info, text: text.into() });
     }
@@ -517,6 +522,7 @@ impl Frontend for Channel {
     }
 }
 
+/// The first line of a text, cut to 80 characters.
 fn first_line(text: &str) -> String {
     let line = text.lines().next().unwrap_or_default();
     if line.chars().count() > 80 { format!("{}…", line.chars().take(79).collect::<String>()) } else { line.into() }

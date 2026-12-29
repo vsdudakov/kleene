@@ -24,6 +24,7 @@ pub fn with_imports(file: &Path, text: &str) -> String {
     out
 }
 
+/// Appends the files `text` imports with `@`, and theirs, each once, to `IMPORT_DEPTH` deep.
 fn follow(file: &Path, text: &str, depth: usize, seen: &mut std::collections::BTreeSet<PathBuf>, out: &mut String) {
     if depth > IMPORT_DEPTH {
         return;
@@ -178,6 +179,7 @@ pub fn beside(root: &Path, changed: &[String], known: &[PathBuf]) -> Vec<(String
     out
 }
 
+/// One instruction file's part of the prompt, condensed to headings and section starts when over `room`.
 fn file_part(name: &str, text: &str, room: usize) -> String {
     let head = format!("## From {name}\n");
     if head.len() + text.len() <= room {

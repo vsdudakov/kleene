@@ -385,6 +385,7 @@ pub enum Status {
 }
 
 impl Status {
+    /// The status as one word, for reports and logs.
     pub fn word(self) -> &'static str {
         match self {
             Status::Done => "done",

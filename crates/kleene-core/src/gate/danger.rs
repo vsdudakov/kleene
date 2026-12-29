@@ -30,6 +30,7 @@ fn temporary(path: &Path) -> bool {
         || (path.starts_with(&temp) && path != temp)
 }
 
+/// The danger in a command, if any: a script given to a shell is read as a command, to `depth` 4.
 fn within(command: &str, root: &Path, at: &mut At, depth: usize) -> Option<&'static str> {
     static PIPED: LazyLock<Regex> = LazyLock::new(|| {
         // (`curl … | sh`, `… | sudo bash -s -- x`, `| python3 -`; not `| python3 -m json.tool`.)
@@ -54,6 +55,7 @@ fn within(command: &str, root: &Path, at: &mut At, depth: usize) -> Option<&'sta
     parts.iter().find_map(|words| part_danger(words, root, at, depth))
 }
 
+/// The danger in one part of a command, any word of which may be the program.
 fn part_danger(words: &[String], root: &Path, at: &mut At, depth: usize) -> Option<&'static str> {
     // (Any word may be the program: `sudo`, `env X=1`, `xargs` and `time` come before it.)
     words.iter().enumerate().find_map(|(i, word)| {
@@ -97,6 +99,7 @@ fn moved(at: Option<&Path>, args: &[&str], root: &Path) -> At {
     contained(root, to.to_str()?).ok().map(|(rel, _)| PathBuf::from(rel))
 }
 
+/// The danger in one program with its arguments, run in `at`.
 fn program_danger(program: &str, rest: &[&str], root: &Path, at: Option<&Path>) -> Option<&'static str> {
     let has = |word: &str| rest.contains(&word);
     // A short flag, alone or among others (`-rf`).
@@ -134,12 +137,14 @@ fn program_danger(program: &str, rest: &[&str], root: &Path, at: Option<&Path>) 
     }
 }
 
+/// Whether SQL drops or truncates something.
 fn drops(sql: &str) -> bool {
     static DROPS: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"(?i)\b(?:drop\s+(?:database|table|schema)|truncate\s)").expect("valid"));
     DROPS.is_match(sql)
 }
 
+/// The danger in a `git` command: changes thrown away, files deleted, history rewritten.
 fn git(rest: &[&str]) -> Option<&'static str> {
     // (The options before the command: `git -C dir -c a=b reset`.)
     let mut words = rest.iter().copied();

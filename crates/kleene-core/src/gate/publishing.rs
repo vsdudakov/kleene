@@ -65,6 +65,7 @@ impl std::fmt::Display for Refusal {
 pub struct Refusals(std::sync::Arc<std::sync::Mutex<BTreeSet<Refusal>>>);
 
 impl Refusals {
+    /// The refusals, locked; a lock poisoned by a panic is taken all the same.
     fn set(&self) -> std::sync::MutexGuard<'_, BTreeSet<Refusal>> {
         self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
@@ -76,6 +77,7 @@ impl Refusals {
     pub fn covering(&self, classes: &BTreeSet<Class>) -> Option<Refusal> {
         self.set().iter().copied().find(|r| r.covers(classes))
     }
+    /// Forgets every refusal.
     pub fn clear(&self) {
         self.set().clear();
     }
@@ -206,6 +208,7 @@ fn pieces(command: &str) -> (Vec<String>, Vec<String>) {
     (pieces, scripts)
 }
 
+/// What a command publishes, its pieces and the scripts it holds read each on its own.
 fn classes_within(command: &str, depth: usize) -> BTreeSet<Class> {
     let (pieces, scripts) = pieces(command);
     let mut found: BTreeSet<Class> = scripts.iter().flat_map(|script| nested(script, depth)).collect();
@@ -261,6 +264,7 @@ fn past_substitutions(command: &str) -> (String, Vec<String>) {
     (out, run)
 }
 
+/// What one piece of a command publishes; `Unknown` when a publisher's words cannot be read.
 fn classes_of_one(command: &str, depth: usize) -> BTreeSet<Class> {
     let Some(parts) = super::reading::parts_past_redirects(command) else {
         // (With a substitution it cannot be read whole: what the substitution runs is read as a command of its own,
@@ -299,6 +303,7 @@ fn classes_of_one(command: &str, depth: usize) -> BTreeSet<Class> {
     found
 }
 
+/// What a script inside a command publishes; `Unknown` past depth 4.
 fn nested(script: &str, depth: usize) -> BTreeSet<Class> {
     if depth >= 4 {
         return BTreeSet::from([Class::Unknown]);
@@ -306,6 +311,7 @@ fn nested(script: &str, depth: usize) -> BTreeSet<Class> {
     classes_within(script, depth + 1)
 }
 
+/// What one program with its arguments publishes, if anything.
 fn class_of(program: &str, rest: &[String]) -> Option<Class> {
     let has = |word: &str| rest.iter().any(|w| w == word);
     match program {
@@ -318,6 +324,7 @@ fn class_of(program: &str, rest: &[String]) -> Option<Class> {
     }
 }
 
+/// What a `gh` command publishes, if anything.
 fn gh(rest: &[String]) -> Option<Class> {
     let words: Vec<&str> = rest.iter().map(String::as_str).filter(|w| !w.starts_with('-')).collect();
     match words.as_slice() {
@@ -347,6 +354,7 @@ fn api(rest: &[String]) -> Class {
     by_path(&text)
 }
 
+/// The class of what is sent to the URL among the arguments.
 fn by_url(rest: &[String]) -> Class {
     by_path(&rest.join(" "))
 }

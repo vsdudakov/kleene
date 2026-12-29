@@ -24,6 +24,7 @@ pub(super) fn servers(setup: &Setup) -> Vec<Server> {
     all
 }
 
+/// The model of `setup` with its fallbacks behind it, the most tokens of a reply, and whether reasoning is replayed.
 pub(super) fn open_model(setup: &Setup, hands_over: bool) -> (Arc<dyn Model>, u32, bool) {
     let profile = Profile::load(&setup.settings_files, &setup.model);
     let (max_tokens, replay) = (profile.max_tokens.unwrap_or(REPLY_TOKENS), profile.replay_reasoning);
@@ -162,6 +163,7 @@ pub(super) fn connect(setup: &Setup, frontend: &dyn Frontend) -> Vec<McpTool> {
     served
 }
 
+/// The MCP tools as tools of a toolbox, each a copy on the same connection.
 pub(super) fn boxed(served: &[McpTool]) -> Vec<Box<dyn Tool>> {
     served.iter().map(|t| Box::new(t.clone()) as Box<dyn Tool>).collect()
 }

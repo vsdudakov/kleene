@@ -433,6 +433,7 @@ impl Drop for Local {
     }
 }
 
+/// A text as the wide, zero-ended string Windows takes.
 fn wide(text: impl AsRef<OsStr>) -> Vec<u16> {
     text.as_ref().encode_wide().chain([0]).collect()
 }
@@ -442,10 +443,20 @@ fn done(yes: i32) -> Result<()> {
     if yes == 0 { Err(Error::last_os_error()) } else { Ok(()) }
 }
 
+/// A handle Windows gave, when it is one.
+///
+/// # Errors
+///
+/// When the handle is null: the system's last error.
 fn some(handle: HANDLE) -> Result<HANDLE> {
     if handle.is_null() { Err(Error::last_os_error()) } else { Ok(handle) }
 }
 
+/// A Windows error code as a result.
+///
+/// # Errors
+///
+/// When the code is not 0.
 fn code(code: u32) -> Result<()> {
     if code == 0 { Ok(()) } else { Err(Error::from_raw_os_error(code.cast_signed())) }
 }

@@ -60,6 +60,7 @@ impl Trouble {
         }
     }
 
+    /// A shell command that ran: a check that fails is counted, and one that passes clears those it answers for.
     fn ran(&mut self, command: &str, ok: bool) {
         let command = check(command);
         let words = kind(command);

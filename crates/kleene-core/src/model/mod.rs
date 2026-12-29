@@ -39,6 +39,7 @@ pub enum Effort {
 }
 
 impl Effort {
+    /// The effort as the word settings and endpoints use.
     pub fn as_str(self) -> &'static str {
         match self {
             Effort::None => "none",
@@ -141,6 +142,7 @@ pub fn is_transport_failure(reason: &str) -> bool {
 
 /// A chat model that streams. `on` sees every delta as it arrives.
 pub trait Model: Send + Sync {
+    /// The model's name, as it is shown and chosen.
     fn name(&self) -> &str;
 
     /// The model for the turn that begins with the last of `messages`, where this one chooses by the request
@@ -165,6 +167,11 @@ pub trait Model: Send + Sync {
         None
     }
 
+    /// One call: the reply whole, each delta given to `on` as it arrives; `interrupt` cuts it short.
+    ///
+    /// # Errors
+    ///
+    /// When the model cannot be reached, refuses the request, or its stream breaks.
     fn complete(
         &self,
         request: &Request<'_>,

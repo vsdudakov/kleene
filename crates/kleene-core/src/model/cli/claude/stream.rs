@@ -79,6 +79,7 @@ impl Output for OneCall {
 }
 
 impl OneCall {
+    /// Takes one stream event into the reply.
     fn stream(&mut self, e: &Value, on: &mut dyn FnMut(&Delta)) -> bool {
         match e["type"].as_str().unwrap_or_default() {
             "content_block_start" => {
