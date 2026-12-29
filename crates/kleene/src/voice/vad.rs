@@ -25,6 +25,7 @@ const SHORTEST_MS: u64 = 200;
 /// Of the quiet that ended a piece, this much stays on it.
 const KEPT_QUIET_MS: u64 = 200;
 
+/// Energy in dB; silence is -120, not minus infinity.
 fn db(energy: f32) -> f32 {
     10.0 * (energy + 1e-12).log10()
 }
@@ -75,6 +76,8 @@ impl Segmenter {
         ended
     }
 
+    /// Takes one frame: follows the room's level, begins a piece on speech, and gives the piece once quiet or its
+    /// length ends it.
     fn frame(&mut self, frame: Vec<f32>) -> Option<(Vec<f32>, f32)> {
         let energy = frame.iter().map(|x| x * x).sum::<f32>() / FRAME as f32;
         let level = db(energy);

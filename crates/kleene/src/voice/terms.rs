@@ -65,10 +65,12 @@ const BESIDE: [&str; 20] = [
 const ENDINGS: [&str; 17] =
     ["ами", "ям", "ях", "ам", "ах", "ов", "ев", "ом", "ем", "ой", "а", "у", "е", "ы", "и", "я", "ю"];
 
+/// Lowercase with «ё» and «э» as «е»: how words are compared.
 pub(super) fn small(text: &str) -> String {
     text.to_lowercase().replace(['ё', 'э'], "е")
 }
 
+/// Whether a character is of the Cyrillic block.
 pub(super) fn is_cyrillic(c: char) -> bool {
     ('\u{400}'..='\u{4ff}').contains(&c)
 }

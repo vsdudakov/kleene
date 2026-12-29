@@ -21,6 +21,7 @@ fn tone(parts: &[(f32, usize, f32)]) -> Vec<f32> {
     out
 }
 
+/// The samples of a feedback tone.
 pub fn sound(sound: Sound) -> Vec<f32> {
     match sound {
         Sound::Heard => tone(&[(880.0, 90, 0.12)]),

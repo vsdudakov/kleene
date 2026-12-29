@@ -65,6 +65,7 @@ struct Pcg64 {
 }
 
 impl Pcg64 {
+    /// `numpy`'s PCG64 as `SeedSequence` seeds it with `seed`.
     fn new(seed: u64) -> Self {
         let [s0, s1, i0, i1] = seed_state(seed);
         let inc = (((u128::from(i0) << 64) | u128::from(i1)) << 1) | 1;
@@ -75,10 +76,12 @@ impl Pcg64 {
         g
     }
 
+    /// One step of the 128-bit state.
     fn step(&mut self) {
         self.state = self.state.wrapping_mul(PCG_MULT).wrapping_add(self.inc);
     }
 
+    /// The next 64 bits (XSL-RR of the state).
     #[allow(clippy::cast_possible_truncation)]
     fn next(&mut self) -> u64 {
         self.step();
@@ -86,12 +89,14 @@ impl Pcg64 {
         (hi ^ self.state as u64).rotate_right((hi >> 58) as u32)
     }
 
+    /// A number in [0, 1) of 53 random bits.
     #[allow(clippy::cast_precision_loss)]
     fn double(&mut self) -> f64 {
         (self.next() >> 11) as f64 * (1.0 / 9_007_199_254_740_992.0)
     }
 }
 
+/// A standard normal number by the ziggurat, as `numpy` draws it.
 #[allow(clippy::cast_precision_loss)]
 fn normal(g: &mut Pcg64) -> f64 {
     loop {

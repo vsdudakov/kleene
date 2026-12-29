@@ -31,6 +31,7 @@ impl Print {
     /// # Errors
     /// A file that is not a voice.
     pub fn parse(json: &str) -> Result<Self, String> {
+        /// Every number of a nested array, in order.
         fn flat(v: &serde_json::Value, out: &mut Vec<f32>) {
             match v {
                 serde_json::Value::Array(a) => a.iter().for_each(|x| flat(x, out)),
@@ -59,6 +60,7 @@ impl Print {
         Ok(Self { ttl, dp, scale })
     }
 
+    /// The voice's own pace in `lang`; 1 where none is given.
     fn pace(&self, lang: &str) -> f64 {
         self.scale.iter().find(|(l, _)| l == lang).map_or(1.0, |(_, f)| *f)
     }
@@ -76,6 +78,7 @@ pub struct Graphs {
     frame: u32,
 }
 
+/// Names the voice's model in an error of its runtime.
 fn failed(e: impl std::fmt::Display) -> String {
     format!("the voice's model: {e}")
 }
@@ -99,10 +102,20 @@ pub fn session_of(env: &ort::environment::Environment, graph: &[u8]) -> Result<S
     Session::builder(env).map_err(failed)?.commit_from_memory(graph).map_err(failed)
 }
 
+/// A tensor of `data` in `shape`.
+///
+/// # Errors
+///
+/// The data does not fit the shape.
 fn tensor(data: Vec<f32>, shape: &[usize]) -> Result<Tensor<f32>, String> {
     Tensor::from_array((shape.to_vec(), data)).map_err(failed)
 }
 
+/// A tensor of one number.
+///
+/// # Errors
+///
+/// What the runtime says, if it cannot make one.
 fn one(v: f64) -> Result<Tensor<f32>, String> {
     #[allow(clippy::cast_possible_truncation)]
     tensor(vec![v as f32], &[1])

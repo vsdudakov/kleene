@@ -39,6 +39,11 @@ pub struct Ear {
     stream: Mutex<TcpStream>,
 }
 
+/// Runs a command to its end, `what` naming it in the error.
+///
+/// # Errors
+///
+/// The command could not start, or failed: the last line of what it said.
 pub(super) fn run(cmd: &mut Command, what: &str) -> Result<(), String> {
     let out = cmd.stdin(Stdio::null()).output().map_err(|e| format!("{what}: {e}"))?;
     if out.status.success() {
@@ -88,12 +93,22 @@ pub fn built(dir: &Path) -> Result<PathBuf, String> {
     Ok(app)
 }
 
+/// Sixteen random bytes the microphone's app is started with, to know its connection from another's.
+///
+/// # Errors
+///
+/// `/dev/urandom` could not be read.
 fn token() -> std::io::Result<[u8; 16]> {
     let mut bytes = [0u8; 16];
     std::fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
     Ok(bytes)
 }
 
+/// Reads one message of the microphone's app: its kind, then a body of the length given.
+///
+/// # Errors
+///
+/// The stream closed or could not be read.
 fn frame(stream: &mut TcpStream) -> std::io::Result<(u8, Vec<u8>)> {
     let mut head = [0u8; 5];
     stream.read_exact(&mut head)?;
@@ -167,6 +182,7 @@ pub fn open(app: &Path, mut on: impl FnMut(FromEar) + Send + 'static) -> Result<
 }
 
 impl Ear {
+    /// Sends one message to the microphone's app; a write that fails is dropped.
     fn send(&self, kind: u8, body: &[u8]) {
         if let Ok(mut stream) = self.stream.lock() {
             let mut head = vec![kind];

@@ -106,6 +106,7 @@ impl Keyword {
         (self, wrong)
     }
 
+    /// The spelling in the alphabet of `lang` (Cyrillic for `ru`); the first one where there is none.
     fn of_language<'a>(spellings: &'a [String], lang: &str) -> &'a str {
         let its = spellings.iter().find(|s| s.chars().any(super::terms::is_cyrillic) == (lang == "ru"));
         its.or(spellings.first()).map_or("", String::as_str)
@@ -116,6 +117,7 @@ impl Keyword {
         Self::of_language(&self.stop, lang)
     }
 
+    /// The word that drops a request, as `lang` is written.
     pub fn cancel(&self, lang: &str) -> &str {
         Self::of_language(&self.cancel, lang)
     }
@@ -197,6 +199,7 @@ impl Keyword {
         })
     }
 
+    /// Whether `heard` is the word in one of its spellings.
     fn is(&self, heard: &str) -> bool {
         known(&self.spellings, heard)
     }
@@ -219,6 +222,7 @@ impl Keyword {
     }
 }
 
+/// The letters and digits of `text`, small, with nothing between them.
 fn letters(text: &str) -> String {
     small(text).chars().filter(|c| c.is_alphanumeric()).collect()
 }

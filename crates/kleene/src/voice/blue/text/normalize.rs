@@ -140,6 +140,7 @@ const MINUS_WORDS: [&str; 2] = ["минус", "minus"];
 const POINT_WORDS: [&str; 2] = ["точка", "point"];
 const RANGE_WORDS: [&str; 2] = ["до", "to"];
 
+/// The word for an arithmetic sign; any other is the equals.
 fn math_word(op: &str, lang: Lang) -> &'static str {
     match op {
         "+" => word(["плюс", "plus"], lang),
@@ -152,6 +153,7 @@ fn math_word(op: &str, lang: Lang) -> &'static str {
 
 // Arithmetic between numbers: "2 + 2 = 4", "3 × 4", "8 ÷ 2", "5 − 3" (U+2212).
 re!(MATH_RE, r"(?<=[0-9])[ \t]*([+=×÷−])[ \t]*(?=[0-9(−])", "g");
+/// Arithmetic signs between numbers, as words.
 fn expand_math(text: &str, lang: Lang) -> String {
     sub_outside(&MATH_RE, text, |m| format!(" {} ", math_word(m.group(1), lang)))
 }
@@ -163,6 +165,7 @@ re!(
     "(?:(?:(?<![\\s\\S])|(?<=\\n))|(?<=[\\t\\n\\v\\f\\r \\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000(\\[])|(?<=(?:(?<![\\s\\S])|[\\t\\n\\v\\f\\r \\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000])[\u{5d5}\u{5d4}\u{5d1}\u{5dc}\u{5de}\u{5e9}\u{5db}]{1,3}-))[-−](?=[0-9])",
     "gu"
 );
+/// A minus before a number, as the word.
 fn expand_unary_minus(text: &str, lang: Lang) -> String {
     sub_outside_str(&UNARY_MINUS_RE, text, &format!("{} ", word(MINUS_WORDS, lang)))
 }
@@ -204,6 +207,7 @@ fn fraction_words(n: usize, d: usize, lang: Lang) -> Option<String> {
         Lang::Ru => format!("{} {}", RU_NUM_F[n], RU_DEN[d][usize::from(n != 1)]),
     })
 }
+/// Simple fractions as words; one with no words is left.
 fn expand_fractions(text: &str, lang: Lang) -> String {
     sub_outside(&FRACTION_RE, text, |m| {
         let (n, d) = (m.group(1).parse().unwrap_or(0), m.group(2).parse().unwrap_or(0));
@@ -213,6 +217,7 @@ fn expand_fractions(text: &str, lang: Lang) -> String {
 
 // Scores and ratios with a one-digit right side ("3:1"); a time has two-digit minutes.
 re!(SCORE_RE, r"(?<![0-9:.,])([0-9]{1,2})[ \t]*:[ \t]*([0-9])(?![0-9:])", "g");
+/// Scores («3:1») as «3 to 1».
 fn expand_scores(text: &str) -> String {
     sub_outside(&SCORE_RE, text, |m| format!("{} to {}", m.group(1), m.group(2)))
 }
@@ -224,12 +229,14 @@ re!(VERSION_RE, r"(?<![0-9.,])[0-9]+(?:\.[0-9]+){2,}(?![0-9]|\.[0-9])", "g");
 fn number(digits: &str) -> f64 {
     digits.parse().unwrap_or(f64::NAN)
 }
+/// Whether three dotted numbers are a day, a month and a year of two or four digits.
 fn looks_like_date(parts: &[&str]) -> bool {
     parts.len() == 3
         && (1.0..=31.0).contains(&number(parts[0]))
         && (1.0..=12.0).contains(&number(parts[1]))
         && (parts[2].len() == 2 || parts[2].len() == 4)
 }
+/// Dotted versions with the word for the point between the numbers; a date is left.
 fn expand_versions(text: &str, lang: Lang) -> String {
     sub_outside(&VERSION_RE, text, |m| {
         let parts: Vec<&str> = m.whole().split('.').collect();
@@ -243,6 +250,7 @@ fn expand_versions(text: &str, lang: Lang) -> String {
 
 // Time ranges "14:30-16:00" (any dash).
 re!(TIME_RANGE_RE, r"(?<![0-9:])([0-9]{1,2}:[0-9]{2})[ \t]*[-–—][ \t]*([0-9]{1,2}:[0-9]{2})(?![0-9:])", "g");
+/// A range of times with the word «to» for the dash.
 fn expand_time_ranges(text: &str, lang: Lang) -> String {
     let to = word(RANGE_WORDS, lang);
     sub_outside(&TIME_RANGE_RE, text, |m| format!("{} {to} {}", m.group(1), m.group(2)))
@@ -254,6 +262,7 @@ re!(
     r"(?<![0-9+\-–]|[0-9][.,:/]|[0-9][ \t])([0-9]{1,4})[ \t]*[-–][ \t]*([0-9]{1,4})(?![0-9]|[.,:/][0-9]|[ \t]?[-–][0-9])",
     "g"
 );
+/// A range of numbers with the word «to» for the dash.
 fn expand_number_ranges(text: &str, lang: Lang) -> String {
     let to = word(RANGE_WORDS, lang);
     sub_outside(&NUM_RANGE_RE, text, |m| format!("{} {to} {}", m.group(1), m.group(2)))
@@ -275,6 +284,7 @@ const EN_MONTHS: [&str; 12] = [
     "November",
     "December",
 ];
+/// ISO dates (`2024-05-01`) as the language writes a date; one that is no date is left.
 fn expand_iso_dates(text: &str, lang: Lang) -> String {
     sub_outside(&ISO_DATE_RE, text, |m| {
         let part = |i| m.group(i).parse::<usize>().unwrap_or(0);
@@ -291,6 +301,7 @@ fn expand_iso_dates(text: &str, lang: Lang) -> String {
 
 // Degrees "25°C", "25 °F", "30°".
 re!(DEGREES_RE, r"([0-9]+(?:[.,][0-9]+)?)[ \t]?°[ \t]?([CF](?![A-Za-z]))?", "g");
+/// Degrees as words, with the scale's name where it is given.
 fn expand_degrees(text: &str, lang: Lang) -> String {
     sub_outside(&DEGREES_RE, text, |m| {
         let num = m.group(1);
@@ -323,6 +334,7 @@ re!(
     r"([0-9]+(?:[.,][0-9]+)?)[ \t]?(km\/h|km|kg|cm|mm|mg|ml|m|g|l)(?![\p{Alphabetic}\p{M}\p{Nd}\p{Pc}\p{Join_Control}/])",
     "gu"
 );
+/// An English unit's name, one and many; any other is the liter.
 fn en_unit(unit: &str) -> [&'static str; 2] {
     match unit {
         "km/h" => ["kilometer per hour", "kilometers per hour"],
@@ -337,6 +349,7 @@ fn en_unit(unit: &str) -> [&'static str; 2] {
         _ => ["liter", "liters"],
     }
 }
+/// Metric units after a number as English words.
 fn expand_en_units(text: &str) -> String {
     sub_outside(&UNIT_RE, text, |m| {
         let num = m.group(1);
@@ -346,6 +359,7 @@ fn expand_en_units(text: &str) -> String {
 
 // Card numbers (four groups of four) are read digit by digit, group by group.
 re!(CARD_RE, r"(?<![0-9-])[0-9]{4}([ -])[0-9]{4}\1[0-9]{4}\1[0-9]{4}(?![0-9-])", "g");
+/// Card numbers digit by digit, a comma between the groups.
 fn spell_cards(text: &str) -> String {
     re!(FOUR, r"[0-9]{4}", "g");
     sub_outside(&CARD_RE, text, |m| {
@@ -360,6 +374,7 @@ re!(
     "gu"
 );
 re!(HASHTAG_RE, r"(?<![\p{Alphabetic}\p{M}\p{Nd}\p{Pc}\p{Join_Control}&#])#(?=\p{L})", "gu");
+/// Takes the `@` off mentions and the `#` off hashtags.
 fn strip_handles(text: &str) -> String {
     sub_outside_str(&HASHTAG_RE, &sub_outside_str(&MENTION_RE, text, "$1"), "")
 }
@@ -410,6 +425,7 @@ fn spoken_url(url: &str) -> String {
     py_strip(&js::collapse(&DIGIT.replace_all_with(&words, digit_words)))
 }
 
+/// URLs as spoken English in an `<en>` tag, the marks after them kept; a word with no dot is left.
 fn tag_urls(text: &str) -> String {
     sub_outside(&URL_RE, text, |m| {
         let whole = m.whole();
@@ -441,6 +457,7 @@ re!(
 re!(MD_HEADING_RE, r"(?:(?<![\s\S])|(?<=\n))[ \t]*#{1,6}[ \t]+", "gu");
 re!(BULLET_RE, r"(?:(?<![\s\S])|(?<=\n))[ \t]*[•·▪◦●‣∙][ \t]*", "gu");
 
+/// Takes Markdown's marks off: links to their text, emphasis, headings, bullets.
 fn strip_markdown(text: &str) -> String {
     let text = MD_LINK_RE.replace_all(text, "$1");
     let text = MD_EMPH_RE.replace_all(&text, "$2");

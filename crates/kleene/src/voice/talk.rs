@@ -126,11 +126,13 @@ pub enum Heard {
 
 /// What the voice does.
 pub trait Out {
+    /// Plays a feedback tone.
     fn play(&mut self, sound: Sound);
     /// Says a text after what is being said; [`Talk::spoken`] is called when all of it has sounded.
     fn say(&mut self, text: &str);
     /// Silence now.
     fn hush(&mut self);
+    /// Gives the program what the voice has for it: a message, an answer, a line of its log.
     fn emit(&mut self, heard: Heard);
 }
 
@@ -267,11 +269,13 @@ impl Talk {
         self.speaking
     }
 
+    /// Whether a message is being dictated: for tests.
     #[cfg(test)]
     fn dictating(&self) -> bool {
         self.mode == Mode::Dictating
     }
 
+    /// Says `text`, and remembers it to know its own echo in the microphone.
     fn say(&mut self, out: &mut dyn Out, text: &str) {
         self.speaking = true;
         self.echo = Some((plain(text), None));
@@ -279,6 +283,7 @@ impl Talk {
         out.say(text);
     }
 
+    /// Cuts short what is being said, and goes on as if all of it had sounded.
     fn hush(&mut self, out: &mut dyn Out, now: Instant) {
         out.hush();
         self.spoken(out, now);
@@ -537,6 +542,7 @@ impl Talk {
         }
     }
 
+    /// Ends the dictation: the message, heard again as one where it came in pieces, is run as a command or sent.
     fn send(&mut self, out: &mut dyn Out, now: Instant, hear: &mut dyn FnMut(&[f32]) -> Option<String>) {
         let Some(dict) = self.dict.take() else { return };
         let again = dict.pieces.as_ref().filter(|pieces| pieces.len() > 1).and_then(|pieces| hear(&pieces.concat()));
@@ -703,6 +709,7 @@ impl Talk {
         self.put_question(out, now, false);
     }
 
+    /// Asks aloud for the permission being asked, over what is being said; `full` says the whole call, with no tone.
     fn put_question(&mut self, out: &mut dyn Out, now: Instant, full: bool) {
         let Some(asking) = &self.asking else { return };
         let wanted = wants(&asking.title, &asking.effect, full, self.lang);
@@ -730,6 +737,7 @@ impl Talk {
         }
     }
 
+    /// Asks the next permission that waits, when none is being asked.
     fn next_question(&mut self, out: &mut dyn Out, now: Instant) {
         if self.asking.is_none() && !self.waiting.is_empty() {
             let (id, title, effect) = self.waiting.remove(0);
@@ -738,6 +746,7 @@ impl Talk {
         }
     }
 
+    /// Answers the permission being asked with `allow`, then asks the next.
     fn decide(&mut self, out: &mut dyn Out, allow: Allow, now: Instant) {
         if let Some(asking) = self.asking.take() {
             out.emit(Heard::Answer { id: asking.id, allow });
@@ -745,6 +754,7 @@ impl Talk {
         self.next_question(out, now);
     }
 
+    /// Takes `p` as the answer to the permission asked: more, a no, a short yes, or not understood.
     fn answer(&mut self, out: &mut dyn Out, p: &str, now: Instant) {
         let words: Vec<&str> = p.split(' ').collect();
         if is_one_of(p, MORE) {

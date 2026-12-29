@@ -50,6 +50,7 @@ enum Node {
     List(Vec<Node>),
 }
 
+/// `num2words`' split of a number by its largest card: how many of it, the card, the rest.
 fn splitnum(value: u64) -> Vec<Node> {
     for (elem, word) in EN_CARDS {
         if elem > value {
@@ -71,6 +72,7 @@ fn splitnum(value: u64) -> Vec<Node> {
     unreachable!("the cards end with zero")
 }
 
+/// Joins two neighbouring English number words as `num2words` does: a hyphen, «and», a product or a comma.
 fn en_merge(ltext: &str, lnum: u64, rtext: &str, rnum: u64) -> Node {
     if lnum == 1 && rnum < 100 {
         Node::Pair(rtext.to_owned(), rnum)
@@ -85,6 +87,7 @@ fn en_merge(ltext: &str, lnum: u64, rtext: &str, rnum: u64) -> Node {
     }
 }
 
+/// Merges a split number's nodes pair by pair until one is left.
 fn clean(mut val: Vec<Node>) -> Node {
     while val.len() != 1 {
         let mut out = Vec::new();
@@ -107,6 +110,7 @@ fn clean(mut val: Vec<Node>) -> Node {
     val.remove(0)
 }
 
+/// A whole number in English words.
 fn en_int(value: u64) -> String {
     match clean(splitnum(value)) {
         Node::Pair(text, _) => text,
@@ -182,6 +186,7 @@ pub fn plain_decimal(value: f64) -> String {
     }
 }
 
+/// A whole `f64` as `u64`.
 #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "the value is a whole number in [0, 1e15)")]
 fn whole(value: f64) -> u64 {
     value as u64
@@ -261,6 +266,7 @@ const RU_BITNESS: [[&str; 2]; 9] = [
     ["миллиардная", "миллиардных"],
 ];
 
+/// The Russian form of a noun for `n`: one, a few, many.
 fn ru_pluralize<'a>(n: u64, forms: &[&'a str; 3]) -> &'a str {
     if (11..=14).contains(&(n % 100)) {
         forms[2]
@@ -311,11 +317,13 @@ pub fn ru_int(n: u64, feminine: bool) -> String {
     words.join(" ")
 }
 
+/// A digit as an index.
 #[expect(clippy::cast_possible_truncation, reason = "a digit")]
 fn to_index(digit: u64) -> usize {
     digit as usize
 }
 
+/// A number in Russian words, a decimal as «целых» and its fraction; none where the fraction is too long to name.
 fn ru_cardinal(value: f64, is_float: bool) -> Option<String> {
     let mut n = plain_decimal(value);
     // (str(float) always has a point)

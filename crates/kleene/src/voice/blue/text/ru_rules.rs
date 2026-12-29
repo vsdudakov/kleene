@@ -35,12 +35,14 @@ pub fn count_form(num: &str, forms: Forms) -> &'static str {
 
 // Russian thousands written with spaces ("1 500", "1 000 000") are one number.
 re!(RU_SPACED_THOUSANDS_RE, r"(?<![0-9.,])[0-9]{1,3}(?:[ \u00A0\u202F][0-9]{3})+(?![0-9]|[.,][0-9])", "g");
+/// Joins thousands written with spaces into one number.
 fn join_spaced_thousands(text: &str) -> String {
     sub_outside(&RU_SPACED_THOUSANDS_RE, text, |m| m.whole().replace([' ', '\u{a0}', '\u{202f}'], ""))
 }
 
 // Percent: the noun agrees with the number ("два процента", "21 процент", "3,5 процента").
 re!(RU_PERCENT_RE, r"(\d+(?:[.,]\d+)?)[ \t]*%", "g");
+/// The percent sign as «процент» in the form the number asks.
 fn expand_percent(text: &str) -> String {
     sub_outside(&RU_PERCENT_RE, text, |m| {
         let num = m.group(1);
@@ -101,6 +103,7 @@ fn feminine_words(num: &str) -> String {
     }
 }
 
+/// Russian abbreviations in full: those after a number in the form it asks, money, and phrases («и так далее»).
 fn expand_abbreviations(text: &str) -> String {
     let mut text = sub_outside(&RU_COUNT_ABBR_RE, text, |m| {
         let num = m.group(1);
@@ -132,6 +135,7 @@ fn expand_abbreviations(text: &str) -> String {
 // Currency: "₽100", "100 ₽", "$5", "€5", "£5": the amount, then its word.
 re!(RU_CUR_BEFORE_RE, r"([₽$€£])[ \t]?([0-9]+(?:[.,][0-9]+)?)", "g");
 re!(RU_CUR_AFTER_RE, r"([0-9]+(?:[.,][0-9]+)?)[ \t]?([₽$€£])", "g");
+/// A currency sign's Russian forms; any other is the pound.
 fn currency(sign: &str) -> Forms {
     match sign {
         "₽" => ["рубль", "рубля", "рублей"],
@@ -140,6 +144,7 @@ fn currency(sign: &str) -> Forms {
         _ => ["фунт", "фунта", "фунтов"],
     }
 }
+/// Money with a sign as the amount, then the currency's word in its form.
 fn expand_currency(text: &str) -> String {
     let text = sub_outside(&RU_CUR_BEFORE_RE, text, |m| {
         let num = m.group(2);
@@ -157,6 +162,7 @@ re!(
     r"([0-9]+(?:[.,][0-9]+)?)[ \t]?(км\/ч|км|кг|см|мм|мг|мл|м|л)(?![\p{Alphabetic}\p{M}\p{Nd}\p{Pc}\p{Join_Control}/])",
     "gu"
 );
+/// A metric unit's Russian forms; any other is the litre.
 fn unit(unit: &str) -> Forms {
     match unit {
         "км/ч" => ["километр в час", "километра в час", "километров в час"],
@@ -170,6 +176,7 @@ fn unit(unit: &str) -> Forms {
         _ => ["литр", "литра", "литров"],
     }
 }
+/// Metric units after a number as words in the form it asks.
 fn expand_units(text: &str) -> String {
     sub_outside(&RU_UNIT_RE, text, |m| {
         let num = m.group(1);
@@ -239,6 +246,7 @@ enum Case {
     S,
 }
 
+/// The form of an ordinal by the ending written after it («5-го»); an unknown one is `Case::S`.
 fn ord_case(suffix: &str) -> Case {
     match suffix {
         "й" | "ый" | "ий" | "ой" => Case::M,
@@ -344,6 +352,7 @@ re!(
     "gu"
 );
 
+/// Dates, years and numbers with an ending («5-й») as Russian ordinals.
 fn expand_ordinals_dates(text: &str) -> String {
     // (pyStr: Python's str() of a missing ordinal is "None", and so it is said.)
     let py_str = |o: Option<String>| o.unwrap_or_else(|| "None".to_owned());
@@ -385,6 +394,7 @@ fn expand_ordinals_dates(text: &str) -> String {
 // vowel ("МГУ", "ЦСКА"), are spelled with the letter names; "США" has its own reading and
 // "СМИ" is read as a word.
 re!(RU_INITIALISM_RE, r"(?<![\p{L}\p{N}])[БВГДЖЗКЛМНПРСТФХЦЧШЩ]{2,}[АОУИЭЕЫЮЯ]?(?![\p{L}\p{N}])", "gu");
+/// The name of a Russian capital letter as an initialism says it.
 fn letter_name(c: char) -> &'static str {
     match c {
         'Б' => "бэ",
@@ -419,6 +429,7 @@ fn letter_name(c: char) -> &'static str {
     }
 }
 // Not in a sentence written in capitals ("ВСЕ НА ВЫБОРЫ" is words).
+/// Spells Russian initialisms by the names of their letters.
 fn spell_initialisms(text: &str) -> String {
     outside_spans(text, |t| {
         split_sentences_kept(t)

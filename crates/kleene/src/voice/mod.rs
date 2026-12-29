@@ -165,6 +165,7 @@ impl Voice {
         let _ = self.to.send(Msg::Reply(text.into()));
     }
 
+    /// A tool of the run at work started, by its title in the terminal.
     pub fn tool(&self, title: &str) {
         let _ = self.to.send(Msg::Tool(title.into()));
     }
@@ -225,6 +226,7 @@ struct Shared {
 }
 
 impl Shared {
+    /// The number of the utterance being said.
     fn saying(&self) -> u64 {
         *self.saying.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -260,6 +262,7 @@ struct Sounding {
 }
 
 impl Sounding {
+    /// A sound was given to be played: not idle until it has played.
     fn given(&mut self) {
         self.idle = false;
         self.given += 1;
@@ -339,6 +342,11 @@ pub fn fetched_line(what: &str, part: f32, size: u64) -> String {
     format!("{what}: {percent}% · {} of {} MB (once)", done / 1_000_000, size / 1_000_000)
 }
 
+/// The voice's thread: builds and loads what it needs, opens the microphone, then serves messages until closed.
+///
+/// # Errors
+///
+/// The microphone's app, a model or the microphone could not be made ready.
 fn work(
     setup: &Setup,
     own: &Sender<Msg>,

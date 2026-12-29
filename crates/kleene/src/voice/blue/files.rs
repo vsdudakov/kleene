@@ -20,6 +20,7 @@ pub struct File {
     sha256: &'static str,
 }
 
+/// A file of a model to fetch: its name here, where it comes from, its size and sum.
 pub const fn model(name: &'static str, from: &'static str, size: u64, sha256: &'static str) -> File {
     File { name, from, size, sha256 }
 }
@@ -58,6 +59,7 @@ pub const RUSSIAN: &[&str] = &[
 pub const ENGLISH: &[&str] = &["en.lex", "en-large.g2p"];
 
 impl File {
+    /// Where the file is fetched from: under `MEDIA`, or a test's local server as it is.
     pub(crate) fn url(&self) -> String {
         #[cfg(test)]
         if self.from.starts_with("http://127.0.0.1:") {
@@ -66,6 +68,7 @@ impl File {
         format!("{MEDIA}{}", self.from)
     }
 
+    /// The SHA-256 of a file in hex; none when it cannot be read.
     fn sum(path: &Path) -> Option<String> {
         let mut file = std::fs::File::open(path).ok()?;
         let mut hash = Sha256::new();
@@ -193,6 +196,7 @@ pub fn missing(dir: &Path) -> u64 {
     missing_of(FILES, dir)
 }
 
+/// Bytes as lowercase hex.
 fn hex(bytes: &[u8]) -> String {
     use std::fmt::Write;
     bytes.iter().fold(String::new(), |mut hex, b| {

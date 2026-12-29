@@ -80,10 +80,12 @@ fn acronym_plural(base: &str) -> String {
     }
 }
 
+/// Whether a capital token is a Roman numeral; a short one with C, D or M only before a Russian word for a century.
 fn is_roman_numeral(token: &str, after: &str) -> bool {
     ROMAN_RE.test(token) && (!CDM.test(token) || token.len() >= 3 || RU_CENTURY_AFTER_RE.test(after))
 }
 
+/// A dotted acronym («U.S.A.») as its letters; its last stop is kept where it ends the sentence.
 fn dotted(m: &Caps, lang: Lang) -> String {
     let letters = m.group(1).replace('.', "");
     let keep = if m.get(2).is_some() && ACR_DOT_KEEP_RE.test_at(m.text(), m.end()) { "." } else { "" };
@@ -93,6 +95,7 @@ fn dotted(m: &Caps, lang: Lang) -> String {
     }
 }
 
+/// The acronyms of one sentence as they are said: spelled, as a word, or left, by the lists and the language.
 fn sentence(s: &str, lang: Lang) -> String {
     let caps_text = is_caps_text(s);
     ACR_TOKEN_RE.replace_all_with(s, |m| {

@@ -123,6 +123,7 @@ impl Re {
         regress::Regex::with_flags(source, flags).map(|re| Re { re }).map_err(|e| format!("{source}: {e}"))
     }
 
+    /// A regular expression of this program's own, a constant: it panics where the source is not one.
     pub fn new(source: &str, flags: &str) -> Re {
         match regress::Regex::with_flags(source, flags) {
             Ok(re) => Re { re },

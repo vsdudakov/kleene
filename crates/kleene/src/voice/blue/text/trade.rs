@@ -24,6 +24,7 @@ re!(
 /// Names of their own, with a rule of their own.
 const NAMES: [&str; 5] = ["Node", "Vue", "Next", "Express", "Three"];
 
+/// File names as they are said: the marks in the name as spaces, `dot` for the dot, the extension spelled.
 fn files(text: &str, dot: &str) -> String {
     FILE.replace_all_with(text, |m| {
         if m.group(2) == "js" && NAMES.contains(&m.group(1)) {
@@ -83,6 +84,8 @@ re!(VERSION, r"(?<![\d.,\p{L}])v?(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?:\.(\d{1,3}))?
 
 re!(NAMED_VERSION, r"(?:верси|релиз|version|release)\p{L}*(?: (?:до|на|с|to|from))? $", "iu");
 
+/// Versions of three or four numbers with a point said between; one that reads as a day is left unless named a
+/// version.
 fn versions(text: &str, ru: bool) -> String {
     VERSION.replace_all_with(text, |m| {
         // (`1.2.26` is a day, unless it is said to be a version.)
@@ -111,6 +114,7 @@ re!(
     "gu"
 );
 
+/// The Russian forms of a unit of the trade; any other is the pixel.
 fn unit(written: &str) -> [&'static str; 3] {
     match written {
         "мс" | "ms" => ["миллисекунда", "миллисекунды", "миллисекунд"],
@@ -133,6 +137,7 @@ fn unit(written: &str) -> [&'static str; 3] {
 // (Past what closes a quotation or code, and what opens the next: «`5 мин.` Потом».)
 re!(ENDS, r#"^[`*_»”"')\]]*\s*(?:$|[`*_«“"'(\[]*\p{Lu})"#, "u");
 
+/// Units after a number as Russian words, in the form the number and the word before it ask.
 fn units(text: &str) -> String {
     UNIT.replace_all_with(text, |m| {
         // (The stop of «5 мин.» is the sentence's only where the sentence ends.)
@@ -150,6 +155,7 @@ fn units(text: &str) -> String {
 
 re!(EN_UNIT, r"(\d+(?:[.,]\d+)?) ?(ms|KB|MB|GB|TB|px)(?![\p{L}\p{N}/])", "gu");
 
+/// Units of the trade after a number as English words.
 fn english_units(text: &str) -> String {
     EN_UNIT.replace_all_with(text, |m| {
         let word = match m.group(2) {
@@ -355,6 +361,7 @@ re!(
     "iu"
 );
 
+/// A number before the word it counts, written to agree with it; left after a word that takes the genitive.
 fn counted(text: &str) -> String {
     COUNTED.replace_all_with(text, |m: &Caps| {
         let said = if TAKES_GENITIVE.test(m.before()) {
