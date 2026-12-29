@@ -13,6 +13,12 @@ never as a second engine. Quality and speed matter more than tokens or cost.
 - Say a problem you see the moment you see it, with what it breaks — do not wait to be asked, and do not
   quietly work around it.
 
+## Every function says what it is for
+
+- Each function outside tests has a `///` comment: one short line of its intent and the limit that matters, no
+  more. One that returns a `Result` has a `# Errors` section saying when it fails. A method that implements a
+  trait is said by the trait's own comment.
+
 ## Before a commit
 
 - `cargo fmt --all`, `cargo clippy -q --workspace --all-targets --locked -- -D warnings`,
