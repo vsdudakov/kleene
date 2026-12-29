@@ -2,6 +2,12 @@
 
 What changed for someone who uses kleene. Versions follow [semantic versioning](https://semver.org/).
 
+## 1.0.48
+
+- **You can chat while a flow runs.** Enter sends your message to the main model, which answers while the flow goes on. A step's agent gets your text when it asked you a question, or when you write `#3 …` with its number.
+- **↓ opens the one running agent at once**, without the list between; with several it opens the list. The line under the input says which: `↓ open` or `↓ list`.
+- **An agent's view says how to leave it and how to stop it.** `Agent 1 · Esc back to main · Ctrl+C stop`, and the running line there reads `ctrl+c to stop`: Esc in an agent goes back, it never interrupted.
+
 ## 1.0.47
 
 - **The task list is kept up sooner.** A model that works on without marking what is done is reminded after 5 calls instead of 15, so the list on screen no longer lags far behind the work.
