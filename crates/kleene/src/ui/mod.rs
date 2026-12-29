@@ -223,6 +223,11 @@ fn restore(enhanced: bool, screen: bool, restored: &AtomicBool) -> bool {
 }
 
 impl Terminal {
+    /// Takes the terminal for the UI: raw mode, bracketed paste, its own screen if asked; the UI's panic gives it back.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the terminal refuses a mode.
     fn enter(screen: bool) -> Result<Terminal> {
         terminal::enable_raw_mode()?;
         let enhanced = terminal::supports_keyboard_enhancement().unwrap_or(false);
@@ -291,6 +296,7 @@ fn tip_due(root: &Path) -> bool {
     tip_due_by("git", root)
 }
 
+/// [`tip_due`] with the git program named, for tests.
 fn tip_due_by(git: &str, root: &Path) -> bool {
     // (The file itself: a folder of that name, or a link, is not the mark that it was shown.)
     let shown = std::fs::symlink_metadata(root.join(TIP_SHOWN)).is_ok_and(|at| at.is_file());
@@ -371,6 +377,7 @@ fn short_path(path: &Path, room: usize) -> String {
     shortened(path, home.as_deref(), room)
 }
 
+/// [`short_path`] with the home directory given: whole names only, cut by columns.
 fn shortened(path: &Path, home: Option<&Path>, room: usize) -> String {
     // (By whole names: `/home/anna-work` is not inside `/home/anna`.)
     let inside = home.filter(|home| !home.as_os_str().is_empty()).and_then(|home| path.strip_prefix(home).ok());
@@ -396,6 +403,7 @@ fn shortened(path: &Path, home: Option<&Path>, room: usize) -> String {
     format!("…{}", &text[from..])
 }
 
+/// What `/help` prints: the commands, then the shortcuts.
 pub(super) fn help_lines() -> Vec<Line> {
     let mut lines = vec![Line::styled("Commands", style::bold())];
     for c in slash::COMMANDS {

@@ -61,6 +61,7 @@ fn text() -> Option<String> {
     printed(taker()).filter(|t| !t.is_empty())
 }
 
+/// Gives text to the first clipboard program that takes it: whether one did.
 fn give(text: &str) -> bool {
     // (Not `process::run`: on Linux the program leaves one behind that holds the clipboard, and it must live on.)
     givers().into_iter().any(|mut cmd| {
@@ -79,16 +80,19 @@ fn utf8(program: &str) -> Command {
     cmd
 }
 
+/// The programs that take text for the clipboard, in the order to try.
 #[cfg(target_os = "macos")]
 fn givers() -> Vec<Command> {
     vec![utf8("pbcopy")]
 }
 
+/// The program that prints the clipboard's text.
 #[cfg(target_os = "macos")]
 fn taker() -> Command {
     utf8("pbpaste")
 }
 
+/// A PowerShell command that runs `script` with no profile and no prompt.
 #[cfg(windows)]
 fn powershell(script: &str) -> Command {
     let mut cmd = Command::new("powershell");
@@ -96,6 +100,7 @@ fn powershell(script: &str) -> Command {
     cmd
 }
 
+/// The programs that take text for the clipboard, in the order to try.
 #[cfg(windows)]
 fn givers() -> Vec<Command> {
     vec![powershell(
@@ -103,11 +108,13 @@ fn givers() -> Vec<Command> {
     )]
 }
 
+/// The program that prints the clipboard's text.
 #[cfg(windows)]
 fn taker() -> Command {
     powershell("[Console]::OutputEncoding = [Text.Encoding]::UTF8; [Console]::Out.Write((Get-Clipboard -Raw))")
 }
 
+/// The programs that take text for the clipboard, in the order to try: Wayland's, then X11's.
 #[cfg(not(any(target_os = "macos", windows)))]
 fn givers() -> Vec<Command> {
     let mut xclip = Command::new("xclip");
@@ -115,6 +122,7 @@ fn givers() -> Vec<Command> {
     vec![Command::new("wl-copy"), xclip]
 }
 
+/// The program that prints the clipboard's text: Wayland's, else X11's.
 #[cfg(not(any(target_os = "macos", windows)))]
 fn taker() -> Command {
     let mut cmd = Command::new("sh");
@@ -140,6 +148,7 @@ fn printed(cmd: Command) -> Option<String> {
     out.success().then_some(out.text)
 }
 
+/// What a command printed, without the line ends at its end: none when it failed.
 fn said(cmd: Command) -> Option<String> {
     printed(cmd).map(|text| text.trim_end_matches(['\r', '\n']).to_string())
 }
@@ -172,6 +181,7 @@ fn take(file: &Path) -> Option<PathBuf> {
     said(cmd).map(|_| file.to_path_buf())
 }
 
+/// The clipboard's picture: a copied picture file itself, else the picture saved as PNG in `file`.
 #[cfg(windows)]
 fn take(file: &Path) -> Option<PathBuf> {
     let mut cmd = Command::new("powershell");
@@ -188,6 +198,7 @@ fn take(file: &Path) -> Option<PathBuf> {
     said(cmd).map(PathBuf::from).filter(|p| p.is_file() && images::named(&p.to_string_lossy()))
 }
 
+/// The clipboard's picture saved as PNG in `file`: none when it holds no picture.
 #[cfg(not(any(target_os = "macos", windows)))]
 fn take(file: &Path) -> Option<PathBuf> {
     let mut cmd = Command::new("sh");

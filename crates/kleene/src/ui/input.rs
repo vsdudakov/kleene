@@ -31,14 +31,17 @@ pub struct Editor {
 const MOST_UNDO: usize = 200;
 
 impl Editor {
+    /// The whole text, long pastes in full.
     pub fn text(&self) -> &str {
         &self.text
     }
 
+    /// Whether nothing is typed.
     pub fn is_empty(&self) -> bool {
         self.text.is_empty()
     }
 
+    /// Types text at the cursor, in place of the selection; line ends become `\n`.
     pub fn insert(&mut self, s: &str) {
         let s = s.replace("\r\n", "\n").replace('\r', "\n");
         self.replace(self.selection().unwrap_or(self.cursor..self.cursor), &s);
@@ -98,6 +101,7 @@ impl Editor {
         }
     }
 
+    /// Inserts a paste: one of more than 3 lines or 200 characters is shown collapsed.
     pub fn paste(&mut self, text: &str) {
         let start = self.selection().map_or(self.cursor, |s| s.start);
         self.insert(text);
@@ -109,18 +113,22 @@ impl Editor {
         }
     }
 
+    /// Whether a paste is shown collapsed.
     pub fn has_pastes(&self) -> bool {
         !self.pastes.is_empty()
     }
 
+    /// The text as the input shows it: pastes and pictures as their labels.
     pub fn display_text(&self) -> String {
         self.displayed().0
     }
 
+    /// Shows the collapsed pastes in full.
     pub fn expand_pastes(&mut self) {
         self.pastes.clear();
     }
 
+    /// The one edit all others go through: kept for undo, the pastes moved or dropped with it.
     fn replace(&mut self, range: std::ops::Range<usize>, replacement: &str) {
         self.remember();
         self.pastes = self
@@ -164,6 +172,7 @@ impl Editor {
         self.blocks().into_iter().find(|(b, _)| b.end == self.cursor).map(|(b, _)| b.start)
     }
 
+    /// The end of the block that starts at the cursor.
     fn block_after(&self) -> Option<usize> {
         self.blocks().into_iter().find(|(b, _)| b.start == self.cursor).map(|(b, _)| b.end)
     }
@@ -179,10 +188,12 @@ impl Editor {
         (anchor != self.cursor).then(|| anchor.min(self.cursor)..anchor.max(self.cursor))
     }
 
+    /// The text the mouse selected, when some is.
     pub fn selected_text(&self) -> Option<&str> {
         self.selection().map(|s| &self.text[s])
     }
 
+    /// Drops the selection, the text untouched.
     pub fn deselect(&mut self) {
         self.anchor = None;
     }
@@ -237,6 +248,7 @@ impl Editor {
         Some(shown(selection.start)..shown(selection.end))
     }
 
+    /// The text as shown and the cursor's place in it: a block is its label unless the cursor is inside.
     fn displayed(&self) -> (String, usize) {
         let mut text = String::new();
         let mut previous = 0;
@@ -428,6 +440,7 @@ impl Editor {
         }
     }
 
+    /// Cuts a range and keeps it for Ctrl+Y.
     fn kill(&mut self, range: std::ops::Range<usize>) {
         if !range.is_empty() {
             self.killed = self.text[range.clone()].to_string();
@@ -481,6 +494,7 @@ impl Editor {
         let _ = self.take();
     }
 
+    /// Replaces the whole text, the cursor at its end; not kept for undo.
     pub fn set(&mut self, s: &str) {
         self.text = s.to_string();
         self.cursor = self.text.len();
@@ -510,14 +524,17 @@ impl Editor {
         false
     }
 
+    /// The start of the character before the cursor.
     fn prev_boundary(&self) -> Option<usize> {
         self.text[..self.cursor].char_indices().next_back().map(|(i, _)| i)
     }
 
+    /// The end of the character at the cursor.
     fn next_boundary(&self) -> Option<usize> {
         self.text[self.cursor..].chars().next().map(|c| self.cursor + c.len_utf8())
     }
 
+    /// Deletes the selection, else the character or the whole block before the cursor.
     pub fn backspace(&mut self) {
         if self.delete_selection() {
             return;
@@ -528,6 +545,7 @@ impl Editor {
         }
     }
 
+    /// Deletes the selection, else the character or the whole block at the cursor.
     pub fn delete(&mut self) {
         if self.delete_selection() {
             return;
@@ -538,22 +556,26 @@ impl Editor {
         }
     }
 
+    /// Moves the cursor one character back, over a block at once.
     pub fn left(&mut self) {
         if let Some(i) = self.block_before().or_else(|| self.prev_boundary()) {
             self.cursor = i;
         }
     }
 
+    /// Moves the cursor one character on, over a block at once.
     pub fn right(&mut self) {
         if let Some(i) = self.block_after().or_else(|| self.next_boundary()) {
             self.cursor = i;
         }
     }
 
+    /// Moves the cursor to the start of its line.
     pub fn home(&mut self) {
         self.cursor = self.text[..self.cursor].rfind('\n').map_or(0, |i| i + 1);
     }
 
+    /// Moves the cursor to the end of its line.
     pub fn end(&mut self) {
         self.cursor = self.text[self.cursor..].find('\n').map_or(self.text.len(), |i| self.cursor + i);
     }
@@ -593,6 +615,7 @@ impl Editor {
         (line, col)
     }
 
+    /// The lines of the text as shown.
     pub fn lines(&self) -> Vec<String> {
         self.displayed().0.split('\n').map(String::from).collect()
     }
@@ -634,6 +657,7 @@ impl Editor {
         }
     }
 
+    /// Puts the cursor on line `target` at column `col` of what is shown, or at the line's end.
     fn move_to_line(&mut self, target: usize, col: usize) {
         // (Along the line as it is shown, where a picture is as wide as its label.)
         let blocks = self.blocks();

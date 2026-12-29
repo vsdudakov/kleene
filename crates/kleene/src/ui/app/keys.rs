@@ -13,6 +13,11 @@ use kleene_core::events::Mode;
 use std::time::{Duration, Instant};
 
 impl App {
+    /// Takes one key: scrolling, a card or permission that asks, the task list, then the input and its shortcuts.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the terminal cannot be written.
     pub(super) fn on_key(&mut self, key: KeyEvent) -> Result<()> {
         let key = option_as_alt(key);
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
@@ -308,6 +313,7 @@ impl App {
         Ok(())
     }
 
+    /// Shift+Tab: goes to the next mode and says which it is.
     fn cycle_mode(&mut self) {
         self.set_mode(self.mode.cycled());
         self.flash(match self.mode {
@@ -318,6 +324,7 @@ impl App {
         });
     }
 
+    /// Sets the mode here and in the core.
     pub(super) fn set_mode(&mut self, mode: Mode) {
         self.mode = mode;
         self.agents.send(Command::SetMode { mode });
@@ -332,6 +339,11 @@ impl App {
         self.agents.send(Command::Answer { id: asked.id, answer });
     }
 
+    /// A key in the task list: move, open, `x` stops an agent at work, Esc closes.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the terminal cannot be written.
     fn on_tray_key(&mut self, key: KeyEvent) -> Result<()> {
         let Some(focus) = self.tray_focus else { return Ok(()) };
         let len = tray::choices(self.agents.list(), self.main).len();
@@ -417,10 +429,12 @@ impl App {
         all
     }
 
+    /// Whether suggestions are shown under the input.
     pub(super) fn popup_open(&self) -> bool {
         !self.suggestions().is_empty()
     }
 
+    /// Puts the chosen suggestion in place of the word being typed.
     pub(super) fn complete(&mut self) {
         let suggestions = self.suggestions();
         let Some((insert, _)) = suggestions.get(self.popup.unwrap_or_default() % suggestions.len().max(1)) else {
@@ -447,6 +461,11 @@ impl App {
         }
     }
 
+    /// Esc: closes what is open, else stops the turn; twice within 0.8 s rewinds, or clears the input.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the terminal cannot be written.
     pub(super) fn on_esc(&mut self) -> Result<()> {
         if std::mem::take(&mut self.help) {
             return Ok(());
@@ -476,6 +495,11 @@ impl App {
         Ok(())
     }
 
+    /// A key for the model card: closed on Esc, the chosen model put to use.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the chosen model cannot be put to use.
     fn on_picker_key(&mut self, key: KeyEvent) -> Result<()> {
         let Some(card) = &mut self.picker else { return Ok(()) };
         match card.key(key) {
@@ -491,6 +515,7 @@ impl App {
         }
     }
 
+    /// A key for the permission asked: move, a number, Enter; Esc and Ctrl+C refuse.
     fn on_permission_key(&mut self, key: KeyEvent) {
         let view = self.view;
         let Some(p) = self.ui.get_mut(&view).and_then(|u| u.permission.as_mut()) else { return };

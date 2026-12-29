@@ -70,6 +70,7 @@ impl App {
         Ok(false)
     }
 
+    /// Puts back in the input an answer the flow did not take; the voice is told a dictated one was no request.
     fn keep_flow_draft(&mut self, text: &str, dictated: bool) {
         self.editor.set(text);
         if dictated && let Some(voice) = &self.voice {
@@ -77,6 +78,7 @@ impl App {
         }
     }
 
+    /// Leaves the editing of a task to retry: the draft put aside is back.
     pub(super) fn cancel_retry_edit(&mut self) {
         if let Some(draft) = self.retry_draft.take() {
             self.editor = draft;
@@ -87,6 +89,11 @@ impl App {
         }
     }
 
+    /// Runs the task in view again with this text, as its next attempt, from main.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the terminal cannot be written.
     pub(super) fn retry_task(&mut self, text: String) -> Result<()> {
         let previous = self.view;
         self.switch(self.main)?;
@@ -94,6 +101,7 @@ impl App {
         Ok(())
     }
 
+    /// Gives a message that was not read back to its agent's input, before the draft there.
     pub(super) fn restore(&mut self, id: AgentId, text: &str, stopped: bool) {
         if id == self.view {
             self.take_back(text, stopped);
@@ -193,6 +201,7 @@ impl App {
         self.editor.fix_command(whole, &|typed| names.iter().any(|name| name.starts_with(typed)));
     }
 
+    /// Sends a message to an agent at work, unread until its model hears it.
     fn submit_message(&mut self, agent: AgentId, text: String, display: String) {
         self.receipt += 1;
         let message = self.receipt;
@@ -208,6 +217,11 @@ impl App {
         }
     }
 
+    /// Enter: completes a suggestion, else sends the input as a command, an answer or a message.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the terminal cannot be written.
     pub(super) fn on_enter(&mut self) -> Result<()> {
         self.fix_command(true);
         let typed = self.editor.text().trim().to_string();

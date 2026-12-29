@@ -31,6 +31,7 @@ pub enum AgentStatus {
 }
 
 impl AgentStatus {
+    /// Whether the agent is at work or waits for the person: it can still be stopped.
     pub fn is_active(self) -> bool {
         matches!(self, AgentStatus::Running | AgentStatus::WaitingForYou)
     }
@@ -62,6 +63,7 @@ pub struct AgentInfo {
 }
 
 impl AgentInfo {
+    /// Whether the task can be run again: an ended one, and only its latest attempt.
     pub fn can_retry(&self) -> bool {
         self.retryable
             && self.next.is_none()
@@ -71,6 +73,7 @@ impl AgentInfo {
             )
     }
 
+    /// An agent just listed: idle, its first attempt, nothing counted yet.
     fn new(id: AgentId, name: String, parent: Option<AgentId>) -> AgentInfo {
         AgentInfo {
             id,
@@ -103,6 +106,7 @@ pub enum Answer {
 }
 
 impl Answer {
+    /// The answer as the core takes it: the person's text is a refusal that says why.
     fn core(self) -> events::Answer {
         match self {
             Answer::Yes => events::Answer::Yes,
@@ -197,6 +201,7 @@ pub struct Agents {
 }
 
 impl Agents {
+    /// Starts the session and lists its main agent.
     pub fn new(setup: Setup) -> Agents {
         let root = setup.root.clone();
         let main = AgentInfo::new(MAIN_ID, "main".into(), None);
@@ -215,14 +220,17 @@ impl Agents {
         }
     }
 
+    /// Every agent of the session, the main one first.
     pub fn list(&self) -> &[AgentInfo] {
         &self.infos
     }
 
+    /// What is known of one agent: none when it is not listed.
     pub fn info(&self, id: AgentId) -> Option<&AgentInfo> {
         self.infos.iter().find(|a| a.id == id)
     }
 
+    /// What an agent has said and done so far, to show when the person opens it.
     pub fn transcript(&self, id: AgentId) -> &[Event] {
         self.transcripts.get(&id).map_or(&[], Vec::as_slice)
     }
@@ -250,6 +258,7 @@ impl Agents {
         self.shell_running > 0
     }
 
+    /// Stops an agent's turn; for the main one, its shell commands too.
     pub fn cancel(&mut self, id: AgentId) {
         if id == MAIN_ID {
             self.shell_stop.raise();
@@ -258,6 +267,7 @@ impl Agents {
         let _ = self.handle.commands.send(command);
     }
 
+    /// Tells the core to end the session.
     pub fn shutdown(&mut self) {
         let _ = self.handle.commands.send(events::Command::Shutdown);
     }
@@ -328,6 +338,7 @@ impl Agents {
         out
     }
 
+    /// Keeps the list in step with an event: agents listed as they start, their status, time and counts.
     pub(super) fn track(&mut self, id: AgentId, event: &Event) {
         if id == MAIN_ID {
             match event {
@@ -406,6 +417,7 @@ impl Agents {
         self.set(id, status);
     }
 
+    /// Sets a listed agent's status.
     fn set(&mut self, id: AgentId, status: AgentStatus) {
         if let Some(info) = self.infos.iter_mut().find(|a| a.id == id) {
             info.status = status;

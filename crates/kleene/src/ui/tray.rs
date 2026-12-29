@@ -88,6 +88,7 @@ pub fn rows(
     lines
 }
 
+/// One row of the task list: pointer, glyph and name, the detail at the right when it fits.
 fn row(a: &AgentInfo, selected: bool, viewed: bool, is_main: bool, tick: usize, width: usize) -> Line {
     let (glyph, color) = if is_main { main_glyph(a.status, tick) } else { glyph(a.status, tick) };
     // ❯ is the row ↓ moved to; ● the conversation on screen.
@@ -126,6 +127,7 @@ fn row(a: &AgentInfo, selected: bool, viewed: bool, is_main: bool, tick: usize, 
     line.truncated(width)
 }
 
+/// The sign and colour of an agent's status; the running one spins with `tick`.
 fn glyph(status: AgentStatus, tick: usize) -> (&'static str, crossterm::style::Color) {
     match status {
         AgentStatus::Running => (SPINNER[tick % SPINNER.len()], style::accent()),
@@ -183,6 +185,7 @@ fn detail(a: &AgentInfo) -> String {
     text
 }
 
+/// A duration for a row: seconds, or minutes and seconds.
 fn clock(d: Duration) -> String {
     let s = d.as_secs();
     if s == 0 {

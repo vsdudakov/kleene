@@ -23,6 +23,7 @@ pub struct Plan {
 }
 
 impl Plan {
+    /// Marks that a turn was done: the plan's limits are worth asking again.
     pub fn spent(&mut self) {
         self.spent = true;
     }

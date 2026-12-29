@@ -35,6 +35,7 @@ pub struct Busy {
 }
 
 impl Busy {
+    /// The state of a turn that starts now: thinking, nothing counted.
     pub fn new() -> Busy {
         Busy {
             started: Instant::now(),
@@ -56,10 +57,12 @@ impl Busy {
         self.started.elapsed().saturating_sub(self.waited + waiting)
     }
 
+    /// Marks that the turn waits for the person, from the first ask.
     pub fn wait(&mut self) {
         self.waiting_since.get_or_insert_with(Instant::now);
     }
 
+    /// Ends the wait for the person and adds it to the time waited.
     pub fn answered(&mut self) {
         if let Some(at) = self.waiting_since.take() {
             self.waited += at.elapsed();
@@ -513,6 +516,7 @@ fn input_box(v: &View<'_>, width: usize) -> (Vec<Line>, (usize, usize), Vec<Inpu
     (rows, cursor, shown)
 }
 
+/// The box that asks to allow a command, a change or a plan: at most twelve rows of the change.
 fn permission_box(p: &Permission, width: usize) -> Vec<Line> {
     let kind = match p.effect {
         _ if p.plan => "Ready to start?",
@@ -547,6 +551,7 @@ fn permission_box(p: &Permission, width: usize) -> Vec<Line> {
     boxes::boxed(content, Some(width), style::fg(style::accent()))
 }
 
+/// The rows under the input: the suggestions when there are some, else mode, notice, model and plan.
 fn footer(v: &View<'_>, width: usize) -> Vec<Line> {
     if !v.suggestions.is_empty() && v.permission.is_none() && v.card.is_none() {
         let selected = v.popup % v.suggestions.len();
@@ -649,6 +654,7 @@ fn beside(v: &View<'_>, right: &str, width: usize) -> Line {
     line.truncated(width)
 }
 
+/// The footer's left: a notice when there is one, else the mode; `short` leaves it bare to fit.
 fn left_of(v: &View<'_>, short: bool) -> Line {
     if v.read_only.is_none() && v.editor.has_pastes() && v.flash.is_none() {
         return Line::styled("  ctrl+o to expand pasted text", style::dim());
@@ -665,6 +671,7 @@ fn left_of(v: &View<'_>, short: bool) -> Line {
     }
 }
 
+/// A mode's line in the footer, indented under the input.
 fn mode_line(text: &str, tone: crossterm::style::ContentStyle) -> Line {
     Line::new(vec![span(format!("  {text}"), tone)])
 }
