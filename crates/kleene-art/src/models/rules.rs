@@ -97,10 +97,12 @@ pub struct Report {
 }
 
 impl Report {
+    /// Whether every file measured keeps to the rules, and none was left unmeasured.
     pub fn passes(&self) -> bool {
         self.left == 0 && self.files.iter().all(|f| f.broken.is_empty())
     }
 
+    /// The report for the model: which files break which rules, and how many were left.
     pub fn told(&self) -> String {
         let broken: Vec<&Found> = self.files.iter().filter(|f| !f.broken.is_empty()).collect();
         let mut lines = vec![if self.files.is_empty() {
@@ -140,6 +142,7 @@ fn names(files: &str, path: &str) -> bool {
         || files.match_indices("**/").any(|(at, _)| names(&format!("{}{}", &files[..at], &files[at + 3..]), path))
 }
 
+/// The files under `dir` as paths from `root`, with `/`; not folders that hold no assets, a tool's own, or links.
 fn walk(dir: &Path, root: &Path, into: &mut Vec<String>) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     let mut entries: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
@@ -156,6 +159,7 @@ fn walk(dir: &Path, root: &Path, into: &mut Vec<String>) {
     }
 }
 
+/// A file's name without its folders and its extension.
 fn stem(path: &str) -> &str {
     let name = path.rsplit('/').next().unwrap_or(path);
     name.rsplit_once('.').map_or(name, |(stem, _)| stem)

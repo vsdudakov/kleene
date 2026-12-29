@@ -129,10 +129,12 @@ pub struct Report {
 }
 
 impl Report {
+    /// Whether no path is broken and nothing is wrong with the main scene.
     pub fn passes(&self) -> bool {
         self.broken.is_empty() && self.main_scene.is_none()
     }
 
+    /// The report for the model: its counts, then each list.
     pub fn told(&self) -> String {
         let mut lines = vec![format!(
             "{} scenes, resources and scripts read; {} path(s) nothing is at, {} .import of assets that are gone, {} asset(s) not imported yet.",
@@ -169,6 +171,7 @@ const IMPORTED: &[&str] = &[
     "wav", "ogg", "mp3", "ttf", "otf",
 ];
 
+/// The files under `dir` as paths from `root`, with `/`; not hidden folders, links, or folders with a `.gdignore`.
 fn walk(dir: &Path, root: &Path, into: &mut Vec<String>) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     let mut entries: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();

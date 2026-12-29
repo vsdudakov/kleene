@@ -6,6 +6,7 @@ use crate::text::{Line, style};
 use crossterm::style::{Attribute, ContentStyle};
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
+/// Markdown as styled lines for a terminal, with no empty lines at its end.
 pub fn render(markdown: &str) -> Vec<Line> {
     let mut r = Renderer::default();
     for event in Parser::new_ext(markdown, Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES) {
@@ -110,15 +111,18 @@ fn table_lines(rows: &[Vec<Line>], room: usize) -> Vec<Line> {
 }
 
 impl Renderer {
+    /// The style text is written in now: the innermost one open.
     fn style(&self) -> ContentStyle {
         self.styles.last().copied().unwrap_or_default()
     }
 
+    /// Opens a style made from the current one, until its tag ends.
     fn push_style(&mut self, f: impl FnOnce(ContentStyle) -> ContentStyle) {
         let next = f(self.style());
         self.styles.push(next);
     }
 
+    /// The spaces a line begins with, by the depth of its quotes and lists.
     fn indent(&self) -> String {
         let list = self.lists.len().saturating_sub(1) * 2;
         format!("{}{}", "  ".repeat(self.quote), " ".repeat(list))
@@ -136,6 +140,7 @@ impl Renderer {
         prefix
     }
 
+    /// Begins the current line with its prefix and list marker, when nothing is on it yet; not in a table's cell.
     fn start_line(&mut self) {
         if !self.current.spans.is_empty() || self.in_cell {
             return;
@@ -148,6 +153,7 @@ impl Renderer {
         }
     }
 
+    /// Adds text to the current line in the current style, and to the link being read.
     fn text(&mut self, text: &str) {
         if let Some((_, shown)) = self.links.last_mut() {
             shown.push_str(text);
@@ -157,12 +163,14 @@ impl Renderer {
         self.current.push(text, s);
     }
 
+    /// Ends the current line, when anything is on it.
     fn flush(&mut self) {
         if !self.current.spans.is_empty() {
             self.lines.push(std::mem::take(&mut self.current));
         }
     }
 
+    /// Ends the current line and leaves one empty line after a block; none inside a list.
     fn blank(&mut self) {
         self.flush();
         if self.lists.is_empty() && self.lines.last().is_some_and(|l| !l.spans.is_empty()) {
@@ -170,6 +178,7 @@ impl Renderer {
         }
     }
 
+    /// Takes one event of the parser into the lines.
     fn event(&mut self, event: Event<'_>) {
         match event {
             Event::Start(tag) => self.start(tag),
@@ -194,6 +203,7 @@ impl Renderer {
         }
     }
 
+    /// A code block's text: each line indented by four more, and dim.
     fn code_text(&mut self, text: &str) {
         for line in text.trim_end_matches('\n').split('\n') {
             let indent = format!("{}    ", self.indent());
@@ -204,6 +214,7 @@ impl Renderer {
         }
     }
 
+    /// Opens a tag: its style, its indent or its marker.
     #[allow(clippy::needless_pass_by_value)]
     fn start(&mut self, tag: Tag<'_>) {
         match tag {
@@ -255,6 +266,7 @@ impl Renderer {
         }
     }
 
+    /// Closes a tag: what its start opened is undone.
     fn end(&mut self, tag: TagEnd) {
         match tag {
             TagEnd::Paragraph => self.blank(),

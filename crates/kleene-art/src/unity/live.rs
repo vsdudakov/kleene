@@ -60,6 +60,7 @@ pub fn install(project: &Path) -> Result<String, String> {
 /// Unity as an editor kleene has a bridge for.
 pub struct Unity;
 
+/// What the bridge answered, as a failure of the tool.
 fn refused(why: Refused) -> String {
     match why {
         Refused::Failed(why) => format!("Unity: {why}"),
@@ -69,11 +70,13 @@ fn refused(why: Refused) -> String {
     }
 }
 
+/// A number as the editor shows it: whole when it is, else to three places.
 fn number(value: &Value) -> String {
     let value = value.as_f64().unwrap_or(0.0);
     if value.fract().abs() < 0.0005 { format!("{value:.0}") } else { format!("{value:.3}") }
 }
 
+/// A list of numbers, each as [`number`] says it.
 fn numbers(values: &Value) -> String {
     values.as_array().into_iter().flatten().map(number).collect::<Vec<_>>().join(", ")
 }
@@ -150,6 +153,7 @@ pub fn told(state: &Value) -> String {
     lines.join("\n")
 }
 
+/// What the bridge's answer shows: the editor's state, and the scene with what is selected in it.
 fn seen(answer: &Value) -> Seen {
     let state = &answer["state"];
     let selected: Vec<&str> = state["objects"]

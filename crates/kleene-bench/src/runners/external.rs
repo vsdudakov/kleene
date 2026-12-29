@@ -15,6 +15,7 @@ pub struct External {
 }
 
 impl External {
+    /// Claude Code: `claude -p`, its edits accepted and Bash allowed.
     pub fn claude() -> External {
         External {
             name: "claude",
@@ -23,6 +24,7 @@ impl External {
         }
     }
 
+    /// Codex: `codex exec` in a sandbox that writes its workspace.
     pub fn codex() -> External {
         External {
             name: "codex",
@@ -113,6 +115,7 @@ fn codex_told(output: &str) -> Option<(String, Metrics)> {
     (turns > 0).then(|| (answer.unwrap_or_default(), metrics))
 }
 
+/// The agent's answer and its metrics, from what it printed; `None` when no result is there.
 fn told(output: &str) -> Option<(String, Metrics)> {
     if let Some(told) = codex_told(output) {
         return Some(told);

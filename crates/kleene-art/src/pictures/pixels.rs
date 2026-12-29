@@ -6,10 +6,20 @@ use image::imageops::FilterType;
 use image::{DynamicImage, Rgba, RgbaImage};
 use std::path::Path;
 
+/// Opens a picture file.
+///
+/// # Errors
+///
+/// When it is not a picture that reads.
 pub fn open(path: &Path) -> Result<DynamicImage, String> {
     image::open(path).map_err(|e| format!("cannot open the picture: {e}"))
 }
 
+/// Writes a picture, making its folder; a JPEG without its transparency.
+///
+/// # Errors
+///
+/// When the folder or the file cannot be written.
 pub fn save(image: &RgbaImage, path: &Path) -> Result<(), String> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
@@ -52,11 +62,13 @@ impl Seam {
     pub const MOST_STEP: f32 = 1.6;
     pub const MOST_SHIFT: f32 = 0.06;
 
+    /// Whether the seam is not seen: within both limits.
     pub fn hidden(&self) -> bool {
         self.step <= Self::MOST_STEP && self.shift <= Self::MOST_SHIFT
     }
 }
 
+/// How far the colours of two pixels are apart, 0 to 1; alpha is not counted.
 fn apart(a: Rgba<u8>, b: Rgba<u8>) -> f32 {
     (0..3).map(|c| (f32::from(a[c]) - f32::from(b[c])).abs()).sum::<f32>() / (3.0 * 255.0)
 }
@@ -112,14 +124,17 @@ pub struct Info {
 }
 
 impl Info {
+    /// Whether both sides are powers of two.
     pub fn power_of_two(&self) -> bool {
         self.width.is_power_of_two() && self.height.is_power_of_two()
     }
 
+    /// Whether it repeats both ways with no seam seen.
     pub fn seamless(&self) -> bool {
         self.seams.0.hidden() && self.seams.1.hidden()
     }
 
+    /// The picture's size, transparency and seams, for the model.
     pub fn told(&self) -> String {
         let seam = |s: Seam| {
             format!(
@@ -147,6 +162,7 @@ impl Info {
     }
 }
 
+/// Measures a picture: its size, its transparency, its seams.
 pub fn info(image: &DynamicImage) -> Info {
     let rgba = image.to_rgba8();
     let (width, height) = rgba.dimensions();
@@ -192,6 +208,7 @@ impl Look {
     }
 }
 
+/// Measures what a render shows: how its lightness varies, and how much of it is pink or black.
 pub fn look(image: &RgbaImage) -> Look {
     let count = (image.width() as f32 * image.height() as f32).max(1.0);
     let light = |p: &Rgba<u8>| (0.299 * f32::from(p[0]) + 0.587 * f32::from(p[1]) + 0.114 * f32::from(p[2])) / 255.0;

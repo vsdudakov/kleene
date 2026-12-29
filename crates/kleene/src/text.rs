@@ -16,26 +16,32 @@ pub struct Line {
 }
 
 impl Line {
+    /// A line of these spans.
     pub fn new(spans: Vec<Span>) -> Line {
         Line { spans }
     }
 
+    /// A line of text with no style.
     pub fn plain(text: impl Into<String>) -> Line {
         Line::new(vec![span(text, ContentStyle::new())])
     }
 
+    /// A line of text in one style.
     pub fn styled(text: impl Into<String>, style: ContentStyle) -> Line {
         Line::new(vec![span(text, style)])
     }
 
+    /// Adds text in a style at the line's end.
     pub fn push(&mut self, text: impl Into<String>, style: ContentStyle) {
         self.spans.push(span(text, style));
     }
 
+    /// The columns the line takes on a terminal.
     pub fn width(&self) -> usize {
         self.spans.iter().map(|s| s.text.width()).sum()
     }
 
+    /// The line's text, without its styles.
     pub fn text(&self) -> String {
         self.spans.iter().map(|s| s.text.as_str()).collect()
     }
@@ -169,6 +175,7 @@ impl Line {
         rows.done.iter().map(|cells| line_of(cells).trimmed_end()).collect()
     }
 
+    /// The line without its trailing spaces; those on a background stay.
     fn trimmed_end(mut self) -> Line {
         while let Some(last) = self.spans.last_mut() {
             let kept = last.text.trim_end_matches(' ').len();
@@ -198,6 +205,7 @@ impl Rows {
         !self.done.is_empty() && self.used == self.hang
     }
 
+    /// Puts cells of `width` columns on the row being filled.
     fn push(&mut self, cells: &[Cell], width: usize) {
         self.row.extend_from_slice(cells);
         self.used += width;
@@ -214,6 +222,7 @@ impl Rows {
     }
 }
 
+/// Cells as a line: neighbours of one style make one span.
 fn line_of(cells: &[Cell]) -> Line {
     let mut line = Line::default();
     for &(c, st) in cells {
@@ -225,6 +234,7 @@ fn line_of(cells: &[Cell]) -> Line {
     line
 }
 
+/// Whether less of `text` was taken than its width: the rest did not fit.
 fn part_was_cut(text: &str, used: usize) -> bool {
     used < text.width()
 }
@@ -244,6 +254,7 @@ fn take_width(text: &str, columns: usize) -> (String, usize) {
     (text[..end].to_string(), used)
 }
 
+/// A span of `text` in a style, holding only what a terminal shows ([`visible_text`]).
 pub fn span(text: impl Into<String>, style: ContentStyle) -> Span {
     Span { text: visible_text(&text.into()), style }
 }
@@ -293,6 +304,7 @@ fn skip_escape(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
     }
 }
 
+/// The columns `text` takes on a terminal.
 pub fn width(text: &str) -> usize {
     text.width()
 }
@@ -306,6 +318,7 @@ pub mod style {
         fg(crate::theme::TEXT.color())
     }
 
+    /// A style of this foreground colour alone.
     pub fn fg(color: Color) -> ContentStyle {
         ContentStyle { foreground_color: Some(color), ..ContentStyle::new() }
     }
@@ -315,15 +328,18 @@ pub mod style {
         fg(dim_color())
     }
 
+    /// Bold, in the terminal's own colour.
     pub fn bold() -> ContentStyle {
         with(plain(), Attribute::Bold)
     }
 
+    /// The style with one more attribute.
     pub fn with(mut style: ContentStyle, attribute: Attribute) -> ContentStyle {
         style.attributes.set(attribute);
         style
     }
 
+    /// The style on a background colour.
     pub fn on(mut style: ContentStyle, color: Color) -> ContentStyle {
         style.background_color = Some(color);
         style
@@ -331,30 +347,39 @@ pub mod style {
 
     use crate::theme;
 
+    /// The theme's accent, as this terminal shows it.
     pub fn accent() -> Color {
         theme::ACCENT.color()
     }
+    /// The theme's softer accent: inline code.
     pub fn accent_soft() -> Color {
         theme::ACCENT_SOFT.color()
     }
+    /// The theme's dim colour.
     pub fn dim_color() -> Color {
         theme::DIM.color()
     }
+    /// The colour of what went well.
     pub fn success() -> Color {
         theme::SUCCESS.color()
     }
+    /// The colour of an error.
     pub fn error() -> Color {
         theme::ERROR.color()
     }
+    /// The colour of a warning.
     pub fn warning() -> Color {
         theme::WARNING.color()
     }
+    /// The background of a line an edit added.
     pub fn added_bg() -> Color {
         theme::ADDED_BG.color()
     }
+    /// The background of a line an edit removed.
     pub fn removed_bg() -> Color {
         theme::REMOVED_BG.color()
     }
+    /// The background of what the person wrote.
     pub fn user_bg() -> Color {
         theme::USER_BG.color()
     }

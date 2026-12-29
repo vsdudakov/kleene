@@ -30,6 +30,11 @@ pub struct Process {
 }
 
 impl Process {
+    /// kleene at `binary`, or at the one the option `binary` names, with its options.
+    ///
+    /// # Errors
+    ///
+    /// When an option is none of kleene's, or its value does not read.
     pub fn new(binary: PathBuf, options: BTreeMap<String, String>) -> Result<Process> {
         let mut ordinary = options.clone();
         let binary = ordinary.remove("binary").map_or(binary, PathBuf::from);
@@ -38,6 +43,11 @@ impl Process {
     }
 }
 
+/// Checks the options are kleene's and their values read.
+///
+/// # Errors
+///
+/// When one is not.
 fn check_options(options: &BTreeMap<String, String>) -> Result<()> {
     if let Some(bad) = options.keys().find(|k| !KNOWN.contains(&k.as_str())) {
         bail!("no kleene option `{bad}`: {}", KNOWN.join(", "));

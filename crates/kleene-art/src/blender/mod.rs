@@ -29,6 +29,7 @@ const CONVERT: &str = include_str!("scripts/convert.py");
 pub const MODELS: &[&str] = &["blend", "glb", "gltf", "fbx", "obj", "stl", "ply", "usd", "usda", "usdc", "usdz"];
 pub const VIEW_NAMES: &[&str] = &["front", "back", "right", "left", "top", "bottom", "corner"];
 
+/// Whether the path is named as a model Blender reads.
 pub fn is_model(path: &str) -> bool {
     let ext = path.rsplit('.').next().unwrap_or_default().to_ascii_lowercase();
     MODELS.contains(&ext.as_str())
@@ -91,6 +92,11 @@ fn said(text: &str) -> String {
     lines[lines.len().saturating_sub(12)..].join("\n")
 }
 
+/// Runs Blender without a window in `dir`; what it printed.
+///
+/// # Errors
+///
+/// When Blender is not found, fails, or does not finish in `timeout`.
 fn run(args: &[&std::ffi::OsStr], dir: &Path, timeout: Duration, interrupt: &Interrupt) -> Result<String, String> {
     let mut cmd = std::process::Command::new(program()?);
     cmd.args(["-b", "--factory-startup", "--python-exit-code", "1"]).args(args).current_dir(dir);
@@ -269,10 +275,12 @@ pub struct Outline {
 impl Outline {
     const SIDES: [&str; 4] = ["front", "right", "top", "corner"];
 
+    /// The part kept, seen from the worst side.
     pub fn least(&self) -> f32 {
         self.kept.into_iter().fold(1.0, f32::min)
     }
 
+    /// The outline kept, for the model: the worst side, then each.
     pub fn told(&self, source: &str) -> String {
         let sides: Vec<String> =
             Self::SIDES.iter().zip(self.kept).map(|(side, kept)| format!("{side} {:.1}%", kept * 100.0)).collect();
@@ -310,6 +318,7 @@ pub struct Apart {
 }
 
 impl Apart {
+    /// The two gaps in millimetres, for the model.
     pub fn told(&self, source: &str) -> String {
         let gap = |gap: Option<Gap>| {
             gap.map_or("not measured".to_string(), |g| {

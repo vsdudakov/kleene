@@ -25,6 +25,11 @@ pub fn install_voice() -> Result<Vec<String>, String> {
     install_voice_in(&config_dir())
 }
 
+/// [`install_voice`] into `dir`.
+///
+/// # Errors
+///
+/// When the folder or a file in it cannot be written.
 fn install_voice_in(dir: &Path) -> Result<Vec<String>, String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let mut written = std::collections::BTreeMap::new();
@@ -42,6 +47,7 @@ fn install_voice_in(dir: &Path) -> Result<Vec<String>, String> {
 /// What was written out, and from which template.
 const VOICE_MARKS: &str = ".voice-templates.json";
 
+/// The SHA-256 of `bytes` in hex: what a template left as written is known by.
 fn sum(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
     Sha256::digest(bytes).iter().fold(String::new(), |hex, b| format!("{hex}{b:02x}"))

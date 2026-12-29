@@ -41,12 +41,22 @@ pub fn build_environment(command: &mut std::process::Command, dir: &Path) {
     command.env("CARGO_BUILD_JOBS", "1");
 }
 
+/// Runs a shell command in `dir` with the build's environment.
+///
+/// # Errors
+///
+/// When the command cannot be started.
 fn sh(command: &str, dir: &Path, timeout: Duration) -> Result<Output> {
     let mut cmd = process::shell(command, dir);
     build_environment(&mut cmd, dir);
     process::run(cmd, timeout, &Interrupt::default()).with_context(|| format!("could not run `{command}`"))
 }
 
+/// Runs a shell command that must succeed.
+///
+/// # Errors
+///
+/// When it cannot be run or fails.
 fn ok(command: &str, dir: &Path) -> Result<()> {
     let out = sh(command, dir, GIT_TIMEOUT)?;
     if !out.success() {
@@ -55,6 +65,7 @@ fn ok(command: &str, dir: &Path) -> Result<()> {
     Ok(())
 }
 
+/// A path quoted for the shell.
 fn quote(path: &Path) -> String {
     format!("'{}'", path.display().to_string().replace('\'', "'\\''"))
 }
@@ -221,6 +232,7 @@ pub fn forget(dir: &Path) {
     }
 }
 
+/// The folder beside a run's copy that holds what its agent must not see: `<dir>.hidden`.
 pub fn hidden(dir: &Path) -> PathBuf {
     let mut name = dir.file_name().map(std::ffi::OsStr::to_os_string).unwrap_or_default();
     name.push(".hidden");

@@ -11,16 +11,19 @@ pub(super) struct Tool {
     pub(super) reads: bool,
 }
 
+/// The `tab` argument of a tool that works on one tab.
 pub(super) fn tab() -> Value {
     json!({"tab": {"type": "integer", "description": "The tab's id, from tabs or open."}})
 }
 
+/// The arguments `more`, with `tab` among them.
 fn with_tab(more: &Value) -> Value {
     let mut all = tab();
     all.as_object_mut().expect("an object").extend(more.as_object().expect("an object").clone());
     all
 }
 
+/// The arguments that name an element: `ref`, else `selector`, else `text`.
 fn target() -> Value {
     json!({
         "ref": {"type": "integer", "description": "The element's ref from read or find."},

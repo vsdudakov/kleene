@@ -285,9 +285,11 @@ fn end_on_signals() {
     });
 }
 
+/// No such signals outside Unix: nothing to do.
 #[cfg(not(unix))]
 fn end_on_signals() {}
 
+/// Runs kleene and, however it ended, stops its commands and removes its scratch folder.
 fn main() -> ExitCode {
     kleene_core::sandbox::enter();
     end_on_signals();
@@ -305,6 +307,11 @@ fn main() -> ExitCode {
     code
 }
 
+/// Does what the command line asks: a subcommand, a run with nobody at the screen, or the chat.
+///
+/// # Errors
+///
+/// When the folder is not there, a setting does not read, or what was asked fails.
 fn run(cli: Cli) -> Result<ExitCode> {
     match &cli.command {
         Some(Action::Browser { what, browser }) => return browser_command(what, browser),
@@ -492,6 +499,11 @@ fn art_command(what: &str, program: &str, choices: &settings::Choices) -> Result
     Ok(ExitCode::SUCCESS)
 }
 
+/// `kleene browser mcp` and `kleene browser install`.
+///
+/// # Errors
+///
+/// When `what` is neither, or the server or the installation fails.
 fn browser_command(what: &str, browser: &str) -> Result<ExitCode> {
     let config = settings::config_dir();
     match what {
@@ -511,6 +523,11 @@ fn browser_command(what: &str, browser: &str) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// `kleene voice reset` and `kleene voice say`.
+///
+/// # Errors
+///
+/// When it is neither, or the voice's files cannot be written or the text said.
 fn voice_command(what: &str, text: Option<&str>, out: &std::path::Path) -> Result<ExitCode> {
     match (what, text) {
         ("reset", None) => {

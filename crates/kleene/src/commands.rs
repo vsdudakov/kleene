@@ -40,6 +40,7 @@ pub fn load(dirs: &[PathBuf]) -> Vec<CustomCommand> {
     own_files::load(dirs, |file| own_files::has_extension(file, "md"), parse, |command| &command.name)
 }
 
+/// A custom command read from its file: named by the file, described by its front matter, else by its first line.
 fn parse(file: &Path) -> Option<CustomCommand> {
     let name = file.file_stem()?.to_string_lossy().into_owned();
     let text = own_files::read(file)?;

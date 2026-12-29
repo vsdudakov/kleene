@@ -23,6 +23,7 @@ pub struct Gltf {
     pub animations: Vec<String>,
 }
 
+/// Whether the path is named `.glb` or `.gltf`.
 pub fn is_gltf(path: &Path) -> bool {
     path.extension().and_then(|e| e.to_str()).is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "glb" | "gltf"))
 }
@@ -40,6 +41,11 @@ fn json(path: &Path) -> Result<Value, String> {
     serde_json::from_slice(text).map_err(|e| format!("its glTF JSON does not read: {e}"))
 }
 
+/// What a glTF file says of itself: its primitives, compression and pictures.
+///
+/// # Errors
+///
+/// When the file's JSON cannot be read.
 pub fn read(path: &Path) -> Result<Gltf, String> {
     let doc = json(path)?;
     let list = |value: &Value| value.as_array().cloned().unwrap_or_default();
@@ -67,6 +73,7 @@ pub fn read(path: &Path) -> Result<Gltf, String> {
 }
 
 impl Gltf {
+    /// The glTF's facts in one line, for the model.
     pub fn told(&self) -> String {
         let mut formats = self.pictures.clone();
         formats.sort();

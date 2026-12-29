@@ -22,9 +22,13 @@ mod defined {
     pub static __libc_single_threaded: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
     unsafe extern "C" {
+        /// The C library's own, which `__isoc23_strtol` stands for.
         fn strtol(text: *const c_char, end: *mut *mut c_char, base: c_int) -> c_long;
+        /// The C library's own, which `__isoc23_strtoll` stands for.
         fn strtoll(text: *const c_char, end: *mut *mut c_char, base: c_int) -> c_longlong;
+        /// The C library's own, which `__isoc23_strtoul` stands for.
         fn strtoul(text: *const c_char, end: *mut *mut c_char, base: c_int) -> c_ulong;
+        /// The C library's own, which `__isoc23_strtoull` stands for.
         fn strtoull(text: *const c_char, end: *mut *mut c_char, base: c_int) -> c_ulonglong;
     }
 

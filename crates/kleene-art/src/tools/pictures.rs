@@ -44,6 +44,11 @@ pub(super) fn specs() -> Vec<ToolSpec> {
 }
 
 impl Art {
+    /// The `image_generate` tool: a picture made from a prompt, and from `inputs` when given.
+    ///
+    /// # Errors
+    ///
+    /// When the prompt is empty, a path is refused, or the generator fails.
     pub(super) fn image_generate(&self, args: &Value, context: &CallContext) -> Result<Outcome, String> {
         let prompt = text(args, "prompt").trim();
         if prompt.is_empty() {
@@ -68,6 +73,11 @@ impl Art {
         ))
     }
 
+    /// The `image_cutout` tool: a picture's subject without its background, as a `.png`.
+    ///
+    /// # Errors
+    ///
+    /// When the output is not a `.png`, a path is refused, or the cut-out fails.
     pub(super) fn image_cutout(&self, args: &Value, context: &CallContext) -> Result<Outcome, String> {
         let (input, from) = self.existing(text(args, "input"))?;
         let (output, full) = self.writable(text(args, "output"))?;
@@ -111,6 +121,11 @@ impl Art {
         })
     }
 
+    /// The `image_edit` tool: one `op` on a picture, written to `output`.
+    ///
+    /// # Errors
+    ///
+    /// When the output is no picture's name, a size is not 1 to 16384 pixels, or the `op` cannot be done.
     pub(super) fn image_edit(&self, args: &Value, context: &CallContext) -> Result<Outcome, String> {
         let op = text(args, "op");
         let (output, full) = self.writable(text(args, "output"))?;

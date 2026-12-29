@@ -32,10 +32,12 @@ pub struct Outcome {
 }
 
 impl Outcome {
+    /// A tool that did its work: what the model reads, and what the person is shown.
     pub fn done(for_model: impl Into<String>, view: ToolView) -> Outcome {
         Outcome { ok: true, for_model: for_model.into(), view }
     }
 
+    /// A tool that failed: one message for the model and the person.
     pub fn failed(message: impl Into<String>) -> Outcome {
         let message = message.into();
         Outcome { ok: false, view: ToolView::Summary(message.clone()), for_model: message }
@@ -57,6 +59,7 @@ pub struct CallContext {
 }
 
 impl CallContext {
+    /// The context of a call that `interrupt` can stop.
     pub fn new(interrupt: Interrupt) -> CallContext {
         CallContext { interrupt }
     }

@@ -152,6 +152,7 @@ const NAMING: &[&str] = &[
     "asmdef",
 ];
 
+/// Everything under `dir` that Unity imports, folders too, into `found`.
 fn walk(dir: &Path, found: &mut Vec<PathBuf>) {
     walk_once(dir, found, &mut std::collections::BTreeSet::new());
 }
@@ -175,6 +176,7 @@ fn walk_once(dir: &Path, found: &mut Vec<PathBuf>, seen: &mut std::collections::
     }
 }
 
+/// The GUID a `.meta` gives its asset.
 fn guid_of(meta: &Path) -> Option<String> {
     let text = std::fs::read_to_string(meta).ok()?;
     let line = text.lines().find_map(|l| l.strip_prefix("guid: "))?;
@@ -221,6 +223,7 @@ enum Purpose<'a> {
 }
 
 impl<'a> Place<'a> {
+    /// What the reference is for, by its field and the class of the object that holds it.
     fn purpose(&self) -> Purpose<'a> {
         // (A script's fields may have any name: only the fields of Unity's own objects are known by theirs.)
         let of = |class: &str| self.class.is_empty() || self.class == class;
@@ -357,6 +360,7 @@ enum Importer {
 }
 
 impl Importer {
+    /// The importer the text of a `.meta` names; `None` for any other than these.
     fn of(meta: &str) -> Option<Importer> {
         let importer = meta.lines().find(|l| l.ends_with("Importer:") && !l.starts_with(' '))?;
         match importer.trim_end_matches(':') {
@@ -420,6 +424,11 @@ fn built_in(guid: &str) -> bool {
     guid.starts_with("0000000000000000") && guid.ends_with("000000000000000")
 }
 
+/// Reads a Unity project's `Assets`: each asset and its `.meta`, the GUIDs, and what every reference names.
+///
+/// # Errors
+///
+/// When `project` is not a Unity project.
 pub fn check(project: &Path) -> Result<Report, String> {
     if !is_project(project) {
         return Err("not a Unity project: no Assets and ProjectSettings folders here".into());
@@ -517,6 +526,7 @@ impl Report {
             && (self.broken.is_empty() || !self.packages_known)
     }
 
+    /// The report for the model: its counts, then each list, thirty items of it at most.
     pub fn told(&self) -> String {
         let mut lines = vec![format!(
             "{} assets; {} without a .meta, {} .meta of assets that are gone, {} GUID(s) two assets have, {} name(s) of an asset nothing has.",

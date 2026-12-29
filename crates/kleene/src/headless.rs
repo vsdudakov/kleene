@@ -23,10 +23,16 @@ pub struct Printer {
 }
 
 impl Printer {
+    /// A printer of a run in `mode`: JSON lines when `json`, else styled lines, coloured only on a terminal.
     pub fn new(mode: Mode, json: bool) -> Printer {
         Printer { mode, json, color: !json && io::stdout().is_terminal(), failed: Mutex::new(None) }
     }
 
+    /// Writes one event to stdout, wrapped to the terminal's width when it is one.
+    ///
+    /// # Errors
+    ///
+    /// When stdout cannot be written.
     fn print(&self, event: &Event) -> io::Result<()> {
         let mut out = io::stdout().lock();
         if self.json {

@@ -16,6 +16,7 @@ pub fn quantile(values: &[f64], q: f64) -> f64 {
     sorted[lo] + (sorted[hi] - sorted[lo]) * (at - lo as f64)
 }
 
+/// The mean; 0 of no values.
 fn mean(values: &[f64]) -> f64 {
     if values.is_empty() { 0.0 } else { values.iter().sum::<f64>() / values.len() as f64 }
 }
@@ -24,10 +25,12 @@ fn mean(values: &[f64]) -> f64 {
 pub struct Rng(u64);
 
 impl Rng {
+    /// A generator from a seed; 0 is taken as 1, where xorshift would stay.
     pub fn new(seed: u64) -> Rng {
         Rng(seed.max(1))
     }
 
+    /// The next number, below `n` (xorshift).
     pub fn below(&mut self, n: usize) -> usize {
         let mut x = self.0;
         x ^= x << 13;
@@ -37,6 +40,7 @@ impl Rng {
         (x % n.max(1) as u64) as usize
     }
 
+    /// Shuffles in place (Fisher-Yates).
     pub fn shuffle<T>(&mut self, items: &mut [T]) {
         for i in (1..items.len()).rev() {
             let j = self.below(i + 1);
@@ -50,6 +54,7 @@ fn measured<'a>(records: &'a [RunRecord], agent: &str) -> Vec<&'a RunRecord> {
     records.iter().filter(|r| r.agent == agent && r.failure != Some(Failure::Infra)).collect()
 }
 
+/// An agent's row of the report: passed, times, tokens, model calls, and failures by kind.
 fn row(agent: &str, runs: &[&RunRecord], lost: usize) -> String {
     let passed = runs.iter().filter(|r| r.passed).count();
     let times: Vec<f64> = runs.iter().map(|r| r.wall_s).collect();

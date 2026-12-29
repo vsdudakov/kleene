@@ -99,6 +99,7 @@ fn refreshed(addons: &[PathBuf]) -> Vec<PathBuf> {
     bridges(addons).into_iter().filter(|folder| renewed(folder, "__init__.py", &ours)).collect()
 }
 
+/// The last eight lines that say something.
 fn tail(text: &str) -> String {
     let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
     lines[lines.len().saturating_sub(8)..].join("\n")
@@ -117,6 +118,7 @@ fn refused(why: Refused) -> String {
     }
 }
 
+/// What the bridge's answer shows: Blender's state, and the active object.
 fn seen(answer: &Value) -> Seen {
     let state = &answer["state"];
     Seen {
@@ -208,6 +210,7 @@ impl Editor for Blender {
     }
 }
 
+/// A number of metres as millimetres, to one place.
 fn mm(value: &Value) -> String {
     format!("{:.1}", value.as_f64().unwrap_or(0.0) * 1000.0)
 }
