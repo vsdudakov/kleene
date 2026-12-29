@@ -20,8 +20,8 @@
 //! as kleene names them (`read`, `shell`, `art__guide`) or as Claude Code does (`Read`, `Bash`, `mcp__art__guide`).
 
 use crate::model::Effort;
-use crate::skills::{Skill, frontmatter_field};
-use std::fs;
+use crate::own_files;
+use crate::skills::Skill;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -100,30 +100,13 @@ pub fn noted(kinds: &[Subagent], text: &str) -> String {
 
 /// The agents in `dirs` (folders of `<name>.md`), the first directory's winning over later ones of the same name.
 pub fn load(dirs: &[PathBuf]) -> Vec<Subagent> {
-    let mut out: Vec<Subagent> = Vec::new();
-    for dir in dirs {
-        let Ok(entries) = fs::read_dir(dir) else { continue };
-        let mut files: Vec<PathBuf> =
-            entries.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "md")).collect();
-        files.sort();
-        for file in files {
-            if let Some(agent) = parse(&file)
-                && !out.iter().any(|o| o.name == agent.name)
-            {
-                out.push(agent);
-            }
-        }
-    }
-    out
+    own_files::load(dirs, |file| own_files::has_extension(file, "md"), parse, |agent| &agent.name)
 }
 
 fn parse(file: &Path) -> Option<Subagent> {
-    let text = fs::read_to_string(file).ok()?.replace("\r\n", "\n");
-    let (head, body) = match text.strip_prefix("---\n").and_then(|rest| rest.split_once("\n---")) {
-        Some((head, body)) => (head, body.trim_start_matches(|c| c != '\n').trim_start_matches('\n')),
-        None => ("", text.as_str()),
-    };
-    let field = |key: &str| frontmatter_field(head, key).filter(|v| !v.is_empty());
+    let text = own_files::read(file)?;
+    let (head, body) = own_files::front_matter(&text);
+    let field = |key: &str| own_files::field(head, key).filter(|v| !v.is_empty());
     let list = |key: &str| list_field(head, key);
     let prompt = body.trim().to_string();
     let name = field("name").or_else(|| Some(file.file_stem()?.to_string_lossy().into_owned()))?;
@@ -207,6 +190,7 @@ fn kleene_names(name: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     #[test]
     fn an_agent_comes_from_a_markdown_file_as_claude_code_writes_it() {

@@ -108,8 +108,6 @@ impl WaitingFlow {
 
 #[allow(clippy::struct_excessive_bools)]
 pub struct App {
-    sessions_dir: Option<std::path::PathBuf>,
-    flow_dirs: Vec<std::path::PathBuf>,
     waits: Vec<WaitingFlow>,
     flow_focus: Option<usize>,
     main_turns: Vec<Option<Busy>>,
@@ -218,33 +216,27 @@ impl App {
     pub fn new(setup: kleene_core::chat::Setup, live: Live) -> App {
         let main = MAIN_ID;
         let (mode, effort, root) = (setup.mode, setup.effort, setup.root.clone());
-        let named_agents = kleene_core::subagents::load(&crate::settings::agent_dirs(&root))
-            .into_iter()
-            .map(|a| (a.name, a.description))
-            .collect();
+        let named_agents =
+            kleene_core::subagents::load(&setup.agent_dirs).into_iter().map(|a| (a.name, a.description)).collect();
         let flows = kleene_core::flows::load(&setup.flow_dirs).0;
-        let flow_dirs = setup.flow_dirs.clone();
         let flows = flows.into_iter().map(|f| (f.name, f.description)).collect();
         // (A skill the person may type is a command, and wins over a command of the same name, as in Claude Code.)
-        let mut custom: Vec<crate::commands::CustomCommand> =
-            kleene_core::skills::load(&crate::settings::skill_dirs(&root))
-                .into_iter()
-                .filter(|skill| skill.by_person)
-                .map(|skill| crate::commands::CustomCommand {
-                    name: skill.name.clone(),
-                    description: skill.description.clone(),
-                    template: skill.body.clone(),
-                    skill: Some(skill),
-                })
-                .collect();
+        let mut custom: Vec<crate::commands::CustomCommand> = kleene_core::skills::load(&setup.skill_dirs)
+            .into_iter()
+            .filter(|skill| skill.by_person)
+            .map(|skill| crate::commands::CustomCommand {
+                name: skill.name.clone(),
+                description: skill.description.clone(),
+                template: skill.body.clone(),
+                skill: Some(skill),
+            })
+            .collect();
         for command in crate::commands::load(&crate::settings::command_dirs(&root)) {
             if !custom.iter().any(|c| c.name == command.name) {
                 custom.push(command);
             }
         }
         App {
-            sessions_dir: setup.sessions_dir.clone(),
-            flow_dirs,
             waits: Vec::new(),
             flow_focus: None,
             main_turns: Vec::new(),

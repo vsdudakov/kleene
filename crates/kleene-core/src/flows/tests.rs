@@ -106,12 +106,12 @@ fn a_flow_waits_for_a_word_kept_and_goes_on_with_it_from_its_file() {
         flow_end: vec!["echo \"$KLEENE_RUN $KLEENE_WORD\" > ended".into()],
         ..Hooks::default()
     };
-    let (seen, stop, runs) = (Seen::default(), Interrupt::default(), tmp.path().join("runs"));
+    let (seen, stop, runs) = (Seen::default(), Interrupt::default(), Runs::new(tmp.path().join("runs")));
     let around =
         Around { agents: &agents, stop: &stop, frontend: &seen, hooks: &hooks, root: tmp.path(), runs: Some(&runs) };
 
     let said = run(&flow, "the login", &around).unwrap();
-    let kept = waiting(&runs);
+    let kept = runs.waiting();
     assert_eq!(kept.len(), 1);
     let id = kept[0].id.clone();
     assert!(said.starts_with("The flow `asks` waits at `ask` for `again`, `approved`, `closed`."), "{said}");
@@ -137,17 +137,17 @@ fn a_flow_waits_for_a_word_kept_and_goes_on_with_it_from_its_file() {
 
     let wrong = resume(std::slice::from_ref(&flow), &format!("{id} nope"), &around).unwrap_err();
     assert!(wrong.ends_with("does not go on with `nope`: it takes `again`, `approved`, `closed`."), "{wrong}");
-    assert_eq!(waiting(&runs).len(), 1, "a wrong word leaves the run waiting");
+    assert_eq!(runs.waiting().len(), 1, "a wrong word leaves the run waiting");
 
     resume(std::slice::from_ref(&flow), &format!("{id} Again"), &around).unwrap();
-    assert_eq!((waiting(&runs)[0].at.as_str(), waiting(&runs)[0].steps), ("ask", 2), "back to `fix`, and again");
+    assert_eq!((runs.waiting()[0].at.as_str(), runs.waiting()[0].steps), ("ask", 2), "back to `fix`, and again");
 
     let stale = resume(std::slice::from_ref(&flow), &format!("{id}@0 approved"), &around).unwrap_err();
     assert!(stale.contains("Another session"));
-    assert_eq!(waiting(&runs)[0].revision, 1);
+    assert_eq!(runs.waiting()[0].revision, 1);
     let done = resume(std::slice::from_ref(&flow), &format!("{id} approved ship it on Monday"), &around).unwrap();
     assert!(done.starts_with("The flow `asks` is done.") && done.contains("ship it on Monday"), "{done}");
-    assert!(waiting(&runs).is_empty());
+    assert!(runs.waiting().is_empty());
     assert_eq!(fs::read_to_string(tmp.path().join("ended")).unwrap().trim(), format!("{id} done"));
     let last = seen.0.lock().unwrap().last().cloned();
     assert_eq!(last, Some(Event::FlowEnded { run: id.clone(), flow: "asks".into(), state: "done".into(), ok: true }));
@@ -250,16 +250,17 @@ on={ accept="done", retry="inspect" }
         std::sync::Arc::new(crate::frontend::Nobody),
     );
     let seen = Seen::default();
+    let kept = Runs::new(tmp.path().into());
     let around = Around {
         agents: &agents,
         stop: &Interrupt::default(),
         frontend: &seen,
         hooks: &Hooks::default(),
         root: tmp.path(),
-        runs: Some(tmp.path()),
+        runs: Some(&kept),
     };
     run(&flow, "audit", &around).unwrap();
-    let runs = waiting(tmp.path());
+    let runs = kept.waiting();
     let kept = &runs[0];
     assert_eq!(kept.steps, 3);
     assert!(kept.reports["review"].contains("API audit"));
@@ -276,24 +277,25 @@ fn an_agent_that_does_not_finish_is_tried_again_and_then_the_run_goes_where_fail
     assert_eq!(flow.check(&[]), Ok(()));
     let agents =
         crate::agents::tests::agents_with(std::sync::Arc::new(Down), std::sync::Arc::new(crate::frontend::Nobody));
-    let (seen, stop, runs, hooks) = (Seen::default(), Interrupt::default(), tmp.path().join("runs"), Hooks::default());
+    let (seen, stop, runs, hooks) =
+        (Seen::default(), Interrupt::default(), Runs::new(tmp.path().join("runs")), Hooks::default());
     let around =
         Around { agents: &agents, stop: &stop, frontend: &seen, hooks: &hooks, root: tmp.path(), runs: Some(&runs) };
 
     // A command is told when it is asked once more: `KLEENE_WORD` is `again` then, and empty the first time.
     run(&flow, "the login", &around).unwrap();
-    let id = waiting(&runs)[0].id.clone();
+    let id = runs.waiting()[0].id.clone();
     fs::write(tmp.path().join("go"), "NEXT: go\n").unwrap();
     // The agent's first try does not finish: the run waits at its state, for `again`.
     let said = resume(std::slice::from_ref(&flow), &format!("{id} again"), &around).unwrap();
     assert_eq!(fs::read_to_string(tmp.path().join("words")).unwrap(), "word=\nword=again\n");
     assert!(said.starts_with("The flow `tried` waits at `work` for `again`."), "{said}");
-    assert_eq!(waiting(&runs)[0].failures["work"], 1);
+    assert_eq!(runs.waiting()[0].failures["work"], 1);
     // The second in a row is its last: the run goes to `failed`, and the count starts again.
     let said = resume(std::slice::from_ref(&flow), &format!("{id} again"), &around).unwrap();
     assert!(said.starts_with("The flow `tried` waits at `ask` for `approved`."), "{said}");
     assert!(said.contains("did not finish 2 times in a row: on to `ask`"), "{said}");
-    let kept = waiting(&runs);
+    let kept = runs.waiting();
     assert!(kept[0].failures.is_empty() && kept[0].came_from.as_deref() == Some("work"));
 
     let mut odd = flow.clone();
@@ -318,14 +320,15 @@ fn a_command_state_decides_the_way_without_a_model_and_waits_where_it_names_none
         std::sync::Arc::new(crate::agents::tests::Echo),
         std::sync::Arc::new(crate::frontend::Nobody),
     );
-    let (seen, stop, runs, hooks) = (Seen::default(), Interrupt::default(), tmp.path().join("runs"), Hooks::default());
+    let (seen, stop, runs, hooks) =
+        (Seen::default(), Interrupt::default(), Runs::new(tmp.path().join("runs")), Hooks::default());
     let around =
         Around { agents: &agents, stop: &stop, frontend: &seen, hooks: &hooks, root: tmp.path(), runs: Some(&runs) };
 
     // The command names no word yet: the run waits there, for the state's words, the flow's and `again`.
     let said = run(&flow, "the login", &around).unwrap();
     assert!(said.starts_with("The flow `checks` waits at `checks` for `green`, `red`, `closed`, `again`."), "{said}");
-    let kept = waiting(&runs);
+    let kept = runs.waiting();
     let id = kept[0].id.clone();
     assert_eq!((kept[0].at.as_str(), kept[0].steps, kept[0].times["checks"]), ("checks", 0, 1));
     let words: Vec<String> = ["green", "red", "closed", "again"].map(String::from).to_vec();
@@ -350,7 +353,7 @@ fn a_command_state_decides_the_way_without_a_model_and_waits_where_it_names_none
     let said = resume(std::slice::from_ref(&flow), &format!("{id} again"), &around).unwrap();
     assert!(said.starts_with("The flow `checks` waits at `ask` for `approved`, `closed`."), "{said}");
     assert!(said.contains("Step `fix` worked 2 times, its most: on to `ask`."), "{said}");
-    let kept = waiting(&runs);
+    let kept = runs.waiting();
     assert_eq!((kept[0].at.as_str(), kept[0].steps, kept[0].times["fix"]), ("ask", 2, 2));
     assert!(kept[0].reports["fix"].contains("two tests fail"), "a command's report is put in a task");
     let from = fs::read_to_string(tmp.path().join("seen")).unwrap();
@@ -363,12 +366,12 @@ fn a_command_state_decides_the_way_without_a_model_and_waits_where_it_names_none
     again.states.get_mut("checks").unwrap().on.insert("undo".into(), "back".into());
     assert_eq!(again.check(&[]), Ok(()));
     let copy = tmp.path().join("kept-run.json");
-    fs::copy(runs.join(format!("{id}.json")), &copy).unwrap();
+    fs::copy(runs.file(&id), &copy).unwrap();
     let said = resume(std::slice::from_ref(&again), &format!("{id} more"), &around).unwrap();
     assert!(said.starts_with("The flow `checks` waits at `ask` for"), "{said}");
-    let kept = waiting(&runs);
+    let kept = runs.waiting();
     assert_eq!((kept[0].steps, kept[0].times["fix"]), (4, 2), "each state counted from the word on");
-    fs::rename(&copy, runs.join(format!("{id}.json"))).unwrap();
+    fs::rename(&copy, runs.file(&id)).unwrap();
     seen.0.lock().unwrap().clear();
 
     // A command with `next` does what is to be done on the way, with the report before it.
@@ -380,7 +383,7 @@ fn a_command_state_decides_the_way_without_a_model_and_waits_where_it_names_none
     // A word told from outside goes on from a waiting command as from any waiting state.
     fs::remove_file(tmp.path().join("state")).unwrap();
     run(&flow, "x", &around).unwrap();
-    let id = waiting(&runs)[0].id.clone();
+    let id = runs.waiting()[0].id.clone();
     let done = resume(std::slice::from_ref(&flow), &format!("{id} Green"), &around).unwrap();
     assert!(done.starts_with("The flow `checks` is done."), "{done}");
 
@@ -391,9 +394,9 @@ fn a_command_state_decides_the_way_without_a_model_and_waits_where_it_names_none
     let said = run(&failing, "x", &around).unwrap();
     assert!(said.starts_with("The flow `checks` waits at `ship` for `closed`, `again`."), "{said}");
     assert!(said.contains("names no way on yet") && said.contains("no network"), "{said}");
-    let id = waiting(&runs)[0].id.clone();
+    let id = runs.waiting()[0].id.clone();
     resume(std::slice::from_ref(&flow), &format!("{id} again"), &around).unwrap();
-    assert!(waiting(&runs).is_empty());
+    assert!(runs.waiting().is_empty());
     let mut long = flow.clone();
     long.states.get_mut("fix").unwrap().most = Some(9);
     fs::write(tmp.path().join("state"), "NEXT: red\n").unwrap();

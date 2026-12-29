@@ -395,7 +395,7 @@ every state's that names none.
 
 A flow's [hooks](configuration.md) are `flow_start`, `step_start` (what it prints is added to the step's task; when
 it fails, the step does not run), `step_end`, `flow_waits` and `flow_end`. With `kleene run --json` the flow's
-events are `flow_started`, `flow_step` (a state and its agent; agent `0`: the state's own command), `flow_waits` (its words) and `flow_ended`.
+events are `flow_started`, `flow_step` (a state and its agent; agent `0`: the state's own command), `flow_waits` (its words) and `flow_ended`; a resumed session that has runs waiting says them once, after `kept`, as `flows_waiting` (`runs`, each as a `flow_waits`).
 For automation, take the session ID from the `kept` event and resume with
 `kleene run --resume <session> "/flow resume <run>@<revision> <word>"`. Use the revision from `flow_waits` to avoid
 applying a stale reply. The form without a revision targets the current step. A waiting flow can return exit

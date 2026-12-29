@@ -64,7 +64,7 @@
 //! how it ends ([`Event::FlowEnded`]), and runs the person's hooks there ([`crate::hooks`]).
 
 use crate::agents::Agents;
-use crate::events::{Event, Status};
+use crate::events::{Event, Status, Waiting};
 use crate::frontend::Frontend;
 use crate::hooks::{self, Hooks};
 use crate::interrupt::Interrupt;
@@ -73,6 +73,9 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+
+mod runs;
+pub use runs::Runs;
 
 /// The most steps of agents in one run of a flow that names no `most_steps`: a loop between two states ends there.
 pub const MOST_STEPS: usize = 20;
@@ -256,7 +259,7 @@ impl Flow {
     }
 }
 
-/// A run of a flow: where it is and what its steps reported. Kept while it waits, as `<runs>/<id>.json`.
+/// A run of a flow: where it is and what its steps reported. Kept while it waits ([`Runs`]).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Run {
     pub id: String,
@@ -289,7 +292,13 @@ pub struct Run {
 
 impl Run {
     pub fn prompt(&self, flow: &Flow, state: &State) -> Event {
-        Event::FlowWaits {
+        let Waiting { run, revision, input, flow, state, words } = self.waiting(flow, state);
+        Event::FlowWaits { run, revision, input, flow, state, words }
+    }
+
+    /// What a frontend is told of it while it waits in `state` of `flow`.
+    fn waiting(&self, flow: &Flow, state: &State) -> Waiting {
+        Waiting {
             run: self.id.clone(),
             revision: self.revision,
             input: self.input.lines().next().unwrap_or_default().chars().take(80).collect(),
@@ -301,14 +310,14 @@ impl Run {
 }
 
 /// What a flow runs with: the background agents and the turn's stop, who is shown its work, its hooks, and the
-/// folder of the runs that wait (none: a run cannot wait).
+/// runs that wait (none: a run cannot wait).
 pub struct Around<'a> {
     pub agents: &'a Agents,
     pub stop: &'a Interrupt,
     pub frontend: &'a dyn Frontend,
     pub hooks: &'a Hooks,
     pub root: &'a Path,
-    pub runs: Option<&'a Path>,
+    pub runs: Option<&'a Runs>,
 }
 
 impl Around<'_> {
@@ -340,20 +349,9 @@ fn env_of<'a>(run: &'a Run, word: &'a str, report: &'a str) -> [(&'static str, &
 /// The flows in `dirs` (folders of `<name>.toml`), the first directory's winning over later ones of the same name;
 /// with what is wrong with each file that is not a flow.
 pub fn load(dirs: &[PathBuf]) -> (Vec<Flow>, Vec<String>) {
-    let (mut flows, mut wrong): (Vec<Flow>, Vec<String>) = (Vec::new(), Vec::new());
-    for dir in dirs {
-        let Ok(entries) = fs::read_dir(dir) else { continue };
-        let mut files: Vec<PathBuf> =
-            entries.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "toml")).collect();
-        files.sort();
-        for file in files {
-            match parse(&file) {
-                Ok(flow) if !flows.iter().any(|f| f.name == flow.name) => flows.push(flow),
-                Ok(_) => {}
-                Err(e) => wrong.push(format!("{}: {e}", file.display())),
-            }
-        }
-    }
+    let mut wrong: Vec<String> = Vec::new();
+    let read = |file: &Path| parse(file).map_err(|e| wrong.push(format!("{}: {e}", file.display()))).ok();
+    let flows = crate::own_files::load(dirs, |file| crate::own_files::has_extension(file, "toml"), read, |f| &f.name);
     (flows, wrong)
 }
 
@@ -459,19 +457,13 @@ pub fn listing(flows: &[Flow], wrong: &[String], waiting: &[Run]) -> String {
     if lines.is_empty() { how.to_string() } else { format!("{}\n\n{how}", lines.join("\n")) }
 }
 
-/// The runs that wait in `dir`, oldest first.
-pub fn waiting(dir: &Path) -> Vec<Run> {
-    let Ok(entries) = fs::read_dir(dir) else { return Vec::new() };
-    let mut runs: Vec<(std::time::SystemTime, Run)> = entries
-        .flatten()
-        .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
-        .filter_map(|e| {
-            let run = serde_json::from_str(&fs::read_to_string(e.path()).ok()?).ok()?;
-            Some((e.metadata().and_then(|m| m.modified()).ok()?, run))
-        })
-        .collect();
-    runs.sort_by_key(|(at, _)| *at);
-    runs.into_iter().map(|(_, run)| run).collect()
+/// What a frontend is told of each of `runs` that waits in a state its flow, one of `flows`, still has.
+pub fn waits(flows: &[Flow], runs: &[Run]) -> Vec<Waiting> {
+    let told = |run: &Run| {
+        let flow = flows.iter().find(|f| f.name == run.flow)?;
+        Some(run.waiting(flow, flow.states.get(&run.at)?))
+    };
+    runs.iter().filter_map(told).collect()
 }
 
 /// Runs `flow` on `input`, each step's agent in the background, one after another, until it ends, waits for a word
@@ -496,22 +488,19 @@ pub fn resume(flows: &[Flow], args: &str, around: &Around) -> Result<String, Str
         Some((id, v)) => (id, Some(v.parse::<u64>().map_err(|_| "Invalid flow revision.")?)),
         None => (id, None),
     };
-    let Some(dir) = around.runs else { return Err("No run of a flow is kept here, so none waits.".into()) };
+    let Some(runs) = around.runs else { return Err("No run of a flow is kept here, so none waits.".into()) };
     if id.is_empty() || word.is_empty() || id.contains(['/', '\\', '.']) {
         return Err("Say which run goes on, and with which word: `/flow resume <run> <word> [what to add]`.".into());
     }
-    // (Taken by renaming its file: of two that go on with one run at once, one does.)
-    let (file, taken) = (dir.join(format!("{id}.json")), dir.join(format!("{id}.taken-{}", std::process::id())));
-    fs::rename(&file, &taken).map_err(|_| format!("No run `{id}` waits."))?;
-    let read: Option<Run> = fs::read_to_string(&taken).ok().and_then(|t| serde_json::from_str(&t).ok());
-    let found = read.and_then(|run| {
+    let taken = runs.take(id).map_err(|_| format!("No run `{id}` waits."))?;
+    let found = taken.run().and_then(|run| {
         let flow = flows.iter().find(|f| f.name == run.flow)?;
         Some((flow, run))
     });
     if let Some((flow, run)) = &found
         && expected.is_some_and(|v| v != run.revision)
     {
-        fs::rename(&taken, &file).map_err(|e| format!("Could not restore the current run: {e}"))?;
+        taken.put_back().map_err(|e| format!("Could not restore the current run: {e}"))?;
         if let Some(state) = flow.states.get(&run.at) {
             around.frontend.emit(run.prompt(flow, state));
         }
@@ -524,11 +513,11 @@ pub fn resume(flows: &[Flow], args: &str, around: &Around) -> Result<String, Str
         flow.told(state, word).or_else(again)
     });
     let (Some((flow, mut run)), Some(to)) = (found, to) else {
-        let _ = fs::rename(&taken, &file);
+        let _ = taken.put_back();
         let words = flows
             .iter()
             .find_map(|f| {
-                let run: Run = serde_json::from_str(&fs::read_to_string(&file).ok()?).ok()?;
+                let run = runs.read(id)?;
                 Some(words_of(f, f.states.get(&run.at).filter(|_| f.name == run.flow)?))
             })
             .map_or_else(|| "its flow is not there now".into(), |w| format!("it takes {w}"));
@@ -536,23 +525,23 @@ pub fn resume(flows: &[Flow], args: &str, around: &Around) -> Result<String, Str
     };
     let kinds: Vec<String> = around.agents.kinds().iter().map(|k| k.name.clone()).collect();
     if let Err(why) = flow.check(&kinds) {
-        let _ = fs::rename(&taken, &file);
+        let _ = taken.put_back();
         return Err(format!("The flow `{}` cannot run: {why}.", flow.name));
     }
     if run.base.is_some()
         && let Err(why) = crate::agents::Worktree::flow(around.root, &run.id, run.base.as_deref())
     {
-        fs::rename(&taken, &file).map_err(|e| e.to_string())?;
+        taken.put_back().map_err(|e| e.to_string())?;
         return Err(why);
     }
     // (The state it came from, when the word leads back: gone from a flow changed since, there is no way back.)
     let back = run.came_from.clone().unwrap_or_else(|| flow.start.clone());
     if to == BACK && back != DONE && !flow.states.contains_key(&back) {
-        let _ = fs::rename(&taken, &file);
+        let _ = taken.put_back();
         return Err(format!("The run `{id}` cannot go back: the flow `{}` has no state `{back}` now.", flow.name));
     }
     run.revision += 1;
-    let _ = fs::remove_file(&taken);
+    taken.gone();
     around.frontend.emit(Event::FlowStarted {
         run: run.id.clone(),
         flow: flow.name.clone(),
@@ -823,15 +812,10 @@ fn kind_of(flow: &Flow, state: &State, agents: &Agents) -> Option<crate::subagen
 /// Keeps `run`, which waits in a state of `flow` for a word, and says how it goes on.
 fn wait(flow: &Flow, run: &Run, around: &Around, trail: &[String]) -> Result<String, String> {
     let (name, at) = (&flow.name, &run.at);
-    let kept = around.runs.ok_or_else(|| "no run is kept here".to_string()).and_then(|dir| {
-        fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-        let text = serde_json::to_string_pretty(run).map_err(|e| e.to_string())?;
-        // (Written aside and renamed: one that goes on with it never reads half of it.)
-        let aside = dir.join(format!("{}.writing", run.id));
-        fs::write(&aside, text)
-            .and_then(|()| fs::rename(&aside, dir.join(format!("{}.json", run.id))))
-            .map_err(|e| e.to_string())
-    });
+    let kept = around
+        .runs
+        .ok_or_else(|| "no run is kept here".to_string())
+        .and_then(|runs| runs.keep(run).map_err(|e| e.to_string()));
     if let Err(why) = kept {
         let why = format!("The flow `{name}` cannot wait at `{at}`: {why}.\n\n{}", trail.join("\n\n"));
         return Err(ended(around, run, false, why));

@@ -54,6 +54,9 @@ outside a run: a person's yes, a pull request merged, a ticket closed.
   the file by renaming it, so of two at once one goes on.
 - `on` at a flow's top holds words every waiting state takes (`closed = "done"`); a waiting state's word may lead
   `back`. The 20 steps count over all of a run's legs.
+- The layout of the sessions folder is known to [`sessions.rs`](../../crates/kleene-core/src/sessions.rs) alone,
+  and the files of the runs to [`flows/runs.rs`](../../crates/kleene-core/src/flows/runs.rs). A frontend reads
+  neither: a conversation that goes on tells it the runs that wait (`flows_waiting`).
 - A flow tells its frontend each state (`flow_started`, `flow_step`, `flow_waits`, `flow_ended`), and runs the
   person's hooks there: `step_start`'s output is added to the step's task (what the program knows now of the
   ticket), and its failure refuses the step.

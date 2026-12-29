@@ -15,6 +15,7 @@
 //! `user-invocable` (`false`: only the model does). Other keys are left as they are.
 
 use crate::frontend::Frontend;
+use crate::own_files;
 use crate::tools::{Effect, Outcome, Place, Spec, Tool, View, object, text};
 use serde_json::{Value, json};
 use std::fs;
@@ -117,30 +118,13 @@ impl Skill {
 /// The skills in `dirs` (each a folder of skill folders), the first directory's winning over later ones of the
 /// same name.
 pub fn load(dirs: &[PathBuf]) -> Vec<Skill> {
-    let mut out: Vec<Skill> = Vec::new();
-    for dir in dirs {
-        let Ok(entries) = fs::read_dir(dir) else { continue };
-        let mut folders: Vec<PathBuf> = entries.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
-        folders.sort();
-        for folder in folders {
-            if let Some(skill) = parse(&folder)
-                && !out.iter().any(|o| o.name == skill.name)
-            {
-                out.push(skill);
-            }
-        }
-    }
-    out
+    crate::own_files::load(dirs, Path::is_dir, parse, |skill| &skill.name)
 }
 
 fn parse(folder: &Path) -> Option<Skill> {
-    // (A file saved with Windows line ends is read as any other: its frontmatter must not become its body.)
-    let text = fs::read_to_string(folder.join("SKILL.md")).ok()?.replace("\r\n", "\n");
-    let (head, body) = match text.strip_prefix("---\n").and_then(|rest| rest.split_once("\n---")) {
-        Some((head, body)) => (head, body.trim_start_matches(|c| c != '\n').trim_start_matches('\n')),
-        None => ("", text.as_str()),
-    };
-    let field = |key: &str| frontmatter_field(head, key);
+    let text = own_files::read(&folder.join("SKILL.md"))?;
+    let (head, body) = own_files::front_matter(&text);
+    let field = |key: &str| own_files::field(head, key);
     let yes = |key: &str, default: bool| {
         field(key).map_or(default, |v| matches!(v.to_lowercase().as_str(), "true" | "yes" | "on" | "1"))
     };
@@ -163,59 +147,6 @@ fn parse(folder: &Path) -> Option<Skill> {
         by_model: !yes("disable-model-invocation", false),
         by_person: yes("user-invocable", true),
     })
-}
-
-/// A key's value in YAML frontmatter, as a skill's are written: a plain or quoted scalar (a ` #` comment after a
-/// plain one dropped), or a block (`|`, `>`) of the lines indented under the key, joined by spaces.
-pub(crate) fn frontmatter_field(head: &str, key: &str) -> Option<String> {
-    let lines: Vec<&str> = head.lines().collect();
-    let at = lines
-        .iter()
-        .position(|l| !l.starts_with([' ', '\t']) && l.split_once(':').is_some_and(|(k, _)| k.trim() == key))?;
-    let value = lines[at].split_once(':')?.1.trim();
-    if value.starts_with(['|', '>']) {
-        let block: Vec<&str> = lines[at + 1..]
-            .iter()
-            .take_while(|l| l.trim().is_empty() || l.starts_with([' ', '\t']))
-            .map(|l| l.trim())
-            .filter(|l| !l.is_empty())
-            .collect();
-        return Some(block.join(" "));
-    }
-    // (Quoted as YAML quotes: in single quotes `''` is one quote; in double quotes a backslash escapes.)
-    if let Some(inner) = value.strip_prefix('\'') {
-        let mut out = String::new();
-        let mut chars = inner.chars().peekable();
-        while let Some(c) = chars.next() {
-            match c {
-                '\'' if chars.peek() == Some(&'\'') => {
-                    chars.next();
-                    out.push('\'');
-                }
-                '\'' => break,
-                c => out.push(c),
-            }
-        }
-        return Some(out);
-    }
-    if let Some(inner) = value.strip_prefix('"') {
-        let mut out = String::new();
-        let mut chars = inner.chars();
-        while let Some(c) = chars.next() {
-            match c {
-                '\\' => match chars.next() {
-                    Some('n') => out.push('\n'),
-                    Some('t') => out.push('\t'),
-                    Some(other) => out.push(other),
-                    None => break,
-                },
-                '"' => break,
-                c => out.push(c),
-            }
-        }
-        return Some(out);
-    }
-    Some(value.split_once(" #").map_or(value, |(v, _)| v).trim().to_string())
 }
 
 /// The prompt's section naming the skills the model may call; empty when there is none.
@@ -309,13 +240,7 @@ mod tests {
     }
 
     #[test]
-    fn frontmatter_is_read_as_yaml_writes_it() {
-        let head =
-            "name: a\ndescription: |\n  Line one\n  and two.\nflag: true # only the person\nquoted: \"x: y\"\nnext: 1";
-        assert_eq!(frontmatter_field(head, "description").as_deref(), Some("Line one and two."));
-        assert_eq!(frontmatter_field(head, "flag").as_deref(), Some("true"));
-        assert_eq!(frontmatter_field(head, "quoted").as_deref(), Some("x: y"));
-        assert_eq!(frontmatter_field(head, "missing"), None);
+    fn arguments_are_put_in_and_windows_line_ends_are_read() {
         let skill = |body: &str| Skill {
             name: "s".into(),
             description: String::new(),
@@ -330,8 +255,6 @@ mod tests {
         );
         assert_eq!(skill("$1 then $0").instructions("a b"), "b then a");
         assert_eq!(skill("to $ARGUMENTS[1], $10.").instructions("staging production"), "to production, .");
-        assert_eq!(frontmatter_field("d: 'the user''s'", "d").as_deref(), Some("the user's"));
-        assert_eq!(frontmatter_field("d: \"say \\\"hi\\\"\"", "d").as_deref(), Some("say \"hi\""));
         let tmp = tempfile::tempdir().unwrap();
         write(tmp.path(), "win", "---\r\nname: windows\r\ndisable-model-invocation: true\r\n---\r\nBody.\r\n");
         let read = &load(&[tmp.path().to_path_buf()])[0];

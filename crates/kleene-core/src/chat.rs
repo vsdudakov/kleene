@@ -63,7 +63,7 @@ pub struct Setup {
     /// The project's instruction files (AGENTS.md, CLAUDE.md), in order.
     pub instructions: Vec<PathBuf>,
     /// Where conversations are kept for resuming; `None` keeps none.
-    pub sessions_dir: Option<PathBuf>,
+    pub sessions: Option<sessions::Kept>,
     /// Where commands run sandboxed; `None`: as they are.
     pub sandbox: Option<Sandbox>,
     /// Where the agents search the web; `None`: they have no `web_search`.
@@ -132,7 +132,7 @@ impl Chat {
         let rules = Rules::load(&setup.settings_files);
         let hooks = Hooks::load(&setup.settings_files);
         let mut asked = Permissions::new(rules, hooks);
-        asked.asks = setup.sessions_dir.as_ref().map(|dir| dir.join("asks.jsonl"));
+        asked.asks = setup.sessions.as_ref().map(sessions::Kept::asks);
         let permissions = Arc::new(Mutex::new(asked));
         let memory = setup.memory.clone().map(Memory::new);
         let served = connect(&setup, frontend.as_ref());
@@ -441,15 +441,15 @@ impl Chat {
     }
 
     fn restore(&mut self, id: Option<&str>, replay: bool) -> bool {
-        let Some(dir) = &self.setup.sessions_dir else { return false };
+        let Some(sessions) = &self.setup.sessions else { return false };
         let id = match id {
             Some(id) => id.to_string(),
-            None => match sessions::list(dir).into_iter().next() {
+            None => match sessions.list().into_iter().next() {
                 Some(info) => info.id,
                 None => return false,
             },
         };
-        let Some((info, messages)) = sessions::load(dir, &id) else { return false };
+        let Some((info, messages)) = sessions.load(&id) else { return false };
         self.conversation = Conversation::resumed(&system_prompt(&self.setup, self.memory.as_ref()), messages);
         self.conversation.summary = info.summary.clone().filter(|summary| {
             let messages = self.conversation.messages();
@@ -459,6 +459,11 @@ impl Chat {
         self.kept = info;
         self.past.clear();
         self.frontend.emit(Event::Kept { id: Some(self.kept.id.clone()), resumed: true });
+        let flows = crate::flows::load(&self.setup.flow_dirs).0;
+        let runs = crate::flows::waits(&flows, &sessions.runs(&self.kept.id).waiting());
+        if !runs.is_empty() {
+            self.frontend.emit(Event::FlowsWaiting { runs });
+        }
         if replay {
             for (user, text) in earlier_words(self.conversation.messages()) {
                 self.frontend.emit(Event::Earlier { user, text });
@@ -469,7 +474,7 @@ impl Chat {
 
     /// The kept conversations, the latest first.
     pub fn sessions(&self) -> Vec<SessionInfo> {
-        self.setup.sessions_dir.as_deref().map(sessions::list).unwrap_or_default()
+        self.setup.sessions.as_ref().map(sessions::Kept::list).unwrap_or_default()
     }
 
     pub fn describe_permissions(&self) -> String {
@@ -489,8 +494,8 @@ impl Chat {
     pub(crate) fn flow_with(&mut self, args: &str, messages: Option<&dyn Fn() -> Vec<String>>) -> TurnResult {
         let (name, input) = args.trim().split_once(char::is_whitespace).unwrap_or((args.trim(), ""));
         let (flows, wrong) = crate::flows::load(&self.setup.flow_dirs);
-        let runs = self.setup.sessions_dir.as_ref().map(|dir| sessions::flow_runs(dir, &self.kept.id));
-        let waiting = runs.as_deref().map(crate::flows::waiting).unwrap_or_default();
+        let runs = self.setup.sessions.as_ref().map(|sessions| sessions.runs(&self.kept.id));
+        let waiting = runs.as_ref().map(crate::flows::Runs::waiting).unwrap_or_default();
         if name.is_empty() {
             return self.answer_alone(&crate::flows::listing(&flows, &wrong, &waiting), true);
         }
@@ -498,20 +503,20 @@ impl Chat {
         let hooks = self.permissions.lock().unwrap_or_else(PoisonError::into_inner).hooks.clone();
         let (root, frontend) = (self.setup.root.clone(), Tagged::new(0, Arc::clone(&self.frontend)));
         let (frontend, hooks, root) = (&frontend, &hooks, &root);
-        let runs = runs.as_deref();
+        let runs = runs.as_ref();
         let said = format!("/flow {name} {}", input.trim());
         let target = input.split_whitespace().next().unwrap_or_default();
         let run_id = target.split('@').next().unwrap_or_default();
         let in_session = waiting.iter().any(|run| run.id == run_id);
         // Older runs have no session ID. Keep them reachable by their explicit run ID.
         let legacy = (name == "resume" && !in_session && !run_id.is_empty() && !run_id.contains(['/', '\\', '.']))
-            .then(|| self.setup.sessions_dir.as_ref().map(|dir| dir.join("flows")))
+            .then(|| self.setup.sessions.as_ref().map(sessions::Kept::old_runs))
             .flatten()
-            .filter(|dir| dir.join(format!("{run_id}.json")).is_file());
+            .filter(|old| old.has(run_id));
         if name == "resume"
             && (target.contains('@') || !flows.iter().any(|f| f.name == name) || in_session || legacy.is_some())
         {
-            let runs = legacy.as_deref().or(runs);
+            let runs = legacy.as_ref().or(runs);
             let heading = "(I went on with a run of my flow that waited. What it did:)";
             return self.run_for_person(&said, "Flow(resume)", heading, messages, |agents, stop| {
                 let around = crate::flows::Around { agents, stop, frontend, hooks, root, runs };
@@ -602,13 +607,11 @@ impl Chat {
         if report.chars().count() <= MAX {
             return report.into();
         }
-        let Some(dir) = self.setup.sessions_dir.as_ref() else { return report.into() };
-        let archive = dir.join("reports");
+        let Some(sessions) = self.setup.sessions.as_ref() else { return report.into() };
         let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
-        let path = archive.join(format!("{turn}-{}-{stamp}.txt", std::process::id()));
-        if std::fs::create_dir_all(&archive).and_then(|()| std::fs::write(&path, report)).is_err() {
+        let Ok(path) = sessions.keep_report(&format!("{turn}-{}-{stamp}", std::process::id()), report) else {
             return report.into();
-        }
+        };
         let head: String = report.chars().take(MAX / 4).collect();
         let tail = &report[report.char_indices().rev().nth(MAX * 3 / 4 - 1).map_or(0, |(i, _)| i)..];
         format!("{head}\n… Full flow report saved at {} …\n{tail}", path.display())
@@ -652,7 +655,7 @@ impl Chat {
 
     /// Writes the conversation down after a turn, to be resumed.
     fn keep(&mut self, text: &str, result: &TurnResult) {
-        if self.setup.sessions_dir.is_none() {
+        if self.setup.sessions.is_none() {
             return;
         }
         if self.kept.title.is_empty() {
@@ -664,11 +667,11 @@ impl Chat {
 
     /// Writes the conversation down as it is now.
     fn save(&mut self) {
-        let Some(dir) = &self.setup.sessions_dir else { return };
+        let Some(sessions) = &self.setup.sessions else { return };
         self.kept.updated = now();
         self.kept.messages = self.conversation.messages().len();
         self.kept.summary.clone_from(&self.conversation.summary);
-        let said = match sessions::save(dir, &self.kept, self.conversation.messages()) {
+        let said = match sessions.save(&self.kept, self.conversation.messages()) {
             Ok(()) => Event::Kept { id: Some(self.kept.id.clone()), resumed: false },
             Err(e) => Event::Note { tone: Tone::Warning, text: format!("The conversation was not kept: {e}") },
         };
@@ -739,7 +742,7 @@ pub(crate) fn setup_for_tests(root: &std::path::Path, base_url: &str) -> Setup {
         budget: Budget::default(),
         settings_files: Vec::new(),
         instructions: Vec::new(),
-        sessions_dir: None,
+        sessions: None,
         sandbox: None,
         search: None,
         servers: Vec::new(),

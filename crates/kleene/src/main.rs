@@ -548,14 +548,14 @@ fn resume_command(root: Option<&std::path::Path>, id: &str) -> String {
 
 /// `id`, when a conversation is kept under it.
 fn kept_session(setup: &kleene_core::chat::Setup, id: String) -> Result<String> {
-    let kept = setup.sessions_dir.as_deref().and_then(|dir| kleene_core::sessions::load(dir, &id));
+    let kept = setup.sessions.as_ref().and_then(|sessions| sessions.load(&id));
     anyhow::ensure!(kept.is_some(), "no chat is kept here under `{id}` (`kleene --resume` lists them)");
     Ok(id)
 }
 
 /// Lists the kept conversations and reads the number of one to continue.
 fn pick_session(setup: &kleene_core::chat::Setup) -> Result<Option<String>> {
-    let list = setup.sessions_dir.as_deref().map(kleene_core::sessions::list).unwrap_or_default();
+    let list = setup.sessions.as_ref().map(kleene_core::sessions::Kept::list).unwrap_or_default();
     if list.is_empty() {
         println!("No kept conversations.");
         return Ok(None);

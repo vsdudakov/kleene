@@ -45,11 +45,7 @@ fn pairs(value: &Value) -> Vec<(String, String)> {
 /// A server with `"off": true` is not connected (a project turning off one of the person's).
 pub fn servers_in(files: &[PathBuf]) -> Vec<Server> {
     let mut out: Vec<Server> = Vec::new();
-    for file in files {
-        let Some(value) = std::fs::read_to_string(file).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok())
-        else {
-            continue;
-        };
+    for (_, value) in crate::settings_files::values(files) {
         let Some(servers) = value["mcp"].as_object() else { continue };
         for (name, s) in servers {
             out.retain(|o| &o.name != name);

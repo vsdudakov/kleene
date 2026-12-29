@@ -228,6 +228,24 @@ pub enum Event {
         state: String,
         ok: bool,
     },
+    /// The conversation that goes on (`--resume`, `/resume`) has these runs of flows waiting, oldest first. Sent
+    /// after its [`Event::Kept`], and only when there is one.
+    FlowsWaiting {
+        runs: Vec<Waiting>,
+    },
+}
+
+/// A run of a flow that waits in `state` for one of `words`: what [`Event::FlowWaits`] says of it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Waiting {
+    pub run: String,
+    #[serde(default)]
+    pub revision: u64,
+    #[serde(default)]
+    pub input: String,
+    pub flow: String,
+    pub state: String,
+    pub words: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

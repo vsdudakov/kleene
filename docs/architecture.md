@@ -102,7 +102,8 @@ offers this once, this very command, or, where it can be told, every command of 
 | `present_plan` | In plan mode: the plan, for the person to approve |
 
 Skills, agents and flows of one's own are files the person or the project writes ([ADR 0005](https://github.com/vsdudakov/kleene/blob/main/docs/adr/0005-skills-agents-and-flows-of-ones-own.md)):
-`skills.rs`, `subagents.rs` and `flows.rs` read them. As in Claude Code, a skill (`skill`) and an agent of one's
+`skills.rs`, `subagents.rs` and `flows.rs` read them, and the person's commands (`crates/kleene/src/commands.rs`) are read
+the same way: `own_files.rs` walks the folders (the first of a name wins) and reads a file's front matter. As in Claude Code, a skill (`skill`) and an agent of one's
 own (`start_agent`'s `agent`) are offered to the model, each with what it is for; a message that names an agent
 with `@` is read with a note that the work is to be given to it (`subagents::noted`). A flow is run only by the person (`/flow <name> <input>`, `Command::Flow`, `Chat::flow`), as a turn of
 the main agent's place: it is no engine of its own, it starts background agents one after another and reads each
@@ -147,6 +148,16 @@ kleene's own servers are this same program:
 | Worktrees the agent makes | `<project>/.kleene/worktrees/<name>`, branch `worktree-<name>` |
 | Folders the person trusts | `~/.config/kleene/trusted.json` |
 | Settings | `~/.config/kleene/settings.json`, the file `KLEENE_SETTINGS` names, `<project>/.kleene/settings.json` |
+
+The layout of the conversations' folder (the conversations, the questions asked, the flows' waiting runs, a
+flow's long report) is known to `sessions.rs` alone (`sessions::Kept`, which a chat is given in its `Setup`); the
+files of the waiting runs are read and written by `flows/runs.rs`. A frontend reads none of them: the core tells
+it what is kept (`Event::Kept`, `Event::FlowsWaiting`).
+
+The settings files are read in one place, `settings_files.rs` (each file's JSON, and a setting with a later
+file's over an earlier one's): the rules, the hooks, the MCP servers, the program's own settings
+(`crates/kleene/src/settings.rs`, with the person's trust, keys, voice files and old folders in `settings/`) and
+the artist's tools take theirs from it.
 
 `KLEENE_CONFIG_DIR` names another folder in place of `~/.config/kleene`. Two kleene on one computer share
 nothing but what the person keeps.
