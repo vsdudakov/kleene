@@ -62,6 +62,11 @@ pub fn keep_layout_switch(on: bool) -> Result<(), String> {
     })
 }
 
+/// [`keep_model`] in the settings and keys of `dir`.
+///
+/// # Errors
+///
+/// When a file there cannot be rewritten.
 fn keep_model_in(dir: &Path, model: &str, endpoint: Option<(&str, Option<&Key>)>) -> Result<(), String> {
     rewrite(&dir.join("settings.json"), false, |all| {
         all.insert("model".into(), model.into());

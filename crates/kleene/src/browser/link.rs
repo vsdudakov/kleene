@@ -48,6 +48,7 @@ pub(super) struct Profile {
 }
 
 impl Link {
+    /// A link with no browser connected yet, for the session and port given.
     pub(super) fn new(secret: &str, session: &str, port: u16) -> Link {
         Link {
             profiles: Arc::default(),
@@ -85,6 +86,7 @@ impl Link {
         true
     }
 
+    /// The profiles connected now; a lock a panic poisoned is read all the same.
     pub(super) fn profiles(&self) -> std::sync::MutexGuard<'_, Vec<Profile>> {
         self.profiles.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
@@ -152,6 +154,7 @@ impl Link {
         }
     }
 
+    /// Whether `socket` is that of a connected profile.
     fn holds(&self, socket: &Socket) -> bool {
         self.profiles().iter().any(|p| Arc::ptr_eq(&p.socket, socket))
     }

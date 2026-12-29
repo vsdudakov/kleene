@@ -82,6 +82,7 @@ struct How {
     out: PathBuf,
 }
 
+/// Runs the action asked; names Homebrew's Java first, when `JAVA_HOME` names none.
 fn main() -> ExitCode {
     // A Java runtime Homebrew installed where macOS's /usr/bin/java does not look (a Gradle task needs one).
     if std::env::var_os("JAVA_HOME").is_none()
@@ -101,6 +102,7 @@ fn main() -> ExitCode {
     })
 }
 
+/// The home of an `OpenJDK` that Homebrew installed under one of `roots`.
 fn brewed_java(roots: &[&Path]) -> Option<PathBuf> {
     roots
         .iter()
@@ -113,6 +115,11 @@ fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap_or_default()
 }
 
+/// The suite of the file `name`, else of `bench/suites/<name>.toml`.
+///
+/// # Errors
+///
+/// When the suite is not there or does not read.
 fn load_suite(name: &str) -> Result<suite::Suite> {
     let direct = PathBuf::from(name);
     let path = if direct.is_file() { direct } else { repo().join("bench/suites").join(format!("{name}.toml")) };
@@ -131,6 +138,11 @@ fn scratch(purpose: &str) -> Result<tempfile::TempDir> {
     tempfile::Builder::new().prefix(&format!("{purpose}-")).tempdir().context("cannot make a scratch directory")
 }
 
+/// `validate`: checks every task of a suite, and prints those that are invalid.
+///
+/// # Errors
+///
+/// When the suite cannot be read or the scratch folder made.
 fn validate(name: &str, parallel: usize) -> Result<ExitCode> {
     let suite = load_suite(name)?;
     let scratch = scratch("kleene-bench-validate")?;
@@ -147,6 +159,11 @@ fn validate(name: &str, parallel: usize) -> Result<ExitCode> {
     Ok(ExitCode::FAILURE)
 }
 
+/// `run` and `pair`: runs the suite with each agent and reports what was measured.
+///
+/// # Errors
+///
+/// When `runs` or `parallel` is 0, no task matches `only`, or the run cannot be set up.
 fn bench(specs: &[String], how: &How) -> Result<ExitCode> {
     if how.runs == 0 || how.parallel == 0 {
         bail!("runs and parallel are at least 1");
@@ -223,6 +240,7 @@ fn bench(specs: &[String], how: &How) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// What git prints for `args` in the repository; empty when it fails.
 fn git(args: &[&str]) -> String {
     let out = kleene_core::process::run(
         kleene_core::process::program("git", args, &repo()),

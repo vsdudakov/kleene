@@ -12,6 +12,7 @@ pub struct Shade {
 }
 
 impl Shade {
+    /// The shade as this terminal shows it: RGB with truecolor, else its ANSI value.
     pub fn color(self) -> Color {
         if TRUECOLOR.get().copied().unwrap_or(true) {
             let (r, g, b) = self.rgb;

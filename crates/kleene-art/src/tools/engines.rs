@@ -50,6 +50,11 @@ impl Art {
         Ok((if path.is_empty() { ".".into() } else { path }, full))
     }
 
+    /// An engine's `check` tool: its project read as files, the engine not run.
+    ///
+    /// # Errors
+    ///
+    /// When the project is not one of the engine, or cannot be read.
     fn engine_check(&self, engine: &dyn Engine, args: &Value) -> Result<Outcome, String> {
         let (path, full) = self.engine_project(args)?;
         let title = engine.title();
@@ -62,6 +67,11 @@ impl Art {
         ))
     }
 
+    /// An engine's `run` tool: the engine run on the project without its window, for three timeouts at most.
+    ///
+    /// # Errors
+    ///
+    /// When the project is not one of the engine, or the engine fails.
     fn engine_run(&self, engine: &dyn Engine, args: &Value, context: &CallContext) -> Result<Outcome, String> {
         let (path, full) = self.engine_project(args)?;
         let entry = Some(text(args, engine.entry())).filter(|e| !e.is_empty());

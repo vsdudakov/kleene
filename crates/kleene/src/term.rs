@@ -17,6 +17,11 @@ pub fn write_lines(out: &mut impl Write, lines: &[Line], color: bool) -> io::Res
     Ok(())
 }
 
+/// Writes one line without its end, styled when `color`.
+///
+/// # Errors
+///
+/// When `out` cannot be written.
 pub fn write_line(out: &mut impl Write, line: &Line, color: bool) -> io::Result<()> {
     for s in &line.spans {
         if color {

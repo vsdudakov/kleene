@@ -108,6 +108,11 @@ impl Art {
         }
     }
 
+    /// An editor's `look` tool: the open editor's state, and its view as a picture.
+    ///
+    /// # Errors
+    ///
+    /// When no open editor answers, or its view cannot be shown.
     fn editor_look(&self, editor: &dyn Editor, args: &Value, context: &CallContext) -> Result<Outcome, String> {
         let (open, secret, renewed) = self.editor_open(editor, args, context)?;
         let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
@@ -124,6 +129,11 @@ impl Art {
         ))
     }
 
+    /// An editor's `live` tool: runs `code` in the open editor and shows it after; ten minutes at most.
+    ///
+    /// # Errors
+    ///
+    /// When `code` is empty, or the open editor cannot be reached.
     fn editor_live(&self, editor: &dyn Editor, args: &Value, context: &CallContext) -> Result<Outcome, String> {
         let (code, title) = (text(args, "code"), editor.title());
         if code.trim().is_empty() {

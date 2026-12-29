@@ -138,6 +138,7 @@ impl Object {
 }
 
 impl Object {
+    /// Whether the mesh is closed: no open or bad edge, no loose vertex.
     pub fn closed(&self) -> bool {
         self.open_edges == 0 && self.bad_edges == 0 && self.loose_vertices == 0
     }
@@ -165,6 +166,7 @@ pub struct Facts {
     pub holds: Holds,
 }
 
+/// Metres as millimetres, to one place.
 pub(super) fn mm(metres: f64) -> String {
     format!("{:.1}", metres * 1000.0)
 }
@@ -186,6 +188,7 @@ impl Facts {
         all
     }
 
+    /// The facts as the model is told them.
     pub fn told(&self) -> String {
         let mut lines = vec![format!(
             "Size {} x {} x {} mm (X width, Y depth, Z height); lowest point at Z {} mm; {} triangles, {} vertices, {} mesh object(s). Measured by Blender {}.",

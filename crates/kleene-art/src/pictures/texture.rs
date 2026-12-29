@@ -53,6 +53,7 @@ pub fn asked(spec: &str) -> Result<Asked<'_>, String> {
     Ok(Asked::Picture { file, channel, inverted })
 }
 
+/// A pixel's lightness, 0 to 1 (Rec. 709).
 fn light(pixel: Rgba<u8>) -> f32 {
     (0.2126 * f32::from(pixel[0]) + 0.7152 * f32::from(pixel[1]) + 0.0722 * f32::from(pixel[2])) / 255.0
 }

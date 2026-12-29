@@ -21,6 +21,7 @@ fn trusted_file() -> PathBuf {
     config_dir().join("trusted.json")
 }
 
+/// The folders listed in `file`; none when it is missing or does not read.
 fn trusted_folders(file: &Path) -> Vec<PathBuf> {
     let text = std::fs::read_to_string(file).unwrap_or_default();
     let found: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
@@ -32,6 +33,7 @@ pub fn trusted(root: &Path) -> bool {
     covers(&trusted_folders(&trusted_file()), &trust_key(root))
 }
 
+/// Whether `key` is one of the trusted folders, or inside one.
 fn covers(trusted: &[PathBuf], key: &Path) -> bool {
     trusted.iter().any(|folder| key.starts_with(folder))
 }

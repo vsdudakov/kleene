@@ -86,6 +86,11 @@ pub(super) fn specs() -> Vec<ToolSpec> {
 }
 
 impl Art {
+    /// The `model_facts` tool: a model measured by Blender, and against its `source` when one is given.
+    ///
+    /// # Errors
+    ///
+    /// When a file is not there, or Blender cannot measure it.
     pub(super) fn model_facts(&self, args: &Value, context: &CallContext) -> Result<Outcome, String> {
         let (path, full) = self.existing(text(args, "path"))?;
         let source = args["source"].as_str().filter(|s| !s.is_empty()).map(|s| self.existing(s)).transpose()?;
@@ -138,6 +143,11 @@ impl Art {
         ))
     }
 
+    /// The `model_views` tool: a model seen from the sides asked, its unwrap, or it against a reference.
+    ///
+    /// # Errors
+    ///
+    /// When a file is not there, or Blender cannot draw it.
     pub(super) fn model_views(&self, args: &Value, context: &CallContext) -> Result<Outcome, String> {
         let (path, full) = self.existing(text(args, "path"))?;
         let asked: Vec<&str> = args["views"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
@@ -180,6 +190,11 @@ impl Art {
         ))
     }
 
+    /// The `model_convert` tool: a model written in another format beside its source, with LODs when asked.
+    ///
+    /// # Errors
+    ///
+    /// When the output is no model's name or is the source, `lods` are out of range, or Blender fails.
     pub(super) fn model_convert(&self, args: &Value, context: &CallContext) -> Result<Outcome, String> {
         let (path, full) = self.existing(text(args, "path"))?;
         let (output, out_full) = self.writable(text(args, "output"))?;
@@ -269,6 +284,11 @@ impl Art {
         ))
     }
 
+    /// The `model_generate` tool: a `.glb` made from a prompt, from pictures, or both.
+    ///
+    /// # Errors
+    ///
+    /// When neither is given, the output is not a `.glb`, or the generator fails.
     pub(super) fn model_generate(&self, args: &Value, context: &CallContext) -> Result<Outcome, String> {
         let prompt = text(args, "prompt").trim();
         let mut inputs = Vec::new();
@@ -409,6 +429,11 @@ impl Art {
         ))
     }
 
+    /// The `model_render` tool: a still of a model, or a video of a turn around it.
+    ///
+    /// # Errors
+    ///
+    /// When the output's name or the quality is none known, or the render fails.
     pub(super) fn model_render(&self, args: &Value, context: &CallContext) -> Result<Outcome, String> {
         let (path, full) = self.existing(text(args, "path"))?;
         let (output, out_full) = self.writable(text(args, "output"))?;
@@ -526,6 +551,11 @@ impl Art {
         Ok(("the code".into(), file.to_path_buf(), Some(file)))
     }
 
+    /// The `blender` tool: a script run in Blender without a window, on `file` when given (backed up first).
+    ///
+    /// # Errors
+    ///
+    /// When the script or the file is not there, or Blender fails.
     pub(super) fn blender(&self, args: &Value, context: &CallContext) -> Result<Outcome, String> {
         // (`_kept`: the file of the code, removed once Blender has run it.)
         let (script, script_full, _kept) = self.script_of(args)?;

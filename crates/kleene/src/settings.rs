@@ -116,6 +116,11 @@ pub fn limits(root: &Path) -> Result<(Option<u32>, Option<f64>), String> {
     limits_in(&files(root), &variable)
 }
 
+/// [`limits`] over the given files and environment: a variable wins over a setting.
+///
+/// # Errors
+///
+/// When a value set is not a limit.
 fn limits_in(
     files: &[PathBuf],
     variable: &dyn Fn(&str) -> Option<String>,
@@ -158,6 +163,7 @@ fn sandbox(
     mut writable: Vec<PathBuf>,
 ) -> Option<kleene_core::sandbox::Sandbox> {
     use serde_json::Value;
+    /// Each path as the system names it; one that is not there stays as written.
     fn canonical(paths: Vec<PathBuf>) -> Vec<PathBuf> {
         paths.into_iter().map(|p| p.canonicalize().unwrap_or(p)).collect()
     }

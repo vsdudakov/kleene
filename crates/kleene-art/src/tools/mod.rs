@@ -43,15 +43,26 @@ const BACKUPS: usize = 12;
 /// A picture is made in minutes, not in a command's seconds.
 const GENERATING: Duration = Duration::from_secs(600);
 impl Art {
+    /// The artist's tools of the project at `root`, which write nothing `protect` names.
     pub fn new(root: PathBuf, protect: Vec<String>, timeout: Duration) -> Art {
         Art { root, protect, timeout }
     }
 
+    /// A file of the project: its path within it, and its whole path.
+    ///
+    /// # Errors
+    ///
+    /// When the path leaves the project or no file is there.
     fn existing(&self, path: &str) -> Result<(String, PathBuf), String> {
         let (path, full) = contained(&self.root, path)?;
         if full.is_file() { Ok((path, full)) } else { Err(format!("No file {path}.")) }
     }
 
+    /// A path of the project a tool may write: within it, and whole.
+    ///
+    /// # Errors
+    ///
+    /// When it leaves the project, names nothing, or is protected.
     fn writable(&self, path: &str) -> Result<(String, PathBuf), String> {
         let (path, full) = contained(&self.root, path)?;
         if path.is_empty() {
@@ -95,6 +106,7 @@ impl Art {
          `asset_restore` and use it as it is. "
     }
 
+    /// The folder the earlier versions of the file at `path` are kept in.
     fn backups(&self, path: &str) -> PathBuf {
         // (A file of a worktree beside the project is named by its whole path: kept under that path, not at it.)
         let under: PathBuf = std::path::Path::new(path)
@@ -123,6 +135,11 @@ impl Art {
         Ok(images::keep(&self.root, file.path())?.marker())
     }
 
+    /// The `asset_restore` tool: puts a file back as it was `steps` changes ago, keeping what is there now.
+    ///
+    /// # Errors
+    ///
+    /// When no version is kept that far back, or a file cannot be read or written.
     fn asset_restore(&self, args: &Value) -> Result<Outcome, String> {
         let (path, full) = self.writable(text(args, "path"))?;
         let kept = Self::kept(&self.backups(&path));
@@ -143,6 +160,11 @@ impl Art {
         ))
     }
 
+    /// The `asset_check` tool: the project's files, or one folder's, held to the project's rules.
+    ///
+    /// # Errors
+    ///
+    /// When the rules do not read, or the folder is not there.
     fn asset_check(&self, args: &Value, context: &CallContext) -> Result<Outcome, String> {
         let given = rules::load(&self.root, None)?;
         // (As the path within the project: `./Assets` and the folder's whole path name the same files.)
@@ -187,6 +209,7 @@ fn guide(work: &str) -> Result<Outcome, String> {
     ))
 }
 
+/// A text argument; empty when it is not given.
 fn text<'a>(args: &'a Value, key: &str) -> &'a str {
     args[key].as_str().unwrap_or_default()
 }
@@ -210,10 +233,12 @@ fn object(properties: Value, required: &[&str]) -> Value {
     made
 }
 
+/// The schema of a text argument.
 fn string() -> Value {
     json!({"type": "string"})
 }
 
+/// The schema of a list of texts.
 fn list() -> Value {
     json!({"type": "array", "items": {"type": "string"}})
 }
@@ -260,6 +285,7 @@ impl Art {
         all
     }
 
+    /// Runs the tool `name`; `None` when it is none of the artist's.
     pub fn call(&mut self, name: &str, args: &Value, context: &mut CallContext) -> Option<Outcome> {
         let done = match name {
             "model_facts" => self.model_facts(args, context),

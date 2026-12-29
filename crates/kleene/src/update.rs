@@ -59,6 +59,7 @@ fn still_so(at: u64, version: &str, now: u64) -> bool {
     now.saturating_sub(at) < DAY && newer(current(), version).is_none()
 }
 
+/// The kept answer: when it was asked, and the latest version; `None` when no file reads so.
 fn read_kept(file: &Path) -> Option<(u64, String)> {
     let value: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(file).ok()?).ok()?;
     Some((value["checked"].as_u64()?, value["latest"].as_str()?.to_string()))
@@ -96,6 +97,7 @@ impl Installed {
         Installed::of(&exe, packaged("/var/lib/dpkg/info/kleene.list"), packaged("/usr/bin/rpm"))
     }
 
+    /// The way of a program at `exe`; `/usr/bin/kleene` is apt's or dnf's by which of them is there.
     fn of(exe: &Path, in_dpkg: bool, has_rpm: bool) -> Installed {
         let path = exe.to_string_lossy().replace('\\', "/").to_lowercase();
         if path.contains("/cellar/") || path.contains("/homebrew/") || path.contains("/linuxbrew/") {

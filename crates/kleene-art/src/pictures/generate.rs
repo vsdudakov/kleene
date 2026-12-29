@@ -77,6 +77,7 @@ pub fn model(
     std::fs::copy(&made, output).map(|_| ()).map_err(|e| e.to_string())
 }
 
+/// The person's own generator command: `KLEENE_IMAGEGEN`, else the one named to kleene.
 fn own_command() -> Option<std::ffi::OsString> {
     std::env::var_os("KLEENE_IMAGEGEN")
         .filter(|c| !c.is_empty())
@@ -111,11 +112,17 @@ pub fn picture(
     super::pixels::save_texture(&image.to_rgba8(), output)
 }
 
+/// The last six lines that say something: what a failed command printed.
 fn tail(text: &str) -> String {
     let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
     lines[lines.len().saturating_sub(6)..].join("\n")
 }
 
+/// Has Codex make the picture, as `out.png` in `dir`.
+///
+/// # Errors
+///
+/// When Codex does not start, has no image tool, makes no picture, or does not end in `timeout`.
 fn codex(prompt: &str, inputs: &[PathBuf], dir: &Path, timeout: Duration, interrupt: &Interrupt) -> Result<(), String> {
     let mut cmd = std::process::Command::new("codex");
     cmd.args([

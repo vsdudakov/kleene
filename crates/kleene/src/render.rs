@@ -114,6 +114,7 @@ pub fn wrap(lines: &[Line], columns: usize) -> Vec<Line> {
     lines.iter().flat_map(|l| l.word_wrapped(room)).collect()
 }
 
+/// What the person wrote, on their background, `> ` before its first line.
 pub fn user(text: &str) -> Vec<Line> {
     let bg = style::on(style::plain(), style::user_bg());
     let mut lines: Vec<Line> = text
@@ -128,6 +129,7 @@ pub fn user(text: &str) -> Vec<Line> {
     lines
 }
 
+/// The model's reasoning: one line of how long it took, or its text when reasoning is shown.
 fn thought(text: &str, seconds: f64, options: Options) -> Vec<Line> {
     if !options.reasoning {
         let hint = match (options.interactive, options.folds) {
@@ -146,6 +148,7 @@ fn thought(text: &str, seconds: f64, options: Options) -> Vec<Line> {
     lines
 }
 
+/// The model's answer, as markdown under its mark.
 fn answer(text: &str) -> Vec<Line> {
     let mut lines = Vec::new();
     for (i, line) in markdown::render(text).into_iter().enumerate() {
@@ -157,6 +160,7 @@ fn answer(text: &str) -> Vec<Line> {
     lines
 }
 
+/// A tool call's first line: the mark in `color`, the name bold, its arguments dim.
 pub fn tool_header(title: &str, color: Color) -> Line {
     let (name, args) = title.split_once('(').map_or((title, ""), |(n, a)| (n, a));
     let mut line = Line::styled("⏺ ", style::fg(color));
@@ -167,6 +171,7 @@ pub fn tool_header(title: &str, color: Color) -> Line {
     line
 }
 
+/// A finished tool call: its header, green or red, then its result.
 fn tool(title: &str, ok: bool, view: &View, shown: Shown) -> Vec<Line> {
     let mut lines = vec![tool_header(title, if ok { style::success() } else { style::error() })];
     lines.extend(view_shown(view, ok, shown));
@@ -174,10 +179,12 @@ fn tool(title: &str, ok: bool, view: &View, shown: Shown) -> Vec<Line> {
     lines
 }
 
+/// A tool's result as lines, as long as the default options show it.
 pub fn view_lines(view: &View, ok: bool) -> Vec<Line> {
     view_shown(view, ok, shown_lines(Options::default()))
 }
 
+/// A tool's result as lines, no more of them than `most`; in red when it failed.
 fn view_shown(view: &View, ok: bool, most: Shown) -> Vec<Line> {
     let tone = if ok { style::dim() } else { style::fg(style::error()) };
     match view {
@@ -221,10 +228,12 @@ pub fn checklist(items: &[(String, bool)]) -> Vec<Line> {
         .collect()
 }
 
+/// One line of a result: a dim prefix, then the text without its trailing spaces.
 fn result_line(prefix: &str, text: &str, tone: crossterm::style::ContentStyle) -> Line {
     Line::new(vec![span(prefix, style::dim()), span(text.trim_end(), tone)])
 }
 
+/// An edit: its counts, then its removed and added lines, numbered when the first line is known.
 fn diff_shown(diff: &Diff, most: Shown) -> Vec<Line> {
     let (a, r) = (diff.added.len(), diff.removed.len());
     let plural = |n: usize, word: &str| format!("{n} {word}{}", if n == 1 { "" } else { "s" });
@@ -253,6 +262,7 @@ fn diff_shown(diff: &Diff, most: Shown) -> Vec<Line> {
     lines
 }
 
+/// A note in the colour of its tone, under the result's mark.
 fn note(tone: Tone, text: &str) -> Vec<Line> {
     let color = match tone {
         Tone::Info => style::dim(),
@@ -268,6 +278,7 @@ fn note(tone: Tone, text: &str) -> Vec<Line> {
     lines
 }
 
+/// The end of a turn: why it stopped or failed, when it did, and what it took.
 fn finished(result: &TurnResult, options: Options) -> Vec<Line> {
     let mut lines = Vec::new();
     match (result.status, result.stop) {

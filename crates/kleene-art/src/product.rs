@@ -30,6 +30,7 @@ pub trait Engine: Sync {
     fn title(&self) -> &'static str;
     /// Names the engine's program from the settings.
     fn locate(&self, program: Option<PathBuf>);
+    /// Whether `dir` is a project of this engine.
     fn is_project(&self, dir: &Path) -> bool;
     /// Reads the project as files; the engine is not run.
     fn check(&self, project: &Path) -> Result<Checked, String>;
@@ -84,6 +85,7 @@ pub struct Ran {
 pub trait Editor: Sync {
     /// The editor in a tool's name (`blender`: `blender_look`, `blender_live`) and in `kleene art install <name>`.
     fn name(&self) -> &'static str;
+    /// As a person writes it.
     fn title(&self) -> &'static str;
     /// How kleene and the bridge find and know each other.
     fn link(&self) -> &'static Link;
@@ -114,7 +116,9 @@ pub trait Editor: Sync {
     ) -> Result<Ran, String>;
     /// What a person can take back of what a run did, said after each.
     fn undo(&self) -> &'static str;
+    /// What the look's tool says of itself.
     fn about_look(&self) -> &'static str;
+    /// What the live tool says of itself.
     fn about_live(&self) -> &'static str;
 }
 

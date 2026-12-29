@@ -117,6 +117,7 @@ impl Metrics {
         m
     }
 
+    /// The tokens sent and received, together.
     pub fn tokens(&self) -> u64 {
         self.prompt_tokens + self.completion_tokens
     }

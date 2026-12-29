@@ -69,6 +69,7 @@ const READY_WAIT: Duration = Duration::from_mins(15);
 /// Wall-clock time lost to a suspended machine beyond which a run is not a measurement.
 const SLEPT: Duration = Duration::from_secs(5);
 
+/// One run of a task, started again when the endpoint failed under it: [`ATTEMPTS`] times at most.
 fn one(bench: &Bench<'_>, agent: &dyn Runner, task: &Task, run: usize, patience: Duration) -> RunRecord {
     let mut record = blank(agent, task, run);
     for attempt in 1..=ATTEMPTS {
@@ -88,6 +89,11 @@ fn one(bench: &Bench<'_>, agent: &dyn Runner, task: &Task, run: usize, patience:
     RunRecord { passed: false, failure: Some(Failure::Infra), taxonomy: "infra_error".into(), ..record }
 }
 
+/// Waits until the agent's model endpoint answers, asking every 30 s.
+///
+/// # Errors
+///
+/// When it still does not answer after `patience`.
 fn wait_ready(agent: &dyn Runner, patience: Duration) -> Result<(), String> {
     let started = Instant::now();
     loop {
@@ -102,6 +108,7 @@ fn wait_ready(agent: &dyn Runner, patience: Duration) -> Result<(), String> {
     }
 }
 
+/// The record of a run not made yet: not passed, nothing measured.
 fn blank(agent: &dyn Runner, task: &Task, run: usize) -> RunRecord {
     RunRecord {
         task: task.id.clone(),
@@ -191,6 +198,7 @@ fn folder_name(agent: &str) -> String {
 
 /// The files a reference solution changes, relative to it.
 fn targets(solution: &Path) -> Vec<String> {
+    /// Every file under `dir`, relative to `root`.
     fn walk(root: &Path, dir: &Path, out: &mut Vec<String>) {
         for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
             let path = entry.path();
@@ -260,6 +268,11 @@ pub fn validate(suite: &Suite, scratch: &Path, cache: &Path, parallel: usize) ->
     problems
 }
 
+/// Checks a task is sound: it sets up, its oracle points into its source, its reference solution passes.
+///
+/// # Errors
+///
+/// With what is wrong with the task.
 fn check_task(task: &Task, dir: &Path, cache: &Path) -> Result<(), String> {
     let quiet = kleene_core::Interrupt::default();
     workspace::prepare(task, dir, cache).map_err(|e| format!("setup: {e:#}"))?;
@@ -361,6 +374,11 @@ impl Results {
         Ok(Results(Mutex::new(file)))
     }
 
+    /// Writes one run's record as a line, synced to the disk.
+    ///
+    /// # Errors
+    ///
+    /// When the record cannot be written.
     pub fn append(&self, record: &RunRecord) -> Result<()> {
         let mut file = self.0.lock().map_err(|_| anyhow::anyhow!("a writer panicked"))?;
         writeln!(file, "{}", serde_json::to_string(record)?)?;
@@ -368,6 +386,11 @@ impl Results {
         Ok(())
     }
 
+    /// The conditions and records of a results file; a record that does not read is left out.
+    ///
+    /// # Errors
+    ///
+    /// When the file or its conditions cannot be read.
     #[cfg(test)]
     pub fn read(path: &Path) -> Result<(Conditions, Vec<RunRecord>)> {
         let text = std::fs::read_to_string(path).with_context(|| format!("no results at {}", path.display()))?;

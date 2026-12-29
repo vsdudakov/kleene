@@ -13,6 +13,7 @@ pub struct OpenCode {
 }
 
 impl OpenCode {
+    /// `OpenCode` run as its agent `agent` (`lean`, `build`).
     pub fn new(agent: &str) -> OpenCode {
         OpenCode { agent: agent.to_string() }
     }

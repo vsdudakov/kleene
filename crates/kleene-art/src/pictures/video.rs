@@ -16,11 +16,17 @@ pub struct Clip {
     pub fps: f64,
 }
 
+/// Whether the path is named as a video.
 pub fn is_video(path: &str) -> bool {
     let ext = path.rsplit('.').next().unwrap_or_default().to_ascii_lowercase();
     matches!(ext.as_str(), "mp4" | "mov" | "mkv" | "webm" | "avi")
 }
 
+/// Runs one of ffmpeg's tools; what it printed.
+///
+/// # Errors
+///
+/// When the tool is not installed, or cannot read the video.
 fn tool(name: &str, args: &[&std::ffi::OsStr], interrupt: &Interrupt) -> Result<String, String> {
     let mut cmd = std::process::Command::new(name);
     cmd.args(args);
@@ -36,6 +42,11 @@ fn rate(text: &str) -> f64 {
     if under == 0.0 { 0.0 } else { over / under }
 }
 
+/// The clip `ffprobe` described, from its JSON.
+///
+/// # Errors
+///
+/// When the answer does not read, or names no video in the file.
 fn read(said: &str) -> Result<Clip, String> {
     let json = said.find('{').map(|at| &said[at..]).unwrap_or_default();
     let doc: serde_json::Value = serde_json::from_str(json).map_err(|_| "ffprobe's answer does not read")?;
@@ -53,6 +64,11 @@ fn read(said: &str) -> Result<Clip, String> {
     })
 }
 
+/// A video's size, length and frame rate, as `ffprobe` measures them.
+///
+/// # Errors
+///
+/// When `ffprobe` is not installed, or the file has no video.
 pub fn measure(path: &Path, interrupt: &Interrupt) -> Result<Clip, String> {
     let args: [&std::ffi::OsStr; 9] = [
         "-v".as_ref(),
