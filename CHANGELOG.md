@@ -2,6 +2,17 @@
 
 What changed for someone who uses kleene. Versions follow [semantic versioning](https://semver.org/).
 
+## 1.0.49
+
+- **`/update` starts the new kleene by itself**, in the same chat. Before, the new version was installed and the old one ran on until you quit. When something is still at work it is left to finish: quit and start kleene again.
+- **The browser extension updates with kleene.** An updated kleene writes the extension anew the first time it uses the browser, and the extension loads itself again once no kleene waits for it. An extension from before this version cannot yet: press ↻ on its card once.
+- **The bridges in Blender, Godot and Unity install and update themselves.** `blender_look`, `godot_look`, `unity_look` and the `_live` tools put the bridge in when it is missing and say the one thing left to you; a bridge of an older kleene is replaced at the start. `kleene art install` still works.
+- **`blender_live` shows the viewport as it is after the change**, not as it was before, and a run that changed nothing no longer marks the file as not saved.
+- **The artist's tools refuse what they cannot do instead of doing something else.** A size out of range in `resize` or `model_render`, an unknown `quality` or `view`, and `turn_seconds` with a still picture are errors that name the limit. A generated picture with no transparency is written without an alpha channel. A Godot 3 project is refused by the bridge's install.
+- **An agent's keys are under the input.** `Agent 1 · Esc back to main · Ctrl+C stop` stands where main says `1 running · ↓ open`; a click on it goes back.
+- **A command's quoted description loses its quotes**, as a skill's does: `description: "text"` in a file of `.kleene/commands`.
+- **A chat resumed with flows that wait tells of them as an event**, `flows_waiting`, so `kleene run --json --resume` gets them too.
+
 ## 1.0.48
 
 - **You can chat while a flow runs.** Enter sends your message to the main model, which answers while the flow goes on. A step's agent gets your text when it asked you a question, or when you write `#3 …` with its number.
