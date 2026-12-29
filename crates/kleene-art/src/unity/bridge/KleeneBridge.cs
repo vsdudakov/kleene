@@ -4,6 +4,8 @@
 // It listens on 127.0.0.1, on the first free port of 18790-18799 (one for each editor open), and answers only a
 // program that proves it holds the secret of this person's kleene (`unity-token` in their settings folder, never in
 // the project), proving the same of itself first (kleene's ADR 0011).
+// (Raised with every change of the package's files: kleene replaces an installed bridge by a later one only.)
+// kleene-bridge-build: 1
 // (AssemblyBuilder is marked to go, and has no successor that builds without loading the editor's scripts anew.
 // The statics here are made anew by the static constructor each time the editor loads its scripts.)
 #pragma warning disable 0618, UAL0010, UAL0013

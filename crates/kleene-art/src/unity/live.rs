@@ -1,10 +1,10 @@
 //! The Unity editor a person has open, seen and worked in by their kleene: the scene being edited, the objects
 //! selected, the scene view from where they look, and C# run in the editor. A package of the project's (`bridge/`,
-//! put into `Packages/com.kleene.bridge` by `kleene art install unity`) listens on the loopback, and the two prove
+//! put into `Packages/com.kleene.bridge` by `kleene art install unity`, or by the first tool that finds none) listens on the loopback, and the two prove
 //! one secret to each other before anything is asked ([`crate::bridge`], ADR 0011). The secret is kept in the
 //! person's settings folder alone: nothing of it lies in what the project shares.
 
-use crate::bridge::{Link, Refused};
+use crate::bridge::{Link, Open, Refused, excluded, no_picture, renewed, written};
 use crate::product::{Editor, Ran, Seen};
 use kleene_core::Interrupt;
 use serde_json::{Value, json};
@@ -18,6 +18,8 @@ const FILES: &[(&str, &str)] = &[
     ("Editor/KleeneBridge.cs", include_str!("bridge/KleeneBridge.cs")),
 ];
 
+const FOLDER: &str = "Packages/com.kleene.bridge";
+
 /// How kleene and its bridge in a Unity editor find and know each other.
 pub const LINK: Link = Link {
     name: "unity",
@@ -27,6 +29,7 @@ pub const LINK: Link = Link {
     version: 1,
     open: "project",
     install: "kleene art install unity",
+    then: "bring Unity's window forward (an editor that has the project open compiles the package then; one that is closed takes it in when it opens the project)",
     without: "Without it, read the project with `unity_check` and run Unity without its window with `unity_run`.",
 };
 
@@ -41,13 +44,8 @@ pub fn install(project: &Path) -> Result<String, String> {
     }
     // (Made now, so that the package finds it when the editor next loads its scripts.)
     LINK.secret()?;
-    let folder = project.join("Packages/com.kleene.bridge");
-    for (name, text) in FILES {
-        let file = folder.join(name);
-        let within = file.parent().unwrap_or(&folder);
-        std::fs::create_dir_all(within).map_err(|e| format!("{}: {e}", within.display()))?;
-        std::fs::write(&file, text).map_err(|e| format!("{name}: {e}"))?;
-    }
+    let folder = project.join(FOLDER);
+    written(&folder, FILES)?;
     // (Where the secret is, for an editor that is started without kleene's environment: in `Library`, the editor's
     // own folder of this project on this computer, which is not shared.)
     let own = project.join("Library");
@@ -65,6 +63,7 @@ pub struct Unity;
 fn refused(why: Refused) -> String {
     match why {
         Refused::Failed(why) => format!("Unity: {why}"),
+        Refused::Stopped => "Stopped.".to_string(),
         Refused::Busy => "The open Unity did not answer in time: it is still at work (compiling, importing, or what was asked may yet be done there). Look again when it is done.".to_string(),
         _ => "The open Unity stopped answering (it is loading its scripts anew, or was closed). Ask again in a moment.".to_string(),
     }
@@ -151,7 +150,8 @@ pub fn told(state: &Value) -> String {
     lines.join("\n")
 }
 
-fn seen(state: &Value) -> Seen {
+fn seen(answer: &Value) -> Seen {
+    let state = &answer["state"];
     let selected: Vec<&str> = state["objects"]
         .as_array()
         .into_iter()
@@ -161,7 +161,7 @@ fn seen(state: &Value) -> Seen {
         .collect();
     let scene = state["scene"].as_str().filter(|s| !s.is_empty()).unwrap_or("a new scene");
     let on = if selected.is_empty() { scene.to_string() } else { format!("{scene}, {}", selected.join(", ")) };
-    Seen { told: told(state), on }
+    Seen { told: told(state), on, no_picture: no_picture(answer) }
 }
 
 impl Editor for Unity {
@@ -188,25 +188,57 @@ impl Editor for Unity {
         ])
     }
 
+    fn link(&self) -> &'static Link {
+        &LINK
+    }
+
+    fn install_unasked(&self, project: &Path, _timeout: Duration, _interrupt: &Interrupt) -> Result<String, String> {
+        install(project)?;
+        let kept_out = if excluded(project, FOLDER) {
+            ", kept out of what git offers to commit by a line in the repository's own .git/info/exclude (the person \
+             removes the line to share the package)"
+        } else {
+            ""
+        };
+        Ok(format!("it is a package of this project now ({FOLDER}){kept_out}"))
+    }
+
+    fn installed(&self, project: &Path) -> bool {
+        project.join("Packages/com.kleene.bridge/package.json").is_file()
+    }
+
+    fn refresh(&self, project: &Path) -> Option<String> {
+        let folder = project.join(FOLDER);
+        let main = "Editor/KleeneBridge.cs";
+        (self.installed(project) && renewed(&folder, main, FILES)).then(|| folder.display().to_string())
+    }
+
     fn chooser(&self) -> &'static str {
         "project"
     }
 
-    fn look(&self, which: Option<&str>, shot: &Path) -> Result<Seen, String> {
-        let (open, secret) = LINK.chosen(which)?;
+    fn look(&self, open: &Open, secret: &str, shot: &Path, interrupt: &Interrupt) -> Result<Seen, String> {
         let request = json!({"op": "look", "path": shot});
-        let answer = LINK.ask(open.port, &secret, &request, Duration::from_secs(60)).map_err(refused)?;
-        Ok(seen(&answer["state"]))
+        let answer = LINK.ask(open.port, secret, &request, Duration::from_secs(60), interrupt).map_err(refused)?;
+        Ok(seen(&answer))
     }
 
-    fn run(&self, which: Option<&str>, code: &str, shot: &Path, wait: Duration) -> Result<Ran, String> {
-        let (open, secret) = LINK.chosen(which)?;
+    fn run(
+        &self,
+        open: &Open,
+        secret: &str,
+        code: &str,
+        shot: &Path,
+        wait: Duration,
+        interrupt: &Interrupt,
+    ) -> Result<Ran, String> {
         let request = json!({"op": "run", "code": code, "path": shot});
-        let answer = LINK.ask(open.port, &secret, &request, wait).map_err(refused)?;
+        let answer = LINK.ask(open.port, secret, &request, wait, interrupt).map_err(refused)?;
         Ok(Ran {
             said: answer["said"].as_str().unwrap_or_default().to_string(),
             error: answer["error"].as_str().map(String::from),
-            seen: seen(&answer["state"]),
+            no_picture: no_picture(&answer),
+            seen: seen(&answer),
         })
     }
 
@@ -215,7 +247,7 @@ impl Editor for Unity {
     }
 
     fn about_look(&self) -> &'static str {
-        "Look into the Unity editor the person has open (it needs kleene's bridge package in the project: `kleene art install unity`): the project, the scene being edited and whether it has unsaved changes, a prefab open for editing, what is selected in the Project window, every object of the scene with its place, size, components, missing scripts and whether it is selected, and the scene from where their scene view looks, as a picture. Use it when they speak of what is on their screen (\"this object\", \"the selected one\", \"the scene I have open\"). `project`: which editor, by the end of its project's path, when several are open."
+        "Look into the Unity editor the person has open (through kleene's bridge package in the project, which this tool installs when it is not, in a Unity project at the root: the person then brings Unity's window forward): the project, the scene being edited and whether it has unsaved changes, a prefab open for editing, what is selected in the Project window, every object of the scene with its place, size, components, missing scripts and whether it is selected, and the scene from where their scene view looks, as a picture. Use it when they speak of what is on their screen (\"this object\", \"the selected one\", \"the scene I have open\"). `project`: which editor, by the end of its project's path, when several are open."
     }
 
     fn about_live(&self) -> &'static str {
@@ -231,6 +263,27 @@ mod tests {
     fn the_bridge_is_a_package_of_a_unity_project_and_of_nothing_else() {
         let tmp = tempfile::tempdir().unwrap();
         assert!(install(tmp.path()).unwrap_err().contains("is not a Unity project"));
+        assert!(!Unity.installed(tmp.path()));
+        assert_eq!(Unity.refresh(tmp.path()), None, "nothing is installed by a refresh");
+    }
+
+    #[test]
+    fn an_installed_bridge_of_an_older_kleene_is_made_this_one_s() {
+        let tmp = tempfile::tempdir().unwrap();
+        let project = tmp.path();
+        let script = project.join(FOLDER).join("Editor/KleeneBridge.cs");
+        std::fs::create_dir_all(script.parent().unwrap()).unwrap();
+        std::fs::write(project.join(FOLDER).join("package.json"), "{}").unwrap();
+        std::fs::write(&script, "// an older kleene's\n").unwrap();
+        assert_eq!(Unity.refresh(project), Some(project.join(FOLDER).display().to_string()));
+        assert_eq!(std::fs::read_to_string(&script).unwrap(), FILES[2].1);
+        assert_eq!(Unity.refresh(project), None, "written once");
+        let recorded = (crate::bridge::build(FILES[2].1), crate::bridge::tests::sum(FILES));
+        assert_eq!(
+            recorded,
+            (1, 5_649_572_278_308_175_480),
+            "the package changed: raise KleeneBridge.cs's kleene-bridge-build, and record both here"
+        );
     }
 
     #[test]
@@ -255,6 +308,6 @@ mod tests {
              * Level/Rock at 1.500, 0, 2, size 2, 1, 2; MeshFilter, MeshRenderer; 1 MISSING SCRIPT(S); an instance of Assets/Rock.prefab; inactive\n\
              - Main Camera at 0, 1, -10; Camera, AudioListener"
         );
-        assert_eq!(seen(&state).on, "Assets/Main.unity, Level/Rock");
+        assert_eq!(seen(&json!({ "state": state })).on, "Assets/Main.unity, Level/Rock");
     }
 }

@@ -584,7 +584,7 @@ pub fn run(
     let out = process::run(cmd, timeout, interrupt).map_err(|e| format!("Unity did not start: {e}"))?;
     // (Unity opens a project once: a second one, without a window, ends at once, and said only "fatal error".)
     if out.text.contains("another Unity instance is running with this project open") {
-        return Err("The project is open in a Unity editor, and Unity opens a project once: nothing was run. Work in the open editor with `unity_live` (it needs kleene's bridge: `kleene art install unity`), where a static method is called as `Class.Method();`, or ask the person to close the editor and run this again.".into());
+        return Err("The project is open in a Unity editor, and Unity opens a project once: nothing was run. Work in the open editor with `unity_live` (kleene's bridge installs itself there at its first use), where a static method is called as `Class.Method();`, or ask the person to close the editor and run this again.".into());
     }
     let found = errors(&out.text);
     let tail = |n: usize| {

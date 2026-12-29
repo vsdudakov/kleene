@@ -68,7 +68,7 @@ pub(super) fn specs() -> Vec<ToolSpec> {
             "Render",
             Execute,
             "path",
-            "Render a model or a .blend scene with Blender to a picture (`output` .png or .jpg), or one turn of the camera around it to a video (`output` .mp4, `turn_seconds`, 6 by default). `view`: front, back, right, left, top, bottom or corner; left out, the scene's own camera when it has one, else a corner. `light`: scene (the file's own lights and world; the default), studio, sun, warm, night. `engine`: eevee (default), cycles, workbench. `quality`: draft (default: few samples, quick, to look at while working) or final (more samples: for what the person will be given). `width`, `height` in px, always as asked (left out: 960x540 for a draft, 1920x1080 final). `wireframe`: the mesh's edges drawn over it. `transparent`: a .png with no background, the model alone. For a camera path, lights or a scene set up your own way, write a script and run it with `blender`.",
+            "Render a model or a .blend scene with Blender to a picture (`output` .png or .jpg), or one turn of the camera around it to a video (`output` .mp4, `turn_seconds`, 6 by default). `view`: front, back, right, left, top, bottom or corner; left out, the scene's own camera when it has one, else a corner. `light`: scene (the file's own lights and world; the default), studio, sun, warm, night. `engine`: eevee (default), cycles, workbench. `quality`: draft (default: few samples, quick, to look at while working) or final (more samples: for what the person will be given). `width`, `height` in px, 64 to 8192, always as asked (left out: 960x540 for a draft, 1920x1080 final). `wireframe`: the mesh's edges drawn over it. `transparent`: a .png with no background, the model alone. For a camera path, lights or a scene set up your own way, write a script and run it with `blender`.",
             object(
                 json!({"path": s, "output": s, "view": s, "light": s, "engine": s, "quality": s, "width": {"type": "integer"}, "height": {"type": "integer"}, "wireframe": {"type": "boolean"}, "transparent": {"type": "boolean"}, "turn_seconds": {"type": "number"}}),
                 &["path", "output"],
@@ -416,7 +416,18 @@ impl Art {
         if !is_video && !images::named(&output) {
             return Err("Name a .png or .jpg to render a still, or an .mp4 for a turn around the model.".into());
         }
-        let draft = args["quality"].as_str().unwrap_or("draft") != "final";
+        let draft = match args["quality"].as_str().unwrap_or("draft") {
+            "draft" => true,
+            "final" => false,
+            _ => return Err("The quality is draft or final.".into()),
+        };
+        let view = args["view"].as_str();
+        if let Some(bad) = view.filter(|view| !blender::VIEW_NAMES.contains(view)) {
+            return Err(format!("No view `{bad}`: {}.", blender::VIEW_NAMES.join(", ")));
+        }
+        if !is_video && !args["turn_seconds"].is_null() {
+            return Err("`turn_seconds` is of a video: name an .mp4 as `output`, or leave it out for a still.".into());
+        }
         let engine = args["engine"].as_str().unwrap_or("eevee");
         if !["eevee", "cycles", "workbench"].contains(&engine) {
             return Err("The engine is eevee, cycles or workbench.".into());
@@ -425,11 +436,18 @@ impl Art {
         if !["scene", "studio", "sun", "warm", "night"].contains(&light) {
             return Err("The light is scene (the file's own), studio, sun, warm or night.".into());
         }
-        let side = |key: &str, default: u64| args[key].as_u64().unwrap_or(default).clamp(64, 8192);
+        let side = |key: &str, default: u64| match args[key].as_u64() {
+            None if args[key].is_null() => Ok(default),
+            Some(px) if (64..=8192).contains(&px) => Ok(px),
+            _ => Err(format!("`{key}` is a whole number of pixels, 64 to 8192: {} is not.", args[key])),
+        };
         // (A draft is to look at while working: a few samples, and smaller when no size is asked. The size asked is
         // the size written: a draft made smaller than asked was taken for a fault, and rendered again by a script.)
-        let (mut width, mut height) =
-            if draft { (side("width", 960), side("height", 540)) } else { (side("width", 1920), side("height", 1080)) };
+        let (mut width, mut height) = if draft {
+            (side("width", 960)?, side("height", 540)?)
+        } else {
+            (side("width", 1920)?, side("height", 1080)?)
+        };
         // (A video's sides are even numbers; a still is the size asked.)
         if is_video {
             (width, height) = (width / 2 * 2, height / 2 * 2);
@@ -444,7 +462,7 @@ impl Art {
         let seconds = args["turn_seconds"].as_f64().unwrap_or(6.0).clamp(1.0, 60.0);
         let frames = if is_video { (seconds * f64::from(fps)).round() as u64 } else { 0 };
         self.back_up(&output);
-        let spec = json!({"output": out_full, "view": args["view"].as_str(), "width": width, "height": height,
+        let spec = json!({"output": out_full, "view": view, "width": width, "height": height,
             "engine": engine, "samples": samples, "light": light, "wireframe": args["wireframe"] == true, "transparent": args["transparent"] == true, "frames": frames, "fps": fps});
         blender::render(&full, &spec, self.timeout * 3, &context.interrupt)?;
         let quality = if draft { "a draft" } else { "final quality" };

@@ -1,10 +1,10 @@
 //! The Godot editor a person has open, seen and worked in by their kleene: the scene being edited, the nodes
 //! selected, the main screen as it is on their screen, and `GDScript` run in the editor. A plugin of the project's
-//! (`bridge/`, put there by `kleene art install godot`) listens on the loopback, and the two prove one secret to
+//! (`bridge/`, put there by `kleene art install godot`, or by the first tool that finds none) listens on the loopback, and the two prove one secret to
 //! each other before anything is asked ([`crate::bridge`], ADR 0011). The secret is kept in the person's settings
 //! folder alone: nothing of it lies in the project, which others share.
 
-use crate::bridge::{Link, Refused};
+use crate::bridge::{Link, Open, Refused, no_picture, renewed, written};
 use crate::product::{Editor, Ran, Seen};
 use kleene_core::Interrupt;
 use serde_json::{Value, json};
@@ -17,6 +17,7 @@ const FILES: &[(&str, &str)] = &[
     ("bridge.gd", include_str!("bridge/bridge.gd")),
     ("heard.gd", include_str!("bridge/heard.gd")),
 ];
+const FOLDER: &str = "addons/kleene_bridge";
 const PLUGIN: &str = "res://addons/kleene_bridge/plugin.cfg";
 
 /// How kleene and its bridge in a Godot editor find and know each other.
@@ -28,6 +29,7 @@ pub const LINK: Link = Link {
     version: 1,
     open: "project",
     install: "kleene art install godot",
+    then: "open the project in Godot again (in an editor that has it open: Project > Reload Current Project)",
     without: "Without it, read the project with `godot_check` and run Godot without its window with `godot_run`.",
 };
 
@@ -53,6 +55,12 @@ fn turned_on(settings: &str) -> String {
     }
 }
 
+/// The format of a project's settings, as project.godot says it: Godot 4 writes 5, Godot 3.1 and later 4, Godot
+/// 3.0 3. None in a project no editor has saved yet.
+fn config_version(settings: &str) -> Option<u32> {
+    settings.lines().find_map(|line| line.trim().strip_prefix("config_version=")).and_then(|v| v.trim().parse().ok())
+}
+
 /// Puts the bridge into the Godot project at `project` and turns it on; where it was written.
 pub fn install(project: &Path) -> Result<String, String> {
     if !super::is_project(project) {
@@ -62,13 +70,19 @@ pub fn install(project: &Path) -> Result<String, String> {
             project.display()
         ));
     }
+    let file = project.join("project.godot");
+    let settings = std::fs::read_to_string(&file).map_err(|e| format!("project.godot: {e}"))?;
+    if let Some(old) = config_version(&settings).filter(|version| *version < 5) {
+        return Err(format!(
+            "{} is a Godot 3 project (config_version={old} in project.godot; Godot 4 writes 5), and kleene's bridge \
+             is a plugin for Godot 4: nothing was written.",
+            project.display()
+        ));
+    }
     // (Made now, so that the plugin finds it at the editor's next start.)
     LINK.secret()?;
-    let folder = project.join("addons/kleene_bridge");
-    std::fs::create_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
-    for (name, text) in FILES {
-        std::fs::write(folder.join(name), text).map_err(|e| format!("{name}: {e}"))?;
-    }
+    let folder = project.join(FOLDER);
+    written(&folder, FILES)?;
     // (Where the secret is, for an editor that is started without kleene's environment: in `.godot`, the editor's
     // own folder of this project on this computer, which is not shared.)
     let own = project.join(".godot");
@@ -77,8 +91,6 @@ pub fn install(project: &Path) -> Result<String, String> {
     let kept = kept.canonicalize().unwrap_or(kept);
     std::fs::write(own.join("kleene_bridge"), kept.to_string_lossy().as_bytes())
         .map_err(|e| format!(".godot/kleene_bridge: {e}"))?;
-    let file = project.join("project.godot");
-    let settings = std::fs::read_to_string(&file).map_err(|e| format!("project.godot: {e}"))?;
     let with = turned_on(&settings);
     if with != settings {
         std::fs::write(&file, with).map_err(|e| format!("project.godot: {e}"))?;
@@ -92,6 +104,7 @@ pub struct Godot;
 fn refused(why: Refused) -> String {
     match why {
         Refused::Failed(why) => format!("Godot: {why}"),
+        Refused::Stopped => "Stopped.".to_string(),
         Refused::Busy => "The open Godot did not answer in time: it is still at work (what was asked may yet be done there). Look again when it is done.".to_string(),
         _ => "The open Godot stopped answering (it is busy, or was closed).".to_string(),
     }
@@ -162,7 +175,8 @@ pub fn told(state: &Value) -> String {
     lines.join("\n")
 }
 
-fn seen(state: &Value) -> Seen {
+fn seen(answer: &Value) -> Seen {
+    let state = &answer["state"];
     let selected: Vec<&str> = state["nodes"]
         .as_array()
         .into_iter()
@@ -172,7 +186,7 @@ fn seen(state: &Value) -> Seen {
         .collect();
     let scene = state["scene"].as_str().filter(|s| !s.is_empty()).unwrap_or("a new scene");
     let on = if selected.is_empty() { scene.to_string() } else { format!("{scene}, {}", selected.join(", ")) };
-    Seen { told: told(state), on }
+    Seen { told: told(state), on, no_picture: no_picture(answer) }
 }
 
 impl Editor for Godot {
@@ -192,31 +206,62 @@ impl Editor for Godot {
             "Then kleene sees the editor you have open: the scene, your selection and its main screen,".into(),
             "and works in it. Only your own kleene is answered: the plugin and kleene prove one secret to".into(),
             "each other, kept in your settings folder and nowhere in the project.".into(),
-            "The plugin is the project's: commit addons/kleene_bridge with it, or leave it out of the".into(),
-            "repository; a person without kleene's secret gets a plugin that listens to nobody.".into(),
+            "The plugin and project.godot, which now turns it on, go together: commit both, or neither. Godot".into(),
+            "takes a plugin that is turned on and not there out of project.godot again. A person without".into(),
+            "kleene's secret gets a plugin that listens to nobody.".into(),
             "To take it away: Project > Project Settings > Plugins, and remove addons/kleene_bridge.".into(),
         ])
+    }
+
+    fn link(&self) -> &'static Link {
+        &LINK
+    }
+
+    fn install_unasked(&self, project: &Path, _timeout: Duration, _interrupt: &Interrupt) -> Result<String, String> {
+        install(project)?;
+        // (Not kept out of git: a plugin left out while project.godot names it is taken out of it by Godot.)
+        Ok(format!(
+            "it is a plugin of this project now ({FOLDER}), and project.godot was changed to turn it on. The two go \
+             together: the person commits both, or neither (Godot takes a plugin that is turned on and not there out \
+             of project.godot again)"
+        ))
+    }
+
+    fn installed(&self, project: &Path) -> bool {
+        project.join("addons/kleene_bridge/plugin.cfg").is_file()
+    }
+
+    fn refresh(&self, project: &Path) -> Option<String> {
+        let folder = project.join(FOLDER);
+        (self.installed(project) && renewed(&folder, "bridge.gd", FILES)).then(|| folder.display().to_string())
     }
 
     fn chooser(&self) -> &'static str {
         "project"
     }
 
-    fn look(&self, which: Option<&str>, shot: &Path) -> Result<Seen, String> {
-        let (open, secret) = LINK.chosen(which)?;
+    fn look(&self, open: &Open, secret: &str, shot: &Path, interrupt: &Interrupt) -> Result<Seen, String> {
         let request = json!({"op": "look", "path": shot});
-        let answer = LINK.ask(open.port, &secret, &request, Duration::from_secs(60)).map_err(refused)?;
-        Ok(seen(&answer["state"]))
+        let answer = LINK.ask(open.port, secret, &request, Duration::from_secs(60), interrupt).map_err(refused)?;
+        Ok(seen(&answer))
     }
 
-    fn run(&self, which: Option<&str>, code: &str, shot: &Path, wait: Duration) -> Result<Ran, String> {
-        let (open, secret) = LINK.chosen(which)?;
+    fn run(
+        &self,
+        open: &Open,
+        secret: &str,
+        code: &str,
+        shot: &Path,
+        wait: Duration,
+        interrupt: &Interrupt,
+    ) -> Result<Ran, String> {
         let request = json!({"op": "run", "code": code, "path": shot});
-        let answer = LINK.ask(open.port, &secret, &request, wait).map_err(refused)?;
+        let answer = LINK.ask(open.port, secret, &request, wait, interrupt).map_err(refused)?;
         Ok(Ran {
             said: answer["said"].as_str().unwrap_or_default().to_string(),
             error: answer["error"].as_str().map(String::from),
-            seen: seen(&answer["state"]),
+            no_picture: no_picture(&answer),
+            seen: seen(&answer),
         })
     }
 
@@ -226,7 +271,7 @@ impl Editor for Godot {
     }
 
     fn about_look(&self) -> &'static str {
-        "Look into the Godot editor the person has open (it needs kleene's bridge plugin in the project: `kleene art install godot`): the project, the scene being edited and the scenes open in tabs, every node of the scene with its type, place, script and whether it is selected, and the editor's main screen as they see it now (the 3D view, the 2D view or a script), as a picture. Use it when they speak of what is on their screen (\"this node\", \"the selected one\", \"the scene I have open\"). `project`: which editor, by the end of its project's path, when several are open."
+        "Look into the Godot editor the person has open (through kleene's bridge plugin in the project, which this tool installs when it is not, in a Godot 4 project at the root: the person then reloads the project): the project, the scene being edited and the scenes open in tabs, every node of the scene with its type, place, script and whether it is selected, and the editor's main screen as they see it now (the 3D view, the 2D view or a script), as a picture. Use it when they speak of what is on their screen (\"this node\", \"the selected one\", \"the scene I have open\"). `project`: which editor, by the end of its project's path, when several are open."
     }
 
     fn about_live(&self) -> &'static str {
@@ -265,6 +310,32 @@ mod tests {
     }
 
     #[test]
+    fn the_bridge_is_not_put_into_a_godot_3_project_and_an_installed_one_is_made_this_kleene_s() {
+        let tmp = tempfile::tempdir().unwrap();
+        crate::bridge::tests::settings_apart();
+        let project = tmp.path();
+        std::fs::write(project.join("project.godot"), "config_version=4\n\n[application]\n").unwrap();
+        let refused = install(project).unwrap_err();
+        assert!(refused.contains("Godot 3 project (config_version=4"), "{refused}");
+        assert!(!project.join("addons").exists() && !Godot.installed(project));
+        assert_eq!(Godot.refresh(project), None, "nothing is installed by a refresh");
+        std::fs::write(project.join("project.godot"), "config_version=5\n\n[application]\n").unwrap();
+        install(project).unwrap();
+        assert!(Godot.installed(project));
+        assert!(std::fs::read_to_string(project.join("project.godot")).unwrap().contains(PLUGIN));
+        assert_eq!(Godot.refresh(project), None, "this version's already");
+        std::fs::write(project.join("addons/kleene_bridge/bridge.gd"), "# an older kleene's\n").unwrap();
+        assert_eq!(Godot.refresh(project), Some(project.join(FOLDER).display().to_string()));
+        assert_eq!(std::fs::read_to_string(project.join("addons/kleene_bridge/bridge.gd")).unwrap(), FILES[1].1);
+        let recorded = (crate::bridge::build(FILES[1].1), crate::bridge::tests::sum(FILES));
+        assert_eq!(
+            recorded,
+            (1, 15_605_411_019_540_433_799),
+            "the plugin changed: raise bridge.gd's kleene-bridge-build, and record both here"
+        );
+    }
+
+    #[test]
     fn an_open_godot_is_told_as_its_scene_s_tree() {
         let state = json!({
             "godot": "4.8.stable", "project": "/work/game", "name": "Game", "scene": "res://main.tscn",
@@ -287,6 +358,6 @@ mod tests {
              * Box (MeshInstance3D) at 1.500, 0, -2, size 1, 1, 1; script res://player.gd; hidden\n\
              - Enemy (Node3D) at 0, 0, 4; an instance of res://enemy.tscn"
         );
-        assert_eq!(seen(&state).on, "res://main.tscn, Box");
+        assert_eq!(seen(&json!({ "state": state })).on, "res://main.tscn, Box");
     }
 }

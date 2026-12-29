@@ -24,6 +24,19 @@ pub fn save(image: &RgbaImage, path: &Path) -> Result<(), String> {
     saved.map_err(|e| format!("cannot write the picture: {e}"))
 }
 
+/// [`save`], without the channel of transparency when every pixel is opaque: a texture that has one is imported
+/// as cut out.
+pub fn save_texture(image: &RgbaImage, path: &Path) -> Result<(), String> {
+    if image.pixels().any(|pixel| pixel[3] != 255) {
+        return save(image, path);
+    }
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    let plain = DynamicImage::ImageRgba8(image.clone()).to_rgb8();
+    plain.save(path).map_err(|e| format!("cannot write the picture: {e}"))
+}
+
 /// How a picture meets itself when repeated, along one direction.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Seam {

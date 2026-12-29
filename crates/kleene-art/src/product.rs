@@ -7,6 +7,7 @@
 //! - an [`Editor`] is a program the person has open, with a bridge of kleene's in it: kleene sees what they
 //!   see and works where they work ([`crate::blender::live`]).
 
+use crate::bridge::{Link, Open};
 use kleene_core::Interrupt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -62,6 +63,8 @@ pub struct Seen {
     pub told: String,
     /// What the person is on, for the line a person is shown.
     pub on: String,
+    /// Why the editor wrote no picture of its view.
+    pub no_picture: Option<String>,
 }
 
 /// What code run in an open editor did.
@@ -71,6 +74,8 @@ pub struct Ran {
     pub said: String,
     /// Its failure, as the editor's language says it.
     pub error: Option<String>,
+    /// Why the editor wrote no picture of its view after it.
+    pub no_picture: Option<String>,
     /// The editor after it.
     pub seen: Seen,
 }
@@ -80,15 +85,33 @@ pub trait Editor: Sync {
     /// The editor in a tool's name (`blender`: `blender_look`, `blender_live`) and in `kleene art install <name>`.
     fn name(&self) -> &'static str;
     fn title(&self) -> &'static str;
+    /// How kleene and the bridge find and know each other.
+    fn link(&self) -> &'static Link;
     /// Puts the bridge into the person's editor (for an editor whose add-ons are a project's: the project at
     /// `project`); what to tell them, a line each.
     fn install(&self, project: &Path, timeout: Duration, interrupt: &Interrupt) -> Result<Vec<String>, String>;
+    /// [`Editor::install`] when nobody asked for it, a tool having found no bridge: what was written, and what of
+    /// it the person has to know, for the model to tell them.
+    fn install_unasked(&self, project: &Path, timeout: Duration, interrupt: &Interrupt) -> Result<String, String>;
+    /// Whether the bridge is in the person's editor (or in the project at `project`).
+    fn installed(&self, project: &Path) -> bool;
+    /// Makes a bridge that is installed this kleene's own, where it is an older one; where it was written.
+    /// Installs nothing.
+    fn refresh(&self, project: &Path) -> Option<String>;
     /// How the tools name which of several open editors is meant (`file`, `project`).
     fn chooser(&self) -> &'static str;
     /// The open editor as it is now, its view written as a picture at `shot`.
-    fn look(&self, which: Option<&str>, shot: &Path) -> Result<Seen, String>;
+    fn look(&self, open: &Open, secret: &str, shot: &Path, interrupt: &Interrupt) -> Result<Seen, String>;
     /// Runs `code` in the open editor; its view after, at `shot`.
-    fn run(&self, which: Option<&str>, code: &str, shot: &Path, wait: Duration) -> Result<Ran, String>;
+    fn run(
+        &self,
+        open: &Open,
+        secret: &str,
+        code: &str,
+        shot: &Path,
+        wait: Duration,
+        interrupt: &Interrupt,
+    ) -> Result<Ran, String>;
     /// What a person can take back of what a run did, said after each.
     fn undo(&self) -> &'static str;
     fn about_look(&self) -> &'static str;

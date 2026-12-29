@@ -22,3 +22,14 @@ pub mod product;
 pub mod serve;
 pub mod tools;
 pub mod unity;
+
+/// Makes every bridge that is installed this kleene's own: the add-on of the person's Blenders, and the Godot
+/// plugin and the Unity package of the project at `project`, where they are an older kleene's (a later one is
+/// left). Installs none. A line for each one changed, with what the person does for it to be the one that answers.
+pub fn refresh_bridges(project: &std::path::Path) -> Vec<String> {
+    let renewed = |editor: &&dyn product::Editor| {
+        let folder = editor.refresh(project)?;
+        Some(format!("kleene's bridge in {} is this version's now ({folder}): {}.", editor.title(), editor.link().then))
+    };
+    product::editors().iter().filter_map(renewed).collect()
+}

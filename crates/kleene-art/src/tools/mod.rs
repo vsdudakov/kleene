@@ -147,7 +147,13 @@ impl Art {
         let given = rules::load(&self.root, None)?;
         // (As the path within the project: `./Assets` and the folder's whole path name the same files.)
         let under = match args["folder"].as_str().filter(|f| !f.is_empty()) {
-            Some(folder) => Some(contained(&self.root, folder)?.0),
+            Some(folder) => {
+                let (path, full) = contained(&self.root, folder)?;
+                if !full.exists() {
+                    return Err(format!("No folder {path}."));
+                }
+                Some(path)
+            }
             None => None,
         };
         let report = rules::check(&self.root, &given, under.as_deref(), self.timeout, &context.interrupt)?;
@@ -279,7 +285,7 @@ impl Art {
                 told
             }),
             // (`unity_check`, `blender_live`: a tool of an engine or of an open editor, by its name.)
-            _ => match (self.of_engine(name, args, context), self.of_editor(name, args)) {
+            _ => match (self.of_engine(name, args, context), self.of_editor(name, args, context)) {
                 (Some(done), _) | (_, Some(done)) => done,
                 _ => return None,
             },
@@ -373,10 +379,102 @@ mod tests {
             (json!({"op": "pack", "output": "a.png", "r": "gone.png"}), "No file gone.png"),
             (json!({"op": "resize", "input": "rough.png", "output": "locked/a.png"}), "protected"),
             (json!({"op": "resize", "input": "rough.png", "output": "a.txt"}), "Name a picture"),
+            (json!({"op": "resize", "input": "rough.png", "output": "a.png", "size": 20000}), "`size` is a whole"),
+            (json!({"op": "resize", "input": "rough.png", "output": "a.png", "width": 0}), "1 to 16384: 0 is not"),
+            (json!({"op": "resize", "input": "rough.png", "output": "a.png", "height": 16000}), "at most 16384 px"),
         ] {
             let failed = call(&mut art, "image_edit", &bad);
             assert!(!failed.ok && failed.for_model.contains(said), "{}", failed.for_model);
         }
+    }
+
+    #[test]
+    fn a_render_asked_for_what_it_cannot_give_is_refused_before_blender_starts() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        std::fs::write(root.join("a.glb"), "a model").unwrap();
+        let mut art = art(&root);
+        for (bad, said) in [
+            (json!({"width": 16}), "`width` is a whole number of pixels, 64 to 8192: 16 is not"),
+            (json!({"height": 9000}), "`height` is a whole number of pixels, 64 to 8192"),
+            (json!({"quality": "high"}), "The quality is draft or final"),
+            (json!({"view": "side"}), "No view `side`: front, back"),
+            (json!({"turn_seconds": 4}), "`turn_seconds` is of a video"),
+        ] {
+            let mut args = json!({"path": "a.glb", "output": "a.png"});
+            args.as_object_mut().unwrap().extend(bad.as_object().unwrap().clone());
+            let failed = call(&mut art, "model_render", &args);
+            assert!(!failed.ok && failed.for_model.contains(said), "{}", failed.for_model);
+        }
+    }
+
+    #[test]
+    fn a_folder_that_is_not_there_and_a_project_that_does_not_read_are_failures_of_a_check() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        std::fs::create_dir_all(root.join(".kleene")).unwrap();
+        std::fs::write(root.join(rules::FILE), r#"{"rules": [{"files": "props/*.png", "max_texture": 64}]}"#).unwrap();
+        let mut art = art(&root);
+        let gone = call(&mut art, "asset_check", &json!({"folder": "prosp"}));
+        assert!(!gone.ok && gone.for_model.contains("No folder prosp"), "{}", gone.for_model);
+        std::fs::create_dir(root.join("props")).unwrap();
+        assert!(call(&mut art, "asset_check", &json!({"folder": "props"})).ok);
+        let none = call(&mut art, "godot_check", &json!({"project": "props"}));
+        assert!(!none.ok && none.for_model.contains("not a Godot project"), "{}", none.for_model);
+        std::fs::write(root.join("props/project.godot"), [0xff, 0xfe, 0x00]).unwrap();
+        let unread = call(&mut art, "godot_check", &json!({"project": "props"}));
+        assert!(!unread.ok && unread.for_model.contains("project.godot does not read"), "{}", unread.for_model);
+        // (What is found broken in a project that reads is the check's result, not its failure.)
+        std::fs::write(root.join("props/project.godot"), "config_version=5\n").unwrap();
+        let found = call(&mut art, "godot_check", &json!({"project": "props"}));
+        assert!(found.ok && found.for_model.contains("names no scene to start in"), "{}", found.for_model);
+    }
+
+    #[test]
+    fn a_tool_of_an_open_editor_installs_the_bridge_where_there_is_none_and_says_what_is_left() {
+        crate::bridge::tests::settings_apart();
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let mut art = art(&root);
+        let nowhere = call(&mut art, "unity_look", &json!({}));
+        assert!(
+            !nowhere.ok
+                && nowhere.for_model.contains("could not be: ")
+                && nowhere.for_model.contains("not a Unity project"),
+            "{}",
+            nowhere.for_model
+        );
+        for folder in ["Assets", "ProjectSettings"] {
+            std::fs::create_dir(root.join(folder)).unwrap();
+        }
+        assert!(std::process::Command::new("git").arg("init").arg("-q").arg(&root).status().unwrap().success());
+        let script = root.join("Packages/com.kleene.bridge/Editor/KleeneBridge.cs");
+        let first = call(&mut art, "unity_look", &json!({}));
+        for said in ["No Unity is open", "was installed just now", ".git/info/exclude", "bring Unity's window forward"]
+        {
+            assert!(!first.ok && first.for_model.contains(said), "{said}: {}", first.for_model);
+        }
+        let this = std::fs::read_to_string(&script).unwrap();
+        let kept = std::fs::read_to_string(root.join(".git/info/exclude")).unwrap();
+        assert!(kept.lines().any(|line| line == "/Packages/com.kleene.bridge/"), "{kept}");
+        // Installed: nothing is written again, and the person is told what the bridge waits for.
+        let again = call(&mut art, "unity_live", &json!({"code": "return 1;"}));
+        assert!(!again.ok && again.for_model.contains("kleene's bridge is installed"), "{}", again.for_model);
+        // An older kleene's: made this one's.
+        std::fs::write(&script, "// an older kleene's").unwrap();
+        let renewed = call(&mut art, "unity_look", &json!({}));
+        assert!(!renewed.ok && renewed.for_model.contains("is this one's now"), "{}", renewed.for_model);
+        assert_eq!(std::fs::read_to_string(&script).unwrap(), this);
+        assert_eq!(crate::refresh_bridges(&root), Vec::<String>::new());
+        // A call that was interrupted does not go on looking.
+        let stop = kleene_core::Interrupt::default();
+        stop.raise();
+        let stopped = art.call("unity_look", &json!({}), &mut CallContext::new(stop)).unwrap();
+        assert_eq!(stopped.for_model, "Stopped.");
+        // Why an editor wrote no picture is said as the editor said it.
+        let unity = crate::product::editor("unity").unwrap();
+        let none = art.view_of(unity, &root.join("none.png"), Some("the window is minimized")).unwrap();
+        assert_eq!(none, "(No picture of that Unity: the window is minimized.)");
     }
 
     #[test]

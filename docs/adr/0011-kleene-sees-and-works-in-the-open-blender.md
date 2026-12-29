@@ -27,8 +27,17 @@ The viewport, the first thing an artist judges by, is never seen: only what a sc
   the viewport as the person sees it, as a picture. **`blender_live`** runs Python in that Blender with a 3D
   viewport as its context, and shows the viewport after.
 - **What kleene does there is one undo step of the person's.** Nothing is saved unless the code saves.
-- With several Blenders open the tool asks which, by the end of the file's path. With none it says how the
-  bridge is installed, and that `blender` works on a file without a window.
+- With several Blenders open the tool asks which, by the end of the file's path. With none it says what is left
+  for the person to do, and that `blender` works on a file without a window.
+- **The bridge installs and updates itself.** A tool that finds no bridge answering and none installed installs
+  it (as `kleene art install` does) and says the one thing left to the person: Blender started again, the Godot
+  project reloaded, Unity's window brought forward. One whose files are another kleene's version is written over
+  with this version's by the next such tool, and at any time by `kleene_art::refresh_bridges`, which installs
+  nothing. What is written unasked into a Unity project is kept out of git by the repository's own
+  `.git/info/exclude`. A Godot plugin is not: `project.godot` turns it on, and Godot takes a plugin that is
+  turned on and not there out of `project.godot` again (`EditorNode::set_addon_plugin_enabled`), so the two are
+  committed together or not at all. A plugin can be turned on in `project.godot` only, not for one person. A
+  Godot 3 project (`config_version` below 5) is refused.
 - **The Godot editor the same way** (`kleene art install godot`, `godot_look`, `godot_live`): the bridge is a
   plugin of the project (`addons/kleene_bridge`, GDScript), on a port of 18780-18789, with a secret of its own
   (`godot-token`) that lies in the person's settings folder alone, since a project is shared: a person without

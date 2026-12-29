@@ -34,7 +34,7 @@ pub(super) fn specs() -> Vec<ToolSpec> {
             "Edit picture",
             Change,
             "output",
-            "Exact work on a texture's pixels, which a generator would only guess at; nothing is generated. `op`: pack (one picture from channels: `r`, `g`, `b`, `a`, each a picture's brightness `rough.png`, one of its channels `orm.png:g`, either turned over `rough.png:invert`, or a number 0 to 1; e.g. glTF's ORM is r occlusion, g roughness, b metallic; Unity's metallic-smoothness is r metallic, a `rough.png:invert`); normal_from_height (`input` a height picture, white high; `strength`, 2 by default); flip_green (`input` a normal map: OpenGL's to DirectX's or back); seamless (`input` made to repeat without a seam; `band`, the part of each side faded, 0.2 by default); resize (`input` at `size` or `width` and `height`, or with neither at the powers of two nearest its sides); ball (a render of a ball wearing the maps `base_color`, `normal`, `roughness`, `metallic`, `orm`, `emission`, to look at a material before it is put on a model; `repeat`: how many times they go round it). `output`: the picture to write.",
+            "Exact work on a texture's pixels, which a generator would only guess at; nothing is generated. `op`: pack (one picture from channels: `r`, `g`, `b`, `a`, each a picture's brightness `rough.png`, one of its channels `orm.png:g`, either turned over `rough.png:invert`, or a number 0 to 1; e.g. glTF's ORM is r occlusion, g roughness, b metallic; Unity's metallic-smoothness is r metallic, a `rough.png:invert`); normal_from_height (`input` a height picture, white high; `strength`, 2 by default); flip_green (`input` a normal map: OpenGL's to DirectX's or back); seamless (`input` made to repeat without a seam; `band`, the part of each side faded, 0.2 by default); resize (`input` at `size` or `width` and `height`, each 1 to 16384 px, or with neither at the powers of two nearest its sides); ball (a render of a ball wearing the maps `base_color`, `normal`, `roughness`, `metallic`, `orm`, `emission`, to look at a material before it is put on a model; `repeat`: how many times they go round it). `output`: the picture to write.",
             object(
                 json!({"op": {"type": "string", "enum": ["pack", "normal_from_height", "flip_green", "seamless", "resize", "ball"]}, "input": s, "output": s, "r": s, "g": s, "b": s, "a": s, "strength": {"type": "number"}, "band": {"type": "number"}, "size": {"type": "integer"}, "width": {"type": "integer"}, "height": {"type": "integer"}, "base_color": s, "normal": s, "roughness": s, "metallic": s, "orm": s, "emission": s, "repeat": {"type": "number"}}),
                 &["op", "output"],
@@ -117,9 +117,15 @@ impl Art {
         if !images::named(&output) {
             return Err("Name a picture to write (.png, .jpg, .tga).".into());
         }
-        let size = match (args["width"].as_u64(), args["height"].as_u64(), args["size"].as_u64()) {
-            (Some(w), Some(h), _) => Some((w.clamp(1, 16384) as u32, h.clamp(1, 16384) as u32)),
-            (_, _, Some(s)) => Some((s.clamp(1, 16384) as u32, s.clamp(1, 16384) as u32)),
+        let side = |key: &str| match args[key].as_u64() {
+            None if args[key].is_null() => Ok(None),
+            Some(px) if (1..=16384).contains(&px) => Ok(Some(px as u32)),
+            _ => Err(format!("`{key}` is a whole number of pixels, 1 to 16384: {} is not.", args[key])),
+        };
+        let (width, height) = (side("width")?, side("height")?);
+        let size = match (width, height, side("size")?) {
+            (Some(w), Some(h), _) => Some((w, h)),
+            (_, _, Some(s)) => Some((s, s)),
             _ => None,
         };
         let input = || -> Result<(String, RgbaImage), String> {
@@ -184,17 +190,19 @@ impl Art {
             "resize" => {
                 let (path, image) = input()?;
                 // (One side asked: the other keeps the picture's shape.)
-                let other = |asked: u64, of: u32, across: u32| {
-                    let asked = asked.clamp(1, 16384) as u32;
-                    (
-                        asked,
-                        ((f64::from(asked) * f64::from(across) / f64::from(of.max(1))).round() as u32).clamp(1, 16384),
-                    )
+                let other = |asked: u32, of: u32, across: u32| {
+                    let kept = (f64::from(asked) * f64::from(across) / f64::from(of.max(1))).round().max(1.0);
+                    if kept > 16384.0 {
+                        return Err(format!(
+                            "With one side {asked} px the other would be {kept:.0} px, and a side is at most 16384 px."
+                        ));
+                    }
+                    Ok((asked, kept as u32))
                 };
-                let size = match (size, args["width"].as_u64(), args["height"].as_u64()) {
-                    (None, Some(w), None) => Some(other(w, image.width(), image.height())),
+                let size = match (size, width, height) {
+                    (None, Some(w), None) => Some(other(w, image.width(), image.height())?),
                     (None, None, Some(h)) => {
-                        let (h, w) = other(h, image.height(), image.width());
+                        let (h, w) = other(h, image.height(), image.width())?;
                         Some((w, h))
                     }
                     _ => size,
