@@ -15,6 +15,7 @@ pub struct Choice {
 }
 
 impl Choice {
+    /// A choice from its label and the words about it.
     fn new(label: impl Into<String>, about: impl Into<String>) -> Choice {
         Choice { label: label.into(), about: about.into() }
     }
@@ -174,10 +175,13 @@ pub enum Outcome<T> {
 /// A card that asks one thing and answers `T`.
 pub trait Ask {
     type Answer;
+    /// The card as it is now, to draw.
     fn card(&self) -> Card;
+    /// The card's rows at this size and where the cursor goes in them.
     fn rows(&mut self, width: usize, height: usize) -> (Vec<Line>, (usize, usize)) {
         self.card().rows(width, height)
     }
+    /// Takes a key: stays, closes, or answers.
     fn key(&mut self, key: KeyEvent) -> Outcome<Self::Answer>;
     /// Text pasted into it.
     fn paste(&mut self, _text: &str) {}
@@ -199,6 +203,7 @@ fn typed(key: &KeyEvent) -> Option<char> {
     }
 }
 
+/// Whether the key is Ctrl with this character.
 fn ctrl(key: &KeyEvent, c: char) -> bool {
     key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char(c)
 }
@@ -223,6 +228,7 @@ pub struct Trust {
 }
 
 impl Trust {
+    /// The card that asks about `folder`, on its first choice.
     pub fn new(folder: String) -> Trust {
         Trust { folder, selected: 0, needs_space: false }
     }
@@ -306,6 +312,7 @@ pub struct Download {
 }
 
 impl Download {
+    /// The card that asks to fetch `what` into `folder`, on its first choice.
     pub fn new(what: Vec<(&'static str, u64)>, folder: String) -> Download {
         Download { what, folder, selected: 0 }
     }
@@ -378,6 +385,7 @@ pub struct Known {
 }
 
 impl Known {
+    /// The row of the provider card to start on: the model in use, else the first agent installed, else the API.
     fn provider(&self) -> usize {
         use kleene_core::model::cli::{Cli, parse};
         match parse(&self.model) {
@@ -443,6 +451,7 @@ const CURSOR_MODELS: Models = &[
 ];
 
 impl ModelPicker {
+    /// The model card at its first step, on the provider in use; `first` when no model was chosen before.
     pub fn new(known: Known, first: bool) -> ModelPicker {
         let provider = known.provider();
         let endpoint = known.base_url.clone();
@@ -458,11 +467,13 @@ impl ModelPicker {
         }
     }
 
+    /// The endpoint's host, without scheme or path.
     fn host(&self) -> &str {
         let rest = self.endpoint.split_once("://").map_or(self.endpoint.as_str(), |(_, r)| r);
         rest.split('/').next().unwrap_or(rest)
     }
 
+    /// Goes to a step of the card on row `selected`, the filter emptied.
     fn go(&mut self, step: Step, selected: usize) {
         self.step = step;
         self.selected = selected;
@@ -483,6 +494,7 @@ impl ModelPicker {
             .collect()
     }
 
+    /// Whether this agent's program is on the computer.
     fn installed(&self, agent: &str) -> bool {
         self.known.installed.contains(&agent)
     }
@@ -508,6 +520,7 @@ impl ModelPicker {
         Key::of(&self.key).or_else(|| (self.known.key_of)(&self.endpoint))
     }
 
+    /// The answer: this model at the card's endpoint, with its key.
     fn pick(&self, model: &str) -> Outcome<Picked> {
         Outcome::Done(Picked { model: model.to_string(), endpoint: Some((self.endpoint.clone(), self.chosen_key())) })
     }

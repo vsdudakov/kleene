@@ -24,6 +24,11 @@ impl App {
         options
     }
 
+    /// Takes one event of an agent: its state here is updated, and it is printed when that agent is in view.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the terminal cannot be written.
     pub(super) fn on_core(&mut self, id: AgentId, e: &Event) -> Result<()> {
         if id == self.main {
             match e {

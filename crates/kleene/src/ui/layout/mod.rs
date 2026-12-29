@@ -38,6 +38,7 @@ impl Model {
     }
 }
 
+/// Whether the character is a Russian letter, in either case.
 fn is_russian(c: char) -> bool {
     RU_LETTERS.contains(c.to_lowercase().next().unwrap_or(c))
 }

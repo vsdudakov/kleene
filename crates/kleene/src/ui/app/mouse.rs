@@ -17,6 +17,7 @@ impl App {
         self.ui.get(&self.view).and_then(|u| u.busy.as_ref()).is_some_and(|b| !b.log.is_empty())
     }
 
+    /// Opens or closes the log of the turn at work.
     pub(super) fn toggle_log(&mut self) {
         if let Some(b) = &mut self.here().busy {
             b.log_open = !b.log_open;
@@ -29,6 +30,11 @@ impl App {
         frame::frame(&self.view()).targets.iter().find(|(r, _)| *r == row).map(|(_, target)| *target)
     }
 
+    /// Does what a click on a row of the frame asks.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the terminal cannot be written.
     pub(super) fn click_target(&mut self, target: Target) -> Result<()> {
         match target {
             Target::Log => self.toggle_log(),
@@ -148,6 +154,7 @@ impl App {
         Some((r.line, r.from + col))
     }
 
+    /// Cuts the input's selection to the clipboard: left in place when the copy fails.
     pub(super) fn copy_selection_and_delete(&mut self) {
         let Some(text) = self.editor.selected_text() else { return };
         match clipboard::copy(text, &mut self.out) {
@@ -158,6 +165,7 @@ impl App {
         }
     }
 
+    /// Copies the input's selection to the clipboard and drops the selection.
     pub(super) fn copy_selection(&mut self) {
         let Some(text) = self.editor.selected_text() else { return };
         match clipboard::copy(text, &mut self.out) {

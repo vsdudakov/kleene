@@ -12,6 +12,7 @@ use anyhow::Result;
 use kleene_core::events::Event;
 
 impl App {
+    /// Keeps what the voice starts with, and the model it speaks for.
     pub fn set_voice(&mut self, setup: voice::Setup, model: &str) {
         self.voice_setup = Some(setup);
         self.model = model.to_string();
@@ -51,6 +52,7 @@ impl App {
         self.voice_setup.as_ref().map_or("en", |setup| setup.language)
     }
 
+    /// Starts the voice with the setup kept: nothing when there is none.
     pub(super) fn start_voice(&mut self) {
         if let Some(setup) = self.voice_setup.clone() {
             self.voice_running_language = setup.language;

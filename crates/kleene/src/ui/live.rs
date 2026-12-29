@@ -162,6 +162,7 @@ impl Live {
         Ok(Live { cursor_row: 0, screen: Some(screen) })
     }
 
+    /// Whether kleene draws on a screen of its own, not in the terminal's scrollback.
     pub fn is_screen(&self) -> bool {
         self.screen.is_some()
     }
@@ -244,6 +245,7 @@ impl Live {
         had
     }
 
+    /// Forgets the wrapped rows of its own screen: back at the bottom, nothing selected.
     fn reset_view(&mut self) {
         if let Some(s) = &mut self.screen {
             s.rows.clear();
@@ -255,6 +257,11 @@ impl Live {
         self.deselect();
     }
 
+    /// Empties the history shown: its own screen's, else the terminal's visible rows.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the terminal cannot be written.
     pub fn clear_history(&mut self, out: &mut impl Write) -> io::Result<()> {
         if let Some(s) = &mut self.screen {
             s.history = History::default();
@@ -307,6 +314,7 @@ impl Live {
         s.selected_text()
     }
 
+    /// Drops the mouse's selection in the history.
     pub fn deselect(&mut self) {
         if let Some(s) = &mut self.screen {
             s.selection = None;
@@ -369,6 +377,11 @@ impl Live {
         self.draw_rows(out, frame)
     }
 
+    /// Draws the frame in place of the last one.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the terminal cannot be written.
     pub fn draw(&mut self, out: &mut impl Write, frame: &Frame) -> io::Result<()> {
         if let Some(s) = &mut self.screen {
             return s.draw(frame);
@@ -378,6 +391,11 @@ impl Live {
         self.draw_rows(out, frame)
     }
 
+    /// Writes the frame's rows and leaves the cursor where the frame has it.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the terminal cannot be written.
     fn draw_rows(&mut self, out: &mut impl Write, frame: &Frame) -> io::Result<()> {
         for (i, row) in frame.rows.iter().enumerate() {
             if i > 0 {
@@ -418,6 +436,7 @@ impl Screen {
         (a != b).then_some(if a <= b { (a, b) } else { (b, a) })
     }
 
+    /// The text of the selected rows, joined by line ends.
     fn selected_text(&self) -> Option<String> {
         let (start, end) = self.range()?;
         let text: Vec<String> = (start.0..=end.0)
@@ -429,6 +448,11 @@ impl Screen {
         Some(text.join("\n"))
     }
 
+    /// Draws its own screen: the history's rows above, the frame at the bottom.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the terminal cannot be written.
     fn draw(&mut self, frame: &Frame) -> io::Result<()> {
         if self.repaint {
             self.terminal.clear()?;
@@ -527,6 +551,7 @@ fn row(line: &Line) -> ratatui::text::Line<'_> {
     line.spans.iter().map(|s| ratatui::text::Span::styled(s.text.as_str(), Style::from(s.style))).collect()
 }
 
+/// The terminal's columns and rows: 80 by 24 when it does not say.
 fn size() -> (u16, u16) {
     terminal::size().unwrap_or((80, 24))
 }

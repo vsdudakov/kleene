@@ -45,9 +45,11 @@ struct Queued {
 }
 
 impl Queued {
+    /// Whether this is the message the core names: by its number, or by its text when it has none.
     fn matches(&self, message: Option<u64>, text: &str) -> bool {
         message.map_or_else(|| self.message.is_none() && self.text == text, |id| self.message == Some(id))
     }
+    /// The text to give back to the input: a dictated one as it was shown.
     fn original(self) -> String {
         if self.dictated { self.display } else { self.text }
     }
@@ -87,9 +89,11 @@ struct WaitingFlow {
 }
 
 impl WaitingFlow {
+    /// Whether the flow waits for any text, not for one of several words.
     fn free_text(&self) -> bool {
         self.words.len() == 1 && matches!(self.words[0].as_str(), "continue" | "reply" | "answer" | "next")
     }
+    /// The `resume` command for the person's answer: none when it names no choice the flow offers.
     fn reply(&self, text: &str) -> Option<String> {
         if self.free_text() {
             return Some(format!("resume {}@{} {} {}", self.run, self.revision, self.words[0], text.trim()));
@@ -213,6 +217,7 @@ pub struct App {
 }
 
 impl App {
+    /// The interface of one session: its agents started, the person's commands, flows and agents loaded.
     pub fn new(setup: kleene_core::chat::Setup, live: Live) -> App {
         let main = MAIN_ID;
         let (mode, effort, root) = (setup.mode, setup.effort, setup.root.clone());
@@ -347,6 +352,11 @@ impl App {
         text
     }
 
+    /// Runs the interface until the person quits: the core's events, the voice and the terminal, a frame per change.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the terminal cannot be read or drawn.
     pub fn main_loop(&mut self) -> Result<()> {
         self.draw()?;
         while !self.quit {
@@ -454,14 +464,17 @@ impl App {
         });
     }
 
+    /// What the UI keeps for the agent in view, made on first use.
     fn here(&mut self) -> &mut AgentUi {
         self.ui.entry(self.view).or_default()
     }
 
+    /// The agent in view when the input cannot write to it: a command, or an agent that has ended.
     fn read_only_task(&self) -> Option<&super::core::AgentInfo> {
         self.agents.info(self.view).filter(|a| self.view != self.main && (a.command || !a.status.is_active()))
     }
 
+    /// The lines above the input that say where the person is: a task's attempts, agents' questions, waiting flows.
     fn context(&self) -> Vec<String> {
         let mut lines = Vec::new();
         if self.view != self.main {
@@ -534,6 +547,7 @@ impl App {
         lines
     }
 
+    /// All the frame is drawn from, as the state is now.
     fn view(&self) -> frame::View<'_> {
         let (width, height) = terminal::size().unwrap_or((80, 24));
         let here = self.ui.get(&self.view);
@@ -615,12 +629,22 @@ impl App {
         }
     }
 
+    /// Draws the live region anew.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the terminal cannot be written.
     fn draw(&mut self) -> Result<()> {
         let f = frame::frame(&self.view());
         self.live.draw(&mut self.out, &f)?;
         Ok(())
     }
 
+    /// Prints lines into the history above the live region, wrapped to the width unless the screen is kleene's own.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the terminal cannot be written.
     pub fn print(&mut self, lines: &[Line]) -> Result<()> {
         if lines.is_empty() {
             return Ok(());
@@ -638,6 +662,11 @@ impl App {
         Ok(())
     }
 
+    /// Prints kleene's own answer to a command, dim under a `⎿`.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the terminal cannot be written.
     fn say(&mut self, text: &str) -> Result<()> {
         let mut lines: Vec<Line> = text
             .lines()
@@ -648,6 +677,7 @@ impl App {
         self.print(&lines)
     }
 
+    /// Shows a short notice in the footer, gone after a moment.
     fn flash(&mut self, text: &str) {
         self.flash = Some((text.to_string(), Instant::now()));
         self.flash_warns = false;
@@ -659,6 +689,7 @@ impl App {
         self.flash_warns = true;
     }
 
+    /// An agent's name on one line, cut to the terminal's width less `reserved` columns.
     fn task_title(&self, id: AgentId, reserved: usize) -> String {
         if id == self.main {
             return MAIN.to_string();
@@ -668,20 +699,28 @@ impl App {
         Line::plain(name).truncated(columns.saturating_sub(reserved)).text()
     }
 
+    /// An agent's name, or its number when it is not listed.
     fn name(&self, id: AgentId) -> String {
         self.agents.info(id).map_or_else(|| format!("#{id}"), |a| a.name.clone())
     }
 
+    /// How events are rendered here: interactive, folding only on kleene's own screen.
     fn options(&self) -> Options {
         Options { reasoning: self.reasoning, interactive: true, folds: self.live.is_screen() }
     }
 
+    /// The agents out of view that wait for the person: a permission or a question.
     fn waiting(&self) -> impl Iterator<Item = AgentId> + '_ {
         self.agents.list().iter().map(|a| a.id).filter(|id| {
             *id != self.view && self.ui.get(id).is_some_and(|u| u.permission.is_some() || u.person.is_some())
         })
     }
 
+    /// Goes to the agent that waits for the person, else to the only one running, else opens the task list.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the terminal cannot be written.
     fn manage_agents(&mut self) -> Result<()> {
         self.help = false;
         let waiting = self.waiting().next();
@@ -701,6 +740,7 @@ impl App {
         }
     }
 
+    /// The footer's word about the other agents: how many work or wait and the key that opens them.
     fn agent_summary(&self) -> String {
         if self.tray_focus.is_some() {
             return String::new();
@@ -745,10 +785,12 @@ impl App {
         format!("{} · {key}{action}", states.join(" · "))
     }
 
+    /// How many rows the task list has.
     fn tray_len(&self) -> usize {
         tray::choices(self.agents.list(), self.main).len()
     }
 
+    /// The agent on a row of the task list.
     fn tray_id(&self, index: usize) -> Option<AgentId> {
         tray::choices(self.agents.list(), self.main).get(index).map(|a| a.id)
     }
@@ -892,6 +934,11 @@ impl App {
         self.redraw()
     }
 
+    /// Opens the task list, on the first task when main is in view; says so when there is none.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the terminal cannot be written.
     fn open_tasks(&mut self) -> Result<()> {
         let tasks = tray::choices(self.agents.list(), self.main);
         if tasks.is_empty() {

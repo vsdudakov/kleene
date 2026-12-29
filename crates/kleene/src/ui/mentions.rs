@@ -28,6 +28,7 @@ pub fn fuzzy<'a>(paths: &'a [String], query: &str, most: usize) -> Vec<&'a str> 
     scored.into_iter().take(most).map(|(_, _, p)| p).collect()
 }
 
+/// Whether the query's characters all occur in the text in that order, with any between.
 fn in_order(text: &str, query: &str) -> bool {
     let mut chars = text.chars();
     query.chars().all(|q| chars.any(|c| c == q))
