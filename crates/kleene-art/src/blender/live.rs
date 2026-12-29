@@ -1,15 +1,15 @@
 //! The Blender a person has open, seen and worked in by their kleene: the scene, the selection and the viewport
 //! as they are on the screen, and Python run in the file being worked on. A bridge add-on in that Blender
-//! (`blender/bridge.py`, put there by `kleene art install`) listens on the loopback; the two prove one secret to
+//! (`blender/bridge.py`, put there by `kleene art install`, or by the first tool that finds none) listens on the loopback; the two prove one secret to
 //! each other before anything is asked (ADR 0011), as kleene and its browser extension do. [`Blender`] is this
 //! as the [`Editor`] the tools are made from.
 
-use crate::bridge::{Link, Refused};
+use crate::bridge::{Link, Open, Refused, no_picture, renewed};
 use crate::product::{Editor, Ran, Seen};
 use kleene_core::Interrupt;
 use serde_json::{Value, json};
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// The add-on, as written among the person's Blender add-ons.
@@ -29,6 +29,7 @@ pub const LINK: Link = Link {
     version: VERSION,
     open: "file",
     install: "kleene art install",
+    then: "start Blender (again, when it is open: an open Blender keeps the add-ons it started with)",
     without: "Without it, work on the file with `blender`, which runs without a window.",
 };
 
@@ -59,6 +60,45 @@ pub fn install(timeout: Duration, interrupt: &Interrupt) -> Result<String, Strin
         .ok_or_else(|| format!("Blender did not install the add-on ({}):\n{}", out.status(), tail(&out.text)))
 }
 
+/// Where this person's Blenders keep the add-ons of their own, as Blender's manual gives it (Directory Layout):
+/// the folder its environment names, else one for each version of Blender in the system's place for settings.
+fn addon_folders() -> Vec<PathBuf> {
+    let named = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
+    if let Some(scripts) = named("BLENDER_USER_SCRIPTS") {
+        return vec![scripts.join("addons")];
+    }
+    if let Some(all) = named("BLENDER_USER_RESOURCES") {
+        return vec![all.join("scripts/addons")];
+    }
+    let home = || kleene_core::home().map(PathBuf::from);
+    let versions = if cfg!(target_os = "macos") {
+        home().map(|home| home.join("Library/Application Support/Blender"))
+    } else if cfg!(windows) {
+        named("APPDATA").map(|data| data.join("Blender Foundation/Blender"))
+    } else {
+        named("XDG_CONFIG_HOME")
+            .or_else(|| home().map(|home| home.join(".config")))
+            .map(|config| config.join("blender"))
+    };
+    let each = versions.and_then(|versions| std::fs::read_dir(versions).ok());
+    each.into_iter().flatten().flatten().map(|version| version.path().join("scripts/addons")).collect()
+}
+
+/// The bridges among `addons`: the folders the add-on is in.
+fn bridges(addons: &[PathBuf]) -> Vec<PathBuf> {
+    addons
+        .iter()
+        .map(|addons| addons.join("kleene_bridge"))
+        .filter(|folder| folder.join("__init__.py").is_file())
+        .collect()
+}
+
+/// Makes the bridges among `addons` this kleene's own; those that were an older one's.
+fn refreshed(addons: &[PathBuf]) -> Vec<PathBuf> {
+    let ours = [("__init__.py", BRIDGE)];
+    bridges(addons).into_iter().filter(|folder| renewed(folder, "__init__.py", &ours)).collect()
+}
+
 fn tail(text: &str) -> String {
     let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
     lines[lines.len().saturating_sub(8)..].join("\n")
@@ -71,13 +111,19 @@ pub struct Blender;
 fn refused(why: Refused) -> String {
     match why {
         Refused::Failed(why) => format!("Blender: {why}"),
+        Refused::Stopped => "Stopped.".to_string(),
         Refused::Busy => "The open Blender did not answer in time: it is still at work (what was asked may yet be done there). Look again when it is done.".to_string(),
         _ => "The open Blender stopped answering (it is busy, or was closed).".to_string(),
     }
 }
 
-fn seen(state: &Value) -> Seen {
-    Seen { told: told(state), on: state["active"].as_str().unwrap_or("nothing active").to_string() }
+fn seen(answer: &Value) -> Seen {
+    let state = &answer["state"];
+    Seen {
+        told: told(state),
+        on: state["active"].as_str().unwrap_or("nothing active").to_string(),
+        no_picture: no_picture(answer),
+    }
 }
 
 impl Editor for Blender {
@@ -101,25 +147,51 @@ impl Editor for Blender {
         ])
     }
 
+    fn link(&self) -> &'static Link {
+        &LINK
+    }
+
+    fn install_unasked(&self, _project: &Path, timeout: Duration, interrupt: &Interrupt) -> Result<String, String> {
+        let folder = install(timeout, interrupt)?;
+        Ok(format!("it is among the person's Blender add-ons now, and turned on: {folder}"))
+    }
+
+    fn installed(&self, _project: &Path) -> bool {
+        !bridges(&addon_folders()).is_empty()
+    }
+
+    fn refresh(&self, _project: &Path) -> Option<String> {
+        let changed = refreshed(&addon_folders());
+        let said: Vec<String> = changed.iter().map(|folder| folder.display().to_string()).collect();
+        (!said.is_empty()).then(|| said.join(", "))
+    }
+
     fn chooser(&self) -> &'static str {
         "file"
     }
 
-    fn look(&self, which: Option<&str>, shot: &Path) -> Result<Seen, String> {
-        let (open, secret) = LINK.chosen(which)?;
+    fn look(&self, open: &Open, secret: &str, shot: &Path, interrupt: &Interrupt) -> Result<Seen, String> {
         let request = json!({"op": "look", "path": shot});
-        let answer = LINK.ask(open.port, &secret, &request, Duration::from_secs(60)).map_err(refused)?;
-        Ok(seen(&answer["state"]))
+        let answer = LINK.ask(open.port, secret, &request, Duration::from_secs(60), interrupt).map_err(refused)?;
+        Ok(seen(&answer))
     }
 
-    fn run(&self, which: Option<&str>, code: &str, shot: &Path, wait: Duration) -> Result<Ran, String> {
-        let (open, secret) = LINK.chosen(which)?;
+    fn run(
+        &self,
+        open: &Open,
+        secret: &str,
+        code: &str,
+        shot: &Path,
+        wait: Duration,
+        interrupt: &Interrupt,
+    ) -> Result<Ran, String> {
         let request = json!({"op": "run", "code": code, "path": shot});
-        let answer = LINK.ask(open.port, &secret, &request, wait).map_err(refused)?;
+        let answer = LINK.ask(open.port, secret, &request, wait, interrupt).map_err(refused)?;
         Ok(Ran {
             said: answer["said"].as_str().unwrap_or_default().to_string(),
             error: answer["error"].as_str().map(String::from),
-            seen: seen(&answer["state"]),
+            no_picture: no_picture(&answer),
+            seen: seen(&answer),
         })
     }
 
@@ -128,7 +200,7 @@ impl Editor for Blender {
     }
 
     fn about_look(&self) -> &'static str {
-        "Look into the Blender the person has open (it needs kleene's bridge add-on there: `kleene art install`): the file, the mode, the active object and what is selected, every object with its size and place, and the viewport as they see it now, as a picture. Use it when they speak of what is on their screen (\"this\", \"the selected one\", \"what I have open\"). `file`: which Blender, by the end of its file's path, when several are open."
+        "Look into the Blender the person has open (through kleene's bridge add-on there, which this tool installs when it is not: the person then starts Blender again): the file, the mode, the active object and what is selected, every object with its size and place, and the viewport as they see it now, as a picture. Use it when they speak of what is on their screen (\"this\", \"the selected one\", \"what I have open\"). `file`: which Blender, by the end of its file's path, when several are open."
     }
 
     fn about_live(&self) -> &'static str {
@@ -264,5 +336,28 @@ mod tests {
              - Crate (mesh): 1200.0 x 800.0 x 600.0 mm at 0.0, 0.0, 300.0 mm, 420 triangles; materials: wood; modifiers: bevel"
         );
         assert!(told(&json!({"file": "", "objects": []})).contains("a file not saved yet"));
+    }
+
+    #[test]
+    fn an_older_bridge_is_made_this_kleene_s_and_none_is_put_where_there_was_none() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (old, same, without) = (tmp.path().join("5.1"), tmp.path().join("5.3"), tmp.path().join("4.2"));
+        for (addons, text) in [(&old, "VERSION = 0\n"), (&same, BRIDGE)] {
+            std::fs::create_dir_all(addons.join("kleene_bridge")).unwrap();
+            std::fs::write(addons.join("kleene_bridge/__init__.py"), text).unwrap();
+        }
+        std::fs::create_dir_all(&without).unwrap();
+        let addons = [old.clone(), same, without.clone()];
+        assert_eq!(bridges(&addons).len(), 2);
+        assert_eq!(refreshed(&addons), [old.join("kleene_bridge")]);
+        assert_eq!(std::fs::read_to_string(old.join("kleene_bridge/__init__.py")).unwrap(), BRIDGE);
+        assert!(refreshed(&addons).is_empty(), "written once");
+        let recorded = (crate::bridge::build(BRIDGE), crate::bridge::tests::sum(&[("", BRIDGE)]));
+        assert_eq!(
+            recorded,
+            (1, 12_897_812_329_150_235_509),
+            "bridge.py changed: raise its kleene-bridge-build, and record both here"
+        );
+        assert!(!without.join("kleene_bridge").exists());
     }
 }

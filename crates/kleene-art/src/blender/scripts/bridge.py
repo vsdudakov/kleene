@@ -14,6 +14,8 @@ bl_info = {
     "description": "Lets your kleene see this Blender (scene, selection, viewport) and work in it",
 }
 VERSION = 1
+# (Raised with every change of this file: kleene replaces an installed bridge by a later one only.)
+# kleene-bridge-build: 1
 
 import contextlib
 import hashlib
@@ -30,15 +32,21 @@ import bpy
 
 PORTS = range(18770, 18780)
 _link = {"server": None, "port": 0, "clients": [], "said": "not started"}
+_kept = {"changed": None, "token": None}
 
 
 def _secret():
+    """The secret beside the add-on: read when its file changed, not at every tick."""
+    path = os.path.join(os.path.dirname(__file__), "token.json")
     try:
-        with open(os.path.join(os.path.dirname(__file__), "token.json")) as kept:
-            token = json.load(kept).get("token", "")
-        return token if len(token) >= 32 else None
+        changed = os.stat(path).st_mtime_ns
+        if changed != _kept["changed"]:
+            with open(path) as kept:
+                token = json.load(kept).get("token", "")
+            _kept.update(changed=changed, token=token if len(token) >= 32 else None)
     except Exception:
-        return None
+        _kept.update(changed=None, token=None)
+    return _kept["token"]
 
 
 def _mac(secret, text):
@@ -147,10 +155,30 @@ def _look(path):
              render.resolution_percentage) = kept
 
 
+def _held():
+    """How many of each kind of data the file holds, and each scene's frame: what a change shows in when the
+    scene's own update does not see it (a material nothing wears yet, another frame)."""
+    kinds = (getattr(bpy.data, name) for name in dir(bpy.data) if not name.startswith("_"))
+    held = [len(kind) for kind in kinds if isinstance(kind, bpy.types.bpy_prop_collection)]
+    return held + [scene.frame_current for scene in bpy.data.scenes]
+
+
 def _run(code):
     """Python run here, with what it printed; an undo step after it, so that one Ctrl+Z takes back what kleene
-    did and nothing of the person's."""
+    did and nothing of the person's. Code that changed nothing leaves no step: a step marks the file as changed,
+    and Blender would ask to save what was only looked at. (A change neither the scene's update nor `_held`
+    shows, as the pixels of a picture, leaves none either.)"""
     said, error = io.StringIO(), None
+    was = {"held": _held(), "changed": False}
+
+    @bpy.app.handlers.persistent
+    def updated(_scene, depsgraph):
+        was["changed"] = was["changed"] or len(depsgraph.updates) > 0
+
+    @bpy.app.handlers.persistent
+    def loaded(*_):
+        # (A file opened by the code is as it is on the disk, and its undo begins anew.)
+        was.update(held=_held(), changed=False)
 
     def work():
         nonlocal error
@@ -160,12 +188,24 @@ def _run(code):
             except BaseException:
                 error = traceback.format_exc(limit=-6)
 
-    view = _view()
-    if view:
-        with bpy.context.temp_override(window=view[0], area=view[1], region=view[2]):
+    bpy.app.handlers.depsgraph_update_post.append(updated)
+    bpy.app.handlers.load_post.append(loaded)
+    try:
+        view = _view()
+        if view:
+            with bpy.context.temp_override(window=view[0], area=view[1], region=view[2]):
+                work()
+        else:
             work()
-    else:
-        work()
+        # (What the code changed is told to `updated` now, not at the next redraw.)
+        with contextlib.suppress(Exception):
+            for window in bpy.context.window_manager.windows:
+                window.view_layer.update()
+    finally:
+        bpy.app.handlers.depsgraph_update_post.remove(updated)
+        bpy.app.handlers.load_post.remove(loaded)
+    if not was["changed"] and was["held"] == _held():
+        return {"said": said.getvalue()[-20000:], "error": error}
     # (Pushed with the viewport as its context: without one Blender has no window to keep the step for. Found
     # anew: code that opened a file left the windows found before it dead.)
     view = _view()
@@ -188,15 +228,23 @@ def _answer(asked):
         _look(asked["path"])
         return {"state": _state()}
     if op == "run":
-        done = _run(asked.get("code", ""))
-        if asked.get("path"):
+        return _run(asked.get("code", ""))
+    raise RuntimeError("no such request: %r" % (op,))
+
+
+def _after(client):
+    """What a run is answered with: the viewport and the state once the window was drawn again."""
+    done, path = client["after"]
+    try:
+        if path:
             try:
-                _look(asked["path"])
+                _look(path)
             except Exception as why:
                 done["no_picture"] = str(why)
         done["state"] = _state()
-        return done
-    raise RuntimeError("no such request: %r" % (op,))
+        _send(client, {"ok": done})
+    except Exception as why:
+        _send(client, {"error": "%s: %s" % (type(why).__name__, why)})
 
 
 def _send(client, what):
@@ -224,7 +272,16 @@ def _heard(client, line, secret):
     if not hmac.compare_digest(str(asked.get("proof", "")), expected):
         return False
     try:
-        _send(client, {"ok": _answer(asked)})
+        answer = _answer(asked)
+        if asked.get("op") == "run":
+            # (Answered at the next tick: the window is drawn between two, and until then shows what was there
+            # before the code.)
+            for window in bpy.context.window_manager.windows:
+                for area in window.screen.areas:
+                    area.tag_redraw()
+            client["after"] = (answer, asked.get("path"))
+            return True
+        _send(client, {"ok": answer})
     except Exception as why:
         _send(client, {"error": "%s: %s" % (type(why).__name__, why)})
     return False
@@ -264,6 +321,11 @@ def _heard_all():
     except (BlockingIOError, OSError):
         pass
     for client in list(_link["clients"]):
+        if client.get("after"):
+            with contextlib.suppress(Exception):
+                _after(client)
+            _drop(client)
+            continue
         try:
             data = client["sock"].recv(1 << 20)
             if data == b"":
@@ -288,6 +350,7 @@ def _heard_all():
                 stays = False
             if not stays:
                 _drop(client)
+            if not stays or client.get("after"):
                 break
     return 0.1
 

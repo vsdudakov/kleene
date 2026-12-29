@@ -108,7 +108,7 @@ pub fn picture(
     }
     // (Whatever it wrote, kept as the PNG it is named.)
     let image = super::pixels::open(&made).map_err(|_| "the generator wrote no picture.".to_string())?;
-    super::pixels::save(&image.to_rgba8(), output)
+    super::pixels::save_texture(&image.to_rgba8(), output)
 }
 
 fn tail(text: &str) -> String {
@@ -237,7 +237,9 @@ mod tests {
         };
         let go = Interrupt::default();
         picture("a wall", std::slice::from_ref(&source), &out, Duration::from_secs(20), &go).unwrap();
-        assert_eq!(super::super::pixels::open(&out).unwrap().to_rgba8().dimensions(), (4, 2));
+        let made = super::super::pixels::open(&out).unwrap();
+        assert_eq!(made.to_rgba8().dimensions(), (4, 2));
+        assert_eq!(made.color(), image::ColorType::Rgb8, "opaque: written without the channel of transparency");
         let failed = picture("a door", &[source], &out, Duration::from_secs(20), &go).unwrap_err();
         unsafe { std::env::remove_var("KLEENE_IMAGEGEN") };
         assert!(failed.starts_with("the generator command failed"), "{failed}");

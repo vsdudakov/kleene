@@ -234,6 +234,8 @@ pub fn check(project: &Path) -> Result<Report, String> {
     if !is_project(project) {
         return Err("not a Godot project: no project.godot here".into());
     }
+    // (Its settings not read is a project not read: nothing of it would be judged, and it would pass.)
+    std::fs::read_to_string(project.join("project.godot")).map_err(|e| format!("project.godot does not read: {e}"))?;
     let mut files = Vec::new();
     walk(project, project, &mut files);
     let there: BTreeSet<&str> = files.iter().map(String::as_str).collect();

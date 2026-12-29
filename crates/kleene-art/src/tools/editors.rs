@@ -1,7 +1,8 @@
 //! The tools of a program the person has open, the same for each [`Editor`]: `<editor>_look` says what is open
 //! and shows its view as they see it, and `<editor>_live` runs code there and shows the view after.
 
-use super::{Art, Effect, Outcome, ToolSpec, ToolView, object, spec, string, text};
+use super::{Art, CallContext, Effect, Outcome, ToolSpec, ToolView, object, spec, string, text};
+use crate::bridge::Open;
 use crate::pictures::pixels;
 use crate::product::{Editor, editors};
 use kleene_core::model::images;
@@ -39,47 +40,101 @@ pub(super) fn specs() -> Vec<ToolSpec> {
 
 impl Art {
     /// The call of an open editor's tool named `name`; none when it is no editor's.
-    pub(super) fn of_editor(&self, name: &str, args: &Value) -> Option<Result<Outcome, String>> {
+    pub(super) fn of_editor(&self, name: &str, args: &Value, context: &CallContext) -> Option<Result<Outcome, String>> {
         let (editor, what) = editors().iter().find_map(|editor| {
             let what = name.strip_prefix(editor.name())?.strip_prefix('_')?;
             matches!(what, "look" | "live").then_some((*editor, what))
         })?;
-        Some(if what == "look" { self.editor_look(editor, args) } else { self.editor_live(editor, args) })
+        Some(if what == "look" {
+            self.editor_look(editor, args, context)
+        } else {
+            self.editor_live(editor, args, context)
+        })
     }
 
-    /// The picture an editor wrote of its view, kept for the model to look at; its marker.
-    fn view_of(&self, editor: &dyn Editor, shot: &Path) -> Result<String, String> {
-        match pixels::open(shot) {
-            Ok(image) => self.show(&pixels::within(&image.to_rgba8(), images::LONG_SIDE)),
-            Err(_) => Ok(format!("(No picture: no view is open in that {}.)", editor.title())),
+    /// The open editor a call is of, and its secret. The bridge keeps itself: one of an older kleene is made this
+    /// one's first (the third: what to say of it), and where none is installed and none answers, it is
+    /// installed, and the failure says what is left to the person.
+    fn editor_open(
+        &self,
+        editor: &dyn Editor,
+        args: &Value,
+        context: &CallContext,
+    ) -> Result<(Open, String, String), String> {
+        let (link, title) = (editor.link(), editor.title());
+        let renewed = editor.refresh(&self.root).map(|folder| {
+            format!(
+                "kleene's bridge at {folder} was an older kleene's, and is this one's now: until the person has done \
+                 this, the old one answers: {}.",
+                link.then
+            )
+        });
+        match link.chosen(args[editor.chooser()].as_str(), &context.interrupt) {
+            Ok((open, secret)) => Ok((open, secret, renewed.map_or(String::new(), |said| format!("\n({said})")))),
+            Err(unchosen) if !unchosen.none => Err(unchosen.why),
+            Err(unchosen) => {
+                let why = unchosen.why;
+                if let Some(renewed) = renewed {
+                    return Err(format!("{why}\n{renewed}"));
+                }
+                if editor.installed(&self.root) {
+                    return Err(format!(
+                        "{why}\nkleene's bridge is installed. For the {title} they have open to be seen here, the \
+                         person has to {}.",
+                        link.then
+                    ));
+                }
+                Err(match editor.install_unasked(&self.root, self.timeout, &context.interrupt) {
+                    Ok(installed) => format!(
+                        "{why}\nkleene's bridge was not installed, and was installed just now: {installed}. Tell the \
+                         person so, and the one thing left to them: to {}. Then ask again.",
+                        link.then
+                    ),
+                    Err(not) => format!("{why}\nkleene's bridge is not installed, and could not be: {not}"),
+                })
+            }
         }
     }
 
-    fn editor_look(&self, editor: &dyn Editor, args: &Value) -> Result<Outcome, String> {
+    /// The picture an editor wrote of its view, kept for the model to look at: its marker, or why there is none.
+    pub(super) fn view_of(&self, editor: &dyn Editor, shot: &Path, none: Option<&str>) -> Result<String, String> {
+        match pixels::open(shot) {
+            Ok(image) => self.show(&pixels::within(&image.to_rgba8(), images::LONG_SIDE)),
+            Err(_) => Ok(format!(
+                "(No picture of that {}: {}.)",
+                editor.title(),
+                none.unwrap_or("it wrote none, and did not say why")
+            )),
+        }
+    }
+
+    fn editor_look(&self, editor: &dyn Editor, args: &Value, context: &CallContext) -> Result<Outcome, String> {
+        let (open, secret, renewed) = self.editor_open(editor, args, context)?;
         let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
         let shot = dir.path().join("view.png");
-        let seen = editor.look(args[editor.chooser()].as_str(), &shot)?;
-        let marker = self.view_of(editor, &shot)?;
+        let seen = editor.look(&open, &secret, &shot, &context.interrupt)?;
+        let marker = self.view_of(editor, &shot, seen.no_picture.as_deref())?;
         let title = editor.title();
         Ok(Outcome::done(
             format!(
-                "The {title} the person has open, as it is now:\n{}\nIts view, as they see it:\n{marker}",
+                "The {title} the person has open, as it is now:\n{}\nIts view, as they see it:\n{marker}{renewed}",
                 seen.told
             ),
             ToolView::Summary(format!("Looked into the open {title}: {}", seen.on)),
         ))
     }
 
-    fn editor_live(&self, editor: &dyn Editor, args: &Value) -> Result<Outcome, String> {
+    fn editor_live(&self, editor: &dyn Editor, args: &Value, context: &CallContext) -> Result<Outcome, String> {
         let (code, title) = (text(args, "code"), editor.title());
         if code.trim().is_empty() {
             return Err(format!("Give `code`, what to run in the open {title}."));
         }
+        let (open, secret, renewed) = self.editor_open(editor, args, context)?;
         let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
         let shot = dir.path().join("view.png");
         // (No longer than one run of Blender without a window: the person's own window waits meanwhile.)
         let wait = self.timeout.min(Duration::from_secs(600));
-        let ran = editor.run(args[editor.chooser()].as_str(), code, &shot, wait)?;
+        let ran = editor.run(&open, &secret, code, &shot, wait, &context.interrupt)?;
         let said = ran.said.trim_end();
         if let Some(error) = &ran.error {
             return Err(format!(
@@ -87,10 +142,10 @@ impl Art {
                 ran.seen.told
             ));
         }
-        let marker = self.view_of(editor, &shot)?;
+        let marker = self.view_of(editor, &shot, ran.no_picture.as_deref())?;
         Ok(Outcome::done(
             format!(
-                "Ran in the open {title}. {}{}\nThe {title} now:\n{}\nIts view:\n{marker}",
+                "Ran in the open {title}. {}{}\nThe {title} now:\n{}\nIts view:\n{marker}{renewed}",
                 editor.undo(),
                 if said.is_empty() { String::new() } else { format!(" It said:\n{said}") },
                 ran.seen.told

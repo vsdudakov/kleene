@@ -82,44 +82,44 @@ A model for Unity is exported as glTF or FBX. Without Unity installed, a project
 
 ## The Blender you have open
 
-```sh
-kleene art install
-```
-
-puts kleene's bridge among your Blender add-ons and turns it on; start Blender again. From then on kleene sees
-the Blender you have open (`blender_look`: the file, the mode, what is selected, every object, and the viewport
-as you see it) and works in the file you are in (`blender_live`: Python run there, the viewport shown after).
-What it does is one step of your undo; nothing is saved unless you ask. Say "make the selected one half as
-heavy" or "why does this look wrong" and it looks first.
+Nothing is installed by hand. The first time you ask about what is on your screen ("make the selected one half as
+heavy", "why does this look wrong"), kleene finds no bridge of its own in Blender, puts one among your Blender
+add-ons, turns it on, and tells you the one thing left: start Blender again. From then on kleene sees the Blender
+you have open (`blender_look`: the file, the mode, what is selected, every object, and the viewport as you see
+it) and works in the file you are in (`blender_live`: Python run there, the viewport shown after). What it does
+is one step of your undo; nothing is saved unless you ask.
 
 Only your own kleene is answered: the add-on and kleene prove one secret to each other before anything is asked
 (`blender-token` in your settings folder, and beside the add-on), on a port of 127.0.0.1 no other computer
 reaches ([ADR 0011](../adr/0011-kleene-sees-and-works-in-the-open-blender.md)). With several Blenders open kleene
 asks which. To take the bridge away: Blender > Preferences > Add-ons > kleene bridge.
 
-The Godot editor is seen the same way. In the project's folder,
+The Godot editor is seen the same way, in a Godot 4 project (a Godot 3 project is refused: the bridge is a plugin
+for Godot 4). Asked about the editor in the project's folder, kleene writes the bridge as a plugin of the project
+(`addons/kleene_bridge`), turns it on in `project.godot`, and tells you to open the project again (Project >
+Reload Current Project). The two go together: commit both, or neither. Godot takes a plugin that is turned on
+and not there out of `project.godot` again, so a colleague who got the one without the other would see a warning
+and a changed file. `godot_look` gives the scene you are editing as its tree, the nodes selected and the 3D or 2D
+view as it is on your screen; `godot_live` runs GDScript in the editor. The secret is in your settings folder
+alone, never in the project: someone who opens the project without it gets a plugin that listens to nobody.
+Godot keeps no undo step for what such code does unless the code makes one.
 
-```sh
-kleene art install godot
-```
+And the Unity editor: asked about it in the project's folder, kleene writes the bridge as a package of the project
+(`Packages/com.kleene.bridge`), and the editor compiles it when it next has its window in front: bring it
+forward. In a git repository the package it wrote unasked is kept out of what git offers to commit, by a line in
+the repository's own `.git/info/exclude`; remove the line to share the package. `unity_look` gives the scene you
+are editing, its objects with their components, what you have selected, and the scene from where your scene view
+looks; `unity_live` runs C# in the editor, with your project's own scripts to call. Your undo takes back what
+such code recorded with Unity's `Undo`. While the project is open in the editor `unity_run` cannot open it a
+second time, and says so.
 
-writes the bridge as a plugin of the project (`addons/kleene_bridge`) and turns it on; open the project again.
-`godot_look` gives the scene you are editing as its tree, the nodes selected and the 3D or 2D view as it is on
-your screen; `godot_live` runs GDScript in the editor. The secret is in your settings folder alone, never in the
-project: someone who opens the project without it gets a plugin that listens to nobody. Godot keeps no undo
-step for what such code does unless the code makes one.
+A bridge is kept at your kleene's version: when kleene was updated, the tool that next looks into an editor
+writes this version's files over the older ones, and says what makes the editor take them in (Blender started
+again, the Godot project reloaded, Unity's window brought forward).
 
-And the Unity editor: in the project's folder,
-
-```sh
-kleene art install unity
-```
-
-writes the bridge as a package of the project (`Packages/com.kleene.bridge`); the editor compiles it when it next
-has its window in front. `unity_look` gives the scene you are editing, its objects with their components, what
-you have selected, and the scene from where your scene view looks; `unity_live` runs C# in the editor, with your
-project's own scripts to call. Your undo takes back what such code recorded with Unity's `Undo`. While the
-project is open in the editor `unity_run` cannot open it a second time, and says so.
+The same can be done by hand, before the first question or in a build of your own: `kleene art install` (Blender),
+`kleene art install godot` and `kleene art install unity` (in the project's folder, or with `--root`). A package
+installed this way in a Unity project is not kept out of git.
 
 A Godot project is checked the same two ways: by its files (`godot_check`: a scene, resource or script naming a
 `res://` path nothing is at, an `.import` whose asset is gone, assets not imported yet, the first scene missing),

@@ -3,6 +3,8 @@
 //! proves one secret to the other before anything is asked (ADR 0011), as kleene and its browser extension do.
 //! One [`Link`] for each program; what is asked over it, and what is made of the answers, is the program's own.
 
+use kleene_core::Interrupt;
+use kleene_core::interrupt::POLL;
 use kleene_core::proof::{mac, random, same, token};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, ErrorKind, Write};
@@ -35,6 +37,8 @@ pub struct Link {
     pub open: &'static str,
     /// The command that installs the bridge.
     pub install: &'static str,
+    /// What the person does for a bridge just written to be the one that answers.
+    pub then: &'static str,
     /// What to do without it, said when none is open.
     pub without: &'static str,
 }
@@ -51,6 +55,17 @@ pub enum Refused {
     Busy,
     /// The bridge answered with a failure of its own.
     Failed(String),
+    /// The call was interrupted while it waited.
+    Stopped,
+}
+
+/// Why none of the open programs is the one meant.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Unchosen {
+    /// What the model is told.
+    pub why: String,
+    /// No bridge answered at all: the program is not open, or the bridge is not in it.
+    pub none: bool,
 }
 
 /// A program open with the bridge.
@@ -66,8 +81,16 @@ impl Link {
         token(&config_dir(), self.token)
     }
 
-    /// One request of the bridge on `port`, each side proving the secret first.
-    pub fn ask(&self, port: u16, secret: &str, request: &Value, wait: Duration) -> Result<Value, Refused> {
+    /// One request of the bridge on `port`, each side proving the secret first. The wait ends when `interrupt` is
+    /// raised.
+    pub fn ask(
+        &self,
+        port: u16,
+        secret: &str,
+        request: &Value,
+        wait: Duration,
+        interrupt: &Interrupt,
+    ) -> Result<Value, Refused> {
         let address = SocketAddr::from(([127, 0, 0, 1], port));
         let stream = TcpStream::connect_timeout(&address, Duration::from_millis(400)).map_err(|_| Refused::Nothing)?;
         // (Its first answer comes at the program's next tick; one that is busy answers when it is done.)
@@ -82,17 +105,21 @@ impl Link {
             let (until, mut line) = (Instant::now() + wait, Vec::new());
             loop {
                 let left = until.saturating_duration_since(Instant::now());
+                if interrupt.is_raised() {
+                    return Err(Refused::Stopped);
+                }
                 if left.is_zero() || line.len() > (16 << 20) {
                     return Err(Refused::Busy);
                 }
-                stream.set_read_timeout(Some(left)).map_err(|_| Refused::Nothing)?;
+                stream.set_read_timeout(Some(left.min(POLL))).map_err(|_| Refused::Nothing)?;
                 let got = match reader.fill_buf() {
                     Ok([]) => return Err(Refused::Nothing),
                     Ok(got) => got,
-                    Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
-                        return Err(Refused::Busy);
+                    Err(e)
+                        if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted) =>
+                    {
+                        continue;
                     }
-                    Err(e) if e.kind() == ErrorKind::Interrupted => continue,
                     Err(_) => return Err(Refused::Nothing),
                 };
                 let end = got.iter().position(|b| *b == b'\n');
@@ -112,8 +139,9 @@ impl Link {
         }
         if first["version"].as_u64() != Some(self.version) {
             return Err(Refused::Failed(format!(
-                "the bridge in {0} is of another version than this kleene: run `{1}` and start {0} again",
-                self.title, self.install
+                "the bridge in {} is of another version than this kleene. The person has to {}; if it is still so \
+                 after that, to run `{}`.",
+                self.title, self.then, self.install
             )));
         }
         let mut request = request.clone();
@@ -127,10 +155,13 @@ impl Link {
 
     /// Every one open with this person's bridge; whether one was met that holds another secret, and whether one
     /// that listens and does not answer.
-    pub fn open(&self, secret: &str) -> (Vec<Open>, bool, bool) {
+    pub fn open(&self, secret: &str, interrupt: &Interrupt) -> (Vec<Open>, bool, bool) {
         let (mut found, mut stranger, mut busy) = (Vec::new(), false, false);
         for port in self.ports.clone() {
-            match self.ask(port, secret, &json!({"op": "state"}), Duration::from_secs(20)) {
+            if interrupt.is_raised() {
+                break;
+            }
+            match self.ask(port, secret, &json!({"op": "state"}), Duration::from_secs(20), interrupt) {
                 Ok(state) => found.push(Open { port, state }),
                 Err(Refused::Stranger) => stranger = true,
                 Err(Refused::Busy) => busy = true,
@@ -149,38 +180,103 @@ impl Link {
     }
 
     /// The one meant: the only one open, or the one whose file's (or project's) path ends with `which`.
-    pub fn chosen(&self, which: Option<&str>) -> Result<(Open, String), String> {
-        let secret = self.secret()?;
-        let (mut found, stranger, busy) = self.open(&secret);
+    pub fn chosen(&self, which: Option<&str>, interrupt: &Interrupt) -> Result<(Open, String), Unchosen> {
+        let secret = self.secret().map_err(|why| Unchosen { why, none: false })?;
+        let (mut found, stranger, busy) = self.open(&secret, interrupt);
         if let Some(which) = which.map(str::trim).filter(|f| !f.is_empty()) {
             found.retain(|open| Path::new(&self.named(&open.state)).ends_with(which));
         }
-        let (title, install) = (self.title, self.install);
+        let (title, install, then) = (self.title, self.install, self.then);
+        let other = |why: String| Unchosen { why, none: false };
         match found.len() {
             1 => Ok((found.remove(0), secret)),
-            0 if busy => Err(format!(
+            0 if interrupt.is_raised() => Err(other("Stopped.".into())),
+            0 if busy => Err(other(format!(
                 "A {title} is open and does not answer: it is busy with work of its own (a render, an import, a window that waits for an answer). Ask again when it is done."
-            )),
-            0 if stranger => Err(format!(
-                "A {title} is open with a bridge that holds another secret than this kleene's: run `{install}` and start {title} again."
-            )),
-            0 => Err(format!(
-                "No {title} is open with kleene's bridge{}. The person installs it once with `{install}` and starts {title} again; then the {title} they have open is seen here. ({})",
-                which.map_or(String::new(), |f| format!(" on a {} named {f}", self.open)),
-                self.without
-            )),
-            _ => Err(format!(
+            ))),
+            0 if stranger => Err(other(format!(
+                "A {title} is open with a bridge that holds another secret than this kleene's: the person has to run `{install}` and {then}."
+            ))),
+            0 => Err(Unchosen {
+                why: format!(
+                    "No {title} is open with kleene's bridge{}. ({})",
+                    which.map_or(String::new(), |f| format!(" on a {} named {f}", self.open)),
+                    self.without
+                ),
+                none: true,
+            }),
+            _ => Err(other(format!(
                 "{} {title}s are open: say which with `{}`: {}.",
                 found.len(),
                 self.open,
                 found.iter().map(|open| self.named(&open.state)).collect::<Vec<_>>().join("; ")
-            )),
+            ))),
         }
     }
 }
 
+/// Why a bridge wrote no picture of its view, when it says so.
+pub fn no_picture(answer: &Value) -> Option<String> {
+    answer["no_picture"].as_str().filter(|why| !why.is_empty()).map(String::from)
+}
+
+/// Writes `files` (a name within `folder`, and its text) where what is there differs; whether any was written.
+pub fn written(folder: &Path, files: &[(&str, &str)]) -> Result<bool, String> {
+    let mut changed = false;
+    for (name, text) in files {
+        let file = folder.join(name);
+        if std::fs::read_to_string(&file).is_ok_and(|there| there == *text) {
+            continue;
+        }
+        let within = file.parent().unwrap_or(folder);
+        std::fs::create_dir_all(within).map_err(|e| format!("{}: {e}", within.display()))?;
+        std::fs::write(&file, text).map_err(|e| format!("{}: {e}", file.display()))?;
+        changed = true;
+    }
+    Ok(changed)
+}
+
+/// The number a bridge's main file carries (`kleene-bridge-build: 3`), raised whenever the bridge's files change;
+/// 0 in a file with none, as the bridges before the number.
+pub fn build(text: &str) -> u64 {
+    let Some((_, after)) = text.split_once("kleene-bridge-build: ") else { return 0 };
+    after.chars().take_while(char::is_ascii_digit).collect::<String>().parse().unwrap_or(0)
+}
+
+/// Makes the bridge installed in `folder` this kleene's (`files`, of which `main` carries the number) where it
+/// is an older one; whether it was written. A later one is left: two kleene of different versions on one
+/// computer would else write over each other's in turn.
+pub fn renewed(folder: &Path, main: &str, files: &[(&str, &str)]) -> bool {
+    let ours = files.iter().find(|(name, _)| *name == main).map_or(0, |(_, text)| build(text));
+    let older = std::fs::read_to_string(folder.join(main)).is_ok_and(|there| build(&there) < ours);
+    older && written(folder, files) == Ok(true)
+}
+
+/// Keeps `folder` of `project` out of what git offers to commit, in the repository's own `info/exclude`, which is
+/// not shared; whether it is kept out now. (Not a repository, or no git: nothing is done.)
+pub fn excluded(project: &Path, folder: &str) -> bool {
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git").arg("-C").arg(project).args(args).output().ok()?;
+        out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim_end_matches(['\r', '\n']).to_string())
+    };
+    let (Some(file), Some(prefix)) =
+        (git(&["rev-parse", "--git-path", "info/exclude"]), git(&["rev-parse", "--show-prefix"]))
+    else {
+        return false;
+    };
+    let file = project.join(file);
+    let line = format!("/{prefix}{folder}/");
+    let there = std::fs::read_to_string(&file).unwrap_or_default();
+    if there.lines().any(|l| l.trim() == line) {
+        return true;
+    }
+    let ends = if there.is_empty() || there.ends_with('\n') { "" } else { "\n" };
+    file.parent().is_some_and(|dir| std::fs::create_dir_all(dir).is_ok())
+        && std::fs::write(&file, format!("{there}{ends}{line}\n")).is_ok()
+}
+
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::net::TcpListener;
 
@@ -193,8 +289,107 @@ mod tests {
         version: VERSION,
         open: "file",
         install: "kleene art install",
+        then: "start Blender again",
         without: "",
     };
+
+    /// Folders of the tests' own for kleene's settings and Blender's add-ons, for the tests that make a secret or
+    /// look for the bridges installed: the person's own are neither written to nor read.
+    pub(crate) fn settings_apart() {
+        static APART: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
+        APART.get_or_init(|| {
+            let dir = tempfile::tempdir().unwrap();
+            // SAFETY: set once, to the same folders for every test that reads them.
+            unsafe {
+                std::env::set_var("KLEENE_CONFIG_DIR", dir.path());
+                std::env::set_var("BLENDER_USER_SCRIPTS", dir.path().join("blender"));
+            };
+            dir
+        });
+    }
+
+    #[test]
+    fn the_wait_for_a_busy_program_ends_when_the_call_is_interrupted() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        // (It takes the connection and says nothing, as a program at work of its own.)
+        let busy = std::thread::spawn(move || {
+            let held = listener.accept().unwrap();
+            std::thread::sleep(Duration::from_secs(3));
+            drop(held);
+        });
+        let stop = Interrupt::default();
+        let raiser = stop.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(150));
+            raiser.raise();
+        });
+        let started = Instant::now();
+        let answer = LINK.ask(
+            port,
+            "the secret of this person's kleene!!",
+            &json!({"op": "state"}),
+            Duration::from_secs(600),
+            &stop,
+        );
+        assert_eq!(answer, Err(Refused::Stopped));
+        assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
+        busy.join().unwrap();
+    }
+
+    #[test]
+    fn a_bridge_s_files_are_written_where_they_differ_and_kept_out_of_git_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let project = tmp.path().join("game");
+        let files = [("package.json", "{}"), ("Editor/Bridge.cs", "// this version")];
+        assert_eq!(written(&project.join("Packages/bridge"), &files), Ok(true));
+        assert_eq!(written(&project.join("Packages/bridge"), &files), Ok(false), "the same: nothing is written");
+        std::fs::write(project.join("Packages/bridge/Editor/Bridge.cs"), "// an older one").unwrap();
+        assert_eq!(written(&project.join("Packages/bridge"), &files), Ok(true));
+        assert_eq!(
+            std::fs::read_to_string(project.join("Packages/bridge/Editor/Bridge.cs")).unwrap(),
+            "// this version"
+        );
+        assert!(!excluded(&project, "Packages/bridge"), "not a repository: nothing to keep it out of");
+        // (The repository is the folder above: the line is from its root.)
+        let made = std::process::Command::new("git").arg("init").arg("-q").arg(tmp.path()).status().unwrap();
+        assert!(made.success());
+        assert!(excluded(&project, "Packages/bridge") && excluded(&project, "Packages/bridge"));
+        let kept = std::fs::read_to_string(tmp.path().join(".git/info/exclude")).unwrap();
+        assert_eq!(kept.lines().filter(|line| *line == "/game/Packages/bridge/").count(), 1, "{kept}");
+        assert_eq!(
+            no_picture(&json!({"no_picture": "the window is minimized"})).as_deref(),
+            Some("the window is minimized")
+        );
+        assert_eq!(no_picture(&json!({"no_picture": ""})), None);
+    }
+
+    /// A sum of a bridge's files, for the test that its number is raised when they change. (Without the line
+    /// ends, which a checkout may write its own way.)
+    pub(crate) fn sum(files: &[(&str, &str)]) -> u64 {
+        let bytes = files.iter().flat_map(|(_, text)| text.bytes()).filter(|byte| *byte != b'\r');
+        bytes.fold(0xcbf2_9ce4_8422_2325, |sum, byte| (sum ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3))
+    }
+
+    #[test]
+    fn an_installed_bridge_is_replaced_by_a_later_one_only() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ours = [("plugin.cfg", "a"), ("bridge.gd", "# kleene-bridge-build: 12\nthis kleene's")];
+        assert!(!renewed(tmp.path(), "bridge.gd", &ours), "none is installed: none is written");
+        assert!(!tmp.path().join("plugin.cfg").exists());
+        for (there, replaced) in [
+            ("an early one, with no number", true),
+            ("# kleene-bridge-build: 11\n", true),
+            ("# kleene-bridge-build: 12\nthe same number", false),
+            ("# kleene-bridge-build: 13\na later kleene's", false),
+        ] {
+            std::fs::write(tmp.path().join("bridge.gd"), there).unwrap();
+            assert_eq!(renewed(tmp.path(), "bridge.gd", &ours), replaced, "{there}");
+            let now = std::fs::read_to_string(tmp.path().join("bridge.gd")).unwrap();
+            assert_eq!(now, if replaced { ours[1].1 } else { there });
+        }
+        assert_eq!((build("x"), build("# kleene-bridge-build: 7\n"), build("kleene-bridge-build: x")), (0, 7, 0));
+    }
 
     /// A bridge as the add-on is one, for one connection: it proves `secret` and answers `answer` to what proves it.
     fn bridge(listener: TcpListener, secret: &'static str, answer: Value) -> std::thread::JoinHandle<Option<Value>> {
@@ -226,11 +421,12 @@ mod tests {
     fn kleene_and_the_bridge_prove_the_secret_to_each_other_before_anything_is_asked() {
         let listen = || TcpListener::bind("127.0.0.1:0").unwrap();
         let wait = Duration::from_secs(5);
+        let go = Interrupt::default();
         // Both hold the secret: the request is answered.
         let listener = listen();
         let port = listener.local_addr().unwrap().port();
         let ours = bridge(listener, "the secret of this person's kleene!!", json!({"ok": {"scene": "Scene"}}));
-        let answer = LINK.ask(port, "the secret of this person's kleene!!", &json!({"op": "state"}), wait);
+        let answer = LINK.ask(port, "the secret of this person's kleene!!", &json!({"op": "state"}), wait, &go);
         assert_eq!(answer, Ok(json!({"scene": "Scene"})));
         assert_eq!(ours.join().unwrap().unwrap()["op"], "state");
         // A program that listens on the port without the secret gets no request: kleene stops at its proof.
@@ -238,7 +434,7 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         let other = bridge(listener, "another secret, of some other program", json!({"ok": {}}));
         assert_eq!(
-            LINK.ask(port, "the secret of this person's kleene!!", &json!({"op": "run", "code": "x"}), wait),
+            LINK.ask(port, "the secret of this person's kleene!!", &json!({"op": "run", "code": "x"}), wait, &go),
             Err(Refused::Stranger)
         );
         assert_eq!(other.join().unwrap(), None, "nothing was asked of it");
@@ -247,12 +443,12 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         bridge(listener, "the secret of this person's kleene!!", json!({"error": "RuntimeError: no 3D viewport"}));
         assert_eq!(
-            LINK.ask(port, "the secret of this person's kleene!!", &json!({"op": "look"}), wait),
+            LINK.ask(port, "the secret of this person's kleene!!", &json!({"op": "look"}), wait, &go),
             Err(Refused::Failed("RuntimeError: no 3D viewport".into()))
         );
         let free = listen().local_addr().unwrap().port();
         assert_eq!(
-            LINK.ask(free, "the secret of this person's kleene!!", &json!({"op": "state"}), wait),
+            LINK.ask(free, "the secret of this person's kleene!!", &json!({"op": "state"}), wait, &go),
             Err(Refused::Nothing)
         );
     }

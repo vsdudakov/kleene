@@ -9,6 +9,8 @@ extends EditorPlugin
 ## never in the project), proving the same of itself first (kleene's ADR 0011).
 
 const VERSION := 1
+# (Raised with every change of the plugin's files: kleene replaces an installed bridge by a later one only.)
+# kleene-bridge-build: 1
 const FIRST_PORT := 18780
 const PORTS := 10
 const MOST_NODES := 400
