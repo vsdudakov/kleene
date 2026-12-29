@@ -349,20 +349,9 @@ fn env_of<'a>(run: &'a Run, word: &'a str, report: &'a str) -> [(&'static str, &
 /// The flows in `dirs` (folders of `<name>.toml`), the first directory's winning over later ones of the same name;
 /// with what is wrong with each file that is not a flow.
 pub fn load(dirs: &[PathBuf]) -> (Vec<Flow>, Vec<String>) {
-    let (mut flows, mut wrong): (Vec<Flow>, Vec<String>) = (Vec::new(), Vec::new());
-    for dir in dirs {
-        let Ok(entries) = fs::read_dir(dir) else { continue };
-        let mut files: Vec<PathBuf> =
-            entries.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "toml")).collect();
-        files.sort();
-        for file in files {
-            match parse(&file) {
-                Ok(flow) if !flows.iter().any(|f| f.name == flow.name) => flows.push(flow),
-                Ok(_) => {}
-                Err(e) => wrong.push(format!("{}: {e}", file.display())),
-            }
-        }
-    }
+    let mut wrong: Vec<String> = Vec::new();
+    let read = |file: &Path| parse(file).map_err(|e| wrong.push(format!("{}: {e}", file.display()))).ok();
+    let flows = crate::own_files::load(dirs, |file| crate::own_files::has_extension(file, "toml"), read, |f| &f.name);
     (flows, wrong)
 }
 

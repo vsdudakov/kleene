@@ -47,6 +47,7 @@ pub mod limits;
 pub mod mcp;
 pub mod memory;
 pub mod model;
+pub mod own_files;
 pub mod paths;
 pub mod process;
 pub mod proof;

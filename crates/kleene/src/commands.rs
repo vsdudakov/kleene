@@ -3,7 +3,7 @@
 //! `$ARGUMENTS` replaced by what follows the command; a first block
 //! `---\ndescription: …\n---` describes it.
 
-use std::fs;
+use kleene_core::own_files;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -37,43 +37,23 @@ impl CustomCommand {
 
 /// The commands in `dirs`, the first directory's winning over later ones of the same name.
 pub fn load(dirs: &[PathBuf]) -> Vec<CustomCommand> {
-    let mut out: Vec<CustomCommand> = Vec::new();
-    for dir in dirs {
-        let Ok(entries) = fs::read_dir(dir) else { continue };
-        let mut files: Vec<PathBuf> =
-            entries.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "md")).collect();
-        files.sort();
-        for file in files {
-            if let Some(c) = parse(&file)
-                && !out.iter().any(|o| o.name == c.name)
-            {
-                out.push(c);
-            }
-        }
-    }
-    out
+    own_files::load(dirs, |file| own_files::has_extension(file, "md"), parse, |command| &command.name)
 }
 
 fn parse(file: &Path) -> Option<CustomCommand> {
     let name = file.file_stem()?.to_string_lossy().into_owned();
-    // (A file checked out on Windows ends its lines with `\r\n`.)
-    let text = fs::read_to_string(file).ok()?.replace("\r\n", "\n");
-    let (head, body) = match text.strip_prefix("---\n").and_then(|rest| rest.split_once("\n---")) {
-        Some((head, body)) => (head, body.trim_start_matches('\n')),
-        None => ("", text.as_str()),
-    };
-    let field = |key: &str| {
-        head.lines().find_map(|l| l.strip_prefix(key).map(|v| v.trim_start_matches(':').trim().to_string()))
-    };
+    let text = own_files::read(file)?;
+    let (head, body) = own_files::front_matter(&text);
     let body = body.trim().to_string();
-    let description =
-        field("description").unwrap_or_else(|| body.lines().next().unwrap_or_default().chars().take(60).collect());
+    let description = own_files::field(head, "description")
+        .unwrap_or_else(|| body.lines().next().unwrap_or_default().chars().take(60).collect());
     Some(CustomCommand { name, description, template: body, skill: None })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     #[test]
     fn commands_come_from_markdown_files() {
@@ -94,5 +74,30 @@ mod tests {
         assert_eq!(commands[0].description, "commit the work");
         assert_eq!(commands[0].task("the parser fix"), "Write a commit message for: the parser fix");
         assert_eq!(commands[1].task("src/a.rs"), "Review for security issues.\n\nsrc/a.rs");
+    }
+
+    #[test]
+    fn a_quoted_description_loses_its_quotes_as_a_skill_s_does() {
+        let tmp = tempfile::tempdir().unwrap();
+        let write = |name: &str, head: &str| {
+            fs::write(tmp.path().join(name), format!("---\n{head}\n---\nDo the work.")).unwrap();
+        };
+        write("double.md", "description: \"ship: build, then tag\"");
+        write("single.md", "description: 'the person''s own'");
+        write("block.md", "description: |\n  Line one\n  and two.");
+        write("plain.md", "description: commit the work # ours");
+        let said: Vec<(String, String)> =
+            load(&[tmp.path().to_path_buf()]).into_iter().map(|c| (c.name, c.description)).collect();
+        let expected = [
+            ("block", "Line one and two."),
+            ("double", "ship: build, then tag"),
+            ("plain", "commit the work"),
+            ("single", "the person's own"),
+        ];
+        assert_eq!(said, expected.map(|(name, description)| (name.to_string(), description.to_string())));
+        let skill = tmp.path().join("skills/double");
+        fs::create_dir_all(&skill).unwrap();
+        fs::write(skill.join("SKILL.md"), "---\ndescription: \"ship: build, then tag\"\n---\nDo the work.").unwrap();
+        assert_eq!(kleene_core::skills::load(&[tmp.path().join("skills")])[0].description, said[1].1);
     }
 }
