@@ -384,6 +384,6 @@ impl Graphs {
         let peak = wav.iter().fold(0f64, |p, v| p.max(f64::from(v.abs())));
         let gain = if peak > 0.95 { 0.95 / peak } else { 1.0 };
         let cut: Vec<f32> = wav[..end_at(&wav)].iter().map(|&v| (f64::from(v) * gain) as f32).collect();
-        Ok(paced(&cut, speed, self.rate, last_mark(phrase, &['.', '!', '?', '…']), &marks_at(phonemes)))
+        Ok(paced(&cut, speed, self.rate, last_mark(phrase, &['.', '!', '?', '…']), &marks_at(phonemes), lang == "en"))
     }
 }

@@ -142,6 +142,12 @@ const COMMA_PAUSE: f64 = 0.22;
 /// How far, in seconds, a mark's pause may be from where the mark is due.
 const NEAR: f64 = 0.5;
 const NO_PAUSE: f64 = 0.06;
+/// English is written with few commas, and the voice parts its phrases by itself («…a little robot | who lived at the
+/// edge of a quiet forest | and every morning…»: 0.28, 0.42 and 0.67 s where no mark stands). Cut to [`NO_PAUSE`] as
+/// a Russian one, a phrase ran into the next with its end already said as an end: the pauses were 7% of the speech,
+/// of 19% as made (read speech: 11%), and it sounded put together. So an English pause is kept as long as the voice
+/// made it, this long at most, and a comma's is no shorter than [`COMMA_PAUSE`].
+const PHRASE_PAUSE: f64 = 0.35;
 
 /// The pause after a sentence's last word, by its last mark: the same at every speed.
 fn end_pause(mark: Option<char>) -> f64 {
@@ -187,9 +193,10 @@ fn alone(sounds: impl Iterator<Item = bool>) -> usize {
 
 /// A sentence's sound, paced: the words at the speed asked, the pauses the voice made at its `marks` ([`marks_at`])
 /// all of one length (sped up with the words they were too short to be heard as commas). Any other pause is no
-/// longer than a consonant's closing. After its last word, the pause of its last mark.
+/// longer than a consonant's closing; `own` (English) keeps each as the voice made it ([`PHRASE_PAUSE`]). After its
+/// last word, the pause of its last mark.
 #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss, clippy::cast_sign_loss)]
-pub fn paced(x: &[f32], rate: f64, sr: u32, mark: Option<char>, marks: &[f64]) -> Vec<f32> {
+pub fn paced(x: &[f32], rate: f64, sr: u32, mark: Option<char>, marks: &[f64], own: bool) -> Vec<f32> {
     let hop = round(f64::from(sr) * 0.01);
     let n = x.len() / hop;
     let mut top = 0f64;
@@ -259,15 +266,21 @@ pub fn paced(x: &[f32], rate: f64, sr: u32, mark: Option<char>, marks: &[f64]) -
     let mut out = Vec::with_capacity(x.len());
     let mut at = from;
     for (k, &(i, j)) in found.iter().enumerate() {
-        let keep = if breaths.contains(&k) { most } else { round(NO_PAUSE / 0.01) };
+        let (breath, made) = (breaths.contains(&k), j - i - 2);
+        let keep = match (own, breath) {
+            (true, true) => made.max(most).min(round(PHRASE_PAUSE / 0.01)),
+            (true, false) => made.min(round(PHRASE_PAUSE / 0.01)),
+            (false, true) => most,
+            (false, false) => round(NO_PAUSE / 0.01),
+        };
         // (A hop of the quiet stays with the words on each side: they fade into it.)
         out.extend(faster(&x[at * hop..(i + 1) * hop], rate, sr));
         let (start, end) = ((i + 1) * hop, (j - 1).min(i + 1 + keep) * hop);
         if end > start {
             out.extend_from_slice(&x[start..end]);
         }
-        if breaths.contains(&k) {
-            out.extend(std::iter::repeat_n(0f32, keep.saturating_sub(j - i - 2) * hop));
+        if breath {
+            out.extend(std::iter::repeat_n(0f32, keep.saturating_sub(made) * hop));
         }
         at = j - 1;
     }
@@ -306,11 +319,18 @@ mod tests {
             .chain(sound(false, 40))
             .chain(sound(true, 100))
             .collect();
-        let out = paced(&x, 1.0, 44100, None, &marks_at("aaaaa, aaaaaaaaaa"));
-        let hops = |from: usize| {
+        let out = paced(&x, 1.0, 44100, None, &marks_at("aaaaa, aaaaaaaaaa"), false);
+        let hops = |out: &[f32], from: usize| {
             (from..out.len() / 441).take_while(|h| out[h * 441..(h + 1) * 441].iter().all(|v| *v == 0.0)).count()
         };
-        assert!((20..=24).contains(&hops(101)), "{}", hops(101));
+        assert!((20..=24).contains(&hops(&out, 101)), "{}", hops(&out, 101));
         assert!(out.len() / 441 < 100 * 3 + 22 + 10 + 24, "{}", out.len() / 441);
+        // English: the pause no mark stands at stays as the voice made it, a long one no longer than a phrase's.
+        let own = paced(&x, 1.0, 44100, None, &marks_at("aaaaa, aaaaaaaaaa"), true);
+        assert!((20..=24).contains(&hops(&own, 101)), "{}", hops(&own, 101));
+        let second = 101 + hops(&own, 101) + 100;
+        let second = (second - 5..second + 5).map(|h| hops(&own, h)).max().unwrap_or(0);
+        assert!((33..=38).contains(&second), "{second}");
+        assert!(hops(&out, 101 + hops(&out, 101) + 100) <= 8);
     }
 }
